@@ -8,7 +8,7 @@
 package oros_consumer
 
 import oros.bytes.ByteView
-import oros.concurrent.spawnScoped
+import oros.concurrent.{CancellationSource, spawnScoped}
 import oros.io.*
 import oros_linux.{LinuxStreamEngine, LinuxProbe}
 import oros.time.Clock
@@ -23,6 +23,14 @@ foreign {
     func close(fd: Int32): Int32
     func dup2(oldfd: Int32, newfd: Int32): Int32
     func ol_test_fd_is_open(fd: Int32): Int32
+    func ol_test_tcp_pair(fds: CPointer<Int32>, send_buffer: Int32): Int32
+    func ol_test_tcp_read_exact(fd: Int32, buffer: CPointer<UInt8>, count: Int64): Int32
+    func ol_test_tcp_expect_eof(fd: Int32): Int32
+    func ol_test_tcp_expect_no_data(fd: Int32): Int32
+    func ol_test_write_barrier_arm(): Int32
+    func ol_test_write_barrier_wait(timeout_ms: Int32): Int32
+    func ol_test_write_barrier_bytes(): Int64
+    func ol_test_write_barrier_resume(): Int32
 }
 
 class StreamPair {
@@ -66,6 +74,44 @@ class StreamPair {
     }
 
     func closePeer(): Unit { unsafe { close(peer); () } }
+}
+
+/* A real TCP connection; local is non-blocking, peer is blocking. */
+class TcpStreamPair {
+    let local: Int32
+    let peer: Int32
+    private var peerClosed = false
+
+    init() {
+        let fds = Array<Int32>(2, repeat: -1)
+        unsafe {
+            let handle = acquireArrayRawData(fds)
+            let result = ol_test_tcp_pair(CPointer<Int32>(handle.pointer), 4096)
+            releaseArrayRawData(handle)
+            if (result != 0) { throw IllegalStateException("TCP pair fixture failed") }
+        }
+        this.local = fds[0]
+        this.peer = fds[1]
+    }
+
+    func peerReadExact(buffer: Array<Byte>): Int32 {
+        unsafe {
+            let handle = acquireArrayRawData(buffer)
+            let result = ol_test_tcp_read_exact(peer, CPointer<UInt8>(handle.pointer), buffer.size)
+            releaseArrayRawData(handle)
+            result
+        }
+    }
+
+    func peerExpectEof(): Int32 { unsafe { ol_test_tcp_expect_eof(peer) } }
+    func peerExpectNoData(): Int32 { unsafe { ol_test_tcp_expect_no_data(peer) } }
+
+    func closePeer(): Unit {
+        if (!peerClosed) {
+            unsafe { close(peer); () }
+            peerClosed = true
+        }
+    }
 }
 
 func streamCapabilities(duplex: Bool): CapabilitySet {
@@ -129,6 +175,82 @@ func streamWriteProgress(clock: Clock): Unit {
     spawnScoped { views.direct.close() }.await()
     engine.shutdown()
     println("[stream] write-progress accepted=3 peer-prefix=xyz")
+}
+
+/*
+ * SR-WRITE: real TCP subview bounds plus a stop that wins after send accepted
+ * a strict prefix. The native test barrier makes the arbitration window exact.
+ */
+const STREAM_STOP_PARTIAL_BYTES: Int64 = 1048576
+func streamWriteStopPartial(clock: Clock): Unit {
+    let pair = TcpStreamPair()
+    let requestBytes = STREAM_STOP_PARTIAL_BYTES
+    let engine = LinuxStreamEngine(limits: EngineLimits(requestBytes, 8, 4), clock: clock)
+    let capabilities = CapabilitySet(CapabilitySet.StreamDuplexOperations, requestBytes, requestBytes)
+    let views = engine.adopt(pair.local, capabilities)
+    let writer = views.async.writer.getOrThrow()
+
+    let smallBacking: Array<Byte> = [0x53, 0x78, 0x79, 0x7a, 0x45]
+    let smallWritten = spawnScoped {
+        writer.write(ByteView(smallBacking).slice(1, 3), options: IOOptions()).await()
+    }.await()
+    let smallReceived = Array<Byte>(3, repeat: 0)
+    let smallReadStatus = pair.peerReadExact(smallReceived)
+    let smallTailStatus = pair.peerExpectNoData()
+
+    let backing = Array<Byte>(requestBytes + 2, repeat: 0x61)
+    backing[0] = 0x53
+    backing[backing.size - 1] = 0x45
+    let payload = ByteView(backing).slice(1, requestBytes)
+    let source = CancellationSource()
+    let armed = unsafe { ol_test_write_barrier_arm() }
+    let pendingTask = spawnScoped {
+        let operation = writer.write(payload, options: IOOptions(token: source.token))
+        try {
+            operation.await()
+            Option<IOException>.None
+        } catch (e: IOException) {
+            Some(e)
+        }
+    }
+
+    let reached = unsafe { ol_test_write_barrier_wait(5000) }
+    let accepted = unsafe { ol_test_write_barrier_bytes() }
+    source.cancel()
+    let resumed = unsafe { ol_test_write_barrier_resume() }
+    let pending: Option<IOException> = pendingTask.await()
+    spawnScoped { views.direct.close() }.await()
+    engine.shutdown()
+
+    let readCount = if (accepted > 0 && accepted < requestBytes) { accepted } else { 0 }
+    let received = Array<Byte>(readCount, repeat: 0)
+    let readStatus = pair.peerReadExact(received)
+    let eofStatus = pair.peerExpectEof()
+    pair.closePeer()
+
+    let cancelled = if (let Some(e) <- pending) { e.kind == IOErrorKind.Cancelled } else { false }
+    let transferred = if (let Some(e) <- pending) { e.transferred } else { -1 }
+    var prefixMatches = true
+    var index: Int64 = 0
+    while (index < readCount) {
+        if (received[index] != 0x61) { prefixMatches = false }
+        index++
+    }
+
+    require(smallWritten == 3 && smallReadStatus == 0, "SR-WRITE: TCP subview write failed")
+    require(smallReceived[0] == 0x78 && smallReceived[1] == 0x79 && smallReceived[2] == 0x7a,
+        "SR-WRITE: TCP subview included its leading sentinel")
+    require(smallTailStatus == 1, "SR-WRITE: TCP subview included its trailing sentinel")
+    require(backing[0] == 0x53 && backing[backing.size - 1] == 0x45,
+        "SR-WRITE: TCP subview sentinel backing changed")
+    require(armed == 0 && reached == 1 && accepted > 0 && accepted < requestBytes,
+        "SR-WRITE: TCP write did not expose a real partial-send arbitration window")
+    require(resumed == 0, "SR-WRITE: TCP write barrier did not resume")
+    require(cancelled && transferred == accepted,
+        "SR-WRITE: stop did not win with the exact accepted TCP prefix")
+    require(readStatus == 0 && prefixMatches && eofStatus == 1,
+        "SR-WRITE: peer bytes differ from the accepted prefix or include extra data")
+    println("[stream] write-stop-partial tcp=true accepted=${accepted} transferred=${transferred} cancelled=${cancelled} subview=xyz tail=none")
 }
 
 /*
@@ -242,6 +364,9 @@ func runStreamScenarios(scenario: String, clock: Clock): Bool {
             true
         case "stream-write-progress" =>
             streamWriteProgress(clock)
+            true
+        case "stream-write-stop-partial" =>
+            streamWriteStopPartial(clock)
             true
         case "stream-half-close" =>
             streamHalfClose(clock)

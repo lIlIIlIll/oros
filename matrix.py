@@ -240,10 +240,11 @@ stream_cases = {
         [('stream-read-eof', r'^\[stream\] read-eof prefix=2 eof=0 empty-undecided$')],
         'The scoped operation remains publicly incomplete before peer data; a positive two-byte prefix completes it and normal peer close yields zero. readExact shortage and libuv-specific nread are outside this row.'),
     'SR-WRITE': (
-        ['stream-write-progress', 'pipe-lane'],
+        ['stream-write-progress', 'stream-write-stop-partial', 'pipe-lane'],
         [('stream-write-progress', r'^\[stream\] write-progress accepted=3 peer-prefix=xyz$'),
+         ('stream-write-stop-partial', r'^\[stream\] write-stop-partial tcp=true accepted=[1-9]\d* transferred=[1-9]\d* cancelled=true subview=xyz tail=none$'),
          ('pipe-lane', r'^ok   partial write 0 < \d+ < \d+ \(PIPE_BUF=\d+\)$')],
-        'Full-write exact count and real Linux pipe short-write evidence only; TCP sentinel-view bounds, stop-winning Cancelled(k), and no-replay ordering remain outside this row.'),
+        'Full AF_UNIX write, real loopback TCP subview bounds, a barrier-ordered TCP short send yielding Cancelled(k) with exactly the peer prefix, and real Linux pipe short-write evidence. Zero-write and backpressure-error classes remain outside this row.'),
     'SR-HALF': (
         ['stream-half-close', 'tcp-lane', 'pipe-lane'],
         [('stream-half-close', r'^\[stream\] half-close write-finished read-live peer-eof$'),

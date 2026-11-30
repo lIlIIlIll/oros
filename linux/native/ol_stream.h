@@ -67,6 +67,19 @@ int ol_test_tcp_listen(int *out_port);
 int ol_test_tcp_accept(int listen_fd);
 /* Connects to 127.0.0.1:port. Returns the connected fd, or -1. */
 int ol_test_tcp_connect(int port);
+/* Creates a loopback TCP pair; client SO_SNDBUF is limited and peer is blocking. */
+int ol_test_tcp_pair(int fds[2], int send_buffer);
+/* Reads exactly count bytes, retrying interruption; returns 0 or negative errno. */
+int ol_test_tcp_read_exact(int fd, unsigned char *buffer, int64_t count);
+/* Returns 1 for EOF, 0 for an extra byte, or negative errno. */
+int ol_test_tcp_expect_eof(int fd);
+/* Returns 1 when no byte is immediately readable, 0 when an extra byte exists. */
+int ol_test_tcp_expect_no_data(int fd);
+/* Pauses one positive write result before native request settlement. */
+int ol_test_write_barrier_arm(void);
+int ol_test_write_barrier_wait(int timeout_ms);
+int64_t ol_test_write_barrier_bytes(void);
+int ol_test_write_barrier_resume(void);
 /*
  * Creates an OS pipe. Both descriptors come back non-blocking and close-on-exec.
  * Returns 0 on success.

@@ -227,6 +227,118 @@ int ol_test_exit_barrier_resume(void *engine)
     pthread_mutex_unlock(&g_exit_barrier_mu);
     return rc;
 }
+/*
+ * Pauses one real positive write result before request settlement. The
+ * instrumented consumer uses this only to order a stop against that result.
+ */
+static pthread_mutex_t g_write_barrier_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_write_barrier_cv = PTHREAD_COND_INITIALIZER;
+static int g_write_barrier_armed;
+static int g_write_barrier_reached;
+static int g_write_barrier_resumed;
+static int64_t g_write_barrier_bytes;
+
+static void ol_test_write_barrier_pause(int64_t bytes)
+{
+    pthread_mutex_lock(&g_write_barrier_mu);
+    if (g_write_barrier_armed) {
+        g_write_barrier_bytes = bytes;
+        g_write_barrier_reached = 1;
+        pthread_cond_broadcast(&g_write_barrier_cv);
+        while (!g_write_barrier_resumed) {
+            pthread_cond_wait(&g_write_barrier_cv, &g_write_barrier_mu);
+        }
+        g_write_barrier_armed = 0;
+        g_write_barrier_reached = 0;
+        g_write_barrier_resumed = 0;
+        g_write_barrier_bytes = 0;
+        pthread_cond_broadcast(&g_write_barrier_cv);
+    }
+    pthread_mutex_unlock(&g_write_barrier_mu);
+}
+
+int ol_test_write_barrier_arm(void)
+{
+    int rc = 0;
+
+    pthread_mutex_lock(&g_write_barrier_mu);
+    if (g_write_barrier_armed) {
+        rc = -EBUSY;
+    } else {
+        g_write_barrier_armed = 1;
+        g_write_barrier_reached = 0;
+        g_write_barrier_resumed = 0;
+        g_write_barrier_bytes = 0;
+    }
+    pthread_mutex_unlock(&g_write_barrier_mu);
+    return rc;
+}
+
+int ol_test_write_barrier_wait(int timeout_ms)
+{
+    struct timespec deadline;
+    int rc = 0;
+    int reached;
+
+    if (timeout_ms < 0) {
+        return -EINVAL;
+    }
+    if (clock_gettime(CLOCK_REALTIME, &deadline) != 0) {
+        return -errno;
+    }
+    deadline.tv_sec += timeout_ms / 1000;
+    deadline.tv_nsec += (long)(timeout_ms % 1000) * 1000000L;
+    if (deadline.tv_nsec >= 1000000000L) {
+        deadline.tv_sec++;
+        deadline.tv_nsec -= 1000000000L;
+    }
+
+    pthread_mutex_lock(&g_write_barrier_mu);
+    while (g_write_barrier_armed && !g_write_barrier_reached && rc == 0) {
+        rc = pthread_cond_timedwait(&g_write_barrier_cv, &g_write_barrier_mu, &deadline);
+    }
+    reached = g_write_barrier_reached;
+    pthread_mutex_unlock(&g_write_barrier_mu);
+    if (rc == ETIMEDOUT) {
+        return reached ? 1 : 0;
+    }
+    return rc == 0 ? reached : -rc;
+}
+
+int64_t ol_test_write_barrier_bytes(void)
+{
+    int64_t bytes;
+
+    pthread_mutex_lock(&g_write_barrier_mu);
+    bytes = g_write_barrier_reached ? g_write_barrier_bytes : -EINVAL;
+    pthread_mutex_unlock(&g_write_barrier_mu);
+    return bytes;
+}
+
+int ol_test_write_barrier_resume(void)
+{
+    int rc = 0;
+
+    pthread_mutex_lock(&g_write_barrier_mu);
+    if (!g_write_barrier_armed) {
+        rc = -EINVAL;
+    } else {
+        g_write_barrier_resumed = 1;
+        pthread_cond_broadcast(&g_write_barrier_cv);
+        if (!g_write_barrier_reached) {
+            g_write_barrier_armed = 0;
+            g_write_barrier_resumed = 0;
+            g_write_barrier_bytes = 0;
+            pthread_cond_broadcast(&g_write_barrier_cv);
+        }
+        while (g_write_barrier_armed && g_write_barrier_reached) {
+            pthread_cond_wait(&g_write_barrier_cv, &g_write_barrier_mu);
+        }
+    }
+    pthread_mutex_unlock(&g_write_barrier_mu);
+    return rc;
+}
+
 #endif
 
 /* ------------------------------------------------------------------------- */
@@ -362,7 +474,7 @@ int ol_stream_request_stop(void *request, int stop_code)
         return -EINVAL;
     }
     pthread_mutex_lock(&r->mu);
-    if (!r->decided && !r->claimed && r->stop_code == 0) {
+    if (!r->decided && r->stop_code == 0) {
         r->stop_code = stop_code;
         applied = 1;
     }
@@ -829,25 +941,12 @@ int ol_stream_request_decide(void *request, int status, int64_t count)
     return 0;
 }
 
-/*
- * Seals the record: the final class, the exact amount and this generation's
- * ordered later causes are written under the request lock before the record is
- * posted, so the managed side can never observe a half-written reason list and
- * nothing can append after it becomes visible (§5.1).
- */
-static void ol_sreq_finish(struct ol_sreq *r, int status, int64_t count)
+/* Caller holds r->mu; commits the chosen result fields without posting. */
+static void ol_sreq_store_result_locked(struct ol_sreq *r, int status, int64_t count)
 {
-    struct ol_stream_engine *e = r->engine;
-
-    pthread_mutex_lock(&r->mu);
-    if (r->decided) {
-        pthread_mutex_unlock(&r->mu);
-        return;
-    }
     /*
-     * §5.1: a success that latched first keeps success and carries no causes.
-     * Causes recorded earlier (a wake failure, an error a stop overtook) are
-     * dropped here rather than attached to a successful record.
+     * A success that latched first keeps success and carries no causes.
+     * Causes recorded earlier are dropped rather than attached to success.
      */
     if (status == 0) {
         r->later_count = 0;
@@ -862,41 +961,56 @@ static void ol_sreq_finish(struct ol_sreq *r, int status, int64_t count)
      */
     r->first_native = (status > 0) ? status : 0;
     r->decided = 1;
-    pthread_mutex_unlock(&r->mu);
-    ol_sengine_post(e, r);
 }
 
-/* Appends one real later cause. Only called before the record is decided. */
-static void ol_sreq_add_later(struct ol_sreq *r, int kind, int native, int64_t bytes)
+/* Appends one real later cause while the request is still undecided. */
+static void ol_sreq_add_later_locked(struct ol_sreq *r, int kind, int native, int64_t bytes)
 {
-    pthread_mutex_lock(&r->mu);
     if (!r->decided && r->later_count < 2) {
         r->later_kind[r->later_count] = kind;
         r->later_native[r->later_count] = native;
         r->later_bytes[r->later_count] = bytes;
         r->later_count++;
     }
+}
+
+/*
+ * Seals the record: stop selection, exact amount and ordered later causes are
+ * committed under the request lock before the record is posted.
+ */
+static void ol_sreq_finish(struct ol_sreq *r, int status, int64_t count)
+{
+    struct ol_stream_engine *e = r->engine;
+
+    pthread_mutex_lock(&r->mu);
+    if (r->decided) {
+        pthread_mutex_unlock(&r->mu);
+        return;
+    }
+    if (r->stop_code != 0) {
+        if (status != 0 && status != r->stop_code) {
+            ol_sreq_add_later_locked(r, OL_S_CAUSE_OTHER, status, 0);
+        }
+        status = r->stop_code;
+    }
+    ol_sreq_store_result_locked(r, status, count);
+    pthread_mutex_unlock(&r->mu);
+    ol_sengine_post(e, r);
+}
+
+static void ol_sreq_add_later(struct ol_sreq *r, int kind, int native, int64_t bytes)
+{
+    pthread_mutex_lock(&r->mu);
+    ol_sreq_add_later_locked(r, kind, native, bytes);
     pthread_mutex_unlock(&r->mu);
 }
 
-/* Decides by the first latched stop when one exists, else by the I/O result. */
+/*
+ * The stop and I/O result arbitrate in ol_sreq_finish under the same request
+ * lock as decided publication; a positive syscall count remains authoritative.
+ */
 static void ol_sreq_settle(struct ol_sreq *r, int io_status, int64_t count)
 {
-    int stop = ol_sreq_take_stop(r);
-
-    if (stop != 0) {
-        /*
-         * The stop class wins and keeps the real amount. If the attempt also
-         * returned a real error, that error happened and is reported as a later
-         * cause rather than discarded — but only a real one: a successful
-         * attempt (io_status == 0) contributes nothing.
-         */
-        if (io_status != 0) {
-            ol_sreq_add_later(r, OL_S_CAUSE_OTHER, io_status, 0);
-        }
-        ol_sreq_finish(r, stop, count);
-        return;
-    }
     ol_sreq_finish(r, io_status, count);
 }
 
@@ -979,6 +1093,9 @@ static int ol_stream_write_once(struct ol_sreq *r)
         n = write(fd, r->buf, (size_t)r->size);
     }
     if (n > 0) {
+#ifdef OL_TEST_PROBES
+        ol_test_write_barrier_pause((int64_t)n);
+#endif
         ol_sreq_settle(r, 0, (int64_t)n);
         return 1;
     }
@@ -1709,6 +1826,122 @@ int ol_test_tcp_connect(int port)
     (void)fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
     return fd;
 }
+int ol_test_tcp_pair(int fds[2], int send_buffer)
+{
+    int listener = -1;
+    int client = -1;
+    int peer = -1;
+    int port;
+    int flags;
+    int rc = -EIO;
+
+    if (fds == NULL || send_buffer <= 0) {
+        return -EINVAL;
+    }
+    listener = ol_test_tcp_listen(&port);
+    if (listener < 0) {
+        rc = errno == 0 ? -EIO : -errno;
+        goto fail;
+    }
+    client = ol_test_tcp_connect(port);
+    if (client < 0) {
+        rc = errno == 0 ? -EIO : -errno;
+        goto fail;
+    }
+    peer = ol_test_tcp_accept(listener);
+    if (peer < 0) {
+        rc = errno == 0 ? -EIO : -errno;
+        goto fail;
+    }
+    if (setsockopt(client, SOL_SOCKET, SO_SNDBUF, &send_buffer, sizeof(send_buffer)) != 0) {
+        rc = -errno;
+        goto fail;
+    }
+    flags = fcntl(peer, F_GETFL, 0);
+    if (flags < 0 || fcntl(peer, F_SETFL, flags & ~O_NONBLOCK) != 0) {
+        rc = -errno;
+        goto fail;
+    }
+    close(listener);
+    fds[0] = client;
+    fds[1] = peer;
+    return 0;
+
+fail:
+    if (listener >= 0) {
+        close(listener);
+    }
+    if (client >= 0) {
+        close(client);
+    }
+    if (peer >= 0) {
+        close(peer);
+    }
+    return rc;
+}
+
+int ol_test_tcp_read_exact(int fd, unsigned char *buffer, int64_t count)
+{
+    int64_t offset = 0;
+
+    if (fd < 0 || count < 0 || (count > 0 && buffer == NULL)) {
+        return -EINVAL;
+    }
+    if ((uint64_t)count > (uint64_t)SIZE_MAX) {
+        return -EOVERFLOW;
+    }
+    while (offset < count) {
+        ssize_t n = read(fd, buffer + (size_t)offset, (size_t)(count - offset));
+        if (n > 0) {
+            offset += (int64_t)n;
+        } else if (n == 0) {
+            return -EPIPE;
+        } else if (errno != EINTR) {
+            return -errno;
+        }
+    }
+    return 0;
+}
+
+int ol_test_tcp_expect_eof(int fd)
+{
+    unsigned char byte;
+    ssize_t n;
+
+    if (fd < 0) {
+        return -EINVAL;
+    }
+    do {
+        n = read(fd, &byte, sizeof(byte));
+    } while (n < 0 && errno == EINTR);
+    if (n == 0) {
+        return 1;
+    }
+    if (n > 0) {
+        return 0;
+    }
+    return -errno;
+}
+int ol_test_tcp_expect_no_data(int fd)
+{
+    unsigned char byte;
+    ssize_t n;
+
+    if (fd < 0) {
+        return -EINVAL;
+    }
+    do {
+        n = recv(fd, &byte, sizeof(byte), MSG_DONTWAIT);
+    } while (n < 0 && errno == EINTR);
+    if (n > 0) {
+        return 0;
+    }
+    if (n == 0 || errno == EAGAIN || errno == EWOULDBLOCK) {
+        return 1;
+    }
+    return -errno;
+}
+
 
 int ol_test_fd_is_open(int fd)
 {

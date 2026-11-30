@@ -58,7 +58,7 @@ for name in smoke stop-order unscoped credit-before-copy upstream scope-exit lat
     hm-m13-stale hm-m14-attach hm-m14-engine hm-attach-inflight hm-close-stop hm-call-context hm-suspendability hm-m20-dispatch hm-m6-admission ne12-init m18 m26 m33 \
     nm-m1-stop-order nm-m2-credit-control nm-m5-wake-merge nm-m6-notify nm-m7-final-join nm-m8-seek \
     nm-m19-close-credit nm-m23-alloc-fail nm-m24-wake-failure nm-m28-stale-record nm-m31-zero-syscall nm-m36-byte-peak \
-    p1-eintr p1-close-eio p1-authority stop-kind-order m11-seal m36-reissue stream-bind stream-mixed-credit stream-mixed-bind stream-mixed-exit stream-read-eof stream-write-progress stream-half-close stream-close-join stream-re-admit fs-open fs-share fs-progress fs-close p2-async-refusal p2-await-context p2-seek-range p2-write-progress; do
+    p1-eintr p1-close-eio p1-authority stop-kind-order m11-seal m36-reissue stream-bind stream-mixed-credit stream-mixed-bind stream-mixed-exit stream-read-eof stream-write-progress stream-write-stop-partial stream-half-close stream-close-join stream-re-admit fs-open fs-share fs-progress fs-close p2-async-refusal p2-await-context p2-seek-range p2-write-progress; do
     printf 'AAAAAAA' > "$work/fixtures/a"
     printf 'BBBBBBB' > "$work/fixtures/b"
     if [[ "$name" == initial-position ]]; then printf '0123456abcD' > "$work/fixtures/a"; fi
