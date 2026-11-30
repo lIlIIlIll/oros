@@ -16,6 +16,9 @@ import oros.time.*
 const AF_UNIX: Int32 = 1
 const SOCK_STREAM: Int32 = 1
 
+const LinuxEagain: Int64 = 11
+const LinuxEpipe: Int32 = 32
+const LinuxEconnreset: Int32 = 104
 foreign {
     func socketpair(domain: Int32, kind: Int32, protocol: Int32, fds: CPointer<Int32>): Int32
     func write(fd: Int32, buffer: CPointer<UInt8>, count: Int64): Int64
@@ -25,12 +28,15 @@ foreign {
     func ol_test_fd_is_open(fd: Int32): Int32
     func ol_test_tcp_pair(fds: CPointer<Int32>, send_buffer: Int32): Int32
     func ol_test_tcp_read_exact(fd: Int32, buffer: CPointer<UInt8>, count: Int64): Int32
+    func ol_test_tcp_fill_send_buffer(fd: Int32): Int64
+    func ol_test_tcp_abort_peer(fd: Int32): Int32
     func ol_test_tcp_expect_eof(fd: Int32): Int32
     func ol_test_pipe(fds: CPointer<Int32>): Int32
     func ol_test_write_barrier_arm(): Int32
     func ol_test_write_barrier_wait(timeout_ms: Int32): Int32
     func ol_test_write_barrier_bytes(): Int64
     func ol_test_write_barrier_resume(): Int32
+    func ol_test_write_zero_arm(): Int32
     func ol_test_stream_read_barrier_arm(): Int32
     func ol_test_stream_read_barrier_wait(timeout_ms: Int32): Int32
     func ol_test_stream_read_barrier_bytes(): Int64
@@ -143,6 +149,11 @@ class TcpStreamPair {
             unsafe { close(peer); () }
             peerClosed = true
         }
+    }
+    func abortPeer(): Int32 {
+        let result = unsafe { ol_test_tcp_abort_peer(peer) }
+        if (result == 0) { peerClosed = true }
+        result
     }
 }
 
@@ -650,6 +661,99 @@ func streamWriteStopPartial(clock: Clock): Unit {
 }
 
 /*
+ * A forced non-empty native zero result is WriteZero(0), not EOF or success;
+ * a following write proves the stream remains usable.
+ */
+func streamWriteZero(clock: Clock): Unit {
+    let pair = StreamPair()
+    let engine = LinuxStreamEngine(clock: clock)
+    let views = engine.adopt(pair.local, streamCapabilities(true))
+    let writer = views.async.writer.getOrThrow()
+    let rejected: Array<Byte> = [0x78]
+    let arm = unsafe { ol_test_write_zero_arm() }
+    let failure = spawnScoped {
+        let operation = writer.write(ByteView(rejected), options: IOOptions())
+        try {
+            operation.await()
+            Option<IOException>.None
+        } catch (e: IOException) {
+            Some(e)
+        }
+    }.await()
+    let next: Array<Byte> = [0x7a]
+    let nextCount = spawnScoped {
+        writer.write(ByteView(next), options: IOOptions()).await()
+    }.await()
+    let peer = pair.peerRead(1)
+
+    spawnScoped { views.direct.close() }.await()
+    engine.shutdown()
+    pair.closePeer()
+
+    let kind = if (let Some(e) <- failure) { e.kind } else { Int32(0) }
+    let transferred = if (let Some(e) <- failure) { e.transferred } else { -1 }
+    let native = if (let Some(e) <- failure) { e.nativeStatus } else { Int32(-1) }
+    require(arm == 0 && kind == IOErrorKind.WriteZero && transferred == 0 && native == 0 &&
+        nextCount == 1 && peer == "z",
+        "SR-WRITE: a non-empty native zero result was not WriteZero(0) or changed the next write")
+    println("[stream] write-zero injected=true kind=write-zero transferred=${transferred} native=${native} recovered=true peer=${peer}")
+}
+
+/*
+ * Fill a real TCP send queue, hold the write at its first EAGAIN, then reset the
+ * peer. EAGAIN must leave the operation pending; the terminal errno carries no
+ * invented byte progress.
+ */
+func streamWriteBackpressureError(clock: Clock): Unit {
+    let pair = TcpStreamPair()
+    let buffered = unsafe { ol_test_tcp_fill_send_buffer(pair.local) }
+    let engine = LinuxStreamEngine(clock: clock)
+    let views = engine.adopt(pair.local, streamCapabilities(true))
+    let writer = views.async.writer.getOrThrow()
+    let payload: Array<Byte> = [0x74]
+    let armed = unsafe { ol_test_write_barrier_arm() }
+    let operationSlot = Array<Option<Operation<Int64>>>(1, repeat: None)
+    let pendingTask = spawnScoped {
+        let operation = writer.write(ByteView(payload), options: IOOptions())
+        operationSlot[0] = Some(operation)
+        try {
+            operation.await()
+            Option<IOException>.None
+        } catch (e: IOException) {
+            Some(e)
+        }
+    }
+
+    let reached = unsafe { ol_test_write_barrier_wait(5000) }
+    let eagain = unsafe { ol_test_write_barrier_bytes() } == -LinuxEagain
+    let pending = match (operationSlot[0]) {
+        case Some(operation) => !operation.isCompleted
+        case None => false
+    }
+    let reset = pair.abortPeer()
+    if (reset != 0) { pair.closePeer() }
+    let resumed = unsafe { ol_test_write_barrier_resume() }
+    let failure = pendingTask.await()
+
+    spawnScoped { views.direct.close() }.await()
+    engine.shutdown()
+    pair.closePeer()
+
+    let transferred = if (let Some(e) <- failure) { e.transferred } else { -1 }
+    let native = if (let Some(e) <- failure) { e.nativeStatus } else { Int32(0) }
+    let terminalError = if (let Some(e) <- failure) {
+        e.kind == IOErrorKind.Other && e.transferred == 0 &&
+            (e.nativeStatus == LinuxEpipe || e.nativeStatus == LinuxEconnreset)
+    } else {
+        false
+    }
+    require(buffered > 0 && armed == 0 && reached == 1 && eagain && pending &&
+        reset == 0 && resumed == 0 && terminalError,
+        "SR-WRITE: TCP backpressure did not remain pending through EAGAIN and report the reset without progress")
+    println("[stream] write-backpressure buffered=${buffered} eagain=${eagain} pending=${pending} reset=${reset == 0} error=${terminalError} transferred=${transferred} native=${native}")
+}
+
+/*
  * SR-HALF: ending the write direction leaves the read direction live, and the
  * peer observes EOF rather than a closed endpoint.
  */
@@ -954,6 +1058,12 @@ func runStreamScenarios(scenario: String, clock: ManualClock): Bool {
             true
         case "stream-write-stop-partial" =>
             streamWriteStopPartial(clock)
+            true
+        case "stream-write-zero" =>
+            streamWriteZero(clock)
+            true
+        case "stream-write-backpressure-error" =>
+            streamWriteBackpressureError(clock)
             true
         case "stream-half-close" =>
             streamHalfClose(clock)

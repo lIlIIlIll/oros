@@ -253,11 +253,13 @@ stream_cases = {
         [('stream-lane', r'^\[stream\] no-prefetch idle-rounds=[1-9]\d*,[1-9]\d* no-request-polls=0 no-request-reads=0 read-1=100:2:2 poll-1=100:2:[1-9]\d* read-2=101:2:2 poll-2=101:2:[1-9]\d*$')],
         'After each peer prefix is available with no read request, an observed idle poll interval has no read registration or business syscall. Separate two-byte request generations then register and read exactly their own prefix.'),
     'SR-WRITE': (
-        ['stream-write-progress', 'stream-write-stop-partial', 'pipe-lane'],
+        ['stream-write-progress', 'stream-write-stop-partial', 'stream-write-zero', 'stream-write-backpressure-error', 'pipe-lane'],
         [('stream-write-progress', r'^\[stream\] write-progress accepted=3 peer-prefix=xyz$'),
          ('stream-write-stop-partial', r'^\[stream\] write-stop-partial tcp=true accepted=[1-9]\d* transferred=[1-9]\d* cancelled=true subview=xyz tail=none$'),
+         ('stream-write-zero', r'^\[stream\] write-zero injected=true kind=write-zero transferred=0 native=0 recovered=true peer=z$'),
+         ('stream-write-backpressure-error', r'^\[stream\] write-backpressure buffered=[1-9]\d* eagain=true pending=true reset=true error=true transferred=0 native=(32|104)$'),
          ('pipe-lane', r'^ok   partial write 0 < \d+ < \d+ \(PIPE_BUF=\d+\)$')],
-        'Full AF_UNIX write, real loopback TCP subview bounds, a barrier-ordered TCP short send yielding Cancelled(k) with exactly the peer prefix, and real Linux pipe short-write evidence. Zero-write and backpressure-error classes remain outside this row.'),
+        'Full AF_UNIX write, real loopback TCP subview bounds, a barrier-ordered TCP short send yielding Cancelled(k) with exactly the peer prefix, instrumented non-empty zero-write mapping to WriteZero(0), a real full TCP send queue that stays pending at EAGAIN and reports reset errno with zero progress, and real Linux pipe short-write evidence.'),
     'SR-HALF': (
         ['stream-half-close', 'tcp-lane', 'pipe-lane'],
         [('stream-half-close', r'^\[stream\] half-close write-finished read-live peer-eof$'),

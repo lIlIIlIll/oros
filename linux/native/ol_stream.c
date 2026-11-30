@@ -579,8 +579,8 @@ int ol_test_exit_barrier_resume(void *engine)
     return rc;
 }
 /*
- * Pauses one real positive write result before request settlement. The
- * instrumented consumer uses this only to order a stop against that result.
+ * Test-only barrier for a positive result before settlement or EAGAIN before
+ * permit retirement, ordering a stop/reset against the real syscall outcome.
  */
 static pthread_mutex_t g_write_barrier_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_write_barrier_cv = PTHREAD_COND_INITIALIZER;
@@ -588,6 +588,32 @@ static int g_write_barrier_armed;
 static int g_write_barrier_reached;
 static int g_write_barrier_resumed;
 static int64_t g_write_barrier_bytes;
+static pthread_mutex_t g_write_zero_mu = PTHREAD_MUTEX_INITIALIZER;
+static int g_write_zero_armed;
+static int ol_test_write_zero_take(void)
+{
+    int armed;
+
+    pthread_mutex_lock(&g_write_zero_mu);
+    armed = g_write_zero_armed;
+    g_write_zero_armed = 0;
+    pthread_mutex_unlock(&g_write_zero_mu);
+    return armed;
+}
+
+int ol_test_write_zero_arm(void)
+{
+    int rc = 0;
+
+    pthread_mutex_lock(&g_write_zero_mu);
+    if (g_write_zero_armed) {
+        rc = -EBUSY;
+    } else {
+        g_write_zero_armed = 1;
+    }
+    pthread_mutex_unlock(&g_write_zero_mu);
+    return rc;
+}
 static pthread_mutex_t g_stream_shutdown_probe_mu = PTHREAD_MUTEX_INITIALIZER;
 static int32_t g_stream_shutdown_probe_calls;
 static pthread_mutex_t g_stream_read_barrier_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -1986,6 +2012,11 @@ static int ol_stream_write_once(struct ol_sreq *r)
         ol_sreq_finish(r, -EBADF, 0);
         return 1;
     }
+#ifdef OL_TEST_PROBES
+    if (ol_test_write_zero_take()) {
+        n = 0;
+    } else
+#endif
     if (is_socket) {
         /* MSG_NOSIGNAL: a peer reset is an error, never a process signal. */
         n = send(fd, r->buf, (size_t)r->size, MSG_NOSIGNAL);
@@ -2005,6 +2036,9 @@ static int ol_stream_write_once(struct ol_sreq *r)
         return 1;
     }
     if (errno == EAGAIN || errno == EWOULDBLOCK) {
+#ifdef OL_TEST_PROBES
+        ol_test_write_barrier_pause(-EAGAIN);
+#endif
         ol_sreq_unclaim(r);
         return 0;
     }
@@ -2802,6 +2836,46 @@ fail:
         close(peer);
     }
     return rc;
+}
+
+int64_t ol_test_tcp_fill_send_buffer(int fd)
+{
+    uint8_t bytes[16384];
+    int64_t total = 0;
+    const int64_t limit = INT64_C(64) * 1024 * 1024;
+
+    if (fd < 0) {
+        return -EINVAL;
+    }
+    memset(bytes, 0x61, sizeof(bytes));
+    while (total < limit) {
+        ssize_t n = send(fd, bytes, sizeof(bytes), MSG_NOSIGNAL);
+        if (n > 0) {
+            total += (int64_t)n;
+        } else if (n == 0) {
+            return -EIO;
+        } else if (errno == EINTR) {
+            continue;
+        } else if (errno == EAGAIN || errno == EWOULDBLOCK) {
+            return total;
+        } else {
+            return -errno;
+        }
+    }
+    return -ENOBUFS;
+}
+
+int ol_test_tcp_abort_peer(int fd)
+{
+    struct linger reset = {1, 0};
+
+    if (fd < 0) {
+        return -EINVAL;
+    }
+    if (setsockopt(fd, SOL_SOCKET, SO_LINGER, &reset, sizeof(reset)) != 0) {
+        return -errno;
+    }
+    return close(fd) == 0 ? 0 : -errno;
 }
 
 int ol_test_tcp_read_exact(int fd, unsigned char *buffer, int64_t count)

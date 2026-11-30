@@ -69,11 +69,15 @@ int ol_test_tcp_accept(int listen_fd);
 int ol_test_tcp_connect(int port);
 /* Creates a loopback TCP pair; client SO_SNDBUF is limited and peer is blocking. */
 int ol_test_tcp_pair(int fds[2], int send_buffer);
+int64_t ol_test_tcp_fill_send_buffer(int fd);
+/* Closes the peer with SO_LINGER reset semantics. */
+int ol_test_tcp_abort_peer(int fd);
 /* Reads exactly count bytes, retrying interruption; returns 0 or negative errno. */
 int ol_test_tcp_read_exact(int fd, unsigned char *buffer, int64_t count);
 /* Returns 1 for EOF, 0 for an extra byte, or negative errno. */
 int ol_test_tcp_expect_eof(int fd);
-/* Pauses one positive write result before native request settlement. */
+int ol_test_write_zero_arm(void);
+/* Pauses a positive result before settlement or EAGAIN before permit retirement. */
 int ol_test_write_barrier_arm(void);
 int ol_test_write_barrier_wait(int timeout_ms);
 int64_t ol_test_write_barrier_bytes(void);
