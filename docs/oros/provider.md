@@ -409,10 +409,13 @@ Async 经 `await` 观察已接纳请求的原异常，Direct 在调用点抛出�
 | `result` | 必须与 `OperationKind` 的期望形状匹配；失败分支的 kind 与最终进度自洽 |
 | `transferred` | 本次请求的最终精确字节量；读写（含失败）须在 `0..payloadBytes` 内。不可得时按协议故障处理，不填占位值 |
 | `retired` | 为 false 时 host 拒绝发布并视为 provider 违约 |
-| `causes` | 只用于 `Error(kind)`，按发生顺序保留本层观察到的原因；成功或传递原异常时为空 |
+| `causes` | 按发生顺序保留本层观察到的原因；std `Error(kind)` 与流普通 I/O 失败的首因-后到模型都用它（见下方工厂与 §5.1）；成功或传递原异常时为空 |
 
 `causes` 的进度不参与累计：`transferred` 已经是本次调用的最终精确量，把 `causes` 内的进度再加一遍会造成重复计数。
 这一约束与[同步错误规范](../oros-io/interfaces.md#4-错误模型)的“进度只计一次”同源。
+
+`causes` 有两种合规来源，不互相替代：std `Error(kind)` 的包装，以及流普通 I/O 失败的首因-后到模型
+（下方工厂与 §5.1）。文件 lane 保持自己的既有表示，不因这条而改用后者。
 
 **流普通 I/O 失败的跨包载体。** `Completion` 提供以下工厂，用于读、写及 `ShutdownWrite`：
 

@@ -92,7 +92,7 @@ bash validate.sh "$work/evidence2"
 python3 matrix.py "$work/evidence2"
 ```
 
-`validate_packaging.sh` 覆盖 14 项独立消费；`validate.sh` 覆盖 86 个场景；矩阵当前为 35 `pass` + M20 `partial`（该窗口固定方式随 `E-P0-008` 一并变化）。两者都不产生新源码版本的结论——摘要必须与 [PROGRESS.md](../../PROGRESS.md) 记录的 `sources.sha256` 一致，否则结论属于旧树。
+`validate_packaging.sh` 覆盖 14 项独立消费；`validate.sh` 覆盖 86 个场景；矩阵当前为 41 `pass` + M20 `partial`（该窗口固定方式随 `E-P0-008` 一并变化）。两者都不产生新源码版本的结论——摘要必须与 [PROGRESS.md](../../PROGRESS.md) 记录的 `sources.sha256` 一致，否则结论属于旧树。
 
 ## 5. 声明措辞
 

@@ -1571,37 +1571,26 @@ int ol_test_pipe_buf(void) { return PIPE_BUF; }
 int ol_test_break_wake(void *engine)
 {
     struct ol_stream_engine *e = engine;
-    int fd;
-
-    if (e == NULL) {
-        return -EINVAL;
-    }
     int write_fd;
 
     if (e == NULL) {
         return -EINVAL;
     }
+    /*
+     * Only the write end goes away. Closing the read end as well would race the
+     * poll thread, which reads `wake_pipe[0]` outside the engine lock: the
+     * descriptor could be closed while `poll` still holds the number. Removing
+     * the writer is enough to make every wake fail deterministically, and the
+     * reader stays valid until `release`, where nothing else can be polling it.
+     */
     pthread_mutex_lock(&e->mu);
-    fd = e->wake_pipe[0];
     write_fd = e->wake_pipe[1];
-    e->wake_pipe[0] = -1;
     e->wake_pipe[1] = -1;
     pthread_mutex_unlock(&e->mu);
-    if (fd < 0 && write_fd < 0) {
+    if (write_fd < 0) {
         return -EALREADY;
     }
-    /*
-     * Both ends go away. Closing only the read end leaves a window where the
-     * next send still succeeds, because the kernel has not yet observed the
-     * peer's closure; a fixture that needs a deterministic wake failure must
-     * not depend on that timing.
-     */
-    if (fd >= 0) {
-        close(fd);
-    }
-    if (write_fd >= 0) {
-        close(write_fd);
-    }
+    close(write_fd);
     return 0;
 }
 

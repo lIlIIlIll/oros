@@ -217,6 +217,25 @@ def trace_ok(n):
     return True
 
 
+# Stream obligations are a separate profile from the file matrix: M1-M36 are
+# the file qualification set and must not absorb stream evidence. Each entry is
+# (scenario, required log line, description); a missing or non-pass scenario
+# fails the row, so a reverted run turns the matrix red.
+stream_cases = {
+    'SR-BIND': ('stream-bind', r'^\[stream\] bind profiles=3 refused=7 attach-on-refusal=0 one-binding-one-resource$',
+                'Stream profiles are matched exactly and illegal declarations are refused before attach.'),
+    'SR-EOF': ('stream-read-eof', r'^\[stream\] read-eof prefix=2 eof=0 empty-not-decided$',
+               'An empty socket does not decide a read; a prefix decides it; a real close is a zero read.'),
+    'SR-WRITE': ('stream-write-progress', r'^\[stream\] write-progress accepted=3 peer-prefix=xyz$',
+                 'A write reports the accepted prefix and the peer receives exactly those bytes.'),
+    'SR-HALF': ('stream-half-close', r'^\[stream\] half-close write-finished read-live peer-eof$',
+                'Half-close ends the write direction only; the read direction survives and the peer sees EOF.'),
+    'SR-CLOSE': ('stream-close-join', r'^\[stream\] close once repeat=noop later=Closed$',
+                 'Close releases once, a repeated close is a no-op, and a later call reports Closed.'),
+    'SR-EXIT': ('exit-lane', r'^EXIT PROBE PASS$',
+                'Quiescent, joined and destroyable are separate observable stages; release is refused until confirmed.'),
+}
+
 rows = []
 with (root / 'matrix.tsv').open('w') as destination:
     out = csv.writer(destination, delimiter='\t', lineterminator='\n')
@@ -241,6 +260,16 @@ with (root / 'matrix.tsv').open('w') as destination:
         logs = ','.join(runs[name]['log'] for name in names)
         out.writerow((f'M{number}', status, logs, detail))
         rows.append(status)
+    for name, (scenario, pattern, description) in stream_cases.items():
+        run = runs.get(scenario)
+        if run is None:
+            out.writerow((name, 'unexecuted', '', 'The scenario did not run.'))
+            rows.append('unexecuted')
+            continue
+        ok = run['status'] == 'pass' and count(scenario, pattern) == 1
+        out.writerow((name, 'pass' if ok else 'fail', run['log'],
+                      description if ok else 'The scenario ran but its expected event is missing.'))
+        rows.append('pass' if ok else 'fail')
 for status in ('pass', 'partial', 'unexecuted', 'fail'):
     print(f'Matrix {status}: {rows.count(status)}')
 sys.exit(1 if 'fail' in rows else 3 if any(s != 'pass' for s in rows) else 0)
