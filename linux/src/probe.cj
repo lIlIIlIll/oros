@@ -54,6 +54,7 @@ public class LinuxProbe {
     private var authorityFailure: Option<Error> = None
     private var completionAllocationFailure: Option<Exception> = None
     private var completionAllocationBlocked = false
+    private var completionAllocationCheckCount: Int64 = 0
     private var admissionStopped = false
 
     public init(invalidAuthentication!: Bool = false, initialPosition!: Int64 = 0, escapeInvoke!: Bool = false,
@@ -88,6 +89,14 @@ public class LinuxProbe {
         }
     }
 
+    /* Refuses every later completion-storage reservation until cleared. */
+    public func refuseFutureCompletionAllocations(error: Exception): Unit {
+        synchronized(gate) {
+            completionAllocationFailure = Some(error)
+            completionAllocationBlocked = true
+        }
+    }
+
     public func failCompletionAllocationAfterNativeFailure(error: Exception): Unit {
         synchronized(gate) { completionAllocationFailure = Some(error) }
     }
@@ -98,9 +107,14 @@ public class LinuxProbe {
 
     func checkCompletionAllocation(): Unit {
         let failure = synchronized(gate) {
+            completionAllocationCheckCount++
             if (completionAllocationBlocked) { completionAllocationFailure } else { Option<Exception>.None }
         }
         if (let Some(error) <- failure) { throw error }
+    }
+
+    public prop completionAllocationChecks: Int64 {
+        get() { synchronized(gate) { completionAllocationCheckCount } }
     }
 
     public func clearCompletionAllocationFailure(): Unit {

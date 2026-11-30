@@ -123,6 +123,46 @@ func mixedExit(filePath: String, clock: Clock): Unit {
     println("[stream] mixed-exit concurrent-shutdown both-joined inflight=Closed")
 }
 
+/*
+ * SR-CLOSE-RESERVE: actual Linux file and stream bindings share the combined
+ * host. Refuse future completion storage after assembly, prove the refusal on
+ * a fresh request, then require shutdown to close and join without another
+ * reservation.
+ */
+func mixedShutdownStorageRefusal(filePath: String, clock: Clock): Unit {
+    let pair = StreamPair()
+    let probe = LinuxProbe()
+    let combined = LinuxCombined(EngineLimits(16384, 4, 2), 4096, 8192, clock: clock, probe: Some(probe))
+    let file = combined.openFile(filePath)
+    let stream = combined.adoptStream(pair.local, mixedCapabilities(true))
+    let beforeRefusal = probe.completionAllocationChecks
+    let denied = IllegalStateException("combined shutdown completion storage refusal")
+    probe.refuseFutureCompletionAllocations(denied)
+    let empty = Array<Byte>(0, repeat: 0)
+    let refusalObserved = spawnScoped {
+        try {
+            file.async.read(empty)
+            false
+        } catch (error: IllegalStateException) {
+            refEq(error, denied)
+        }
+    }.await()
+    let afterRefusal = probe.completionAllocationChecks
+
+    combined.shutdown()
+    combined.shutdown()
+
+    let afterShutdown = probe.completionAllocationChecks
+    let fileClosed = file.direct.isClosed()
+    let streamClosed = stream.direct.isClosed()
+    let stopped = combined.isStopped
+    pair.closePeer()
+    println("[stream] mixed-shutdown-storage-refusal refusal=${refusalObserved} prepare-before=${beforeRefusal} prepare-after-refusal=${afterRefusal} prepare-after-shutdown=${afterShutdown} file-closed=${fileClosed} stream-closed=${streamClosed} stopped=${stopped}")
+    require(beforeRefusal > 0 && refusalObserved && afterRefusal > beforeRefusal &&
+        afterShutdown == afterRefusal && fileClosed && streamClosed && stopped,
+        "SR-CLOSE-RESERVE: real mixed LinuxCombined shutdown allocated completion storage or failed to close and join")
+}
+
 func runMixedScenarios(scenario: String, filePath: String, clock: Clock): Bool {
     match (scenario) {
         case "stream-mixed-credit" =>
@@ -133,6 +173,9 @@ func runMixedScenarios(scenario: String, filePath: String, clock: Clock): Bool {
             true
         case "stream-mixed-exit" =>
             mixedExit(filePath, clock)
+            true
+        case "stream-mixed-shutdown-storage-refusal" =>
+            mixedShutdownStorageRefusal(filePath, clock)
             true
         case _ => false
     }

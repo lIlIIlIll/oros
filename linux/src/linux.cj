@@ -214,9 +214,10 @@ public class LinuxEngine {
         this.host = host
         this.bin = CapabilitySet(CapabilitySet.FileOperations, maxPayloadBytes, nativeBytes)
         this.probe = probe
-        this.openedViews = Array<Option<FileViews>>(0, repeat: None)
-        this.openedHandles = Array<Option<CPointer<Unit>>>(0, repeat: None)
-        this.openedReserved = Array<Bool>(0, repeat: false)
+        let slots = if (probe.isSome()) { LinuxEngine.RegistrySlots } else { 0 }
+        this.openedViews = Array<Option<FileViews>>(slots, repeat: None)
+        this.openedHandles = Array<Option<CPointer<Unit>>>(slots, repeat: None)
+        this.openedReserved = Array<Bool>(slots, repeat: false)
         this.allocationFailure = IllegalStateException("Native request allocation failed")
         (this.handle, this.socket) = LinuxEngine.startNative(probe)
         this.end = Some(spawn { dispatchLoop() })
