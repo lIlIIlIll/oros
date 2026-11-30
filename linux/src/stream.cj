@@ -228,12 +228,6 @@ public class LinuxStreamEngine {
         let status = unsafe { ol_stream_request_status(record) }
         let count = unsafe { ol_stream_request_count(record) }
         if (count < 0 || count > job.size) { throw IllegalStateException("Invalid stream completion count") }
-        if (let Some(destination) <- job.destination) {
-            unsafe {
-                let source = ol_stream_request_buffer(record)
-                for (i in 0..count) { destination[i] = source.read(i) }
-            }
-        }
         /*
          * Read this generation's sealed causes before the ack retires the
          * request, then validate them: child progress must be non-negative and
@@ -272,6 +266,12 @@ public class LinuxStreamEngine {
         }
         let firstNative = unsafe { ol_stream_request_first_native(record) }
         unsafe { ol_stream_ack(native, record) }
+        if (let Some(destination) <- job.destination) {
+            unsafe {
+                let source = ol_stream_request_buffer(record)
+                for (i in 0..count) { destination[i] = source.read(i) }
+            }
+        }
         let completion = if (laterCount == 0) {
             Completion(status, transferred: count, value: count)
         } else if (laterCount == 1) {

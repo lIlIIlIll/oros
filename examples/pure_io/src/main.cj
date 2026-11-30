@@ -1,23 +1,32 @@
 package oros_pure_io_example
 
 import oros.bytes.ByteView
-import oros.io.BufferedWriter
+import oros.io.{BufferedWriter, Writer}
+import std.core.Resource
 
-private class Sink {
+private class Sink <: Writer & Resource {
     let output = Array<Byte>(3, repeat: 0)
     var cursor: Int64 = 0
     var closes: Int64 = 0
+    private var closed = false
 
-    func write(view: ByteView): Int64 {
+    public func write(view: ByteView): Int64 {
         for (i in 0..view.size) { output[cursor + i] = view[i] }
         cursor += view.size
         view.size
+    }
+
+    public func isClosed(): Bool { closed }
+
+    public func close(): Unit {
+        closes++
+        closed = true
     }
 }
 
 main() {
     let sink = Sink()
-    let writer = BufferedWriter({ view => sink.write(view) }, { => () }, { => sink.closes++ }, capacity: 2)
+    let writer = BufferedWriter(sink, capacity: 2, leaveOpen: false)
     let input: Array<Byte> = [0x58, 0x61, 0x62, 0x63, 0x59]
     try {
         if (writer.write(ByteView(input).slice(1, 3)) != 3) {

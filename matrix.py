@@ -239,6 +239,19 @@ stream_cases = {
         ['stream-read-eof'],
         [('stream-read-eof', r'^\[stream\] read-eof prefix=2 eof=0 empty-undecided$')],
         'The scoped operation remains publicly incomplete before peer data; a positive two-byte prefix completes it and normal peer close yields zero. readExact shortage and libuv-specific nread are outside this row.'),
+    'SR-READ-RETIRE': (
+        ['stream-read-stop'],
+        [('stream-read-stop', r'^\[stream\] read-stop tcp empty-cancelled=true empty-transferred=0 consumed=2 read-pending=true read-held=XXX ack-pending=true ack-held=XXX cancelled=true transferred=2 result=abX next=c reverse=z fd-open=1$'),
+         ('stream-read-stop', r'^\[stream\] read-stop pipe empty-cancelled=true empty-transferred=0 consumed=2 read-pending=true read-held=XXX ack-pending=true ack-held=XXX cancelled=true transferred=2 result=abX next=c marker=d endpoints-open=1,1$')],
+        'A zero-consumption cancellation leaves the destination untouched. For real TCP and OS-pipe reads, two consumed bytes remain pending and the destination stays XXX both before and after native acknowledgement; stop then publishes Cancelled(2) with abX, the next byte remains readable, and each resource-specific continuation is exercised.'),
+    'SR-COPY': (
+        ['stream-copy-records'],
+        [('stream-copy-records', r'^\[stream\] copy-records first-count=2 first-prefix=true old-key-inject=0,0 same-key-inject=0 fake-pending=true fake-held=true fake-retired=1 fake-acks=3 fake-frees=3 fake-buffer-gets=0 next-count=2 next-prefix=true second-buffer-gets=1 replay-arm=0 barrier-arm=0 replay-reached=1 third-submitted=1 replay-before-pending=true replay-before-held=true replay-before-buffer-gets=0 replay-acks=1 replay-frees=1 replay-after-pending=true replay-after-held=true replay-after-buffer-gets=0 third-count=2 third-prefix=true read-buffer-gets=1 write-count=3 write-prefix=true sentinels-intact=true write-buffer-gets=1$')],
+        'TCP gates the actual old-key and foreign-pointer injection results, retirement counts and untouched live destination. An identical native pointer is replayed and paused before matching while the third read is submitted; both before and after replay it stays pending with XXX and zero buffer access. Then the later exact prefix and TCP subview write are checked.'),
+    'SR-NOPREFETCH': (
+        ['stream-lane'],
+        [('stream-lane', r'^\[stream\] no-prefetch idle-rounds=[1-9]\d*,[1-9]\d* no-request-polls=0 no-request-reads=0 read-1=100:2:2 poll-1=100:2:[1-9]\d* read-2=101:2:2 poll-2=101:2:[1-9]\d*$')],
+        'After each peer prefix is available with no read request, an observed idle poll interval has no read registration or business syscall. Separate two-byte request generations then register and read exactly their own prefix.'),
     'SR-WRITE': (
         ['stream-write-progress', 'stream-write-stop-partial', 'pipe-lane'],
         [('stream-write-progress', r'^\[stream\] write-progress accepted=3 peer-prefix=xyz$'),
@@ -256,14 +269,32 @@ stream_cases = {
          ('pipe-lane', r'^ok   the half-close released the owned write descriptor$')],
         'Managed AF_UNIX plus native TCP and OS-pipe assertions cover half-close and EOF. '
         'Pre-cancel/Busy SR-HALF-STOP behavior is not claimed by this row.'),
+    'SR-HALF-STOP': (
+        ['stream-half-stop'],
+        [('stream-half-stop', r'^\[stream\] half-stop pre-cancel=async,direct busy=async,direct shutdown-calls=1 write=complete peer-eof=1 fd-open=1$')],
+        'Pre-cancelled Async and Direct calls return Cancelled(0) without SHUT_WR; while a positive TCP write is unsettled, both calls return Busy(0) without a native shutdown. The same write then completes exactly, and one later successful half-close yields peer EOF without releasing the descriptor.'),
     'SR-CLOSE': (
         ['stream-close-join'],
         [('stream-close-join', r'^\[stream\] close repeat=noop released-once=true later=Closed$')],
         'The first close frees its descriptor; the test reuses that fd number and proves a repeated close leaves it open, while later I/O reports Closed.'),
+    'SR-CLOSE-RESERVE': (
+        ['stream-close-reserve', 'stream-close-reserve-prepare', 'stream-terminal-registration-failure', 'stream-terminal-worker-rollback', 'stream-terminal-scope-registration-failure'],
+        [('stream-close-reserve', r'^\[stream\] close-reserve wake-failure=original-identity closed=true released-once=true repeat-safe=true$'),
+         ('stream-close-reserve-prepare', r'^\[stream\] close-reserve-prepare fail-at=2,3 same-identity=true,true prepare-count=2,3 attach-count=0,0 caller-release=true,true peer-open=true,true prepared-on-bind=3 terminal-prepare-delta=0 close-count=1 adapter-shutdown=1$'),
+         ('stream-terminal-registration-failure', r'^\[stream\] terminal-registration-failure exception-identity=true error-identity=true forbid-drain=true,true$'),
+         ('stream-terminal-worker-rollback', r'^\[stream\] terminal-worker-rollback attach-identity=true attached=1 adapter-shutdown=0$'),
+         ('stream-terminal-scope-registration-failure', r'^\[stream\] terminal-scope-registration-failure exception=true forbid-drain=true closed=true close-count=1 adapter-shutdown=1$')],
+        'Clock registration failure after commit preserves the original error and releases once; terminal-result storage refusal at either binding-time preparation point preserves caller ownership before attach. Successful shutdown uses the pre-reserved result with zero additional prepare calls. Both Exception and Error timer-registration failures preserve identity and expose forbidsDrain=true before dispatch. A real TaskScope.registerRetirement refusal while its owner is draining is reported as the expected IllegalStateException, forbids drain, and still closes and retires the binding. Each binding prestarts its terminal worker; attach rollback wakes and joins it. Shutdown walks intrusive binding/stop chains, and stop delivery captures linked-list boundaries instead of copying arrays. Per-binding terminal sequence capacity is reserved at assembly and returned on bind rollback; near-exhaustion is not injected. Still partial: TaskScope Error injection and mixed shutdown under allocator refusal are not covered.'),
     'SR-EXIT': (
         ['exit-lane'],
         [('exit-lane', r'^EXIT PROBE PASS checks=30 failures=0 quiescent=1 joined=1 destroyable=1$')],
         'The test-only barrier holds stop after QUIESCENT and before JOINED; the row requires exact stage counts and all 30 checks.'),
+}
+
+stream_partial = {
+    'SR-COPY': ('An instrumented copy-loop count and the complete per-generation enqueue/complete/ack/seal/publication '
+                'chain are not covered.'),
+    'SR-CLOSE-RESERVE': ('Near-exhaustion terminal-sequence injection, TaskScope registration Error injection, and mixed shutdown under allocator refusal are not covered.'),
 }
 
 rows = []
@@ -308,8 +339,12 @@ with (root / 'matrix.tsv').open('w') as destination:
                           'Expected event missing or duplicated in: ' + ', '.join(absent)))
             rows.append('fail')
             continue
-        out.writerow((name, 'pass', ','.join(runs[s]['log'] for s in scenarios), description))
-        rows.append('pass')
+        status = 'partial' if name in stream_partial else 'pass'
+        detail = description
+        if name in stream_partial:
+            detail = f'{detail} Remaining scope: {stream_partial[name]}'
+        out.writerow((name, status, ','.join(runs[s]['log'] for s in scenarios), detail))
+        rows.append(status)
 for status in ('pass', 'partial', 'unexecuted', 'fail'):
     print(f'Matrix {status}: {rows.count(status)}')
 sys.exit(1 if 'fail' in rows else 3 if any(s != 'pass' for s in rows) else 0)

@@ -34,6 +34,8 @@ class FileState {
     let binding: ProviderBinding
     var adapter: Option<AttachedProvider> = None
     var terminal: Option<Admission> = None
+    var reservedTerminal: Option<Admission> = None
+    var terminalCell: Option<Array<Option<Admission>>> = None
     var closeOp: Option<Operation<Unit>> = None
     var abortOp: Option<Operation<Unit>> = None
     var closing = false
@@ -41,6 +43,13 @@ class FileState {
     var aborting = false
     var detached = false
     var invoking: Int64 = 0
+    /* 0=pending attach, 1=committed, 2=rolled back; guarded by engine.gate. */
+    var bindingPhase: Int64 = 0
+    var terminalReady = false
+    var terminalDelivered = false
+    var terminalWorker: Option<Future<Unit>> = None
+    var terminalWorkerCounted = false
+    var shutdownNext: Option<FileState> = None
 
     init(engine: ProviderEngine, identity: Int64, capabilities: CapabilitySet, binding: ProviderBinding,
         kind: ResourceKind) {
@@ -54,6 +63,7 @@ class FileState {
             case _ => false
         }
         this.slots = Array<Option<Admission>>(if (duplex) { 2 } else { 1 }, repeat: None)
+        this.terminalCell = Some(Array<Option<Admission>>(1, repeat: None))
     }
 
     /* Which ordinary slot a request occupies. File and single-direction ends use 0. */
@@ -182,11 +192,18 @@ public class ProviderEngine {
     private let limits: EngineLimits
     private let clock: Clock
     private let storage: CompletionStorage
+    private let settledSuccess: Operation<Unit>
     private let bindings = ArrayList<FileState>()
     private var pendingBinds: Int64 = 0
+    private var terminalWorkers: Int64 = 0
+    private var shutdownStopHead: Option<Admission> = None
+    private var shutdownStopTail: Option<Admission> = None
+    private var shutdownBindingHead: Option<FileState> = None
+    private var shutdownBindingTail: Option<FileState> = None
     private var ordinaryBytes: Int64 = 0
     private var ordinaryCount: Int64 = 0
     private var next: Int64 = 0
+    private var terminalSequenceReservations: Int64 = 0
     private var stopping = false
     private var stopped = false
     private var admissionStopped = false
@@ -200,6 +217,9 @@ public class ProviderEngine {
         this.limits = limits
         this.clock = clock
         this.storage = storage
+        let ready = Operation<Unit>.reserve({ _ => () }, None, Some({ => storage.prepare() }))
+        ready.finish(Completion(0))
+        this.settledSuccess = ready
     }
 
     public func bindFile(binding: ProviderBinding, capabilities: CapabilitySet): FileViews {
@@ -238,6 +258,33 @@ public class ProviderEngine {
     }
 
     /* The binding transaction shared by both entry points. */
+    /*
+     * Reserve both close results and the terminal admission before attach can
+     * transfer the binding. A storage refusal therefore leaves caller ownership
+     * unchanged and cannot strand a resource without its control path.
+     */
+    private func prepareTerminal(s: FileState): Unit {
+        let cell = s.terminalCell.getOrThrow()
+        let closeOp = Operation<Unit>.reserve({ _ => () }, Some({ =>
+            if (let Some(a) <- cell[0]) { requestStop(a, IOErrorKind.Cancelled) }
+        }), Some({ => storage.prepare() }))
+        let abortOp = Operation<Unit>.reserve({ _ => () }, None, Some({ => storage.prepare() }))
+        let admission = Admission(0, 0, s, { completion =>
+            let reserved = cell[0].getOrThrow()
+            closeOp.finish(closeResult(reserved, completion))
+            let abortResult = match (synchronized(gate) { reserved.decided }) {
+                case Some(setupFailure) => setupFailure
+                case None => completion.forClose(0)
+            }
+            abortOp.finish(abortResult)
+            cell[0] = None
+        }, terminal: true)
+        cell[0] = Some(admission)
+        s.reservedTerminal = Some(admission)
+        s.closeOp = Some(closeOp)
+        s.abortOp = Some(abortOp)
+    }
+
     private func assemble(binding: ProviderBinding, capabilities: CapabilitySet, kind: ResourceKind): FileState {
         let state = FileState(this, newResourceIdentity(), capabilities, binding, kind)
         synchronized(gate) {
@@ -258,26 +305,50 @@ public class ProviderEngine {
                 }
             }
             if (bindings.size + pendingBinds >= limits.maxBindings) { throw IOException(IOErrorKind.Busy, 0) }
-            /* Reserve the binding's identity before any attach can run. */
+            if (next >= Int64.Max - terminalSequenceReservations) {
+                throw IllegalStateException("Admission identity exhausted")
+            }
             attaching.add(binding)
             pendingBinds++
+            reserveTerminalSequence()
         }
+        var committed = false
+        var worker: Option<Future<Unit>> = None
         try {
+            prepareTerminal(state)
+            let started = spawn { terminalWorkerMain(state) }
+            worker = Some(started)
+            synchronized(gate) {
+                state.terminalWorker = Some(started)
+                terminalWorkers++
+                state.terminalWorkerCounted = true
+            }
             let adapter = binding.attach(BindingHost(state))
             state.adapter = Some(adapter)
-            try {
-                synchronized(gate) {
-                    if (stopping || admissionStopped || faulted) { throw IOException(IOErrorKind.Closed, 0) }
-                    bindings.add(state)
-                }
-            } catch (e: Exception) {
-                adapter.shutdown()
-                throw e
-            } catch (e: Error) {
-                adapter.shutdown()
-                throw e
+            synchronized(gate) {
+                if (stopping || admissionStopped || faulted) { throw IOException(IOErrorKind.Closed, 0) }
+                bindings.add(state)
+                committed = true
+                state.bindingPhase = 1
+                gate.notifyAll()
             }
             state
+        } catch (e: Exception) {
+            if (!committed) {
+                rollbackTerminalWorker(state, worker)
+                if (let Some(adapter) <- state.adapter) {
+                    try { adapter.shutdown() } catch (_: Exception) {} catch (_: Error) {}
+                }
+            }
+            throw e
+        } catch (e: Error) {
+            if (!committed) {
+                rollbackTerminalWorker(state, worker)
+                if (let Some(adapter) <- state.adapter) {
+                    try { adapter.shutdown() } catch (_: Exception) {} catch (_: Error) {}
+                }
+            }
+            throw e
         } finally {
             synchronized(gate) {
                 var index: Int64 = 0
@@ -286,6 +357,57 @@ public class ProviderEngine {
                     index++
                 }
                 pendingBinds--
+                if (!committed) { terminalSequenceReservations-- }
+                gate.notifyAll()
+            }
+        }
+    }
+
+    private func rollbackTerminalWorker(s: FileState, worker: Option<Future<Unit>>): Unit {
+        synchronized(gate) {
+            s.bindingPhase = 2
+            gate.notifyAll()
+        }
+        if (let Some(task) <- worker) {
+            try { task.get() } catch (_: Exception) {} catch (_: Error) {}
+        }
+        synchronized(gate) {
+            s.reservedTerminal = None
+            s.terminalCell = None
+            s.closeOp = None
+            s.abortOp = None
+            s.terminalWorker = None
+            s.detached = true
+        }
+    }
+
+    private func terminalWorkerMain(s: FileState): Unit {
+        try {
+            let (run, terminal, first, second) = synchronized(gate) {
+                while (s.bindingPhase == 0) { gate.wait() }
+                if (s.bindingPhase == 2) {
+                    (false, s.terminal, s.slots[0], s.slots[0])
+                } else {
+                    while (!s.terminalReady) { gate.wait() }
+                    (true, s.terminal, s.slots[0], if (s.slots.size > 1) { s.slots[1] } else { s.slots[0] })
+                }
+            }
+            if (run) {
+                let admission = terminal.getOrThrow()
+                if (let Some(request) <- first) { requestStop(request, IOErrorKind.Closed) }
+                if (let Some(request) <- second) { requestStop(request, IOErrorKind.Closed) }
+                synchronized(gate) { while (!idle(s) || s.invoking != 0) { gate.wait() } }
+                dispatch(admission, OperationRequest.Close, 0, Direction.Control, admission.owner)
+                synchronized(gate) { while (!s.terminalDelivered) { gate.wait() } }
+                retireBinding(s)
+            }
+        } finally {
+            synchronized(gate) {
+                if (s.terminalWorkerCounted) {
+                    terminalWorkers--
+                    s.terminalWorkerCounted = false
+                }
+                s.terminalWorker = None
                 gate.notifyAll()
             }
         }
@@ -308,14 +430,32 @@ public class ProviderEngine {
         }
     }
 
+    private func reserveTerminalSequence(): Unit {
+        if (next >= Int64.Max - terminalSequenceReservations) {
+            throw IllegalStateException("Admission identity exhausted")
+        }
+        terminalSequenceReservations++
+    }
+
     private func newSequence(): Int64 {
-        if (next == Int64.Max) { throw IllegalStateException("Admission identity exhausted") }
+        if (next >= Int64.Max - terminalSequenceReservations) {
+            throw IllegalStateException("Admission identity exhausted")
+        }
         next++
         next
     }
 
+    private func newTerminalSequence(): Int64 {
+        if (terminalSequenceReservations <= 0 || next == Int64.Max) {
+            throw IllegalStateException("Terminal admission identity was not reserved")
+        }
+        next++
+        terminalSequenceReservations--
+        next
+    }
+
     private func requestStop(a: Admission, why: Int32): Unit {
-        var targets: Option<Array<StopEntry>> = None
+        var targets: Option<StopDelivery> = None
         synchronized(gate) {
             if (a.settling || a.published || a.decided.isSome() || (a.terminal && a.resource.aborting)) { return }
             if (let Some(authority) <- a.authority) {
@@ -643,7 +783,7 @@ public class ProviderEngine {
         }
         a.deliver(completion)
         retireScope(a)
-        if (a.terminal) { spawn { retireBinding(a.resource) } }
+        if (a.terminal) { releaseTerminalReservation(a.resource) }
     }
 
     /*
@@ -669,7 +809,18 @@ public class ProviderEngine {
         }
         if (let Some(completion) <- sealed) { a.deliver(completion) }
         retireScope(a)
-        if (a.terminal) { spawn { retireBinding(a.resource) } }
+        if (a.terminal) { releaseTerminalReservation(a.resource) }
+    }
+
+    private func releaseTerminalReservation(s: FileState): Unit {
+        synchronized(gate) {
+            s.reservedTerminal = None
+            s.terminalCell = None
+            s.closeOp = None
+            s.abortOp = None
+            s.terminalDelivered = true
+            gate.notifyAll()
+        }
     }
 
     private func retireBinding(s: FileState): Unit {
@@ -697,11 +848,7 @@ public class ProviderEngine {
         let entryStop = admissionStopOf(options)
         var pendingUpgrade: Option<Admission> = None
         let op = synchronized(gate) {
-            if (s.closed) {
-                let ready = Operation<Unit>.reserve({ _ => () }, None, Some({ => storage.prepare() }))
-                ready.finish(Completion(0))
-                return ready
-            }
+            if (s.closed) { return settledSuccess }
             if (s.closing) {
                 if (aborting && !internalClose && !s.aborting) {
                     let a = s.terminal.getOrThrow()
@@ -709,37 +856,29 @@ public class ProviderEngine {
                 }
                 if (s.aborting || aborting) { s.abortOp.getOrThrow() } else { s.closeOp.getOrThrow() }
             } else {
-            let abortOp = Operation<Unit>.reserve({ _ => () }, None, Some({ => storage.prepare() }))
-            let cell = Array<Option<Admission>>(1, repeat: None)
-            let closeOp = Operation<Unit>.reserve({ _ => () }, Some({ =>
-                if (let Some(a) <- cell[0]) { requestStop(a, IOErrorKind.Cancelled) }
-            }), Some({ => storage.prepare() }))
-            let ownerId = if (let Some(current) <- owner) { current.identity } else { 0 }
-            let a = Admission(newSequence(), ownerId, s, { completion =>
-                closeOp.finish(closeResult(cell[0].getOrThrow(), completion))
-                abortOp.finish(completion.forClose(0))
-            }, terminal: true)
-            /*
-             * Capture the verdict here: Close is dispatched on a fresh worker,
-             * where a scope query would report false for an allowed close.
-             */
-            a.suspendable = callerSuspendable
-            a.termination = Some(if (aborting) { TerminationMode.Abort } else { TerminationMode.Close })
-            /*
-             * A canonical abort never drains, and a close whose own options are
-             * already stopped must not drain either — but it still releases.
-             */
-            a.forbidsDrain = aborting || entryStop != 0
-            a.stopNotifier.configure(if (aborting) { TerminationMode.Abort } else { TerminationMode.Close },
-                aborting || entryStop != 0)
-            cell[0] = Some(a)
-            s.closing = true
-            s.aborting = aborting
-            s.closeOp = Some(closeOp)
-            s.abortOp = Some(abortOp)
-            s.terminal = Some(a)
-            created = Some(a)
-            if (aborting) { abortOp } else { closeOp }
+                let cell = s.terminalCell.getOrThrow()
+                let a = s.reservedTerminal.getOrThrow()
+                let ownerId = if (let Some(current) <- owner) { current.identity } else { 0 }
+                a.initializeTerminalIdentity(newTerminalSequence(), ownerId)
+                /*
+                 * Capture the verdict here: Close is dispatched on a fresh worker,
+                 * where a scope query would report false for an allowed close.
+                 */
+                a.suspendable = callerSuspendable
+                a.termination = Some(if (aborting) { TerminationMode.Abort } else { TerminationMode.Close })
+                /*
+                 * A canonical abort never drains, and a close whose own options are
+                 * already stopped must not drain either — but it still releases.
+                 */
+                a.forbidsDrain = aborting || entryStop != 0
+                a.stopNotifier.configure(if (aborting) { TerminationMode.Abort } else { TerminationMode.Close },
+                    aborting || entryStop != 0)
+                cell[0] = Some(a)
+                s.closing = true
+                s.aborting = aborting
+                s.terminal = Some(a)
+                created = Some(a)
+                if (aborting) { s.abortOp.getOrThrow() } else { s.closeOp.getOrThrow() }
             }
         }
         if (let Some(a) <- pendingUpgrade) {
@@ -756,19 +895,38 @@ public class ProviderEngine {
          * only escalates the existing close, which is already registered.
          */
         if (let Some(a) <- created) {
+            var waitForRetirement = false
             if (let Some(current) <- owner) {
                 try { register(a, current, options, aborting: aborting) }
-                catch (e: Exception) { a.decided = Some(Completion(0, raised: Some(e))) }
-                catch (e: Error) { a.decided = Some(Completion(0, raisedError: Some(e))) }
-            }
-            synchronized(gate) { a.admitting = false }
-            spawn {
-                let active = synchronized(gate) { s.slots.clone() }
-                for (entry in active) {
-                    if (let Some(request) <- entry) { requestStop(request, IOErrorKind.Closed) }
+                catch (e: Exception) {
+                    waitForRetirement = synchronized(gate) {
+                        a.forbidsDrain = true
+                        a.stopNotifier.configure(a.termination.getOrThrow(), true)
+                        a.decided = Some(Completion(0, raised: Some(e)))
+                        a.scopeRegistration.isNone()
+                    }
                 }
-                synchronized(gate) { while (!idle(s) || s.invoking != 0) { gate.wait() } }
-                dispatch(a, OperationRequest.Close, 0, Direction.Control, a.owner)
+                catch (e: Error) {
+                    waitForRetirement = synchronized(gate) {
+                        a.forbidsDrain = true
+                        a.stopNotifier.configure(a.termination.getOrThrow(), true)
+                        a.decided = Some(Completion(0, raisedError: Some(e)))
+                        a.scopeRegistration.isNone()
+                    }
+                }
+            }
+            synchronized(gate) {
+                a.admitting = false
+                s.terminalReady = true
+                gate.notifyAll()
+            }
+            if (waitForRetirement) {
+                /*
+                 * Without scope ownership, returning an unsettled Async close
+                 * would orphan cleanup. Wait here but return the committed result
+                 * through the operation, so Direct and Async observe one error.
+                 */
+                try { op.await() } catch (_: Exception) {} catch (_: Error) {}
             }
         }
         op
@@ -791,8 +949,8 @@ public class ProviderEngine {
      * provider callback may re-enter this engine.
      */
     private func upgradeTerminal(a: Admission): Unit {
-        var stopped: Option<Array<StopEntry>> = None
-        var escalated: Option<Array<StopEntry>> = None
+        var stopped: Option<StopDelivery> = None
+        var escalated: Option<StopDelivery> = None
         synchronized(gate) {
             /* A published or settled terminal must not be rewritten. */
             if (a.settling || a.published || a.decided.isSome()) { return }
@@ -820,28 +978,70 @@ public class ProviderEngine {
     }
 
     public func shutdown(): Unit {
-        let targets = synchronized(gate) {
+        let shouldStart = synchronized(gate) {
             if (stopping) {
                 while (!stopped) { gate.wait() }
-                return
-            }
-            stopping = true
-            let live = ArrayList<Admission>()
-            for (s in bindings) {
-                for (entry in s.slots) {
-                    if (let Some(active) <- entry) { live.add(active) }
+                false
+            } else {
+                stopping = true
+                for (s in bindings) {
+                    s.shutdownNext = None
+                    if (let Some(tail) <- shutdownBindingTail) {
+                        tail.shutdownNext = Some(s)
+                    } else {
+                        shutdownBindingHead = Some(s)
+                    }
+                    shutdownBindingTail = Some(s)
+                    for (entry in s.slots) {
+                        if (let Some(active) <- entry) {
+                            active.shutdownNext = None
+                            if (let Some(tail) <- shutdownStopTail) {
+                                tail.shutdownNext = Some(active)
+                            } else {
+                                shutdownStopHead = Some(active)
+                            }
+                            shutdownStopTail = Some(active)
+                        }
+                    }
                 }
+                gate.notifyAll()
+                true
             }
-            live
         }
-        for (a in targets) { requestStop(a, IOErrorKind.Closed) }
-        let resources = synchronized(gate) {
-            while (pendingBinds > 0) { gate.wait() }
-            bindings.toArray()
+        if (!shouldStart) { return }
+
+        while (true) {
+            let active = synchronized(gate) {
+                let next = shutdownStopHead
+                if (let Some(current) <- next) {
+                    shutdownStopHead = current.shutdownNext
+                    current.shutdownNext = None
+                    if (shutdownStopHead.isNone()) { shutdownStopTail = None }
+                }
+                next
+            }
+            if (let Some(current) <- active) { requestStop(current, IOErrorKind.Closed) } else { break }
         }
-        for (s in resources) { terminal(s, IOOptions(), true, internalClose: true) }
+
+        while (true) {
+            let resource = synchronized(gate) {
+                let next = shutdownBindingHead
+                if (let Some(current) <- next) {
+                    shutdownBindingHead = current.shutdownNext
+                    current.shutdownNext = None
+                    if (shutdownBindingHead.isNone()) { shutdownBindingTail = None }
+                }
+                next
+            }
+            if (let Some(current) <- resource) {
+                terminal(current, IOOptions(), true, internalClose: true)
+            } else {
+                break
+            }
+        }
+
         synchronized(gate) {
-            while (bindings.size > 0) { gate.wait() }
+            while (pendingBinds > 0 || bindings.size > 0 || terminalWorkers > 0) { gate.wait() }
             stopped = true
             gate.notifyAll()
         }

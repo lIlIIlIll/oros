@@ -12,6 +12,7 @@ package oros_consumer
 
 import oros.io.*
 import std.sync.Monitor
+import oros.concurrent.*
 import oros.time.Clock
 
 /* Counts what the host did to a binding, without owning any handle. */
@@ -20,22 +21,113 @@ class StreamProbeBinding <: ProviderBinding {
     private var attached: Int64 = 0
     private var shut: Int64 = 0
     private var closed: Int64 = 0
+    private var closeDrainForbidden = false
+    private var attachFailure: Option<Exception> = None
+    private var stopActionValue: Option<() -> Unit> = None
+    private var stopRegistrationContext: Option<StopContext> = None
+    private var stopRegistrationToken: Option<RegistrationToken> = None
+    private var closeFailure: Option<Exception> = None
+    private var closeError: Option<Error> = None
+    private var publishDone = false
 
     public func attach(host: ProviderHost): AttachedProvider {
-        synchronized(gate) { attached++ }
+        let failure = synchronized(gate) {
+            attached++
+            let saved = attachFailure
+            attachFailure = None
+            saved
+        }
+        if (let Some(error) <- failure) { throw error }
         StreamProbeAdapter(host, this)
     }
 
+    func failNextAttach(error: Exception): Unit {
+        synchronized(gate) {
+            require(attachFailure.isNone(), "previous attach failure was not used")
+            attachFailure = Some(error)
+        }
+    }
     func noteShutdown(): Unit { synchronized(gate) { shut++ } }
 
-    func noteClose(): Unit { synchronized(gate) { closed++ } }
+    func noteClose(stop: StopState): Unit {
+        synchronized(gate) {
+            closed++
+            closeDrainForbidden = stop.forbidsDrain
+        }
+    }
 
     prop attachCount: Int64 { get() { synchronized(gate) { attached } } }
 
     prop shutdownCount: Int64 { get() { synchronized(gate) { shut } } }
 
     prop closeCount: Int64 { get() { synchronized(gate) { closed } } }
+
+    prop closeForbidsDrain: Bool { get() { synchronized(gate) { closeDrainForbidden } } }
+    func setStopAction(action: () -> Unit): Unit {
+        synchronized(gate) { stopActionValue = Some(action) }
+    }
+
+    func stopAction(): Option<() -> Unit> { synchronized(gate) { stopActionValue } }
+
+    func rememberStop(context: StopContext, token: RegistrationToken): Unit {
+        synchronized(gate) {
+            stopRegistrationContext = Some(context)
+            stopRegistrationToken = Some(token)
+        }
+    }
+
+    func unregisterStop(): Unit {
+        let (context, token) = synchronized(gate) {
+            let savedContext = stopRegistrationContext
+            let savedToken = stopRegistrationToken
+            stopRegistrationContext = None
+            stopRegistrationToken = None
+            (savedContext, savedToken)
+        }
+        if (let Some(stop) <- context) {
+            if (let Some(registration) <- token) { stop.unregister(registration) }
+        }
+    }
+
+    func noteCloseFailure(error: Exception): Unit { synchronized(gate) { closeFailure = Some(error) } }
+
+    func noteCloseError(error: Error): Unit { synchronized(gate) { closeError = Some(error) } }
+
+    prop terminalCloseFailure: Option<Exception> { get() { synchronized(gate) { closeFailure } } }
+
+    prop terminalCloseError: Option<Error> { get() { synchronized(gate) { closeError } } }
+
+    func publishFinished(): Unit {
+        synchronized(gate) {
+            publishDone = true
+            gate.notifyAll()
+        }
+    }
+
+    func waitForPublish(): Unit {
+        synchronized(gate) { while (!publishDone) { gate.wait() } }
+    }
 }
+
+/* Fails the selected pre-reservation call with one stable exception object. */
+class FailAtCompletionStorage <: CompletionStorage {
+    private let failAt: Int64
+    let failure: Exception
+    private var calls: Int64 = 0
+
+    public init(failAt: Int64, failure: Exception) {
+        this.failAt = failAt
+        this.failure = failure
+    }
+
+    public func prepare(): Unit {
+        calls++
+        if (calls == failAt) { throw failure }
+    }
+
+    prop prepareCount: Int64 { get() { calls } }
+}
+
 
 class StreamProbeAdapter <: AttachedProvider {
     private let host: ProviderHost
@@ -48,11 +140,29 @@ class StreamProbeAdapter <: AttachedProvider {
 
     public func invoke(admitted: AdmittedRequest): Unit {
         match (admitted.request) {
-            case ReadSeq(dst, capacity) => host.publish(admitted.admission, Completion(0, transferred: 0, value: 0), true)
+            case ReadSeq(_, _) =>
+                if (let Some(onStop) <- owner.stopAction()) {
+                    let stop = admitted.context.stop
+                    let token = stop.register({ =>
+                        spawn {
+                            try {
+                                host.publish(admitted.admission,
+                                    Completion(IOErrorKind.Cancelled, transferred: 0), true)
+                            } finally {
+                                owner.unregisterStop()
+                                owner.publishFinished()
+                            }
+                        }
+                        onStop()
+                    })
+                    owner.rememberStop(stop, token)
+                } else {
+                    host.publish(admitted.admission, Completion(0, transferred: 0, value: 0), true)
+                }
             case WriteSeq(src) => host.publish(admitted.admission, Completion(0, transferred: src.size, value: src.size), true)
             case ShutdownWrite => host.publish(admitted.admission, Completion(0, transferred: 0, value: 0), true)
             case Close =>
-                owner.noteClose()
+                owner.noteClose(admitted.context.stop.state())
                 host.publish(admitted.admission, Completion(0, transferred: 0, value: 0), true)
             case _ => throw IllegalStateException("A stream received a non-stream operation")
         }
@@ -165,10 +275,229 @@ func streamBinding(clock: Clock): Unit {
     println("[stream] bind profiles=3 refused=${refused} attach-on-refusal=0")
 }
 
-func runStreamMatrix(scenario: String, clock: Clock): Bool {
+/*
+ * P002/P003, S003/T002: terminal storage must be prepared before attach takes
+ * ownership. Failure at either reserved result leaves the socket with caller.
+ */
+func streamCloseReservePrepare(clock: Clock): Unit {
+    var firstIdentity = false
+    var secondIdentity = false
+    var firstCalls: Int64 = 0
+    var secondCalls: Int64 = 0
+    var firstAttach: Int64 = 0
+    var secondAttach: Int64 = 0
+    var firstReleased = false
+    var secondReleased = false
+    var firstPeerOpen = false
+    var secondPeerOpen = false
+
+    for (failAt in [2, 3]) {
+        let pair = StreamPair()
+        let expected = IllegalStateException("terminal reserve preparation sentinel")
+        let storage = FailAtCompletionStorage(failAt, expected)
+        let engine = ProviderEngine(EngineLimits(16384, 4, 4), clock, storage: storage)
+        let binding = StreamProbeBinding()
+        var bindFailed = false
+        var failurePreserved = false
+        var accepted = false
+        var released = false
+        var peerOpen = false
+        try {
+            try {
+                engine.bindStream(binding, streamCapabilities(CapabilitySet.StreamDuplexOperations))
+                accepted = true
+            } catch (e: Exception) {
+                bindFailed = true
+                failurePreserved = refEq(e, expected)
+            }
+            require(bindFailed && failurePreserved && !accepted,
+                "SR-CLOSE-RESERVE: reserve failure did not preserve its original identity")
+            require(storage.prepareCount == failAt,
+                "SR-CLOSE-RESERVE: terminal result was not prepared before attach")
+            require(binding.attachCount == 0,
+                "SR-CLOSE-RESERVE: failed terminal reserve transferred the binding")
+            require(unsafe { ol_test_fd_is_open(pair.local) } == 1,
+                "SR-CLOSE-RESERVE: caller lost its endpoint before commit")
+            let closeStatus = unsafe { close(pair.local) }
+            released = closeStatus == 0 && unsafe { ol_test_fd_is_open(pair.local) } == 0
+            peerOpen = unsafe { ol_test_fd_is_open(pair.peer) } == 1
+            require(released && peerOpen,
+                "SR-CLOSE-RESERVE: caller did not release only its endpoint")
+            engine.shutdown()
+        } finally {
+            if (unsafe { ol_test_fd_is_open(pair.local) } == 1) { unsafe { close(pair.local); () } }
+            pair.closePeer()
+        }
+        if (failAt == 2) {
+            firstIdentity = failurePreserved
+            firstCalls = storage.prepareCount
+            firstAttach = binding.attachCount
+            firstReleased = released
+            firstPeerOpen = peerOpen
+        } else {
+            secondIdentity = failurePreserved
+            secondCalls = storage.prepareCount
+            secondAttach = binding.attachCount
+            secondReleased = released
+            secondPeerOpen = peerOpen
+        }
+    }
+    let tracking = FailAtCompletionStorage(100, IllegalStateException("unused completion storage sentinel"))
+    let engine = ProviderEngine(EngineLimits(16384, 4, 4), clock, storage: tracking)
+    let binding = StreamProbeBinding()
+    engine.bindStream(binding, streamCapabilities(CapabilitySet.StreamDuplexOperations))
+    let preparedOnBind = tracking.prepareCount
+    require(preparedOnBind == 3, "SR-CLOSE-RESERVE: engine and binding control results were not prepared")
+    engine.shutdown()
+    require(tracking.prepareCount == preparedOnBind,
+        "SR-CLOSE-RESERVE: terminal dispatch prepared new completion storage")
+    require(binding.closeCount == 1 && binding.shutdownCount == 1,
+        "SR-CLOSE-RESERVE: reserved terminal result did not retire its adapter")
+    println("[stream] close-reserve-prepare fail-at=2,3 same-identity=${firstIdentity},${secondIdentity} prepare-count=${firstCalls},${secondCalls} attach-count=${firstAttach},${secondAttach} caller-release=${firstReleased},${secondReleased} peer-open=${firstPeerOpen},${secondPeerOpen} prepared-on-bind=${preparedOnBind} terminal-prepare-delta=0 close-count=${binding.closeCount} adapter-shutdown=${binding.shutdownCount}")
+}
+
+private func streamRegistrationOutOfMemory(): OutOfMemoryError {
+    try {
+        let bytes = Array<Byte>(Int64.Max, repeat: 0).size
+        throw IllegalStateException("Expected terminal-registration Error; allocated ${bytes} bytes")
+    } catch (e: OutOfMemoryError) {
+        e
+    }
+}
+
+private func streamRegistrationExceptionCase(clock: ManualClock, expected: Exception): (Bool, Bool) {
+    let engine = ProviderEngine(EngineLimits(16384, 4, 4), clock)
+    let binding = StreamProbeBinding()
+    let views = engine.bindStream(binding, streamCapabilities(CapabilitySet.StreamDuplexOperations))
+    clock.failNextSchedule(expected)
+    let options = IOOptions(deadline: Some(clock.now() + Duration.second))
+    let preserved = spawnScoped {
+        try {
+            views.async.close(options: options).await()
+            false
+        } catch (e: Exception) {
+            refEq(e, expected)
+        } catch (e: Error) {
+            false
+        }
+    }.await()
+    let forbidsDrain = binding.closeForbidsDrain
+    engine.shutdown()
+    require(preserved, "SR-CLOSE-RESERVE: registration Exception identity changed")
+    require(forbidsDrain, "SR-CLOSE-RESERVE: Exception registration failure allowed provider drain")
+    (preserved, forbidsDrain)
+}
+
+private func streamRegistrationErrorCase(clock: ManualClock, expected: Error): (Bool, Bool) {
+    let engine = ProviderEngine(EngineLimits(16384, 4, 4), clock)
+    let binding = StreamProbeBinding()
+    let views = engine.bindStream(binding, streamCapabilities(CapabilitySet.StreamDuplexOperations))
+    clock.failNextScheduleError(expected)
+    let options = IOOptions(deadline: Some(clock.now() + Duration.second))
+    let preserved = spawnScoped {
+        try {
+            views.async.close(options: options).await()
+            false
+        } catch (e: Exception) {
+            false
+        } catch (e: Error) {
+            refEq(e, expected)
+        }
+    }.await()
+    let forbidsDrain = binding.closeForbidsDrain
+    engine.shutdown()
+    require(preserved, "SR-CLOSE-RESERVE: registration Error identity changed")
+    require(forbidsDrain, "SR-CLOSE-RESERVE: Error registration failure allowed provider drain")
+    (preserved, forbidsDrain)
+}
+
+func streamTerminalRegistrationFailure(clock: ManualClock): Unit {
+    let expectedException = IllegalStateException("terminal registration Exception sentinel")
+    let (exceptionIdentity, exceptionForbidsDrain) =
+        streamRegistrationExceptionCase(clock, expectedException)
+    let expectedError = streamRegistrationOutOfMemory()
+    let (errorIdentity, errorForbidsDrain) = streamRegistrationErrorCase(clock, expectedError)
+    println("[stream] terminal-registration-failure exception-identity=${exceptionIdentity} error-identity=${errorIdentity} forbid-drain=${exceptionForbidsDrain},${errorForbidsDrain}")
+}
+func streamTerminalWorkerRollback(clock: ManualClock): Unit {
+    let engine = ProviderEngine(EngineLimits(16384, 4, 4), clock)
+    let binding = StreamProbeBinding()
+    let expected = IllegalStateException("terminal worker attach rollback sentinel")
+    binding.failNextAttach(expected)
+    let failurePreserved = try {
+        engine.bindStream(binding, streamCapabilities(CapabilitySet.StreamDuplexOperations))
+        false
+    } catch (e: Exception) {
+        refEq(e, expected)
+    }
+    engine.shutdown()
+    require(failurePreserved, "SR-CLOSE-RESERVE: attach rollback changed identity")
+    require(binding.attachCount == 1 && binding.shutdownCount == 0,
+        "SR-CLOSE-RESERVE: failed attach transferred or shut down an adapter")
+    println("[stream] terminal-worker-rollback attach-identity=${failurePreserved} attached=${binding.attachCount} adapter-shutdown=${binding.shutdownCount}")
+}
+
+func streamTerminalScopeRegistrationFailure(clock: ManualClock): Unit {
+    let engine = ProviderEngine(EngineLimits(16384, 4, 4), clock)
+    let binding = StreamProbeBinding()
+    let views = engine.bindStream(binding, streamCapabilities(CapabilitySet.StreamDuplexOperations))
+    let reader = views.async.reader.getOrThrow()
+    let destination = Array<Byte>(1, repeat: 0)
+    binding.setStopAction({ =>
+        try {
+            views.async.close().await()
+        } catch (e: Exception) {
+            binding.noteCloseFailure(e)
+        } catch (e: Error) {
+            binding.noteCloseError(e)
+        }
+    })
+    let readOperation = spawnScoped {
+        reader.read(destination, options: IOOptions())
+    }.await()
+    binding.waitForPublish()
+    let scopeFailure = if (let Some(error) <- binding.terminalCloseFailure) {
+        try {
+            throw error
+        } catch (_: IllegalStateException) {
+            true
+        } catch (_: Exception) {
+            false
+        }
+    } else {
+        false
+    }
+    let closed = views.direct.isClosed()
+    require(closed, "SR-CLOSE-RESERVE: scope registration failure prevented terminal close")
+    engine.shutdown()
+    require(readOperation.isCompleted, "SR-CLOSE-RESERVE: scope-exit read did not retire")
+    require(scopeFailure, "SR-CLOSE-RESERVE: draining scope registration did not fail")
+    require(binding.terminalCloseError.isNone(), "SR-CLOSE-RESERVE: scope close raised an Error")
+    require(binding.closeForbidsDrain, "SR-CLOSE-RESERVE: scope registration failure allowed drain")
+    require(binding.closeCount == 1 && binding.shutdownCount == 1,
+        "SR-CLOSE-RESERVE: scope registration failure stranded terminal cleanup")
+    println("[stream] terminal-scope-registration-failure exception=true forbid-drain=true closed=true close-count=${binding.closeCount} adapter-shutdown=${binding.shutdownCount}")
+}
+
+
+
+
+func runStreamMatrix(scenario: String, clock: ManualClock): Bool {
     match (scenario) {
         case "stream-bind" =>
             streamBinding(clock)
+            true
+        case "stream-close-reserve-prepare" =>
+            streamCloseReservePrepare(clock)
+            true
+        case "stream-terminal-registration-failure" =>
+            streamTerminalRegistrationFailure(clock)
+            true
+        case "stream-terminal-scope-registration-failure" =>
+            streamTerminalScopeRegistrationFailure(clock)
+            true
+        case "stream-terminal-worker-rollback" =>
+            streamTerminalWorkerRollback(clock)
             true
         case _ => false
     }

@@ -54,6 +54,7 @@ public class LinuxProbe {
     private var authorityFailure: Option<Error> = None
     private var completionAllocationFailure: Option<Exception> = None
     private var completionAllocationBlocked = false
+    private var admissionStopped = false
 
     public init(invalidAuthentication!: Bool = false, initialPosition!: Int64 = 0, escapeInvoke!: Bool = false,
         workers!: Int32 = 1) {
@@ -106,6 +107,23 @@ public class LinuxProbe {
         synchronized(gate) {
             completionAllocationBlocked = false
             completionAllocationFailure = None
+        }
+    }
+
+    func markAdmissionStopped(): Unit {
+        synchronized(gate) {
+            admissionStopped = true
+            gate.notifyAll()
+        }
+    }
+
+    func waitAdmissionStopped(): Unit {
+        synchronized(gate) {
+            while (!admissionStopped) {
+                if (!gate.wait(timeout: Duration.second * 5)) {
+                    throw IllegalStateException("Notification disconnect did not stop admission")
+                }
+            }
         }
     }
 

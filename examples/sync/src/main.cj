@@ -28,6 +28,17 @@ func memoryStream(): Unit {
     require(stream.read(Array<Byte>(4, repeat: 0)) == 0, "read on empty stream must be EOF")
     require(stream.write(ByteView("abc")) == 3, "short write")
     require(stream.length == 3 && stream.position == 3, "write did not advance")
+    /* A live peek remains usable across non-mutating queries and snapshots. */
+    stream.seek(SeekFrom.Begin(0))
+    let view = stream.peek()
+    require(view.size == 3, "peek readable length")
+    let viewCopy = MemoryStream()
+    require(viewCopy.write(view) == 3, "peek view copy count")
+    requireBytes(viewCopy.toArray(), [0x61, 0x62, 0x63], "peek view content")
+    requireBytes(stream.toArray(), [0x61, 0x62, 0x63], "stream snapshot")
+    require(viewCopy.write(view) == 3, "toArray invalidated the peek view")
+    requireBytes(viewCopy.toArray(), [0x61, 0x62, 0x63, 0x61, 0x62, 0x63],
+        "peek view changed across a non-mutating snapshot")
 
     stream.seek(SeekFrom.Begin(0))
     let head = Array<Byte>(2, repeat: 0)
@@ -117,6 +128,19 @@ class PrefixFailWriter <: Writer {
         throw IOException(IOErrorKind.Other, "injected", transferred: accept)
     }
 }
+class OneByteWriter <: Writer {
+    private let stream = MemoryStream()
+    var writes: Int64 = 0
+
+    public func write(source: ByteView): Int64 {
+        writes++
+        let count = if (source.size > 0) { 1 } else { 0 }
+        stream.write(source.slice(0, count))
+    }
+
+    func contents(): Array<Byte> { stream.toArray() }
+}
+
 
 func tools(): Unit {
     let exact = Array<Byte>(8, repeat: 0)
@@ -141,6 +165,14 @@ func tools(): Unit {
     let target = MemoryStream()
     require(copy(buffer: Array<Byte>(2, repeat: 0), from: ShortReader(5), to: target) == 5, "copy count")
     require(target.length == 5, "copy content length")
+    let backpressured = OneByteWriter()
+    require(copy(buffer: Array<Byte>(2, repeat: 0), from: BytesReader(ByteView("abcde")),
+        to: backpressured) == 5,
+        "copy did not continue across source blocks and short target writes")
+    require(backpressured.writes == 5, "copy did not drain each short target write before refilling")
+    requireBytes(backpressured.contents(), [0x61, 0x62, 0x63, 0x64, 0x65],
+        "multi-block short writes changed the copied sequence")
+
 
     try {
         copy(buffer: Array<Byte>(4, repeat: 0), from: ShortReader(4), to: PrefixFailWriter(1))

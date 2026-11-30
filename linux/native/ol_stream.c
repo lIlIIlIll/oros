@@ -61,6 +61,7 @@ static void ol_strace(int level, const char *fmt, ...)
 }
 
 struct ol_stream_engine;
+struct ol_stream;
 
 struct ol_sreq {
     struct ol_stream *stream;
@@ -97,8 +98,18 @@ struct ol_sreq {
     int later_kind[2];
     int later_native[2];
     int64_t later_bytes[2];
+#ifdef OL_TEST_PROBES
+    int test_fd;
+    int test_injected;
+    int test_buffer_gets;
+    int test_replayed;
+    int test_ack_count;
+    int test_free_refs;
+#endif
 };
 
+static int ol_sengine_enter(struct ol_stream_engine *e);
+static void ol_sengine_leave(struct ol_stream_engine *e);
 /* Appends one real later cause. Only called before the record is decided. */
 static void ol_sreq_add_later(struct ol_sreq *r, int kind, int native, int64_t bytes);
 
@@ -113,6 +124,12 @@ struct ol_stream {
     int shutdown_status; /* 0 or a negative errno */
     int64_t released_fd; /* the descriptor number released, or -1 */
     int refs;            /* handle reference plus one per bound request */
+#ifdef OL_TEST_PROBES
+    struct ol_stream *test_next;
+    int64_t test_last_ack_key;
+    int64_t test_live_read_key;
+    int64_t test_replay_key;
+#endif
 };
 
 struct ol_stream_engine {
@@ -151,8 +168,342 @@ struct ol_stream_engine {
      */
     int refs;
     int closed;
+#ifdef OL_TEST_PROBES
+    int64_t probe_idle_rounds;
+    int64_t probe_read_poll_rounds;
+    int64_t probe_read_calls;
+    int64_t probe_last_read_key;
+    int64_t probe_last_read_size;
+    int64_t probe_last_poll_key;
+    int64_t probe_last_poll_size;
+#endif
 };
 
+#ifdef OL_TEST_PROBES
+static pthread_mutex_t g_stream_test_registry_mu = PTHREAD_MUTEX_INITIALIZER;
+static struct ol_stream *g_stream_test_streams;
+static pthread_mutex_t g_stream_test_records_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_stream_test_records_cv = PTHREAD_COND_INITIALIZER;
+static int64_t g_stream_test_record_acks;
+static int64_t g_stream_test_record_frees;
+static int64_t g_stream_test_record_buffer_gets;
+static int64_t g_stream_test_last_buffer_fd = -1;
+static int64_t g_stream_test_last_buffer_gets;
+static int64_t g_stream_test_live_read_fd = -1;
+static int64_t g_stream_test_live_read_key = -1;
+static int64_t g_stream_test_submitted_read_fd = -1;
+static int64_t g_stream_test_submitted_read_key = -1;
+static int64_t g_stream_test_replay_acks;
+static int64_t g_stream_test_replay_frees;
+static pthread_mutex_t g_stream_test_replay_barrier_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_stream_test_replay_barrier_cv = PTHREAD_COND_INITIALIZER;
+static int g_stream_test_replay_barrier_armed;
+static int g_stream_test_replay_barrier_reached;
+static int g_stream_test_replay_barrier_resumed;
+
+static void ol_test_stream_register(struct ol_stream *s)
+{
+    pthread_mutex_lock(&g_stream_test_registry_mu);
+    s->test_next = g_stream_test_streams;
+    g_stream_test_streams = s;
+    pthread_mutex_unlock(&g_stream_test_registry_mu);
+}
+
+static void ol_test_stream_unregister(struct ol_stream *s)
+{
+    struct ol_stream **slot;
+
+    pthread_mutex_lock(&g_stream_test_registry_mu);
+    for (slot = &g_stream_test_streams; *slot != NULL; slot = &(*slot)->test_next) {
+        if (*slot == s) {
+            *slot = s->test_next;
+            s->test_next = NULL;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_stream_test_registry_mu);
+}
+
+int64_t ol_test_stream_injected_ack_count(void)
+{
+    int64_t count;
+
+    pthread_mutex_lock(&g_stream_test_records_mu);
+    count = g_stream_test_record_acks;
+    pthread_mutex_unlock(&g_stream_test_records_mu);
+    return count;
+}
+
+int64_t ol_test_stream_injected_free_count(void)
+{
+    int64_t count;
+
+    pthread_mutex_lock(&g_stream_test_records_mu);
+    count = g_stream_test_record_frees;
+    pthread_mutex_unlock(&g_stream_test_records_mu);
+    return count;
+}
+
+int64_t ol_test_stream_injected_buffer_get_count(void)
+{
+    int64_t count;
+
+    pthread_mutex_lock(&g_stream_test_records_mu);
+    count = g_stream_test_record_buffer_gets;
+    pthread_mutex_unlock(&g_stream_test_records_mu);
+    return count;
+}
+
+int ol_test_stream_wait_injected_records(int64_t ack_target, int64_t free_target, int timeout_ms)
+{
+    struct timespec deadline;
+    int rc = 0;
+
+    if (ack_target < 0 || free_target < 0 || timeout_ms < 0) {
+        return -EINVAL;
+    }
+    if (clock_gettime(CLOCK_REALTIME, &deadline) != 0) {
+        return -errno;
+    }
+    deadline.tv_sec += timeout_ms / 1000;
+    deadline.tv_nsec += (long)(timeout_ms % 1000) * 1000000L;
+    if (deadline.tv_nsec >= 1000000000L) {
+        deadline.tv_sec++;
+        deadline.tv_nsec -= 1000000000L;
+    }
+    pthread_mutex_lock(&g_stream_test_records_mu);
+    while ((g_stream_test_record_acks < ack_target || g_stream_test_record_frees < free_target) && rc == 0) {
+        rc = pthread_cond_timedwait(&g_stream_test_records_cv, &g_stream_test_records_mu, &deadline);
+    }
+    int reached = g_stream_test_record_acks >= ack_target && g_stream_test_record_frees >= free_target;
+    pthread_mutex_unlock(&g_stream_test_records_mu);
+    if (rc == ETIMEDOUT) {
+        return reached ? 1 : 0;
+    }
+    return rc == 0 ? reached : -rc;
+}
+
+int64_t ol_test_stream_last_buffer_gets(int fd)
+{
+    int64_t count = -ENOENT;
+
+    pthread_mutex_lock(&g_stream_test_records_mu);
+    if (g_stream_test_last_buffer_fd == fd) {
+        count = g_stream_test_last_buffer_gets;
+    }
+    pthread_mutex_unlock(&g_stream_test_records_mu);
+    return count;
+}
+int ol_test_stream_wait_live_read(int fd, int timeout_ms)
+{
+    struct timespec deadline;
+    int rc = 0;
+
+    if (timeout_ms < 0) {
+        return -EINVAL;
+    }
+    if (clock_gettime(CLOCK_REALTIME, &deadline) != 0) {
+        return -errno;
+    }
+    deadline.tv_sec += timeout_ms / 1000;
+    deadline.tv_nsec += (long)(timeout_ms % 1000) * 1000000L;
+    if (deadline.tv_nsec >= 1000000000L) {
+        deadline.tv_sec++;
+        deadline.tv_nsec -= 1000000000L;
+    }
+    pthread_mutex_lock(&g_stream_test_records_mu);
+    while ((g_stream_test_live_read_fd != fd || g_stream_test_live_read_key < 0 ||
+            g_stream_test_submitted_read_fd != fd ||
+            g_stream_test_submitted_read_key != g_stream_test_live_read_key) && rc == 0) {
+        rc = pthread_cond_timedwait(&g_stream_test_records_cv, &g_stream_test_records_mu, &deadline);
+    }
+    int reached = g_stream_test_live_read_fd == fd && g_stream_test_live_read_key >= 0 &&
+        g_stream_test_submitted_read_fd == fd &&
+        g_stream_test_submitted_read_key == g_stream_test_live_read_key;
+    pthread_mutex_unlock(&g_stream_test_records_mu);
+    if (rc == ETIMEDOUT) {
+        return reached ? 1 : 0;
+    }
+    return rc == 0 ? reached : -rc;
+}
+
+int ol_test_stream_replay_next_read(int fd)
+{
+    struct ol_stream *s;
+    int result = -ENOENT;
+
+    if (fd < 0) {
+        return -EINVAL;
+    }
+    pthread_mutex_lock(&g_stream_test_registry_mu);
+    for (s = g_stream_test_streams; s != NULL; s = s->test_next) {
+        pthread_mutex_lock(&s->mu);
+        if (s->fd == fd) {
+            if (s->closing) {
+                result = -EBADF;
+            } else if (s->test_live_read_key < 0) {
+                result = -EAGAIN;
+            } else {
+                int submitted;
+
+                pthread_mutex_lock(&g_stream_test_records_mu);
+                submitted = g_stream_test_submitted_read_fd == fd &&
+                    g_stream_test_submitted_read_key == s->test_live_read_key;
+                pthread_mutex_unlock(&g_stream_test_records_mu);
+                if (!submitted) {
+                    result = -EAGAIN;
+                } else if (s->test_replay_key >= 0) {
+                    result = -EBUSY;
+                } else {
+                    s->test_replay_key = s->test_live_read_key;
+                    result = 0;
+                }
+            }
+            pthread_mutex_unlock(&s->mu);
+            break;
+        }
+        pthread_mutex_unlock(&s->mu);
+    }
+    pthread_mutex_unlock(&g_stream_test_registry_mu);
+    return result;
+}
+
+int64_t ol_test_stream_replayed_ack_count(void)
+{
+    int64_t count;
+
+    pthread_mutex_lock(&g_stream_test_records_mu);
+    count = g_stream_test_replay_acks;
+    pthread_mutex_unlock(&g_stream_test_records_mu);
+    return count;
+}
+
+int64_t ol_test_stream_replayed_free_count(void)
+{
+    int64_t count;
+
+    pthread_mutex_lock(&g_stream_test_records_mu);
+    count = g_stream_test_replay_frees;
+    pthread_mutex_unlock(&g_stream_test_records_mu);
+    return count;
+}
+
+int ol_test_stream_wait_replayed_records(int64_t ack_target, int64_t free_target, int timeout_ms)
+{
+    struct timespec deadline;
+    int rc = 0;
+
+    if (ack_target < 0 || free_target < 0 || timeout_ms < 0) {
+        return -EINVAL;
+    }
+    if (clock_gettime(CLOCK_REALTIME, &deadline) != 0) {
+        return -errno;
+    }
+    deadline.tv_sec += timeout_ms / 1000;
+    deadline.tv_nsec += (long)(timeout_ms % 1000) * 1000000L;
+    if (deadline.tv_nsec >= 1000000000L) {
+        deadline.tv_sec++;
+        deadline.tv_nsec -= 1000000000L;
+    }
+    pthread_mutex_lock(&g_stream_test_records_mu);
+    while ((g_stream_test_replay_acks < ack_target || g_stream_test_replay_frees < free_target) && rc == 0) {
+        rc = pthread_cond_timedwait(&g_stream_test_records_cv, &g_stream_test_records_mu, &deadline);
+    }
+    int reached = g_stream_test_replay_acks >= ack_target && g_stream_test_replay_frees >= free_target;
+    pthread_mutex_unlock(&g_stream_test_records_mu);
+    if (rc == ETIMEDOUT) {
+        return reached ? 1 : 0;
+    }
+    return rc == 0 ? reached : -rc;
+}
+
+static void ol_test_stream_replay_barrier_pause(struct ol_sreq *r)
+{
+    pthread_mutex_lock(&g_stream_test_replay_barrier_mu);
+    if (g_stream_test_replay_barrier_armed && r->test_replayed && r->test_ack_count > 0) {
+        g_stream_test_replay_barrier_reached = 1;
+        pthread_cond_broadcast(&g_stream_test_replay_barrier_cv);
+        while (!g_stream_test_replay_barrier_resumed) {
+            pthread_cond_wait(&g_stream_test_replay_barrier_cv, &g_stream_test_replay_barrier_mu);
+        }
+        g_stream_test_replay_barrier_armed = 0;
+        g_stream_test_replay_barrier_reached = 0;
+        g_stream_test_replay_barrier_resumed = 0;
+        pthread_cond_broadcast(&g_stream_test_replay_barrier_cv);
+    }
+    pthread_mutex_unlock(&g_stream_test_replay_barrier_mu);
+}
+
+int ol_test_stream_replay_barrier_arm(void)
+{
+    int rc = 0;
+
+    pthread_mutex_lock(&g_stream_test_replay_barrier_mu);
+    if (g_stream_test_replay_barrier_armed) {
+        rc = -EBUSY;
+    } else {
+        g_stream_test_replay_barrier_armed = 1;
+        g_stream_test_replay_barrier_reached = 0;
+        g_stream_test_replay_barrier_resumed = 0;
+    }
+    pthread_mutex_unlock(&g_stream_test_replay_barrier_mu);
+    return rc;
+}
+
+int ol_test_stream_replay_barrier_wait(int timeout_ms)
+{
+    struct timespec deadline;
+    int rc = 0;
+    int reached;
+
+    if (timeout_ms < 0) {
+        return -EINVAL;
+    }
+    if (clock_gettime(CLOCK_REALTIME, &deadline) != 0) {
+        return -errno;
+    }
+    deadline.tv_sec += timeout_ms / 1000;
+    deadline.tv_nsec += (long)(timeout_ms % 1000) * 1000000L;
+    if (deadline.tv_nsec >= 1000000000L) {
+        deadline.tv_sec++;
+        deadline.tv_nsec -= 1000000000L;
+    }
+    pthread_mutex_lock(&g_stream_test_replay_barrier_mu);
+    while (g_stream_test_replay_barrier_armed && !g_stream_test_replay_barrier_reached && rc == 0) {
+        rc = pthread_cond_timedwait(&g_stream_test_replay_barrier_cv,
+            &g_stream_test_replay_barrier_mu, &deadline);
+    }
+    reached = g_stream_test_replay_barrier_reached;
+    pthread_mutex_unlock(&g_stream_test_replay_barrier_mu);
+    if (rc == ETIMEDOUT) {
+        return reached ? 1 : 0;
+    }
+    return rc == 0 ? reached : -rc;
+}
+
+int ol_test_stream_replay_barrier_resume(void)
+{
+    int rc = 0;
+
+    pthread_mutex_lock(&g_stream_test_replay_barrier_mu);
+    if (!g_stream_test_replay_barrier_armed) {
+        rc = -EINVAL;
+    } else {
+        g_stream_test_replay_barrier_resumed = 1;
+        pthread_cond_broadcast(&g_stream_test_replay_barrier_cv);
+        if (!g_stream_test_replay_barrier_reached) {
+            g_stream_test_replay_barrier_armed = 0;
+            g_stream_test_replay_barrier_resumed = 0;
+            pthread_cond_broadcast(&g_stream_test_replay_barrier_cv);
+        }
+        while (g_stream_test_replay_barrier_armed && g_stream_test_replay_barrier_reached) {
+            pthread_cond_wait(&g_stream_test_replay_barrier_cv, &g_stream_test_replay_barrier_mu);
+        }
+    }
+    pthread_mutex_unlock(&g_stream_test_replay_barrier_mu);
+    return rc;
+}
+#endif
 #ifdef OL_TEST_PROBES
 /*
  * One deterministic pause point for the standalone exit probe. It is test-only
@@ -237,6 +588,112 @@ static int g_write_barrier_armed;
 static int g_write_barrier_reached;
 static int g_write_barrier_resumed;
 static int64_t g_write_barrier_bytes;
+static pthread_mutex_t g_stream_shutdown_probe_mu = PTHREAD_MUTEX_INITIALIZER;
+static int32_t g_stream_shutdown_probe_calls;
+static pthread_mutex_t g_stream_read_barrier_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_stream_read_barrier_cv = PTHREAD_COND_INITIALIZER;
+static int g_stream_read_barrier_armed;
+static int g_stream_read_barrier_reached;
+static int g_stream_read_barrier_resumed;
+static int64_t g_stream_read_barrier_bytes;
+static pthread_mutex_t g_stream_ack_barrier_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_stream_ack_barrier_cv = PTHREAD_COND_INITIALIZER;
+static int g_stream_ack_barrier_armed;
+static int g_stream_ack_barrier_reached;
+static int g_stream_ack_barrier_resumed;
+
+int32_t ol_test_stream_shutdown_write_calls(void)
+{
+    int32_t calls;
+
+    pthread_mutex_lock(&g_stream_shutdown_probe_mu);
+    calls = g_stream_shutdown_probe_calls;
+    pthread_mutex_unlock(&g_stream_shutdown_probe_mu);
+    return calls;
+}
+
+static void ol_test_stream_probe_idle_round_complete(struct ol_stream_engine *e)
+{
+    pthread_mutex_lock(&e->mu);
+    e->probe_idle_rounds++;
+    pthread_cond_broadcast(&e->cv);
+    pthread_mutex_unlock(&e->mu);
+}
+
+static void ol_test_stream_probe_read_poll(struct ol_stream_engine *e, struct ol_sreq *r)
+{
+    pthread_mutex_lock(&e->mu);
+    e->probe_read_poll_rounds++;
+    e->probe_last_poll_key = r->key;
+    e->probe_last_poll_size = r->size;
+    pthread_mutex_unlock(&e->mu);
+}
+
+static void ol_test_stream_probe_read_call(struct ol_sreq *r)
+{
+    struct ol_stream_engine *e = r->engine;
+
+    pthread_mutex_lock(&e->mu);
+    e->probe_read_calls++;
+    e->probe_last_read_key = r->key;
+    e->probe_last_read_size = r->size;
+    pthread_mutex_unlock(&e->mu);
+}
+
+int ol_test_stream_read_probe_snapshot(void *engine, struct ol_test_stream_read_probe *probe)
+{
+    struct ol_stream_engine *e = engine;
+
+    if (e == NULL || probe == NULL) {
+        return -EINVAL;
+    }
+    pthread_mutex_lock(&e->mu);
+    probe->idle_rounds = e->probe_idle_rounds;
+    probe->read_poll_rounds = e->probe_read_poll_rounds;
+    probe->read_calls = e->probe_read_calls;
+    probe->last_read_key = e->probe_last_read_key;
+    probe->last_read_size = e->probe_last_read_size;
+    probe->last_poll_key = e->probe_last_poll_key;
+    probe->last_poll_size = e->probe_last_poll_size;
+    pthread_mutex_unlock(&e->mu);
+    return 0;
+}
+
+int ol_test_stream_wait_idle_round(void *engine, int64_t after, int timeout_ms)
+{
+    struct ol_stream_engine *e = engine;
+    struct timespec deadline;
+    int rc = 0;
+    int reached;
+
+    if (e == NULL || after < 0 || timeout_ms < 0) {
+        return -EINVAL;
+    }
+    if (clock_gettime(CLOCK_REALTIME, &deadline) != 0) {
+        return -errno;
+    }
+    deadline.tv_sec += timeout_ms / 1000;
+    deadline.tv_nsec += (long)(timeout_ms % 1000) * 1000000L;
+    if (deadline.tv_nsec >= 1000000000L) {
+        deadline.tv_sec++;
+        deadline.tv_nsec -= 1000000000L;
+    }
+
+    pthread_mutex_lock(&e->mu);
+    while (e->probe_idle_rounds <= after && rc == 0) {
+        rc = pthread_cond_timedwait(&e->cv, &e->mu, &deadline);
+    }
+    reached = e->probe_idle_rounds > after;
+    pthread_mutex_unlock(&e->mu);
+    if (reached) {
+        return 1;
+    }
+    if (rc == ETIMEDOUT) {
+        return 0;
+    }
+    return rc == 0 ? 0 : -rc;
+}
+
 
 static void ol_test_write_barrier_pause(int64_t bytes)
 {
@@ -339,6 +796,194 @@ int ol_test_write_barrier_resume(void)
     return rc;
 }
 
+static void ol_test_stream_read_barrier_pause(int64_t bytes)
+{
+    pthread_mutex_lock(&g_stream_read_barrier_mu);
+    if (g_stream_read_barrier_armed) {
+        g_stream_read_barrier_bytes = bytes;
+        g_stream_read_barrier_reached = 1;
+        pthread_cond_broadcast(&g_stream_read_barrier_cv);
+        while (!g_stream_read_barrier_resumed) {
+            pthread_cond_wait(&g_stream_read_barrier_cv, &g_stream_read_barrier_mu);
+        }
+        g_stream_read_barrier_armed = 0;
+        g_stream_read_barrier_reached = 0;
+        g_stream_read_barrier_resumed = 0;
+        g_stream_read_barrier_bytes = 0;
+        pthread_cond_broadcast(&g_stream_read_barrier_cv);
+    }
+    pthread_mutex_unlock(&g_stream_read_barrier_mu);
+}
+
+int ol_test_stream_read_barrier_arm(void)
+{
+    int rc = 0;
+
+    pthread_mutex_lock(&g_stream_read_barrier_mu);
+    if (g_stream_read_barrier_armed) {
+        rc = -EBUSY;
+    } else {
+        g_stream_read_barrier_armed = 1;
+        g_stream_read_barrier_reached = 0;
+        g_stream_read_barrier_resumed = 0;
+        g_stream_read_barrier_bytes = 0;
+    }
+    pthread_mutex_unlock(&g_stream_read_barrier_mu);
+    return rc;
+}
+
+int ol_test_stream_read_barrier_wait(int timeout_ms)
+{
+    struct timespec deadline;
+    int rc = 0;
+    int reached;
+
+    if (timeout_ms < 0) {
+        return -EINVAL;
+    }
+    if (clock_gettime(CLOCK_REALTIME, &deadline) != 0) {
+        return -errno;
+    }
+    deadline.tv_sec += timeout_ms / 1000;
+    deadline.tv_nsec += (long)(timeout_ms % 1000) * 1000000L;
+    if (deadline.tv_nsec >= 1000000000L) {
+        deadline.tv_sec++;
+        deadline.tv_nsec -= 1000000000L;
+    }
+
+    pthread_mutex_lock(&g_stream_read_barrier_mu);
+    while (g_stream_read_barrier_armed && !g_stream_read_barrier_reached && rc == 0) {
+        rc = pthread_cond_timedwait(&g_stream_read_barrier_cv, &g_stream_read_barrier_mu, &deadline);
+    }
+    reached = g_stream_read_barrier_reached;
+    pthread_mutex_unlock(&g_stream_read_barrier_mu);
+    if (rc == ETIMEDOUT) {
+        return reached ? 1 : 0;
+    }
+    return rc == 0 ? reached : -rc;
+}
+
+int64_t ol_test_stream_read_barrier_bytes(void)
+{
+    int64_t bytes;
+
+    pthread_mutex_lock(&g_stream_read_barrier_mu);
+    bytes = g_stream_read_barrier_reached ? g_stream_read_barrier_bytes : -EINVAL;
+    pthread_mutex_unlock(&g_stream_read_barrier_mu);
+    return bytes;
+}
+
+int ol_test_stream_read_barrier_resume(void)
+{
+    int rc = 0;
+
+    pthread_mutex_lock(&g_stream_read_barrier_mu);
+    if (!g_stream_read_barrier_armed) {
+        rc = -EINVAL;
+    } else {
+        g_stream_read_barrier_resumed = 1;
+        pthread_cond_broadcast(&g_stream_read_barrier_cv);
+        if (!g_stream_read_barrier_reached) {
+            g_stream_read_barrier_armed = 0;
+            g_stream_read_barrier_resumed = 0;
+            g_stream_read_barrier_bytes = 0;
+            pthread_cond_broadcast(&g_stream_read_barrier_cv);
+        }
+        while (g_stream_read_barrier_armed && g_stream_read_barrier_reached) {
+            pthread_cond_wait(&g_stream_read_barrier_cv, &g_stream_read_barrier_mu);
+        }
+    }
+    pthread_mutex_unlock(&g_stream_read_barrier_mu);
+    return rc;
+}
+
+static void ol_test_stream_ack_barrier_pause(struct ol_sreq *r)
+{
+    pthread_mutex_lock(&g_stream_ack_barrier_mu);
+    if (g_stream_ack_barrier_armed && r->op == OL_SOP_READ && r->count > 0) {
+        g_stream_ack_barrier_reached = 1;
+        pthread_cond_broadcast(&g_stream_ack_barrier_cv);
+        while (!g_stream_ack_barrier_resumed) {
+            pthread_cond_wait(&g_stream_ack_barrier_cv, &g_stream_ack_barrier_mu);
+        }
+        g_stream_ack_barrier_armed = 0;
+        g_stream_ack_barrier_reached = 0;
+        g_stream_ack_barrier_resumed = 0;
+        pthread_cond_broadcast(&g_stream_ack_barrier_cv);
+    }
+    pthread_mutex_unlock(&g_stream_ack_barrier_mu);
+}
+
+int ol_test_stream_ack_barrier_arm(void)
+{
+    int rc = 0;
+
+    pthread_mutex_lock(&g_stream_ack_barrier_mu);
+    if (g_stream_ack_barrier_armed) {
+        rc = -EBUSY;
+    } else {
+        g_stream_ack_barrier_armed = 1;
+        g_stream_ack_barrier_reached = 0;
+        g_stream_ack_barrier_resumed = 0;
+    }
+    pthread_mutex_unlock(&g_stream_ack_barrier_mu);
+    return rc;
+}
+
+int ol_test_stream_ack_barrier_wait(int timeout_ms)
+{
+    struct timespec deadline;
+    int rc = 0;
+    int reached;
+
+    if (timeout_ms < 0) {
+        return -EINVAL;
+    }
+    if (clock_gettime(CLOCK_REALTIME, &deadline) != 0) {
+        return -errno;
+    }
+    deadline.tv_sec += timeout_ms / 1000;
+    deadline.tv_nsec += (long)(timeout_ms % 1000) * 1000000L;
+    if (deadline.tv_nsec >= 1000000000L) {
+        deadline.tv_sec++;
+        deadline.tv_nsec -= 1000000000L;
+    }
+
+    pthread_mutex_lock(&g_stream_ack_barrier_mu);
+    while (g_stream_ack_barrier_armed && !g_stream_ack_barrier_reached && rc == 0) {
+        rc = pthread_cond_timedwait(&g_stream_ack_barrier_cv, &g_stream_ack_barrier_mu, &deadline);
+    }
+    reached = g_stream_ack_barrier_reached;
+    pthread_mutex_unlock(&g_stream_ack_barrier_mu);
+    if (rc == ETIMEDOUT) {
+        return reached ? 1 : 0;
+    }
+    return rc == 0 ? reached : -rc;
+}
+
+int ol_test_stream_ack_barrier_resume(void)
+{
+    int rc = 0;
+
+    pthread_mutex_lock(&g_stream_ack_barrier_mu);
+    if (!g_stream_ack_barrier_armed) {
+        rc = -EINVAL;
+    } else {
+        g_stream_ack_barrier_resumed = 1;
+        pthread_cond_broadcast(&g_stream_ack_barrier_cv);
+        if (!g_stream_ack_barrier_reached) {
+            g_stream_ack_barrier_armed = 0;
+            g_stream_ack_barrier_resumed = 0;
+            pthread_cond_broadcast(&g_stream_ack_barrier_cv);
+        }
+        while (g_stream_ack_barrier_armed && g_stream_ack_barrier_reached) {
+            pthread_cond_wait(&g_stream_ack_barrier_cv, &g_stream_ack_barrier_mu);
+        }
+    }
+    pthread_mutex_unlock(&g_stream_ack_barrier_mu);
+    return rc;
+}
+
 #endif
 
 /* ------------------------------------------------------------------------- */
@@ -370,6 +1015,9 @@ void *ol_stream_request_new(void *stream, int op, int64_t size, int64_t key)
 {
     struct ol_stream *s = stream;
     struct ol_sreq *r;
+#ifdef OL_TEST_PROBES
+    int test_fd;
+#endif
 
     if (s == NULL || op < OL_SOP_READ || op > OL_SOP_CLOSE) {
         errno = EINVAL;
@@ -390,6 +1038,9 @@ void *ol_stream_request_new(void *stream, int op, int64_t size, int64_t key)
         errno = EBADF;
         return NULL;
     }
+#ifdef OL_TEST_PROBES
+    test_fd = s->fd;
+#endif
     s->refs++;
     pthread_mutex_unlock(&s->mu);
 
@@ -415,6 +1066,9 @@ void *ol_stream_request_new(void *stream, int op, int64_t size, int64_t key)
     r->op = op;
     r->size = size;
     r->key = key;
+#ifdef OL_TEST_PROBES
+    r->test_fd = test_fd;
+#endif
     if (ol_sop_is_data(op)) {
         /* One native buffer per request: the managed side copies in, or out. */
         r->buf = malloc((size_t)size);
@@ -428,6 +1082,26 @@ void *ol_stream_request_new(void *stream, int op, int64_t size, int64_t key)
             return NULL;
         }
         r->owns_buf = 1;
+#ifdef OL_TEST_PROBES
+    if (op == OL_SOP_READ) {
+        pthread_mutex_lock(&s->mu);
+        s->test_live_read_key = key;
+        pthread_mutex_unlock(&s->mu);
+        pthread_mutex_lock(&g_stream_test_records_mu);
+        g_stream_test_live_read_fd = test_fd;
+        g_stream_test_live_read_key = key;
+        g_stream_test_submitted_read_fd = -1;
+        g_stream_test_submitted_read_key = -1;
+        pthread_cond_broadcast(&g_stream_test_records_cv);
+        pthread_mutex_unlock(&g_stream_test_records_mu);
+    }
+    if (ol_sop_is_data(op)) {
+        pthread_mutex_lock(&g_stream_test_records_mu);
+        g_stream_test_last_buffer_fd = test_fd;
+        g_stream_test_last_buffer_gets = 0;
+        pthread_mutex_unlock(&g_stream_test_records_mu);
+    }
+#endif
     }
     return r;
 }
@@ -436,7 +1110,21 @@ uint8_t *ol_stream_request_buffer(void *request)
 {
     struct ol_sreq *r = request;
 
-    return r == NULL ? NULL : r->buf;
+    if (r == NULL) {
+        return NULL;
+    }
+#ifdef OL_TEST_PROBES
+    r->test_buffer_gets++;
+    pthread_mutex_lock(&g_stream_test_records_mu);
+    if (r->test_injected) {
+        g_stream_test_record_buffer_gets++;
+    } else {
+        g_stream_test_last_buffer_fd = r->test_fd;
+        g_stream_test_last_buffer_gets = r->test_buffer_gets;
+    }
+    pthread_mutex_unlock(&g_stream_test_records_mu);
+#endif
+    return r->buf;
 }
 
 /*
@@ -561,7 +1249,13 @@ int64_t ol_stream_request_key(void *request)
 {
     struct ol_sreq *r = request;
 
-    return r == NULL ? -1 : r->key;
+    if (r == NULL) {
+        return -1;
+    }
+#ifdef OL_TEST_PROBES
+    ol_test_stream_replay_barrier_pause(r);
+#endif
+    return r->key;
 }
 
 int64_t ol_stream_request_count(void *request) { return ol_sreq_read_count(request, 0); }
@@ -575,6 +1269,25 @@ void ol_stream_request_free(void *request)
     if (r == NULL) {
         return;
     }
+#ifdef OL_TEST_PROBES
+    if (r->test_injected) {
+        pthread_mutex_lock(&g_stream_test_records_mu);
+        g_stream_test_record_frees++;
+        pthread_cond_broadcast(&g_stream_test_records_cv);
+        pthread_mutex_unlock(&g_stream_test_records_mu);
+    }
+    /* Keep the real request alive until both synthetic queue entries retire. */
+    if (r->test_replayed && r->test_free_refs > 1) {
+        r->test_free_refs--;
+        return;
+    }
+    if (r->test_replayed) {
+        pthread_mutex_lock(&g_stream_test_records_mu);
+        g_stream_test_replay_frees++;
+        pthread_cond_broadcast(&g_stream_test_records_cv);
+        pthread_mutex_unlock(&g_stream_test_records_mu);
+    }
+#endif
     ol_sreq_destroy(r);
 }
 
@@ -591,8 +1304,27 @@ void ol_stream_request_free(void *request)
 static void ol_sengine_post(struct ol_stream_engine *e, struct ol_sreq *r)
 {
     struct ol_sreq **slot;
+#ifdef OL_TEST_PROBES
+    int replay = 0;
+#endif
 
     pthread_mutex_lock(&e->mu);
+#ifdef OL_TEST_PROBES
+    if (r->op == OL_SOP_READ && !r->test_injected && r->stream != NULL) {
+        struct ol_stream *s = r->stream;
+
+        pthread_mutex_lock(&s->mu);
+        if (s->test_replay_key == r->key) {
+            s->test_replay_key = -1;
+            replay = 1;
+        }
+        pthread_mutex_unlock(&s->mu);
+        if (replay) {
+            r->test_replayed = 1;
+            r->test_free_refs = 2;
+        }
+    }
+#endif
     for (slot = &e->q_head; *slot != NULL; slot = &(*slot)->q_next) {
         if (*slot == r) {
             *slot = r->q_next;
@@ -614,9 +1346,121 @@ static void ol_sengine_post(struct ol_stream_engine *e, struct ol_sreq *r)
     }
     e->done_tail = r;
     e->done_count++;
+    /* A same-pointer replay is test-only and intentionally makes a self-link. */
+#ifdef OL_TEST_PROBES
+    if (replay) {
+        e->done_tail->q_next = r;
+        e->done_tail = r;
+        e->done_count++;
+    }
+#endif
     pthread_cond_broadcast(&e->cv);
     pthread_mutex_unlock(&e->mu);
 }
+#ifdef OL_TEST_PROBES
+int ol_test_stream_inject_record(int fd, int mode)
+{
+    struct ol_stream *s;
+    struct ol_stream_engine *e = NULL;
+    struct ol_sreq *r = NULL;
+    int64_t key = -1;
+    int found = 0;
+    int pinned = 0;
+    int err = -ENOENT;
+
+    if (fd < 0 || (mode != 1 && mode != 2)) {
+        return -EINVAL;
+    }
+    pthread_mutex_lock(&g_stream_test_registry_mu);
+    for (s = g_stream_test_streams; s != NULL; s = s->test_next) {
+        pthread_mutex_lock(&s->mu);
+        if (s->fd == fd) {
+            found = 1;
+            if (s->closing) {
+                err = -EBADF;
+            } else {
+                key = mode == 1 ? s->test_last_ack_key : s->test_live_read_key;
+                err = key < 0 ? -EAGAIN : 0;
+                e = s->engine;
+            }
+            pthread_mutex_unlock(&s->mu);
+            break;
+        }
+        pthread_mutex_unlock(&s->mu);
+    }
+    if (err == 0 && mode == 2) {
+        pthread_mutex_lock(&g_stream_test_records_mu);
+        if (g_stream_test_submitted_read_fd != fd ||
+            g_stream_test_submitted_read_key != key) {
+            err = -EAGAIN;
+        }
+        pthread_mutex_unlock(&g_stream_test_records_mu);
+    }
+    if (!found) {
+        err = -ENOENT;
+    } else if (err == 0 && !ol_sengine_enter(e)) {
+        err = -EBADF;
+    } else if (err == 0) {
+        pinned = 1;
+    }
+    if (err == 0) {
+        r = calloc(1, sizeof(*r));
+        if (r == NULL) {
+            err = -ENOMEM;
+        } else if (pthread_mutex_init(&r->mu, NULL) != 0) {
+            free(r);
+            r = NULL;
+            err = -ENOMEM;
+        } else {
+            r->installed = 1;
+            r->op = OL_SOP_READ;
+            r->size = 2;
+            r->key = key;
+            r->status = 0;
+            r->count = 2;
+            r->value = 2;
+            r->decided = 1;
+            r->test_fd = fd;
+            r->test_injected = 1;
+            r->buf = malloc(2);
+            if (r->buf == NULL) {
+                ol_sreq_destroy(r);
+                r = NULL;
+                err = -ENOMEM;
+            } else {
+                r->buf[0] = mode == 1 ? 'q' : 'x';
+                r->buf[1] = mode == 1 ? 'q' : 'x';
+                r->owns_buf = 1;
+            }
+        }
+    }
+    if (err == 0) {
+        pthread_mutex_lock(&s->mu);
+        if (s->closing || s->fd != fd ||
+            (mode == 1 ? s->test_last_ack_key : s->test_live_read_key) != key) {
+            err = -EAGAIN;
+        } else {
+            s->refs++;
+            r->stream = s;
+            r->engine = e;
+        }
+        pthread_mutex_unlock(&s->mu);
+    }
+    pthread_mutex_unlock(&g_stream_test_registry_mu);
+    if (err != 0) {
+        if (r != NULL) {
+            ol_sreq_destroy(r);
+        }
+        if (pinned) {
+            ol_sengine_leave(e);
+        }
+        return err;
+    }
+    ol_sengine_post(e, r);
+    ol_sengine_leave(e);
+    return 0;
+}
+#endif
 
 /*
  * The wake is only a hint: completions live in the queue and the poll thread
@@ -835,6 +1679,15 @@ int ol_stream_submit(void *engine, void *request)
             ol_sreq_add_later(r, OL_S_CAUSE_OTHER, wake_error, 0);
         }
     }
+#ifdef OL_TEST_PROBES
+    if (r->op == OL_SOP_READ) {
+        pthread_mutex_lock(&g_stream_test_records_mu);
+        g_stream_test_submitted_read_fd = r->test_fd;
+        g_stream_test_submitted_read_key = r->key;
+        pthread_cond_broadcast(&g_stream_test_records_cv);
+        pthread_mutex_unlock(&g_stream_test_records_mu);
+    }
+#endif
     pthread_mutex_unlock(&e->mu);
     ol_sengine_leave(e);
     return 0;
@@ -857,28 +1710,69 @@ void ol_stream_ack(void *engine, void *request)
         pthread_cond_broadcast(&e->cv);
         pthread_mutex_unlock(&e->mu);
     }
-    s = r->stream;
-    if (r->owns_buf && r->buf != NULL) {
-        free(r->buf);
-        r->buf = NULL;
-        r->owns_buf = 0;
+#ifdef OL_TEST_PROBES
+    if (r->test_injected) {
+        pthread_mutex_lock(&g_stream_test_records_mu);
+        g_stream_test_record_acks++;
+        pthread_cond_broadcast(&g_stream_test_records_cv);
+        pthread_mutex_unlock(&g_stream_test_records_mu);
     }
+    if (r->test_replayed) {
+        if (r->test_ack_count > 0) {
+            pthread_mutex_lock(&g_stream_test_records_mu);
+            g_stream_test_replay_acks++;
+            pthread_cond_broadcast(&g_stream_test_records_cv);
+            pthread_mutex_unlock(&g_stream_test_records_mu);
+        }
+        r->test_ack_count++;
+    }
+#endif
+    s = r->stream;
     if (s != NULL) {
         int refs;
         int closing;
+#ifdef OL_TEST_PROBES
+        int live_read = 0;
+#endif
 
         pthread_mutex_lock(&s->mu);
+#ifdef OL_TEST_PROBES
+        if (!r->test_injected && r->op == OL_SOP_READ) {
+            s->test_last_ack_key = r->key;
+            if (s->test_live_read_key == r->key) {
+                s->test_live_read_key = -1;
+            }
+            live_read = 1;
+        }
+#endif
         s->refs--;
         refs = s->refs;
         closing = s->closing;
         pthread_mutex_unlock(&s->mu);
         r->stream = NULL;
+#ifdef OL_TEST_PROBES
+        if (live_read) {
+            pthread_mutex_lock(&g_stream_test_records_mu);
+            if (g_stream_test_live_read_fd == r->test_fd &&
+                g_stream_test_live_read_key == r->key) {
+                g_stream_test_live_read_key = -1;
+                pthread_cond_broadcast(&g_stream_test_records_cv);
+            }
+            pthread_mutex_unlock(&g_stream_test_records_mu);
+        }
+#endif
         /* The handle was already released: this ack is the last owner. */
         if (refs == 0 && closing) {
+#ifdef OL_TEST_PROBES
+            ol_test_stream_unregister(s);
+#endif
             pthread_mutex_destroy(&s->mu);
             free(s);
         }
     }
+#ifdef OL_TEST_PROBES
+    ol_test_stream_ack_barrier_pause(r);
+#endif
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1039,8 +1933,14 @@ static int ol_stream_read_once(struct ol_sreq *r)
         ol_sreq_finish(r, -EBADF, 0);
         return 1;
     }
+#ifdef OL_TEST_PROBES
+    ol_test_stream_probe_read_call(r);
+#endif
     n = read(fd, r->buf, (size_t)r->size);
     if (n > 0) {
+#ifdef OL_TEST_PROBES
+        ol_test_stream_read_barrier_pause((int64_t)n);
+#endif
         ol_strace(3, "read fd=%d key=%lld bytes=%lld", fd, (long long)r->key, (long long)n);
         ol_sreq_settle(r, 0, (int64_t)n);
         return 1;
@@ -1140,6 +2040,11 @@ static void ol_stream_shutdown_write(struct ol_sreq *r)
     }
     if (!s->write_shutdown) {
         if (s->is_socket) {
+#ifdef OL_TEST_PROBES
+            pthread_mutex_lock(&g_stream_shutdown_probe_mu);
+            g_stream_shutdown_probe_calls++;
+            pthread_mutex_unlock(&g_stream_shutdown_probe_mu);
+#endif
             status = shutdown(fd, SHUT_WR) == 0 ? 0 : -errno;
             if (status == 0) {
                 s->write_shutdown = 1;
@@ -1234,6 +2139,9 @@ static void ol_sengine_round(struct ol_stream_engine *e)
             /* A broken channel must not spin either. */
             usleep((useconds_t)timeout * 1000);
         }
+#ifdef OL_TEST_PROBES
+        ol_test_stream_probe_idle_round_complete(e);
+#endif
         return;
     }
 
@@ -1244,6 +2152,9 @@ static void ol_sengine_round(struct ol_stream_engine *e)
         fds[nfds].events = POLLIN;
         fds[nfds].revents = 0;
         nfds++;
+#ifdef OL_TEST_PROBES
+        ol_test_stream_probe_read_poll(e, rd);
+#endif
     }
     if (wr != NULL) {
         pthread_mutex_lock(&wr->stream->mu);
@@ -1416,6 +2327,16 @@ void *ol_stream_from_fd(void *engine, int fd)
     s->released_fd = -1;
     s->refs = 1;
     s->is_socket = getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &length) == 0;
+#ifdef OL_TEST_PROBES
+    s->test_last_ack_key = -1;
+    s->test_live_read_key = -1;
+    s->test_replay_key = -1;
+    ol_test_stream_register(s);
+    pthread_mutex_lock(&g_stream_test_records_mu);
+    g_stream_test_live_read_fd = fd;
+    g_stream_test_live_read_key = -1;
+    pthread_mutex_unlock(&g_stream_test_records_mu);
+#endif
     return s;
 }
 
@@ -1441,6 +2362,9 @@ int ol_stream_release(void *stream)
         /* Requests still hold it; each ack drops one and the last frees it. */
         return -EBUSY;
     }
+#ifdef OL_TEST_PROBES
+    ol_test_stream_unregister(s);
+#endif
     pthread_mutex_destroy(&s->mu);
     free(s);
     return 0;

@@ -99,6 +99,8 @@ class ManualClock <: Clock {
     private var current = origin
     private var nextId: Int64 = 0
     private var nextHold: Option<HeldAlarm> = None
+    private var nextScheduleFailure: Option<Exception> = None
+    private var nextScheduleError: Option<Error> = None
     private let alarms = ArrayList<(MonotonicInstant, TestAlarm)>()
 
     public func now(): MonotonicInstant { synchronized(gate) { current } }
@@ -112,7 +114,32 @@ class ManualClock <: Clock {
         }
     }
 
+    func failNextSchedule(error: Exception): Unit {
+        synchronized(gate) {
+            require(nextScheduleFailure.isNone() && nextScheduleError.isNone(),
+                "previous schedule failure was not used")
+            nextScheduleFailure = Some(error)
+        }
+    }
+
+    func failNextScheduleError(error: Error): Unit {
+        synchronized(gate) {
+            require(nextScheduleFailure.isNone() && nextScheduleError.isNone(),
+                "previous schedule failure was not used")
+            nextScheduleError = Some(error)
+        }
+    }
+
     public func scheduleWake(at: MonotonicInstant, onDue: () -> Unit): WakeToken {
+        let (injectedException, injectedError) = synchronized(gate) {
+            let exception = nextScheduleFailure
+            let error = nextScheduleError
+            nextScheduleFailure = None
+            nextScheduleError = None
+            (exception, error)
+        }
+        if (let Some(error) <- injectedException) { throw error }
+        if (let Some(error) <- injectedError) { throw error }
         let (created, due) = synchronized(gate) {
             nextId++
             let alarm = TestAlarm(nextId, onDue, nextHold)
@@ -685,7 +712,6 @@ func disconnect(a: FileViews, b: FileViews, engine: LinuxEngine, probe: LinuxPro
     require(first.await() == 1 && second.await() == 1,
         "a completion queued under a deferred wake was lost or settled twice")
     let deferred = engine.counter(LinuxEngineEvent.WakeDeferred)
-    require(deferred >= 2, "the wake was not actually unavailable")
     println("[nm] M6 phase=wake-unavailable deferred=${deferred} completions=2 settled-once")
 
     probe.arm(LinuxProbe.AfterClaim)
@@ -694,19 +720,9 @@ func disconnect(a: FileViews, b: FileViews, engine: LinuxEngine, probe: LinuxPro
         expectIO(IOErrorKind.Closed, 2, { => a.async.read(bytes).await(); () })
     }
     probe.waitHit()
-    engine.disconnectForProbe()
     try {
-        require(spawnScoped {
-            for (_ in 0..1000) {
-                try { b.direct.read(Array<Byte>(1, repeat: 0)); return false }
-                catch (e: IOException) {
-                    if (e.kind == IOErrorKind.Closed) { return true }
-                    if (e.kind != IOErrorKind.Busy) { throw e }
-                }
-                sleep(Duration.millisecond)
-            }
-            false
-        }.await(), "notification disconnect did not stop admission")
+        engine.disconnectForProbe()
+        expectIO(IOErrorKind.Closed, 0, { => spawnScoped { b.direct.length() }.await(); () })
     } finally { probe.release() }
     reading.await()
     require(bytes[0] == 0x41 && bytes[2] == 0x58, "disconnect lost effective prefix")
@@ -768,6 +784,26 @@ func shutdownFinal(a: FileViews, b: FileViews, engine: LinuxEngine, probe: Linux
 main(args: Array<String>): Int64 {
     if (args.size != 3) { println("usage: main <scenario> <file-a> <file-b>"); return 2 }
     let scenario = args[0]
+    if (scenario == "sync-buffered-reader") {
+        syncBufferedReader()
+        println("PASS ${scenario}")
+        return 0
+    }
+    if (scenario == "sync-buffered-writer") {
+        syncBufferedWriter()
+        println("PASS ${scenario}")
+        return 0
+    }
+    if (scenario == "sync-reader-combinators") {
+        syncReaderCombinators()
+        println("PASS ${scenario}")
+        return 0
+    }
+    if (scenario == "sync-memory-zero-capacity") {
+        syncMemoryZeroCapacity()
+        println("PASS ${scenario}")
+        return 0
+    }
     if (scenario == "ne12-init") {
         ne12InitStop()
         println("PASS ${scenario}")

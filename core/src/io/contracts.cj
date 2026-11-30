@@ -542,19 +542,37 @@ class StopEntry {
         }
     }
 }
+class StopNode {
+    let entry: StopEntry
+    var next: Option<StopNode> = None
+    var detached = false
+
+    init(entry: StopEntry) { this.entry = entry }
+}
+
+struct StopDelivery {
+    let first: Option<StopNode>
+    let last: Option<StopNode>
+
+    init(first: Option<StopNode>, last: Option<StopNode>) {
+        this.first = first
+        this.last = last
+    }
+}
 
 /*
  * The authoritative stop view of one admission. Latching the stop class,
- * withdrawing drain permission and taking the subscriber snapshot happen under
- * one lock, so a provider can never observe a stopped state and still register
- * without a delivery (§5, §3.4).
+ * withdrawing drain permission and capturing a linked-list boundary happen
+ * under one lock. Delivery walks the prepared nodes without copying a snapshot.
  */
 class StopNotifier {
     private let gate = Monitor()
     private var latched: Int32 = 0
     private var forbids = false
     private var termination: Option<TerminationMode> = None
-    private let entries = ArrayList<StopEntry>()
+    private var first: Option<StopNode> = None
+    private var last: Option<StopNode> = None
+    private var activeDeliveries: Int64 = 0
 
     func snapshot(): StopState {
         synchronized(gate) {
@@ -576,33 +594,37 @@ class StopNotifier {
      * under the caller's arbitration lock; delivery happens after it is
      * released, because a provider callback may re-enter the engine.
      */
-    func commit(kind: Int32): Array<StopEntry> {
+    func commit(kind: Int32): StopDelivery {
         synchronized(gate) {
             if (latched == 0) { latched = kind }
             forbids = true
-            entries.toArray()
+            activeDeliveries++
+            StopDelivery(first, last)
         }
     }
 
-    func deliver(targets: Array<StopEntry>): Unit { deliverAll(targets) }
+    func deliver(targets: StopDelivery): Unit { deliverAll(targets) }
 
     /* Latched stop class, for the one arbitration state the host publishes. */
     func stopKind(): Int32 { synchronized(gate) { latched } }
 
     /* Close -> Abort: a second, stricter state for live registrants. */
-    func escalate(): Array<StopEntry> {
+    func escalate(): StopDelivery {
         synchronized(gate) {
             termination = Some(TerminationMode.Abort)
             forbids = true
-            entries.toArray()
+            activeDeliveries++
+            StopDelivery(first, last)
         }
     }
 
     func register(action: () -> Unit): RegistrationToken {
         let entry = StopEntry(action)
+        let node = StopNode(entry)
         var alreadyStopped = false
         synchronized(gate) {
-            entries.add(entry)
+            if (let Some(tail) <- last) { tail.next = Some(node) } else { first = Some(node) }
+            last = Some(node)
             alreadyStopped = latched != 0
         }
         /* A stop that is already latched is delivered before returning. */
@@ -612,23 +634,74 @@ class StopNotifier {
 
     private func detach(entry: StopEntry): Unit {
         synchronized(gate) {
-            var index: Int64 = 0
-            while (index < entries.size) {
-                if (refEq(entries[index], entry)) { entries.remove(at: index); break }
-                index++
+            var previous: Option<StopNode> = None
+            var current = first
+            while (let Some(node) <- current) {
+                if (refEq(node.entry, entry)) {
+                    if (activeDeliveries > 0) {
+                        node.detached = true
+                    } else {
+                        if (let Some(before) <- previous) { before.next = node.next } else { first = node.next }
+                        if (let Some(tail) <- last) {
+                            if (refEq(tail, node)) { last = previous }
+                        }
+                        node.next = None
+                    }
+                    break
+                }
+                previous = Some(node)
+                current = node.next
             }
         }
         entry.quiet()
     }
 
-    private func deliverAll(targets: Array<StopEntry>): Unit {
-        for (entry in targets) { entry.deliver() }
+    private func deliverAll(targets: StopDelivery): Unit {
+        try {
+            var current = targets.first
+            while (let Some(node) <- current) {
+                let shouldDeliver = synchronized(gate) { !node.detached }
+                if (shouldDeliver) { node.entry.deliver() }
+                if (let Some(boundary) <- targets.last) {
+                    if (refEq(node, boundary)) { break }
+                } else {
+                    break
+                }
+                current = synchronized(gate) { node.next }
+            }
+        } finally {
+            synchronized(gate) {
+                activeDeliveries--
+                if (activeDeliveries == 0) { compactDetached() }
+            }
+        }
+    }
+
+    /* Called under gate, after every captured boundary has finished walking. */
+    private func compactDetached(): Unit {
+        var keptFirst: Option<StopNode> = None
+        var keptLast: Option<StopNode> = None
+        var current = first
+        while (let Some(node) <- current) {
+            let next = node.next
+            if (!node.detached) {
+                if (let Some(tail) <- keptLast) { tail.next = Some(node) } else { keptFirst = Some(node) }
+                keptLast = Some(node)
+            }
+            current = next
+        }
+        if (let Some(tail) <- keptLast) { tail.next = None }
+        first = keptFirst
+        last = keptLast
     }
 }
 
 public class Admission {
-    public let sequence: Int64
-    public let owner: Int64
+    private var sequenceValue: Int64
+    private var ownerValue: Int64
+    private var terminalIdentityInitialized: Bool
+    public prop sequence: Int64 { get() { sequenceValue } }
+    public prop owner: Int64 { get() { ownerValue } }
     let resource: FileState
     let deliver: (Completion) -> Unit
     let stopNotifier = StopNotifier()
@@ -644,6 +717,8 @@ public class Admission {
     var authority: Option<RequestAuthority> = None
     var delegated = false
     var decided: Option<Completion> = None
+    /* Intrusive, allocation-free ProviderEngine shutdown work queue. */
+    var shutdownNext: Option<Admission> = None
     /*
      * A delegated request's result, sealed by `publish` and committed by
      * `authorityRetired` in the same step that returns its resources (§3.9).
@@ -658,13 +733,23 @@ public class Admission {
 
     init(sequence: Int64, owner: Int64, resource: FileState, deliver: (Completion) -> Unit,
         terminal!: Bool = false, payloadLimit!: Int64 = 0, isWrite!: Bool = false) {
-        this.sequence = sequence
-        this.owner = owner
+        this.sequenceValue = sequence
+        this.ownerValue = owner
+        this.terminalIdentityInitialized = !terminal
         this.resource = resource
         this.deliver = deliver
         this.terminal = terminal
         this.payloadLimit = payloadLimit
         this.isWrite = isWrite
+    }
+
+    func initializeTerminalIdentity(sequence: Int64, owner: Int64): Unit {
+        if (!terminal || terminalIdentityInitialized) {
+            throw IllegalStateException("Terminal admission identity already initialized")
+        }
+        sequenceValue = sequence
+        ownerValue = owner
+        terminalIdentityInitialized = true
     }
 }
 

@@ -18,7 +18,7 @@ public class ByteQueue <: BufferedRead & ByteSource & ByteWriter {
 
     public init(capacity!: Int64 = 0) {
         if (capacity < 0) { throw IllegalArgumentException("Negative capacity") }
-        storage = Array<Byte>(if (capacity == 0) { 16 } else { capacity }, repeat: 0)
+        storage = Array<Byte>(capacity, repeat: 0)
     }
 
     public prop size: Int64 {
@@ -51,8 +51,10 @@ public class ByteQueue <: BufferedRead & ByteSource & ByteWriter {
     }
 
     public func takeBytes(): Array<Byte> {
-        let content = toArray()
-        clear()
+        let content = if (head == 0 && count == storage.size) { storage } else { toArray() }
+        storage = Array<Byte>(0, repeat: 0)
+        head = 0
+        count = 0
         content
     }
 
@@ -68,6 +70,7 @@ public class ByteQueue <: BufferedRead & ByteSource & ByteWriter {
         if (amount < 0 || amount > count) {
             throw IllegalArgumentException("Consume past the queued bytes")
         }
+        if (amount == 0) { return }
         head = (head + amount) % storage.size
         count -= amount
         if (count == 0) { head = 0 }
@@ -116,7 +119,7 @@ public class ByteQueue <: BufferedRead & ByteSource & ByteWriter {
      */
     private func ensure(required: Int64): Unit {
         if (required <= storage.size) { return }
-        var next = storage.size
+        var next = if (storage.size == 0) { 1 } else { storage.size }
         while (next < required) {
             if (next > Int64.Max / 2) { next = required; break }
             next *= 2

@@ -78,6 +78,36 @@ int ol_test_write_barrier_arm(void);
 int ol_test_write_barrier_wait(int timeout_ms);
 int64_t ol_test_write_barrier_bytes(void);
 int ol_test_write_barrier_resume(void);
+/* Pauses one positive read result before native request settlement. */
+int ol_test_stream_read_barrier_arm(void);
+int ol_test_stream_read_barrier_wait(int timeout_ms);
+int64_t ol_test_stream_read_barrier_bytes(void);
+int ol_test_stream_read_barrier_resume(void);
+/*
+ * Pauses after a positive read's ack has retired native accounting, before
+ * the managed dispatcher returns from ack and copies into its destination.
+ */
+int ol_test_stream_ack_barrier_arm(void);
+int ol_test_stream_ack_barrier_wait(int timeout_ms);
+int ol_test_stream_ack_barrier_resume(void);
+/* Test-only count of actual TCP SHUT_WR syscall attempts. */
+int32_t ol_test_stream_shutdown_write_calls(void);
+/*
+ * Test-only observation for the no-prefetch probe. Read poll rounds and
+ * syscall lengths are per engine; idle rounds mean neither direction had a
+ * queued data request when the poll set was formed.
+ */
+struct ol_test_stream_read_probe {
+    int64_t idle_rounds;
+    int64_t read_poll_rounds;
+    int64_t read_calls;
+    int64_t last_read_key;
+    int64_t last_read_size;
+    int64_t last_poll_key;
+    int64_t last_poll_size;
+};
+int ol_test_stream_read_probe_snapshot(void *engine, struct ol_test_stream_read_probe *probe);
+int ol_test_stream_wait_idle_round(void *engine, int64_t after, int timeout_ms);
 /*
  * Creates an OS pipe. Both descriptors come back non-blocking and close-on-exec.
  * Returns 0 on success.
@@ -100,6 +130,23 @@ int ol_test_exit_barrier_reached(void *engine);
 int ol_test_exit_barrier_resume(void *engine);
 /* Test-only descriptor observation: 1 open, 0 closed, or a negative errno. */
 int ol_test_fd_is_open(int fd);
+/* Injects an old-key clone (mode 1) or a same-key foreign record (mode 2). */
+int ol_test_stream_inject_record(int fd, int mode);
+/* The managed pending key is installed before native submit signals readiness. */
+int ol_test_stream_wait_live_read(int fd, int timeout_ms);
+int ol_test_stream_wait_injected_records(int64_t ack_target, int64_t free_target, int timeout_ms);
+int64_t ol_test_stream_injected_ack_count(void);
+int64_t ol_test_stream_injected_free_count(void);
+int64_t ol_test_stream_injected_buffer_get_count(void);
+int64_t ol_test_stream_last_buffer_gets(int fd);
+/* Duplicates the next submitted read record with the same native pointer. */
+int ol_test_stream_replay_next_read(int fd);
+int64_t ol_test_stream_replayed_ack_count(void);
+int64_t ol_test_stream_replayed_free_count(void);
+int ol_test_stream_wait_replayed_records(int64_t ack_target, int64_t free_target, int timeout_ms);
+int ol_test_stream_replay_barrier_arm(void);
+int ol_test_stream_replay_barrier_wait(int timeout_ms);
+int ol_test_stream_replay_barrier_resume(void);
 #endif
 
 /* Releases the endpoint handle. Returns EBUSY while requests still hold it. */
@@ -186,7 +233,7 @@ int ol_stream_wait(void *engine, int timeout_ms);
  */
 void *ol_stream_request_new(void *stream, int op, int64_t size, int64_t key);
 
-/* Native buffer for this request; valid until it is acked. */
+/* Native buffer for this request; valid until the request handle is freed. */
 uint8_t *ol_stream_request_buffer(void *request);
 
 /* Uses that buffer as the read destination instead of an internal copy. */
@@ -224,7 +271,7 @@ int ol_stream_submit(void *engine, void *request);
 /* Takes the next decided request, or NULL when the queue is empty. */
 void *ol_stream_take(void *engine);
 
-/* Releases the request's buffer and admission accounting. Exactly once. */
+/* Releases native accounting exactly once; request buffer remains until free. */
 void ol_stream_ack(void *engine, void *request);
 
 /* Frees a request handle; only valid after it has been acked or never submitted. */

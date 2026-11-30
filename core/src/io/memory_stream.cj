@@ -18,12 +18,12 @@ public class MemoryStream <: Reader & Writer & ByteWriter & Seekable & Sized & R
 
     public init(capacity!: Int64 = 0) {
         if (capacity < 0) { throw IllegalArgumentException("Negative capacity") }
-        bytes = Array<Byte>(if (capacity == 0) { 16 } else { capacity }, repeat: 0)
+        bytes = Array<Byte>(capacity, repeat: 0)
     }
 
     /* Copies once; the new stream shares nothing with the source view. */
     public static func fromBytes(source: ByteView): MemoryStream {
-        let stream = MemoryStream(capacity: if (source.size == 0) { 16 } else { source.size })
+        let stream = MemoryStream(capacity: source.size)
         stream.used = source.size
         stream.copyInto(source)
         stream
@@ -48,15 +48,15 @@ public class MemoryStream <: Reader & Writer & ByteWriter & Seekable & Sized & R
 
     /* Transfers content and resets the stream, keeping no reference to it. */
     public func takeBytes(): Array<Byte> {
-        let content = toArray()
-        bytes = Array<Byte>(16, repeat: 0)
+        let content = if (used == bytes.size) { bytes } else { toArray() }
+        bytes = Array<Byte>(0, repeat: 0)
         used = 0
         cursor = 0
         content
     }
 
     public func clone(): MemoryStream {
-        let copy = MemoryStream(capacity: if (used == 0) { 16 } else { used })
+        let copy = MemoryStream(capacity: used)
         copy.used = used
         for (i in 0..used) { copy.bytes[i] = bytes[i] }
         copy.cursor = cursor
@@ -205,7 +205,7 @@ public class MemoryStream <: Reader & Writer & ByteWriter & Seekable & Sized & R
     }
 
     private func grow(required: Int64): Unit {
-        var next = bytes.size
+        var next = if (bytes.size == 0) { 1 } else { bytes.size }
         while (next < required) {
             if (next > Int64.Max / 2) { next = required; break }
             next *= 2

@@ -582,6 +582,7 @@ public class LinuxEngine {
                 catch (_: Exception) { disconnected = true }
                 if (disconnected && !synchronized(gate) { closing }) {
                     host.stopAdmission()
+                    if (let Some(p) <- probe) { p.markAdmissionStopped() }
                     spawn { host.shutdown() }
                 }
             } else {
@@ -600,8 +601,12 @@ public class LinuxEngine {
     }
 
     public func disconnectForProbe(): Unit {
-        if (probe.isNone()) { throw IllegalStateException("No Linux probe attached") }
-        socket.close()
+        if (let Some(p) <- probe) {
+            socket.close()
+            p.waitAdmissionStopped()
+        } else {
+            throw IllegalStateException("No Linux probe attached")
+        }
     }
 
     /*

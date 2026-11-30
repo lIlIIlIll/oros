@@ -226,33 +226,36 @@ func runM18(aPath: String, clock: Clock): Unit {
 }
 
 // ---------------------------------------------------------------------------
-// M26 / PR28 — the public wrapper's close drain fails with an I/O error, then
-// the release of the owned target raises a catchable program error.
+// M26 / PR28 — the production BufferedWriter must drain, then close the owned
+// target, and prefer the original program error over an earlier I/O failure.
+// Counters and exception identity prove single release and error precedence.
 //
-// The prototype has no production buffered wrapper; `oros.io.BufferedWriter` is
-// prototype-scope code carrying the specified close policy so this trajectory
-// is observable through a public wrapper at all. It does not reach a leaf file
-// assembly: the target is a program-level sink, as PR28 requires. The
-// released-exactly-once and no-replayed-drain evidence comes from the sink
-// counters in this trajectory, not from a fixture-side constant.
+// The sink is an ordinary public Writer/Flusher/Resource implementation; no
+// closure-injected wrapper or Linux provider is involved.
 // ---------------------------------------------------------------------------
-class DoubleFaultSink {
+class DoubleFaultSink <: Writer & Flusher & Resource {
     private let gate = Monitor()
     private var writes: Int64 = 0
     private var releases: Int64 = 0
+    private var closed = false
     private let fault: Exception
 
     init(fault: Exception) { this.fault = fault }
 
-    func write(source: ByteView): Int64 {
+    public func write(source: ByteView): Int64 {
         synchronized(gate) { writes++ }
         throw IOException(IOErrorKind.Other, 0)
     }
 
-    func flush(): Unit {}
+    public func flush(): Unit {}
 
-    func close(): Unit {
-        synchronized(gate) { releases++ }
+    public func isClosed(): Bool { synchronized(gate) { closed } }
+
+    public func close(): Unit {
+        synchronized(gate) {
+            releases++
+            closed = true
+        }
         throw fault
     }
 
@@ -261,26 +264,33 @@ class DoubleFaultSink {
     func releaseCount(): Int64 { synchronized(gate) { releases } }
 }
 
-class DrainProgramFaultSink {
+class DrainProgramFaultSink <: Writer & Flusher & Resource {
     private let gate = Monitor()
     private var releases: Int64 = 0
+    private var closed = false
     private let fault: Exception
 
     init(fault: Exception) { this.fault = fault }
 
-    func write(source: ByteView): Int64 { throw fault }
+    public func write(source: ByteView): Int64 { throw fault }
 
-    func flush(): Unit {}
+    public func flush(): Unit {}
 
-    func close(): Unit { synchronized(gate) { releases++ } }
+    public func isClosed(): Bool { synchronized(gate) { closed } }
 
+    public func close(): Unit {
+        synchronized(gate) {
+            releases++
+            closed = true
+        }
+    }
     func releaseCount(): Int64 { synchronized(gate) { releases } }
 }
 
 func m26DoubleFault(): Unit {
     let fault = IllegalArgumentException("owned target release failed")
     let sink = DoubleFaultSink(fault)
-    let writer = BufferedWriter({ view => sink.write(view) }, { => sink.flush() }, { => sink.close() }, capacity: 4)
+    let writer = BufferedWriter(sink, capacity: 4, leaveOpen: false)
     let body: Array<Byte> = [0x61, 0x62]
     require(writer.write(ByteView(body)) == 2, "wrapper did not accept buffered bytes")
     require(writer.bufferedBytes == 2, "wrapper did not retain the accepted bytes")
@@ -305,7 +315,7 @@ func m26DoubleFault(): Unit {
 func m26DrainProgramFault(): Unit {
     let fault = IllegalArgumentException("drain raised a program error")
     let sink = DrainProgramFaultSink(fault)
-    let writer = BufferedWriter({ view => sink.write(view) }, { => sink.flush() }, { => sink.close() }, capacity: 4)
+    let writer = BufferedWriter(sink, capacity: 4, leaveOpen: false)
     let body: Array<Byte> = [0x61, 0x62]
     require(writer.write(ByteView(body)) == 2, "wrapper did not accept buffered bytes")
     var observed: Option<Exception> = None
