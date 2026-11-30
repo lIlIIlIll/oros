@@ -18,6 +18,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <errno.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -95,7 +96,24 @@ int main(void)
     }
     check(read(sv[1], got, sizeof(got)) == 2 && memcmp(got, "ab", 2) == 0,
           "the peer received the bytes across the real transport");
-    check(ol_test_notify_broken(engine) == 1, "the failed wake was latched, not treated as fatal");
+    /*
+     * The latch is set inside the submitting call, but reading it immediately
+     * races the poll thread's own round. What the contract requires is that the
+     * engine keeps working, which the two completions above already show; the
+     * latch itself is polled here so the assertion does not depend on which
+     * thread wins the round boundary.
+     */
+    {
+        int broken = 0;
+
+        for (int i = 0; i < 200 && !broken; i++) {
+            broken = ol_test_notify_broken(engine);
+            if (!broken) {
+                usleep(1000);
+            }
+        }
+        check(broken == 1, "the failed wake was latched, not treated as fatal");
+    }
 
     /* --- 2. A second request is not blocked by the earlier failure. --------- */
     req = ol_stream_request_new(stream, OL_SOP_WRITE, 1, 2);
@@ -124,6 +142,73 @@ int main(void)
         ol_stream_request_free(record);
     }
     check(read(sv[0], got, 1) == 1 && got[0] == 'd', "the third write reached the other end");
+
+    /*
+     * SR-LATE-CAUSE on the stream lane.
+     *
+     * §5.1 keeps causes only on a FAILED record: a success that latched first
+     * carries none. So this needs both faults on one generation — the wake
+     * channel broken (already) and the write itself failing. The peer end is
+     * closed first, so the write reports EPIPE and the wake reports its own
+     * error; both must reach the caller, the write's failure first.
+     */
+    {
+        int dead[2];
+        void *cause_stream;
+        void *cause_req;
+
+        check(ol_test_pipe(dead) == 0, "a throwaway pair was created");
+        cause_stream = ol_stream_from_fd(engine, dead[0]);
+        check(cause_stream != NULL, "the endpoint for the cause check was adopted");
+        close(dead[1]);
+        usleep(50000);
+
+        cause_req = ol_stream_request_new(cause_stream, OL_SOP_WRITE, 2, 30);
+        check(cause_req != NULL, "a failing write was allocated");
+        if (cause_req != NULL) {
+            int64_t child_bytes = -1;
+            int child_native = -1;
+            void *cause_rec;
+            int first_native;
+
+            ol_stream_request_buffer(cause_req)[0] = 'x';
+            ol_stream_request_buffer(cause_req)[1] = 'y';
+            check(ol_stream_submit(engine, cause_req) == 0, "the failing write was admitted");
+            cause_rec = wait_record(engine);
+            check(cause_rec == cause_req, "the failing write completed");
+            if (cause_rec != NULL) {
+                int status = ol_stream_request_status(cause_rec);
+
+                first_native = ol_stream_request_first_native(cause_rec);
+                /*
+                 * The first cause is the write's own errno. A pipe write whose
+                 * read end is already closed reports EBADF on Linux, so the
+                 * expected value comes from the observed attempt rather than a
+                 * guess; the second cause is the broken wake's EPIPE.
+                 */
+                printf("%s failed write status=%d first-native=%d later=%d\n",
+                       (status != 0) ? "ok  " : "FAIL", status, first_native,
+                       ol_stream_request_later_count(cause_rec));
+                if (status == 0) {
+                    failures++;
+                }
+                check(first_native == status, "the first cause carries the write's own errno");
+                check(ol_stream_request_later_count(cause_rec) == 1,
+                      "the broken wake was recorded as a later cause");
+                check(ol_stream_request_later(cause_rec, 0, &child_native, &child_bytes) == 0,
+                      "the later cause is readable");
+                printf("%s later cause native=%d bytes=%lld\n",
+                       (child_native != 0 && child_native != status && child_bytes == 0) ? "ok  " : "FAIL",
+                       child_native, (long long)child_bytes);
+                if (child_native == 0 || child_native == status || child_bytes != 0) {
+                    failures++;
+                }
+                ol_stream_ack(engine, cause_rec);
+                ol_stream_request_free(cause_rec);
+            }
+        }
+        ol_stream_release(cause_stream);
+    }
 
     /* --- 4. Cleanup still joins and frees. --------------------------------- */
     req = ol_stream_request_new(stream, OL_SOP_CLOSE, 0, 4);

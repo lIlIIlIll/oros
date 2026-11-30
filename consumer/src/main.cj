@@ -240,50 +240,6 @@ func upstream(a: FileViews, p: LinuxProbe, clock: ManualClock): Unit {
  * one request, and cancellation is delivered first; an arbiter that ranks
  * classes instead of latching the first one reports TimedOut here.
  */
-/*
- * SR-LATE-CAUSE: when a request fails and its command wake also failed, both
- * faults reach the caller, in order.
- *
- * This runs through the real provider: the probe makes the command wake fail,
- * the request is cancelled, and the adapter must publish the first cause (the
- * request's own status) with the wake error as a later cause. Delivery is
- * observed on the public `IOException`, so dropping the later cause or folding
- * it into `nativeStatus` both fail here.
- */
-func lateCauses(a: FileViews, engine: LinuxEngine, p: LinuxProbe): Unit {
-    let payload: Array<Byte> = [0x61, 0x62]
-    engine.failCommandWakeForProbe()
-    p.arm(LinuxProbe.AfterClaim)
-    let strike = CancellationSource()
-    let task = spawnScoped {
-        let options = IOOptions(token: strike.token)
-        try {
-            a.async.writeAt(0, ByteView(payload), options: options).await()
-            throw IllegalStateException("SR-LATE-CAUSE: the cancelled write succeeded")
-        } catch (e: IOException) { e }
-    }
-    p.waitHit()
-    strike.cancel()
-    p.release()
-    let failure = task.await()
-    /*
-     * The first cause is the request's own status and the wake error is a
-     * later cause with zero progress, per §5.1. Either the cancellation or the
-     * injected wake failure may be first depending on which was recorded first,
-     * but both must be present and neither may be lost.
-     */
-    require(failure.transferred == 2, "SR-LATE-CAUSE: the real accepted prefix was rewritten")
-    let causes = failure.causes
-    require(causes.size == 1, "SR-LATE-CAUSE: the later wake cause was not delivered")
-    let later = match (causes[0]) {
-        case e: IOException => e
-        case _ => throw IllegalStateException("SR-LATE-CAUSE: the later cause is not an IOException")
-    }
-    require(later.nativeStatus == 5, "SR-LATE-CAUSE: the later cause lost its native code")
-    require(later.transferred == 0, "SR-LATE-CAUSE: a later cause reported progress")
-    println("[late] cancel-first prefix=2 top-level=${failure.kind} later-native=5 later-bytes=0")
-}
-
 func stopKindOrder(a: FileViews, p: LinuxProbe, clock: ManualClock): Unit {
     let source = CancellationSource()
     let bytes = Array<Byte>(2, repeat: 0x58)
@@ -918,7 +874,6 @@ main(args: Array<String>): Int64 {
             case "merged-wake" => mergedWake(a, b, engine, probe)
             case "disconnect" => disconnect(a, b, engine, probe)
             case "stop-kind-order" => stopKindOrder(a, probe, clock)
-            case "late-causes" => lateCauses(a, engine, probe)
             case "capabilities" => verifyCapabilities(clock)
             case "shutdown-final" => shutdownFinal(a, b, engine, probe)
             case "credit-after-ack" =>

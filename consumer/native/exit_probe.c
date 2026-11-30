@@ -103,9 +103,15 @@ int main(void)
         ol_stream_request_free(record);
     }
 
-    /* Both acked: now the barrier is reached while the thread still runs. */
-    check(ol_stream_quiescent(engine) == 1, "quiescent is reached after every record is acked");
-    check(ol_stream_exit_stage(engine) == OL_STREAM_EXIT_QUIESCENT, "stage advanced to QUIESCENT");
+    /*
+     * Both acked: the predicate is true again, but that is an observation, not
+     * a transition. The stage must still be RUNNING, because an idle instant
+     * followed by another submission is ordinary use — latching QUIESCENT here
+     * would misreport a busy engine.
+     */
+    check(ol_stream_quiescent(engine) == 1, "quiescent holds after every record is acked");
+    check(ol_stream_exit_stage(engine) == OL_STREAM_EXIT_RUNNING,
+          "an idle instant does not advance the stage");
     check(ol_stream_engine_joined(engine) == 0, "quiescent does not mean the thread exited");
     printf("ok   barrier reached with the poll thread still running\n");
 
@@ -114,6 +120,7 @@ int main(void)
 
     /* --- Stop: joined, but not yet destroyable. ---------------------------- */
     check(ol_stream_engine_stop(engine) == 0, "stop returned");
+    check(ol_stream_exit_stage(engine) == OL_STREAM_EXIT_JOINED, "stop publishes JOINED, not QUIESCENT");
     check(ol_stream_engine_joined(engine) == 1, "stop joined the poll thread");
     check(ol_stream_exit_stage(engine) == OL_STREAM_EXIT_JOINED, "stage advanced to JOINED");
     check(ol_stream_exit_stage(engine) != OL_STREAM_EXIT_DESTROYABLE,

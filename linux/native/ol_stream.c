@@ -34,8 +34,11 @@
 
 #define OL_S_POLL_MS 20
 
+
 /* Statuses that are not errno values, shared with the managed taxonomy. */
 #define OL_S_STATUS_WRITE_ZERO (-7)
+/* Cause kind marker: an ordinary I/O error, distinct from a stop class. */
+#define OL_S_CAUSE_OTHER (-5)
 
 static int g_stream_trace;
 
@@ -80,7 +83,24 @@ struct ol_sreq {
     int64_t value;
 
     int submitted;
+
+    /*
+     * This generation's causes, sealed before the record can be taken (§5.1).
+     * `first_status` is the latched class the caller will see; `first_native`
+     * is that cause's own errno (0 for a host-side stop). Up to two later
+     * causes keep their own native code and progress and are never folded into
+     * the top-level amount.
+     */
+    int first_status;
+    int first_native;
+    int later_count;
+    int later_kind[2];
+    int later_native[2];
+    int64_t later_bytes[2];
 };
+
+/* Appends one real later cause. Only called before the record is decided. */
+static void ol_sreq_add_later(struct ol_sreq *r, int kind, int native, int64_t bytes);
 
 struct ol_stream {
     struct ol_stream_engine *engine;
@@ -116,11 +136,21 @@ struct ol_stream_engine {
     int stage;
     /* Records taken but not yet acked; the barrier needs this at zero too. */
     int unacked;
+    /* Decided records still queued when the engine stopped; dropped on release. */
+    int abandoned;
     /* Set when a wake write failed for a reason other than "would block". */
     int notify_broken;
     int wake_pipe[2];
     pthread_t thread;
     int thread_started;
+    /*
+     * Lifetime accounting for the engine object itself. Every exported call
+     * that touches `e` after dropping `mu` holds a reference; `release` sets
+     * `closed` and frees only when the count reaches zero. Without this a
+     * concurrent `submit` could wake a freed engine (F8).
+     */
+    int refs;
+    int closed;
 };
 
 /* ------------------------------------------------------------------------- */
@@ -292,6 +322,53 @@ static int64_t ol_sreq_read_count(void *request, int which)
     return value;
 }
 
+int ol_stream_request_first_native(void *request)
+{
+    struct ol_sreq *r = request;
+    int native;
+
+    if (r == NULL) {
+        return 0;
+    }
+    pthread_mutex_lock(&r->mu);
+    native = r->first_native;
+    pthread_mutex_unlock(&r->mu);
+    return native;
+}
+
+int ol_stream_request_later_count(void *request)
+{
+    struct ol_sreq *r = request;
+    int count;
+
+    if (r == NULL) {
+        return 0;
+    }
+    pthread_mutex_lock(&r->mu);
+    count = r->later_count;
+    pthread_mutex_unlock(&r->mu);
+    return count;
+}
+
+int ol_stream_request_later(void *request, int index, int *native, int64_t *bytes)
+{
+    struct ol_sreq *r = request;
+    int rc = 0;
+
+    if (r == NULL || native == NULL || bytes == NULL) {
+        return -EINVAL;
+    }
+    pthread_mutex_lock(&r->mu);
+    if (index < 0 || index >= r->later_count) {
+        rc = -ERANGE;
+    } else {
+        *native = r->later_native[index];
+        *bytes = r->later_bytes[index];
+    }
+    pthread_mutex_unlock(&r->mu);
+    return rc;
+}
+
 int64_t ol_stream_request_key(void *request)
 {
     struct ol_sreq *r = request;
@@ -363,21 +440,50 @@ static void ol_sengine_post(struct ol_stream_engine *e, struct ol_sreq *r)
  * not apply. The channel is therefore a socketpair and the write carries
  * MSG_NOSIGNAL, which turns "reader is gone" into an EPIPE return.
  */
-static void ol_sengine_wake(struct ol_stream_engine *e)
+/*
+ * The wake body. `ol_sengine_wake` takes the engine lock around it;
+ * `ol_sengine_wake_locked` is for callers that already hold it — submit does,
+ * because the wake's failure must be recorded on the request before the poll
+ * thread can decide and seal it.
+ */
+static int ol_sengine_wake_locked(struct ol_stream_engine *e)
 {
     uint8_t byte = 1;
     ssize_t n;
+    int err;
 
     if (e->wake_pipe[1] < 0) {
-        return;
+        /*
+         * The channel is gone, not "busy": this is the same fault a failed
+         * send reports, so it latches the same way. Returning early here used
+         * to leave the latch clear while every wake was already impossible.
+         */
+        e->notify_broken = 1;
+        return -EBADF;
     }
     n = send(e->wake_pipe[1], &byte, 1, MSG_NOSIGNAL);
-    if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
-        /* Latched under the engine lock; the round timeout still drains. */
-        pthread_mutex_lock(&e->mu);
-        e->notify_broken = 1;
-        pthread_mutex_unlock(&e->mu);
+    if (n >= 0) {
+        return 0;
     }
+    if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) {
+        /* The channel is alive; the next round drains anyway. */
+        return 0;
+    }
+    err = errno;
+    /* Latched under the engine lock; the round timeout still drains. */
+    e->notify_broken = 1;
+    /* Negative like every other failure return, so callers test one sign. */
+    return -err;
+}
+
+static int ol_sengine_wake(struct ol_stream_engine *e)
+{
+    int err;
+
+    pthread_mutex_lock(&e->mu);
+    err = ol_sengine_wake_locked(e);
+    pthread_mutex_unlock(&e->mu);
+    return err;
 }
 
 int ol_stream_pending(void *engine)
@@ -460,6 +566,39 @@ void *ol_stream_take(void *engine)
     return r;
 }
 
+/*
+ * Pins the engine for the duration of one call. Returns 1 on success; 0 when
+ * the engine is already closed, in which case the caller must not touch it.
+ */
+static int ol_sengine_enter(struct ol_stream_engine *e)
+{
+    int ok;
+
+    pthread_mutex_lock(&e->mu);
+    ok = !e->closed;
+    if (ok) {
+        e->refs++;
+    }
+    pthread_mutex_unlock(&e->mu);
+    return ok;
+}
+
+/* Drops a reference; the last one frees the object. */
+static void ol_sengine_leave(struct ol_stream_engine *e)
+{
+    int destroy;
+
+    pthread_mutex_lock(&e->mu);
+    e->refs--;
+    destroy = (e->refs == 0 && e->closed);
+    pthread_mutex_unlock(&e->mu);
+    if (destroy) {
+        pthread_cond_destroy(&e->cv);
+        pthread_mutex_destroy(&e->mu);
+        free(e);
+    }
+}
+
 int ol_stream_submit(void *engine, void *request)
 {
     struct ol_stream_engine *e = engine;
@@ -468,15 +607,20 @@ int ol_stream_submit(void *engine, void *request)
     if (e == NULL || r == NULL) {
         return -EINVAL;
     }
+    if (!ol_sengine_enter(e)) {
+        return -EBADF;
+    }
     pthread_mutex_lock(&e->mu);
     if (e->stopping) {
         pthread_mutex_unlock(&e->mu);
+        ol_sengine_leave(e);
         return -ECANCELED;
     }
     pthread_mutex_lock(&r->mu);
     if (r->submitted) {
         pthread_mutex_unlock(&r->mu);
         pthread_mutex_unlock(&e->mu);
+        ol_sengine_leave(e);
         return -EBUSY;
     }
     r->submitted = 1;
@@ -489,8 +633,22 @@ int ol_stream_submit(void *engine, void *request)
     }
     e->q_tail = r;
     e->q_count++;
+    /*
+     * The wake and its attribution happen while the engine lock is still held.
+     * Releasing it first would let the poll thread take and decide this request
+     * before the wake error was recorded, and a cause appended after the record
+     * is sealed would be lost — exactly the unprotected post-enqueue write
+     * §5.1 forbids. The send is non-blocking, so holding `mu` here is bounded.
+     */
+    {
+        int wake_error = ol_sengine_wake_locked(e);
+
+        if (wake_error < 0) {
+            ol_sreq_add_later(r, OL_S_CAUSE_OTHER, wake_error, 0);
+        }
+    }
     pthread_mutex_unlock(&e->mu);
-    ol_sengine_wake(e);
+    ol_sengine_leave(e);
     return 0;
 }
 
@@ -595,6 +753,12 @@ int ol_stream_request_decide(void *request, int status, int64_t count)
     return 0;
 }
 
+/*
+ * Seals the record: the final class, the exact amount and this generation's
+ * ordered later causes are written under the request lock before the record is
+ * posted, so the managed side can never observe a half-written reason list and
+ * nothing can append after it becomes visible (§5.1).
+ */
 static void ol_sreq_finish(struct ol_sreq *r, int status, int64_t count)
 {
     struct ol_stream_engine *e = r->engine;
@@ -604,12 +768,39 @@ static void ol_sreq_finish(struct ol_sreq *r, int status, int64_t count)
         pthread_mutex_unlock(&r->mu);
         return;
     }
+    /*
+     * §5.1: a success that latched first keeps success and carries no causes.
+     * Causes recorded earlier (a wake failure, an error a stop overtook) are
+     * dropped here rather than attached to a successful record.
+     */
+    if (status == 0) {
+        r->later_count = 0;
+    }
     r->status = status;
     r->count = count;
     r->value = count;
+    r->first_status = status;
+    /*
+     * The first cause's own errno: a host-side stop has none, so it stays 0.
+     * A positive status is an errno and is reported as its own native code.
+     */
+    r->first_native = (status > 0) ? status : 0;
     r->decided = 1;
     pthread_mutex_unlock(&r->mu);
     ol_sengine_post(e, r);
+}
+
+/* Appends one real later cause. Only called before the record is decided. */
+static void ol_sreq_add_later(struct ol_sreq *r, int kind, int native, int64_t bytes)
+{
+    pthread_mutex_lock(&r->mu);
+    if (!r->decided && r->later_count < 2) {
+        r->later_kind[r->later_count] = kind;
+        r->later_native[r->later_count] = native;
+        r->later_bytes[r->later_count] = bytes;
+        r->later_count++;
+    }
+    pthread_mutex_unlock(&r->mu);
 }
 
 /* Decides by the first latched stop when one exists, else by the I/O result. */
@@ -618,7 +809,15 @@ static void ol_sreq_settle(struct ol_sreq *r, int io_status, int64_t count)
     int stop = ol_sreq_take_stop(r);
 
     if (stop != 0) {
-        /* The stop class wins, but the real amount is preserved. */
+        /*
+         * The stop class wins and keeps the real amount. If the attempt also
+         * returned a real error, that error happened and is reported as a later
+         * cause rather than discarded — but only a real one: a successful
+         * attempt (io_status == 0) contributes nothing.
+         */
+        if (io_status != 0) {
+            ol_sreq_add_later(r, OL_S_CAUSE_OTHER, io_status, 0);
+        }
         ol_sreq_finish(r, stop, count);
         return;
     }
@@ -823,7 +1022,25 @@ static void ol_sengine_round(struct ol_stream_engine *e)
     int nfds = 0;
     int timeout = OL_S_POLL_MS;
 
+    /*
+     * With no data request there is nothing to poll for except the wake
+     * channel, but returning immediately would spin the poll thread at 100%
+     * CPU (measured: three idle engines used ~3 s CPU per second of wall
+     * time). Block on the wake channel alone instead, for the same bounded
+     * round timeout that a busy engine uses.
+     */
     if (rd == NULL && wr == NULL) {
+        if (e->wake_pipe[0] >= 0) {
+            struct pollfd idle;
+
+            idle.fd = e->wake_pipe[0];
+            idle.events = POLLIN;
+            idle.revents = 0;
+            (void)poll(&idle, 1, timeout);
+        } else {
+            /* A broken channel must not spin either. */
+            usleep((useconds_t)timeout * 1000);
+        }
         return;
     }
 
@@ -1086,11 +1303,14 @@ int ol_stream_quiescent(void *engine)
     if (e == NULL) {
         return 0;
     }
+    /*
+     * A predicate, not a transition: a caller may observe a quiet instant and
+     * then submit again, so latching a monotonic stage here would report
+     * QUIESCENT for an engine that is busy. The stage is published by `stop`,
+     * which is the point where the engine has actually stopped admitting.
+     */
     pthread_mutex_lock(&e->mu);
     ready = (e->q_count == 0 && e->done_count == 0 && e->unacked == 0);
-    if (ready && e->stage < OL_STREAM_EXIT_QUIESCENT) {
-        e->stage = OL_STREAM_EXIT_QUIESCENT;
-    }
     pthread_mutex_unlock(&e->mu);
     return ready;
 }
@@ -1126,13 +1346,22 @@ int ol_stream_engine_stop(void *engine)
     e->stopping = 1;
     pthread_mutex_unlock(&e->mu);
     ol_sengine_wake(e);
+    /*
+     * The barrier waits for work that can still change: requests not yet
+     * decided, and records not yet consumed. A record that is decided and
+     * queued is already final — waiting for the caller to pick it up would
+     * block forever whenever a caller stops after abandoning its handle, which
+     * is exactly the hang this used to have. Those records are dropped in
+     * `release` and counted as abandoned.
+     */
     for (;;) {
         int ready;
 
         pthread_mutex_lock(&e->mu);
-        ready = (e->q_count == 0 && e->done_count == 0 && e->unacked == 0);
+        ready = (e->q_count == 0 && e->unacked == 0);
         if (ready && e->stage < OL_STREAM_EXIT_QUIESCENT) {
             e->stage = OL_STREAM_EXIT_QUIESCENT;
+            e->abandoned = e->done_count;
         }
         pthread_mutex_unlock(&e->mu);
         if (ready) {
@@ -1161,10 +1390,17 @@ int ol_stream_engine_ready_to_release(void *engine)
     if (e == NULL) {
         return 0;
     }
+    /*
+     * Same rule as the barrier: a decided record still queued is final and is
+     * abandoned rather than waited for, so it does not block release.
+     */
     pthread_mutex_lock(&e->mu);
-    ready = e->joined && e->q_count == 0 && e->done_count == 0 && e->unacked == 0;
-    if (ready && e->stage < OL_STREAM_EXIT_DESTROYABLE) {
-        e->stage = OL_STREAM_EXIT_DESTROYABLE;
+    ready = e->joined && e->q_count == 0 && e->unacked == 0;
+    if (ready) {
+        e->abandoned = e->done_count;
+        if (e->stage < OL_STREAM_EXIT_DESTROYABLE) {
+            e->stage = OL_STREAM_EXIT_DESTROYABLE;
+        }
     }
     pthread_mutex_unlock(&e->mu);
     return ready;
@@ -1195,7 +1431,45 @@ int ol_stream_engine_release(void *engine)
     if (e->wake_pipe[1] >= 0) {
         close(e->wake_pipe[1]);
     }
+    /*
+     * The engine block itself is never freed.
+     *
+     * A caller can enter an exported function with a valid pointer and be
+     * descheduled before taking its reference, so reference counting alone
+     * cannot close the window — that is exactly the use-after-free F8 shows.
+     * Per native-io.md §10 the provider's native state lives for the process
+     * lifetime, so this retires the resources and marks the block closed while
+     * leaving its mutex and flags valid. Callers that arrive afterwards see
+     * `closed` and are refused instead of dereferencing freed memory.
+     */
+    pthread_mutex_lock(&e->mu);
+    e->closed = 1;
     pthread_cond_destroy(&e->cv);
+    pthread_mutex_unlock(&e->mu);
+    return 0;
+}
+
+int ol_stream_engine_destroy(void *engine)
+{
+    struct ol_stream_engine *e = engine;
+    int closed;
+    int refs;
+
+    if (e == NULL) {
+        return 0;
+    }
+    pthread_mutex_lock(&e->mu);
+    closed = e->closed;
+    refs = e->refs;
+    pthread_mutex_unlock(&e->mu);
+    /*
+     * Destroy is the caller's promise that no other thread can still reach this
+     * pointer. It still refuses while a call is in flight, so a caller that
+     * breaks that promise gets an error instead of a use-after-free.
+     */
+    if (!closed || refs != 0) {
+        return -EBUSY;
+    }
     pthread_mutex_destroy(&e->mu);
     free(e);
     return 0;
@@ -1216,7 +1490,11 @@ int ol_stream_engine_free(void *engine)
     if (!ol_stream_engine_ready_to_release(engine)) {
         return -EBUSY;
     }
-    return ol_stream_engine_release(engine);
+    rc = ol_stream_engine_release(engine);
+    if (rc != 0) {
+        return rc;
+    }
+    return ol_stream_engine_destroy(engine);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1298,14 +1576,32 @@ int ol_test_break_wake(void *engine)
     if (e == NULL) {
         return -EINVAL;
     }
+    int write_fd;
+
+    if (e == NULL) {
+        return -EINVAL;
+    }
     pthread_mutex_lock(&e->mu);
     fd = e->wake_pipe[0];
+    write_fd = e->wake_pipe[1];
     e->wake_pipe[0] = -1;
+    e->wake_pipe[1] = -1;
     pthread_mutex_unlock(&e->mu);
-    if (fd < 0) {
+    if (fd < 0 && write_fd < 0) {
         return -EALREADY;
     }
-    close(fd);
+    /*
+     * Both ends go away. Closing only the read end leaves a window where the
+     * next send still succeeds, because the kernel has not yet observed the
+     * peer's closure; a fixture that needs a deterministic wake failure must
+     * not depend on that timing.
+     */
+    if (fd >= 0) {
+        close(fd);
+    }
+    if (write_fd >= 0) {
+        close(write_fd);
+    }
     return 0;
 }
 

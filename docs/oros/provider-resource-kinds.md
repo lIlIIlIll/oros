@@ -271,7 +271,7 @@ dispatcher 在复制或 ack 前核验原生记录的身份、退役、结果、�
 | OS pipe 端到端 | 已实现并取证 | `E-P2-009`，`pipe-lane`：只写／只读剖面、`PIPE_BUF` 之上的真实部分写、半关闭释放本端写端、EOF 只在最后一个写端关闭后出现 |
 | 通知硬故障下的流收尾 | 已实现并取证（**修出缺陷**）| `E-P2-010`，`notify-lane`：唤醒通道原先用裸 `write` 且运行在调用方线程，读端关闭时 `SIGPIPE` 终止进程；改为 `socketpair` + `send(MSG_NOSIGNAL)`，故障锁存不致命，记录仍逐条完成 |
 | RST 后读的分类 | 契约已定义并取证 | `E-P2-011`：`native-io.md` §3.9 分开有序关闭、有数据重置、无数据重置三类；`tcp-lane` 断言无数据 → `104/0`，有数据 → 先 `0/2` 再 `104/0`。此前的「未固定」源于夹具在已 FIN 的连接上测 RST |
-| 后到原因的交付（`SR-LATE-CAUSE`） | 已实现并取证（**修出缺陷**）| `E-P2-014`，`late-causes`：首因保持停止类且原生码 0，唤醒错误按序进入 `causes` 且进度为 0 |
+| 后到原因的交付（`SR-LATE-CAUSE`） | 流 lane 已实现并取证；文件 lane 保持原表示 | `E-P2-015`，`notify-lane`：流请求的首因与两条有序后到原因在 `ol_sreq_finish` 封存，`stream.cj` 在复制与 ack 前校验转交；文件 lane 按 §6 仍用 `wakeError`，`M24` 断言 `nativeStatus == 5` 且无 `causes` |
 | native 退出事件序列（`SR-EXIT`） | 已实现并取证 | `E-P2-013`，`exit-lane`：退出拆为 `QUIESCENT`／`JOINED`／`DESTROYABLE`／释放四段并可分别读取；屏障要求记录已被 **ack**；未取得可销毁确认前 `release` 返回 `EBUSY` |
 
 `Completion.forIOFailure` 用三个**内联**槽保存后到原因，退役路径不分配数组；`E-P2-014` 补齐了两处缺口：`ioFailure()` 原先从不读取这些槽（交付是空钩子），文件 adapter 也未走工厂、把唤醒错误塞进 `wakeError`。现按 §5.1 交付首因 + 按序后到原因。`nm-m24-wake-failure` 原先断言的 `nativeStatus == 5` 与该条冲突（宿主停止的原生码必须为 0），已改为断言顶层 0、唤醒错误在 `causes`。

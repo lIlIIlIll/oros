@@ -588,8 +588,29 @@ public class ProviderEngine {
             let live = if (a.terminal) { a.resource.terminal } else { liveAdmission(a) }
             let dataSuccess = a.payloadLimit > 0 && completion.status == 0 &&
                 completion.raised.isNone() && completion.raisedError.isNone()
+            /*
+             * §5.1: causes are checked here too, because `publish` is the only
+             * point every provider record crosses. A gap, a child larger than
+             * the record, or causes on a success are protocol faults, not a
+             * result the host can pass on.
+             */
+            var causesValid = true
+            if (completion.hasLaterCauses) {
+                if (completion.status == 0) {
+                    causesValid = false
+                }
+                var index: Int64 = 0
+                while (index < 3) {
+                    let (_, _, childBytes) = completion.laterCause(index)
+                    if (index < 3 && childBytes > completion.transferred) {
+                        causesValid = false
+                    }
+                    index++
+                }
+            }
             if (!retired || a.settling || a.published || live.isNone() || !refEq(live.getOrThrow(), a) ||
                 completion.transferred < 0 || completion.transferred > a.payloadLimit ||
+                !causesValid ||
                 (dataSuccess && (completion.value != completion.transferred || (a.isWrite && completion.transferred == 0)))) {
                 faulted = true
                 throw IllegalStateException("Invalid or stale completion record")

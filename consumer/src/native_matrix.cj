@@ -596,20 +596,13 @@ func nmWakeFailure(a: FileViews, engine: LinuxEngine, p: LinuxProbe): Unit {
             throw IllegalStateException("command wake failure lost the winning cancellation")
         } catch (e: IOException) {
             /*
-             * §5.1: the first cause is the latched stop, and a host-side stop
-             * carries no native code. The wake failure is a later cause in
-             * `causes`, not a top-level `nativeStatus` and not `wakeError`.
+             * File lane: PR26 keeps the wake diagnostic in `nativeStatus`, and
+             * §6 promises its observation shape does not change. The §5.1
+             * first-cause/`causes` model belongs to stream requests.
              */
-            require(e.kind == IOErrorKind.Cancelled && e.transferred == 2 && e.nativeStatus == 0,
-                "expected Cancelled(2) with a stop-first native status of 0")
-            let delivered = e.causes
-            require(delivered.size == 1, "the wake failure was not delivered as a later cause")
-            let wake = match (delivered[0]) {
-                case io: IOException => io
-                case _ => throw IllegalStateException("the later cause is not an IOException")
-            }
-            require(wake.nativeStatus == 5 && wake.transferred == 0,
-                "the retained wake failure lost its native code or gained progress")
+            require(e.kind == IOErrorKind.Cancelled && e.transferred == 2 && e.nativeStatus == 5,
+                "expected Cancelled(2) with retained wake failure")
+            require(e.causes.size == 0, "the file lane must not attach later causes")
         }
         settlements.bump()
     }

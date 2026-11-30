@@ -129,8 +129,20 @@ int ol_stream_engine_stop(void *engine);
  */
 int ol_stream_engine_ready_to_release(void *engine);
 
-/* Frees the engine; refused unless `ready_to_release` already succeeded. */
+/*
+ * Retires the engine's resources: closes the wake channel and marks the block
+ * closed so later calls are refused. Refused unless `ready_to_release` already
+ * succeeded. The block itself stays allocated, because another thread may be
+ * entering an exported call with the old pointer.
+ */
 int ol_stream_engine_release(void *engine);
+
+/*
+ * Frees the engine block. Only valid after `release`, and only when the caller
+ * can prove no other thread holds the pointer — the contract is "destroy is the
+ * last call". Returns 0 or -EBUSY.
+ */
+int ol_stream_engine_destroy(void *engine);
 
 /* Convenience for callers that need no intermediate observation. */
 int ol_stream_engine_free(void *engine);
@@ -175,6 +187,16 @@ int ol_stream_request_status(void *request);
 
 /* Caller-supplied key, so a record can be matched to its admission. */
 int64_t ol_stream_request_key(void *request);
+
+/*
+ * The sealed causes of this generation (§5.1). Valid once the request has been
+ * decided and before it is acked; each later cause keeps its own errno and
+ * progress and is never part of the top-level amount.
+ */
+int ol_stream_request_first_native(void *request);
+int ol_stream_request_later_count(void *request);
+/* Returns 0 and writes the cause, or -ERANGE past the end. */
+int ol_stream_request_later(void *request, int index, int *native, int64_t *bytes);
 int64_t ol_stream_request_count(void *request);
 int64_t ol_stream_request_value(void *request);
 

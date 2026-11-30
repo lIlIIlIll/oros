@@ -230,6 +230,25 @@ public struct Completion {
     public static func forIOFailure(kind: Int32, transferred: Int64, nativeStatus!: Int32 = 0,
         later1!: Option<(Int32, Int32, Int64)> = None, later2!: Option<(Int32, Int32, Int64)> = None,
         later3!: Option<(Int32, Int32, Int64)> = None): Completion {
+        /*
+         * §5.1: the slots are filled in order with no gaps, and a child's
+         * progress is never negative or larger than the record's own amount.
+         * Rejecting here keeps a malformed record from reaching `publish`,
+         * where the only remaining option would be a protocol fault.
+         */
+        if (later1.isNone() && (later2.isSome() || later3.isSome())) {
+            throw IllegalArgumentException("Later causes must be filled without a gap")
+        }
+        if (later2.isNone() && later3.isSome()) {
+            throw IllegalArgumentException("Later causes must be filled without a gap")
+        }
+        for (candidate in [later1, later2, later3]) {
+            if (let Some((_, _, laterBytes)) <- candidate) {
+                if (laterBytes < 0 || laterBytes > transferred) {
+                    throw IllegalArgumentException("Later cause progress is out of range")
+                }
+            }
+        }
         var result = Completion(kind, transferred: transferred)
         result.firstCauseNative = nativeStatus
         if (let Some((laterKind, laterNative, laterBytes)) <- later1) {

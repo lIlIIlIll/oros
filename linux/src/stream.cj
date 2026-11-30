@@ -15,7 +15,7 @@ package oros_linux
 import oros.bytes.ByteView
 import oros.io.*
 import oros.time.{Clock, SystemClock}
-import std.collection.HashMap
+import std.collection.{ArrayList, HashMap}
 import std.sync.Monitor
 
 foreign {
@@ -35,6 +35,10 @@ foreign {
     func ol_stream_request_decide(request: CPointer<Unit>, status: Int32, count: Int64): Int32
     func ol_stream_request_status(request: CPointer<Unit>): Int32
     func ol_stream_request_key(request: CPointer<Unit>): Int64
+    func ol_stream_request_first_native(request: CPointer<Unit>): Int32
+    func ol_stream_request_later_count(request: CPointer<Unit>): Int32
+    func ol_stream_request_later(request: CPointer<Unit>, index: Int32, native: CPointer<Int32>,
+        bytes: CPointer<Int64>): Int32
     func ol_stream_request_count(request: CPointer<Unit>): Int64
     func ol_stream_submit(engine: CPointer<Unit>, request: CPointer<Unit>): Int32
     func ol_stream_take(engine: CPointer<Unit>): CPointer<Unit>
@@ -231,8 +235,55 @@ public class LinuxStreamEngine {
                 for (i in 0..count) { destination[i] = source.read(i) }
             }
         }
+        /*
+         * Read this generation's sealed causes before the ack retires the
+         * request, then validate them: child progress must be non-negative and
+         * must not exceed the top-level amount, and a successful record may not
+         * carry any (§5.1).
+         */
+        let laterCount = unsafe { ol_stream_request_later_count(record) }
+        if (laterCount < 0 || laterCount > 2) {
+            throw IllegalStateException("Invalid later-cause count")
+        }
+        if (status == 0 && laterCount != 0) {
+            throw IllegalStateException("A successful stream record carried causes")
+        }
+        let nativeOut = Array<Int32>(1, repeat: 0)
+        let bytesOut = Array<Int64>(1, repeat: 0)
+        let childNative = ArrayList<Int32>()
+        let childBytes = ArrayList<Int64>()
+        var index: Int32 = 0
+        while (index < laterCount) {
+            let ok = unsafe {
+                let nativeHandle = acquireArrayRawData(nativeOut)
+                let bytesHandle = acquireArrayRawData(bytesOut)
+                let status = ol_stream_request_later(record, index,
+                    CPointer<Int32>(nativeHandle.pointer), CPointer<Int64>(bytesHandle.pointer))
+                releaseArrayRawData(nativeHandle)
+                releaseArrayRawData(bytesHandle)
+                status
+            }
+            if (ok != 0) { throw IllegalStateException("Later cause is out of range") }
+            if (bytesOut[0] < 0 || bytesOut[0] > count) {
+                throw IllegalStateException("Later cause progress is out of range")
+            }
+            childNative.add(nativeOut[0])
+            childBytes.add(bytesOut[0])
+            index++
+        }
+        let firstNative = unsafe { ol_stream_request_first_native(record) }
         unsafe { ol_stream_ack(native, record) }
-        job.publish(Completion(status, transferred: count, value: count), releaseAuthority: job.delegated)
+        let completion = if (laterCount == 0) {
+            Completion(status, transferred: count, value: count)
+        } else if (laterCount == 1) {
+            Completion.forIOFailure(status, count, nativeStatus: firstNative,
+                later1: Option<(Int32, Int32, Int64)>.Some((IOErrorKind.Other, childNative[0], childBytes[0])))
+        } else {
+            Completion.forIOFailure(status, count, nativeStatus: firstNative,
+                later1: Option<(Int32, Int32, Int64)>.Some((IOErrorKind.Other, childNative[0], childBytes[0])),
+                later2: Option<(Int32, Int32, Int64)>.Some((IOErrorKind.Other, childNative[1], childBytes[1])))
+        }
+        job.publish(completion, releaseAuthority: job.delegated)
     }
 
     func submit(host: ProviderHost, admitted: AdmittedRequest, stream: CPointer<Unit>): Unit {
@@ -302,6 +353,12 @@ public class LinuxStreamEngine {
                 }
                 host.publish(admitted.admission, Completion(refusal), true)
                 host.authorityRetired(admitted.admission)
+                /*
+                 * The authority decided the request, so no completion record
+                 * will ever carry it: this is the only owner left, and without
+                 * this free the request and its endpoint reference leak.
+                 */
+                unsafe { ol_stream_request_free(request) }
             }
         }
     }
