@@ -1,0 +1,22 @@
+PROGRESS.md
+  h_8c1ad68ce69dd8 30
+docs/oros/provider.md
+  h_8c1ad68ce69dd8 412,417-419
+docs/oros/release-ledger.md
+  h_8c1ad68ce69dd8 95
+linux/native/ol_stream.c
+  h_8c1ad68ce69dd8 1579-1585,1590,1593
+matrix.py
+  h_8c1ad68ce69dd8 220-238,263-272
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "a00ff68fcfaa16c1b1bb1b7094e58f8b03ce7e00",
+  "prompts": {},
+  "humans": {
+    "h_8c1ad68ce69dd8": {
+      "author": "Cangjie-ChenQian <chenqian169@huawei.com>"
+    }
+  }
+}
