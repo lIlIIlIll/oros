@@ -1,0 +1,36 @@
+PROGRESS.md
+  h_8c1ad68ce69dd8 30-31
+consumer/native/exit_probe.c
+  h_8c1ad68ce69dd8 106-114,123
+consumer/native/notify_probe.c
+  h_8c1ad68ce69dd8 21,99-116,146-212
+consumer/src/native_matrix.cj
+  h_8c1ad68ce69dd8 599-601,603-605
+core/src/io/contracts.cj
+  h_8c1ad68ce69dd8 233-251
+core/src/io/engine.cj
+  h_8c1ad68ce69dd8 591-610,613
+docs/oros/provider-resource-kinds.md
+  h_8c1ad68ce69dd8 274
+linux/native/ol_stream.c
+  h_8c1ad68ce69dd8 37,40-41,86-99,102-104,139-140,146-153,325-371,443-449,453,456-462,465-466,468-486,569-601,610-612,616,623,636-649,651,756-761,771-778,782-787,793-805,812-820,1025-1031,1033-1043,1306-1311,1349-1356,1361,1364,1393-1396,1398-1403,1434-1446,1448-1472,1493-1497,1576-1580,1586,1588,1590,1593-1604
+linux/native/ol_stream.h
+  h_8c1ad68ce69dd8 132-137,140-146,190-199
+linux/src/linux.cj
+  h_8c1ad68ce69dd8 558,560-564,568
+linux/src/stream.cj
+  h_8c1ad68ce69dd8 18,38-41,238-274,276-286,356-361
+validate.sh
+  h_8c1ad68ce69dd8 61
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "7e2e4f1d4cb111ef0e6b2c49e4ceb2d42e95c267",
+  "prompts": {},
+  "humans": {
+    "h_8c1ad68ce69dd8": {
+      "author": "Cangjie-ChenQian <chenqian169@huawei.com>"
+    }
+  }
+}
