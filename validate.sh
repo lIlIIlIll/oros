@@ -131,7 +131,7 @@ cc -std=c17 -O2 -g -Wall -Wextra -Werror -pthread -DOL_TEST_PROBES -I"$root/linu
     -o "$work/exit-probe" > "$work/exit-probe-build.log" 2>&1 || { cat "$work/exit-probe-build.log" >&2; exit 1; }
 status=pass
 timeout 60s "$work/exit-probe" > "$work/exit-lane.log" 2>&1 || status="fail:$?"
-grep -qx 'EXIT PROBE PASS' "$work/exit-lane.log" || status=fail
+grep -qx 'EXIT PROBE PASS checks=30 failures=0 quiescent=1 joined=1 destroyable=1' "$work/exit-lane.log" || status=fail
 [[ $status == pass ]] || failed=1
 printf 'exit-lane\t%s\texit-lane.log\n' "$status" >> "$work/scenarios.tsv"
 

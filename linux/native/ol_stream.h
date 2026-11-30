@@ -82,6 +82,13 @@ int ol_test_pipe_buf(void);
 int ol_test_break_wake(void *engine);
 /* 1 after a wake write failed for a reason other than "would block". */
 int ol_test_notify_broken(void *engine);
+
+/* Pauses stop after QUIESCENT is published but before the poll thread is joined. */
+int ol_test_exit_barrier_arm(void *engine);
+int ol_test_exit_barrier_reached(void *engine);
+int ol_test_exit_barrier_resume(void *engine);
+/* Test-only descriptor observation: 1 open, 0 closed, or a negative errno. */
+int ol_test_fd_is_open(int fd);
 #endif
 
 /* Releases the endpoint handle. Returns EBUSY while requests still hold it. */

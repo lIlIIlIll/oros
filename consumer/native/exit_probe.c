@@ -22,14 +22,18 @@
 
 #include <errno.h>
 #include <stdio.h>
+#include <pthread.h>
+
 #include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
 static int failures;
+static int checks;
 
 static void check(int ok, const char *what)
 {
+    checks++;
     printf("%s %s\n", ok ? "ok  " : "FAIL", what);
     if (!ok) {
         failures++;
@@ -49,6 +53,19 @@ static void *wait_record(void *engine)
     return NULL;
 }
 
+struct stop_args {
+    void *engine;
+    int status;
+};
+
+static void *stop_engine(void *opaque)
+{
+    struct stop_args *args = opaque;
+
+    args->status = ol_stream_engine_stop(args->engine);
+    return NULL;
+}
+
 int main(void)
 {
     int sv[2];
@@ -57,6 +74,14 @@ int main(void)
     void *req;
     void *record;
     char got[8];
+    pthread_t stopper;
+    struct stop_args stop;
+    int create_rc;
+    int reached = 0;
+    int quiescent_count = 0;
+    int joined_count = 0;
+    int destroyable_count = 0;
+    int stop_rc;
 
     setvbuf(stdout, NULL, _IOLBF, 0);
     ol_stream_trace_set(3);
@@ -118,10 +143,37 @@ int main(void)
     check(read(sv[1], got, sizeof(got)) == 4 && memcmp(got, "abcd", 4) == 0,
           "every byte was delivered before the barrier");
 
-    /* --- Stop: joined, but not yet destroyable. ---------------------------- */
-    check(ol_stream_engine_stop(engine) == 0, "stop returned");
-    check(ol_stream_exit_stage(engine) == OL_STREAM_EXIT_JOINED, "stop publishes JOINED, not QUIESCENT");
-    check(ol_stream_engine_joined(engine) == 1, "stop joined the poll thread");
+    /* Stop blocks at a test-only barrier after publishing QUIESCENT. */
+    stop.engine = engine;
+    stop.status = -1;
+    check(ol_test_exit_barrier_arm(engine) == 0, "QUIESCENT-to-JOINED barrier armed");
+    create_rc = pthread_create(&stopper, NULL, stop_engine, &stop);
+    check(create_rc == 0, "stop ran on a separate thread");
+    if (create_rc == 0) {
+        for (int i = 0; i < 3000 && !ol_test_exit_barrier_reached(engine); i++) {
+            usleep(1000);
+        }
+        reached = ol_test_exit_barrier_reached(engine);
+    }
+    check(reached == 1, "stop paused after publishing QUIESCENT");
+    quiescent_count =
+        reached &&
+        ol_stream_exit_stage(engine) == OL_STREAM_EXIT_QUIESCENT &&
+        ol_stream_engine_joined(engine) == 0;
+    check(quiescent_count == 1, "QUIESCENT is observable before JOINED");
+    check(ol_test_exit_barrier_resume(engine) == 0, "QUIESCENT-to-JOINED barrier resumed");
+    if (create_rc == 0) {
+        (void)pthread_join(stopper, NULL);
+        stop_rc = stop.status;
+    } else {
+        stop_rc = ol_stream_engine_stop(engine);
+    }
+    check(stop_rc == 0, "stop returned");
+    int joined_stage = ol_stream_exit_stage(engine) == OL_STREAM_EXIT_JOINED;
+    check(joined_stage, "stop publishes JOINED, not QUIESCENT");
+    int thread_joined = ol_stream_engine_joined(engine) == 1;
+    check(thread_joined, "stop joined the poll thread");
+    joined_count = joined_stage && thread_joined;
     check(ol_stream_exit_stage(engine) == OL_STREAM_EXIT_JOINED, "stage advanced to JOINED");
     check(ol_stream_exit_stage(engine) != OL_STREAM_EXIT_DESTROYABLE,
           "JOINED alone is not DESTROYABLE");
@@ -135,12 +187,22 @@ int main(void)
 
     /* --- Destroyable confirmation, and only then release. ----------------- */
     check(ol_stream_release(stream) == 0, "endpoint released after the join");
-    check(ol_stream_engine_ready_to_release(engine) == 1, "destroyable confirmation is granted");
-    check(ol_stream_exit_stage(engine) == OL_STREAM_EXIT_DESTROYABLE, "stage advanced to DESTROYABLE");
+    int destroyable_ready = ol_stream_engine_ready_to_release(engine) == 1;
+    check(destroyable_ready, "destroyable confirmation is granted");
+    int destroyable_stage = ol_stream_exit_stage(engine) == OL_STREAM_EXIT_DESTROYABLE;
+    check(destroyable_stage, "stage advanced to DESTROYABLE");
+    destroyable_count = destroyable_ready && destroyable_stage;
     check(ol_stream_engine_release(engine) == 0, "release freed the engine after the confirmation");
 
-    /* The object is gone; a second release must not be attempted. */
+    /*
+     * A summary line carrying the count of assertions that actually ran, so the
+     * gate cannot be satisfied by a probe that silently skipped its checks.
+     * `checks` is the number of `check()` calls, `failures` the ones that
+     * failed; the matrix requires both the exact count and zero failures.
+     */
     close(sv[1]);
-    printf("%s\n", failures == 0 ? "EXIT PROBE PASS" : "EXIT PROBE FAIL");
+    printf("EXIT PROBE %s checks=%d failures=%d quiescent=%d joined=%d destroyable=%d\n",
+           failures == 0 ? "PASS" : "FAIL", checks, failures,
+           quiescent_count, joined_count, destroyable_count);
     return failures == 0 ? 0 : 1;
 }

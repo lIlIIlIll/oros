@@ -347,8 +347,9 @@ func nmNotify(a: FileViews, b: FileViews, engine: LinuxEngine, p: LinuxProbe, pa
 
     /* 1. Not writable: the record is deferred, then still delivered. */
     engine.deferWakeForProbe(2)
-    require(spawnScoped { a.async.readAt(0, Array<Byte>(2, repeat: 0)).await() }.await() == 2,
-        "${id}: an unavailable wake lost the record")
+    let deferredRead = spawnScoped { a.async.readAt(0, Array<Byte>(2, repeat: 0)).await() }
+    nmSettle(id, "two unavailable wake rounds", { => engine.counter(LinuxEngineEvent.WakeDeferred) >= 2 })
+    require(deferredRead.await() == 2, "${id}: an unavailable wake lost the record")
     let deferred = engine.counter(LinuxEngineEvent.WakeDeferred)
     require(deferred >= 2, "${id}: the wake was not actually unavailable")
     nmEvent(id, "wake-unavailable deferred=${deferred} record-delivered")

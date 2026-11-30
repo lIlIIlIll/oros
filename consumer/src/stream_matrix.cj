@@ -107,17 +107,21 @@ func streamBinding(clock: Clock): Unit {
         /* Empty operations. */
         ("empty", streamCapabilities(0))
     ]
+    /* Counted, not written by hand: the summary reports what actually ran. */
+    var refused: Int64 = 0
     for ((label, capabilities) in rejects) {
         let probe = StreamProbeBinding()
         expectIllegalArgument({ => engine.bindStream(probe, capabilities); () }, label)
         require(probe.attachCount == 0, "SR-BIND: ${label} reached attach")
         require(probe.shutdownCount == 0, "SR-BIND: ${label} needed cleanup, so it was past attach")
+        refused++
     }
     /* Capacity errors are argument errors too, not Busy. */
     let badCapacity = StreamProbeBinding()
     expectIllegalArgument({ => engine.bindStream(badCapacity, CapabilitySet(CapabilitySet.StreamReadOperations, 0, 0)); () },
         "zero payload capacity")
     require(badCapacity.attachCount == 0, "SR-BIND: zero capacity reached attach")
+    refused++
 
     /* After all refusals, a legal binding still succeeds. */
     let late = StreamProbeBinding()
@@ -125,8 +129,9 @@ func streamBinding(clock: Clock): Unit {
     require(late.attachCount == 1, "SR-BIND: refusals corrupted the engine")
 
     /*
-     * SR-OWNER: one binding assembles one resource, across kinds as well. The
-     * file entry point and the stream entry point share the guard.
+     * SR-OWNER: one binding assembles one resource. Repeating the same entry
+     * point is refused, and so is crossing from the stream entry to the file
+     * entry — the guard is shared, not per entry point.
      */
     let reused = try {
         engine.bindStream(read, streamCapabilities(CapabilitySet.StreamReadOperations))
@@ -134,6 +139,14 @@ func streamBinding(clock: Clock): Unit {
     } catch (_: IllegalStateException) { true }
     require(reused, "SR-OWNER: a reused binding was accepted")
     require(read.attachCount == 1, "SR-OWNER: a reused binding attached twice")
+
+    let crossed = try {
+        engine.bindFile(read, CapabilitySet(CapabilitySet.FileOperations, 8, 4096))
+        false
+    } catch (_: IllegalStateException) { true }
+    require(crossed, "SR-OWNER: a binding was reused across entry points")
+    require(read.attachCount == 1, "SR-OWNER: the cross-entry reuse attached twice")
+    println("[stream] owner same-entry-refused=${reused} cross-entry-refused=${crossed} attach-count=${read.attachCount}")
 
     /*
      * SR-SURFACE: the profile decides which directions exist, and neither
@@ -149,7 +162,7 @@ func streamBinding(clock: Clock): Unit {
         "SR-SURFACE: the direct facade disagrees with the async one")
 
     engine.shutdown()
-    println("[stream] bind profiles=3 refused=7 attach-on-refusal=0 one-binding-one-resource")
+    println("[stream] bind profiles=3 refused=${refused} attach-on-refusal=0")
 }
 
 func runStreamMatrix(scenario: String, clock: Clock): Bool {

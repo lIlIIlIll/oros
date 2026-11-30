@@ -45,7 +45,6 @@ foreign {
     func ol_stream_ack(engine: CPointer<Unit>, request: CPointer<Unit>): Unit
     func ol_stream_request_free(request: CPointer<Unit>): Unit
     func ol_stream_wait(engine: CPointer<Unit>, timeoutMs: Int32): Int32
-    func ol_stream_released_fd(stream: CPointer<Unit>): Int64
 }
 
 /* Native opcodes, mirroring ol_stream.h. */
@@ -378,6 +377,7 @@ public class LinuxStreamEngine {
      * it: this driver for a standalone engine, the combined entry when both
      * drivers share one.
      */
+
     public func shutdown(owner!: Bool = true): Unit {
         synchronized(gate) {
             if (stopping) {
@@ -458,7 +458,7 @@ class LinuxStreamAdapter <: AttachedProvider {
             detached = true
         }
         /* Release the endpoint; the native side reports EBUSY while requests live. */
-        let released = unsafe { ol_stream_release(stream) }
-        if (released != 0) { throw IllegalStateException("Stream endpoint still owns requests") }
+        let status = unsafe { ol_stream_release(stream) }
+        if (status != 0) { throw IllegalStateException("Stream endpoint still owns requests") }
     }
 }

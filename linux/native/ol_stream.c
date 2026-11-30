@@ -153,6 +153,82 @@ struct ol_stream_engine {
     int closed;
 };
 
+#ifdef OL_TEST_PROBES
+/*
+ * One deterministic pause point for the standalone exit probe. It is test-only
+ * and deliberately separate from the production stop contract.
+ */
+static pthread_mutex_t g_exit_barrier_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_exit_barrier_cv = PTHREAD_COND_INITIALIZER;
+static struct ol_stream_engine *g_exit_barrier_engine;
+static int g_exit_barrier_armed;
+static int g_exit_barrier_reached;
+static int g_exit_barrier_resumed;
+
+static void ol_test_exit_barrier_pause(struct ol_stream_engine *engine)
+{
+    pthread_mutex_lock(&g_exit_barrier_mu);
+    if (g_exit_barrier_engine == engine && g_exit_barrier_armed) {
+        g_exit_barrier_reached = 1;
+        pthread_cond_broadcast(&g_exit_barrier_cv);
+        while (!g_exit_barrier_resumed) {
+            pthread_cond_wait(&g_exit_barrier_cv, &g_exit_barrier_mu);
+        }
+        g_exit_barrier_engine = NULL;
+        g_exit_barrier_armed = 0;
+        g_exit_barrier_reached = 0;
+        g_exit_barrier_resumed = 0;
+        pthread_cond_broadcast(&g_exit_barrier_cv);
+    }
+    pthread_mutex_unlock(&g_exit_barrier_mu);
+}
+
+int ol_test_exit_barrier_arm(void *engine)
+{
+    int rc = 0;
+
+    if (engine == NULL) {
+        return -EINVAL;
+    }
+    pthread_mutex_lock(&g_exit_barrier_mu);
+    if (g_exit_barrier_engine != NULL) {
+        rc = -EBUSY;
+    } else {
+        g_exit_barrier_engine = engine;
+        g_exit_barrier_armed = 1;
+        g_exit_barrier_reached = 0;
+        g_exit_barrier_resumed = 0;
+    }
+    pthread_mutex_unlock(&g_exit_barrier_mu);
+    return rc;
+}
+
+int ol_test_exit_barrier_reached(void *engine)
+{
+    int reached;
+
+    pthread_mutex_lock(&g_exit_barrier_mu);
+    reached = g_exit_barrier_engine == engine && g_exit_barrier_reached;
+    pthread_mutex_unlock(&g_exit_barrier_mu);
+    return reached;
+}
+
+int ol_test_exit_barrier_resume(void *engine)
+{
+    int rc = 0;
+
+    pthread_mutex_lock(&g_exit_barrier_mu);
+    if (g_exit_barrier_engine != engine || !g_exit_barrier_armed) {
+        rc = -EINVAL;
+    } else {
+        g_exit_barrier_resumed = 1;
+        pthread_cond_broadcast(&g_exit_barrier_cv);
+    }
+    pthread_mutex_unlock(&g_exit_barrier_mu);
+    return rc;
+}
+#endif
+
 /* ------------------------------------------------------------------------- */
 /* Request                                                                    */
 /* ------------------------------------------------------------------------- */
@@ -1364,6 +1440,11 @@ int ol_stream_engine_stop(void *engine)
             e->abandoned = e->done_count;
         }
         pthread_mutex_unlock(&e->mu);
+#ifdef OL_TEST_PROBES
+        if (ready) {
+            ol_test_exit_barrier_pause(e);
+        }
+#endif
         if (ready) {
             break;
         }
@@ -1627,5 +1708,16 @@ int ol_test_tcp_connect(int port)
     }
     (void)fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
     return fd;
+}
+
+int ol_test_fd_is_open(int fd)
+{
+    if (fd < 0) {
+        return -EINVAL;
+    }
+    if (fcntl(fd, F_GETFD) >= 0) {
+        return 1;
+    }
+    return errno == EBADF ? 0 : -errno;
 }
 #endif /* OL_TEST_PROBES */
