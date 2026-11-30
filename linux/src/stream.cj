@@ -23,6 +23,11 @@ foreign {
     func ol_stream_from_fd(engine: CPointer<Unit>, fd: Int32): CPointer<Unit>
     func ol_stream_release(stream: CPointer<Unit>): Int32
     func ol_stream_engine_joined(engine: CPointer<Unit>): Int32
+    func ol_stream_engine_stop(engine: CPointer<Unit>): Int32
+    func ol_stream_engine_release(engine: CPointer<Unit>): Int32
+    func ol_stream_engine_ready_to_release(engine: CPointer<Unit>): Int32
+    func ol_stream_exit_stage(engine: CPointer<Unit>): Int32
+    func ol_stream_quiescent(engine: CPointer<Unit>): Int32
     func ol_stream_engine_free(engine: CPointer<Unit>): Int32
     func ol_stream_request_new(stream: CPointer<Unit>, op: Int32, size: Int64, key: Int64): CPointer<Unit>
     func ol_stream_request_buffer(request: CPointer<Unit>): CPointer<UInt8>
@@ -327,7 +332,21 @@ public class LinuxStreamEngine {
         }
         if (owner) { host.shutdown() }
         while (!synchronized(gate) { joined }) { sleep(Duration.millisecond) }
-        let freed = unsafe { ol_stream_engine_free(native) }
+        /*
+         * Stop and release are separate so the exit stage stays observable: the
+         * stage is only meaningful while the engine object still exists.
+         */
+        if (unsafe { ol_stream_engine_stop(native) } != 0) {
+            throw IllegalStateException("Native stream engine could not stop")
+        }
+        /*
+         * Release requires the explicit destroyable confirmation; freeing on a
+         * merely joined engine would skip the evidence the contract asks for.
+         */
+        if (unsafe { ol_stream_engine_ready_to_release(native) } != 1) {
+            throw IllegalStateException("Native stream engine is not destroyable")
+        }
+        let freed = unsafe { ol_stream_engine_release(native) }
         if (freed != 0) { throw IllegalStateException("Native stream engine still owns requests") }
         synchronized(gate) { stopped = true; gate.notifyAll() }
     }

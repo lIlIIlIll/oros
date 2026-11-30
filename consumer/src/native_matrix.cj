@@ -595,8 +595,21 @@ func nmWakeFailure(a: FileViews, engine: LinuxEngine, p: LinuxProbe): Unit {
             a.async.writeAt(0, ByteView(payload), options: options).await()
             throw IllegalStateException("command wake failure lost the winning cancellation")
         } catch (e: IOException) {
-            require(e.kind == IOErrorKind.Cancelled && e.transferred == 2 && e.nativeStatus == 5,
-                "expected Cancelled(2) with retained wake failure")
+            /*
+             * §5.1: the first cause is the latched stop, and a host-side stop
+             * carries no native code. The wake failure is a later cause in
+             * `causes`, not a top-level `nativeStatus` and not `wakeError`.
+             */
+            require(e.kind == IOErrorKind.Cancelled && e.transferred == 2 && e.nativeStatus == 0,
+                "expected Cancelled(2) with a stop-first native status of 0")
+            let delivered = e.causes
+            require(delivered.size == 1, "the wake failure was not delivered as a later cause")
+            let wake = match (delivered[0]) {
+                case io: IOException => io
+                case _ => throw IllegalStateException("the later cause is not an IOException")
+            }
+            require(wake.nativeStatus == 5 && wake.transferred == 0,
+                "the retained wake failure lost its native code or gained progress")
         }
         settlements.bump()
     }

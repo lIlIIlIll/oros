@@ -87,10 +87,52 @@ int ol_test_notify_broken(void *engine);
 /* Releases the endpoint handle. Returns EBUSY while requests still hold it. */
 int ol_stream_release(void *stream);
 
+/*
+ * Exit handshake (§9). These are distinct observable stages, not aliases:
+ *   QUIESCENT  no decided record remains queued and no request is pending;
+ *              business callbacks have finished, the thread has not exited
+ *   JOINED     the poll thread has actually been joined by the manager
+ *   DESTROYABLE the final control state is retired; only then may the engine
+ *              be released
+ * The host returning from `shutdown` proves none of them.
+ */
+enum {
+    OL_STREAM_EXIT_RUNNING = 0,
+    OL_STREAM_EXIT_QUIESCENT = 1,
+    OL_STREAM_EXIT_JOINED = 2,
+    OL_STREAM_EXIT_DESTROYABLE = 3
+};
+
+/* Highest stage reached; monotonic and never decreases. */
+int ol_stream_exit_stage(void *engine);
+
+/*
+ * The barrier: 1 once every queued record has been taken and every request
+ * acked, while the poll thread is still running. False before that.
+ */
+int ol_stream_quiescent(void *engine);
+
 /* 1 after the poll thread has exited. */
 int ol_stream_engine_joined(void *engine);
 
-/* Stops admission and releases engine storage; EBUSY while work is outstanding. */
+/*
+ * Stops admission, waits for the barrier, joins the poll thread and reports
+ * JOINED. The engine object stays valid so the stage can be read; release it
+ * with `ol_stream_engine_release`.
+ */
+int ol_stream_engine_stop(void *engine);
+
+/*
+ * Confirms the final control state can be retired: registry empty, every credit
+ * returned, thread joined. Sets DESTROYABLE and returns 1 only on success; 0
+ * while work is outstanding. The stage stays readable until release.
+ */
+int ol_stream_engine_ready_to_release(void *engine);
+
+/* Frees the engine; refused unless `ready_to_release` already succeeded. */
+int ol_stream_engine_release(void *engine);
+
+/* Convenience for callers that need no intermediate observation. */
 int ol_stream_engine_free(void *engine);
 
 /* Requests waiting in the bounded queue. */

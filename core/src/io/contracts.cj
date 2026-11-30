@@ -300,9 +300,32 @@ public struct Completion {
         value
     }
 
+    /*
+     * The first cause, carrying its own native code, and — when the record was
+     * built by `forIOFailure` — the later causes in recording order. Later
+     * causes keep their own progress and are never added to `transferred`.
+     */
     private func ioFailure(): IOException {
-        if (status > 0) { IOException(IOErrorKind.Other, transferred, nativeStatus: status) }
-        else { IOException(status, transferred, nativeStatus: wakeError) }
+        let kind = if (status > 0) { IOErrorKind.Other } else { status }
+        let native = if (firstCauseNative != 0) {
+            firstCauseNative
+        } else if (status > 0) {
+            status
+        } else {
+            wakeError
+        }
+        if (laterCount == 0) {
+            return IOException(kind, transferred, nativeStatus: native)
+        }
+        let causes = ArrayList<Exception>()
+        var index: Int64 = 0
+        while (index < laterCount) {
+            let (laterKind, laterNative, laterBytes) = laterCause(index)
+            causes.add(IOException(if (laterKind > 0) { IOErrorKind.Other } else { laterKind }, laterBytes,
+                nativeStatus: laterNative))
+            index++
+        }
+        IOException(kind, transferred, nativeStatus: native, causes: causes.toArray())
     }
 }
 

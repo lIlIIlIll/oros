@@ -148,7 +148,9 @@ int main(void)
     ol_stream_release(writer);
     close(sv[1]);
 
-    check(ol_stream_engine_free(engine) == 0, "the engine joined and freed with a broken channel");
+    check(ol_stream_engine_stop(engine) == 0, "stop joined with a broken channel");
+    check(ol_stream_engine_ready_to_release(engine) == 1, "the engine is destroyable with a broken channel");
+    check(ol_stream_engine_release(engine) == 0, "the engine was freed with a broken channel");
     printf("%s\n", failures == 0 ? "NOTIFY PROBE PASS" : "NOTIFY PROBE FAIL");
     return failures == 0 ? 0 : 1;
 }

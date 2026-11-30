@@ -107,7 +107,7 @@ flowchart LR
 | --- | --- | --- |
 | `TOOLS-VALUE` | `P2-01` | binary、text.fmt、text.parse、collection、iter、algorithm、env |
 | `TOOLS-DATA` | `P2-02` | encoding、serialization、json、cli；serialization.deriving、cli.deriving 单列可选构建 |
-| `TOOLS-STREAM` | `P2-03` | TCP／OS pipe 底层资格，含写失败量、读退役、半关闭和退出；不是公开 net 发布。**宿主面**（`E-P2-003`）、native 读写（`E-P2-004`）、托管适配器（`E-P2-005`）、R1 完成时序（`E-P2-006`）、R2 混合装配（`E-P2-007`）、真实 TCP（`E-P2-008`）均已取证；OS pipe 端到端（`E-P2-009`）、通知硬故障收尾（`E-P2-010`）、RST 读分类（`E-P2-011`）均已取证 |
+| `TOOLS-STREAM` | `P2-03` | TCP／OS pipe 底层资格，含写失败量、读退役、半关闭和退出；不是公开 net 发布。**宿主面**（`E-P2-003`）、native 读写（`E-P2-004`）、托管适配器（`E-P2-005`）、R1 完成时序（`E-P2-006`）、R2 混合装配（`E-P2-007`）、真实 TCP（`E-P2-008`）均已取证；OS pipe 端到端（`E-P2-009`）、通知硬故障收尾（`E-P2-010`）、RST 读分类（`E-P2-011`）、native 退出事件序列（`E-P2-013`）、后到原因交付（`E-P2-014`）均已取证 |
 | `TOOLS-PROCESS` | `P2-04` | process，区分 exit、EOF、限额、取消、释放和回收 |
 | `TOOLS-TERM` | `P2-05` | term 可选；工具链端到端独立消费与失败验收 |
 | `APP-NET` | `P3-01` | net（DNS、TCP、UDP）、url、http；纯 HTTP 与可选 TLS 链接分验。**`url` 的解析与渲染已实现**（`E-P3-003`，`core/src/url/url.cj`，`examples/url`）；相对解析、规范化、`net` 与 `http` 未做 |

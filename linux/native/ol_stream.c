@@ -109,6 +109,13 @@ struct ol_stream_engine {
 
     int stopping;
     int joined;
+    /*
+     * Exit handshake stages (§9). `stage` is monotonic so a late reader never
+     * sees it move backwards, and each transition is committed under `mu`.
+     */
+    int stage;
+    /* Records taken but not yet acked; the barrier needs this at zero too. */
+    int unacked;
     /* Set when a wake write failed for a reason other than "would block". */
     int notify_broken;
     int wake_pipe[2];
@@ -446,6 +453,7 @@ void *ol_stream_take(void *engine)
             e->done_tail = NULL;
         }
         e->done_count--;
+        e->unacked++;
         r->q_next = NULL;
     }
     pthread_mutex_unlock(&e->mu);
@@ -495,7 +503,14 @@ void ol_stream_ack(void *engine, void *request)
     if (r == NULL) {
         return;
     }
-    (void)e;
+    if (e != NULL) {
+        pthread_mutex_lock(&e->mu);
+        if (e->unacked > 0) {
+            e->unacked--;
+        }
+        pthread_cond_broadcast(&e->cv);
+        pthread_mutex_unlock(&e->mu);
+    }
     s = r->stream;
     if (r->owns_buf && r->buf != NULL) {
         free(r->buf);
@@ -1049,6 +1064,37 @@ int64_t ol_stream_released_fd(void *stream)
     return released;
 }
 
+int ol_stream_exit_stage(void *engine)
+{
+    struct ol_stream_engine *e = engine;
+    int stage;
+
+    if (e == NULL) {
+        return OL_STREAM_EXIT_RUNNING;
+    }
+    pthread_mutex_lock(&e->mu);
+    stage = e->stage;
+    pthread_mutex_unlock(&e->mu);
+    return stage;
+}
+
+int ol_stream_quiescent(void *engine)
+{
+    struct ol_stream_engine *e = engine;
+    int ready;
+
+    if (e == NULL) {
+        return 0;
+    }
+    pthread_mutex_lock(&e->mu);
+    ready = (e->q_count == 0 && e->done_count == 0 && e->unacked == 0);
+    if (ready && e->stage < OL_STREAM_EXIT_QUIESCENT) {
+        e->stage = OL_STREAM_EXIT_QUIESCENT;
+    }
+    pthread_mutex_unlock(&e->mu);
+    return ready;
+}
+
 int ol_stream_engine_joined(void *engine)
 {
     struct ol_stream_engine *e = engine;
@@ -1064,26 +1110,83 @@ int ol_stream_engine_joined(void *engine)
     }
 }
 
-int ol_stream_engine_free(void *engine)
+int ol_stream_engine_stop(void *engine)
 {
     struct ol_stream_engine *e = engine;
 
     if (e == NULL) {
         return 0;
     }
+    /*
+     * Stop admission first, then wait for the barrier. The other order
+     * deadlocks: an in-flight request can only be retired by the stop that
+     * follows, so a barrier taken first would never be satisfied.
+     */
     pthread_mutex_lock(&e->mu);
     e->stopping = 1;
     pthread_mutex_unlock(&e->mu);
     ol_sengine_wake(e);
-    pthread_join(e->thread, NULL);
+    for (;;) {
+        int ready;
+
+        pthread_mutex_lock(&e->mu);
+        ready = (e->q_count == 0 && e->done_count == 0 && e->unacked == 0);
+        if (ready && e->stage < OL_STREAM_EXIT_QUIESCENT) {
+            e->stage = OL_STREAM_EXIT_QUIESCENT;
+        }
+        pthread_mutex_unlock(&e->mu);
+        if (ready) {
+            break;
+        }
+        usleep(1000);
+    }
+    if (e->thread_started) {
+        pthread_join(e->thread, NULL);
+        e->thread_started = 0;
+    }
     pthread_mutex_lock(&e->mu);
     e->joined = 1;
-    {
-        int outstanding = e->q_count;
-        pthread_mutex_unlock(&e->mu);
-        if (outstanding != 0) {
-            return -EBUSY;
-        }
+    if (e->stage < OL_STREAM_EXIT_JOINED) {
+        e->stage = OL_STREAM_EXIT_JOINED;
+    }
+    pthread_mutex_unlock(&e->mu);
+    return 0;
+}
+
+int ol_stream_engine_ready_to_release(void *engine)
+{
+    struct ol_stream_engine *e = engine;
+    int ready;
+
+    if (e == NULL) {
+        return 0;
+    }
+    pthread_mutex_lock(&e->mu);
+    ready = e->joined && e->q_count == 0 && e->done_count == 0 && e->unacked == 0;
+    if (ready && e->stage < OL_STREAM_EXIT_DESTROYABLE) {
+        e->stage = OL_STREAM_EXIT_DESTROYABLE;
+    }
+    pthread_mutex_unlock(&e->mu);
+    return ready;
+}
+
+int ol_stream_engine_release(void *engine)
+{
+    struct ol_stream_engine *e = engine;
+    int stage;
+
+    if (e == NULL) {
+        return 0;
+    }
+    pthread_mutex_lock(&e->mu);
+    stage = e->stage;
+    pthread_mutex_unlock(&e->mu);
+    /*
+     * Release requires the explicit destroyable confirmation: freeing on a
+     * merely joined engine would skip the evidence the contract asks for.
+     */
+    if (stage < OL_STREAM_EXIT_DESTROYABLE) {
+        return -EBUSY;
     }
     /* The read end may already be gone: the wake-break fixture closes it. */
     if (e->wake_pipe[0] >= 0) {
@@ -1096,6 +1199,24 @@ int ol_stream_engine_free(void *engine)
     pthread_mutex_destroy(&e->mu);
     free(e);
     return 0;
+}
+
+/*
+ * Stop, confirm, release. The confirmation is performed here rather than left
+ * to the caller: this entry has always meant "run the whole handshake", and a
+ * caller that wants to observe the stages calls the three steps itself.
+ */
+int ol_stream_engine_free(void *engine)
+{
+    int rc = ol_stream_engine_stop(engine);
+
+    if (rc != 0) {
+        return rc;
+    }
+    if (!ol_stream_engine_ready_to_release(engine)) {
+        return -EBUSY;
+    }
+    return ol_stream_engine_release(engine);
 }
 
 /* ------------------------------------------------------------------------- */

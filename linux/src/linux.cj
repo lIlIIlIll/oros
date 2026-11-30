@@ -553,12 +553,24 @@ public class LinuxEngine {
             if (count > 0 && probe.isSome()) { println("[adapter] read-copy key=${key} bytes=${count}") }
         }
         let status = unsafe { ol_request_status(req) }
+        let wake = unsafe { ol_request_wake_error(req) }
         let result = if (status == nativeSeekRangeStatus) {
             Completion.seekOutOfRange()
+        } else if (status != 0 && wake != 0) {
+            /*
+             * The command wake failed after the request was queued, and the
+             * request itself then failed. §5.1 keeps both: the first cause is
+             * the request's own status, the wake error is a later cause with its
+             * own (zero) progress. Reporting only the first would drop a fault
+             * the operator needs; folding it into `wakeError` would hide it from
+             * `causes`.
+             */
+            Completion.forIOFailure(status, count,
+                later1: Option<(Int32, Int32, Int64)>.Some((IOErrorKind.Other, wake, 0)))
         } else {
             Completion(status, transferred: count,
                 value: if (job.submission.opcode <= 4) { count } else { unsafe { ol_request_value(req) } },
-                wakeError: unsafe { ol_request_wake_error(req) })
+                wakeError: wake)
         }
         unsafe { ol_request_ack(handle, req) }
         if (let Some(p) <- probe) { p.pause(LinuxProbe.AfterAck) }

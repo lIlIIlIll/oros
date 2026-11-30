@@ -58,7 +58,7 @@ for name in smoke stop-order unscoped credit-before-copy upstream scope-exit lat
     hm-m13-stale hm-m14-attach hm-m14-engine hm-attach-inflight hm-close-stop hm-call-context hm-suspendability hm-m20-dispatch hm-m6-admission ne12-init m18 m26 m33 \
     nm-m1-stop-order nm-m2-credit-control nm-m5-wake-merge nm-m6-notify nm-m7-final-join nm-m8-seek \
     nm-m19-close-credit nm-m23-alloc-fail nm-m24-wake-failure nm-m28-stale-record nm-m31-zero-syscall nm-m36-byte-peak \
-    p1-eintr p1-close-eio p1-authority stop-kind-order m11-seal m36-reissue stream-bind stream-mixed-credit stream-mixed-bind stream-mixed-exit stream-read-eof stream-write-progress stream-half-close stream-close-join stream-re-admit fs-open fs-share fs-progress fs-close p2-async-refusal p2-await-context p2-seek-range p2-write-progress; do
+    p1-eintr p1-close-eio p1-authority stop-kind-order late-causes m11-seal m36-reissue stream-bind stream-mixed-credit stream-mixed-bind stream-mixed-exit stream-read-eof stream-write-progress stream-half-close stream-close-join stream-re-admit fs-open fs-share fs-progress fs-close p2-async-refusal p2-await-context p2-seek-range p2-write-progress; do
     printf 'AAAAAAA' > "$work/fixtures/a"
     printf 'BBBBBBB' > "$work/fixtures/b"
     if [[ "$name" == initial-position ]]; then printf '0123456abcD' > "$work/fixtures/a"; fi
@@ -124,6 +124,16 @@ timeout 60s "$work/notify-probe" > "$work/notify-lane.log" 2>&1 || status="fail:
 grep -qx 'NOTIFY PROBE PASS' "$work/notify-lane.log" || status=fail
 [[ $status == pass ]] || failed=1
 printf 'notify-lane\t%s\tnotify-lane.log\n' "$status" >> "$work/scenarios.tsv"
+
+# Exit handshake: quiescent < joined < destroyable, each observed separately.
+cc -std=c17 -O2 -g -Wall -Wextra -Werror -pthread -DOL_TEST_PROBES -I"$root/linux/native" \
+    "$root/consumer/native/exit_probe.c" -L "$work/native" -loros_linux_native -lpthread \
+    -o "$work/exit-probe" > "$work/exit-probe-build.log" 2>&1 || { cat "$work/exit-probe-build.log" >&2; exit 1; }
+status=pass
+timeout 60s "$work/exit-probe" > "$work/exit-lane.log" 2>&1 || status="fail:$?"
+grep -qx 'EXIT PROBE PASS' "$work/exit-lane.log" || status=fail
+[[ $status == pass ]] || failed=1
+printf 'exit-lane\t%s\texit-lane.log\n' "$status" >> "$work/scenarios.tsv"
 
 if grep -q $'^foreign-unscoped\tfail:139\t' "$work/scenarios.tsv"; then
     cjc "$root/consumer/native/foreign_min.cj" -L "$work/native" -loros_linux_native -lpthread \
