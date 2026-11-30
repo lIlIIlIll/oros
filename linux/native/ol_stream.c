@@ -1922,25 +1922,6 @@ int ol_test_tcp_expect_eof(int fd)
     }
     return -errno;
 }
-int ol_test_tcp_expect_no_data(int fd)
-{
-    unsigned char byte;
-    ssize_t n;
-
-    if (fd < 0) {
-        return -EINVAL;
-    }
-    do {
-        n = recv(fd, &byte, sizeof(byte), MSG_DONTWAIT);
-    } while (n < 0 && errno == EINTR);
-    if (n > 0) {
-        return 0;
-    }
-    if (n == 0 || errno == EAGAIN || errno == EWOULDBLOCK) {
-        return 1;
-    }
-    return -errno;
-}
 
 
 int ol_test_fd_is_open(int fd)

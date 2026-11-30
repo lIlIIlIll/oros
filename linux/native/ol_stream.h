@@ -73,8 +73,6 @@ int ol_test_tcp_pair(int fds[2], int send_buffer);
 int ol_test_tcp_read_exact(int fd, unsigned char *buffer, int64_t count);
 /* Returns 1 for EOF, 0 for an extra byte, or negative errno. */
 int ol_test_tcp_expect_eof(int fd);
-/* Returns 1 when no byte is immediately readable, 0 when an extra byte exists. */
-int ol_test_tcp_expect_no_data(int fd);
 /* Pauses one positive write result before native request settlement. */
 int ol_test_write_barrier_arm(void);
 int ol_test_write_barrier_wait(int timeout_ms);

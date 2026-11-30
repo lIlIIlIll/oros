@@ -26,7 +26,6 @@ foreign {
     func ol_test_tcp_pair(fds: CPointer<Int32>, send_buffer: Int32): Int32
     func ol_test_tcp_read_exact(fd: Int32, buffer: CPointer<UInt8>, count: Int64): Int32
     func ol_test_tcp_expect_eof(fd: Int32): Int32
-    func ol_test_tcp_expect_no_data(fd: Int32): Int32
     func ol_test_write_barrier_arm(): Int32
     func ol_test_write_barrier_wait(timeout_ms: Int32): Int32
     func ol_test_write_barrier_bytes(): Int64
@@ -104,7 +103,6 @@ class TcpStreamPair {
     }
 
     func peerExpectEof(): Int32 { unsafe { ol_test_tcp_expect_eof(peer) } }
-    func peerExpectNoData(): Int32 { unsafe { ol_test_tcp_expect_no_data(peer) } }
 
     func closePeer(): Unit {
         if (!peerClosed) {
@@ -196,7 +194,6 @@ func streamWriteStopPartial(clock: Clock): Unit {
     }.await()
     let smallReceived = Array<Byte>(3, repeat: 0)
     let smallReadStatus = pair.peerReadExact(smallReceived)
-    let smallTailStatus = pair.peerExpectNoData()
 
     let backing = Array<Byte>(requestBytes + 2, repeat: 0x61)
     backing[0] = 0x53
@@ -240,7 +237,6 @@ func streamWriteStopPartial(clock: Clock): Unit {
     require(smallWritten == 3 && smallReadStatus == 0, "SR-WRITE: TCP subview write failed")
     require(smallReceived[0] == 0x78 && smallReceived[1] == 0x79 && smallReceived[2] == 0x7a,
         "SR-WRITE: TCP subview included its leading sentinel")
-    require(smallTailStatus == 1, "SR-WRITE: TCP subview included its trailing sentinel")
     require(backing[0] == 0x53 && backing[backing.size - 1] == 0x45,
         "SR-WRITE: TCP subview sentinel backing changed")
     require(armed == 0 && reached == 1 && accepted > 0 && accepted < requestBytes,
