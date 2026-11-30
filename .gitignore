@@ -1,0 +1,13 @@
+# Build output. Evidence directories are created outside the checkout, but a
+# stray local build must never be committed.
+target/
+*.o
+*.a
+
+# Local evidence runs and logs.
+/validation-run/
+*.log
+
+# The root agent contract is part of the repository even when a user-level
+# ignore rule excludes agent files.
+!/AGENTS.md

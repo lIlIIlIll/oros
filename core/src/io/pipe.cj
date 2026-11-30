@@ -1,0 +1,123 @@
+package oros.io
+
+import oros.bytes.ByteView
+import oros.time.{Clock, SystemClock}
+
+/*
+ * Fixed-capacity in-memory pipe endpoints. Each factory creates one shared
+ * state and returns thin endpoints over it. Capacity is exact: a full pipe
+ * makes a non-empty write wait, and an open empty pipe makes a read wait.
+ * Normal write shutdown lets readers drain then observe EOF; an abnormal
+ * writer end makes pending and future reads BrokenPipe.
+ */
+public class AsyncPipeReader <: AsyncBufferedRead & AsyncResource {
+    private let state: PipeState
+
+    init(state: PipeState) { this.state = state }
+
+    public func read(destination: Array<Byte>, options!: IOOptions = IOOptions()): Operation<Int64> {
+        state.submitRead(destination, options)
+    }
+
+    public func peek(options!: IOOptions = IOOptions()): Operation<ByteView> { state.submitPeek(options) }
+
+    public func readByte(options!: IOOptions = IOOptions()): Operation<Option<Byte>> {
+        state.submitReadByte(options)
+    }
+
+    public func consume(count: Int64): Unit { state.consume(count) }
+
+    public func close(options!: IOOptions = IOOptions()): Operation<Unit> { state.closeReader(options) }
+
+    public func abort(): Operation<Unit> { state.abortReader() }
+
+    public func isClosed(): Bool { state.readerIsClosed() }
+}
+
+public class AsyncPipeWriter <: AsyncByteWriter & AsyncFlusher & AsyncWriteShutdown & AsyncResource {
+    private let state: PipeState
+
+    init(state: PipeState) { this.state = state }
+
+    public func write(source: ByteView, options!: IOOptions = IOOptions()): Operation<Int64> {
+        state.submitWrite(source, options)
+    }
+
+    public func writeByte(value: Byte, options!: IOOptions = IOOptions()): Operation<Unit> {
+        state.submitWriteByte(value, options)
+    }
+
+    public func flush(options!: IOOptions = IOOptions()): Operation<Unit> { state.submitFlush(options) }
+
+    public func shutdownWrite(options!: IOOptions = IOOptions()): Operation<Unit> {
+        state.shutdownWrite(options)
+    }
+
+    public func close(options!: IOOptions = IOOptions()): Operation<Unit> { state.closeWriter(options) }
+
+    public func abort(): Operation<Unit> { state.abortWriter() }
+
+    public func isClosed(): Bool { state.writerIsClosed() }
+}
+
+/*
+ * Direct endpoints are the same state machine without a public Operation: each
+ * call blocks the calling task on the committed result. Options reach the same
+ * core, so a Direct caller can cancel or time out a waiting transfer.
+ */
+public class DirectPipeReader <: DirectBufferedRead & DirectResource {
+    private let state: PipeState
+
+    init(state: PipeState) { this.state = state }
+
+    public func read(destination: Array<Byte>, options!: IOOptions = IOOptions()): Int64 {
+        state.submitRead(destination, options).await()
+    }
+
+    public func peek(options!: IOOptions = IOOptions()): ByteView { state.submitPeek(options).await() }
+
+    public func readByte(options!: IOOptions = IOOptions()): Option<Byte> { state.submitReadByte(options).await() }
+
+    public func consume(count: Int64): Unit { state.consume(count) }
+
+    public func close(options!: IOOptions = IOOptions()): Unit { state.closeReader(options).await() }
+
+    public func abort(): Unit { state.abortReader().await() }
+
+    public func isClosed(): Bool { state.readerIsClosed() }
+}
+
+public class DirectPipeWriter <: DirectByteWriter & DirectFlusher & DirectWriteShutdown & DirectResource {
+    private let state: PipeState
+
+    init(state: PipeState) { this.state = state }
+
+    public func write(source: ByteView, options!: IOOptions = IOOptions()): Int64 {
+        state.submitWrite(source, options).await()
+    }
+
+    public func writeByte(value: Byte, options!: IOOptions = IOOptions()): Unit {
+        state.submitWriteByte(value, options).await()
+    }
+
+    public func flush(options!: IOOptions = IOOptions()): Unit { state.submitFlush(options).await() }
+
+    public func shutdownWrite(options!: IOOptions = IOOptions()): Unit { state.shutdownWrite(options).await() }
+
+    public func close(options!: IOOptions = IOOptions()): Unit { state.closeWriter(options).await() }
+
+    public func abort(): Unit { state.abortWriter().await() }
+
+    public func isClosed(): Bool { state.writerIsClosed() }
+}
+
+/* Creates one pipe pair; the two endpoints share this state and nothing else. */
+public func pipeAsync(capacity: Int64, clock!: Clock = SystemClock()): (AsyncPipeReader, AsyncPipeWriter) {
+    let state = PipeState(capacity, clock)
+    (AsyncPipeReader(state), AsyncPipeWriter(state))
+}
+
+public func pipeDirect(capacity: Int64, clock!: Clock = SystemClock()): (DirectPipeReader, DirectPipeWriter) {
+    let state = PipeState(capacity, clock)
+    (DirectPipeReader(state), DirectPipeWriter(state))
+}

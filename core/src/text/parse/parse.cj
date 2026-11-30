@@ -1,0 +1,271 @@
+package oros.text.parse
+
+/*
+ * Parsing returns the value plus the offset just past what it consumed. A
+ * caller can therefore compose parsers and still report an exact location;
+ * nothing here consumes trailing input or skips silently.
+ */
+public struct Parsed<T> {
+    public let value: T
+    public let next: Int64
+
+    public init(value: T, next: Int64) {
+        this.value = value
+        this.next = next
+    }
+}
+
+/* Why a token was rejected, kept separate from where. */
+public enum ParseProblem {
+    | Empty
+    | InvalidDigit
+    | Overflow
+    | TrailingGarbage
+    | OutOfRange
+}
+
+/*
+ * Structured parse failure. `position` is a byte offset into the original
+ * input, so a caller can underline the offending column without re-scanning.
+ */
+public class ParseError <: Exception {
+    public let problem: ParseProblem
+    public let position: Int64
+
+    public init(problem: ParseProblem, position: Int64, message: String) {
+        super("${message} at ${position}")
+        this.problem = problem
+        this.position = position
+    }
+}
+
+func atEnd(text: String, index: Int64): Bool { index >= text.size }
+
+/* One guard for every radix-taking entry point: outside 2..36 is an error. */
+func requireRadix(radix: Int64, from: Int64): Unit {
+    if (radix < 2 || radix > 36) {
+        throw ParseError(ParseProblem.OutOfRange, from, "radix must be 2..36")
+    }
+}
+
+/* One guard for every entry point: no reader may index before this check. */
+func requireStart(text: String, from: Int64): Unit {
+    if (from < 0 || from > text.size) {
+        throw ParseError(ParseProblem.OutOfRange, from, "start offset outside input")
+    }
+}
+
+/* Magnitude-only digits, with no sign of its own. */
+func digits(text: String, from: Int64, radix: Int64, operation: String): Parsed<UInt64> {
+    var index = from
+    var value: UInt64 = 0
+    let base = UInt64(radix)
+    let start = index
+    while (!atEnd(text, index)) {
+        let digit = digitValue(text[index])
+        if (digit < 0 || digit >= radix) { break }
+        let wide = UInt64(digit)
+        /* Overflow is decided before the multiply, so it reports, not traps. */
+        if (value > (UInt64.Max - wide) / base) {
+            throw ParseError(ParseProblem.Overflow, index, "${operation} overflow")
+        }
+        value = value * base + wide
+        index++
+    }
+    if (index == start) { throw ParseError(ParseProblem.Empty, start, "no digits") }
+    Parsed(value, index)
+}
+
+func digitValue(byte: Byte): Int64 {
+    if (byte >= 0x30 && byte <= 0x39) { return Int64(byte - 0x30) }
+    if (byte >= 0x61 && byte <= 0x7A) { return Int64(byte - 0x61) + 10 }
+    if (byte >= 0x41 && byte <= 0x5A) { return Int64(byte - 0x41) + 10 }
+    -1
+}
+
+/*
+ * Unsigned integer in `radix`, with an optional `+`. Rejects an empty digit
+ * run, a digit outside the radix, and overflow rather than wrapping.
+ */
+public func unsigned(text: String, from!: Int64 = 0, radix!: Int64 = 10): Parsed<UInt64> {
+    requireRadix(radix, from)
+    requireStart(text, from)
+    var index = from
+    if (!atEnd(text, index) && text[index] == 0x2B) { index++ }
+    digits(text, index, radix, "integer")
+}
+
+/* Signed integer in `radix`, accepting a single leading sign. */
+public func integer(text: String, from!: Int64 = 0, radix!: Int64 = 10): Parsed<Int64> {
+    requireRadix(radix, from)
+    requireStart(text, from)
+    var index = from
+    var negative = false
+    if (!atEnd(text, index)) {
+        if (text[index] == 0x2B) {
+            index++
+        } else if (text[index] == 0x2D) {
+            negative = true
+            index++
+        }
+    }
+    /* Magnitude only: a second sign such as `++1` must not parse. */
+    let magnitude = digits(text, index, radix, "signed integer")
+    let limit = if (negative) { UInt64(Int64.Max) + 1 } else { UInt64(Int64.Max) }
+    if (magnitude.value > limit) {
+        throw ParseError(ParseProblem.Overflow, index, "signed integer overflow")
+    }
+    let value = if (!negative) { Int64(magnitude.value) } else if (magnitude.value == UInt64(Int64.Max) + 1) {
+        Int64.Min
+    } else { -Int64(magnitude.value) }
+    Parsed(value, magnitude.next)
+}
+
+/*
+ * Fixed-point decimal: `digits[.digits]` scaled by `scale`. `scale` must be a
+ * power of ten up to 1e18, so a fraction has an exact representation; a finer
+ * fraction is refused instead of being rounded. Truncation never happens.
+ */
+public func decimal(text: String, from!: Int64 = 0, scale!: Int64 = 100): Parsed<Int64> {
+    requireStart(text, from)
+    let power = powerOfTen(scale)
+    if (power < 0) { throw ParseError(ParseProblem.OutOfRange, from, "scale must be 10^k") }
+    var index = from
+    var negative = false
+    if (!atEnd(text, index)) {
+        if (text[index] == 0x2B) {
+            index++
+        } else if (text[index] == 0x2D) {
+            negative = true
+            index++
+        }
+    }
+    let whole = digits(text, index, 10, "decimal")
+    var next = whole.next
+    /* Bound the magnitude before scaling, so the multiply below cannot trap. */
+    let limit = if (negative) { UInt64(Int64.Max) + 1 } else { UInt64(Int64.Max) }
+    let scaleBits = UInt64(scale)
+    if (whole.value > limit / scaleBits) {
+        throw ParseError(ParseProblem.Overflow, index, "decimal overflow")
+    }
+    var magnitude = whole.value * scaleBits
+    if (!atEnd(text, next) && text[next] == 0x2E) {
+        next++
+        let fractionStart = next
+        let fraction = digits(text, next, 10, "fraction")
+        next = fraction.next
+        let digitCount = next - fractionStart
+        if (digitCount > power) {
+            throw ParseError(ParseProblem.OutOfRange, fractionStart, "fraction finer than the scale")
+        }
+        /* Exact by construction: scale is 10^power and digits <= power. */
+        var factor: UInt64 = 1
+        for (_ in 0..(power - digitCount)) { factor *= 10 }
+        let part = fraction.value * factor
+        if (part > limit - magnitude) {
+            throw ParseError(ParseProblem.Overflow, fractionStart, "decimal overflow")
+        }
+        magnitude += part
+    }
+    let value = if (!negative) {
+        Int64(magnitude)
+    } else if (magnitude == UInt64(Int64.Max) + 1) {
+        Int64.Min
+    } else {
+        -Int64(magnitude)
+    }
+    Parsed(value, next)
+}
+
+/* Returns k when `scale == 10^k`, else -1. */
+func powerOfTen(scale: Int64): Int64 {
+    if (scale <= 0) { return -1 }
+    var remaining = scale
+    var power: Int64 = 0
+    while (remaining > 1) {
+        if (remaining % 10 != 0) { return -1 }
+        remaining /= 10
+        power++
+    }
+    power
+}
+
+/* `true`/`false` only; no case folding, so a caller cannot misread a typo. */
+public func boolean(text: String, from!: Int64 = 0): Parsed<Bool> {
+    requireStart(text, from)
+    if (startsWithAt(text, from, "true")) { return Parsed(true, from + 4) }
+    if (startsWithAt(text, from, "false")) { return Parsed(false, from + 5) }
+    throw ParseError(ParseProblem.InvalidDigit, from, "expected true or false")
+}
+
+func startsWithAt(text: String, index: Int64, token: String): Bool {
+    if (index < 0 || index > text.size || token.size > text.size - index) { return false }
+    for (i in 0..token.size) {
+        if (text[index + i] != token[i]) { return false }
+    }
+    true
+}
+
+/*
+ * A cursor over a `String` that tracks a byte offset. `column` and `line` are
+ * derived from the offset on demand, so no separate counter can drift.
+ */
+public class TextCursor {
+    private let text: String
+    private var offset: Int64 = 0
+
+    public init(text: String) { this.text = text }
+
+    public prop position: Int64 { get() { offset } }
+    public prop remaining: Int64 { get() { text.size - offset } }
+    public prop atEnd: Bool { get() { offset >= text.size } }
+
+    /* Byte at the cursor without consuming it. */
+    public func peek(): Option<Byte> {
+        if (atEnd) { return None }
+        Some(text[offset])
+    }
+
+    public func advance(count!: Int64 = 1): Unit {
+        if (count < 0 || count > remaining) {
+            throw ParseError(ParseProblem.OutOfRange, offset, "advance past input")
+        }
+        offset += count
+    }
+
+    /* Consumes exactly `token` or throws with the offset of the mismatch. */
+    public func expect(token: String): Unit {
+        if (!startsWithAt(text, offset, token)) {
+            throw ParseError(ParseProblem.InvalidDigit, offset, "expected ${token}")
+        }
+        offset += token.size
+    }
+
+    public func takeWhile(predicate: (Byte) -> Bool): String {
+        let start = offset
+        while (!atEnd && predicate(text[offset])) { offset++ }
+        text[start..offset]
+    }
+
+    public func skipWhile(predicate: (Byte) -> Bool): Unit {
+        while (!atEnd && predicate(text[offset])) { offset++ }
+    }
+
+    /* 1-based line and column for diagnostics; counts LF only. */
+    public func lineColumn(at: Int64): (Int64, Int64) {
+        if (at < 0 || at > text.size) {
+            throw ParseError(ParseProblem.OutOfRange, at, "position outside input")
+        }
+        var line: Int64 = 1
+        var column: Int64 = 1
+        for (i in 0..at) {
+            if (text[i] == 0x0A) {
+                line++
+                column = 1
+            } else {
+                column++
+            }
+        }
+        (line, column)
+    }
+}

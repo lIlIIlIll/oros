@@ -1,0 +1,1225 @@
+/*
+ * Oros Linux native stream provider - implementation.
+ *
+ * Layering:
+ *   engine    one poll thread, a bounded command queue and a done queue
+ *   stream    the non-blocking descriptor, direction state and close-once
+ *   request   buffer, the single arbitration block, the permit
+ *
+ * All system calls happen on the poll thread. A permit is claimed on the
+ * request's own mutex immediately before the call and released if the call
+ * made no progress, so `EAGAIN` and a zero-progress `EINTR` never decide
+ * anything and never need a second admission.
+ */
+
+#define _GNU_SOURCE
+
+#include "ol_stream.h"
+
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <poll.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+#define OL_S_POLL_MS 20
+
+/* Statuses that are not errno values, shared with the managed taxonomy. */
+#define OL_S_STATUS_WRITE_ZERO (-7)
+
+static int g_stream_trace;
+
+void ol_stream_trace_set(int level) { g_stream_trace = level; }
+
+static void ol_strace(int level, const char *fmt, ...)
+{
+    va_list ap;
+
+    if (g_stream_trace < level) {
+        return;
+    }
+    flockfile(stderr);
+    fputs("[olstream] ", stderr);
+    va_start(ap, fmt);
+    vfprintf(stderr, fmt, ap);
+    va_end(ap);
+    fputc('\n', stderr);
+    funlockfile(stderr);
+}
+
+struct ol_stream_engine;
+
+struct ol_sreq {
+    struct ol_stream *stream;
+    struct ol_stream_engine *engine;
+    struct ol_sreq *q_next;
+
+    int op;
+    int64_t size;
+    int64_t key;
+    uint8_t *buf;
+    int owns_buf;
+
+    pthread_mutex_t mu;
+    int installed;
+    int stop_code; /* first latched stop intent (negative) or 0 */
+    int claimed;   /* permit taken; only this thread may decide */
+    int decided;
+    int status;
+    int64_t count;
+    int64_t value;
+
+    int submitted;
+};
+
+struct ol_stream {
+    struct ol_stream_engine *engine;
+    pthread_mutex_t mu;
+    int fd;              /* -1 once released */
+    int is_socket;       /* send(MSG_NOSIGNAL) instead of write(2) */
+    int closing;         /* no new request may bind */
+    int closed;          /* the close request completed */
+    int write_shutdown;  /* half-close already performed */
+    int shutdown_status; /* 0 or a negative errno */
+    int64_t released_fd; /* the descriptor number released, or -1 */
+    int refs;            /* handle reference plus one per bound request */
+};
+
+struct ol_stream_engine {
+    pthread_mutex_t mu;
+    pthread_cond_t cv;
+
+    struct ol_sreq *q_head;
+    struct ol_sreq *q_tail;
+    int q_count;
+
+    struct ol_sreq *done_head;
+    struct ol_sreq *done_tail;
+    int done_count;
+
+    int stopping;
+    int joined;
+    /* Set when a wake write failed for a reason other than "would block". */
+    int notify_broken;
+    int wake_pipe[2];
+    pthread_t thread;
+    int thread_started;
+};
+
+/* ------------------------------------------------------------------------- */
+/* Request                                                                    */
+/* ------------------------------------------------------------------------- */
+
+static void ol_sreq_destroy(struct ol_sreq *r)
+{
+    struct ol_stream *s = r->stream;
+
+    if (r->owns_buf && r->buf != NULL) {
+        free(r->buf);
+    }
+    if (r->installed) {
+        pthread_mutex_destroy(&r->mu);
+    }
+    free(r);
+    if (s != NULL) {
+        /* The handle reference is dropped separately by the ack path. */
+        pthread_mutex_lock(&s->mu);
+        s->refs--;
+        pthread_mutex_unlock(&s->mu);
+    }
+}
+
+static int ol_sop_is_data(int op) { return op == OL_SOP_READ || op == OL_SOP_WRITE; }
+
+void *ol_stream_request_new(void *stream, int op, int64_t size, int64_t key)
+{
+    struct ol_stream *s = stream;
+    struct ol_sreq *r;
+
+    if (s == NULL || op < OL_SOP_READ || op > OL_SOP_CLOSE) {
+        errno = EINVAL;
+        return NULL;
+    }
+    if (ol_sop_is_data(op)) {
+        if (size <= 0) {
+            errno = EINVAL;
+            return NULL;
+        }
+    } else if (size != 0) {
+        errno = EINVAL;
+        return NULL;
+    }
+    pthread_mutex_lock(&s->mu);
+    if (s->closing || s->fd < 0) {
+        pthread_mutex_unlock(&s->mu);
+        errno = EBADF;
+        return NULL;
+    }
+    s->refs++;
+    pthread_mutex_unlock(&s->mu);
+
+    r = calloc(1, sizeof(*r));
+    if (r == NULL) {
+        pthread_mutex_lock(&s->mu);
+        s->refs--;
+        pthread_mutex_unlock(&s->mu);
+        errno = ENOMEM;
+        return NULL;
+    }
+    if (pthread_mutex_init(&r->mu, NULL) != 0) {
+        free(r);
+        pthread_mutex_lock(&s->mu);
+        s->refs--;
+        pthread_mutex_unlock(&s->mu);
+        errno = ENOMEM;
+        return NULL;
+    }
+    r->installed = 1;
+    r->stream = s;
+    r->engine = s->engine;
+    r->op = op;
+    r->size = size;
+    r->key = key;
+    if (ol_sop_is_data(op)) {
+        /* One native buffer per request: the managed side copies in, or out. */
+        r->buf = malloc((size_t)size);
+        if (r->buf == NULL) {
+            pthread_mutex_destroy(&r->mu);
+            free(r);
+            pthread_mutex_lock(&s->mu);
+            s->refs--;
+            pthread_mutex_unlock(&s->mu);
+            errno = ENOMEM;
+            return NULL;
+        }
+        r->owns_buf = 1;
+    }
+    return r;
+}
+
+uint8_t *ol_stream_request_buffer(void *request)
+{
+    struct ol_sreq *r = request;
+
+    return r == NULL ? NULL : r->buf;
+}
+
+/*
+ * Uses a caller-owned destination for a read instead of the internal copy.
+ * Only meaningful before submission; a request that already has one in flight
+ * must not have its pointer swapped underneath the poll thread.
+ */
+int ol_stream_request_borrow(void *request, uint8_t *destination)
+{
+    struct ol_sreq *r = request;
+
+    if (r == NULL || destination == NULL) {
+        return -EINVAL;
+    }
+    if (r->submitted) {
+        return -EBUSY;
+    }
+    if (r->op != OL_SOP_READ) {
+        return -EINVAL;
+    }
+    if (r->owns_buf && r->buf != NULL) {
+        free(r->buf);
+        r->owns_buf = 0;
+    }
+    r->buf = destination;
+    return 0;
+}
+
+int ol_stream_request_stop(void *request, int stop_code)
+{
+    struct ol_sreq *r = request;
+    int applied = 0;
+
+    if (r == NULL) {
+        return -EINVAL;
+    }
+    pthread_mutex_lock(&r->mu);
+    if (!r->decided && !r->claimed && r->stop_code == 0) {
+        r->stop_code = stop_code;
+        applied = 1;
+    }
+    pthread_mutex_unlock(&r->mu);
+    return applied;
+}
+
+int ol_stream_request_status(void *request)
+{
+    struct ol_sreq *r = request;
+    int status;
+
+    if (r == NULL) {
+        return OL_SSTATUS_NOT_DECIDED;
+    }
+    pthread_mutex_lock(&r->mu);
+    status = r->decided ? r->status : OL_SSTATUS_NOT_DECIDED;
+    pthread_mutex_unlock(&r->mu);
+    return status;
+}
+
+static int64_t ol_sreq_read_count(void *request, int which)
+{
+    struct ol_sreq *r = request;
+    int64_t value;
+
+    if (r == NULL) {
+        return 0;
+    }
+    pthread_mutex_lock(&r->mu);
+    value = which == 0 ? r->count : r->value;
+    pthread_mutex_unlock(&r->mu);
+    return value;
+}
+
+int64_t ol_stream_request_key(void *request)
+{
+    struct ol_sreq *r = request;
+
+    return r == NULL ? -1 : r->key;
+}
+
+int64_t ol_stream_request_count(void *request) { return ol_sreq_read_count(request, 0); }
+
+int64_t ol_stream_request_value(void *request) { return ol_sreq_read_count(request, 1); }
+
+void ol_stream_request_free(void *request)
+{
+    struct ol_sreq *r = request;
+
+    if (r == NULL) {
+        return;
+    }
+    ol_sreq_destroy(r);
+}
+
+/* ------------------------------------------------------------------------- */
+/* Queues                                                                     */
+/* ------------------------------------------------------------------------- */
+
+/*
+ * Moves a decided request from the pending queue to the done queue in one
+ * critical section. Unlinking afterwards was a use-after-free: the caller can
+ * take, ack and free the record as soon as it is posted, while the poll thread
+ * would still touch `r->q_next` to unlink it.
+ */
+static void ol_sengine_post(struct ol_stream_engine *e, struct ol_sreq *r)
+{
+    struct ol_sreq **slot;
+
+    pthread_mutex_lock(&e->mu);
+    for (slot = &e->q_head; *slot != NULL; slot = &(*slot)->q_next) {
+        if (*slot == r) {
+            *slot = r->q_next;
+            if (e->q_tail == r) {
+                e->q_tail = NULL;
+                for (struct ol_sreq *tail = e->q_head; tail != NULL; tail = tail->q_next) {
+                    e->q_tail = tail;
+                }
+            }
+            e->q_count--;
+            break;
+        }
+    }
+    r->q_next = NULL;
+    if (e->done_tail == NULL) {
+        e->done_head = r;
+    } else {
+        e->done_tail->q_next = r;
+    }
+    e->done_tail = r;
+    e->done_count++;
+    pthread_cond_broadcast(&e->cv);
+    pthread_mutex_unlock(&e->mu);
+}
+
+/*
+ * The wake is only a hint: completions live in the queue and the poll thread
+ * also re-examines it on its round timeout, so a lost wake costs one round and
+ * never a record.
+ *
+ * It must never be able to terminate the process, though. This runs on the
+ * caller's thread, not the poll thread, so the poll thread's SIGPIPE mask does
+ * not apply. The channel is therefore a socketpair and the write carries
+ * MSG_NOSIGNAL, which turns "reader is gone" into an EPIPE return.
+ */
+static void ol_sengine_wake(struct ol_stream_engine *e)
+{
+    uint8_t byte = 1;
+    ssize_t n;
+
+    if (e->wake_pipe[1] < 0) {
+        return;
+    }
+    n = send(e->wake_pipe[1], &byte, 1, MSG_NOSIGNAL);
+    if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
+        /* Latched under the engine lock; the round timeout still drains. */
+        pthread_mutex_lock(&e->mu);
+        e->notify_broken = 1;
+        pthread_mutex_unlock(&e->mu);
+    }
+}
+
+int ol_stream_pending(void *engine)
+{
+    struct ol_stream_engine *e = engine;
+    int count;
+
+    if (e == NULL) {
+        return -1;
+    }
+    pthread_mutex_lock(&e->mu);
+    count = e->q_count;
+    pthread_mutex_unlock(&e->mu);
+    return count;
+}
+
+int ol_stream_pending_done(void *engine)
+{
+    struct ol_stream_engine *e = engine;
+    int count;
+
+    if (e == NULL) {
+        return -1;
+    }
+    pthread_mutex_lock(&e->mu);
+    count = e->done_count;
+    pthread_mutex_unlock(&e->mu);
+    return count;
+}
+
+int ol_stream_wait(void *engine, int timeout_ms)
+{
+    struct ol_stream_engine *e = engine;
+    struct timespec deadline;
+
+    if (e == NULL) {
+        return -EINVAL;
+    }
+    clock_gettime(CLOCK_MONOTONIC, &deadline);
+    deadline.tv_sec += timeout_ms / 1000;
+    deadline.tv_nsec += (long)(timeout_ms % 1000) * 1000000L;
+    if (deadline.tv_nsec >= 1000000000L) {
+        deadline.tv_sec += 1;
+        deadline.tv_nsec -= 1000000000L;
+    }
+    pthread_mutex_lock(&e->mu);
+    while (e->done_count == 0 && !e->stopping) {
+        if (pthread_cond_timedwait(&e->cv, &e->mu, &deadline) == ETIMEDOUT) {
+            pthread_mutex_unlock(&e->mu);
+            return 0;
+        }
+    }
+    {
+        int ready = e->done_count > 0;
+        pthread_mutex_unlock(&e->mu);
+        return ready;
+    }
+}
+
+void *ol_stream_take(void *engine)
+{
+    struct ol_stream_engine *e = engine;
+    struct ol_sreq *r;
+
+    if (e == NULL) {
+        return NULL;
+    }
+    pthread_mutex_lock(&e->mu);
+    r = e->done_head;
+    if (r != NULL) {
+        e->done_head = r->q_next;
+        if (e->done_head == NULL) {
+            e->done_tail = NULL;
+        }
+        e->done_count--;
+        r->q_next = NULL;
+    }
+    pthread_mutex_unlock(&e->mu);
+    return r;
+}
+
+int ol_stream_submit(void *engine, void *request)
+{
+    struct ol_stream_engine *e = engine;
+    struct ol_sreq *r = request;
+
+    if (e == NULL || r == NULL) {
+        return -EINVAL;
+    }
+    pthread_mutex_lock(&e->mu);
+    if (e->stopping) {
+        pthread_mutex_unlock(&e->mu);
+        return -ECANCELED;
+    }
+    pthread_mutex_lock(&r->mu);
+    if (r->submitted) {
+        pthread_mutex_unlock(&r->mu);
+        pthread_mutex_unlock(&e->mu);
+        return -EBUSY;
+    }
+    r->submitted = 1;
+    pthread_mutex_unlock(&r->mu);
+    r->q_next = NULL;
+    if (e->q_tail == NULL) {
+        e->q_head = r;
+    } else {
+        e->q_tail->q_next = r;
+    }
+    e->q_tail = r;
+    e->q_count++;
+    pthread_mutex_unlock(&e->mu);
+    ol_sengine_wake(e);
+    return 0;
+}
+
+void ol_stream_ack(void *engine, void *request)
+{
+    struct ol_stream_engine *e = engine;
+    struct ol_sreq *r = request;
+    struct ol_stream *s;
+
+    if (r == NULL) {
+        return;
+    }
+    (void)e;
+    s = r->stream;
+    if (r->owns_buf && r->buf != NULL) {
+        free(r->buf);
+        r->buf = NULL;
+        r->owns_buf = 0;
+    }
+    if (s != NULL) {
+        int refs;
+        int closing;
+
+        pthread_mutex_lock(&s->mu);
+        s->refs--;
+        refs = s->refs;
+        closing = s->closing;
+        pthread_mutex_unlock(&s->mu);
+        r->stream = NULL;
+        /* The handle was already released: this ack is the last owner. */
+        if (refs == 0 && closing) {
+            pthread_mutex_destroy(&s->mu);
+            free(s);
+        }
+    }
+}
+
+/* ------------------------------------------------------------------------- */
+/* Poll thread                                                                */
+/* ------------------------------------------------------------------------- */
+
+/*
+ * The permit. A stop and a claim compete on the request's own mutex, so a
+ * stop that wins leaves no system call behind and a claim that wins is the
+ * only thing that can decide.
+ */
+static int ol_sreq_try_claim(struct ol_sreq *r)
+{
+    int granted;
+
+    pthread_mutex_lock(&r->mu);
+    granted = (!r->decided && !r->claimed && r->stop_code == 0);
+    if (granted) {
+        r->claimed = 1;
+    }
+    pthread_mutex_unlock(&r->mu);
+    return granted;
+}
+
+static void ol_sreq_unclaim(struct ol_sreq *r)
+{
+    pthread_mutex_lock(&r->mu);
+    r->claimed = 0;
+    pthread_mutex_unlock(&r->mu);
+}
+
+/* A stop that arrives after the claim but before the decision still counts. */
+static int ol_sreq_take_stop(struct ol_sreq *r)
+{
+    int code;
+
+    pthread_mutex_lock(&r->mu);
+    code = r->stop_code;
+    pthread_mutex_unlock(&r->mu);
+    return code;
+}
+
+int ol_stream_request_decide(void *request, int status, int64_t count)
+{
+    struct ol_sreq *r = request;
+
+    if (r == NULL) {
+        return -EINVAL;
+    }
+    pthread_mutex_lock(&r->mu);
+    if (r->decided || r->claimed) {
+        pthread_mutex_unlock(&r->mu);
+        return -EBUSY;
+    }
+    r->status = status;
+    r->count = count;
+    r->value = count;
+    r->decided = 1;
+    pthread_mutex_unlock(&r->mu);
+    return 0;
+}
+
+static void ol_sreq_finish(struct ol_sreq *r, int status, int64_t count)
+{
+    struct ol_stream_engine *e = r->engine;
+
+    pthread_mutex_lock(&r->mu);
+    if (r->decided) {
+        pthread_mutex_unlock(&r->mu);
+        return;
+    }
+    r->status = status;
+    r->count = count;
+    r->value = count;
+    r->decided = 1;
+    pthread_mutex_unlock(&r->mu);
+    ol_sengine_post(e, r);
+}
+
+/* Decides by the first latched stop when one exists, else by the I/O result. */
+static void ol_sreq_settle(struct ol_sreq *r, int io_status, int64_t count)
+{
+    int stop = ol_sreq_take_stop(r);
+
+    if (stop != 0) {
+        /* The stop class wins, but the real amount is preserved. */
+        ol_sreq_finish(r, stop, count);
+        return;
+    }
+    ol_sreq_finish(r, io_status, count);
+}
+
+/*
+ * Reads once. Returns 1 when the request was decided, 0 when it must be
+ * retried later, and leaves the request undecided otherwise.
+ */
+static int ol_stream_read_once(struct ol_sreq *r)
+{
+    struct ol_stream *s = r->stream;
+    int fd;
+    ssize_t n;
+
+    if (!ol_sreq_try_claim(r)) {
+        int stop = ol_sreq_take_stop(r);
+        if (stop != 0) {
+            ol_sreq_finish(r, stop, 0);
+            return 1;
+        }
+        return 0;
+    }
+    pthread_mutex_lock(&s->mu);
+    fd = s->fd;
+    pthread_mutex_unlock(&s->mu);
+    if (fd < 0) {
+        ol_sreq_finish(r, -EBADF, 0);
+        return 1;
+    }
+    n = read(fd, r->buf, (size_t)r->size);
+    if (n > 0) {
+        ol_strace(3, "read fd=%d key=%lld bytes=%lld", fd, (long long)r->key, (long long)n);
+        ol_sreq_settle(r, 0, (int64_t)n);
+        return 1;
+    }
+    if (n == 0) {
+        /* Real EOF on a stream: a successful zero-length read. */
+        ol_sreq_settle(r, 0, 0);
+        return 1;
+    }
+    if (errno == EAGAIN || errno == EWOULDBLOCK) {
+        ol_sreq_unclaim(r);
+        return 0;
+    }
+    if (errno == EINTR) {
+        /* Zero progress: the permit is spent, a retry needs a new one. */
+        ol_sreq_unclaim(r);
+        return 0;
+    }
+    ol_sreq_settle(r, errno, 0);
+    return 1;
+}
+
+static int ol_stream_write_once(struct ol_sreq *r)
+{
+    struct ol_stream *s = r->stream;
+    int fd;
+    int is_socket;
+    ssize_t n;
+
+    if (!ol_sreq_try_claim(r)) {
+        int stop = ol_sreq_take_stop(r);
+        if (stop != 0) {
+            ol_sreq_finish(r, stop, 0);
+            return 1;
+        }
+        return 0;
+    }
+    pthread_mutex_lock(&s->mu);
+    fd = s->fd;
+    is_socket = s->is_socket;
+    pthread_mutex_unlock(&s->mu);
+    if (fd < 0) {
+        ol_sreq_finish(r, -EBADF, 0);
+        return 1;
+    }
+    if (is_socket) {
+        /* MSG_NOSIGNAL: a peer reset is an error, never a process signal. */
+        n = send(fd, r->buf, (size_t)r->size, MSG_NOSIGNAL);
+    } else {
+        n = write(fd, r->buf, (size_t)r->size);
+    }
+    if (n > 0) {
+        ol_sreq_settle(r, 0, (int64_t)n);
+        return 1;
+    }
+    if (n == 0) {
+        /* A non-empty write that accepted nothing is a failure, not success. */
+        ol_sreq_settle(r, OL_S_STATUS_WRITE_ZERO, 0);
+        return 1;
+    }
+    if (errno == EAGAIN || errno == EWOULDBLOCK) {
+        ol_sreq_unclaim(r);
+        return 0;
+    }
+    if (errno == EINTR) {
+        ol_sreq_unclaim(r);
+        return 0;
+    }
+    ol_sreq_settle(r, errno, 0);
+    return 1;
+}
+
+static void ol_stream_shutdown_write(struct ol_sreq *r)
+{
+    struct ol_stream *s = r->stream;
+    int fd;
+    int status = 0;
+
+    if (!ol_sreq_try_claim(r)) {
+        int stop = ol_sreq_take_stop(r);
+        if (stop != 0) {
+            ol_sreq_finish(r, stop, 0);
+            return;
+        }
+        ol_sreq_finish(r, -EBUSY, 0);
+        return;
+    }
+    pthread_mutex_lock(&s->mu);
+    fd = s->fd;
+    if (fd < 0) {
+        pthread_mutex_unlock(&s->mu);
+        ol_sreq_finish(r, -EBADF, 0);
+        return;
+    }
+    if (!s->write_shutdown) {
+        if (s->is_socket) {
+            status = shutdown(fd, SHUT_WR) == 0 ? 0 : -errno;
+            if (status == 0) {
+                s->write_shutdown = 1;
+            }
+        } else {
+            /*
+             * A pipe has no half-close syscall: releasing the write end this
+             * binding owns is the half-close. The descriptor is released once,
+             * by whichever of shutdown or close runs first.
+             */
+            close(fd);
+            s->fd = -1;
+            s->released_fd = fd;
+            s->write_shutdown = 1;
+            status = 0;
+        }
+        s->shutdown_status = status;
+    } else {
+        /* Repeating the half-close must not repeat the syscall. */
+        status = s->shutdown_status;
+    }
+    pthread_mutex_unlock(&s->mu);
+    ol_sreq_settle(r, status, 0);
+}
+
+static void ol_stream_close(struct ol_sreq *r)
+{
+    struct ol_stream *s = r->stream;
+    int status = 0;
+
+    pthread_mutex_lock(&s->mu);
+    s->closing = 1;
+    if (!s->closed) {
+        if (s->fd >= 0) {
+            int fd = s->fd;
+
+            s->fd = -1;
+            if (close(fd) < 0) {
+                status = -errno;
+            }
+            s->released_fd = fd;
+        }
+        s->closed = 1;
+    }
+    pthread_mutex_unlock(&s->mu);
+    ol_sreq_settle(r, status, 0);
+}
+
+/* Takes the first not-yet-claimed request of one direction from the queue. */
+static struct ol_sreq *ol_sengine_peek(struct ol_stream_engine *e, int op)
+{
+    struct ol_sreq *r;
+
+    pthread_mutex_lock(&e->mu);
+    for (r = e->q_head; r != NULL; r = r->q_next) {
+        if (r->op == op) {
+            break;
+        }
+    }
+    pthread_mutex_unlock(&e->mu);
+    return r;
+}
+
+/*
+ * One poll round. Readiness only says "try"; the permit is still required and
+ * is taken inside the read/write helper immediately before the call.
+ */
+static void ol_sengine_round(struct ol_stream_engine *e)
+{
+    struct ol_sreq *rd = ol_sengine_peek(e, OL_SOP_READ);
+    struct ol_sreq *wr = ol_sengine_peek(e, OL_SOP_WRITE);
+    struct pollfd fds[3];
+    int nfds = 0;
+    int timeout = OL_S_POLL_MS;
+
+    if (rd == NULL && wr == NULL) {
+        return;
+    }
+
+    if (rd != NULL) {
+        pthread_mutex_lock(&rd->stream->mu);
+        fds[nfds].fd = rd->stream->fd;
+        pthread_mutex_unlock(&rd->stream->mu);
+        fds[nfds].events = POLLIN;
+        fds[nfds].revents = 0;
+        nfds++;
+    }
+    if (wr != NULL) {
+        pthread_mutex_lock(&wr->stream->mu);
+        fds[nfds].fd = wr->stream->fd;
+        pthread_mutex_unlock(&wr->stream->mu);
+        fds[nfds].events = POLLOUT;
+        fds[nfds].revents = 0;
+        nfds++;
+    }
+    fds[nfds].fd = e->wake_pipe[0];
+    fds[nfds].events = POLLIN;
+    fds[nfds].revents = 0;
+    if (fds[nfds].fd < 0) {
+        /* The channel is gone; the round timeout keeps the queue draining. */
+        fds[nfds].fd = -1;
+    }
+    nfds++;
+
+    (void)poll(fds, (nfds_t)nfds, timeout);
+
+    /* Drain the wake pipe; its byte is only a hint. */
+    if (e->wake_pipe[0] >= 0) {
+        uint8_t drain[32];
+
+        while (read(e->wake_pipe[0], drain, sizeof(drain)) > 0) {
+        }
+    }
+
+    /* Posted requests unlink themselves; nothing is touched afterwards. */
+    if (rd != NULL) { (void)ol_stream_read_once(rd); }
+    if (wr != NULL) { (void)ol_stream_write_once(wr); }
+}
+
+/* Control operations run once, in submission order. */
+static void ol_sengine_control(struct ol_stream_engine *e)
+{
+    struct ol_sreq *r;
+
+    for (;;) {
+        pthread_mutex_lock(&e->mu);
+        for (r = e->q_head; r != NULL; r = r->q_next) {
+            if (r->op == OL_SOP_SHUTDOWN_WRITE || r->op == OL_SOP_CLOSE) {
+                break;
+            }
+        }
+        pthread_mutex_unlock(&e->mu);
+        if (r == NULL) {
+            return;
+        }
+        if (r->op == OL_SOP_SHUTDOWN_WRITE) {
+            ol_stream_shutdown_write(r);
+        } else {
+            ol_stream_close(r);
+        }
+    }
+}
+
+static void *ol_stream_poll_main(void *arg)
+{
+    struct ol_stream_engine *e = arg;
+    sigset_t block;
+    sigset_t previous;
+
+    /*
+     * A pipe write with no reader raises SIGPIPE. Blocking it in this thread
+     * keeps the failure an EPIPE return, which is the I/O result the contract
+     * requires; the process-wide disposition is left untouched.
+     */
+    sigemptyset(&block);
+    sigaddset(&block, SIGPIPE);
+    pthread_sigmask(SIG_BLOCK, &block, &previous);
+
+    for (;;) {
+        pthread_mutex_lock(&e->mu);
+        if (e->stopping && e->q_count == 0) {
+            pthread_mutex_unlock(&e->mu);
+            break;
+        }
+        pthread_mutex_unlock(&e->mu);
+        ol_sengine_control(e);
+        ol_sengine_round(e);
+    }
+    ol_sengine_wake(e);
+    pthread_sigmask(SIG_SETMASK, &previous, NULL);
+    return NULL;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Engine                                                                     */
+/* ------------------------------------------------------------------------- */
+
+void *ol_stream_engine_new(void)
+{
+    struct ol_stream_engine *e;
+
+    e = calloc(1, sizeof(*e));
+    if (e == NULL) {
+        return NULL;
+    }
+    if (pthread_mutex_init(&e->mu, NULL) != 0) {
+        free(e);
+        errno = ENOMEM;
+        return NULL;
+    }
+    if (pthread_cond_init(&e->cv, NULL) != 0) {
+        pthread_mutex_destroy(&e->mu);
+        free(e);
+        errno = ENOMEM;
+        return NULL;
+    }
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, e->wake_pipe) != 0) {
+        pthread_cond_destroy(&e->cv);
+        pthread_mutex_destroy(&e->mu);
+        free(e);
+        return NULL;
+    }
+    for (int i = 0; i < 2; i++) {
+        int flags = fcntl(e->wake_pipe[i], F_GETFD, 0);
+
+        (void)fcntl(e->wake_pipe[i], F_SETFD, flags | FD_CLOEXEC);
+        flags = fcntl(e->wake_pipe[i], F_GETFL, 0);
+        (void)fcntl(e->wake_pipe[i], F_SETFL, flags | O_NONBLOCK);
+    }
+    e->joined = 0;
+    if (pthread_create(&e->thread, NULL, ol_stream_poll_main, e) != 0) {
+        close(e->wake_pipe[0]);
+        close(e->wake_pipe[1]);
+        pthread_cond_destroy(&e->cv);
+        pthread_mutex_destroy(&e->mu);
+        free(e);
+        errno = ENOMEM;
+        return NULL;
+    }
+    e->thread_started = 1;
+    return e;
+}
+
+void *ol_stream_from_fd(void *engine, int fd)
+{
+    struct ol_stream_engine *e = engine;
+    struct ol_stream *s;
+    int type = 0;
+    socklen_t length = sizeof(type);
+    int flags;
+
+    if (e == NULL || fd < 0) {
+        errno = EINVAL;
+        return NULL;
+    }
+    flags = fcntl(fd, F_GETFL, 0);
+    if (flags < 0) {
+        return NULL;
+    }
+    /* The descriptor must be non-blocking: this provider never blocks a thread. */
+    if ((flags & O_NONBLOCK) == 0 && fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0) {
+        return NULL;
+    }
+    s = calloc(1, sizeof(*s));
+    if (s == NULL) {
+        errno = ENOMEM;
+        return NULL;
+    }
+    if (pthread_mutex_init(&s->mu, NULL) != 0) {
+        free(s);
+        errno = ENOMEM;
+        return NULL;
+    }
+    s->engine = e;
+    s->fd = fd;
+    s->released_fd = -1;
+    s->refs = 1;
+    s->is_socket = getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &length) == 0;
+    return s;
+}
+
+/*
+ * Drops the handle reference. The object survives until every request that was
+ * created against it has been acked, so a close that runs first cannot free the
+ * descriptor state out from under a request that is still retiring.
+ */
+int ol_stream_release(void *stream)
+{
+    struct ol_stream *s = stream;
+    int refs;
+
+    if (s == NULL) {
+        return 0;
+    }
+    pthread_mutex_lock(&s->mu);
+    s->closing = 1;
+    if (s->refs > 0) { s->refs--; }
+    refs = s->refs;
+    pthread_mutex_unlock(&s->mu);
+    if (refs != 0) {
+        /* Requests still hold it; each ack drops one and the last frees it. */
+        return -EBUSY;
+    }
+    pthread_mutex_destroy(&s->mu);
+    free(s);
+    return 0;
+}
+
+int ol_stream_shutdown_result(void *stream)
+{
+    struct ol_stream *s = stream;
+    int status;
+
+    if (s == NULL) {
+        return -EINVAL;
+    }
+    pthread_mutex_lock(&s->mu);
+    status = s->shutdown_status;
+    pthread_mutex_unlock(&s->mu);
+    return status;
+}
+
+int64_t ol_stream_released_fd(void *stream)
+{
+    struct ol_stream *s = stream;
+    int64_t released;
+
+    if (s == NULL) {
+        return -1;
+    }
+    pthread_mutex_lock(&s->mu);
+    released = s->released_fd;
+    pthread_mutex_unlock(&s->mu);
+    return released;
+}
+
+int ol_stream_engine_joined(void *engine)
+{
+    struct ol_stream_engine *e = engine;
+
+    if (e == NULL) {
+        return 0;
+    }
+    pthread_mutex_lock(&e->mu);
+    {
+        int joined = e->joined;
+        pthread_mutex_unlock(&e->mu);
+        return joined;
+    }
+}
+
+int ol_stream_engine_free(void *engine)
+{
+    struct ol_stream_engine *e = engine;
+
+    if (e == NULL) {
+        return 0;
+    }
+    pthread_mutex_lock(&e->mu);
+    e->stopping = 1;
+    pthread_mutex_unlock(&e->mu);
+    ol_sengine_wake(e);
+    pthread_join(e->thread, NULL);
+    pthread_mutex_lock(&e->mu);
+    e->joined = 1;
+    {
+        int outstanding = e->q_count;
+        pthread_mutex_unlock(&e->mu);
+        if (outstanding != 0) {
+            return -EBUSY;
+        }
+    }
+    /* The read end may already be gone: the wake-break fixture closes it. */
+    if (e->wake_pipe[0] >= 0) {
+        close(e->wake_pipe[0]);
+    }
+    if (e->wake_pipe[1] >= 0) {
+        close(e->wake_pipe[1]);
+    }
+    pthread_cond_destroy(&e->cv);
+    pthread_mutex_destroy(&e->mu);
+    free(e);
+    return 0;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Fixture TCP helpers (instrumented builds only)                             */
+/* ------------------------------------------------------------------------- */
+
+#ifdef OL_TEST_PROBES
+int ol_test_tcp_listen(int *out_port)
+{
+    struct sockaddr_in address;
+    socklen_t length = sizeof(address);
+    int fd;
+    int one = 1;
+
+    if (out_port == NULL) {
+        return -1;
+    }
+    fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) {
+        return -1;
+    }
+    (void)setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    memset(&address, 0, sizeof(address));
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    address.sin_port = 0;
+    if (bind(fd, (struct sockaddr *)&address, sizeof(address)) != 0) {
+        close(fd);
+        return -1;
+    }
+    if (listen(fd, 1) != 0) {
+        close(fd);
+        return -1;
+    }
+    if (getsockname(fd, (struct sockaddr *)&address, &length) != 0) {
+        close(fd);
+        return -1;
+    }
+    *out_port = (int)ntohs(address.sin_port);
+    return fd;
+}
+
+int ol_test_tcp_accept(int listen_fd)
+{
+    int fd;
+
+    do {
+        fd = accept(listen_fd, NULL, NULL);
+    } while (fd < 0 && errno == EINTR);
+    if (fd < 0) {
+        return -1;
+    }
+    (void)fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
+    return fd;
+}
+
+int ol_test_pipe(int fds[2])
+{
+    int raw[2];
+
+    if (fds == NULL) {
+        return -EINVAL;
+    }
+    if (pipe2(raw, O_CLOEXEC | O_NONBLOCK) != 0) {
+        return -errno;
+    }
+    fds[0] = raw[0];
+    fds[1] = raw[1];
+    return 0;
+}
+
+int ol_test_pipe_buf(void) { return PIPE_BUF; }
+
+int ol_test_break_wake(void *engine)
+{
+    struct ol_stream_engine *e = engine;
+    int fd;
+
+    if (e == NULL) {
+        return -EINVAL;
+    }
+    pthread_mutex_lock(&e->mu);
+    fd = e->wake_pipe[0];
+    e->wake_pipe[0] = -1;
+    pthread_mutex_unlock(&e->mu);
+    if (fd < 0) {
+        return -EALREADY;
+    }
+    close(fd);
+    return 0;
+}
+
+int ol_test_notify_broken(void *engine)
+{
+    struct ol_stream_engine *e = engine;
+    int broken;
+
+    if (e == NULL) {
+        return -EINVAL;
+    }
+    pthread_mutex_lock(&e->mu);
+    broken = e->notify_broken;
+    pthread_mutex_unlock(&e->mu);
+    return broken;
+}
+
+int ol_test_tcp_connect(int port)
+{
+    struct sockaddr_in address;
+    int fd;
+
+    fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) {
+        return -1;
+    }
+    memset(&address, 0, sizeof(address));
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    address.sin_port = htons((uint16_t)port);
+    if (connect(fd, (struct sockaddr *)&address, sizeof(address)) != 0) {
+        close(fd);
+        return -1;
+    }
+    (void)fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
+    return fd;
+}
+#endif /* OL_TEST_PROBES */

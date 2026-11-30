@@ -1,0 +1,292 @@
+package oros.concurrent
+
+import std.collection.ArrayList
+import std.sync.{AtomicInt64, Monitor}
+
+class CancellationEntry {
+    private let gate = Monitor()
+    private var callback: Option<() -> Unit>
+    private var running = false
+
+    init(callback: () -> Unit) { this.callback = Some(callback) }
+
+    func deliver(): Unit {
+        let action = synchronized(gate) {
+            let saved = callback
+            callback = None
+            running = saved.isSome()
+            saved
+        }
+        if (let Some(f) <- action) {
+            try { f() } finally { synchronized(gate) { running = false; gate.notifyAll() } }
+        }
+    }
+
+    func quiet(): Unit {
+        synchronized(gate) {
+            callback = None
+            while (running) { gate.wait() }
+        }
+    }
+}
+
+class CancellationState {
+    private let gate = Monitor()
+    private var entries: Option<ArrayList<CancellationEntry>> = Some(ArrayList<CancellationEntry>())
+
+    func requested(): Bool { synchronized(gate) { entries.isNone() } }
+
+    func subscribe(callback: () -> Unit): CancellationRegistration {
+        let entry = CancellationEntry(callback)
+        let registration = CancellationRegistration(Some(this), Some(entry))
+        let immediately = synchronized(gate) {
+            if (let Some(list) <- entries) { list.add(entry); false } else { true }
+        }
+        if (immediately) { entry.deliver() }
+        registration
+    }
+
+    func unlink(entry: CancellationEntry): Unit {
+        synchronized(gate) {
+            if (let Some(list) <- entries) {
+                var index: Int64 = 0
+                while (index < list.size) {
+                    if (refEq(list[index], entry)) { list.remove(at: index); break }
+                    index++
+                }
+            }
+        }
+    }
+
+    func cancel(): Unit {
+        let pending = synchronized(gate) {
+            let saved = entries
+            entries = None
+            saved
+        }
+        if (let Some(list) <- pending) {
+            for (entry in list) { entry.deliver() }
+        }
+    }
+}
+
+public class CancellationRegistration {
+    private let state: Option<CancellationState>
+    private let entry: Option<CancellationEntry>
+
+    init(state: Option<CancellationState>, entry: Option<CancellationEntry>) {
+        this.state = state
+        this.entry = entry
+    }
+
+    public func unsubscribe(): Unit {
+        if (let Some(e) <- entry) {
+            state.getOrThrow().unlink(e)
+            e.quiet()
+        }
+    }
+}
+
+let emptyRegistration = CancellationRegistration(None, None)
+
+public struct CancellationToken {
+    private let state: Option<CancellationState>
+    public static let none = CancellationToken(None)
+
+    init(state: Option<CancellationState>) { this.state = state }
+
+    public prop isCancellationRequested: Bool {
+        get() {
+            if (let Some(active) <- state) { active.requested() } else { false }
+        }
+    }
+
+    public func subscribe(onCancel: () -> Unit): CancellationRegistration {
+        if (let Some(active) <- state) { active.subscribe(onCancel) } else { emptyRegistration }
+    }
+}
+
+public class CancellationSource {
+    private let state = CancellationState()
+    public let token: CancellationToken
+
+    public init() { token = CancellationToken(Some(state)) }
+
+    public func cancel(): Unit { state.cancel() }
+}
+
+let installedScope = ThreadLocal<TaskScope>()
+let scopeSequence = AtomicInt64(0)
+
+public class TaskScope {
+    public let identity: Int64
+    private let gate = Monitor()
+    private let cancellation = CancellationSource()
+    private var draining = false
+    private var remaining: Int64 = 0
+
+    init() { identity = scopeSequence.fetchAdd(1) + 1 }
+
+    public static func current(): Option<TaskScope> { installedScope.get() }
+
+    public func registerRetirement(onStop: () -> Unit): RetirementRegistration {
+        synchronized(gate) {
+            if (draining || installedScope.get().isNone() || !refEq(installedScope.get().getOrThrow(), this)) {
+                throw IllegalStateException("Scope registration requires its active owner task")
+            }
+            remaining++
+        }
+        var result: Option<RetirementRegistration> = None
+        var stop: Option<CancellationRegistration> = None
+        try {
+            let subscriber = cancellation.token.subscribe(onStop)
+            stop = Some(subscriber)
+            result = Some(RetirementRegistration(this, subscriber))
+            result.getOrThrow()
+        } finally {
+            if (result.isNone()) {
+                if (let Some(subscriber) <- stop) { subscriber.unsubscribe() }
+                unregistered()
+            }
+        }
+    }
+
+    func requestCancel(): Unit { cancellation.cancel() }
+
+    func drain(): Unit {
+        synchronized(gate) { draining = true }
+        cancellation.cancel()
+        synchronized(gate) { while (remaining != 0) { gate.wait() } }
+    }
+
+    func unregistered(): Unit {
+        synchronized(gate) {
+            remaining--
+            if (remaining == 0) { gate.notifyAll() }
+        }
+    }
+}
+
+public class RetirementRegistration {
+    private let gate = Monitor()
+    private let owner: TaskScope
+    private let subscriber: CancellationRegistration
+    private var done = false
+
+    init(owner: TaskScope, subscriber: CancellationRegistration) {
+        this.owner = owner
+        this.subscriber = subscriber
+    }
+
+    public func retired(): Unit {
+        subscriber.unsubscribe()
+        synchronized(gate) {
+            if (done) { return }
+            owner.unregistered()
+            done = true
+        }
+    }
+}
+
+public class ScopeTask<T> {
+    private let task: Future<T>
+    private let owner: TaskScope
+
+    init(task: Future<T>, owner: TaskScope) { this.task = task; this.owner = owner }
+
+    public func requestCancel(): Unit { owner.requestCancel() }
+
+    public func await(): T { task.get() }
+}
+
+public func spawnScoped<T>(body: () -> T): ScopeTask<T> {
+    let owner = TaskScope()
+    let task = spawn {
+        installedScope.set(Some(owner))
+        try { body() }
+        finally {
+            owner.drain()
+            installedScope.set(None)
+        }
+    }
+    ScopeTask<T>(task, owner)
+}
+
+/*
+ * A cooperative concurrency limiter. `acquire` blocks the calling task until a
+ * permit is free; the returned token releases it exactly once, including when
+ * the caller throws. This is not an I/O admission decision: a provider that
+ * cannot take work reports Busy instead of waiting.
+ */
+public class Limiter {
+    private let gate = Monitor()
+    private let capacity: Int64
+    private var inUse: Int64 = 0
+
+    public init(capacity: Int64) {
+        if (capacity <= 0) { throw IllegalArgumentException("Limiter capacity must be positive") }
+        this.capacity = capacity
+    }
+
+    public prop available: Int64 {
+        get() { synchronized(gate) { capacity - inUse } }
+    }
+
+    public func acquire(): Permit {
+        synchronized(gate) {
+            while (inUse >= capacity) { gate.wait() }
+            inUse++
+        }
+        Permit(this)
+    }
+
+    /*
+     * Non-blocking form for callers that must not wait (for example a backend
+     * that reports capacity exhaustion instead of queuing). Returns None when
+     * every permit is in use.
+     */
+    public func tryAcquire(): Option<Permit> {
+        synchronized(gate) {
+            if (inUse >= capacity) { return None }
+            inUse++
+        }
+        Some(Permit(this))
+    }
+
+    func release(): Unit {
+        synchronized(gate) {
+            if (inUse <= 0) { throw IllegalStateException("Limiter permit released twice") }
+            inUse--
+            gate.notifyAll()
+        }
+    }
+}
+
+public class Permit <: Resource {
+    private let gate = Monitor()
+    private let limiter: Option<Limiter>
+    private var released = false
+
+    init(limiter: Limiter) { this.limiter = Some(limiter) }
+
+    public func isClosed(): Bool { synchronized(gate) { released } }
+
+    /*
+     * Idempotent, including under concurrent callers: the "released" latch and
+     * the single return of quota happen under one lock, so two tasks closing
+     * the same permit cannot free quota twice.
+     */
+    public func close(): Unit {
+        let first = synchronized(gate) {
+            if (released) {
+                false
+            } else {
+                released = true
+                true
+            }
+        }
+        if (first) {
+            if (let Some(owner) <- limiter) { owner.release() }
+        }
+    }
+}

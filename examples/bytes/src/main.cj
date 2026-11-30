@@ -1,0 +1,91 @@
+package oros_bytes_example
+
+import oros.bytes.ByteView
+
+func require(ok: Bool, message: String): Unit {
+    if (!ok) { throw IllegalStateException(message) }
+}
+
+func requireBytes(actual: Array<Byte>, expected: Array<Byte>, message: String): Unit {
+    require(actual.size == expected.size, message)
+    for (i in 0..actual.size) { require(actual[i] == expected[i], message) }
+}
+
+func expectRangeError(body: () -> Unit): Unit {
+    try { body() } catch (_: IndexOutOfBoundsException) { return }
+    throw IllegalStateException("Expected IndexOutOfBoundsException")
+}
+
+private func overlappingCopies(): Unit {
+    let right: Array<Byte> = [0, 1, 2, 3, 4, 5, 6, 7]
+    ByteView(right.slice(1, 5)).slice(1, 3).copyTo(right.slice(2, 5), destinationOffset: 1)
+    requireBytes(right, [0, 1, 2, 2, 3, 4, 6, 7], "Wrong right-overlap copy")
+
+    let left: Array<Byte> = [0, 1, 2, 3, 4, 5, 6, 7]
+    ByteView(left.slice(2, 5)).slice(1, 3).copyTo(left.slice(1, 5), destinationOffset: 1)
+    requireBytes(left, [0, 1, 3, 4, 5, 5, 6, 7], "Wrong left-overlap copy")
+}
+
+private func rangeBoundaries(): Unit {
+    let backing: Array<Byte> = [0, 1, 2, 3, 4, 5]
+    let destination = backing.slice(1, 3)
+    let view = ByteView(backing).slice(2, 3)
+    expectRangeError({ => view.copyTo(destination, destinationOffset: 1) })
+    expectRangeError({ => view.copyTo(destination, destinationOffset: -1) })
+    expectRangeError({ => view.copyTo(destination, destinationOffset: Int64.Max) })
+    expectRangeError({ => view.slice(-1, 1); () })
+    expectRangeError({ => view.slice(0, -1); () })
+    expectRangeError({ => view.slice(view.size + 1, 0); () })
+    expectRangeError({ => view.slice(1, Int64.Max); () })
+    expectRangeError({ => view[-1]; () })
+    expectRangeError({ => view[view.size]; () })
+
+    let empty = view.slice(view.size, 0)
+    require(empty.size == 0 && empty.toArray().size == 0 && ByteView("").size == 0, "Invalid empty view")
+    empty.copyTo(Array<Byte>())
+    empty.copyTo(destination)
+    empty.copyTo(destination, destinationOffset: destination.size)
+    expectRangeError({ => empty.copyTo(destination, destinationOffset: destination.size + 1) })
+    expectRangeError({ => empty.copyTo(destination, destinationOffset: -1) })
+    requireBytes(backing, [0, 1, 2, 3, 4, 5], "Invalid or empty copy modified the backing array")
+}
+
+private func aliasesAndSnapshots(): Unit {
+    let data: Array<Byte> = [0x58, 0x61, 0x62, 0x63, 0x59]
+    let view = ByteView(data).slice(1, 3).slice(1, 2)
+    let snapshot = view.toArray()
+    let second = view.toArray()
+    data[2] = 0x7a
+    snapshot[1] = 0x78
+    require(view.size == 2 && view[0] == 0x7a && view[1] == 0x63, "Nested view lost the source alias")
+    requireBytes(snapshot, [0x62, 0x78], "Snapshot changed with the source")
+    requireBytes(second, [0x62, 0x63], "Separate snapshots alias")
+}
+
+private func utf8(): Unit {
+    let text = "L你好R".removePrefix("L").removeSuffix("R")
+    let view = ByteView(text)
+    requireBytes(view.toArray(), [0xe4, 0xbd, 0xa0, 0xe5, 0xa5, 0xbd], "Wrong interior UTF-8 view")
+    let slice = view.slice(1, 4)
+    let copied = Array<Byte>(4, repeat: 0)
+    slice.copyTo(copied)
+    requireBytes(copied, [0xbd, 0xa0, 0xe5, 0xa5], "Slice should use byte offsets")
+    let snapshot = slice.toArray()
+    snapshot[0] = 0
+    require(view.size == 6 && slice[0] == 0xbd && text == "你好", "Snapshot mutated string data")
+}
+
+main(args: Array<String>) {
+    overlappingCopies()
+    rangeBoundaries()
+    aliasesAndSnapshots()
+    utf8()
+    byteStorageChecks()
+    // The multi-gigabyte case is opt-in so the default example stays small.
+    if (args.size == 1 && args[0] == "large") {
+        verifyLargeForwardOverlap()
+        println("PASS bytes-large-overlap")
+        return
+    }
+    println("PASS bytes")
+}

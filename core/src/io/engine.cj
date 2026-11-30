@@ -1,0 +1,1065 @@
+package oros.io
+
+import oros.bytes.ByteView
+import oros.time.Clock
+import oros.concurrent.*
+import std.collection.ArrayList
+import std.sync.Monitor
+
+/*
+ * What a binding is, decided by the assembly entry point and never inferred
+ * from the operation bitset. Kind fixes the slot model, the completion shape
+ * and the termination rules; the bitset only says which operations exist.
+ */
+enum ResourceKind {
+    | File
+    | StreamRead
+    | StreamWrite
+    | StreamDuplex
+}
+
+class FileState {
+    let engine: ProviderEngine
+    /* Host-owned identity of this resource: the slot key must not be the caller. */
+    let identity: Int64
+    let capabilities: CapabilitySet
+    let kind: ResourceKind
+    /*
+     * One ordinary slot per independent direction. A file has one; a duplex
+     * stream has a read and a write slot that never contend. `Close` uses the
+     * reserved terminal slot instead, so it never waits on these.
+     */
+    let slots: Array<Option<Admission>>
+    /* The binding this state was assembled from; one binding assembles once. */
+    let binding: ProviderBinding
+    var adapter: Option<AttachedProvider> = None
+    var terminal: Option<Admission> = None
+    var closeOp: Option<Operation<Unit>> = None
+    var abortOp: Option<Operation<Unit>> = None
+    var closing = false
+    var closed = false
+    var aborting = false
+    var detached = false
+    var invoking: Int64 = 0
+
+    init(engine: ProviderEngine, identity: Int64, capabilities: CapabilitySet, binding: ProviderBinding,
+        kind: ResourceKind) {
+        this.engine = engine
+        this.identity = identity
+        this.capabilities = capabilities
+        this.binding = binding
+        this.kind = kind
+        let duplex = match (kind) {
+            case StreamDuplex => true
+            case _ => false
+        }
+        this.slots = Array<Option<Admission>>(if (duplex) { 2 } else { 1 }, repeat: None)
+    }
+
+    /* Which ordinary slot a request occupies. File and single-direction ends use 0. */
+    func slotOf(request: OperationRequest): Int64 {
+        let duplex = match (kind) {
+            case StreamDuplex => true
+            case _ => false
+        }
+        if (!duplex) { return 0 }
+        let writing = match (request) {
+            case WriteSeq(_) => true
+            case ShutdownWrite => true
+            case _ => false
+        }
+        if (writing) { 1 } else { 0 }
+    }
+
+    /*
+     * The native-byte reservation for one request in a slot. A duplex stream
+     * splits the binding's budget so both directions can be in flight at once;
+     * the write side takes the remainder so the two always sum to the total.
+     */
+    func reservedBytes(slot: Int64): Int64 {
+        let total = capabilities.maxNativeBytes
+        let duplex = match (kind) {
+            case StreamDuplex => true
+            case _ => false
+        }
+        if (!duplex || slot == 0) { return total }
+        total - total / 2
+    }
+
+    func liveSlot(slot: Int64): Option<Admission> { slots[slot] }
+
+    func anySlotLive(): Bool {
+        for (entry in slots) {
+            if (entry.isSome()) { return true }
+        }
+        false
+    }
+}
+
+/*
+ * Reference identity for a binding. `ProviderBinding` is an interface, so it is
+ * projected to `Object` first: two distinct instances that are structurally
+ * alike must still assemble two resources.
+ */
+func sameBinding(left: ProviderBinding, right: ProviderBinding): Bool {
+    let a = left as Object
+    let b = right as Object
+    match ((a, b)) {
+        case (Some(x), Some(y)) => refEq(x, y)
+        case _ => false
+    }
+}
+
+/* One admission's stop view, backed by the notifier above. */
+class AdmissionStopContext <: StopContext {
+    private let notifier: StopNotifier
+
+    init(notifier: StopNotifier) { this.notifier = notifier }
+
+    public func state(): StopState { notifier.snapshot() }
+
+    public func register(onStop: () -> Unit): RegistrationToken { notifier.register(onStop) }
+
+    public func unregister(token: RegistrationToken): Unit { token.fire() }
+}
+
+class BindingHost <: ProviderHost {
+    private let state: FileState
+
+    init(state: FileState) { this.state = state }
+
+    private func check(admission: Admission): Unit {
+        if (!refEq(admission.resource, state)) { throw IllegalStateException("Wrong resource completion port") }
+    }
+
+    public func delegate(admission: Admission, authority: RequestAuthority): Unit {
+        check(admission)
+        state.engine.delegate(admission, authority)
+    }
+
+    public func decideBeforeDelegation(admission: Admission, candidate: Completion): Completion {
+        check(admission)
+        state.engine.decideBeforeDelegation(admission, candidate)
+    }
+
+    public func publish(admission: Admission, completion: Completion, retired: Bool): Unit {
+        check(admission)
+        state.engine.publish(admission, completion, retired)
+    }
+
+    public func authorityRetired(admission: Admission): Unit {
+        check(admission)
+        state.engine.authorityRetired(admission)
+    }
+}
+
+/*
+ * How an engine obtains storage for one operation result: allocate on demand,
+ * or hold a bounded pool and refuse when it is exhausted.
+ *
+ * `prepare` runs at the allocation site, so an implementation that throws
+ * suppresses the allocation this operation needed. That is the intended
+ * production use (a pool under pressure), and it is also, unavoidably, the
+ * same position the old completion-allocation test hook occupied: an external
+ * package can use it to reproduce that failure. P0-02 is therefore still open
+ * — this seam removes the probe *type* and the per-hook parameters, not the
+ * ability to refuse allocation.
+ */
+public interface CompletionStorage {
+    /* Reserves storage for one result. Throwing refuses that operation. */
+    func prepare(): Unit
+}
+
+/* The ordinary policy: allocate per operation, never refuse. */
+public class OnDemandStorage <: CompletionStorage {
+    public init() {}
+
+    public func prepare(): Unit {}
+}
+
+public class ProviderEngine {
+    private let gate = Monitor()
+    private let limits: EngineLimits
+    private let clock: Clock
+    private let storage: CompletionStorage
+    private let bindings = ArrayList<FileState>()
+    private var pendingBinds: Int64 = 0
+    private var ordinaryBytes: Int64 = 0
+    private var ordinaryCount: Int64 = 0
+    private var next: Int64 = 0
+    private var stopping = false
+    private var stopped = false
+    private var admissionStopped = false
+    private var faulted = false
+    private var faultShutdownScheduled = false
+
+    public init(limits: EngineLimits, clock: Clock, storage!: CompletionStorage = OnDemandStorage()) {
+        if (limits.maxBindings <= 0 || limits.ordinaryCompletions <= 0 || limits.ordinaryNativeBytes < 0) {
+            throw IllegalArgumentException("Invalid engine limits")
+        }
+        this.limits = limits
+        this.clock = clock
+        this.storage = storage
+    }
+
+    public func bindFile(binding: ProviderBinding, capabilities: CapabilitySet): FileViews {
+        if ((capabilities.operations & CapabilitySet.FileOperations) != CapabilitySet.FileOperations ||
+            capabilities.maxPayloadBytes <= 0 || capabilities.maxNativeBytes < 0) {
+            throw IllegalArgumentException("Incomplete file capability set")
+        }
+        let state = assemble(binding, capabilities, ResourceKind.File)
+        FileViews(state)
+    }
+
+    /*
+     * Assembling a stream. The declared operations must match one stream
+     * profile exactly: a missing direction, an extra bit such as `Seek`, or an
+     * unknown bit is an argument error, raised before `attach`, so no handle is
+     * taken and no control slot is reserved. The kind comes from this entry
+     * point, never from the bitset.
+     */
+    public func bindStream(binding: ProviderBinding, capabilities: CapabilitySet): StreamViews {
+        let operations = capabilities.operations
+        if (capabilities.maxPayloadBytes <= 0 || capabilities.maxNativeBytes < 0) {
+            throw IllegalArgumentException("Invalid stream capacity set")
+        }
+        let kind = if (operations == CapabilitySet.StreamReadOperations) {
+            ResourceKind.StreamRead
+        } else if (operations == CapabilitySet.StreamWriteOperations) {
+            ResourceKind.StreamWrite
+        } else if (operations == CapabilitySet.StreamDuplexOperations) {
+            ResourceKind.StreamDuplex
+        } else {
+            /* Exact match only: neither a superset nor a subset is a stream. */
+            throw IllegalArgumentException("A stream must declare one complete stream profile")
+        }
+        let state = assemble(binding, capabilities, kind)
+        StreamViews(state)
+    }
+
+    /* The binding transaction shared by both entry points. */
+    private func assemble(binding: ProviderBinding, capabilities: CapabilitySet, kind: ResourceKind): FileState {
+        let state = FileState(this, newResourceIdentity(), capabilities, binding, kind)
+        synchronized(gate) {
+            if (stopping || admissionStopped || faulted) { throw IOException(IOErrorKind.Closed, 0) }
+            /*
+             * One binding assembles exactly one resource. Without this guard a
+             * reused binding would receive a second host while its first adapter
+             * stays reachable, so two files could share one receiver (§12).
+             */
+            for (existing in bindings) {
+                if (sameBinding(existing.binding, binding)) {
+                    throw IllegalStateException("A provider binding assembles only one resource")
+                }
+            }
+            for (inFlight in attaching) {
+                if (sameBinding(inFlight, binding)) {
+                    throw IllegalStateException("A provider binding assembles only one resource")
+                }
+            }
+            if (bindings.size + pendingBinds >= limits.maxBindings) { throw IOException(IOErrorKind.Busy, 0) }
+            /* Reserve the binding's identity before any attach can run. */
+            attaching.add(binding)
+            pendingBinds++
+        }
+        try {
+            let adapter = binding.attach(BindingHost(state))
+            state.adapter = Some(adapter)
+            try {
+                synchronized(gate) {
+                    if (stopping || admissionStopped || faulted) { throw IOException(IOErrorKind.Closed, 0) }
+                    bindings.add(state)
+                }
+            } catch (e: Exception) {
+                adapter.shutdown()
+                throw e
+            } catch (e: Error) {
+                adapter.shutdown()
+                throw e
+            }
+            state
+        } finally {
+            synchronized(gate) {
+                var index: Int64 = 0
+                while (index < attaching.size) {
+                    if (sameBinding(attaching[index], binding)) { attaching.remove(at: index); break }
+                    index++
+                }
+                pendingBinds--
+                gate.notifyAll()
+            }
+        }
+    }
+
+    private var resourceSequence: Int64 = 0
+    /*
+     * Bindings whose `attach` is running but has not committed. The guard below
+     * must cover this window too, or two concurrent calls could attach the same
+     * binding twice before either lands in `bindings`.
+     */
+    private let attaching = ArrayList<ProviderBinding>()
+
+    /* Monotonic within one engine: two resources never share a slot key. */
+    private func newResourceIdentity(): Int64 {
+        synchronized(gate) {
+            if (resourceSequence == Int64.Max) { throw IllegalStateException("Resource identity exhausted") }
+            resourceSequence++
+            resourceSequence
+        }
+    }
+
+    private func newSequence(): Int64 {
+        if (next == Int64.Max) { throw IllegalStateException("Admission identity exhausted") }
+        next++
+        next
+    }
+
+    private func requestStop(a: Admission, why: Int32): Unit {
+        var targets: Option<Array<StopEntry>> = None
+        synchronized(gate) {
+            if (a.settling || a.published || a.decided.isSome() || (a.terminal && a.resource.aborting)) { return }
+            if (let Some(authority) <- a.authority) {
+                if (!authority.offerStop(why)) { return }
+            } else if (a.stops != 0 && !(a.admitting && why == IOErrorKind.Cancelled)) {
+                return
+            }
+            if (a.stops == 0) { a.stops = why }
+            /*
+             * Commit the public class and the provider snapshot under this one
+             * lock: no observer can see a kind the arbiter did not choose. The
+             * terminal guard above already excludes a canonical abort.
+             */
+            targets = Some(a.stopNotifier.commit(a.stops))
+        }
+        /* Delivery is outside the engine lock: callbacks may re-enter it. */
+        if (let Some(entries) <- targets) { a.stopNotifier.deliver(entries) }
+    }
+
+    private func register(a: Admission, current: TaskScope, options: IOOptions, aborting!: Bool = false): Unit {
+        a.scopeRegistration = Some(current.registerRetirement({ => if (!aborting) { requestStop(a, IOErrorKind.Cancelled) } }))
+        if (aborting) { return }
+        a.tokenRegistration = Some(options.token.subscribe({ => requestStop(a, IOErrorKind.Cancelled) }))
+        if (let Some(deadline) <- options.deadline) {
+            if (deadline - clock.now() <= Duration.Zero) { requestStop(a, IOErrorKind.TimedOut) }
+            else { a.wake = Some(clock.scheduleWake(deadline, { => requestStop(a, IOErrorKind.TimedOut) })) }
+        }
+    }
+
+    private func cancelSources(a: Admission): Unit {
+        if (let Some(token) <- a.tokenRegistration) { token.unsubscribe(); a.tokenRegistration = None }
+        if (let Some(wake) <- a.wake) { wake.cancelWake(); a.wake = None }
+    }
+
+    private func retireScope(a: Admission): Unit {
+        if (let Some(registration) <- a.scopeRegistration) { registration.retired(); a.scopeRegistration = None }
+    }
+
+    private func abandon(a: Admission): Unit {
+        synchronized(gate) { a.settling = true }
+        cancelSources(a)
+        retireScope(a)
+    }
+
+    private func idle(s: FileState): Bool { !s.anySlotLive() }
+
+    func isClosed(s: FileState): Bool { synchronized(gate) { s.closed } }
+
+    /*
+     * Called under gate; empty operations still observe lifecycle, not capacity.
+     *
+     * A slot is per direction: in a duplex stream a read in flight does not
+     * refuse a write, and the two directions draw on the same engine counters
+     * but different reservations.
+     */
+    private func ordinaryRefusal(s: FileState, slot: Int64, empty: Bool): Int32 {
+        if (s.closing || stopping || admissionStopped || faulted) { return IOErrorKind.Closed }
+        if (!empty) {
+            let reserved = s.reservedBytes(slot)
+            if (s.liveSlot(slot).isSome() || ordinaryCount == limits.ordinaryCompletions ||
+                reserved > limits.ordinaryNativeBytes - ordinaryBytes) {
+                return IOErrorKind.Busy
+            }
+        }
+        0
+    }
+
+    /*
+     * A deadline from another clock domain is an argument error, not a runtime
+     * timeout. Checking it here keeps the failure before any admission or
+     * binding state changes.
+     */
+    private func checkDeadline(options: IOOptions): Unit {
+        if (let Some(deadline) <- options.deadline) {
+            if (!refEq(deadline.domain, clock.now().domain)) {
+                throw IllegalArgumentException("Deadline belongs to another clock domain")
+            }
+        }
+    }
+
+    func start<T>(s: FileState, request: OperationRequest, options: IOOptions, empty: Bool,
+        project: (Int64) -> T): Operation<T> {
+        checkDeadline(options)
+        let current = requireIOScope()
+        let slot = s.slotOf(request)
+        /*
+         * `ShutdownWrite` carries no payload but is not empty: it occupies the
+         * write slot and one ordinary credit like any other data operation.
+         */
+        let slotOp = match (request) {
+            case ShutdownWrite => false
+            case _ => empty
+        }
+        let (status, sequence) = synchronized(gate) {
+            let refusal = ordinaryRefusal(s, slot, slotOp)
+            (refusal, if (refusal != 0 || slotOp) { 0 } else { newSequence() })
+        }
+        if (status != 0 || slotOp) {
+            let completed = Operation<T>.reserve(project, None, Some({ => storage.prepare() }))
+            completed.finish(Completion(status))
+            return completed
+        }
+        let cell = Array<Option<Admission>>(1, repeat: None)
+        let op = Operation<T>.reserve(project, Some({ =>
+            if (let Some(a) <- cell[0]) { requestStop(a, IOErrorKind.Cancelled) }
+        }), Some({ => storage.prepare() }))
+        let (limit, isWrite) = match (request) {
+            case ReadSeq(_, capacity) => (capacity, false)
+            case ReadAt(_, _, capacity) => (capacity, false)
+            case WriteSeq(source) => (source.size, true)
+            case WriteAt(_, source) => (source.size, true)
+            case _ => (0, false)
+        }
+        let a = Admission(sequence, current.identity, s, { completion => op.finish(completion) },
+            payloadLimit: limit, isWrite: isWrite)
+        /* The verdict belongs to the calling task, not to whoever dispatches. */
+        a.suspendable = suspendsHere()
+        cell[0] = Some(a)
+        let reason = try {
+            register(a, current, options)
+            synchronized(gate) {
+                let refusal = ordinaryRefusal(s, slot, false)
+                let rejection = if (refusal != 0) { refusal } else { a.stops }
+                if (rejection == 0) {
+                    ordinaryCount++
+                    ordinaryBytes += s.reservedBytes(slot)
+                    a.admitting = false
+                    s.slots[slot] = Some(a)
+                }
+                rejection
+            }
+        } catch (e: Exception) {
+            abandon(a)
+            throw e
+        } catch (e: Error) {
+            abandon(a)
+            throw e
+        }
+        if (reason != 0) {
+            abandon(a)
+            op.finish(Completion(reason))
+            return op
+        }
+        dispatch(a, request, s.reservedBytes(slot), directionOf(request), current.identity)
+        op
+    }
+
+    /*
+     * The host's suspendability verdict (§7). A registered scope is the only
+     * authorising context this first version accepts; everything else is
+     * refused before admission, so a dispatched context always says true.
+     */
+    private func suspendsHere(): Bool { TaskScope.current().isSome() }
+
+    /* Direction is a property of the requested operation, not of the provider. */
+    private func directionOf(request: OperationRequest): Direction {
+        match (request) {
+            case ReadSeq(_, _) => Direction.Read
+            case ReadAt(_, _, _) => Direction.Read
+            case WriteSeq(_) => Direction.Write
+            case WriteAt(_, _) => Direction.Write
+            case _ => Direction.Control
+        }
+    }
+
+    private func dispatch(a: Admission, request: OperationRequest, bytes: Int64, direction: Direction,
+        owner: Int64, context!: Option<CallContext> = None): Unit {
+        let s = a.resource
+        /* Slots belong to the shared resource, not to whoever called. */
+        let slot = SlotKey(s.identity, direction)
+        /* One context per request: the provider may not build or reuse it. */
+        let carried = if (let Some(given) <- context) { given } else {
+            CallContext(owner, AdmissionStopContext(a.stopNotifier), slot, direction, a.suspendable)
+        }
+        synchronized(gate) { s.invoking++ }
+        try {
+            s.adapter.getOrThrow().invoke(AdmittedRequest(a, carried, request, bytes))
+        } catch (_: Exception) {
+            faultDispatch(a)
+        } catch (_: Error) {
+            faultDispatch(a)
+        } finally {
+            synchronized(gate) {
+                s.invoking--
+                if (s.invoking == 0) { gate.notifyAll() }
+            }
+        }
+    }
+
+    /*
+     * Stops new bindings and ordinary admissions before asynchronous cleanup.
+     * The dispatcher calls this upon native notification failure and must keep
+     * draining the requests that were already admitted.
+     */
+    public func stopAdmission(): Unit {
+        synchronized(gate) {
+            admissionStopped = true
+            gate.notifyAll()
+        }
+    }
+
+    private func faultDispatch(a: Admission): Unit {
+        faulted = true
+        stopAdmission()
+        requestStop(a, IOErrorKind.Closed)
+        let schedule = synchronized(gate) {
+            if (faultShutdownScheduled) {
+                false
+            } else {
+                faultShutdownScheduled = true
+                true
+            }
+        }
+        if (schedule) { spawn { shutdown() } }
+    }
+
+    func delegate(a: Admission, authority: RequestAuthority): Unit {
+        synchronized(gate) {
+            if (a.published || a.settling || a.delegated || a.terminal || a.decided.isSome()) {
+                faulted = true
+                throw IllegalStateException("Invalid authority delegation")
+            }
+            authority.install(a.stops)
+            a.delegated = true
+            a.authority = Some(authority)
+        }
+    }
+
+    func decideBeforeDelegation(a: Admission, candidate: Completion): Completion {
+        synchronized(gate) {
+            if (a.published || a.settling || a.delegated || a.terminal || a.decided.isSome()) {
+                faulted = true
+                throw IllegalStateException("Invalid host decision")
+            }
+            let chosen = if (a.stops != 0 && candidate.raised.isNone() && candidate.raisedError.isNone()) {
+                Completion(a.stops)
+            } else { candidate }
+            a.decided = Some(chosen)
+            chosen
+        }
+    }
+
+    /* The slot currently holding `a`, if any; used to validate a completion. */
+    private func liveAdmission(a: Admission): Option<Admission> {
+        for (entry in a.resource.slots) {
+            if (let Some(live) <- entry) {
+                if (refEq(live, a)) { return Some(live) }
+            }
+        }
+        Option<Admission>.None
+    }
+
+    private func returnBudget(a: Admission): Unit {
+        let s = a.resource
+        var found: Int64 = -1
+        for (index in 0..s.slots.size) {
+            if (let Some(live) <- s.slots[index]) {
+                if (refEq(live, a)) { found = index }
+            }
+        }
+        if (found < 0) { throw IllegalStateException("Admission already returned") }
+        s.slots[found] = None
+        ordinaryCount--
+        ordinaryBytes -= s.reservedBytes(found)
+        gate.notifyAll()
+    }
+
+    func publish(a: Admission, completion: Completion, retired: Bool): Unit {
+        synchronized(gate) {
+            let live = if (a.terminal) { a.resource.terminal } else { liveAdmission(a) }
+            let dataSuccess = a.payloadLimit > 0 && completion.status == 0 &&
+                completion.raised.isNone() && completion.raisedError.isNone()
+            if (!retired || a.settling || a.published || live.isNone() || !refEq(live.getOrThrow(), a) ||
+                completion.transferred < 0 || completion.transferred > a.payloadLimit ||
+                (dataSuccess && (completion.value != completion.transferred || (a.isWrite && completion.transferred == 0)))) {
+                faulted = true
+                throw IllegalStateException("Invalid or stale completion record")
+            }
+            a.settling = true
+            a.authority = None
+        }
+        cancelSources(a)
+        /*
+         * §3.9: for a delegated request this seals the result; the public
+         * completion is committed later, in the same step that returns its
+         * resources. Publishing here would make the result observable while the
+         * slot and credit were still held, and would let the next call see a
+         * `Busy(0)` caused only by the request that just finished.
+         */
+        synchronized(gate) {
+            if (a.delegated) {
+                a.sealed = Some(completion)
+                gate.notifyAll()
+                return
+            }
+            a.published = true
+            if (a.terminal) {
+                a.resource.closed = true
+                a.resource.terminal = None
+            } else {
+                returnBudget(a)
+            }
+            gate.notifyAll()
+        }
+        a.deliver(completion)
+        retireScope(a)
+        if (a.terminal) { spawn { retireBinding(a.resource) } }
+    }
+
+    /*
+     * Returns a delegated request's resources and commits its sealed result
+     * together, in that order and under one lock (§3.9). A late or repeated
+     * call cannot publish twice or revive a settled request.
+     */
+    func authorityRetired(a: Admission): Unit {
+        var sealed: Option<Completion> = None
+        synchronized(gate) {
+            if (!a.delegated || a.published || a.sealed.isNone()) {
+                throw IllegalStateException("Authority is still live")
+            }
+            a.published = true
+            if (a.terminal) {
+                a.resource.closed = true
+                a.resource.terminal = None
+            } else {
+                returnBudget(a)
+            }
+            sealed = a.sealed
+            gate.notifyAll()
+        }
+        if (let Some(completion) <- sealed) { a.deliver(completion) }
+        retireScope(a)
+        if (a.terminal) { spawn { retireBinding(a.resource) } }
+    }
+
+    private func retireBinding(s: FileState): Unit {
+        synchronized(gate) { while (s.invoking != 0) { gate.wait() } }
+        s.adapter.getOrThrow().shutdown()
+        synchronized(gate) {
+            s.detached = true
+            var i: Int64 = 0
+            while (i < bindings.size) {
+                if (refEq(bindings[i], s)) { bindings.remove(at: i); break }
+                i++
+            }
+            gate.notifyAll()
+        }
+    }
+
+    func terminal(s: FileState, options: IOOptions, aborting: Bool, internalClose!: Bool = false): Operation<Unit> {
+        checkDeadline(options)
+        let owner: Option<TaskScope> = if (internalClose) { None } else { Some(requireIOScope()) }
+        var created: Option<Admission> = None
+        /* Decided before admission so the provider sees one final intent. */
+        /* Verdict taken on the caller: Close is dispatched on a worker.
+         * An engine-driven close has no caller context to inherit. */
+        let callerSuspendable = if (internalClose) { false } else { suspendsHere() }
+        let entryStop = admissionStopOf(options)
+        var pendingUpgrade: Option<Admission> = None
+        let op = synchronized(gate) {
+            if (s.closed) {
+                let ready = Operation<Unit>.reserve({ _ => () }, None, Some({ => storage.prepare() }))
+                ready.finish(Completion(0))
+                return ready
+            }
+            if (s.closing) {
+                if (aborting && !internalClose && !s.aborting) {
+                    let a = s.terminal.getOrThrow()
+                    if (!a.settling) { pendingUpgrade = Some(a) }
+                }
+                if (s.aborting || aborting) { s.abortOp.getOrThrow() } else { s.closeOp.getOrThrow() }
+            } else {
+            let abortOp = Operation<Unit>.reserve({ _ => () }, None, Some({ => storage.prepare() }))
+            let cell = Array<Option<Admission>>(1, repeat: None)
+            let closeOp = Operation<Unit>.reserve({ _ => () }, Some({ =>
+                if (let Some(a) <- cell[0]) { requestStop(a, IOErrorKind.Cancelled) }
+            }), Some({ => storage.prepare() }))
+            let ownerId = if (let Some(current) <- owner) { current.identity } else { 0 }
+            let a = Admission(newSequence(), ownerId, s, { completion =>
+                closeOp.finish(closeResult(cell[0].getOrThrow(), completion))
+                abortOp.finish(completion.forClose(0))
+            }, terminal: true)
+            /*
+             * Capture the verdict here: Close is dispatched on a fresh worker,
+             * where a scope query would report false for an allowed close.
+             */
+            a.suspendable = callerSuspendable
+            a.termination = Some(if (aborting) { TerminationMode.Abort } else { TerminationMode.Close })
+            /*
+             * A canonical abort never drains, and a close whose own options are
+             * already stopped must not drain either — but it still releases.
+             */
+            a.forbidsDrain = aborting || entryStop != 0
+            a.stopNotifier.configure(if (aborting) { TerminationMode.Abort } else { TerminationMode.Close },
+                aborting || entryStop != 0)
+            cell[0] = Some(a)
+            s.closing = true
+            s.aborting = aborting
+            s.closeOp = Some(closeOp)
+            s.abortOp = Some(abortOp)
+            s.terminal = Some(a)
+            created = Some(a)
+            if (aborting) { abortOp } else { closeOp }
+            }
+        }
+        if (let Some(a) <- pendingUpgrade) {
+            /*
+             * The decision above and the commit here are separate lock regions,
+             * so a concurrent publish may have settled the close in between.
+             * Re-check and commit the whole upgrade under the arbiter's lock;
+             * only the provider callbacks run after it is released.
+             */
+            upgradeTerminal(a)
+        }
+        /*
+         * Joining an in-flight terminal has no admission of its own: the abort
+         * only escalates the existing close, which is already registered.
+         */
+        if (let Some(a) <- created) {
+            if (let Some(current) <- owner) {
+                try { register(a, current, options, aborting: aborting) }
+                catch (e: Exception) { a.decided = Some(Completion(0, raised: Some(e))) }
+                catch (e: Error) { a.decided = Some(Completion(0, raisedError: Some(e))) }
+            }
+            synchronized(gate) { a.admitting = false }
+            spawn {
+                let active = synchronized(gate) { s.slots.clone() }
+                for (entry in active) {
+                    if (let Some(request) <- entry) { requestStop(request, IOErrorKind.Closed) }
+                }
+                synchronized(gate) { while (!idle(s) || s.invoking != 0) { gate.wait() } }
+                dispatch(a, OperationRequest.Close, 0, Direction.Control, a.owner)
+            }
+        }
+        op
+    }
+
+    /* Stop class implied by the caller's own options at entry, else 0. */
+    private func admissionStopOf(options: IOOptions): Int32 {
+        if (options.token.isCancellationRequested) { return IOErrorKind.Cancelled }
+        if (let Some(deadline) <- options.deadline) {
+            if (deadline - clock.now() <= Duration.Zero) { return IOErrorKind.TimedOut }
+        }
+        0
+    }
+
+    /* Upgrading Close to Abort flips both the intent and drain permission. */
+    /*
+     * Commit Close -> Abort for an admitted terminal, or drop it if the close
+     * already settled. Latch, drain permission, intent and the subscriber
+     * snapshot are one commit; delivery happens after the lock, because a
+     * provider callback may re-enter this engine.
+     */
+    private func upgradeTerminal(a: Admission): Unit {
+        var stopped: Option<Array<StopEntry>> = None
+        var escalated: Option<Array<StopEntry>> = None
+        synchronized(gate) {
+            /* A published or settled terminal must not be rewritten. */
+            if (a.settling || a.published || a.decided.isSome()) { return }
+            if (let Some(authority) <- a.authority) {
+                if (!authority.offerStop(IOErrorKind.Cancelled)) { return }
+            }
+            /* Capture the stop before marking the resource aborting: the
+             * arbiter ignores further stops once it is aborting. */
+            if (a.stops == 0) { a.stops = IOErrorKind.Cancelled }
+            stopped = Some(a.stopNotifier.commit(a.stops))
+            a.resource.aborting = true
+            a.termination = Some(TerminationMode.Abort)
+            a.forbidsDrain = true
+            escalated = Some(a.stopNotifier.escalate())
+        }
+        if (let Some(entries) <- stopped) { a.stopNotifier.deliver(entries) }
+        if (let Some(entries) <- escalated) { a.stopNotifier.deliver(entries) }
+    }
+
+    private func closeResult(a: Admission, release: Completion): Completion {
+        synchronized(gate) {
+            if (let Some(setupFailure) <- a.decided) { return setupFailure }
+            release.forClose(a.stops)
+        }
+    }
+
+    public func shutdown(): Unit {
+        let targets = synchronized(gate) {
+            if (stopping) {
+                while (!stopped) { gate.wait() }
+                return
+            }
+            stopping = true
+            let live = ArrayList<Admission>()
+            for (s in bindings) {
+                for (entry in s.slots) {
+                    if (let Some(active) <- entry) { live.add(active) }
+                }
+            }
+            live
+        }
+        for (a in targets) { requestStop(a, IOErrorKind.Closed) }
+        let resources = synchronized(gate) {
+            while (pendingBinds > 0) { gate.wait() }
+            bindings.toArray()
+        }
+        for (s in resources) { terminal(s, IOOptions(), true, internalClose: true) }
+        synchronized(gate) {
+            while (bindings.size > 0) { gate.wait() }
+            stopped = true
+            gate.notifyAll()
+        }
+    }
+}
+
+public struct FileViews {
+    public let async: AsyncFile
+    public let direct: DirectFile
+
+    init(state: FileState) {
+        this.async = AsyncFile(state)
+        this.direct = DirectFile(this.async)
+    }
+}
+
+public class AsyncFile {
+    private let state: FileState
+
+    init(state: FileState) { this.state = state }
+
+    private func run(request: OperationRequest, options: IOOptions, empty!: Bool = false): Operation<Int64> {
+        state.engine.start(state, request, options, empty, { n => n })
+    }
+
+    private func checkOffset(offset: Int64, size: Int64): Unit {
+        if (offset < 0 || size > Int64.Max - offset) { throw IllegalArgumentException("Invalid positioned range") }
+    }
+
+    private func bounded(size: Int64): Int64 {
+        let capacity = state.capabilities.maxPayloadBytes
+        if (size <= capacity) { size } else { capacity }
+    }
+
+    public func read(destination: Array<Byte>, options!: IOOptions = IOOptions()): Operation<Int64> {
+        run(OperationRequest.ReadSeq(destination, bounded(destination.size)), options, empty: destination.size == 0)
+    }
+
+    public func readAt(offset: Int64, destination: Array<Byte>, options!: IOOptions = IOOptions()): Operation<Int64> {
+        checkOffset(offset, destination.size)
+        run(OperationRequest.ReadAt(offset, destination, bounded(destination.size)), options, empty: destination.size == 0)
+    }
+
+    public func write(source: ByteView, options!: IOOptions = IOOptions()): Operation<Int64> {
+        run(OperationRequest.WriteSeq(source.slice(0, bounded(source.size))), options, empty: source.size == 0)
+    }
+
+    public func writeAt(offset: Int64, source: ByteView, options!: IOOptions = IOOptions()): Operation<Int64> {
+        checkOffset(offset, source.size)
+        run(OperationRequest.WriteAt(offset, source.slice(0, bounded(source.size))), options, empty: source.size == 0)
+    }
+
+    public func seek(from: SeekFrom, options!: IOOptions = IOOptions()): Operation<Int64> {
+        if (let SeekFrom.Begin(offset) <- from) {
+            if (offset < 0) { throw IllegalArgumentException("Negative absolute position") }
+        }
+        run(OperationRequest.Seek(from), options)
+    }
+
+    public func position(options!: IOOptions = IOOptions()): Operation<Int64> { run(OperationRequest.Position, options) }
+
+    public func length(options!: IOOptions = IOOptions()): Operation<Int64> { run(OperationRequest.Length, options) }
+
+    public func flush(options!: IOOptions = IOOptions()): Operation<Unit> {
+        state.engine.start(state, OperationRequest.Flush, options, false, { _ => () })
+    }
+
+    public func close(options!: IOOptions = IOOptions()): Operation<Unit> { state.engine.terminal(state, options, false) }
+
+    public func abort(): Operation<Unit> { state.engine.terminal(state, IOOptions(), true) }
+
+    public func isClosed(): Bool { state.engine.isClosed(state) }
+}
+
+public class DirectFile {
+    private let file: AsyncFile
+
+    init(file: AsyncFile) { this.file = file }
+
+    public func read(destination: Array<Byte>, options!: IOOptions = IOOptions()): Int64 {
+        file.read(destination, options: options).await()
+    }
+
+    public func readAt(offset: Int64, destination: Array<Byte>, options!: IOOptions = IOOptions()): Int64 {
+        file.readAt(offset, destination, options: options).await()
+    }
+
+    public func write(source: ByteView, options!: IOOptions = IOOptions()): Int64 { file.write(source, options: options).await() }
+
+    public func writeAt(offset: Int64, source: ByteView, options!: IOOptions = IOOptions()): Int64 {
+        file.writeAt(offset, source, options: options).await()
+    }
+
+    public func seek(from: SeekFrom, options!: IOOptions = IOOptions()): Int64 { file.seek(from, options: options).await() }
+
+    public func position(options!: IOOptions = IOOptions()): Int64 { file.position(options: options).await() }
+
+    public func length(options!: IOOptions = IOOptions()): Int64 { file.length(options: options).await() }
+
+    public func flush(options!: IOOptions = IOOptions()): Unit { file.flush(options: options).await() }
+
+    public func close(options!: IOOptions = IOOptions()): Unit { file.close(options: options).await() }
+
+    public func abort(): Unit { file.abort().await() }
+
+    public func isClosed(): Bool { file.isClosed() }
+}
+
+/*
+ * Stream views.
+ *
+ * A stream is not a file with missing methods: it has no shared cursor, no
+ * length, no positioned access and no flush. Exposing the file facade here
+ * would let a caller reach `seek` on a socket, which is `ESPIPE` at best. Each
+ * direction is `None` when the profile does not include it, so a one-way pipe
+ * end cannot pretend to offer the other side.
+ */
+public struct StreamViews {
+    public let async: AsyncStream
+    public let direct: DirectStream
+
+    init(state: FileState) {
+        this.async = AsyncStream(state)
+        this.direct = DirectStream(this.async, state)
+    }
+}
+
+public class AsyncStream {
+    private let state: FileState
+    public let reader: Option<AsyncReader>
+    public let writer: Option<AsyncStreamWriter>
+
+    init(state: FileState) {
+        this.state = state
+        /*
+         * The profile decides which directions exist. A one-way pipe end gets
+         * `None` for the side it does not have, so a caller cannot reach a read
+         * on a write-only handle at all — not even a call that would fail later.
+         */
+        let kind = state.kind
+        this.reader = match (kind) {
+            case StreamRead | StreamDuplex => Some(AsyncStreamReader(state))
+            case _ => Option<AsyncReader>.None
+        }
+        this.writer = match (kind) {
+            case StreamWrite | StreamDuplex => Some(AsyncStreamWriterImpl(state))
+            case _ => Option<AsyncStreamWriter>.None
+        }
+    }
+
+    public func close(options!: IOOptions = IOOptions()): Operation<Unit> {
+        state.engine.terminal(state, options, false)
+    }
+
+    public func abort(): Operation<Unit> { state.engine.terminal(state, IOOptions(), true) }
+
+    public func isClosed(): Bool { state.engine.isClosed(state) }
+}
+
+public class DirectStream {
+    private let stream: AsyncStream
+    private let state: FileState
+    public let reader: Option<DirectReader>
+    public let writer: Option<DirectStreamWriter>
+
+    init(stream: AsyncStream, state: FileState) {
+        this.stream = stream
+        this.state = state
+        this.reader = stream.reader.map { _ => DirectStreamReader(state) }
+        this.writer = stream.writer.map { _ => DirectStreamWriterImpl(state) }
+    }
+
+    public func close(options!: IOOptions = IOOptions()): Unit { stream.close(options: options).await() }
+
+    public func abort(): Unit { stream.abort().await() }
+
+    public func isClosed(): Bool { stream.isClosed() }
+}
+
+class AsyncStreamReader <: AsyncReader {
+    private let state: FileState
+
+    init(state: FileState) { this.state = state }
+
+    public func read(destination: Array<Byte>, options!: IOOptions = IOOptions()): Operation<Int64> {
+        let capacity = state.capabilities.maxPayloadBytes
+        let bounded = if (destination.size <= capacity) { destination.size } else { capacity }
+        state.engine.start(state, OperationRequest.ReadSeq(destination, bounded), options,
+            destination.size == 0, { n => n })
+    }
+}
+
+/*
+ * `shutdownWrite` is an ordinary operation on the write slot, not a resource
+ * termination: the read direction stays live and the handle is not released.
+ */
+class AsyncStreamWriterImpl <: AsyncStreamWriter {
+    private let state: FileState
+
+    init(state: FileState) { this.state = state }
+
+    public func write(source: ByteView, options!: IOOptions = IOOptions()): Operation<Int64> {
+        let capacity = state.capabilities.maxPayloadBytes
+        let bounded = if (source.size <= capacity) { source.size } else { capacity }
+        state.engine.start(state, OperationRequest.WriteSeq(source.slice(0, bounded)), options,
+            source.size == 0, { n => n })
+    }
+
+    public func shutdownWrite(options!: IOOptions = IOOptions()): Operation<Unit> {
+        state.engine.start(state, OperationRequest.ShutdownWrite, options, false, { _ => () })
+    }
+}
+
+class DirectStreamReader <: DirectReader {
+    private let state: FileState
+
+    init(state: FileState) { this.state = state }
+
+    public func read(destination: Array<Byte>, options!: IOOptions = IOOptions()): Int64 {
+        let capacity = state.capabilities.maxPayloadBytes
+        let bounded = if (destination.size <= capacity) { destination.size } else { capacity }
+        state.engine.start(state, OperationRequest.ReadSeq(destination, bounded), options,
+            destination.size == 0, { n => n }).await()
+    }
+}
+
+class DirectStreamWriterImpl <: DirectStreamWriter {
+    private let state: FileState
+
+    init(state: FileState) { this.state = state }
+
+    public func write(source: ByteView, options!: IOOptions = IOOptions()): Int64 {
+        let capacity = state.capabilities.maxPayloadBytes
+        let bounded = if (source.size <= capacity) { source.size } else { capacity }
+        state.engine.start(state, OperationRequest.WriteSeq(source.slice(0, bounded)), options,
+            source.size == 0, { n => n }).await()
+    }
+
+    public func shutdownWrite(options!: IOOptions = IOOptions()): Unit {
+        state.engine.start(state, OperationRequest.ShutdownWrite, options, false, { _ => () }).await()
+    }
+}

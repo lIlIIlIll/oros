@@ -1,0 +1,335 @@
+package oros.toml
+
+import oros.serialization.{LimitError, Limits, Map, Value}
+import oros.text.parse.{ParseError, integer}
+import std.collection.ArrayList
+
+/*
+ * A deliberately bounded TOML reader. It supports the constructs a configuration
+ * file actually needs — tables, dotted keys, basic and literal strings, integers,
+ * booleans, arrays and comments — and rejects everything else with a position.
+ * Rejecting an unknown construct is safer than guessing its meaning.
+ */
+public class TomlError <: Exception {
+    public let line: Int64
+    public let column: Int64
+
+    public init(message: String, line: Int64, column: Int64) {
+        super("${message} at ${line}:${column}")
+        this.line = line
+        this.column = column
+    }
+}
+
+public func parse(text: String, limits!: Limits = Limits()): Value {
+    let parser = Reader(text, limits)
+    parser.document()
+}
+
+class Reader {
+    private let text: String
+    private let limits: Limits
+    private var offset: Int64 = 0
+    private var line: Int64 = 1
+    private var column: Int64 = 1
+    private var items: Int64 = 0
+
+    init(text: String, limits: Limits) {
+        this.text = text
+        this.limits = limits
+    }
+
+    prop atEnd: Bool { get() { offset >= text.size } }
+
+    func fail(message: String): Nothing {
+        throw TomlError(message, line, column)
+    }
+
+    func advance(): Byte {
+        if (atEnd) { fail("unexpected end of input") }
+        let byte = text[offset]
+        offset++
+        if (byte == 0x0A) {
+            line++
+            column = 1
+        } else {
+            column++
+        }
+        byte
+    }
+
+    func peek(): Option<Byte> { if (atEnd) { None } else { Some(text[offset]) } }
+
+    /* Reads a complete document into one record. */
+    func document(): Value {
+        let root = Map()
+        var table = root
+        while (true) {
+            skipBlank()
+            if (atEnd) { break }
+            if (peek().getOrThrow() == 0x5B) {
+                table = header(root)
+                continue
+            }
+            statement(table)
+        }
+        Value.Record(root)
+    }
+
+    /* A `[table]` header selects a record, creating parents as needed. */
+    func header(root: Map): Map {
+        advance()
+        if (atEnd) { fail("unterminated table header") }
+        if (text[offset] == 0x5B) { fail("array-of-tables is not supported") }
+        let path = dottedName()
+        expect(0x5D, "expected ']'")
+        var current = root
+        for (i in 0..path.size) {
+            let name = path[i]
+            let existing = current.get(name)
+            current = match (existing) {
+                case Some(value) =>
+                    match (value) {
+                        case Value.Record(fields) => fields
+                        case _ => fail("key ${name} already holds a value")
+                    }
+                case None =>
+                    let created = Map()
+                    current.put(name, Value.Record(created))
+                    created
+            }
+        }
+        expectLineEnd()
+        current
+    }
+
+    func statement(table: Map): Unit {
+        let path = dottedName()
+        expect(0x3D, "expected '='")
+        let value = valueOf()
+        countItem()
+        var target = table
+        for (i in 0..path.size - 1) {
+            let name = path[i]
+            target = match (target.get(name)) {
+                case Some(existing) =>
+                    match (existing) {
+                        case Value.Record(fields) => fields
+                        case _ => fail("key ${name} already holds a value")
+                    }
+                case None =>
+                    let created = Map()
+                    target.put(name, Value.Record(created))
+                    created
+            }
+        }
+        let leaf = path[path.size - 1]
+        if (target.contains(leaf)) { fail("duplicate key ${leaf}") }
+        target.put(leaf, value)
+        expectLineEnd()
+    }
+
+    func countItem(): Unit {
+        items++
+        if (items > limits.maxItems) { throw LimitError("items", "more than ${limits.maxItems} keys") }
+    }
+
+    /* Dotted key: `a.b.c`, each segment bare or quoted. */
+    func dottedName(): Array<String> {
+        let parts = ArrayList<String>()
+        parts.add(name())
+        while (true) {
+            skipSpaces()
+            if (atEnd || text[offset] != 0x2E) { break }
+            advance()
+            skipSpaces()
+            parts.add(name())
+            if (parts.size > limits.maxDepth) { fail("key nests too deeply") }
+        }
+        parts.toArray()
+    }
+
+    func name(): String {
+        skipSpaces()
+        if (atEnd) { fail("expected a key") }
+        let byte = text[offset]
+        if (byte == 0x22) { return string() }
+        if (byte == 0x27) { return literalString() }
+        let out = ArrayList<Byte>()
+        while (!atEnd) {
+            let current = text[offset]
+            let allowed = (current >= 0x30 && current <= 0x39) || (current >= 0x41 && current <= 0x5A) ||
+                (current >= 0x61 && current <= 0x7A) || current == 0x5F || current == 0x2D
+            if (!allowed) { break }
+            out.add(current)
+            offset++
+            column++
+        }
+        if (out.size == 0) { fail("expected a key name") }
+        String.fromUtf8(out.toArray())
+    }
+
+    func valueOf(): Value {
+        /* Leading whitespace after `=` and inside arrays is not part of a value. */
+        skipSpaces()
+        if (atEnd) { fail("expected a value") }
+        let byte = text[offset]
+        if (byte == 0x22) { return Value.Text(string()) }
+        if (byte == 0x27) { return Value.Text(literalString()) }
+        if (byte == 0x5B) { return arrayValue() }
+        if (byte == 0x7B) { fail("inline tables are not supported") }
+        /* Bare token: integer or boolean, terminated by whitespace/comment/end. */
+        let start = offset
+        while (!atEnd) {
+            let current = text[offset]
+            if (current == 0x20 || current == 0x09 || current == 0x23 || current == 0x0A || current == 0x0D ||
+                current == 0x2C || current == 0x5D) {
+                break
+            }
+            offset++
+            column++
+        }
+        let token = text[start..offset]
+        if (token == "true") { return Value.Boolean(true) }
+        if (token == "false") { return Value.Boolean(false) }
+        if (token.size == 0) { fail("expected a value") }
+        try {
+            let parsed = integer(token)
+            if (parsed.next != token.size) { fail("invalid integer ${token}") }
+            Value.Integer(parsed.value)
+        } catch (_: ParseError) {
+            fail("unsupported value ${token}")
+        }
+    }
+
+    func arrayValue(): Value {
+        advance()
+        let out = ArrayList<Value>()
+        while (true) {
+            skipBlank()
+            if (atEnd) { fail("unterminated array") }
+            if (peek().getOrThrow() == 0x5D) {
+                advance()
+                return Value.ArrayValue(out.toArray())
+            }
+            countItem()
+            out.add(valueOf())
+            skipBlank()
+            if (atEnd) { fail("unterminated array") }
+            let next = peek().getOrThrow()
+            if (next == 0x2C) {
+                advance()
+                continue
+            }
+            if (next == 0x5D) {
+                advance()
+                return Value.ArrayValue(out.toArray())
+            }
+            fail("expected ',' or ']'")
+        }
+        Value.Null
+    }
+
+    /* Basic string with the TOML escapes that matter for configuration. */
+    func string(): String {
+        advance()
+        let out = ArrayList<Byte>()
+        while (true) {
+            if (atEnd) { fail("unterminated string") }
+            let byte = advance()
+            if (byte == 0x22) { return String.fromUtf8(out.toArray()) }
+            if (byte == 0x0A || byte == 0x0D) { fail("newline inside a string") }
+            if (byte != 0x5C) {
+                out.add(byte)
+                checkLength(out)
+                continue
+            }
+            if (atEnd) { fail("unterminated escape") }
+            let escaped = advance()
+            if (escaped == 0x6E) {
+                out.add(0x0A)
+            } else if (escaped == 0x74) {
+                out.add(0x09)
+            } else if (escaped == 0x72) {
+                out.add(0x0D)
+            } else if (escaped == 0x22) {
+                out.add(0x22)
+            } else if (escaped == 0x5C) {
+                out.add(0x5C)
+            } else {
+                fail("unsupported escape")
+            }
+            checkLength(out)
+        }
+        ""
+    }
+
+    /* Literal string: no escapes at all, so a Windows path stays as written. */
+    func literalString(): String {
+        advance()
+        let out = ArrayList<Byte>()
+        while (true) {
+            if (atEnd) { fail("unterminated literal string") }
+            let byte = advance()
+            if (byte == 0x27) { return String.fromUtf8(out.toArray()) }
+            if (byte == 0x0A || byte == 0x0D) { fail("newline inside a string") }
+            out.add(byte)
+            checkLength(out)
+        }
+        ""
+    }
+
+    func checkLength(out: ArrayList<Byte>): Unit {
+        if (out.size > limits.maxTextBytes) {
+            throw LimitError("text", "string longer than ${limits.maxTextBytes} bytes")
+        }
+    }
+
+    func skipSpaces(): Unit {
+        while (!atEnd && (text[offset] == 0x20 || text[offset] == 0x09)) {
+            offset++
+            column++
+        }
+    }
+
+    /* Consumes spaces, comments and newlines; also reports the next byte. */
+    func skipBlank(): Unit {
+        while (!atEnd) {
+            let byte = text[offset]
+            if (byte == 0x20 || byte == 0x09) {
+                offset++
+                column++
+            } else if (byte == 0x23) {
+                while (!atEnd && text[offset] != 0x0A) { offset++ }
+            } else if (byte == 0x0A || byte == 0x0D) {
+                advance()
+            } else {
+                return
+            }
+        }
+    }
+
+    /* Returns the next non-space byte without consuming it. */
+    func peekNonSpace(): Byte {
+        skipSpaces()
+        if (atEnd) { fail("unexpected end of line") }
+        text[offset]
+    }
+
+    /* Consumes exactly `expected`, or reports where it was missing. */
+    func expect(byte: Byte, message: String): Unit {
+        skipSpaces()
+        if (atEnd) { fail(message) }
+        if (text[offset] != byte) { fail(message) }
+        advance()
+    }
+
+    /* After a statement only spaces and a comment may remain. */
+    func expectLineEnd(): Unit {
+        skipSpaces()
+        if (atEnd) { return }
+        if (text[offset] == 0x23) { return }
+        if (text[offset] == 0x0A || text[offset] == 0x0D) { return }
+        fail("unexpected trailing characters")
+    }
+}

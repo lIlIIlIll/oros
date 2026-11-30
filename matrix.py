@@ -1,0 +1,246 @@
+"""Map runtime logs to the reviewed matrix without promoting partial cases."""
+import csv
+import re
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+with (root / 'scenarios.tsv').open() as source:
+    runs = {row['scenario']: row for row in csv.DictReader(source, delimiter='\t')}
+
+cases = {
+    1: ('pass', 'nm-m1-stop-order p1-eintr', 'Both facades preserve claim/stop ordering. An interrupted read or write retries only when stop has not won.'),
+    2: ('pass', 'nm-m2-credit-control', 'Cancel, close and engine stop compete with the sole ordinary completion held.'),
+    3: ('pass', 'late-success', 'Delayed managed drain preserves destination; one verified prefix copy.'),
+    4: ('pass', 'failure-progress', 'One real pwrite followed by injected terminal EIO with transferred=2.'),
+    5: ('pass', 'nm-m5-wake-merge', 'Two completion records merge; a producer runs on both sides of the disarm fence.'),
+    6: ('pass', 'nm-m6-notify hm-m6-admission bad-auth disconnect ne12-init', 'Deferred wake, faulted native and managed admission, admitted completion, and failed startup authentication.'),
+    7: ('pass', 'shutdown-full nm-m7-final-join', 'Late I/O gates retirement, then host binding cleanup is visible before final native join consumption.'),
+    8: ('pass', 'nm-m8-seek delegated-seek p2-seek-range', 'Both facades exercise seek arbitration and preserve the cursor on range errors; an external wrapper retains and commits the lower result.'),
+    9: ('pass', 'unsubscribe timer-quiet nm-m1-stop-order nm-m28-stale-record', 'Unclaimed delivery is suppressed, entered callbacks hold result and credit until quiet, and old-generation records do not affect the current request.'),
+    10: ('pass', 'unscoped foreign-unscoped p2-await-context', 'Plain spawn and real pthread callbacks are rejected at file entry and pending await; completed results remain observable without a scope.'),
+    11: ('pass', 'three-observers', 'Three observers are Pending in the held await; all obtain the shared result, only B is cancelled at its next I/O.'),
+    12: ('pass', 'smoke capabilities', 'Independent package binds actual files; a missing capability set is rejected before attach.'),
+    13: ('pass', 'invalid-retired hm-m13-stale hm-call-context hm-suspendability', 'Host rejects a stale sequence and retired=false, then accepts the current truthful result without changing the old one.'),
+    14: ('pass', 'budget-negative hm-m14-attach hm-m14-engine hm-attach-inflight hm-close-stop', 'Independent consumer cannot fabricate/admit before attach; duplicate attach is rejected and original host remains usable.'),
+    15: ('pass', 'smoke', 'At write lands at offset 1 and preserves shared cursor.'),
+    16: ('pass', 'smoke', 'Seek=5, length=7, close Unit; native counts zero.'),
+    17: ('pass', 'invalid-count p2-write-progress', 'Host rejects count mismatches and zero-progress nonempty writes while accepting zero-progress read EOF and truthful failures.'),
+    18: ('pass', 'm18', 'Conformance trajectory identifies a misdeclared At read via returned bytes and moved cursor, without a Busy fallback.'),
+    19: ('pass', 'nm-m19-close-credit', 'A held business result and B close are concurrently observable with separate credit.'),
+    20: ('pass', 'shutdown-full hm-m20-dispatch', 'A request parked in producer invoke (dispatched, not yet published) is settled by its original binding before close/detach. The admitted-but-not-dispatched window is pinned separately; see the gap note when only one window is reported.'),
+    21: ('pass', 'budget-negative', 'Independent compiler rejects altering nativeBytes, provider-side admit, and forging an AdmittedRequest.'),
+    22: ('pass', 'credit-before-copy', 'A held result prevents a second binding from dispatching; B succeeds after release.'),
+    23: ('pass', 'nm-m23-alloc-fail p1-authority', 'Both facades publish the original native allocation failure once with fresh managed completion storage refused; no native activity and the sole credit is reusable.'),
+    24: ('pass', 'nm-m24-wake-failure', 'Failed command wake after enqueue leaves the queue responsible; exactly one Cancelled(2) retains the wake diagnostic and real write.'),
+    25: ('pass', 'escaped-invoke escaped-invoke-withheld', 'A late trusted record settles once. A permanently withheld record stops admission and retains ownership without completion or teardown until the external watchdog.'),
+    26: ('pass', 'm26', 'The public buffered wrapper releases once and rethrows the original program exception after drain I/O; drain program error also releases.'),
+    27: ('pass', 'smoke', 'Nonzero write slice has one two-byte copy and peer file shows expected prefix.'),
+    28: ('pass', 'stop-order nm-m28-stale-record', 'Cancelled valid prefix is copied once; stale and replayed native records do not touch the new destination.'),
+    29: ('pass', 'shared-slot', 'B completes while A is held and global credit is available; Direct competing with Async on A gets Busy without dispatch. Close and bind rollback each release once.'),
+    30: ('pass', 'credit-before-copy', 'B rejected by shared bytes with two completion slots until ack and retirement.'),
+    31: ('pass', 'nm-m31-zero-syscall timer-quiet p2-async-refusal', 'Pre-stopped Async requests return completed operations without dispatch. Queued stops prevent syscalls and their registrations quiet before publication.'),
+    32: ('pass', 'initial-position', 'Import cursor 7, read 2 and fail with 1; At keeps position 10 and neither query emits seek or flush.'),
+    33: ('pass', 'm33 p1-close-eio', 'Both facades preserve close/abort results. Normal, pre-cancelled and expired close preserve release EIO in cause order; each resource is released once.'),
+    34: ('pass', 'scope-exit observer-isolation', 'CJThread identity and scope survive recorded TID changes; both exit paths wait for the valid read prefix; B-only cancellation leaves A alone.'),
+    35: ('pass', 'late-success', 'Late cancellation after native success does not change values; copy/syscall count verified.'),
+    36: ('pass', 'nm-m36-byte-peak', 'The after-ack and after-publish windows hold the authority bytes; both token/deadline paths preserve the budget and result.'),
+}
+assert set(cases) == set(range(1, 37))
+
+
+def count(run, pattern):
+    return len(re.findall(pattern, (root / runs[run]['log']).read_text(), re.MULTILINE))
+
+
+def trace_ok(n):
+    if n == 1:
+        return (count('nm-m1-stop-order', r'^\[nm\] M1 facade=(async|direct) refused-while-stop-notification-held$') == 2
+                and count('nm-m1-stop-order', r'^\[nm\] M1 refused-claims=2 syscalls-delta=0$') == 1
+                and count('nm-m1-stop-order', r'^\[nm\] M1 facade=(async|direct) .*settlement=Cancelled\(2\)') == 2
+                and all(count('p1-eintr', rf'^\[p1\] eintr op={op} stop={stop} attempts={attempts} position={pos}$') == 1
+                        for op in ('read', 'write') for stop, attempts, pos in (('true', 1, 0), ('false', 2, 2))))
+    if n == 2:
+        return (count('nm-m2-credit-control', r'^\[nm\] M2 same-window data=Busy\(0\) cancel-offered close-pending$') == 1
+                and count('nm-m2-credit-control', r'^\[nm\] M2 engine-stop waited-for-held-completion$') == 1)
+    if n == 5:
+        return (count('nm-m5-wake-merge', r'^\[nm\] M5 merge wakes=1 records=2$') == 1
+                and count('nm-m5-wake-merge', r'^\[nm\] M5 before-disarm records=2$') == 1
+                and count('nm-m5-wake-merge', r'^\[nm\] M5 after-disarm published-once pending=0$') == 1)
+    if n == 6:
+        return (count('nm-m6-notify', r'^\[nm\] M6 wake-unavailable deferred=(?:[2-9]|[1-9]\d+) record-delivered$') == 1
+                and count('nm-m6-notify', r'^\[nm\] M6 hard-break fatal=1 host-shutdown=not-scheduled original=pending$') == 1
+                and count('nm-m6-notify', r'^\[nm\] M6 admission-stopped refused-as=Closed\(0\) submitted=0 completed=0 acked=0 syscalls=0$') == 1
+                and count('hm-m6-admission', r'^\[host-matrix\] host-stop-admission empty=Closed metadata=Closed binding=Closed admitted-preserved$') == 1
+                and count('nm-m6-notify', r'^\[nm\] M6 host-admission-stopped empty=Closed metadata=Closed close-and-not-new-binding$') == 1
+                and count('nm-m6-notify', r'^\[ol\] ack key=3 status=0 count=2$') == 1
+                and count('nm-m6-notify', r'^\[host\] publish key=3$') == 1
+                and count('disconnect', r'^\[nm\] M6 phase=wake-unavailable deferred=(?:[2-9]|[1-9]\d+) completions=2 settled-once$') == 1
+                and count('disconnect', r'^\[nm\] M6 phase=peer-disconnect admission-stopped bindings-retired joined=1$') == 1
+                and count('ne12-init', r'^\[ne12\] handshake-pending consumed=(?:[1-9]|1[0-5]) joined=0$') == 1
+                and count('ne12-init', r'^\[ne12\] retirement-ms=([0-9]|[1-9][0-9]{1,2})$') == 1
+                and count('ne12-init', r'^\[nm\] M6 NE12 stopped-mid-handshake joined=1 '
+                                          r'candidate-retired listener-retired native-freed$') == 1)
+    if n == 7:
+        return (count('nm-m7-final-join', r'^\[nm\] M7 bindings-settled joined=0 not-destroyable$') == 1
+                and count('nm-m7-final-join', r'^\[nm\] M7 join-ready still-not-destroyed$') == 1
+                and count('nm-m7-final-join', r'^\[nm\] M7 final-confirmation-consumed joined=1 destroyable$') == 1)
+    if n == 23:
+        return (all(count('nm-m23-alloc-fail', rf'^\[ol\] injected request allocation failure op=2 key={key}$') == 1
+                    and count('nm-m23-alloc-fail', rf'^\[host\] pre-delegation publish key={key}$') == 1
+                    for key in (1, 2))
+                and count('nm-m23-alloc-fail', r'^\[nm\] M23 facade=async fresh-completion-allocation=refused original-observations=2$') == 1
+                and count('nm-m23-alloc-fail', r'^\[nm\] M23 facade=direct fresh-completion-allocation=refused$') == 1
+                and count('nm-m23-alloc-fail', r'^\[nm\] M23 preserved-original-exception native-submit=0 ack=0 syscalls=0$') == 1
+                and count('nm-m23-alloc-fail', r'^\[nm\] M23 slot-and-credit-reusable$') == 1
+                and count('nm-m23-alloc-fail', r'^\[ol\] (submit|ack) key=[12] ') == 0
+                and count('p1-authority', r'^\[p1\] authority original-error submit=0 complete=0 ack=0 '
+                                         r'syscalls=0 slot-and-credit-reused shutdown=done$') == 1)
+    if n == 24:
+        return (count('nm-m24-wake-failure', r'^\[ol\] command wake failed key=1 status=5 ownership=queue$') == 1
+                and count('nm-m24-wake-failure', r'^\[ol\] ack key=1 status=-1 count=2$') == 1
+                and count('nm-m24-wake-failure', r'^\[host\] publish key=1$') == 1)
+    if n == 28:
+        return (count('nm-m28-stale-record', r'^\[host\] rejected-record key=1 reason=identity-mismatch$') == 2
+                and count('nm-m28-stale-record', r'^\[adapter\] read-copy .* bytes=2$') == 2
+                and count('nm-m28-stale-record', r'^\[ol\] ack key=1 status=-1 count=2$') == 3)
+    if n == 31:
+        return (count('nm-m31-zero-syscall', r'^\[nm\] M31 data-syscalls=0 for every stopped request$') == 1
+                and count('nm-m31-zero-syscall', r'^\[clock\] due id=') == 1
+                and count('nm-m31-zero-syscall', r'^\[clock\] quiet id=') == 2
+                and count('nm-m31-zero-syscall', r'^\[adapter\] stop-quiet key=') == 4
+                and count('p2-async-refusal', r'^\[p2\] refusal kinds=Busy,Cancelled,TimedOut,Closed '
+                                             r'async=returned direct=threw submit-delta=0$') == 1)
+    if n == 36:
+        return (count('nm-m36-byte-peak', r'^\[nm\] M36 window=after-(ack|publish) retained=[1-9]\d* ') == 2
+                and count('nm-m36-byte-peak', r'^\[nm\] M36 peak=[1-9]\d* per-request=buffer\+[1-9]\d*-byte-block returned-to-baseline=0$') == 1
+                and count('nm-m36-byte-peak', r'^\[ol\] stop offer key=1 status=-1 won=0$') == 1
+                and count('nm-m36-byte-peak', r'^\[clock\] scheduled id=1$') == 1
+                and count('nm-m36-byte-peak', r'^\[clock\] quiet id=1$') == 1
+                and count('nm-m36-byte-peak', r'^\[clock\] due id=1$') == 0
+                and count('nm-m36-byte-peak', r'^\[nm\] M36 window=after-publish old-deadline-crossed$') == 1
+                and count('nm-m36-byte-peak', r'^\[nm\] M36 second-binding-recovered ') == 1)
+    if n in (3, 35):
+        return (count('late-success', r'^\[adapter\] read-copy .* bytes=2$') == 1
+                and count('late-success', r'^\[ol\] syscall .* op=pwrite ') == 1)
+    if n == 4:
+        return (count('failure-progress', r'^\[ol\] syscall .* op=pwrite .* bytes=2$') == 1
+                and count('failure-progress', r'^\[ol\] ack .* status=5 count=2$') == 1)
+    if n == 16:
+        return count('smoke', r'^\[ol\] ack .* status=0 count=0$') >= 3
+    if n == 27:
+        return count('smoke', r'^\[adapter\] write-copy .* bytes=2$') == 1
+    if n == 17:
+        return (count('invalid-count', r'^\[host\] rejected-completion .* mode=2$') == 1
+                and all(count('p2-write-progress', rf'^\[p2\] host positioned={positioned} '
+                                                  r'zero-write=rejected read-eof=0$') == 1
+                        for positioned in ('false', 'true'))
+                and count('p2-write-progress', r'^\[p2\] native zero-write=io-error progress=0 cursor=0$') == 1)
+    if n == 29:
+        return (count('shared-slot', r'^\[ol\] bound file released ') == 3
+                and count('shared-slot', r'^\[ol\] unbound file released ') == 1
+                and count('shared-slot', r'^\[ol\] submit .* op=11 ') == 3
+                and count('shared-slot', r'^\[host-matrix\] M29 peer-read=1 A-pending=true same-slot=Busy\(0\) native-submit-delta=0$') == 1)
+    if n == 32:
+        return (count('initial-position', r'^\[ol\] file open .* pos=7$') == 2
+                and count('initial-position', r'^\[ol\] submit .* op=8 ') == 3
+                and count('initial-position', r'^\[ol\] submit .* op=(5|6|7|10) ') == 0)
+    if n == 8:
+        return (count('delegated-seek', r'^\[scope\] delegated-seek-cache committed=4$') == 1
+                and count('delegated-seek', r'^\[ol\] submit .* op=5 ') == 1
+                and count('delegated-seek', r'^\[ol\] submit .* op=8 ') == 0
+                and all(count('p2-seek-range', rf'^\[p2\] seek case={case} facade={facade} '
+                                              rf'range-error=IllegalArgumentException cursor={cursor}$') == 1
+                        for case, cursor in (('current-negative', 0), ('current-overflow', 1), ('end-negative', 3))
+                        for facade in ('async', 'direct'))
+                and all(count('p2-seek-range', rf'^\[p2\] seek native-errno={err} kind=Other$') == 1
+                        for err in (22, 75)))
+    if n == 9:
+        return (count('timer-quiet', r'^\[clock\] timer-quiet suppressed=1 waited=1$') == 1
+                and count('timer-quiet', r'^\[clock\] due id=') == 1
+                and count('timer-quiet', r'^\[clock\] quiet id=') == 2)
+    if n == 13:
+        return (count('hm-m13-stale', r'^\[host-matrix\] rejected old=\d+ current=\d+ retired=false$') == 1
+                and count('hm-call-context',
+                    r'^\[host-matrix\] call-context owner=set stop=open slot=resource-slot suspendable=true close=Close-drainable$') == 1
+                and count('hm-suspendability',
+                    r'^\[host-matrix\] non-suspendable refused-before-invoke invoked=0$') == 1)
+    if n == 14:
+        return (count('hm-m14-attach', r'^\[host-matrix\] duplicate-attach rejected original=9$') == 1
+                and count('hm-m14-engine', r'^\[host-matrix\] binding-assembled-once attachments=1$') == 1
+                and count('hm-attach-inflight', r'^\[host-matrix\] attach-in-flight refused attachments=1$') == 1
+                and count('hm-close-stop', r'^\[host-matrix\] close-stop notified=1 kind=set drain=forbidden$') == 1)
+    if n == 20:
+        return count('hm-m20-dispatch',
+            r'^\[host-matrix\] windows=(dispatched-only|both) invoked-once=1 detach-after-invoke=1$') == 1
+    if n == 25:
+        return (count('escaped-invoke', r'^\[host-matrix\] withheld trusted-record operation=not-completed shutdown=waiting$') == 1
+                and count('escaped-invoke', r'^\[host-matrix\] trusted-record completion=closed:0 close-finished=1$') == 1
+                and count('escaped-invoke', r'^\[host\] authority-retired key=1$') == 1
+                and count('escaped-invoke-withheld', r'^\[fault\] M25 original record withheld at native-to-managed boundary$') == 1
+                and count('escaped-invoke-withheld', r'^\[host-matrix\] M25 watchdog-ready peer-closed=true '
+                                                     r'operation=pending shutdown=waiting native-acks=1 '
+                                                     r'retained-native-bytes=[1-9]\d* not-destroyable$') == 1
+                and count('escaped-invoke-withheld', r'^\[host-matrix\] M25 remained-pending-after-ready$') == 1
+                and count('escaped-invoke-withheld', r'^\[runner\] M25 watchdog exit=124$') == 1
+                and count('escaped-invoke-withheld', r'^\[(host|ol)\] (ack|publish|authority-retired) key=1(?: |$)') == 0)
+    if n == 18:
+        return (count('m18', r'^\[public\] m18 case=incompatible .*executed=sequential cursor=0->2 .*'
+                             r'defect=declared-positioned-read-executed-sequentially .*maskedByBusy=false admissions=2$') == 1
+                and count('m18', r'^\[public\] m18 case=compliant cursor=0->0 defect=none$') == 1
+                and count('m18', r'^\[public\] m18 case=linux-leaf cursor=0->0 transferred=1 defect=none$') == 1)
+    if n == 26:
+        return (count('m26', r'^\[public\] m26 case=double-fault .*released=1 drain-attempts=1 '
+                             r'raised=original-identity closed=true$') == 1
+                and count('m26', r'^\[public\] m26 case=drain-program-error released=1 raised=original-identity closed=true$') == 1)
+    if n == 33:
+        outcomes = {'pre-cancel': 'cancelled:0', 'healthy-abort': 'success:0',
+                    'close-upgrade': 'cancelled:0', 'close-upgrade-cause': 'timedout:0'}
+        return (all(count('m33', rf'^\[public\] m33 case={case} facade={facade} published={outcome} '
+                                 r'old=\S+ closed=true newclose=unit newabort=unit release=native-bound-file-release$') == 1
+                    for case, outcome in outcomes.items() for facade in ('async', 'direct'))
+                and count('m33', r'^\[ol\] bound file released ') == 8
+                and count('p1-close-eio', r'^\[ol\] bound file released ') == 3
+                and all(count('p1-close-eio', rf'^\[p1\] close case={case} kind={kind} release-eio=preserved attempts=1$') == 1
+                        for case, kind in (('healthy', -5), ('pre-cancel', -1), ('pre-timeout', -2))))
+    if n == 10:
+        return (count('foreign-unscoped', r'^\[scope\] foreign-unscoped-rejected$') == 1
+                and all(count(run, r'^\[ol\] submit .* control=0$') == 0
+                        for run in ('unscoped', 'foreign-unscoped'))
+                and count('p2-await-context', r'^\[p2\] await pending plain=rejected pthread=rejected$') == 1
+                and count('p2-await-context', r'^\[p2\] await completed owner=2 plain=2 repeated=2$') == 1)
+    if n == 11:
+        return (count('three-observers', r'^\[scope\] pending-observers=3 cancelled-observers=1$') == 1
+                and count('three-observers', r'^\[scope\] observer-own-checkpoint cancelled=1$') == 1)
+    if n == 34:
+        return count('scope-exit', r'^\[ol\] ack .* status=-1 count=2$') == 2
+    return True
+
+
+rows = []
+with (root / 'matrix.tsv').open('w') as destination:
+    out = csv.writer(destination, delimiter='\t', lineterminator='\n')
+    out.writerow(('id', 'status', 'runtime_logs', 'evidence_or_gap'))
+    for number, (status, scenarios, detail) in cases.items():
+        names = scenarios.split()
+        if any(runs[name]['status'] != 'pass' for name in names) or not trace_ok(number):
+            status = 'fail'
+            if (number == 10 and runs['foreign-unscoped']['status'] == 'fail:139'
+                    and trace_ok(number) and count('foreign-unscoped', r'\bCJ_SchmonPreemptRunning\b') > 0):
+                detail = 'Host rejected both callers before I/O; STS runtime then crashed during foreign-thread process teardown.'
+        elif number == 34 and count('scope-exit', r'^\[scope\] migrated ') != 2:
+            status = 'partial'
+            detail = 'Both scope exit paths and B-only cancellation observed; migration was not witnessed on both exit paths.'
+        elif number == 20 and count('hm-m20-dispatch', r'^\[host-matrix\] windows=dispatched-only '):
+            # Spec M20 needs both windows pinned. The fixture reports which it
+            # covers; with only the post-dispatch window this stays partial.
+            status = 'partial'
+            detail = ('Dispatched-not-yet-published window pinned and settled by the original binding; '
+                      'the admitted-but-not-dispatched window is not pinned, because pinning it needs '
+                      'a test hook on the public engine API.')
+        logs = ','.join(runs[name]['log'] for name in names)
+        out.writerow((f'M{number}', status, logs, detail))
+        rows.append(status)
+for status in ('pass', 'partial', 'unexecuted', 'fail'):
+    print(f'Matrix {status}: {rows.count(status)}')
+sys.exit(1 if 'fail' in rows else 3 if any(s != 'pass' for s in rows) else 0)

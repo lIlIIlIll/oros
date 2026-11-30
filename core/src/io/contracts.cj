@@ -1,0 +1,777 @@
+package oros.io
+
+import oros.bytes.ByteView
+import oros.time.{Clock, MonotonicInstant, WakeToken}
+import oros.concurrent.*
+import std.collection.ArrayList
+import std.sync.Monitor
+
+func requireIOScope(): TaskScope {
+    if (let Some(current) <- TaskScope.current()) { return current }
+    throw IllegalStateException("No registered Oros task scope")
+}
+
+/*
+ * Stable numeric kinds shared with the native completion status values.
+ * Negative values are Oros-defined; positive values remain native errno, which
+ * is why `Other` keeps its slot rather than being replaced by an enum.
+ */
+public class IOErrorKind {
+    public static let Cancelled: Int32 = -1
+    public static let TimedOut: Int32 = -2
+    public static let Closed: Int32 = -3
+    public static let Busy: Int32 = -4
+    public static let Other: Int32 = -5
+    public static let UnexpectedEof: Int32 = -6
+    public static let WriteZero: Int32 = -7
+    public static let InvalidData: Int32 = -8
+    public static let LimitExceeded: Int32 = -9
+    public static let Interrupted: Int32 = -10
+    public static let BrokenPipe: Int32 = -11
+    public static let Faulted: Int32 = -12
+}
+
+public open class IOException <: Exception {
+    public let kind: Int32
+    public let transferred: Int64
+    public let nativeStatus: Int32
+    private let causeSnapshot: Array<Exception>
+
+    public prop causes: Array<Exception> {
+        get() { causeSnapshot.clone() }
+    }
+
+    public init(kind: Int32, transferred: Int64, nativeStatus!: Int32 = 0, causes!: Array<Exception> = []) {
+        super("I/O status ${kind}, transferred ${transferred}, native status ${nativeStatus}")
+        this.kind = kind
+        this.transferred = transferred
+        this.nativeStatus = nativeStatus
+        this.causeSnapshot = causes.clone()
+    }
+
+    /* Descriptive form used by tools and higher layers; progress is the count. */
+    public init(kind: Int32, message: String, transferred!: Int64 = 0, causes!: Array<Exception> = []) {
+        super("I/O status ${kind}, transferred ${transferred}: ${message}")
+        this.kind = kind
+        this.transferred = transferred
+        this.nativeStatus = 0
+        this.causeSnapshot = causes.clone()
+    }
+}
+
+/*
+ * Failure of a copy tool: the target accepted `writtenBytes`, while
+ * `readBytes - writtenBytes` bytes were taken from the source but not accepted.
+ * `pending` holds exactly that suffix.
+ */
+public class CopyException <: IOException {
+    public let readBytes: Int64
+    public let writtenBytes: Int64
+    public let pending: ByteView
+
+    init(kind: Int32, message: String, readBytes!: Int64, writtenBytes!: Int64, pending!: ByteView,
+        causes!: Array<Exception> = []) {
+        super(kind, message, transferred: writtenBytes, causes: causes)
+        this.readBytes = readBytes
+        this.writtenBytes = writtenBytes
+        this.pending = pending
+    }
+}
+
+public struct IOOptions {
+    public let token: CancellationToken
+    public let deadline: Option<MonotonicInstant>
+
+    public init(token!: CancellationToken = CancellationToken.none, deadline!: Option<MonotonicInstant> = None) {
+        this.token = token
+        this.deadline = deadline
+    }
+}
+
+public enum SeekFrom {
+    | Begin(Int64)
+    | Current(Int64)
+    | End(Int64)
+}
+
+/* Synchronous byte capabilities. Each is independent; none implies another. */
+public interface Reader {
+    func read(destination: Array<Byte>): Int64
+}
+
+public interface Writer {
+    func write(source: ByteView): Int64
+}
+
+public interface ByteWriter <: Writer {
+    func writeByte(value: Byte): Unit
+}
+
+public interface Flusher {
+    func flush(): Unit
+}
+
+public interface Seekable {
+    prop position: Int64
+    func seek(from: SeekFrom): Int64
+}
+
+public interface Sized {
+    prop length: Int64
+}
+
+public interface Resizable <: Sized {
+    func setLength(length: Int64): Unit
+}
+
+public interface ReaderAt {
+    func readAt(offset: Int64, destination: Array<Byte>): Int64
+}
+
+public interface WriterAt {
+    func writeAt(offset: Int64, source: ByteView): Int64
+}
+
+public interface BufferedRead <: Reader {
+    func peek(): ByteView
+    func consume(count: Int64): Unit
+    func readByte(): Option<Byte>
+}
+
+/*
+ * Asynchronous byte capabilities. Same contract as the synchronous pair above,
+ * but hot-started: the call returns a stable `Operation` instead of waiting.
+ */
+public interface AsyncReader {
+    func read(destination: Array<Byte>, options!: IOOptions): Operation<Int64>
+}
+
+public interface AsyncWriter {
+    func write(source: ByteView, options!: IOOptions): Operation<Int64>
+}
+
+public interface DirectReader {
+    func read(destination: Array<Byte>, options!: IOOptions): Int64
+}
+
+public interface DirectWriter {
+    func write(source: ByteView, options!: IOOptions): Int64
+}
+
+/*
+ * A stream's write side additionally owns the half-close. Neither interface
+ * exists for a file: ending a file's write direction would mean closing it.
+ */
+public interface AsyncStreamWriter <: AsyncWriter & AsyncWriteShutdown {}
+
+public interface DirectStreamWriter <: DirectWriter & DirectWriteShutdown {}
+
+public enum OperationRequest {
+    | ReadSeq(Array<Byte>, Int64)
+    | ReadAt(Int64, Array<Byte>, Int64)
+    | WriteSeq(ByteView)
+    | WriteAt(Int64, ByteView)
+    | Seek(SeekFrom)
+    | Position
+    | Length
+    | Flush
+    /* Ends the write direction only; the resource stays open for reading. */
+    | ShutdownWrite
+    | Close
+}
+
+public struct Completion {
+    /*
+     * Outside both the Oros kind range and positive errno values, so a real
+     * kind such as UnexpectedEof (-6) can never be mistaken for this one.
+     */
+    private static let SeekRangeError: Int32 = Int32.Min
+
+    public let status: Int32
+    public let transferred: Int64
+    public let value: Int64
+    public let wakeError: Int32
+    public let raised: Option<Exception>
+    public let raisedError: Option<Error>
+    private var closeStop: Option<Int32> = None
+    /*
+     * Later I/O causes, held inline. Three fixed slots rather than an array:
+     * the retirement path writes these without allocating, and observation
+     * materializes them into `IOException.causes` only if someone looks.
+     */
+    private var firstCauseNative: Int32 = 0
+    private var laterCount: Int64 = 0
+    private var laterKind1: Int32 = 0
+    private var laterNative1: Int32 = 0
+    private var laterBytes1: Int64 = 0
+    private var laterKind2: Int32 = 0
+    private var laterNative2: Int32 = 0
+    private var laterBytes2: Int64 = 0
+    private var laterKind3: Int32 = 0
+    private var laterNative3: Int32 = 0
+    private var laterBytes3: Int64 = 0
+
+    public init(status: Int32, transferred!: Int64 = 0, value!: Int64 = 0, raised!: Option<Exception> = None,
+        raisedError!: Option<Error> = None, wakeError!: Int32 = 0) {
+        this.status = status
+        this.transferred = transferred
+        this.value = value
+        this.raised = raised
+        this.raisedError = raisedError
+        this.wakeError = wakeError
+    }
+
+    /*
+     * An I/O failure with the first cause plus up to three later ones, in the
+     * order they were recorded (§5.1). `kind` and `nativeStatus` describe the
+     * first cause; `transferred` is the request's final exact amount. Later
+     * causes each carry their own progress and are never added to it.
+     */
+    public static func forIOFailure(kind: Int32, transferred: Int64, nativeStatus!: Int32 = 0,
+        later1!: Option<(Int32, Int32, Int64)> = None, later2!: Option<(Int32, Int32, Int64)> = None,
+        later3!: Option<(Int32, Int32, Int64)> = None): Completion {
+        var result = Completion(kind, transferred: transferred)
+        result.firstCauseNative = nativeStatus
+        if (let Some((laterKind, laterNative, laterBytes)) <- later1) {
+            result.laterCount = 1
+            result.laterKind1 = laterKind
+            result.laterNative1 = laterNative
+            result.laterBytes1 = laterBytes
+        }
+        if (let Some((laterKind, laterNative, laterBytes)) <- later2) {
+            result.laterCount = 2
+            result.laterKind2 = laterKind
+            result.laterNative2 = laterNative
+            result.laterBytes2 = laterBytes
+        }
+        if (let Some((laterKind, laterNative, laterBytes)) <- later3) {
+            result.laterCount = 3
+            result.laterKind3 = laterKind
+            result.laterNative3 = laterNative
+            result.laterBytes3 = laterBytes
+        }
+        result
+    }
+
+    /* Native status of the first cause; 0 for a host-side stop with no errno. */
+    public prop causeNativeStatus: Int32 {
+        get() { firstCauseNative }
+    }
+
+    /* True when this record carries later causes; validation uses it. */
+    public prop hasLaterCauses: Bool {
+        get() { laterCount != 0 }
+    }
+
+    /* One later cause by index, in recording order. */
+    public func laterCause(index: Int64): (Int32, Int32, Int64) {
+        if (index == 0) { return (laterKind1, laterNative1, laterBytes1) }
+        if (index == 1) { return (laterKind2, laterNative2, laterBytes2) }
+        (laterKind3, laterNative3, laterBytes3)
+    }
+
+    // A dynamic range error is raised at observation, not while retiring provider state.
+    public static func seekOutOfRange(): Completion { Completion(SeekRangeError) }
+
+    // Carry raw causes to the observer without allocating on the release path.
+    func forClose(stop: Int32): Completion {
+        if (stop == 0 && status == 0) { return this }
+        var result = this
+        result.closeStop = Some(stop)
+        result
+    }
+
+    func get(): Int64 {
+        if (let Some(e) <- raised) { throw e }
+        if (let Some(e) <- raisedError) { throw e }
+        if (let Some(stop) <- closeStop) {
+            if (stop == 0) {
+                let release = ioFailure()
+                throw IOException(release.kind, 0, nativeStatus: release.nativeStatus, causes: [release])
+            }
+            let first = IOException(stop, 0)
+            let causes: Array<Exception> = if (status == 0) { [first] } else { [first, ioFailure()] }
+            throw IOException(stop, 0, causes: causes)
+        }
+        if (status != 0) {
+            if (status == SeekRangeError) { throw IllegalArgumentException("Seek target out of range") }
+            throw ioFailure()
+        }
+        value
+    }
+
+    private func ioFailure(): IOException {
+        if (status > 0) { IOException(IOErrorKind.Other, transferred, nativeStatus: status) }
+        else { IOException(status, transferred, nativeStatus: wakeError) }
+    }
+}
+
+/*
+ * A stable, repeatable operation result. It normally projects an `Int64`
+ * completion into `T`, but a pipe can also commit an already-typed value such
+ * as a `ByteView` or `Option<Byte>`, and a failure that must be thrown at
+ * observation. `await` never replays I/O: it returns the committed value.
+ */
+public class Operation<T> {
+    private let gate = Monitor()
+    private let project: Option<(Int64) -> T>
+    private var result: Option<Completion> = None
+    private var value: Option<T> = None
+    private var failure: Option<IOException> = None
+    private var stopAction: Option<(Int32) -> Unit>
+    private let deadline: Option<MonotonicInstant>
+    private let clock: Option<Clock>
+
+    private init(project: Option<(Int64) -> T>, stopAction: Option<(Int32) -> Unit>,
+        deadline: Option<MonotonicInstant>, clock: Option<Clock>) {
+        this.project = project
+        this.stopAction = stopAction
+        this.deadline = deadline
+        this.clock = clock
+    }
+
+    static func reserve(project: (Int64) -> T, cancel: Option<() -> Unit>,
+        beforeAllocation: Option<() -> Unit>): Operation<T> {
+        if (let Some(check) <- beforeAllocation) { check() }
+        let stop: Option<(Int32) -> Unit> = match (cancel) {
+            case Some(action) => Some({ kind: Int32 => if (kind == IOErrorKind.Cancelled) { action() } })
+            case None => Option<(Int32) -> Unit>.None
+        }
+        Operation<T>(Some(project), stop, Option<MonotonicInstant>.None, Option<Clock>.None)
+    }
+
+    /*
+     * Timer-free reservation: an absolute deadline is honoured by a timed wait
+     * on this operation's own monitor, so no extra task is created per call.
+     */
+    static func reserveCarried(cancel: Option<(Int32) -> Unit>, deadline: Option<MonotonicInstant>,
+        clock: Option<Clock>, beforeAllocation: Option<() -> Unit>): Operation<T> {
+        if (let Some(check) <- beforeAllocation) { check() }
+        Operation<T>(None, cancel, deadline, clock)
+    }
+
+    public prop isCompleted: Bool {
+        get() {
+            synchronized(gate) { result.isSome() || value.isSome() || failure.isSome() }
+        }
+    }
+
+    public func requestCancel(): Unit {
+        let action = synchronized(gate) { stopAction }
+        if (let Some(stop) <- action) { stop(IOErrorKind.Cancelled) }
+    }
+
+    public func await(): T {
+        /*
+         * Waiting on an unsettled operation requires a registered host scope.
+         * A settled one stays observable from anywhere, which is what lets an
+         * abandoned handle be awaited after completion.
+         */
+        let settled = synchronized(gate) { result.isSome() || value.isSome() || failure.isSome() }
+        if (!settled) { requireIOScope() }
+        while (true) {
+            var timedOut = false
+            synchronized(gate) {
+                while (result.isNone() && value.isNone() && failure.isNone()) {
+                    match (deadline) {
+                        case Some(due) =>
+                            let left = due - clock.getOrThrow().now()
+                            if (left <= Duration.Zero) {
+                                timedOut = true
+                                break
+                            }
+                            gate.wait(timeout: left)
+                        case None => gate.wait()
+                    }
+                }
+            }
+            if (timedOut) {
+                /* Latch the timeout, then wait for the arbiter to settle it. */
+                let action = synchronized(gate) { stopAction }
+                if (let Some(stop) <- action) { stop(IOErrorKind.TimedOut) }
+                synchronized(gate) {
+                    while (result.isNone() && value.isNone() && failure.isNone()) { gate.wait() }
+                }
+            }
+            let error = synchronized(gate) { failure }
+            if (let Some(e) <- error) { throw e }
+            let carried = synchronized(gate) { value }
+            if (let Some(v) <- carried) { return v }
+            let completion = synchronized(gate) { result }
+            return project.getOrThrow()(completion.getOrThrow().get())
+        }
+        /* Unreachable: the loop returns above. */
+        throw IllegalStateException("Operation settled without a result")
+    }
+
+    func finish(value: Completion): Unit {
+        synchronized(gate) {
+            result = Some(value)
+            stopAction = None
+            gate.notifyAll()
+        }
+    }
+
+    func finishValue(value: T): Unit {
+        synchronized(gate) {
+            this.value = Some(value)
+            stopAction = None
+            gate.notifyAll()
+        }
+    }
+
+    func finishFailure(error: IOException): Unit {
+        synchronized(gate) {
+            failure = Some(error)
+            stopAction = None
+            gate.notifyAll()
+        }
+    }
+}
+
+public interface RequestAuthority {
+    func install(initialStop: Int32): Unit
+    func offerStop(kind: Int32): Bool
+}
+
+/*
+ * One subscription to a stop signal. Unlike a one-shot cancellation entry it
+ * survives a first delivery, because Close -> Abort is a second, stricter
+ * state that registrants must also observe (§3.4).
+ */
+class StopEntry {
+    private let gate = Monitor()
+    private let action: () -> Unit
+    private var running = false
+    private var pending = false
+    private var detached = false
+    /*
+     * A delivery that arrives while one is running is coalesced into a single
+     * re-run instead of a concurrent second callback: one registration sees one
+     * serial stream (§5), and `quiet` can only return once all of it finished.
+     */
+    private var draining = false
+
+    init(action: () -> Unit) { this.action = action }
+
+    func deliver(): Unit {
+        synchronized(gate) {
+            if (detached) { return }
+            if (draining) {
+                pending = true
+                return
+            }
+            draining = true
+        }
+        while (true) {
+            synchronized(gate) {
+                if (detached) {
+                    draining = false
+                    gate.notifyAll()
+                    return
+                }
+                pending = false
+                running = true
+            }
+            try {
+                action()
+            } finally {
+                let again = synchronized(gate) {
+                    running = false
+                    gate.notifyAll()
+                    if (pending && !detached) { true } else {
+                        draining = false
+                        gate.notifyAll()
+                        false
+                    }
+                }
+                if (!again) { return }
+            }
+        }
+    }
+
+    /* Suppresses later deliveries and waits for an entered one to return. */
+    func quiet(): Unit {
+        synchronized(gate) {
+            detached = true
+            pending = false
+            gate.notifyAll()
+            while (running || draining) { gate.wait() }
+        }
+    }
+}
+
+/*
+ * The authoritative stop view of one admission. Latching the stop class,
+ * withdrawing drain permission and taking the subscriber snapshot happen under
+ * one lock, so a provider can never observe a stopped state and still register
+ * without a delivery (§5, §3.4).
+ */
+class StopNotifier {
+    private let gate = Monitor()
+    private var latched: Int32 = 0
+    private var forbids = false
+    private var termination: Option<TerminationMode> = None
+    private let entries = ArrayList<StopEntry>()
+
+    func snapshot(): StopState {
+        synchronized(gate) {
+            let kind: Option<Int32> = if (latched == 0) { None } else { Some(latched) }
+            StopState(kind, forbids, termination)
+        }
+    }
+
+    /* Records the terminal intent before dispatch; a stopped close may not drain. */
+    func configure(mode: TerminationMode, stopped: Bool): Unit {
+        synchronized(gate) {
+            termination = Some(mode)
+            if (stopped) { forbids = true }
+        }
+    }
+
+    /*
+     * First stop class wins and always withdraws drain permission. Commit runs
+     * under the caller's arbitration lock; delivery happens after it is
+     * released, because a provider callback may re-enter the engine.
+     */
+    func commit(kind: Int32): Array<StopEntry> {
+        synchronized(gate) {
+            if (latched == 0) { latched = kind }
+            forbids = true
+            entries.toArray()
+        }
+    }
+
+    func deliver(targets: Array<StopEntry>): Unit { deliverAll(targets) }
+
+    /* Latched stop class, for the one arbitration state the host publishes. */
+    func stopKind(): Int32 { synchronized(gate) { latched } }
+
+    /* Close -> Abort: a second, stricter state for live registrants. */
+    func escalate(): Array<StopEntry> {
+        synchronized(gate) {
+            termination = Some(TerminationMode.Abort)
+            forbids = true
+            entries.toArray()
+        }
+    }
+
+    func register(action: () -> Unit): RegistrationToken {
+        let entry = StopEntry(action)
+        var alreadyStopped = false
+        synchronized(gate) {
+            entries.add(entry)
+            alreadyStopped = latched != 0
+        }
+        /* A stop that is already latched is delivered before returning. */
+        if (alreadyStopped) { entry.deliver() }
+        RegistrationToken({ => detach(entry) })
+    }
+
+    private func detach(entry: StopEntry): Unit {
+        synchronized(gate) {
+            var index: Int64 = 0
+            while (index < entries.size) {
+                if (refEq(entries[index], entry)) { entries.remove(at: index); break }
+                index++
+            }
+        }
+        entry.quiet()
+    }
+
+    private func deliverAll(targets: Array<StopEntry>): Unit {
+        for (entry in targets) { entry.deliver() }
+    }
+}
+
+public class Admission {
+    public let sequence: Int64
+    public let owner: Int64
+    let resource: FileState
+    let deliver: (Completion) -> Unit
+    let stopNotifier = StopNotifier()
+    var stops: Int32 = 0
+    /* The caller's suspendability verdict, captured where the call was made. */
+    var suspendable = false
+    /* Terminal intents: drain permission and Close/Abort are independent. */
+    var forbidsDrain = false
+    var termination: Option<TerminationMode> = None
+    var admitting = true
+    var settling = false
+    var published = false
+    var authority: Option<RequestAuthority> = None
+    var delegated = false
+    var decided: Option<Completion> = None
+    /*
+     * A delegated request's result, sealed by `publish` and committed by
+     * `authorityRetired` in the same step that returns its resources (§3.9).
+     */
+    var sealed: Option<Completion> = None
+    var tokenRegistration: Option<CancellationRegistration> = None
+    var scopeRegistration: Option<RetirementRegistration> = None
+    var wake: Option<WakeToken> = None
+    let terminal: Bool
+    let payloadLimit: Int64
+    let isWrite: Bool
+
+    init(sequence: Int64, owner: Int64, resource: FileState, deliver: (Completion) -> Unit,
+        terminal!: Bool = false, payloadLimit!: Int64 = 0, isWrite!: Bool = false) {
+        this.sequence = sequence
+        this.owner = owner
+        this.resource = resource
+        this.deliver = deliver
+        this.terminal = terminal
+        this.payloadLimit = payloadLimit
+        this.isWrite = isWrite
+    }
+}
+
+/* Why a terminal request exists. A host may upgrade Close to Abort, never back. */
+public enum TerminationMode {
+    | Close
+    | Abort
+}
+
+/*
+ * What the provider can observe about stopping (§3.4). Progress and drain
+ * permission are separate from the failure kind: a pre-cancelled close still
+ * performs the release while drain is forbidden.
+ */
+public struct StopState {
+    public let kind: Option<Int32>
+    public let forbidsDrain: Bool
+    public let termination: Option<TerminationMode>
+
+    init(kind: Option<Int32>, forbidsDrain: Bool, termination: Option<TerminationMode>) {
+        this.kind = kind
+        this.forbidsDrain = forbidsDrain
+        this.termination = termination
+    }
+}
+
+/* Returned by `register`; opaque so a provider cannot forge a subscription. */
+public class RegistrationToken {
+    private let action: () -> Unit
+
+    init(action: () -> Unit) { this.action = action }
+
+    func fire(): Unit { action() }
+}
+
+/*
+ * The provider's view of stopping. Registration may notify before it returns,
+ * and unregister waits for a callback that already took effect to exit, so a
+ * provider never treats "unregistered" as "not running".
+ */
+public interface StopContext {
+    func state(): StopState
+    func register(onStop: () -> Unit): RegistrationToken
+    func unregister(token: RegistrationToken): Unit
+}
+
+/* The direction the receiving resource instance owns; provider cannot rewrite it. */
+public enum Direction {
+    | Read
+    | Write
+    | Control
+}
+
+/*
+ * Slot identity for the exclusivity rules: one resource instance plus the
+ * direction whose slot this request occupies. `owner` is the resource's
+ * host-owned identity, never the calling scope: aliases of one file share it,
+ * and two files in one scope never do.
+ */
+public struct SlotKey {
+    public let owner: Int64
+    public let direction: Direction
+
+    init(owner: Int64, direction: Direction) {
+        this.owner = owner
+        this.direction = direction
+    }
+}
+
+/*
+ * Everything the provider needs about the caller, built by the host and never
+ * constructed, replaced or reused by a provider (§3.3). `suspendable` is the
+ * host's own verdict: a context it would judge non-suspendable is refused
+ * before admission, so a dispatched context always says `true`.
+ */
+public struct CallContext {
+    public let owner: Int64
+    public let stop: StopContext
+    public let slot: SlotKey
+    public let direction: Direction
+    public let suspendable: Bool
+
+    /* Internal on purpose: a provider must never mint a caller context. */
+    init(owner: Int64, stop: StopContext, slot: SlotKey, direction: Direction, suspendable: Bool) {
+        this.owner = owner
+        this.stop = stop
+        this.slot = slot
+        this.direction = direction
+        this.suspendable = suspendable
+    }
+}
+
+public struct AdmittedRequest {
+    public let admission: Admission
+    public let context: CallContext
+    public let request: OperationRequest
+    public let nativeBytes: Int64
+
+    init(admission: Admission, context: CallContext, request: OperationRequest, nativeBytes: Int64) {
+        this.admission = admission
+        this.context = context
+        this.request = request
+        this.nativeBytes = nativeBytes
+    }
+}
+
+public interface AttachedProvider {
+    func invoke(admitted: AdmittedRequest): Unit
+    func shutdown(): Unit
+}
+
+public interface ProviderBinding {
+    func attach(host: ProviderHost): AttachedProvider
+}
+
+public interface ProviderHost {
+    func delegate(admission: Admission, authority: RequestAuthority): Unit
+    func decideBeforeDelegation(admission: Admission, candidate: Completion): Completion
+    func publish(admission: Admission, completion: Completion, retired: Bool): Unit
+    func authorityRetired(admission: Admission): Unit
+}
+
+public struct CapabilitySet {
+    public let operations: UInt64
+    public let maxPayloadBytes: Int64
+    public let maxNativeBytes: Int64
+    public static let FileOperations: UInt64 = 511
+    /* OS pipe read end: ReadSeq and Close. */
+    public static let StreamReadOperations: UInt64 = 1 | 256
+    /* OS pipe write end: WriteSeq, ShutdownWrite and Close. */
+    public static let StreamWriteOperations: UInt64 = 4 | 512 | 256
+    /* Connected TCP: both directions plus the shared close. */
+    public static let StreamDuplexOperations: UInt64 = 1 | 4 | 512 | 256
+
+    public init(operations: UInt64, maxPayloadBytes: Int64, maxNativeBytes: Int64) {
+        this.operations = operations
+        this.maxPayloadBytes = maxPayloadBytes
+        this.maxNativeBytes = maxNativeBytes
+    }
+}
+
+public struct EngineLimits {
+    public let ordinaryNativeBytes: Int64
+    public let ordinaryCompletions: Int64
+    public let maxBindings: Int64
+
+    public init(ordinaryNativeBytes: Int64, ordinaryCompletions: Int64, maxBindings: Int64) {
+        this.ordinaryNativeBytes = ordinaryNativeBytes
+        this.ordinaryCompletions = ordinaryCompletions
+        this.maxBindings = maxBindings
+    }
+}

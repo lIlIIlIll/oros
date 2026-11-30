@@ -1,0 +1,144 @@
+# Oros 包边界与依赖
+
+> 设计提案，尚未实现。本文面向库设计者、实现者与评审者，只确定职责、依赖和布局；除[已有共享类型](foundations.md)外，不虚构完整公开签名。
+
+入口：[全库设计与阶段出口](design.md)、[平台接入依据](platform.md)、[共享基础契约](foundations.md)。
+
+## 1. 生产包职责与阶段
+
+所有名称均带 `oros.` 前缀。依赖列只表示设计中的直接 Oros 生产依赖，`—` 表示无此类依赖，不表示不用 std。
+首期八项的依赖以[基础依赖图](design.md#2-基础依赖图)为唯一图示；其他项在表中列出。
+P1 为首期主线，P2 为工具开发链及纯库支撑，P3 为网络和应用配置链，P4 按需求启用。
+
+| 包 | 固定职责与分工 | 直接 Oros 生产依赖 | 阶段 |
+| --- | --- | --- | --- |
+| oros.bytes | ByteView、存储层可增长／分段缓冲、字节比较搜索；不含流状态与关闭 | [见基础依赖图](design.md#2-基础依赖图) | P1 |
+| oros.time | 单调时钟、绝对截止时刻、Duration 互操作、可注入时钟 | [见基础依赖图](design.md#2-基础依赖图) | P1 |
+| oros.path | 纯路径解析、组合、词法规范化；不解析真实文件或符号链接 | [见基础依赖图](design.md#2-基础依赖图) | P1 |
+| oros.text | 标准 String 上的纯扫描、Unicode／UTF-8、转义和视图工具 | [见基础依赖图](design.md#2-基础依赖图) | P1 |
+| oros.concurrent | 取消通知、任务作用域、Channel、背压、并发限额和通用完成设施 | [见基础依赖图](design.md#2-基础依赖图) | P1 |
+| oros.io | Sync／Direct／Async 能力、短传输、精确进度、流缓冲与生命周期 | [见基础依赖图](design.md#2-基础依赖图) | P1 |
+| oros.fs | 文件的 `oros.io` 能力实现（随机访问、精确进度、Async／Direct、停止与退役）；目录、真路径、`FileInfo`、临时资源直接用 `std.fs`；watch／mmap／锁按后端声明。设计见 [fs.md](fs.md) | [见基础依赖图](design.md#2-基础依赖图) | P1 |
+| oros.testing | 脚本化 I/O、错误／短传输注入、fake clock、退役和资源断言 | [见基础依赖图](design.md#2-基础依赖图) | P1 |
+| oros.io.native | 可选 Native Engine provider：OS 等待、命令与完成队列、通知桥、native buffer 与原请求退役 | oros.io、oros.bytes、oros.time、oros.concurrent | P1，可选 |
+| oros.binary | 大小端、定宽数、varint、位字段和二进制游标；不管理存储所有权 | oros.bytes | P2 |
+| oros.text.fmt | 格式化策略，不承担输出或全局终端状态 | oros.text | P2 |
+| oros.text.parse | 数值解析、解析位置和结构化错误 | oros.text | P2 |
+| oros.collection | 有明确收益的容器与只读视图，复用标准 Iterable | — | P2，按工具链需求选类型 |
+| oros.iter | 标准迭代协议上的组合 | — | P2 |
+| oros.algorithm | 搜索、排序、分组等算法，不要求专用容器 | oros.iter | P2 |
+| oros.env | 环境变量、启动参数、系统目录及可注入环境视图 | — | P2 |
+| oros.process | 子进程、标准流、管线、捕获限额、退出结果和取消 | oros.path、oros.env、oros.io、oros.time、oros.concurrent | P2 |
+| oros.encoding | hex／base64／URL 编码，内存和流式转换 | oros.bytes、oros.io | P2 |
+| oros.serialization | 格式无关的类型映射、字段策略和编码／解码协议 | oros.bytes、oros.io | P2 |
+| oros.json | JSON 解析生成、位置、资源限额和流式接入 | oros.text、oros.text.parse、oros.serialization、oros.io | P2 |
+| oros.cli | 子命令、类型化参数、帮助、错误和补全；参数输入可显式提供 | oros.text、oros.text.fmt、oros.text.parse | P2 |
+| oros.term | 终端样式、显示宽度、提示和进度；由应用选择启用 | oros.text、oros.text.fmt、oros.io | P2，可选 |
+| oros.net | 地址、DNS、TCP／UDP、连接策略、socket 选项；UDP 保留报文边界 | oros.io、oros.time、oros.concurrent | P3 |
+| oros.url | URL 值、解析和操作 | oros.text、oros.encoding | P3 |
+| oros.http | 请求／响应、流式 body、客户端和服务端基础 | oros.net、oros.io、oros.url、oros.time、oros.concurrent | P3 |
+| oros.csv | CSV 解析生成、位置与限额 | oros.text、oros.serialization、oros.io | P3 |
+| oros.toml | TOML 解析生成、位置与限额 | oros.text、oros.text.parse、oros.serialization、oros.io | P3 |
+| oros.config | 来源合并、显式优先级、类型转换、校验与来源追踪 | oros.text、oros.serialization | P3 |
+| oros.log | 小型结构化日志契约、字段与上下文；sink／格式器分离 | oros.time、oros.text.fmt | P3 |
+| oros.os | 必须暴露的原生句柄与平台专有操作；不是所有包的必经入口 | — | P4 |
+| oros.crypto | 成熟 provider 的摘要、密钥与安全随机接口；不自创密码算法 | oros.bytes | P4 |
+| oros.tls | TLS provider、连接与资源生命周期；由 HTTPS 等显式启用 | oros.crypto、oros.net、oros.io、oros.time、oros.concurrent | P4 |
+| oros.random | 可复现随机源、采样、分布和 shuffle；不冒充安全随机 | — | P4 |
+| oros.uuid | UUID 值、解析和格式化；安全生成显式接 crypto，不用普通 random 回退 | oros.bytes、oros.text | P4 |
+| oros.semver | 版本解析、比较和格式化 | oros.text | P4 |
+| oros.hash | 非密码散列、校验和和增量计算 | oros.bytes | P4 |
+| oros.numeric | 按需求补 Rational／统计等；先复用 BigInt／Decimal 和基础数学 | — | P4 |
+| oros.cache | 容量、过期和淘汰策略 | oros.collection、oros.time、oros.concurrent | P4 |
+| oros.pool | 缓冲／连接等资源池的容量、借还与过期政策 | oros.time、oros.concurrent | P4 |
+| oros.glob | 路径匹配，不隐式遍历文件系统 | oros.path、oros.text | P4 |
+| oros.regex | 文本模式；可适配已有正则 provider | oros.text | P4 |
+| oros.compress | 压缩／解压流及成熟 native provider | oros.bytes、oros.io | P4 |
+| oros.archive | tar／zip 容器与条目语义，不与压缩算法合并 | oros.binary、oros.path、oros.io | P4 |
+| oros.db | 驱动协议、连接池、事务、参数与流式结果；驱动单独发布 | oros.time、oros.concurrent | P4 |
+| oros.metrics | 计数、分布与观测接口；导出器可选 | oros.time、oros.concurrent | P4 |
+
+采用 `oros.text.fmt`／`oros.text.parse`，原建议的根级 fmt／parse 名称映射至这两个 text 子包，不保留根级别名。
+平台公开包固定为 `oros.os`；平台实现细分属于后端内部组织，不为它另列一组公开包。
+
+## 2. 非核心依赖与可选集成
+
+下列边不计入纯库默认依赖闭包。应用选择某项集成后，才接入相应 provider 或适配层；本轮不命名尚未设计的集成包。
+
+| 主包／能力 | 可选 Oros 集成 | 第三方／系统 provider | 宏构建依赖 | 测试依赖 |
+| --- | --- | --- | --- | --- |
+| oros.config | fs／env／cli／json／toml 来源，调用方显式指定优先级 | 由来源实现声明 | config.deriving，P3 可选 | oros.testing，仅测试 |
+| oros.log | io sink，独立格式器 | 由 sink 声明 | — | oros.testing，仅测试 |
+| oros.http | tls，用于显式 HTTPS 能力 | 经资格验证的 TLS provider | — | oros.testing，仅测试 |
+| oros.archive | compress，用于压缩条目 | 经资格验证的压缩 provider | — | oros.testing，仅测试 |
+| oros.uuid | crypto，用于安全生成 | 经资格验证的安全随机源 | — | oros.testing，仅测试 |
+| oros.metrics | 导出器按目标协议选择网络或文件接入 | 由导出器声明 | — | oros.testing，仅测试 |
+| oros.crypto／oros.tls | 应用显式启用 | 成熟密码／TLS provider，如 OpenSSL；ABI 和许可单独验证 | — | oros.testing，仅测试 |
+| oros.compress／oros.regex／oros.db | 应用显式选择 provider／驱动 | 如 zlib、正则 provider、数据库驱动；不假定 ABI 通用 | — | oros.testing，仅测试 |
+| oros.serialization／oros.cli | 无强制宏依赖 | — | serialization.deriving／cli.deriving，P2 可选 | oros.testing，仅测试 |
+| oros.fs／oros.net／oros.process | 按能力选择原生后端；可显式选择 oros.io.native | 系统调用与自有 C FFI，受平台资格约束 | — | oros.testing，仅测试 |
+
+上表宏名均加 `oros.` 前缀。三个宏包职责与阶段如下；依赖是可选构建边，不是主包的生产反向边。
+
+| 宏包 | 职责 | 构建期使用的公共能力 | 阶段 |
+| --- | --- | --- | --- |
+| oros.serialization.deriving | 按字段策略生成序列化映射 | std.ast、oros.serialization 的公共契约 | P2，可选 |
+| oros.cli.deriving | 生成类型化参数与子命令绑定 | std.ast、oros.cli 的公共契约 | P2，可选 |
+| oros.config.deriving | 生成类型化配置映射与校验绑定 | std.ast、oros.config 的公共契约 | P3，可选 |
+
+运行时主包不反向依赖宏包；定义宏的包不消费自身宏。普通派生宏可用不代表 stdx.effect 的编译器机制可由纯库替代。
+
+### 2.1 纯值操作的依赖成本
+
+本版保留已声明的生产依赖，接受以下包级闭包成本：
+
+- `oros.url → oros.encoding → oros.io → oros.concurrent／oros.time`。
+- `oros.config → oros.serialization → oros.io → oros.concurrent／oros.time`。
+
+它们表示纯 URL 解析或内存配置合并也会引入 I/O 基础包，不意味着执行这些操作就创建线程或加载原生 provider。
+本轮不把 encoding／serialization 的内存核心与流式适配拆成新包；
+若要缩小这一闭包，须另行修订核心协议与上层流式接入的分工，不能把当前依赖描述成不存在。
+
+### 2.2 可选 provider 的发行门槛
+
+可选性须在实际构建和最终制品中成立，不能只以源代码没有 import 为证据。
+发布前须核对 cjpm 的打包及链接模式，包括 combined 等模式对子包产物的合并，
+并用以下独立消费场景验收：
+
+1. 只导入 `oros.bytes`，在没有 OpenSSL、zlib 和数据库驱动的环境中仍可构建。
+2. 使用 HTTP 核心而不启用 TLS，不强制链接 TLS provider；P3 不因此声称已提供完整 HTTPS。
+3. 引入一个外部 provider 或数据库驱动，只使用公开接口即可接入，不使用兄弟包 internal 或特殊测试权限。
+4. 使用 bytes 与纯内存 io 而不启用 `oros.io.native` 时，制品不链接 libuv；只有显式选择该 provider 才引入原生制品。
+   `oros.io.native` 依赖 io／bytes／time／concurrent，绝不出现 io 或基础包反向依赖 native 或 testing 的边。
+
+这些是实施及发行前置条件，不是已经完成的构建或链接验证。
+
+## 3. 包布局与公开接入
+
+### 3.1 存储、文本与流
+
+ByteQueue、MemoryStream、BytesReader 与 UTF-8 流包装器继续归 `oros.io`，不在 bytes／text 复制第二套生命周期。
+bytes 的缓冲只提供存储抽象，text 以标准 String 为基础提供纯操作。I/O 既有严格 UTF-8、EOF、错误、关闭、seek 与 peek 语义不改。
+
+### 3.2 标准类型增强与可见性
+
+面向 String／Array 的增强导出为自由函数或 Oros 自有视图／包装类型，不依赖导入后生效的外部直接扩展。
+外部类型实现 Oros 接口优先使用拥有类型的包装器；若使用接口扩展，应放在类型或接口所属包，并核对全部继承接口。
+“同模块”不是孤儿规则豁免，兄弟包也不能共享 internal。
+
+`oros.fs`／`oros.net` 等与 io／concurrent 依赖明确的公共提供者契约，不能调用兄弟包 internal。
+[异步接入责任](../oros-io/async/interfaces.md#27-提供者与宿主接入责任)列出归属登记、停止通知、完成发布、注销和退役能力，
+[Native Engine 协议](native-io.md)给出实现这些能力的可选后端路线，
+[Provider 接入规范](provider.md)给出注册／完成钩子所属的公共扩展面。
+该扩展面仍是设计，未实现也未验证；在其签名与稳定性确认之前，实际后端不得宣称合规。
+`oros.io.native` 的 provider 跨包能力同样只走公共接入契约：`internal` 不跨兄弟包，C ABI 与 libuv 类型不向应用暴露。
+
+### 3.3 官方复用与测试
+
+普通包只依赖公开标准能力；不设平行的 String／Array／Option／Range／异常根、GC／弱引用引擎、内部调度器、反射元数据 ABI 或标准宏 ABI。
+基础数学、BigInt／Decimal、测试 runner／编译器 mock 和 std.ast 优先复用。普通 fake、断言、对象映射和语法工具仍可在公开能力上实现。
+ORM、完整 Web 框架、GUI、AI 框架列为外围生态，不另列 Oros 核心包。
+
+`oros.testing` 使用公开契约，随被测接口同步建设，所有生产包均不得依赖它。
+fake clock 同时控制现在与截止唤醒；脚本化 I/O 需要表达短传输、错误前缀、晚完成与退役，不能仅用成功返回值替代状态转换。
+复用标准测试运行器，不要求为此修改编译器或另造 runner。

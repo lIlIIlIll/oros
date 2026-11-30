@@ -1,0 +1,43 @@
+package oros_consumer
+
+import oros.io.*
+import oros_linux.*
+import std.time.MonoTime
+
+foreign {
+    func ol_m25_arm(key: Int64): Unit
+    func ol_m25_withheld(): Int32
+}
+
+func monitorWithheldRecord(a: FileViews, b: FileViews, engine: LinuxEngine, op: Operation<Int64>,
+    dst: Array<Byte>, shutdownReturned: Latch): Unit {
+    nmSettle("M25", "trusted record interception", { => unsafe { ol_m25_withheld() } == 1 })
+    nmSettle("M25", "unrelated close through the same dispatcher", { => b.direct.isClosed() })
+    let nativeBytes = engine.metric(LinuxEngineMetric.BlockBytes) + dst.size
+    assertWithheld(a, engine, op, dst, shutdownReturned, nativeBytes)
+    eprintln("[host-matrix] M25 watchdog-ready peer-closed=true operation=pending shutdown=waiting " +
+        "native-acks=1 retained-native-bytes=${nativeBytes} not-destroyable")
+    let start = MonoTime.now()
+    var observedInterval = false
+    // The original record is never replayed. Only the external watchdog ends the child.
+    while (true) {
+        sleep(Duration.millisecond * 10)
+        assertWithheld(a, engine, op, dst, shutdownReturned, nativeBytes)
+        if (!observedInterval && MonoTime.now() - start >= Duration.second) {
+            observedInterval = true
+            eprintln("[host-matrix] M25 remained-pending-after-ready")
+        }
+    }
+}
+
+private func assertWithheld(a: FileViews, engine: LinuxEngine, op: Operation<Int64>, dst: Array<Byte>,
+    shutdownReturned: Latch, nativeBytes: Int64): Unit {
+    require(!op.isCompleted && !a.direct.isClosed() && !shutdownReturned.isOpen() && dst[0] == 0x58,
+        "missing record nevertheless completed, closed, or copied data")
+    require(engine.metric(LinuxEngineMetric.RetainedBytes) == nativeBytes &&
+        engine.metric(LinuxEngineMetric.Outstanding) == 1 && engine.metric(LinuxEngineMetric.Acknowledged) == 1 &&
+        engine.metric(LinuxEngineMetric.Completed) == 2 && engine.counter(LinuxEngineEvent.SubmittedClose) == 1,
+        "missing record retired native ownership or blocked unrelated work")
+    require(engine.metric(LinuxEngineMetric.Stopping) == 0 && engine.metric(LinuxEngineMetric.Joined) == 0,
+        "missing record allowed native teardown")
+}

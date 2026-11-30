@@ -1,0 +1,163 @@
+/*
+ * Oros Linux native stream provider - C ABI for the managed layer.
+ *
+ * Scope: TCP connections and OS pipe endpoints, assembled by the caller who
+ * already owns the endpoint. This is not a socket, listener or connect API.
+ *
+ * Contract (see docs/oros/provider-resource-kinds.md):
+ *   - Every exported call is a synchronous, non-blocking FFI entry: bounded
+ *     state operations only, never waits for I/O, never calls managed code.
+ *   - The descriptor is non-blocking and owned by the caller until the request
+ *     that closes it retires.
+ *   - One read attempt and one write attempt may be in flight per endpoint.
+ *     A permit authorizes exactly one system call; `poll` readiness is not a
+ *     permit, and neither is a stop snapshot.
+ *   - `EAGAIN` and a zero-progress `EINTR` invalidate that permit without
+ *     deciding anything. A positive prefix, real EOF or a terminal error
+ *     decides the request with its real amount.
+ *   - A stop that wins before the permit makes no system call. A stop that
+ *     arrives after the permit is latched but before the result is decided
+ *     publishes the stop class with the amount actually transferred.
+ */
+
+#ifndef OROS_LINUX_OL_STREAM_H
+#define OROS_LINUX_OL_STREAM_H
+
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Opcodes carried by ol_stream_request_new(). */
+enum {
+    OL_SOP_READ = 1,
+    OL_SOP_WRITE = 2,
+    OL_SOP_SHUTDOWN_WRITE = 3,
+    OL_SOP_CLOSE = 4
+};
+
+/* Negative statuses produced by stop arbitration, shared with the file lane. */
+#define OL_SSTOP_CANCELLED (-1)
+#define OL_SSTOP_TIMEOUT   (-2)
+#define OL_SSTOP_CLOSED    (-3)
+
+/* A request that has not been decided yet. */
+#define OL_SSTATUS_NOT_DECIDED (-4)
+
+/*
+ * Creates a stream engine and starts its poll thread. Returns NULL with errno
+ * set on failure; no partially published engine is returned.
+ */
+void *ol_stream_engine_new(void);
+
+/* Adopts an already-connected descriptor. The caller must set O_NONBLOCK. */
+void *ol_stream_from_fd(void *engine, int fd);
+
+/*
+ * Fixture-only helpers for exercising a real TCP connection without a public
+ * connect/listen API. They create listening and connected endpoints on
+ * 127.0.0.1 and return their descriptors; the caller owns them. Compiled only
+ * into the instrumented build.
+ */
+#ifdef OL_TEST_PROBES
+/* Binds an ephemeral loopback port and starts listening. Returns the fd, or -1. */
+int ol_test_tcp_listen(int *out_port);
+/* Accepts one pending connection on a listening fd. Returns the fd, or -1. */
+int ol_test_tcp_accept(int listen_fd);
+/* Connects to 127.0.0.1:port. Returns the connected fd, or -1. */
+int ol_test_tcp_connect(int port);
+/*
+ * Creates an OS pipe. Both descriptors come back non-blocking and close-on-exec.
+ * Returns 0 on success.
+ */
+int ol_test_pipe(int fds[2]);
+/* Bytes the kernel accepts atomically on one write to this pipe. */
+int ol_test_pipe_buf(void);
+/*
+ * Breaks the engine's wake channel: the read end is closed, so the next wake
+ * write fails. The lane must keep delivering queued completions and must not
+ * terminate the process.
+ */
+int ol_test_break_wake(void *engine);
+/* 1 after a wake write failed for a reason other than "would block". */
+int ol_test_notify_broken(void *engine);
+#endif
+
+/* Releases the endpoint handle. Returns EBUSY while requests still hold it. */
+int ol_stream_release(void *stream);
+
+/* 1 after the poll thread has exited. */
+int ol_stream_engine_joined(void *engine);
+
+/* Stops admission and releases engine storage; EBUSY while work is outstanding. */
+int ol_stream_engine_free(void *engine);
+
+/* Requests waiting in the bounded queue. */
+int ol_stream_pending(void *engine);
+
+/* Decided requests waiting to be taken. */
+int ol_stream_pending_done(void *engine);
+
+/*
+ * Blocks the calling thread until a completion is available or `timeout_ms`
+ * elapses. Returns 1 when at least one record is queued, 0 on timeout, a
+ * negative errno on failure. This is the dispatcher's wait, not a wake hint:
+ * the record is still taken from the queue, so a spurious return costs one
+ * extra `ol_stream_take()` and never loses or duplicates a record.
+ */
+int ol_stream_wait(void *engine, int timeout_ms);
+
+/*
+ * Creates a request. `size` must be positive for read and write, zero for the
+ * two control operations. Returns NULL with errno set; ownership stays here.
+ */
+void *ol_stream_request_new(void *stream, int op, int64_t size, int64_t key);
+
+/* Native buffer for this request; valid until it is acked. */
+uint8_t *ol_stream_request_buffer(void *request);
+
+/* Uses that buffer as the read destination instead of an internal copy. */
+int ol_stream_request_borrow(void *request, uint8_t *destination);
+
+int ol_stream_request_stop(void *request, int stop_code);
+
+/*
+ * Decides an owned request from values the manager already knows, without
+ * waiting for an attempt. Used when submission is refused after the host has
+ * delegated the request, so the authority still yields exactly one result.
+ * Returns 0, or -EBUSY if the request was already decided or claimed.
+ */
+int ol_stream_request_decide(void *request, int status, int64_t count);
+int ol_stream_request_status(void *request);
+
+/* Caller-supplied key, so a record can be matched to its admission. */
+int64_t ol_stream_request_key(void *request);
+int64_t ol_stream_request_count(void *request);
+int64_t ol_stream_request_value(void *request);
+
+/* Submits an owned request; a non-zero return leaves ownership with the caller. */
+int ol_stream_submit(void *engine, void *request);
+
+/* Takes the next decided request, or NULL when the queue is empty. */
+void *ol_stream_take(void *engine);
+
+/* Releases the request's buffer and admission accounting. Exactly once. */
+void ol_stream_ack(void *engine, void *request);
+
+/* Frees a request handle; only valid after it has been acked or never submitted. */
+void ol_stream_request_free(void *request);
+
+/* `shutdown(SHUT_WR)` result for a half-closed endpoint: 0 or a negative errno. */
+int ol_stream_shutdown_result(void *stream);
+
+/* Bytes actually released by this endpoint's close: 0 until it runs. */
+int64_t ol_stream_released_fd(void *stream);
+
+void ol_stream_trace_set(int level);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* OROS_LINUX_OL_STREAM_H */
