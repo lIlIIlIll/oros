@@ -280,13 +280,14 @@ stream_cases = {
         [('stream-close-join', r'^\[stream\] close repeat=noop released-once=true later=Closed$')],
         'The first close frees its descriptor; the test reuses that fd number and proves a repeated close leaves it open, while later I/O reports Closed.'),
     'SR-CLOSE-RESERVE': (
-        ['stream-close-reserve', 'stream-close-reserve-prepare', 'stream-terminal-registration-failure', 'stream-terminal-worker-rollback', 'stream-terminal-scope-registration-failure'],
+        ['stream-close-reserve', 'stream-close-reserve-prepare', 'stream-terminal-registration-failure', 'stream-terminal-worker-rollback', 'stream-terminal-scope-registration-failure', 'stream-terminal-mixed-shutdown'],
         [('stream-close-reserve', r'^\[stream\] close-reserve wake-failure=original-identity closed=true released-once=true repeat-safe=true$'),
          ('stream-close-reserve-prepare', r'^\[stream\] close-reserve-prepare fail-at=2,3 same-identity=true,true prepare-count=2,3 attach-count=0,0 caller-release=true,true peer-open=true,true prepared-on-bind=3 terminal-prepare-delta=0 close-count=1 adapter-shutdown=1$'),
          ('stream-terminal-registration-failure', r'^\[stream\] terminal-registration-failure exception-identity=true error-identity=true forbid-drain=true,true$'),
          ('stream-terminal-worker-rollback', r'^\[stream\] terminal-worker-rollback attach-identity=true attached=1 adapter-shutdown=0$'),
-         ('stream-terminal-scope-registration-failure', r'^\[stream\] terminal-scope-registration-failure exception=true forbid-drain=true closed=true close-count=1 adapter-shutdown=1$')],
-        'Clock registration failure after commit preserves the original error and releases once; terminal-result storage refusal at either binding-time preparation point preserves caller ownership before attach. Successful shutdown uses the pre-reserved result with zero additional prepare calls. Both Exception and Error timer-registration failures preserve identity and expose forbidsDrain=true before dispatch. A real TaskScope.registerRetirement refusal while its owner is draining is reported as the expected IllegalStateException, forbids drain, and still closes and retires the binding. Each binding prestarts its terminal worker; attach rollback wakes and joins it. Shutdown walks intrusive binding/stop chains, and stop delivery captures linked-list boundaries instead of copying arrays. Per-binding terminal sequence capacity is reserved at assembly and returned on bind rollback; near-exhaustion is not injected. Still partial: TaskScope Error injection and mixed shutdown under allocator refusal are not covered.'),
+         ('stream-terminal-scope-registration-failure', r'^\[stream\] terminal-scope-registration-failure exception=true forbid-drain=true closed=true close-count=1 adapter-shutdown=1$'),
+         ('stream-terminal-mixed-shutdown', r'^\[stream\] terminal-mixed-shutdown file-closed=true stream-closed=true prepared=5 prepare-delta=0 file-close=1 stream-close=1 adapter-shutdown=1,1$')],
+        'Clock registration failure after commit preserves the original error and releases once; terminal-result storage refusal at either binding-time preparation point preserves caller ownership before attach. Successful shutdown uses the pre-reserved result with zero additional prepare calls. Both Exception and Error timer-registration failures preserve identity and expose forbidsDrain=true before dispatch. A real TaskScope.registerRetirement refusal while its owner is draining is reported as the expected IllegalStateException, forbids drain, and still closes and retires the binding. Each binding prestarts its terminal worker; attach rollback wakes and joins it. Shutdown walks intrusive binding/stop chains, and stop delivery captures linked-list boundaries instead of copying arrays. Per-binding terminal sequence capacity is reserved at assembly and returned on bind rollback; near-exhaustion is not injected. A shared ProviderEngine with File and Stream bindings rejects future CompletionStorage.prepare calls while both reserved terminal paths close their adapters exactly once and repeated shutdown is safe; this host-level probe does not replace LinuxCombined resource evidence. Still partial: near-exhaustion and TaskScope Error injection are not covered.'),
     'SR-EXIT': (
         ['exit-lane'],
         [('exit-lane', r'^EXIT PROBE PASS checks=30 failures=0 quiescent=1 joined=1 destroyable=1$')],
@@ -296,7 +297,7 @@ stream_cases = {
 stream_partial = {
     'SR-COPY': ('An instrumented copy-loop count and the complete per-generation enqueue/complete/ack/seal/publication '
                 'chain are not covered.'),
-    'SR-CLOSE-RESERVE': ('Near-exhaustion terminal-sequence injection, TaskScope registration Error injection, and mixed shutdown under allocator refusal are not covered.'),
+    'SR-CLOSE-RESERVE': ('Near-exhaustion terminal-sequence injection and TaskScope registration Error injection are not covered; the mixed-shutdown check is host-level and does not exercise real LinuxCombined resources.'),
 }
 
 rows = []

@@ -112,8 +112,10 @@ class StreamProbeBinding <: ProviderBinding {
 /* Fails the selected pre-reservation call with one stable exception object. */
 class FailAtCompletionStorage <: CompletionStorage {
     private let failAt: Int64
+    private let gate = Monitor()
     let failure: Exception
     private var calls: Int64 = 0
+    private var rejectFuture = false
 
     public init(failAt: Int64, failure: Exception) {
         this.failAt = failAt
@@ -121,11 +123,16 @@ class FailAtCompletionStorage <: CompletionStorage {
     }
 
     public func prepare(): Unit {
-        calls++
-        if (calls == failAt) { throw failure }
+        let rejected = synchronized(gate) {
+            calls++
+            calls == failAt || rejectFuture
+        }
+        if (rejected) { throw failure }
     }
 
-    prop prepareCount: Int64 { get() { calls } }
+    func rejectFuturePreparations(): Unit { synchronized(gate) { rejectFuture = true } }
+
+    prop prepareCount: Int64 { get() { synchronized(gate) { calls } } }
 }
 
 
@@ -356,6 +363,33 @@ func streamCloseReservePrepare(clock: Clock): Unit {
     println("[stream] close-reserve-prepare fail-at=2,3 same-identity=${firstIdentity},${secondIdentity} prepare-count=${firstCalls},${secondCalls} attach-count=${firstAttach},${secondAttach} caller-release=${firstReleased},${secondReleased} peer-open=${firstPeerOpen},${secondPeerOpen} prepared-on-bind=${preparedOnBind} terminal-prepare-delta=0 close-count=${binding.closeCount} adapter-shutdown=${binding.shutdownCount}")
 }
 
+/*
+ * Host-level mixed File/Stream shutdown. No data path is claimed here; the
+ * real LinuxCombined resources remain covered by stream-mixed-exit.
+ */
+func streamMixedShutdownUnderStorageRefusal(clock: Clock): Unit {
+    let storage = FailAtCompletionStorage(100, IllegalStateException("shutdown storage refusal sentinel"))
+    let engine = ProviderEngine(EngineLimits(16384, 4, 4), clock, storage: storage)
+    let fileBinding = StreamProbeBinding()
+    let streamBinding = StreamProbeBinding()
+    let file = engine.bindFile(fileBinding, CapabilitySet(CapabilitySet.FileOperations, 8, 4096))
+    let stream = engine.bindStream(streamBinding, streamCapabilities(CapabilitySet.StreamDuplexOperations))
+    let prepared = storage.prepareCount
+    storage.rejectFuturePreparations()
+
+    engine.shutdown()
+    engine.shutdown()
+
+    let after = storage.prepareCount
+    let fileClosed = file.direct.isClosed()
+    let streamClosed = stream.direct.isClosed()
+    require(prepared == 5 && after == prepared && fileClosed && streamClosed &&
+        fileBinding.closeCount == 1 && streamBinding.closeCount == 1 &&
+        fileBinding.shutdownCount == 1 && streamBinding.shutdownCount == 1,
+        "SR-CLOSE-RESERVE: mixed File/Stream shutdown allocated terminal completion storage or failed to retire once")
+    println("[stream] terminal-mixed-shutdown file-closed=${fileClosed} stream-closed=${streamClosed} prepared=${prepared} prepare-delta=${after - prepared} file-close=${fileBinding.closeCount} stream-close=${streamBinding.closeCount} adapter-shutdown=${fileBinding.shutdownCount},${streamBinding.shutdownCount}")
+}
+
 private func streamRegistrationOutOfMemory(): OutOfMemoryError {
     try {
         let bytes = Array<Byte>(Int64.Max, repeat: 0).size
@@ -486,6 +520,9 @@ func runStreamMatrix(scenario: String, clock: ManualClock): Bool {
     match (scenario) {
         case "stream-bind" =>
             streamBinding(clock)
+            true
+        case "stream-terminal-mixed-shutdown" =>
+            streamMixedShutdownUnderStorageRefusal(clock)
             true
         case "stream-close-reserve-prepare" =>
             streamCloseReservePrepare(clock)
