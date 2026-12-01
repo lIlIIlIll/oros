@@ -14,7 +14,7 @@ import std.collection.ArrayList
  */
 func asyncBuffers(): Unit {
     spawnScoped {
-        asyncBufferCacheHitUnderManualClock()
+        asyncBufferCacheHitWithExpiredDeadline()
         asyncBufferWriterMetadata()
         directBufferDeferredError()
         directBufferedSeekKeepsCommittedChildResult()
@@ -144,14 +144,12 @@ private func directBufferedSeekKeepsCommittedChildResult(): Unit {
 }
 
 /*
- * Async: the clock moves past the deadline after the cache filled, so the stop
- * is decided while cached bytes are available. §5.1 puts the slot and the stop
- * check before any cache access, so the call reports TimedOut(0) and the cache
- * keeps its bytes; a late stop cannot then undo the committed delivery.
+ * Async: an expired deadline is checked while bytes are already cached.
+ * §5.1 puts the stop check before cache access, so TimedOut(0) preserves
+ * the bytes and late cancellation cannot undo a later committed cache hit.
  */
-private func asyncBufferCacheHitUnderManualClock(): Unit {
-    let clock = ManualClock()
-    let (reader, writer) = pipeAsync(8, clock: clock)
+private func asyncBufferCacheHitWithExpiredDeadline(): Unit {
+    let (reader, writer) = pipeAsync(8)
     let buffered = AsyncBufferedReader(reader, capacity: 4)
     try {
         writer.write(ByteView([0x61, 0x62, 0x63, 0x64, 0x65, 0x66])).await()
@@ -159,8 +157,7 @@ private func asyncBufferCacheHitUnderManualClock(): Unit {
         require(String.fromUtf8(view.toArray()) == "abcd" && buffered.bufferedBytes == 4,
             "peek did not fill exactly one batch")
 
-        clock.advance()
-        let expired = IOOptions(deadline: Some(clock.now() - Duration.second))
+        let expired = IOOptions(deadline: Some(buffered.clock.now() - Duration.second))
         expectIO(IOErrorKind.TimedOut, 0, { =>
             buffered.read(Array<Byte>(4, repeat: 0), options: expired).await()
             ()

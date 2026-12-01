@@ -170,6 +170,21 @@ if grep -q $'^foreign-unscoped\tfail:139\t' "$work/scenarios.tsv"; then
     printf '%s\n' "$foreign_status" > "$work/foreign-min.status"
 fi
 modules="$work/target/release"
+if cjc --error-count-limit all --output-type=staticlib --import-path="$modules" \
+    "$root/consumer/negative/pipe_factory_clock.cj" -o "$work/pipe-factory-clock.a" \
+    > "$work/pipe-factory-clock.log" 2>&1; then
+    status=fail
+elif [[ $(grep -Ec "unknown named argument prefix 'clock:'|extra argument given for parameter list" \
+    "$work/pipe-factory-clock.log") == 2 ]] &&
+    grep -Fq 'pipeAsync(1, clock: SystemClock())' "$work/pipe-factory-clock.log" &&
+    grep -Fq 'pipeDirect(1, clock: SystemClock())' "$work/pipe-factory-clock.log"; then
+    status=pass
+else
+    status=fail
+fi
+[[ $status == pass ]] || failed=1
+printf 'pipe-factory-clock-negative\t%s\tpipe-factory-clock.log\n' "$status" >> "$work/scenarios.tsv"
+
 if cjc --output-type=staticlib --import-path="$modules" \
     "$root/consumer/negative/budget.cj" -o "$work/budget-negative.a" > "$work/budget-negative.log" 2>&1; then
     status=fail

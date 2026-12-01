@@ -35,9 +35,9 @@ I/O 公共错误仍以父级 interfaces.md 为准，其中包含 Cancelled、Bus
 
 ```text
 IOOptions
-    init(cancellation: CancellationToken = CancellationToken.none,
+    init(token: CancellationToken = CancellationToken.none,
          deadline: Option<MonotonicInstant> = None)
-    cancellation -> CancellationToken
+    token -> CancellationToken
     deadline -> Option<MonotonicInstant>
 
 Operation<T>
@@ -58,16 +58,15 @@ Operation<T>
 
 ### 2.3 IOOptions
 
-**功能** 给一个公开调用指定不可变取消信号和绝对截止时刻。
+**功能** 给一个公开调用指定不可变取消令牌和绝对截止时刻。
 
-**参数** `cancellation` 默认 none；`deadline` 默认 None，Some 必须来自同一宿主单调时钟。**结果**
+**参数** `token` 默认 none；`deadline` 默认 None，Some 必须来自同一宿主单调时钟。**结果**
 两个只读属性返回构造值。**行为** 整段工具与包装器向下传递同一选项及绝对 deadline，不重置相对 timeout。
-操作句柄和宿主取消由第 2.5 节的内部停止上下文继承，不通过修改用户 token 表达。**失败及进度**
-已过期是操作的 TimedOut(0)，不是选项构造错误。**并发与成本** 可共享；O(1) 元数据，不持有用户字节区。
+**失败及进度** 已过期是操作的 TimedOut(0)，不是选项构造错误。**并发与成本** 可共享；O(1) 元数据，不持有用户字节区。
 
 **规范示例** `IOOptions(deadline: Some(D))` 在时刻 6 和 9 发起的两次下层调用仍都使用 D=10。
 
-**令牌示例** `IOOptions(cancellation: CancellationToken.none)` 不因令牌主动停止，但仍受 deadline、宿主取消和资源终结影响。
+**令牌示例** `IOOptions(token: CancellationToken.none)` 不因令牌主动停止，但仍受 deadline、宿主取消和资源终结影响。
 
 ### 2.4 Operation
 
@@ -104,6 +103,11 @@ Operation<T>
 requestCancel 不会把 CancellationToken.none 变为已取消，也不会取消无关的后续公开操作。
 宿主通过 [`CancellationToken.subscribe`](../../oros/foundations.md#3-cancellationtoken) 接入用户信号，独占管理原绝对 deadline。
 用户发出取消与请求锁存停止是不同事件；原生 provider 的提交许可及锁存遵循[单一仲裁点](../../oros/provider.md#39-提交与终结仲裁)。
+
+所有 Async／Direct 能力暴露 `ClockedIO.clock`，指向驱动该外观的 `Clock`；缓存访问前以此时钟检查 deadline。库内部派生
+`IOOptions` 时附带父 `StopContext`，公开构造器仍只有 token 与 deadline。每层在子操作热启动前建立独立子上下文并单向
+继承父停止状态；局部 `requestCancel` 只作用于本层及其后代，不反向取消父操作。每个子操作仍独立登记作用域退役。
+具有 deadline 的多资源组合须在第一次状态变化前验证参与资源的 `ClockDomain` 一致。
 
 内部调用在进入下层方法之前继承父上下文，继承与启动必须共同仲裁。父停止已锁存时，下层不能先启动排空再补发取消；
 父停止与子请求提交竞争时，先提交的原请求可以晚完成，停止先锁存则不得启动该请求。仅在下层方法返回句柄后调用 requestCancel 不合规。
@@ -200,36 +204,39 @@ Direct 普通调用及共享 close 的等待者采用相同归属与观察政策
 ### 3.1 Async 能力声明
 
 ```text
-interface AsyncReader
+interface ClockedIO
+    clock -> Clock
+
+interface AsyncReader : ClockedIO
     read(destination: Array<Byte>, options: IOOptions = IOOptions()) ->
         Operation<Int64>
 
-interface AsyncWriter
+interface AsyncWriter : ClockedIO
     write(source: ByteView, options: IOOptions = IOOptions()) ->
         Operation<Int64>
 
 interface AsyncByteWriter : AsyncWriter
     writeByte(value: Byte, options: IOOptions = IOOptions()) -> Operation<Unit>
 
-interface AsyncFlusher
+interface AsyncFlusher : ClockedIO
     flush(options: IOOptions = IOOptions()) -> Operation<Unit>
 
-interface AsyncSeekable
+interface AsyncSeekable : ClockedIO
     position(options: IOOptions = IOOptions()) -> Operation<Int64>
     seek(from: SeekFrom, options: IOOptions = IOOptions()) -> Operation<Int64>
 
-interface AsyncSized
+interface AsyncSized : ClockedIO
     length(options: IOOptions = IOOptions()) -> Operation<Int64>
 
 interface AsyncResizable : AsyncSized
     setLength(length: Int64, options: IOOptions = IOOptions()) ->
         Operation<Unit>
 
-interface AsyncReaderAt
+interface AsyncReaderAt : ClockedIO
     readAt(offset: Int64, destination: Array<Byte>, options: IOOptions =
         IOOptions()) -> Operation<Int64>
 
-interface AsyncWriterAt
+interface AsyncWriterAt : ClockedIO
     writeAt(offset: Int64, source: ByteView, options: IOOptions = IOOptions())
         -> Operation<Int64>
 
@@ -238,48 +245,48 @@ interface AsyncBufferedRead : AsyncReader
     consume(count: Int64) -> Unit
     readByte(options: IOOptions = IOOptions()) -> Operation<Option<Byte>>
 
-interface AsyncWriteShutdown
+interface AsyncWriteShutdown : ClockedIO
     shutdownWrite(options: IOOptions = IOOptions()) -> Operation<Unit>
 
-interface AsyncResource
+interface AsyncResource : ClockedIO
     close(options: IOOptions = IOOptions()) -> Operation<Unit>
     abort() -> Operation<Unit>
     isClosed() -> Bool
 
-interface AsyncIterator<T>
+interface AsyncIterator<T> : ClockedIO
     next(options: IOOptions = IOOptions()) -> Operation<Option<T>>
 ```
 
 ### 3.2 Direct 能力声明
 
 ```text
-interface DirectReader
+interface DirectReader : ClockedIO
     read(destination: Array<Byte>, options: IOOptions = IOOptions()) -> Int64
 
-interface DirectWriter
+interface DirectWriter : ClockedIO
     write(source: ByteView, options: IOOptions = IOOptions()) -> Int64
 
 interface DirectByteWriter : DirectWriter
     writeByte(value: Byte, options: IOOptions = IOOptions()) -> Unit
 
-interface DirectFlusher
+interface DirectFlusher : ClockedIO
     flush(options: IOOptions = IOOptions()) -> Unit
 
-interface DirectSeekable
+interface DirectSeekable : ClockedIO
     position(options: IOOptions = IOOptions()) -> Int64
     seek(from: SeekFrom, options: IOOptions = IOOptions()) -> Int64
 
-interface DirectSized
+interface DirectSized : ClockedIO
     length(options: IOOptions = IOOptions()) -> Int64
 
 interface DirectResizable : DirectSized
     setLength(length: Int64, options: IOOptions = IOOptions()) -> Unit
 
-interface DirectReaderAt
+interface DirectReaderAt : ClockedIO
     readAt(offset: Int64, destination: Array<Byte>, options: IOOptions =
         IOOptions()) -> Int64
 
-interface DirectWriterAt
+interface DirectWriterAt : ClockedIO
     writeAt(offset: Int64, source: ByteView, options: IOOptions = IOOptions())
         -> Int64
 
@@ -288,15 +295,15 @@ interface DirectBufferedRead : DirectReader
     consume(count: Int64) -> Unit
     readByte(options: IOOptions = IOOptions()) -> Option<Byte>
 
-interface DirectWriteShutdown
+interface DirectWriteShutdown : ClockedIO
     shutdownWrite(options: IOOptions = IOOptions()) -> Unit
 
-interface DirectResource
+interface DirectResource : ClockedIO
     close(options: IOOptions = IOOptions()) -> Unit
     abort() -> Unit
     isClosed() -> Bool
 
-interface DirectIterator<T>
+interface DirectIterator<T> : ClockedIO
     next(options: IOOptions = IOOptions()) -> Option<T>
 ```
 
@@ -567,12 +574,12 @@ Busy(0)，但旧提交副作用与原因不得丢失。工具也累计此前进�
 
 普通数据方法按以下顺序检查：
 
-1. 纯参数校验。
+1. 纯参数校验，包括 deadline 与该对象 `ClockedIO.clock` 的 `ClockDomain` 一致性；多资源组合在首个子调用前校验所有参与者。
 2. 本端生命周期与文本 Faulted；资源 Closing/Aborting/Closed 或所请求写方向 Finished 报 Closed(0)，
    Closed 优先于 Faulted。
 3. 空字节 read/write/readAt/writeAt 成功 0，无底层访问。
 4. 取得本实例相应操作槽，冲突报 Busy(0)，不排队。
-5. 检查取消与绝对 deadline，同时满足时先选显式取消，分别为 Cancelled(0)、TimedOut(0)。
+5. 检查取消与绝对 deadline 到期；用该外观的 `ClockedIO.clock` 检查 deadline。同时满足时先选显式取消，分别为 Cancelled(0)、TimedOut(0)。
 6. 访问缓存或底层，包括管道对端终态检查。
 
 执行上下文前提见第 1 节。预取消的非空请求无底层调用，不消费缓存；健康空请求不因取消失败，已关闭对象的空请求仍 Closed。全局空 exact/all
@@ -1052,6 +1059,9 @@ class DirectPipeWriter : DirectByteWriter & DirectFlusher & DirectWriteShutdown
 
 工厂立即创建共享的固定容量环形字节区及一对端点，不做外部 I/O，不返回 Operation。没有无界默认形式、grow/reserve 或
 DropNewest/DropOldest。
+
+同一对端点通过 `ClockedIO.clock` 暴露共享的系统单调时钟。调用方用端点的时钟计算 `IOOptions.deadline`，
+工厂不接收替代时钟。
 
 > **注意**
 >

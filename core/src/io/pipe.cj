@@ -120,12 +120,12 @@ public class DirectPipeWriter <: DirectByteWriter & DirectFlusher & DirectWriteS
 }
 
 /* Creates one pipe pair; the two endpoints share this state and nothing else. */
-public func pipeAsync(capacity: Int64, clock!: Clock = SystemClock()): (AsyncPipeReader, AsyncPipeWriter) {
-    let state = PipeState(capacity, clock)
+public func pipeAsync(capacity: Int64): (AsyncPipeReader, AsyncPipeWriter) {
+    let state = PipeState(capacity, SystemClock())
     (AsyncPipeReader(state), AsyncPipeWriter(state))
 }
 
-public func pipeDirect(capacity: Int64, clock!: Clock = SystemClock()): (DirectPipeReader, DirectPipeWriter) {
-    let state = PipeState(capacity, clock)
+public func pipeDirect(capacity: Int64): (DirectPipeReader, DirectPipeWriter) {
+    let state = PipeState(capacity, SystemClock())
     (DirectPipeReader(state), DirectPipeWriter(state))
 }

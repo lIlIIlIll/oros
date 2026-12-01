@@ -1,10 +1,10 @@
 package oros_pipe_example
 
 import oros.bytes.ByteView
-import oros.concurrent.{CancellationSource, TaskScope, spawnScoped}
+import oros.concurrent.{CancellationSource, spawnScoped}
 import oros.io.*
 import oros.testing.ManualClock
-import oros.time.{Clock, MonotonicInstant, WakeToken}
+import oros.time.SystemClock
 import std.sync.Monitor
 
 /* Blocks a helper task until the test opens the gate: no sleeps, no races. */
@@ -14,24 +14,6 @@ class Gate {
     func raise(): Unit { synchronized(lock) { open = true; lock.notifyAll() } }
     func isClosed(): Bool { synchronized(lock) { open } }
     func awaitOpen(): Unit { synchronized(lock) { while (!open) { lock.wait() } } }
-}
-
-private class PipeOfferClock <: Clock {
-    private let manual = ManualClock()
-    private let armed = Gate()
-    let enteringSlot = Gate()
-
-    public func now(): MonotonicInstant {
-        // Once the wake is installed, the pipe samples this deadline under the slot lock.
-        if (armed.isClosed()) { enteringSlot.raise() }
-        manual.now()
-    }
-
-    public func scheduleWake(at: MonotonicInstant, onDue: () -> Unit): WakeToken {
-        let wake = manual.scheduleWake(at, onDue)
-        armed.raise()
-        wake
-    }
 }
 
 func require(ok: Bool, message: String): Unit {
@@ -53,10 +35,9 @@ func expectIO(kind: Int32, transferred: Int64, body: () -> Unit): Unit {
 }
 
 func argumentCheckBeforeScope(): Unit {
-    let clock = ManualClock()
     let foreignDeadline = IOOptions(deadline: Some(ManualClock().now()))
-    let (reader, writer) = pipeAsync(1, clock: clock)
-    let (directReader, directWriter) = pipeDirect(1, clock: clock)
+    let (reader, writer) = pipeAsync(1)
+    let (directReader, directWriter) = pipeDirect(1)
     let calls: Array<() -> Unit> = [
         { => reader.read(Array<Byte>(1, repeat: 0), options: foreignDeadline); () },
         { => directWriter.close(options: foreignDeadline) }
@@ -109,32 +90,6 @@ func backpressure(): Unit {
     requireBytes(rest, [0x63, 0x64, 0x65], "remaining cde")
     writer.close().await()
     reader.close().await()
-}
-
-func directBackpressure(): Unit {
-    let clock = PipeOfferClock()
-    let (reader, writer) = pipeDirect(4, clock: clock)
-    require(writer.write(ByteView("abcd")) == 4, "Direct fill accepts exactly capacity")
-    let due = clock.now() + Duration.second
-    let pending = spawnScoped { writer.write(ByteView("efg"), options: IOOptions(deadline: Some(due))) }
-    try {
-        clock.enteringSlot.awaitOpen()
-        expectIO(IOErrorKind.Busy, 0, { => writer.flush() })
-        expectIO(IOErrorKind.Busy, 0, { => writer.shutdownWrite() })
-        let prefix = Array<Byte>(2, repeat: 0)
-        require(reader.read(prefix) == 2, "Direct read makes two bytes of room")
-        requireBytes(prefix, [0x61, 0x62], "pending Direct write did not displace ab")
-        require(pending.await() == 2, "Direct pending write accepted only the freed room")
-        writer.shutdownWrite()
-        require(!writer.isClosed(), "Direct half-close leaves the resource open")
-        let rest = Array<Byte>(4, repeat: 0)
-        require(reader.read(rest) == 4, "Direct drain keeps only the accepted prefix")
-        requireBytes(rest, [0x63, 0x64, 0x65, 0x66], "Direct drain is cdef, without g")
-        require(reader.read(rest) == 0, "Direct EOF appears only after the drain")
-    } finally {
-        writer.abort()
-        reader.close()
-    }
 }
 
 /* A write into a partially free pipe accepts exactly the free room. */
@@ -664,64 +619,35 @@ func cancelledClose(): Unit {
     reader.close().await()
 }
 
-/* §2.3: a pending deadline is settled by the injected clock, not real time. */
-func manualDeadline(): Unit {
-    let clock = ManualClock()
-    let (reader, writer) = pipeAsync(2, clock: clock)
-    let due = clock.now() + Duration.second * 5
-    let pending = reader.read(Array<Byte>(1, repeat: 0), options: IOOptions(deadline: Some(due)))
-    clock.advance(Duration.second * 5)
-    try {
-        pending.await()
-        throw IllegalStateException("deadline must fail the read")
-    } catch (e: IOException) {
-        require(e.kind == IOErrorKind.TimedOut && e.transferred == 0, "clock-driven timeout")
-    }
-    /* The slot is reusable and the pipe still carries data. */
-    require(writer.write(ByteView("m")).await() == 1, "write after timeout")
-    require(reader.read(Array<Byte>(1, repeat: 0)).await() == 1, "read after timeout")
-    writer.close().await()
-    reader.close().await()
-}
-
-/* §3.2/§7.1: Direct endpoints accept the same options as their Async twins. */
-func directOptions(): Unit {
-    let (reader, writer) = pipeDirect(1)
-    let clock = ManualClock()
-    let (r2, w2) = pipeDirect(1, clock: clock)
-    let due = clock.now() + Duration.second * 2
-    let blocked = spawnScoped {
-        try {
-            r2.read(Array<Byte>(1, repeat: 0), options: IOOptions(deadline: Some(due)))
-            false
-        } catch (e: IOException) {
-            e.kind == IOErrorKind.TimedOut
-        }
-    }
-    clock.advance(Duration.second * 2)
-    require(blocked.await(), "Direct read honours an injected deadline")
-    spawnScoped { r2.close() }.await()
-    spawnScoped { w2.close() }.await()
-    spawnScoped { reader.close() }.await()
-    spawnScoped { writer.close() }.await()
-}
-
 /* A past deadline fails immediately and leaves the read slot reusable. */
 func expiredDeadline(): Unit {
-    let clock = ManualClock()
-    let (reader, writer) = pipeAsync(1, clock: clock)
-    let due = clock.now() - Duration.second * 1
-    let pending = reader.read(Array<Byte>(1, repeat: 0), options: IOOptions(deadline: Some(due)))
-    try {
-        pending.await()
-        throw IllegalStateException("past deadline must fail")
-    } catch (e: IOException) {
-        require(e.kind == IOErrorKind.TimedOut, "expected TimedOut, got ${e.kind}")
-    }
+    let (reader, writer) = pipeAsync(1)
+    let asyncClock = (writer.clock as SystemClock).getOrThrow()
+    require(refEq((reader.clock as SystemClock).getOrThrow(), asyncClock),
+        "Async endpoints do not share the pipe clock")
+    let due = asyncClock.now() - Duration.second
+    expectIO(IOErrorKind.TimedOut, 0, { =>
+        reader.read(Array<Byte>(1, repeat: 0), options: IOOptions(deadline: Some(due))).await()
+        ()
+    })
     require(writer.write(ByteView("q")).await() == 1, "write after the expired read")
     require(reader.read(Array<Byte>(1, repeat: 0)).await() == 1, "reader is usable after a timeout")
     writer.close().await()
     reader.close().await()
+
+    let (directReader, directWriter) = pipeDirect(1)
+    let directClock = (directReader.clock as SystemClock).getOrThrow()
+    require(refEq(directClock, (directWriter.clock as SystemClock).getOrThrow()),
+        "Direct endpoints do not share the pipe clock")
+    let directDue = directClock.now() - Duration.second
+    expectIO(IOErrorKind.TimedOut, 0, { =>
+        directWriter.write(ByteView("x"), options: IOOptions(deadline: Some(directDue)))
+        ()
+    })
+    require(directWriter.write(ByteView("y")) == 1 && directReader.readByte().getOrThrow() == 0x79,
+        "Direct timeout changed the pipe or held the write slot")
+    directWriter.close()
+    directReader.close()
 }
 
 /*
@@ -731,7 +657,6 @@ func expiredDeadline(): Unit {
 func runAll(): Unit {
     capacityValidation()
     backpressure()
-    directBackpressure()
     partialRoom()
     temporaryEmptiness()
     wrappedRead()
@@ -751,8 +676,6 @@ func runAll(): Unit {
     zeroConsumeAfterAbort()
     closingRejectsData()
     abortDuringClosing()
-    manualDeadline()
-    directOptions()
     crossTailPeek()
     consumeSlot()
     shutdownSlot()

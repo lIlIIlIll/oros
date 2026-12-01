@@ -19,16 +19,19 @@ import oros.time.*
 private class CountingAsyncReader <: AsyncReader {
     private let inner: AsyncReader
     private let afterRead: (Operation<Int64>) -> Unit
+    private let fixtureClock: Clock
     var calls: Int64 = 0
     var lastRequest: Int64 = -1
     var requestedTotal: Int64 = 0
 
-    init(inner: AsyncReader, afterRead!: (Operation<Int64>) -> Unit = { _ => () }) {
+    init(inner: AsyncReader, afterRead!: (Operation<Int64>) -> Unit = { _ => () },
+        clockOverride!: Option<Clock> = None) {
         this.inner = inner
         this.afterRead = afterRead
+        this.fixtureClock = clockOverride.getOrDefault({ => inner.clock })
     }
 
-    public prop clock: Clock { get() { inner.clock } }
+    public prop clock: Clock { get() { fixtureClock } }
 
     public func read(destination: Array<Byte>, options!: IOOptions = IOOptions()): Operation<Int64> {
         calls++
@@ -775,20 +778,21 @@ private func toolClockDomains(): Unit {
     require(rejected && source.position() == 0 && sink.length() == 0,
         "a foreign copy deadline changed endpoint state")
 
-    let asyncSource = AsyncBytesReader(ByteView("abc"))
-    let (pipeReader, pipeWriter) = pipeAsync(2, clock: clock)
+    let asyncSource = CountingAsyncReader(AsyncBytesReader(ByteView("abc")), clockOverride: Some(clock))
+    let (pipeReader, pipeWriter) = pipeAsync(2)
     try {
         rejected = false
         try {
             copyAsync(asyncSource, pipeWriter, options: IOOptions(deadline: Some(clock.now() + Duration.second)))
         } catch (_: IllegalArgumentException) { rejected = true }
-        require(rejected && asyncSource.position().await() == 0,
+        require(rejected && asyncSource.calls == 0,
             "a cross-domain async copy touched the source")
         require(pipeWriter.write(ByteView("k")).await() == 1,
             "a rejected cross-domain copy left the target slot held")
         let first = CountingAsyncReader(AsyncBytesReader(ByteView("a")))
         let nestedFirst = CountingAsyncReader(AsyncBytesReader(ByteView("b")))
-        let nested = AsyncChainReader<AsyncReader>([nestedFirst, pipeReader])
+        let foreignMember = CountingAsyncReader(pipeReader, clockOverride: Some(clock))
+        let nested = AsyncChainReader<AsyncReader>([nestedFirst, foreignMember])
         let limited = AsyncLimitedReader<AsyncReader>(nested, 2)
         let chain = AsyncChainReader<AsyncReader>([first, limited])
         let target = AsyncMemoryStream()
@@ -796,7 +800,8 @@ private func toolClockDomains(): Unit {
         try {
             copyAsync(chain, target, options: IOOptions(deadline: Some(first.clock.now() + Duration.second)))
         } catch (_: IllegalArgumentException) { rejected = true }
-        require(rejected && first.calls == 0 && nestedFirst.calls == 0 && target.length().await() == 0,
+        require(rejected && first.calls == 0 && nestedFirst.calls == 0 && foreignMember.calls == 0 &&
+            target.length().await() == 0,
             "nested cross-domain copy performed a transfer before synchronous rejection")
     } finally {
         pipeReader.abort().await()
