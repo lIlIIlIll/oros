@@ -13,6 +13,8 @@ import oros.time.{Clock, SystemClock}
 public class AsyncPipeReader <: AsyncBufferedRead & AsyncResource {
     private let state: PipeState
 
+    public prop clock: Clock { get() { state.clockSource() } }
+
     init(state: PipeState) { this.state = state }
 
     public func read(destination: Array<Byte>, options!: IOOptions = IOOptions()): Operation<Int64> {
@@ -36,6 +38,8 @@ public class AsyncPipeReader <: AsyncBufferedRead & AsyncResource {
 
 public class AsyncPipeWriter <: AsyncByteWriter & AsyncFlusher & AsyncWriteShutdown & AsyncResource {
     private let state: PipeState
+
+    public prop clock: Clock { get() { state.clockSource() } }
 
     init(state: PipeState) { this.state = state }
 
@@ -68,6 +72,8 @@ public class AsyncPipeWriter <: AsyncByteWriter & AsyncFlusher & AsyncWriteShutd
 public class DirectPipeReader <: DirectBufferedRead & DirectResource {
     private let state: PipeState
 
+    public prop clock: Clock { get() { state.clockSource() } }
+
     init(state: PipeState) { this.state = state }
 
     public func read(destination: Array<Byte>, options!: IOOptions = IOOptions()): Int64 {
@@ -89,6 +95,8 @@ public class DirectPipeReader <: DirectBufferedRead & DirectResource {
 
 public class DirectPipeWriter <: DirectByteWriter & DirectFlusher & DirectWriteShutdown & DirectResource {
     private let state: PipeState
+
+    public prop clock: Clock { get() { state.clockSource() } }
 
     init(state: PipeState) { this.state = state }
 

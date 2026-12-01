@@ -33,7 +33,7 @@ public class ByteQueue <: BufferedRead & ByteSource & ByteWriter {
     public func reserve(additional: Int64): Unit {
         if (additional < 0) { throw IllegalArgumentException("Negative reservation") }
         if (additional > Int64.Max - count) {
-            throw IllegalArgumentException("Reservation beyond the representable range")
+            throw IOException(IOErrorKind.LimitExceeded, "Reservation beyond the representable range")
         }
         ensure(count + additional)
     }
@@ -67,9 +67,13 @@ public class ByteQueue <: BufferedRead & ByteSource & ByteWriter {
     }
 
     public func consume(amount: Int64): Unit {
-        if (amount < 0 || amount > count) {
+        if (amount < 0 || amount > count || amount > storage.size - head) {
             throw IllegalArgumentException("Consume past the queued bytes")
         }
+        advance(amount)
+    }
+
+    private func advance(amount: Int64): Unit {
         if (amount == 0) { return }
         head = (head + amount) % storage.size
         count -= amount
@@ -79,7 +83,7 @@ public class ByteQueue <: BufferedRead & ByteSource & ByteWriter {
     public func readByte(): Option<Byte> {
         if (count == 0) { return None }
         let value = storage[head]
-        consume(1)
+        advance(1)
         Some(value)
     }
 
@@ -87,14 +91,14 @@ public class ByteQueue <: BufferedRead & ByteSource & ByteWriter {
         if (destination.size == 0) { return 0 }
         let amount = if (destination.size < count) { destination.size } else { count }
         for (i in 0..amount) { destination[i] = storage[(head + i) % storage.size] }
-        consume(amount)
+        advance(amount)
         amount
     }
 
     public func write(source: ByteView): Int64 {
         if (source.size == 0) { return 0 }
         if (source.size > Int64.Max - count) {
-            throw IllegalArgumentException("Queue length beyond the representable range")
+            throw IOException(IOErrorKind.LimitExceeded, "Queue length beyond the representable range")
         }
         ensure(count + source.size)
         var tail = (head + count) % storage.size
@@ -107,6 +111,9 @@ public class ByteQueue <: BufferedRead & ByteSource & ByteWriter {
     }
 
     public func writeByte(value: Byte) {
+        if (count == Int64.Max) {
+            throw IOException(IOErrorKind.LimitExceeded, "Queue length beyond the representable range")
+        }
         ensure(count + 1)
         let tail = (head + count) % storage.size
         storage[tail] = value

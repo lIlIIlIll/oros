@@ -81,10 +81,32 @@ public class CopyException <: IOException {
 public struct IOOptions {
     public let token: CancellationToken
     public let deadline: Option<MonotonicInstant>
+    private let parentStop: Option<StopContext>
 
     public init(token!: CancellationToken = CancellationToken.none, deadline!: Option<MonotonicInstant> = None) {
         this.token = token
         this.deadline = deadline
+        this.parentStop = None
+    }
+
+    private init(parent: IOOptions, stop: StopContext) {
+        this.token = parent.token
+        this.deadline = parent.deadline
+        this.parentStop = Some(stop)
+    }
+
+    func withParentStop(parent: StopContext): IOOptions {
+        IOOptions(this, parent)
+    }
+
+    func inheritedStop(): Option<StopContext> { parentStop }
+
+    func checkClock(clock: Clock): Unit {
+        if (let Some(due) <- deadline) {
+            if (!refEq(due.domain, clock.now().domain)) {
+                throw IllegalArgumentException("Deadline belongs to another clock domain")
+            }
+        }
     }
 }
 
@@ -142,20 +164,66 @@ public interface BufferedRead <: Reader {
  * Asynchronous byte capabilities. Same contract as the synchronous pair above,
  * but hot-started: the call returns a stable `Operation` instead of waiting.
  */
-public interface AsyncReader {
+public interface ClockedIO {
+    prop clock: Clock
+}
+
+public interface AsyncReader <: ClockedIO {
     func read(destination: Array<Byte>, options!: IOOptions): Operation<Int64>
 }
 
-public interface AsyncWriter {
+public interface AsyncWriter <: ClockedIO {
     func write(source: ByteView, options!: IOOptions): Operation<Int64>
 }
 
-public interface DirectReader {
+public interface DirectReader <: ClockedIO {
     func read(destination: Array<Byte>, options!: IOOptions): Int64
 }
 
-public interface DirectWriter {
+public interface DirectWriter <: ClockedIO {
     func write(source: ByteView, options!: IOOptions): Int64
+}
+
+public interface AsyncSeekable <: ClockedIO {
+    func position(options!: IOOptions): Operation<Int64>
+    func seek(from: SeekFrom, options!: IOOptions): Operation<Int64>
+}
+
+public interface DirectSeekable <: ClockedIO {
+    func position(options!: IOOptions): Int64
+    func seek(from: SeekFrom, options!: IOOptions): Int64
+}
+
+public interface AsyncSized <: ClockedIO {
+    func length(options!: IOOptions): Operation<Int64>
+}
+
+public interface DirectSized <: ClockedIO {
+    func length(options!: IOOptions): Int64
+}
+
+public interface AsyncResizable <: AsyncSized {
+    func setLength(length: Int64, options!: IOOptions): Operation<Unit>
+}
+
+public interface DirectResizable <: DirectSized {
+    func setLength(length: Int64, options!: IOOptions): Unit
+}
+
+public interface AsyncReaderAt <: ClockedIO {
+    func readAt(offset: Int64, destination: Array<Byte>, options!: IOOptions): Operation<Int64>
+}
+
+public interface DirectReaderAt <: ClockedIO {
+    func readAt(offset: Int64, destination: Array<Byte>, options!: IOOptions): Int64
+}
+
+public interface AsyncWriterAt <: ClockedIO {
+    func writeAt(offset: Int64, source: ByteView, options!: IOOptions): Operation<Int64>
+}
+
+public interface DirectWriterAt <: ClockedIO {
+    func writeAt(offset: Int64, source: ByteView, options!: IOOptions): Int64
 }
 
 /*
@@ -359,7 +427,7 @@ public class Operation<T> {
     private let project: Option<(Int64) -> T>
     private var result: Option<Completion> = None
     private var value: Option<T> = None
-    private var failure: Option<IOException> = None
+    private var failure: Option<Exception> = None
     private var stopAction: Option<(Int32) -> Unit>
     private let deadline: Option<MonotonicInstant>
     private let clock: Option<Clock>
@@ -390,6 +458,12 @@ public class Operation<T> {
         clock: Option<Clock>, beforeAllocation: Option<() -> Unit>): Operation<T> {
         if (let Some(check) <- beforeAllocation) { check() }
         Operation<T>(None, cancel, deadline, clock)
+    }
+
+    static func completed(value: T): Operation<T> {
+        let op = Operation<T>.reserveCarried(None, None, None, None)
+        op.finishValue(value)
+        op
     }
 
     public prop isCompleted: Bool {
@@ -462,7 +536,7 @@ public class Operation<T> {
         }
     }
 
-    func finishFailure(error: IOException): Unit {
+    func finishFailure(error: Exception): Unit {
         synchronized(gate) {
             failure = Some(error)
             stopAction = None

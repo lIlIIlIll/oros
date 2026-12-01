@@ -43,10 +43,10 @@ public class BytesReader <: BufferedRead & ByteSource & ReaderAt & Seekable & Si
     }
 
     public func read(destination: Array<Byte>): Int64 {
-        if (destination.size == 0) { return 0 }
-        let available = if (cursor >= source.size) { 0 } else { source.size - cursor }
+        if (destination.size == 0 || cursor >= source.size) { return 0 }
+        let available = source.size - cursor
         let count = if (destination.size < available) { destination.size } else { available }
-        for (i in 0..count) { destination[i] = source[cursor + i] }
+        source.slice(cursor, count).copyTo(destination)
         cursor += count
         count
     }
@@ -56,7 +56,7 @@ public class BytesReader <: BufferedRead & ByteSource & ReaderAt & Seekable & Si
         if (destination.size == 0 || offset >= source.size) { return 0 }
         let available = source.size - offset
         let count = if (destination.size < available) { destination.size } else { available }
-        for (i in 0..count) { destination[i] = source[offset + i] }
+        source.slice(offset, count).copyTo(destination)
         count
     }
 

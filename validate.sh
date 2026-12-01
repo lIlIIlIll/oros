@@ -56,7 +56,7 @@ fi
 printf 'scenario\tstatus\tlog\n' > "$work/scenarios.tsv"
 printf 'core-lifecycle-tests\tpass\tcore-tests.log\n' >> "$work/scenarios.tsv"
 failed=0
-for name in smoke stop-order unscoped credit-before-copy upstream scope-exit late-success failure-progress \
+for name in async-memory smoke stop-order unscoped credit-before-copy upstream scope-exit late-success failure-progress \
     foreign-unscoped three-observers delegated-seek timer-quiet \
     stop-seek close-results close-upgrade shared-slot shutdown-full credit-after-ack invalid-retired invalid-count \
     unsubscribe observer-isolation merged-wake disconnect bad-auth capabilities shutdown-final initial-position \

@@ -11,54 +11,50 @@ import std.sync.Monitor
  * synchronous ones but return a stable `Operation`; `consume` and `isClosed`
  * stay immediate because they are pure local state transitions.
  */
-public interface AsyncBufferedRead {
-    func read(destination: Array<Byte>, options!: IOOptions): Operation<Int64>
+public interface AsyncBufferedRead <: AsyncReader {
     func peek(options!: IOOptions): Operation<ByteView>
     func readByte(options!: IOOptions): Operation<Option<Byte>>
     func consume(count: Int64): Unit
 }
 
-public interface AsyncByteWriter {
-    func write(source: ByteView, options!: IOOptions): Operation<Int64>
+public interface AsyncByteWriter <: AsyncWriter {
     func writeByte(value: Byte, options!: IOOptions): Operation<Unit>
 }
 
-public interface AsyncFlusher {
+public interface AsyncFlusher <: ClockedIO {
     func flush(options!: IOOptions): Operation<Unit>
 }
 
-public interface AsyncWriteShutdown {
+public interface AsyncWriteShutdown <: ClockedIO {
     func shutdownWrite(options!: IOOptions): Operation<Unit>
 }
 
-public interface AsyncResource {
+public interface AsyncResource <: ClockedIO {
     func close(options!: IOOptions): Operation<Unit>
     func abort(): Operation<Unit>
     func isClosed(): Bool
 }
 
 /* Direct counterparts: same semantics, the caller's task waits inline. */
-public interface DirectBufferedRead {
-    func read(destination: Array<Byte>, options!: IOOptions): Int64
+public interface DirectBufferedRead <: DirectReader {
     func peek(options!: IOOptions): ByteView
     func readByte(options!: IOOptions): Option<Byte>
     func consume(count: Int64): Unit
 }
 
-public interface DirectByteWriter {
-    func write(source: ByteView, options!: IOOptions): Int64
+public interface DirectByteWriter <: DirectWriter {
     func writeByte(value: Byte, options!: IOOptions): Unit
 }
 
-public interface DirectFlusher {
+public interface DirectFlusher <: ClockedIO {
     func flush(options!: IOOptions): Unit
 }
 
-public interface DirectWriteShutdown {
+public interface DirectWriteShutdown <: ClockedIO {
     func shutdownWrite(options!: IOOptions): Unit
 }
 
-public interface DirectResource {
+public interface DirectResource <: ClockedIO {
     func close(options!: IOOptions): Unit
     func abort(): Unit
     func isClosed(): Bool
@@ -295,6 +291,8 @@ class PipeState {
         ring = Array<Byte>(capacity, repeat: 0)
         this.clock = clock
     }
+
+    func clockSource(): Clock { clock }
 
     /* ---- coordinator ---- */
 

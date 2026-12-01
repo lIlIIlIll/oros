@@ -237,6 +237,8 @@ public class ProviderEngine {
         FileViews(state)
     }
 
+    func clockSource(): Clock { clock }
+
     /*
      * Assembling a stream. The declared operations must match one stream
      * profile exactly: a missing direction, an extra bit such as `Seek`, or an
@@ -1183,8 +1185,11 @@ public struct FileViews {
     }
 }
 
-public class AsyncFile {
+public class AsyncFile <: AsyncReader & AsyncWriter & AsyncSeekable & AsyncSized & AsyncReaderAt &
+    AsyncWriterAt & AsyncResource & AsyncFlusher {
     private let state: FileState
+
+    public prop clock: Clock { get() { state.engine.clockSource() } }
 
     init(state: FileState) { this.state = state }
 
@@ -1241,8 +1246,11 @@ public class AsyncFile {
     public func isClosed(): Bool { state.engine.isClosed(state) }
 }
 
-public class DirectFile {
+public class DirectFile <: DirectReader & DirectWriter & DirectSeekable & DirectSized & DirectReaderAt &
+    DirectWriterAt & DirectResource & DirectFlusher {
     private let file: AsyncFile
+
+    public prop clock: Clock { get() { file.clock } }
 
     init(file: AsyncFile) { this.file = file }
 
@@ -1294,8 +1302,10 @@ public struct StreamViews {
     }
 }
 
-public class AsyncStream {
+public class AsyncStream <: AsyncResource {
     private let state: FileState
+
+    public prop clock: Clock { get() { state.engine.clockSource() } }
     public let reader: Option<AsyncReader>
     public let writer: Option<AsyncStreamWriter>
 
@@ -1326,8 +1336,10 @@ public class AsyncStream {
     public func isClosed(): Bool { state.engine.isClosed(state) }
 }
 
-public class DirectStream {
+public class DirectStream <: DirectResource {
     private let stream: AsyncStream
+
+    public prop clock: Clock { get() { state.engine.clockSource() } }
     private let state: FileState
     public let reader: Option<DirectReader>
     public let writer: Option<DirectStreamWriter>
@@ -1349,6 +1361,8 @@ public class DirectStream {
 class AsyncStreamReader <: AsyncReader {
     private let state: FileState
 
+    public prop clock: Clock { get() { state.engine.clockSource() } }
+
     init(state: FileState) { this.state = state }
 
     public func read(destination: Array<Byte>, options!: IOOptions = IOOptions()): Operation<Int64> {
@@ -1365,6 +1379,8 @@ class AsyncStreamReader <: AsyncReader {
  */
 class AsyncStreamWriterImpl <: AsyncStreamWriter {
     private let state: FileState
+
+    public prop clock: Clock { get() { state.engine.clockSource() } }
 
     init(state: FileState) { this.state = state }
 
@@ -1383,6 +1399,8 @@ class AsyncStreamWriterImpl <: AsyncStreamWriter {
 class DirectStreamReader <: DirectReader {
     private let state: FileState
 
+    public prop clock: Clock { get() { state.engine.clockSource() } }
+
     init(state: FileState) { this.state = state }
 
     public func read(destination: Array<Byte>, options!: IOOptions = IOOptions()): Int64 {
@@ -1395,6 +1413,8 @@ class DirectStreamReader <: DirectReader {
 
 class DirectStreamWriterImpl <: DirectStreamWriter {
     private let state: FileState
+
+    public prop clock: Clock { get() { state.engine.clockSource() } }
 
     init(state: FileState) { this.state = state }
 

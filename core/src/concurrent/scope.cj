@@ -131,6 +131,10 @@ public class TaskScope {
 
     public static func current(): Option<TaskScope> { installedScope.get() }
 
+    public prop isCancellationRequested: Bool {
+        get() { cancellation.token.isCancellationRequested }
+    }
+
     @When[!test]
     public func registerRetirement(onStop: () -> Unit): RetirementRegistration {
         synchronized(gate) {

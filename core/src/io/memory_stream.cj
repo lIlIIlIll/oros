@@ -109,7 +109,7 @@ public class MemoryStream <: Reader & Writer & ByteWriter & Seekable & Sized & R
         let available = used - cursor
         if (available <= 0) { return 0 }
         let count = if (destination.size < available) { destination.size } else { available }
-        for (i in 0..count) { destination[i] = bytes[cursor + i] }
+        ByteView(bytes).slice(cursor, count).copyTo(destination)
         cursor += count
         count
     }
@@ -119,15 +119,14 @@ public class MemoryStream <: Reader & Writer & ByteWriter & Seekable & Sized & R
         if (destination.size == 0 || offset >= used) { return 0 }
         let available = used - offset
         let count = if (destination.size < available) { destination.size } else { available }
-        for (i in 0..count) { destination[i] = bytes[offset + i] }
+        ByteView(bytes).slice(offset, count).copyTo(destination)
         count
     }
 
     /* Writes at the cursor, zero-filling any gap before it. */
     public func write(source: ByteView): Int64 {
         if (source.size == 0) { return 0 }
-        writeAtCursor(source)
-        cursor += source.size
+        cursor = writeAtOffset(cursor, source)
         source.size
     }
 
@@ -135,22 +134,15 @@ public class MemoryStream <: Reader & Writer & ByteWriter & Seekable & Sized & R
     public func writeAt(offset: Int64, source: ByteView): Int64 {
         if (offset < 0) { throw IllegalArgumentException("Negative write offset") }
         if (source.size == 0) { return 0 }
-        if (source.size > Int64.Max - offset) {
-            throw IOException(IOErrorKind.LimitExceeded, "Write endpoint beyond the representable range")
-        }
-        let saved = cursor
-        cursor = offset
-        try {
-            writeAtCursor(source)
-        } finally {
-            cursor = saved
-        }
+        writeAtOffset(offset, source)
         source.size
     }
 
-    public func writeByte(value: Byte) {
-        writeAtCursor(ByteView([value]))
-        cursor++
+    public func writeByte(value: Byte): Unit {
+        let end = prepareWrite(cursor, 1)
+        bytes[cursor] = value
+        if (end > used) { used = end }
+        cursor = end
     }
 
     /*
@@ -192,16 +184,22 @@ public class MemoryStream <: Reader & Writer & ByteWriter & Seekable & Sized & R
     /* Memory has no downstream, so there is nothing to hand over. */
     public func flush(): Unit {}
 
-    private func writeAtCursor(source: ByteView): Unit {
-        if (source.size > Int64.Max - cursor) {
+    private func writeAtOffset(offset: Int64, source: ByteView): Int64 {
+        let end = prepareWrite(offset, source.size)
+        source.copyTo(bytes, destinationOffset: offset)
+        if (end > used) { used = end }
+        end
+    }
+
+    private func prepareWrite(offset: Int64, size: Int64): Int64 {
+        if (size > Int64.Max - offset) {
             throw IOException(IOErrorKind.LimitExceeded, "Write endpoint beyond the representable range")
         }
-        let required = cursor + source.size
-        if (required > bytes.size) { grow(required) }
-        /* A hole between the stored end and the cursor becomes zeros. */
-        for (i in used..cursor) { bytes[i] = 0 }
-        for (i in 0..source.size) { bytes[cursor + i] = source[i] }
-        if (required > used) { used = required }
+        let end = offset + size
+        if (end > bytes.size) { grow(end) }
+        /* A hole between the stored end and the write offset becomes zeros. */
+        for (i in used..offset) { bytes[i] = 0 }
+        end
     }
 
     private func grow(required: Int64): Unit {
