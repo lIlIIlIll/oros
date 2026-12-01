@@ -82,6 +82,7 @@ class StopSession <: Releasable {
     private var scopePart: Option<RetirementRegistration> = None
     private var tokenPart: Option<CancellationRegistration> = None
     private var wakePart: Option<WakeToken> = None
+    private var parentPart: Option<(StopContext, RegistrationToken)> = None
 
     /*
      * Registers all available stop sources. A scope that already rejects
@@ -91,10 +92,12 @@ class StopSession <: Releasable {
         var scopeReg: Option<RetirementRegistration> = None
         var tokenReg: Option<CancellationRegistration> = None
         var wakeReg: Option<WakeToken> = None
+        var parentReg: Option<(StopContext, RegistrationToken)> = None
         try {
+            parentReg = watchParent(options, onStop)
             if (let Some(scope) <- TaskScope.current()) {
                 try {
-                    scopeReg = Some(scope.registerRetirement({ => onStop(IOErrorKind.Cancelled) }))
+                    scopeReg = Some(scope.registerIORetirement({ => onStop(IOErrorKind.Cancelled) }))
                 } catch (_: IllegalStateException) {
                     /* Draining: the host has already asked this task to stop. */
                     onStop(IOErrorKind.Cancelled)
@@ -105,12 +108,12 @@ class StopSession <: Releasable {
                 wakeReg = Some(clock.scheduleWake(due, { => onStop(IOErrorKind.TimedOut) }))
             }
         } catch (failure: Exception) {
-            drop(scopeReg, tokenReg, wakeReg)
+            drop(scopeReg, tokenReg, wakeReg, parent: parentReg)
             throw failure
         } catch (failure: Error) {
             /* An allocation or similar failure must not strand a registration:
              * the creator's drain would wait on it forever. */
-            drop(scopeReg, tokenReg, wakeReg)
+            drop(scopeReg, tokenReg, wakeReg, parent: parentReg)
             throw failure
         }
         let stored = synchronized(gate) {
@@ -120,10 +123,11 @@ class StopSession <: Releasable {
                 scopePart = scopeReg
                 tokenPart = tokenReg
                 wakePart = wakeReg
+                parentPart = parentReg
                 true
             }
         }
-        if (!stored) { drop(scopeReg, tokenReg, wakeReg) }
+        if (!stored) { drop(scopeReg, tokenReg, wakeReg, parent: parentReg) }
     }
 
     /*
@@ -135,7 +139,7 @@ class StopSession <: Releasable {
         var scopeReg: Option<RetirementRegistration> = None
         try {
             if (let Some(scope) <- TaskScope.current()) {
-                scopeReg = Some(scope.registerRetirement(onStop))
+                scopeReg = Some(scope.registerIORetirement(onStop))
             }
         } catch (_: IllegalStateException) {
             /* Nothing can join a draining scope; the caller decides what to do. */
@@ -164,16 +168,18 @@ class StopSession <: Releasable {
     func watch(clock: Clock, options: IOOptions, onStop: (Int32) -> Unit): Unit {
         var tokenReg: Option<CancellationRegistration> = None
         var wakeReg: Option<WakeToken> = None
+        var parentReg: Option<(StopContext, RegistrationToken)> = None
         try {
+            parentReg = watchParent(options, onStop, closing: true)
             tokenReg = Some(options.token.subscribe({ => onStop(IOErrorKind.Cancelled) }))
             if (let Some(due) <- options.deadline) {
                 wakeReg = Some(clock.scheduleWake(due, { => onStop(IOErrorKind.TimedOut) }))
             }
         } catch (failure: Exception) {
-            drop(Option<RetirementRegistration>.None, tokenReg, wakeReg)
+            drop(None, tokenReg, wakeReg, parent: parentReg)
             throw failure
         } catch (failure: Error) {
-            drop(Option<RetirementRegistration>.None, tokenReg, wakeReg)
+            drop(None, tokenReg, wakeReg, parent: parentReg)
             throw failure
         }
         let retiredNow = synchronized(gate) {
@@ -182,11 +188,12 @@ class StopSession <: Releasable {
             } else {
                 tokenPart = tokenReg
                 wakePart = wakeReg
+                parentPart = parentReg
                 false
             }
         }
         /* A concurrent release already ran, so these parts are ours to drop. */
-        if (retiredNow) { drop(Option<RetirementRegistration>.None, tokenReg, wakeReg) }
+        if (retiredNow) { drop(None, tokenReg, wakeReg, parent: parentReg) }
     }
 
     /* Cancels the wake first: it may be waiting for a callback of its own. */
@@ -194,21 +201,46 @@ class StopSession <: Releasable {
         let parts = synchronized(gate) {
             if (retired) { return }
             retired = true
-            let saved = (wakePart, tokenPart, scopePart)
+            let saved = (wakePart, tokenPart, scopePart, parentPart)
             wakePart = None
             tokenPart = None
             scopePart = None
+            parentPart = None
             saved
         }
-        let (wake, token, scope) = parts
-        drop(scope, token, wake)
+        let (wake, token, scope, parent) = parts
+        drop(scope, token, wake, parent: parent)
     }
 
     private func drop(scope: Option<RetirementRegistration>, token: Option<CancellationRegistration>,
-        wake: Option<WakeToken>): Unit {
+        wake: Option<WakeToken>, parent!: Option<(StopContext, RegistrationToken)> = None): Unit {
+        if (let Some((context, token)) <- parent) { context.unregister(token) }
         if (let Some(alarm) <- wake) { alarm.cancelWake() }
         if (let Some(registration) <- token) { registration.unsubscribe() }
         if (let Some(registration) <- scope) { registration.retired() }
+    }
+
+    private func watchParent(options: IOOptions, onStop: (Int32) -> Unit,
+        closing!: Bool = false): Option<(StopContext, RegistrationToken)> {
+        if (let Some(context) <- options.inheritedStop()) {
+            return Some((context, context.register({ =>
+                let kind = options.inheritedKind(ignoreNoDrain: closing)
+                if (kind != 0) { onStop(kind) }
+            })))
+        }
+        None
+    }
+
+    func parentKind(): Int32 {
+        let link = synchronized(gate) { parentPart }
+        if (let Some((context, _)) <- link) { return inheritedStopKind(context) }
+        0
+    }
+
+    func parentState(): Option<StopState> {
+        let link = synchronized(gate) { parentPart }
+        if (let Some((context, _)) <- link) { return Some(context.state()) }
+        None
     }
 }
 
@@ -250,6 +282,7 @@ class Terminal {
     var aborting = false
     let waiters = ArrayList<CloseWaiter>()
     var session: Option<StopSession> = None
+    var joined: Option<ArrayList<StopContext>> = None
 }
 
 /*
@@ -371,7 +404,9 @@ class PipeState {
     }
 
     /* Stop class for a request that is about to be accepted, else 0. */
-    private func admissionStop(options: IOOptions): Int32 {
+    private func admissionStop(options: IOOptions, closing!: Bool = false): Int32 {
+        let inherited = options.inheritedKind(ignoreNoDrain: closing)
+        if (inherited != 0) { return inherited }
         if (options.token.isCancellationRequested) { return IOErrorKind.Cancelled }
         if (let Some(due) <- options.deadline) {
             if (due - clock.now() <= Duration.Zero) { return IOErrorKind.TimedOut }
@@ -465,6 +500,7 @@ class PipeState {
     /* Settles the active read if it can progress; true when state changed. */
     private func progressReadLocked(settled: ArrayList<Releasable>): Bool {
         if (let Some(request) <- pendingRead) {
+            if (request.stopped == 0) { request.stopped = request.session.getOrThrow().parentKind() }
             if (request.stopped != 0) {
                 pendingRead = None
                 request.markSettled()
@@ -654,6 +690,7 @@ class PipeState {
 
     private func progressWriteLocked(settled: ArrayList<Releasable>): Bool {
         if (let Some(request) <- pendingWrite) {
+            if (request.stopped == 0) { request.stopped = request.session.getOrThrow().parentKind() }
             if (request.stopped != 0) {
                 pendingWrite = None
                 request.markSettled()
@@ -841,9 +878,8 @@ class PipeState {
         }
         let op = try {
             Operation<Unit>.reserveCarried(
-                if (fromAbort) { None } else { Some({ kind => hub.stop(kind) }) },
-                if (fromAbort) { Option<MonotonicInstant>.None } else { options.deadline },
-                if (fromAbort) { Option<Clock>.None } else { Some(clock) }, None)
+                if (fromAbort) { None } else { Some({ kind => stopSharedClose(term, kind) }) },
+                None, None, None)
         } catch (failure: Exception) {
             session.release()
             throw failure
@@ -852,29 +888,31 @@ class PipeState {
             throw failure
         }
         var role: Int32 = 0  /* 0 = owner, 1 = joined, 2 = already closed */
-        synchronized(gate) {
+        var abortView = fromAbort
+        try { synchronized(gate) {
             if (term.state == 2) {
                 role = 2
             } else if (term.state == 0) {
+                abortView = fromAbort || options.inheritedAbort()
                 /*
                  * Arm the stop latch before the state change becomes visible to
                  * the coordinator, so a stop that arrived during registration is
                  * replayed while this operation is still pending.
                  */
-                if (!fromAbort) { hub.install({ kind => latchTerminal(term, kind) }) }
+                if (!abortView) { hub.install({ kind => latchTerminal(term, kind) }) }
                 term.state = 1
-                term.aborting = fromAbort
+                term.aborting = abortView
                 term.session = Some(session)
                 /* A closing call that cannot drain still completes the release. */
-                if (!fromAbort) {
+                if (!abortView) {
                     /* Only the owner's own options can refuse its drain. */
-                    let entryStop = admissionStop(options)
+                    let entryStop = admissionStop(options, closing: true)
                     if (entryStop != 0 && term.stop == 0) { term.stop = entryStop }
                 }
                 if (refEq(term, readTerm)) {
                     readAbandoned = true
                     discardQueueLocked()
-                } else if (!fromAbort) {
+                } else if (!abortView) {
                     /* A close requests the in-flight write with Closed. */
                     if (let Some(request) <- pendingWrite) {
                         if (request.stopped == 0) { request.stopped = IOErrorKind.Closed }
@@ -882,21 +920,38 @@ class PipeState {
                 }
             } else {
                 role = 1
-                if (fromAbort) {
+                refreshTerminalParentsLocked(term)
+                if (fromAbort || options.inheritedAbort()) {
+                    abortView = true
                     if (!term.aborting) {
                         /* Upgrading a live close: this abort is what stopped it. */
                         term.aborting = true
-                        if (term.stop == 0) { term.stop = IOErrorKind.Cancelled }
+                        if (term.stop == 0) {
+                            let inherited = options.inheritedKind(ignoreNoDrain: true)
+                            term.stop = if (inherited == 0) { IOErrorKind.Cancelled } else { inherited }
+                        }
                     }
                     /* A repeated abort only joins; it never invents a reason. */
+                } else if (term.aborting) {
+                    abortView = true
+                } else {
+                    let kind = options.inheritedKind(ignoreNoDrain: true)
+                    if (term.stop == 0 && kind != 0) { term.stop = kind }
+                    joinParentClose(term, options)
                 }
             }
             if (role != 2) {
-                if (fromAbort) { abnormalEndLocked(term) }
-                term.waiters.add(CloseWaiter(op, fromAbort))
+                if (term.aborting) { abnormalEndLocked(term) }
+                term.waiters.add(CloseWaiter(op, abortView))
                 bumpAndNotify()
                 ensureCoordinator()
             }
+        } } catch (failure: Exception) {
+            session.release()
+            throw failure
+        } catch (failure: Error) {
+            session.release()
+            throw failure
         }
         if (!accepted) {
             /*
@@ -907,11 +962,28 @@ class PipeState {
             driveInline(term)
         }
         if (role != 0) {
-            /* Joining or closed work hands its own registration back at once. */
             session.release()
             if (role == 2) { op.finishValue(()) }
         }
         op
+    }
+
+    private func joinParentClose(term: Terminal, options: IOOptions): Unit {
+        if (let Some(parent) <- options.inheritedStop()) {
+            /* No drain to wake. Retain the owner snapshot until the arbiter
+             * publishes the shared close; never replace its public options. */
+            if (term.joined.isNone()) { term.joined = Some(ArrayList<StopContext>()) }
+            term.joined.getOrThrow().add(parent)
+        }
+    }
+
+    private func stopSharedClose(term: Terminal, kind: Int32): Unit {
+        synchronized(gate) {
+            if (term.state == 1 && !term.aborting && term.stop == 0) {
+                term.stop = kind
+                bumpAndNotify()
+            }
+        }
     }
 
     /*
@@ -995,6 +1067,7 @@ class PipeState {
     private func progressTerminalsLocked(settled: ArrayList<Releasable>): Bool {
         var moved = false
         if (readTerm.state == 1 && pendingRead.isNone() && readTerm.waiters.size > 0) {
+            refreshTerminalParentsLocked(readTerm)
             readTerm.state = 2
             for (waiter in readTerm.waiters) { waiter.settle(readTerm.stop, "Reader") }
             readTerm.waiters.clear()
@@ -1002,9 +1075,12 @@ class PipeState {
                 readTerm.session = None
                 settled.add(session)
             }
+            readTerm.joined = None
             moved = true
         }
         if (writeTerm.state == 1 && pendingWrite.isNone() && writeTerm.waiters.size > 0) {
+            refreshTerminalParentsLocked(writeTerm)
+            if (writeTerm.aborting) { abnormalEndLocked(writeTerm) }
             /* Commit the normal peer end unless an abort already did. */
             if (writeEnd == 0) { writeEnd = 1 }
             writeTerm.state = 2
@@ -1014,9 +1090,30 @@ class PipeState {
                 writeTerm.session = None
                 settled.add(session)
             }
+            writeTerm.joined = None
             moved = true
         }
         moved
+    }
+
+    private func refreshTerminalParentsLocked(term: Terminal): Unit {
+        if (term.aborting) { return }
+        if (let Some(session) <- term.session) {
+            if (let Some(state) <- session.parentState()) { sampleTerminalParentLocked(term, state) }
+        }
+        if (let Some(links) <- term.joined) {
+            for (link in links) { sampleTerminalParentLocked(term, link.state()) }
+        }
+    }
+
+    private func sampleTerminalParentLocked(term: Terminal, state: StopState): Unit {
+        if (term.stop == 0) {
+            if (let Some(kind) <- state.kind) { term.stop = kind }
+        }
+        if (let Some(TerminationMode.Abort) <- state.termination) {
+            term.aborting = true
+            if (term.stop == 0) { term.stop = IOErrorKind.Cancelled }
+        }
     }
 
     /* ---- endpoint visibility ---- */

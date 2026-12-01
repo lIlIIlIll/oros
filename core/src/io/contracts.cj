@@ -101,13 +101,41 @@ public struct IOOptions {
 
     func inheritedStop(): Option<StopContext> { parentStop }
 
+    func inheritedKind(ignoreNoDrain!: Bool = false): Int32 {
+        if (let Some(parent) <- parentStop) { return inheritedStopKind(parent, ignoreNoDrain: ignoreNoDrain) }
+        0
+    }
+
+    func inheritedNoDrain(): Bool {
+        if (let Some(parent) <- parentStop) { return parent.state().forbidsDrain }
+        false
+    }
+
+    func inheritedAbort(): Bool {
+        if (let Some(parent) <- parentStop) { return isAbortStop(parent) }
+        false
+    }
+
     func checkClock(clock: Clock): Unit {
         if (let Some(due) <- deadline) {
             if (!refEq(due.domain, clock.now().domain)) {
                 throw IllegalArgumentException("Deadline belongs to another clock domain")
             }
+            if (let Some(chain) <- (clock as ChainClock)) { chain.checkMembers(this) }
         }
     }
+}
+
+func inheritedStopKind(parent: StopContext, ignoreNoDrain!: Bool = false): Int32 {
+    let state = parent.state()
+    if (let Some(kind) <- state.kind) { return kind }
+    if (!ignoreNoDrain && state.forbidsDrain) { return IOErrorKind.Closed }
+    0
+}
+
+func isAbortStop(context: StopContext): Bool {
+    if (let Some(TerminationMode.Abort) <- context.state().termination) { return true }
+    false
 }
 
 public enum SeekFrom {
@@ -428,6 +456,7 @@ public class Operation<T> {
     private var result: Option<Completion> = None
     private var value: Option<T> = None
     private var failure: Option<Exception> = None
+    private var programError: Option<Error> = None
     private var stopAction: Option<(Int32) -> Unit>
     private let deadline: Option<MonotonicInstant>
     private let clock: Option<Clock>
@@ -468,7 +497,7 @@ public class Operation<T> {
 
     public prop isCompleted: Bool {
         get() {
-            synchronized(gate) { result.isSome() || value.isSome() || failure.isSome() }
+            synchronized(gate) { completedLocked() }
         }
     }
 
@@ -483,12 +512,12 @@ public class Operation<T> {
          * A settled one stays observable from anywhere, which is what lets an
          * abandoned handle be awaited after completion.
          */
-        let settled = synchronized(gate) { result.isSome() || value.isSome() || failure.isSome() }
+        let settled = synchronized(gate) { completedLocked() }
         if (!settled) { requireIOScope() }
         while (true) {
             var timedOut = false
             synchronized(gate) {
-                while (result.isNone() && value.isNone() && failure.isNone()) {
+                while (!completedLocked()) {
                     match (deadline) {
                         case Some(due) =>
                             let left = due - clock.getOrThrow().now()
@@ -506,11 +535,13 @@ public class Operation<T> {
                 let action = synchronized(gate) { stopAction }
                 if (let Some(stop) <- action) { stop(IOErrorKind.TimedOut) }
                 synchronized(gate) {
-                    while (result.isNone() && value.isNone() && failure.isNone()) { gate.wait() }
+                    while (!completedLocked()) { gate.wait() }
                 }
             }
             let error = synchronized(gate) { failure }
             if (let Some(e) <- error) { throw e }
+            let fatal = synchronized(gate) { programError }
+            if (let Some(e) <- fatal) { throw e }
             let carried = synchronized(gate) { value }
             if (let Some(v) <- carried) { return v }
             let completion = synchronized(gate) { result }
@@ -539,6 +570,18 @@ public class Operation<T> {
     func finishFailure(error: Exception): Unit {
         synchronized(gate) {
             failure = Some(error)
+            stopAction = None
+            gate.notifyAll()
+        }
+    }
+
+    private func completedLocked(): Bool {
+        result.isSome() || value.isSome() || failure.isSome() || programError.isSome()
+    }
+
+    func finishError(error: Error): Unit {
+        synchronized(gate) {
+            programError = Some(error)
             stopAction = None
             gate.notifyAll()
         }
@@ -668,12 +711,22 @@ class StopNotifier {
      * under the caller's arbitration lock; delivery happens after it is
      * released, because a provider callback may re-enter the engine.
      */
-    func commit(kind: Int32): StopDelivery {
+    func commit(kind: Int32, abort!: Bool = false): StopDelivery {
         synchronized(gate) {
+            if (abort) { termination = Some(TerminationMode.Abort) }
             if (latched == 0) { latched = kind }
             forbids = true
             activeDeliveries++
             StopDelivery(first, last)
+        }
+    }
+
+    func prohibitDrain(): Option<StopDelivery> {
+        synchronized(gate) {
+            if (forbids) { return None }
+            forbids = true
+            activeDeliveries++
+            Some(StopDelivery(first, last))
         }
     }
 
@@ -695,15 +748,20 @@ class StopNotifier {
     func register(action: () -> Unit): RegistrationToken {
         let entry = StopEntry(action)
         let node = StopNode(entry)
+        let registration = RegistrationToken({ => detach(entry) })
         var alreadyStopped = false
         synchronized(gate) {
             if (let Some(tail) <- last) { tail.next = Some(node) } else { first = Some(node) }
             last = Some(node)
-            alreadyStopped = latched != 0
+            alreadyStopped = latched != 0 || forbids
         }
         /* A stop that is already latched is delivered before returning. */
-        if (alreadyStopped) { entry.deliver() }
-        RegistrationToken({ => detach(entry) })
+        if (alreadyStopped) {
+            var delivered = false
+            try { entry.deliver(); delivered = true }
+            finally { if (!delivered) { detach(entry) } }
+        }
+        registration
     }
 
     private func detach(entry: StopEntry): Unit {
@@ -800,6 +858,11 @@ public class Admission {
     var sealed: Option<Completion> = None
     var tokenRegistration: Option<CancellationRegistration> = None
     var scopeRegistration: Option<RetirementRegistration> = None
+    var parentStop: Option<StopContext> = None
+    var parentRegistration: Option<RegistrationToken> = None
+    var closingParents: Option<ArrayList<(StopContext, RegistrationToken)>> = None
+    var parentOffer: Option<(CompositeCall, InheritedStopOffer)> = None
+    var earlyStop = false
     var wake: Option<WakeToken> = None
     let terminal: Bool
     let payloadLimit: Int64

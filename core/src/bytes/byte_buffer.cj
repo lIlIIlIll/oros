@@ -102,6 +102,14 @@ public class ByteBuffer {
     /* Independent copy of the stored bytes. */
     public func toArray(): Array<Byte> { view().toArray() }
 
+    /* Move the live range to a new owner without compacting or cloning it. */
+    protected func takeArray(): Array<Byte> {
+        let result = storage.slice(begin, length)
+        storage = Array<Byte>()
+        clear()
+        result
+    }
+
     /*
      * Ensures room for `required` stored bytes. Compaction reuses a consumed
      * prefix only when that avoids growth; growing copies the live range into a

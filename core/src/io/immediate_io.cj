@@ -32,11 +32,8 @@ class ImmediateSlot {
     }
 
     private func admitAndRun<T>(options: IOOptions, action: () -> T): T {
-        if (let Some(parent) <- options.inheritedStop()) {
-            let stop = parent.state()
-            if (let Some(kind) <- stop.kind) { throw IOException(kind, 0) }
-            if (stop.forbidsDrain) { throw IOException(IOErrorKind.Closed, 0) }
-        }
+        let inherited = options.inheritedKind()
+        if (inherited != 0) { throw IOException(inherited, 0) }
         if (options.token.isCancellationRequested) { throw IOException(IOErrorKind.Cancelled, 0) }
         if (let Some(scope) <- TaskScope.current()) {
             if (scope.isCancellationRequested) { throw IOException(IOErrorKind.Cancelled, 0) }

@@ -116,6 +116,7 @@ public class CancellationSource {
 }
 
 let installedScope = ThreadLocal<TaskScope>()
+let continuationScope = ThreadLocal<Bool>()
 let scopeSequence = AtomicInt64(0)
 
 public class TaskScope {
@@ -135,10 +136,17 @@ public class TaskScope {
         get() { cancellation.token.isCancellationRequested }
     }
 
-    @When[!test]
     public func registerRetirement(onStop: () -> Unit): RetirementRegistration {
+        register(onStop, false)
+    }
+
+    protected func registerIORetirement(onStop: () -> Unit): RetirementRegistration {
+        register(onStop, true)
+    }
+
+    private func register(onStop: () -> Unit, continuationAllowed: Bool): RetirementRegistration {
         synchronized(gate) {
-            if (draining || installedScope.get().isNone() || !refEq(installedScope.get().getOrThrow(), this)) {
+            if (!canRegisterHere(continuationAllowed)) {
                 throw IllegalStateException("Scope registration requires its active owner task")
             }
             remaining++
@@ -146,6 +154,7 @@ public class TaskScope {
         var result: Option<RetirementRegistration> = None
         var stop: Option<CancellationRegistration> = None
         try {
+            checkRetirementRegistration()
             let subscriber = cancellation.token.subscribe(onStop)
             stop = Some(subscriber)
             result = Some(RetirementRegistration(this, subscriber))
@@ -159,33 +168,17 @@ public class TaskScope {
     }
 
     @When[test]
-    public func registerRetirement(onStop: () -> Unit): RetirementRegistration {
-        synchronized(gate) {
-            if (draining || installedScope.get().isNone() || !refEq(installedScope.get().getOrThrow(), this)) {
-                throw IllegalStateException("Scope registration requires its active owner task")
-            }
-            remaining++
+    private func checkRetirementRegistration(): Unit {
+        let injected = synchronized(gate) {
+            let failure = nextRegistrationError
+            nextRegistrationError = None
+            failure
         }
-        var result: Option<RetirementRegistration> = None
-        var stop: Option<CancellationRegistration> = None
-        try {
-            let injected = synchronized(gate) {
-                let failure = nextRegistrationError
-                nextRegistrationError = None
-                failure
-            }
-            if (let Some(error) <- injected) { throw error }
-            let subscriber = cancellation.token.subscribe(onStop)
-            stop = Some(subscriber)
-            result = Some(RetirementRegistration(this, subscriber))
-            result.getOrThrow()
-        } finally {
-            if (result.isNone()) {
-                if (let Some(subscriber) <- stop) { subscriber.unsubscribe() }
-                unregistered()
-            }
-        }
+        if (let Some(error) <- injected) { throw error }
     }
+
+    @When[!test]
+    private func checkRetirementRegistration(): Unit { () }
 
     @When[test]
     public func failNextRetirementRegistrationForTest(error: Error): Unit {
@@ -195,6 +188,36 @@ public class TaskScope {
             }
             nextRegistrationError = Some(error)
         }
+    }
+
+    private func canRegisterHere(continuationAllowed: Bool): Bool {
+        if (let Some(current) <- installedScope.get()) {
+            return refEq(current, this) && (!draining ||
+                (continuationAllowed && remaining != 0 && continuationScope.get().getOrDefault({ => false })))
+        }
+        false
+    }
+
+    /*
+     * Only an already registered composition may dispatch a continuation.
+     * Its parent registration pins the original owner during draining; each
+     * nested request still creates its own retirement entry on that owner.
+     */
+    protected func continueIO(body: () -> Unit): Unit {
+        if (let Some(current) <- installedScope.get()) {
+            if (!refEq(current, this)) { throw IllegalStateException("Foreign continuation owner") }
+        } else {
+            throw IllegalStateException("Missing continuation owner")
+        }
+        spawn {
+            installedScope.set(Some(this))
+            continuationScope.set(Some(true))
+            try { body() } finally {
+                continuationScope.set(None)
+                installedScope.set(None)
+            }
+        }
+        ()
     }
 
 

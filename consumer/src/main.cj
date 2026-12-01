@@ -809,6 +809,26 @@ main(args: Array<String>): Int64 {
         println("PASS ${scenario}")
         return 0
     }
+    if (scenario == "async-composition") {
+        asyncComposition(args[1])
+        println("PASS ${scenario}")
+        return 0
+    }
+    if (scenario == "async-text") {
+        asyncText()
+        println("PASS ${scenario}")
+        return 0
+    }
+    if (scenario == "async-buffers") {
+        asyncBuffers()
+        println("PASS ${scenario}")
+        return 0
+    }
+    if (scenario == "async-tools") {
+        asyncTools()
+        println("PASS ${scenario}")
+        return 0
+    }
     if (scenario == "ne12-init") {
         ne12InitStop()
         println("PASS ${scenario}")

@@ -503,12 +503,12 @@ public class ProviderEngine {
             failure
         }
         if (let Some(error) <- injected) { throw error }
-        current.registerRetirement(onStop)
+        current.registerIORetirement(onStop)
     }
 
     @When[!test]
     private func registerScopeRetirement(current: TaskScope, onStop: () -> Unit): RetirementRegistration {
-        current.registerRetirement(onStop)
+        current.registerIORetirement(onStop)
     }
 
     private func newTerminalSequence(): Int64 {
@@ -524,7 +524,9 @@ public class ProviderEngine {
         var targets: Option<StopDelivery> = None
         synchronized(gate) {
             if (a.settling || a.published || a.decided.isSome() || (a.terminal && a.resource.aborting)) { return }
-            if (let Some(authority) <- a.authority) {
+            if (a.earlyStop) {
+                a.earlyStop = false
+            } else if (let Some(authority) <- a.authority) {
                 if (!authority.offerStop(why)) { return }
             } else if (a.stops != 0 && !(a.admitting && why == IOErrorKind.Cancelled)) {
                 return
@@ -541,9 +543,35 @@ public class ProviderEngine {
         if (let Some(entries) <- targets) { a.stopNotifier.deliver(entries) }
     }
 
+    /* The parent's first stop must compete at tryClaim before the parent
+     * publishes that stop. Keep callbacks outside this fast path. */
+    private func offerInheritedStop(a: Admission, why: Int32): Unit {
+        synchronized(gate) {
+            if (a.settling || a.published || a.decided.isSome() || a.stops != 0) { return }
+            if (let Some(authority) <- a.authority) {
+                if (!authority.offerStop(why)) { return }
+            }
+            a.stops = why
+            a.earlyStop = true
+        }
+    }
+
     private func register(a: Admission, current: TaskScope, options: IOOptions, aborting!: Bool = false): Unit {
         a.scopeRegistration = Some(registerScopeRetirement(current, { => if (!aborting) { requestStop(a, IOErrorKind.Cancelled) } }))
         if (aborting) { return }
+        if (let Some(parent) <- options.inheritedStop()) {
+            a.parentStop = Some(parent)
+            if (!a.terminal) {
+                if (let Some(owner) <- (parent as CompositeCall)) {
+                    let offer = InheritedStopOffer({ kind => offerInheritedStop(a, kind) })
+                    a.parentOffer = Some((owner, offer))
+                    owner.addOffer(offer)
+                }
+            }
+            a.parentRegistration = Some(parent.register({ =>
+                carryParentStop(a, parent)
+            }))
+        }
         a.tokenRegistration = Some(options.token.subscribe({ => requestStop(a, IOErrorKind.Cancelled) }))
         if (let Some(deadline) <- options.deadline) {
             if (deadline - clock.now() <= Duration.Zero) { requestStop(a, IOErrorKind.TimedOut) }
@@ -551,7 +579,56 @@ public class ProviderEngine {
         }
     }
 
+    private func carryParentStop(a: Admission, parent: StopContext): Unit {
+        let state = parent.state()
+        if (let Some(kind) <- state.kind) { requestStop(a, kind); return }
+        if (!state.forbidsDrain) { return }
+        if (!a.terminal) { requestStop(a, IOErrorKind.Closed); return }
+        let delivery = synchronized(gate) {
+            if (a.settling || a.published || a.resource.aborting) { return }
+            a.forbidsDrain = true
+            a.stopNotifier.prohibitDrain()
+        }
+        if (let Some(entries) <- delivery) { a.stopNotifier.deliver(entries) }
+    }
+
+    private func refreshParentStop(a: Admission): Unit {
+        if (let Some(parent) <- a.parentStop) { carryParentStop(a, parent) }
+    }
+
+    private func joinParentStop(a: Admission, options: IOOptions): Unit {
+        if (let Some(parent) <- options.inheritedStop()) {
+            let registration = parent.register({ => carryParentStop(a, parent) })
+            var accepted = false
+            try {
+                synchronized(gate) {
+                    if (!a.settling && !a.published && !a.resource.aborting) {
+                        if (a.closingParents.isNone()) {
+                            a.closingParents = Some(ArrayList<(StopContext, RegistrationToken)>())
+                        }
+                        a.closingParents.getOrThrow().add((parent, registration))
+                        accepted = true
+                    }
+                }
+            } finally {
+                if (!accepted) { parent.unregister(registration) }
+            }
+        }
+    }
+
     private func cancelSources(a: Admission): Unit {
+        if (let Some(parent) <- a.parentStop) {
+            if (let Some(registration) <- a.parentRegistration) { parent.unregister(registration) }
+            a.parentRegistration = None
+        }
+        if (let Some((owner, offer)) <- a.parentOffer) {
+            owner.removeOffer(offer)
+            a.parentOffer = None
+        }
+        if (let Some(parents) <- a.closingParents) {
+            for ((parent, registration) in parents) { parent.unregister(registration) }
+            a.closingParents = None
+        }
         if (let Some(token) <- a.tokenRegistration) { token.unsubscribe(); a.tokenRegistration = None }
         if (let Some(wake) <- a.wake) { wake.cancelWake(); a.wake = None }
     }
@@ -642,6 +719,7 @@ public class ProviderEngine {
         cell[0] = Some(a)
         let reason = try {
             register(a, current, options)
+            refreshParentStop(a)
             synchronized(gate) {
                 let refusal = ordinaryRefusal(s, slot, false)
                 let rejection = if (refusal != 0) { refusal } else { a.stops }
@@ -771,6 +849,7 @@ public class ProviderEngine {
     }
 
     func delegate(a: Admission, authority: RequestAuthority): Unit {
+        refreshParentStop(a)
         synchronized(gate) {
             if (a.published || a.settling || a.delegated || a.terminal || a.decided.isSome()) {
                 faulted = true
@@ -783,6 +862,7 @@ public class ProviderEngine {
     }
 
     func decideBeforeDelegation(a: Admission, candidate: Completion): Completion {
+        refreshParentStop(a)
         synchronized(gate) {
             if (a.published || a.settling || a.delegated || a.terminal || a.decided.isSome()) {
                 faulted = true
@@ -973,13 +1053,18 @@ public class ProviderEngine {
          * An engine-driven close has no caller context to inherit. */
         let callerSuspendable = if (internalClose) { false } else { suspendsHere() }
         let entryStop = admissionStopOf(options)
+        let noDrain = aborting || entryStop != 0 || options.inheritedNoDrain()
         var pendingUpgrade: Option<Admission> = None
+        var pendingParent: Option<Admission> = None
         let op = synchronized(gate) {
             if (s.closed) { return settledSuccess }
             if (s.closing) {
                 if (aborting && !internalClose && !s.aborting) {
                     let a = s.terminal.getOrThrow()
                     if (!a.settling) { pendingUpgrade = Some(a) }
+                } else if (!aborting && !s.aborting && options.inheritedStop().isSome()) {
+                    let a = s.terminal.getOrThrow()
+                    if (!a.settling) { pendingParent = Some(a) }
                 }
                 if (s.aborting || aborting) { s.abortOp.getOrThrow() } else { s.closeOp.getOrThrow() }
             } else {
@@ -997,9 +1082,8 @@ public class ProviderEngine {
                  * A canonical abort never drains, and a close whose own options are
                  * already stopped must not drain either — but it still releases.
                  */
-                a.forbidsDrain = aborting || entryStop != 0
-                a.stopNotifier.configure(if (aborting) { TerminationMode.Abort } else { TerminationMode.Close },
-                    aborting || entryStop != 0)
+                a.forbidsDrain = noDrain
+                a.stopNotifier.configure(if (aborting) { TerminationMode.Abort } else { TerminationMode.Close }, noDrain)
                 cell[0] = Some(a)
                 s.closing = true
                 s.aborting = aborting
@@ -1017,6 +1101,7 @@ public class ProviderEngine {
              */
             upgradeTerminal(a)
         }
+        if (let Some(a) <- pendingParent) { joinParentStop(a, options) }
         /*
          * Joining an in-flight terminal has no admission of its own: the abort
          * only escalates the existing close, which is already registered.
@@ -1061,6 +1146,8 @@ public class ProviderEngine {
 
     /* Stop class implied by the caller's own options at entry, else 0. */
     private func admissionStopOf(options: IOOptions): Int32 {
+        let inherited = options.inheritedKind(ignoreNoDrain: true)
+        if (inherited != 0) { return inherited }
         if (options.token.isCancellationRequested) { return IOErrorKind.Cancelled }
         if (let Some(deadline) <- options.deadline) {
             if (deadline - clock.now() <= Duration.Zero) { return IOErrorKind.TimedOut }

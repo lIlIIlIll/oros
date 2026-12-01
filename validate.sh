@@ -13,6 +13,18 @@ mkdir -- "$work/native" "$work/tmp" "$work/fixtures"
 export TMPDIR="$work/tmp" TMP="$work/tmp" TEMP="$work/tmp"
 export LIBRARY_PATH="$work/native${LIBRARY_PATH:+:$LIBRARY_PATH}"
 
+mkdir -- "$work/source"
+(
+    cd "$root"
+    mapfile -d '' -t files < <(find core linux consumer examples/pipe -type f ! -path '*/target/*' \
+        \( -name '*.cj' -o -name '*.c' -o -name '*.h' -o -name cjpm.toml \) -print0 | sort -z)
+    files=(validate.sh matrix.py "${files[@]}")
+    sha256sum "${files[@]}" > "$work/sources.sha256"
+    cp --parents -- "${files[@]}" "$work/source"
+    cd "$work/source"
+    sha256sum -c "$work/sources.sha256"
+) > "$work/source-check.log"
+root="$work/source"
 (
     cd "$root/core"
     cjpm test --target-dir "$work/core-test-target" --timeout-each=15s --no-progress
@@ -21,12 +33,6 @@ export LIBRARY_PATH="$work/native${LIBRARY_PATH:+:$LIBRARY_PATH}"
 cjc -v > "$work/sdk.txt"
 cc --version | sed -n '1p' > "$work/cc.txt"
 uname -sm > "$work/platform.txt"
-(
-    cd "$root"
-    sha256sum validate.sh matrix.py
-    find core linux consumer -type f \( -name '*.cj' -o -name '*.c' -o -name '*.h' -o -name cjpm.toml \) -print0 |
-        sort -z | xargs -0 sha256sum
-) > "$work/sources.sha256"
 # Syscall and completion-delivery faults are injected only in the consumer archive.
 cc -std=c17 -O2 -g -Wall -Wextra -Werror -pthread -fdebug-prefix-map="$root"=. -DOL_TEST_PROBES \
     -Dpread=ol_probe_pread -Dpwrite=ol_probe_pwrite -Dclose=ol_probe_close \
@@ -56,7 +62,8 @@ fi
 printf 'scenario\tstatus\tlog\n' > "$work/scenarios.tsv"
 printf 'core-lifecycle-tests\tpass\tcore-tests.log\n' >> "$work/scenarios.tsv"
 failed=0
-for name in async-memory smoke stop-order unscoped credit-before-copy upstream scope-exit late-success failure-progress \
+for name in async-memory async-composition async-buffers async-tools async-text \
+    smoke stop-order unscoped credit-before-copy upstream scope-exit late-success failure-progress \
     foreign-unscoped three-observers delegated-seek timer-quiet \
     stop-seek close-results close-upgrade shared-slot shutdown-full credit-after-ack invalid-retired invalid-count \
     unsubscribe observer-isolation merged-wake disconnect bad-auth capabilities shutdown-final initial-position \
@@ -88,6 +95,19 @@ for name in async-memory smoke stop-order unscoped credit-before-copy upstream s
     [[ $status == pass ]] || failed=1
     printf '%s\t%s\t%s.log\n' "$name" "$status" "$name" >> "$work/scenarios.tsv"
 done
+
+# Exercise the managed pipe as an independent consumer without the native archive.
+(
+    unset LIBRARY_PATH OROS_NATIVE_DIR
+    cd "$root/examples/pipe"
+    cjpm build --target-dir "$work/managed-pipe-target"
+) > "$work/managed-pipe-build.log" 2>&1 || { cat "$work/managed-pipe-build.log" >&2; exit 1; }
+status=pass
+timeout 15s "$work/managed-pipe-target/release/bin/main" > "$work/managed-pipe.log" 2>&1 || status="fail:$?"
+if [[ $status == pass ]] && ! grep -Fxq 'PASS pipe' "$work/managed-pipe.log"; then status=fail; fi
+[[ $status == pass ]] || failed=1
+printf 'managed-pipe\t%s\tmanaged-pipe.log\n' "$status" >> "$work/scenarios.tsv"
+
 # Stream lane: the exported read/write/half-close/close paths under a real
 # socketpair, driven directly so the poll thread is observable.
 cc -std=c17 -O2 -g -Wall -Wextra -Werror -pthread -DOL_TEST_PROBES -I"$root/linux/native" \
