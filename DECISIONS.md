@@ -53,3 +53,13 @@
 **理由。** 直接搬入整模块会保留重复的公共类型，并把现有 HTTP 到 TLS 和默认 transport 的耦合一并带入。只给独立 Wirestack 换 transport 能保留上游 API，却不能交付 Oros 自己的网络契约。按协议实现、端点装配和选配 provider 拆迁，可以复用协议行为，不继承原模块的依赖闭包。
 
 **约束与代价。** 共享字节、取消和时钟沿用 D-002／D-009；不为迁移新增公共可写视图或把追踪字段塞进 `IOOptions`。TCP 数据路径经公共 `oros.io` 接入，满足 D-003–D-007；现有 `StdNetTransport` 不作为精确 stream 后端或隐式回退。HTTP 核心不得强制链接 TLS。迁移后的调用方须改用 Oros API，逐能力重新取得目标 SDK、平台和制品证据；Wirestack 历史通过不转移资格。工作包和门槛见[迁移清单](docs/oros/wirestack-migration.md)。
+
+## D-012：组合 I/O 继承资源时钟与停止上下文
+
+**采用。** 所有 Async／Direct 能力通过 `ClockedIO.clock` 暴露其宿主 `oros.time.Clock`；组合包装器沿输入继承时钟。库内部派生 `IOOptions` 时附带父 `StopContext`，每层在子操作热启动前建立独立子上下文并单向传递停止状态；局部 `requestCancel` 只停止本层及其后代。公开 `IOOptions` 构造参数仍只有 token 与 deadline，不增加操作参数、任务框架或私有调度器。复合 deadline 操作在首次状态变化前核验所有资源的 `ClockDomain`。
+
+**理由。** 异步接口 §5.1 要求缓存访问前检查取消与 deadline；deadline 只有时刻，通用 `AsyncReader` 原先无法取得所属时钟。§2.5 又要求父停止在子热启动前继承，且不能靠子句柄返回后再补发取消。资源时钟与内部 `StopContext` 同时闭合这两个缺口；时钟仍使用 D-009 选定的标准 `Clock`，不恢复旧 `ClockPort` 类型。
+
+**代价与边界。** 实现 `Async`／`Direct` 能力的外部类型须实现新增的只读时钟能力；同步接口不变。内部停止上下文不是用户追踪字段，不由调用者构造或替换，也不改变其 token／deadline。组合操作仍逐项登记作用域归属，不能用父登记代替子请求退役。
+
+不可能挂起的内存 I/O 用 `TaskScope.isCancellationRequested` 在取得槽后检查调用者的停止状态，不登记会在返回前立即注销的回调。可能挂起的请求仍走通知和退役登记。
