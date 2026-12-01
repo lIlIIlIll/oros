@@ -1,12 +1,12 @@
 # Wirestack → Oros 迁移清单
 
-[D-011](../../DECISIONS.md#d-011采用-wirestack-实现由-oros-交付网络包组) 决定实现来源；[包边界](packages.md) 和现有 I/O 规范继续定义目标契约。本页是实施清单，不新增规范页、冻结签名或授予发布资格。当前只完成路线决策，以下事项均未验收。
+[D-011](../../DECISIONS.md#d-011采用-wirestack-实现由-oros-交付网络包组) 决定实现来源；[包边界](packages.md) 和现有 I/O 规范继续定义目标契约。本页是实施清单，不新增规范页、冻结签名或授予发布资格。源码与许可已盘点，尚未准入或迁入源码。
 
 ## 恢复点与前置
 
 - `P3-01` 负责 `oros.net`、`oros.url`、`oros.http`（`APP-NET`）。复用 `P3-01` 已有的 URL 解析／渲染，不重做该切片；其证据见 `E-P3-003`。已验收的 `P2-02` 不需重开；`P2-03` 未签收，TCP 后端实施与 P3 网络验收仍受原前置约束。可先完成来源盘点和接口设计。
 - `P4-01-tls` 负责 `oros.tls` 与显式 HTTPS 集成（`EXT-PLATFORM`）。依赖已签收的网络及适用的 crypto／TLS provider 资格，不把 TLS 变成 `P3-01` 的前置。
-- 参考源码：[Wirestack](https://github.com/lIlIIlIll/Wirestack) 提交 `d7b193351fb9572aa2fa931a7cd8e53bc7ed67f5`。下表路径以 Wirestack 仓库为根。该提交是盘点参照，不是已审批的导入版本；导入前先完成 `WS-01`。
+- 固定来源、复用／改造范围及第三方许可见[源码与许可盘点](wirestack-intake.md)。下表的源路径以该 Wirestack 快照为准。
 
 ## 接口迁移对照
 
@@ -20,7 +20,7 @@
 
 ## 执行与验收
 
-- [ ] **WS-01｜固定源码和授权清单。** 从可取得的上游提交确定导入 SHA，记录文件与测试映射（复用／改造／不导入及理由），核对 `LICENSE`、`THIRD_PARTY_NOTICES.md`、原生构建输入、第三方版本及许可义务。AWS-LC 和 MPL-2.0 Public Suffix List 各自保留适用的许可证、通知和来源；许可或来源不清的文件不得导入。Wirestack 的 STS 1.1.3 历史结果只用来追溯行为；若需重跑上游基线，只用已选 STS。不得把工作区快照、构建产物或本机日志纳入导入清单。
+- [ ] **WS-01｜固定源码和授权清单。** [盘点](wirestack-intake.md#来源锚点)已固定公开源码树，记录源码、测试、构建输入及许可。准入前仍需明确 Oros 自有代码的许可与第三方声明布局，并随首批提取提交核对精确文件清单及对应声明。许可或来源不清的文件不得导入；不从工作区、生成归档或历史日志取材。上游 STS 1.1.3 历史结果只用来追溯行为；若需重跑上游基线，只用已选 STS。
 - [ ] **WS-02｜审查模块布局和接口（`P3-01`）。** 按上表标定公共类型归属、内部依赖与错误／所有权映射；盘点 `src/http/client.cj`、`server.cj` 对默认 transport 的引用，以及 `server.cj`、`tls.cj`、`websocket.cj` 对 TLS engine 的引用。先验证仓颉包名、可见性和实际 `cjpm` 静态／适用 combined 构建闭包，再定物理目录与制品。设计评审须能说明 HTTP 无 TLS 时如何构建和运行，生产包不依赖 `oros.testing`，不借兄弟包 `internal`；不把上游整份 FFI 清单或构建钩子带进纯 `oros`。
 - [ ] **WS-03｜接入 `oros.net`（`P3-01`；实施须 `P2-02`、`P2-03` 通过）。** 盘点 `src/net/`、`src/internal/resolver/` 与 `connector/`；DNS 策略、地址和 TCP 连接／监听归 net。现有 `LinuxStreamEngine.adopt` 只接收已有端点，不实现 connect／accept；新路径经公开 provider 接入，验证装配移交、失败回滚与唯一关闭。用真实 TCP 验收双工、半关闭、取消后精确前缀与退役；UDP 独立验收报文边界、空报文、截断和取消，不走 `bindStream`。若声明共享宿主，须在同一账本混用真实文件和真实流。
 - [ ] **WS-04｜迁移无 TLS 的 `oros.http`（`P3-01`）。** 从 `src/internal/http1/`、`http_model/` 和 `src/http/` 迁移 HTTP/1.1 请求／响应及流式 body，经 `oros.net` 跑独立明文客户端和服务端。复用可区分的协议回归：消息边界、截断、限额、取消和连接复用。对 `src/internal/http2/`、WebSocket、push、代理、cookie／multipart、文件服务及 Unix socket 分别记录接口、实现／测试来源和验收范围；新增能力须评审并单独取证，不凭迁入代码宣布与 Wirestack 等价。
