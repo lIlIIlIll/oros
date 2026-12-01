@@ -241,3 +241,23 @@ func copyReservesOnlyRepresentableProgressBeforeReading(): Unit {
     }
     throw IllegalStateException("Copy could probe the source at the representation limit")
 }
+
+@When[test]
+@Test
+func readToEndDoesNotRequestUnrepresentableProbe(): Unit {
+    let call = CompositeCall(SystemClock(), IOOptions())
+    let finalByte = Int64.Max - 1
+    if (readToEndRequestSize(call, finalByte, 1, 8) != 1) {
+        throw IllegalStateException("readToEnd requested a probe beyond representable progress")
+    }
+    if (readToEndRequestSize(call, 3, 0, 8) != 1) {
+        throw IllegalStateException("readToEnd lost the ordinary limit probe")
+    }
+    try {
+        readToEndRequestSize(call, Int64.Max, 0, 8)
+    } catch (error: IOException) {
+        if (error.kind != IOErrorKind.LimitExceeded || error.transferred != Int64.Max) { throw error }
+        return
+    }
+    throw IllegalStateException("readToEnd could read after exhausting representable progress")
+}

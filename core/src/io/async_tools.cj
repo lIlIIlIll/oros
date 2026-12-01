@@ -134,21 +134,22 @@ public func writeAllDirect(to: DirectWriter, source: ByteView,
 
 /* ---- readToEnd ---- */
 
+func readToEndRequestSize(call: CompositeCall, accumulated: Int64, remaining: Int64, chunkSize: Int64): Int64 {
+    if (remaining >= chunkSize) { return chunkSize }
+    let room = Int64.Max - accumulated
+    // The limit probe is permitted only if its byte can be counted.
+    if (remaining < room) { return remaining + 1 }
+    if (room != 0) { return room }
+    throw call.failure(IOException(IOErrorKind.LimitExceeded, "Source exceeds the requested limit",
+        transferred: accumulated), accumulated)
+}
+
 func runToolReadToEnd(call: CompositeCall, maxBytes: Int64, read: (Array<Byte>) -> Int64): Array<Byte> {
     let out = ByteBuffer()
     let chunk = Array<Byte>(8192, repeat: 0)
     while (true) {
         let remaining = maxBytes - out.length
-        /*
-         * At Int64.Max there is no representable probe byte: report the exact
-         * accumulated count instead of consuming past the limit.
-         */
-        if (remaining == 0 && out.length == Int64.Max) {
-            throw call.failure(IOException(IOErrorKind.LimitExceeded, "Source exceeds the requested limit",
-                transferred: Int64.Max), Int64.Max)
-        }
-        /* One probe byte past the limit; the +1 only runs below the chunk size. */
-        let want = if (remaining >= chunk.size) { chunk.size } else { remaining + 1 }
+        let want = readToEndRequestSize(call, out.length, remaining, chunk.size)
         call.check(transferred: out.length)
         let target = chunk.slice(0, want)
         let count = try {
