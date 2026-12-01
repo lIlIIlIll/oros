@@ -47,7 +47,7 @@ HTTP 解析器、帧和连接状态默认与所属包同包组织。不跨兄弟
 
 ## 5. 链接证据与验收边界
 
-`WS02-LINK`：Linux x86_64，Cangjie Daily `1.3.0-alpha.20261126001016`、CJPM `1.3.0-alpha.11`。基线为 Oros 提交 `8ca02c476ce0597d2de8345955549c01e896068d` 的 `core/src`；另加临时 `oros.net`／`oros.http`、一个独立 FFI 模块和三个消费夹具。复跑入口为 `bash probe.sh <oros-checkout> <base-sha>`（在新目录，用指定 SDK）。本轮入口脚本 SHA-256 为 `14edbc1bf92d1ad705d1d1f45b90f2361be5816c7239321e8aee91bda4032caf`。
+`WS02-LINK`：Linux x86_64，Cangjie Daily `1.3.0-alpha.20261126001016`、CJPM `1.3.0-alpha.11`。基线为 Oros 提交 `8ca02c476ce0597d2de8345955549c01e896068d` 的 `core/src`；另加临时 `oros.net`／`oros.http`、一个独立 FFI 模块和三个消费夹具。这是本地一次性探针；源码树不含探针脚本或原始日志，不能仅从 checkout 复跑。取得留存的 `probe.sh` 后，可校验 SHA-256 `14edbc1bf92d1ad705d1d1f45b90f2361be5816c7239321e8aee91bda4032caf`，再复制脚本到空工作目录，用指定 SDK 运行 `bash <scratch>/probe.sh <oros-checkout> 8ca02c476ce0597d2de8345955549c01e896068d`。
 
 | 探针 | 已观察结果 |
 | --- | --- |
