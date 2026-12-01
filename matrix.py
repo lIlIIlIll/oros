@@ -30,7 +30,7 @@ cases = {
     17: ('pass', 'invalid-count p2-write-progress', 'Host rejects count mismatches and zero-progress nonempty writes while accepting zero-progress read EOF and truthful failures.'),
     18: ('pass', 'm18', 'Conformance trajectory identifies a misdeclared At read via returned bytes and moved cursor, without a Busy fallback.'),
     19: ('pass', 'nm-m19-close-credit', 'A held business result and B close are concurrently observable with separate credit.'),
-    20: ('pass', 'shutdown-full hm-m20-dispatch', 'A request parked in producer invoke (dispatched, not yet published) is settled by its original binding before close/detach. The admitted-but-not-dispatched window is pinned separately; see the gap note when only one window is reported.'),
+    20: ('pass', 'shutdown-full hm-m20-dispatch core-lifecycle-tests', 'File M20: the dispatched worker and the admitted-before-invoke request settle through the original file binding before close/detach.'),
     21: ('pass', 'budget-negative', 'Independent compiler rejects altering nativeBytes, provider-side admit, and forging an AdmittedRequest.'),
     22: ('pass', 'credit-before-copy', 'A held result prevents a second binding from dispatching; B succeeds after release.'),
     23: ('pass', 'nm-m23-alloc-fail p1-authority', 'Both facades publish the original native allocation failure once with fresh managed completion storage refused; no native activity and the sole credit is reusable.'),
@@ -174,8 +174,10 @@ def trace_ok(n):
                 and count('hm-attach-inflight', r'^\[host-matrix\] attach-in-flight refused attachments=1$') == 1
                 and count('hm-close-stop', r'^\[host-matrix\] close-stop notified=1 kind=set drain=forbidden$') == 1)
     if n == 20:
-        return count('hm-m20-dispatch',
-            r'^\[host-matrix\] windows=(dispatched-only|both) invoked-once=1 detach-after-invoke=1$') == 1
+        return (count('hm-m20-dispatch',
+            r'^\[host-matrix\] windows=dispatched-only invoked-once=1 detach-after-invoke=1$') == 1
+            and count('core-lifecycle-tests',
+                r'^\s+\[ PASSED \] CASE: admittedFileRequestStoppedBeforeProviderInvokeSettlesBeforeClose \(') == 1)
     if n == 25:
         return (count('escaped-invoke', r'^\[host-matrix\] withheld trusted-record operation=not-completed shutdown=waiting$') == 1
                 and count('escaped-invoke', r'^\[host-matrix\] trusted-record completion=closed:0 close-finished=1$') == 1
@@ -268,13 +270,14 @@ stream_cases = {
          ('stream-read-stop', r'^\[stream\] read-stop pipe empty-cancelled=true empty-transferred=0 consumed=2 read-pending=true read-held=XXX ack-pending=true ack-held=XXX cancelled=true transferred=2 result=abX next=c marker=d endpoints-open=1,1$')],
         'A zero-consumption cancellation leaves the destination untouched. For real TCP and OS-pipe reads, two consumed bytes remain pending and the destination stays XXX both before and after native acknowledgement; stop then publishes Cancelled(2) with abX, the next byte remains readable, and each resource-specific continuation is exercised.'),
     'SR-COPY': (
-        ['stream-copy-records'],
+        ['stream-copy-records', 'core-lifecycle-tests'],
         [
             ('stream-copy-records', r'^\[stream\] copy-records first-count=2 first-prefix=true old-key-inject=0,0 same-key-inject=0 fake-pending=true fake-held=true fake-retired=1 fake-acks=3 fake-frees=3 fake-buffer-gets=0 next-count=2 next-prefix=true second-buffer-gets=1 replay-arm=0 barrier-arm=0 replay-reached=1 third-submitted=1 replay-before-pending=true replay-before-held=true replay-before-buffer-gets=0 replay-acks=1 replay-frees=1 replay-after-pending=true replay-after-held=true replay-after-buffer-gets=0 third-count=2 third-prefix=true read-buffer-gets=1 write-count=3 write-prefix=true sentinels-intact=true write-buffer-gets=1$'),
             ('stream-copy-records', r'^\[stream\] copy-events ordinary-completions=2 ordinary-bytes=16384 seal-reached=true sealed-pending=true busy-at-seal=true busy-rejected=true first-completed=true reissued=true public-completed=4 await-exact=true await-events=1:await:2,2:await:2,3:await:2,4:await:3$'),
-            ('stream-copy-records', r'^\[stream\] copy-trace events=' + re.escape(stream_copy_trace) + r'$')
+            ('stream-copy-records', r'^\[stream\] copy-trace events=' + re.escape(stream_copy_trace) + r'$'),
+            ('core-lifecycle-tests', r'^\s+\[ PASSED \] CASE: authorityRetirementReturnsResourcesBeforePublicCompletion \(')
         ],
-        'TCP gates old-key and foreign-pointer retirement, same-pointer replay isolation, exact read/write prefixes and sentinels. The probe serializes native submission with enqueue-event recording under its trace lock, so a matched record cannot overtake its enqueue event. The existing probe trace level emits the exact cumulative keyed queue/ack/copy/seal/authority/completion sequence; the consumer gates completion and await results. With two completion credits and ample byte budget, a same-direction request is Busy while the first result is sealed; later requests complete after authority retirement.'),
+        'TCP gates old-key and foreign-pointer retirement, same-pointer replay isolation, exact read/write prefixes and sentinels. The trace fixes enqueue, ack, copy, seal, authority retirement and public completion order. A core test barrier holds after authority resource return and proves a second same-direction request completes while the first remains publicly pending.'),
     'SR-NOPREFETCH': (
         ['stream-lane'],
         [('stream-lane', r'^\[stream\] no-prefetch idle-rounds=[1-9]\d*,[1-9]\d* no-request-polls=0 no-request-reads=0 read-1=100:2:2 poll-1=100:2:[1-9]\d* read-2=101:2:2 poll-2=101:2:[1-9]\d*$')],
@@ -328,9 +331,6 @@ stream_cases = {
         'The test-only barrier holds stop after QUIESCENT and before JOINED; the row requires exact stage counts and all 30 checks.'),
 }
 
-stream_partial = {
-    'SR-COPY': ('Per-generation copy and completion/await events are gated, but the authority resource-return and public-commit boundary inside ProviderEngine.authorityRetired is observed only after the call; I2 ordering is not independently pinned.'),
-}
 
 rows = []
 with (root / 'matrix.tsv').open('w') as destination:
@@ -346,13 +346,6 @@ with (root / 'matrix.tsv').open('w') as destination:
         elif number == 34 and count('scope-exit', r'^\[scope\] migrated ') != 2:
             status = 'partial'
             detail = 'Both scope exit paths and B-only cancellation observed; migration was not witnessed on both exit paths.'
-        elif number == 20 and count('hm-m20-dispatch', r'^\[host-matrix\] windows=dispatched-only '):
-            # Spec M20 needs both windows pinned. The fixture reports which it
-            # covers; with only the post-dispatch window this stays partial.
-            status = 'partial'
-            detail = ('Dispatched-not-yet-published window pinned and settled by the original binding; '
-                      'the admitted-but-not-dispatched window is not pinned, because pinning it needs '
-                      'a test hook on the public engine API.')
         logs = ','.join(runs[name]['log'] for name in names)
         out.writerow((f'M{number}', status, logs, detail))
         rows.append(status)
@@ -374,12 +367,8 @@ with (root / 'matrix.tsv').open('w') as destination:
                           'Expected event missing or duplicated in: ' + ', '.join(absent)))
             rows.append('fail')
             continue
-        status = 'partial' if name in stream_partial else 'pass'
-        detail = description
-        if name in stream_partial:
-            detail = f'{detail} Remaining scope: {stream_partial[name]}'
-        out.writerow((name, status, ','.join(runs[s]['log'] for s in scenarios), detail))
-        rows.append(status)
+        out.writerow((name, 'pass', ','.join(runs[s]['log'] for s in scenarios), description))
+        rows.append('pass')
 for status in ('pass', 'partial', 'unexecuted', 'fail'):
     print(f'Matrix {status}: {rows.count(status)}')
 sys.exit(1 if 'fail' in rows else 3 if any(s != 'pass' for s in rows) else 0)

@@ -101,6 +101,7 @@ func hostSingleAttach(clock: Clock): Unit {
 
 func hostStopBeforeInvoke(clock: Clock): Unit {
     let admitted = Latch()
+    let stopObserved = Latch()
     let dispatch = Latch()
     let invoked = Latch()
     let finished = Latch()
@@ -108,22 +109,26 @@ func hostStopBeforeInvoke(clock: Clock): Unit {
     let closePublished = Latch()
     let leaveClose = Latch()
     /*
-     * The window is pinned inside the provider: parking in `invoke` proves the
-     * request reached its binding and has not published yet. The narrower
-     * "admitted but not yet dispatched" window is no longer pinned, because
-     * pinning it would need a hook on the public engine API.
+     * Parking in `invoke` pins the dispatched-but-not-published window.
+     * The admitted-before-invoke window is fixed by the file-specific core
+     * test hook, separately from this independent consumer fixture.
      */
     let engine = ProviderEngine(EngineLimits(2048, 1, 2), clock)
     let adapter = HostTraceBinding(detached, { port, request =>
         match (request.request) {
             case Position =>
                 require(!invoked.isOpen(), "ordinary request invoked twice")
+                let stopToken = request.context.stop.register({ => stopObserved.open() })
                 admitted.open()
-                dispatch.wait()
-                invoked.open()
-                let stopped = port.decideBeforeDelegation(request.admission, Completion(0, value: 5))
-                require(stopped.status == IOErrorKind.Closed, "shutdown intent missed already-admitted request")
-                port.publish(request.admission, stopped, true)
+                try {
+                    dispatch.wait()
+                    invoked.open()
+                    let stopped = port.decideBeforeDelegation(request.admission, Completion(0, value: 5))
+                    require(stopped.status == IOErrorKind.Closed, "shutdown intent missed already-admitted request")
+                    port.publish(request.admission, stopped, true)
+                } finally {
+                    request.context.stop.unregister(stopToken)
+                }
             case Close =>
                 require(invoked.isOpen(), "control close overtook the admitted request")
                 port.publish(request.admission, Completion(0), true)
@@ -137,16 +142,12 @@ func hostStopBeforeInvoke(clock: Clock): Unit {
     admitted.wait()
     let stopping = spawn { engine.shutdown(); finished.open() }
     try {
-        var observed = false
-        for (_ in 0..2000) {
-            observed = spawnScoped {
-                try { a.direct.position(); false }
-                catch (e: IOException) { e.kind == IOErrorKind.Closed }
-            }.await()
-            if (observed) { break }
-            sleep(Duration.millisecond)
-        }
-        require(observed && !finished.isOpen() && !invoked.isOpen() && !detached.isOpen(),
+        stopObserved.wait()
+        let closed = spawnScoped {
+            try { a.direct.position(); false }
+            catch (e: IOException) { e.kind == IOErrorKind.Closed }
+        }.await()
+        require(closed && !finished.isOpen() && !invoked.isOpen() && !detached.isOpen(),
             "shutdown overtook an admitted but undispatched request")
     } finally { dispatch.open() }
     try {

@@ -29,14 +29,14 @@
 | --- | --- |
 | `oros.process`、`oros.net`、`oros.http`、`oros.term` | 未实现 |
 | 全部 `P4` 包（`os`／`crypto`／`tls`／`random`／`uuid`／`semver`／`hash`／`numeric`／`cache`／`pool`／`glob`／`regex`／`compress`／`archive`／`db`／`metrics`） | 尚未实现 |
-| Linux TCP／OS pipe 底层原型 | 有真实文件外资源证据，但不是发布级；P2-03 仍为 partial：`SR-COPY` 的内部资源归还／公开提交边界与 `SR-CLOSE-RESERVE` 的近耗尽序号／TaskScope Error 路径尚未独立验证 |
+| Linux TCP／OS pipe 底层原型 | 有真实文件外资源证据，但不是发布级；`E-P2-036`／`E-P2-037` 已关闭 `SR-CLOSE-RESERVE` 与 `SR-COPY`，P2-03 仍因其他 stream 义务未验而 partial，见 [`provider-resource-kinds.md`](provider-resource-kinds.md) |
 | TLS、HTTP 服务端与客户端 | `P3-01` 未开始 |
 | 制品可复现性 | 已验证（`E-P0-010`）：同源码跨目录构建逐字节相同，制品不含本机路径 |
 | Linux 以外平台、非 x86_64 架构 | 无证据 |
 | STS 1.1.3 | 外部线程收尾崩溃，不批准 |
 | `cjpm` combined 构建模式 | 未验证 |
-| 正式 API 无 test-only 注入面（`P0-02`） | **partial**：`EngineProbes` 与全部 test-only 构造参数已移除，`probe-surface` 负编译锁定命名钩子不存在；唯一残留是 `oros.io` 的公开 `CompletionStorage.prepare()`，它对生产策略本身是合理的（有界池可拒绝），同时也仍可作为注入点。收窄它需要 `@When` 或按消费者条件编译，当前工具链均不支持（`cjpm --cfg` 不下传 `cjc`；`[features]` 与 `package-configuration` 不驱动 `@When`）。因此记 `partial`，不记通过，也不因此阻塞与其解耦的后续包 |
-| M20“已接纳未派发”窗口 | **partial**：`s.active = Some(a)` 在引擎锁内完成，锁外下一条语句即 `dispatch`，两者之间没有任何外部回调，因此没有可用的注入点固定该窗口；`shutdown` 在锁内收集 `s.active`，停在缝里的请求仍会被收集并 `requestStop(Closed)`，随后由原绑定结算。行为正确，窗口不可观测 |
+| 正式 API 无 test-only 注入面（`P0-02`） | **partial**：`EngineProbes` 与历史 test-only 构造参数已移除，`probe-surface` 负编译锁定命名钩子不存在；公开 `ProviderEngine` 构造仍接受 `CompletionStorage`，`LinuxProbe` 与 stream-matrix 拒绝夹具仍用它控制普通／终结结果储备。Core 已用 `@When[test]` 固定内部测试交错，但尚未迁移这些拒绝夹具并移除公开注入 seam；完成前不记通过 |
+| File M20 shutdown windows | **已验证（`E-P2-037`）**：`hm-m20-dispatch` 用注册的 stop callback 固定已派送／未发布窗口；`admittedFileRequestStoppedBeforeProviderInvokeSettlesBeforeClose` 以 `bindFile` 和 `@When[test]` dispatch 栅栏固定已接纳／未派送窗口。后者显式断言 `publish-return < Close invoke < adapter shutdown`。原 binding 只 invoke 一次并先结算，两个栅栏均不进入生产公共 API |
 | 派生宏（`serialization.deriving`／`cli.deriving`） | 未实现 |
 | 浮点 JSON 数字 | 设计上不支持（只表示整数），见 `SUPPORT.md` |
 | `oros.collection` | 尚无「有明确收益」的容器；当前全部复用 std |

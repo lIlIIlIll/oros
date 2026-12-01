@@ -211,6 +211,10 @@ public class ProviderEngine {
     private var faultShutdownScheduled = false
     @When[test]
     private var nextScopeRegistrationError: Option<Error> = None
+    @When[test]
+    private var authorityReturnBarrierForTest: Option<() -> Unit> = None
+    @When[test]
+    private var beforeProviderInvokeForTest: Option<(CallContext) -> Unit> = None
 
     public init(limits: EngineLimits, clock: Clock, storage!: CompletionStorage = OnDemandStorage()) {
         if (limits.maxBindings <= 0 || limits.ordinaryCompletions <= 0 || limits.ordinaryNativeBytes < 0) {
@@ -470,6 +474,26 @@ public class ProviderEngine {
     }
 
     @When[test]
+    internal func pauseBeforeProviderInvokeForTest(barrier: (CallContext) -> Unit): Unit {
+        synchronized(gate) {
+            if (beforeProviderInvokeForTest.isSome()) {
+                throw IllegalStateException("A provider-invocation barrier is already armed")
+            }
+            beforeProviderInvokeForTest = Some(barrier)
+        }
+    }
+
+    @When[test]
+    internal func pauseAfterAuthorityReturnForTest(barrier: () -> Unit): Unit {
+        synchronized(gate) {
+            if (authorityReturnBarrierForTest.isSome()) {
+                throw IllegalStateException("An authority-return barrier is already armed")
+            }
+            authorityReturnBarrierForTest = Some(barrier)
+        }
+    }
+
+    @When[test]
     private func registerScopeRetirement(current: TaskScope, onStop: () -> Unit): RetirementRegistration {
         let injected = synchronized(gate) {
             let failure = nextScopeRegistrationError
@@ -661,6 +685,7 @@ public class ProviderEngine {
         }
     }
 
+    @When[!test]
     private func dispatch(a: Admission, request: OperationRequest, bytes: Int64, direction: Direction,
         owner: Int64, context!: Option<CallContext> = None): Unit {
         let s = a.resource
@@ -684,6 +709,37 @@ public class ProviderEngine {
             }
         }
     }
+    @When[test]
+    private func dispatch(a: Admission, request: OperationRequest, bytes: Int64, direction: Direction,
+        owner: Int64, context!: Option<CallContext> = None): Unit {
+        let s = a.resource
+        /* Slots belong to the shared resource, not to whoever called. */
+        let slot = SlotKey(s.identity, direction)
+        /* One context per request: the provider may not build or reuse it. */
+        let carried = if (let Some(given) <- context) { given } else {
+            CallContext(owner, AdmissionStopContext(a.stopNotifier), slot, direction, a.suspendable)
+        }
+        synchronized(gate) { s.invoking++ }
+        let barrier = synchronized(gate) {
+            let captured = beforeProviderInvokeForTest
+            beforeProviderInvokeForTest = None
+            captured
+        }
+        if (let Some(wait) <- barrier) { wait(carried) }
+        try {
+            s.adapter.getOrThrow().invoke(AdmittedRequest(a, carried, request, bytes))
+        } catch (_: Exception) {
+            faultDispatch(a)
+        } catch (_: Error) {
+            faultDispatch(a)
+        } finally {
+            synchronized(gate) {
+                s.invoking--
+                if (s.invoking == 0) { gate.notifyAll() }
+            }
+        }
+    }
+
 
     /*
      * Stops new bindings and ordinary admissions before asynchronous cleanup.
@@ -831,6 +887,7 @@ public class ProviderEngine {
      * together, in that order and under one lock (§3.9). A late or repeated
      * call cannot publish twice or revive a settled request.
      */
+    @When[!test]
     func authorityRetired(a: Admission): Unit {
         var sealed: Option<Completion> = None
         synchronized(gate) {
@@ -847,6 +904,34 @@ public class ProviderEngine {
             sealed = a.sealed
             gate.notifyAll()
         }
+        if (let Some(completion) <- sealed) { a.deliver(completion) }
+        retireScope(a)
+        if (a.terminal) { releaseTerminalReservation(a.resource) }
+    }
+
+    @When[test]
+    func authorityRetired(a: Admission): Unit {
+        var sealed: Option<Completion> = None
+        synchronized(gate) {
+            if (!a.delegated || a.published || a.sealed.isNone()) {
+                throw IllegalStateException("Authority is still live")
+            }
+            a.published = true
+            if (a.terminal) {
+                a.resource.closed = true
+                a.resource.terminal = None
+            } else {
+                returnBudget(a)
+            }
+            sealed = a.sealed
+            gate.notifyAll()
+        }
+        let barrier = synchronized(gate) {
+            let captured = authorityReturnBarrierForTest
+            authorityReturnBarrierForTest = None
+            captured
+        }
+        if (let Some(wait) <- barrier) { wait() }
         if (let Some(completion) <- sealed) { a.deliver(completion) }
         retireScope(a)
         if (a.terminal) { releaseTerminalReservation(a.resource) }
