@@ -122,7 +122,7 @@
 | `P2-01` 工具基础（`TOOLS-VALUE`） | **已验收，独立评审通过**（`E-P2-001`／`E-P2-035`） | 纯包外部消费覆盖 binary、fmt／parse、iter／algorithm、env；复审修复解析首个不匹配／EOF 诊断与稳定排序。`oros.collection` 仅在出现明确收益的容器需求时建设；当前工具链无此需求。 |
 | `P2-02` 数据与 CLI（`TOOLS-DATA`） | **已验收，独立评审通过**（`E-P2-002`／`E-P2-035`） | `encoding`／`serialization`／`json`／`cli` 有外部消费证据；hex 编码支持别名输入，CLI 声明拒绝名称中的 `=`。派生宏未启用，无限额流式 JSON 接入未做。 |
 | `P0-03` SDK／制品资格 | 记录完成 | [SUPPORT.md](SUPPORT.md) 新增第 5 节：逐项给出证据组内 `sdk.txt`／`platform.txt`／`sources.sha256`／`artifacts.sha256` 的绑定，并明确「未选配」「已选配」「缺 archive 拒绝」三条路径在同一轮验证中分别断言；`cjc-version` 明确不是支持声明。未解决：`P0-02` 的探针可见性仍未拆，因此对外发布形态仍未定；combined 模式未有证据。 |
-| `P3-01` 网络栈／`P4-01-tls` | **WS-02 设计与链接探针完成，待独立设计评审** | [接口与链接设计](docs/oros/wirestack-interfaces.md)记录 `WS02-LINK`：独立静态消费及 Linux 模块级 combined 探针；原生 TLS 必须单独置于可选模块。现有 `adopt` 的绑定回滚和外观发布窗口须在 `WS-03` 一并处理。首次源码导入仍须关闭[许可准入](docs/oros/wirestack-intake.md#导入前还要关闭什么)；`P2-03` 未签收，TCP 后端未开工。 |
+| `P3-01` 网络栈／`P4-01-tls` | **WS-02 独立设计评审通过** | [`WS02-REV1`](docs/oros/wirestack-migration.md#ws-02-独立设计评审) 签收 `cccfb9e213`；依据同版本接入契约及 `WS02-LINK` 留存证据，无需修改设计。下一步先关闭[源码许可准入](docs/oros/wirestack-intake.md#导入前还要关闭什么)和 `P2-03`；`WS-03` 从 `adopt` 装配回滚与所有权交接开始。未导入源码或扩大支持范围。 |
 | `P3-02` 配置与日志（纯库切片） | **纯库范围已验收，独立评审通过**（`E-P3-002`／`E-P3-004`） | CSV／TOML／config／log 外部消费已验证；复审修复物理行诊断、TOML 限额及 dotted-table 身份、显式来源顺序等契约。未实现：`config.deriving`、文件／异步 log sink、TOML 数组表与内联表。 |
 
 | `P1-10` Linux 叶子资格 | 已按收窄范围签收；`P0-02` 仍 `partial` | 同源码证据：`E-P1-017`（NE12）／`E-P1-018`（I1–I7）／`E-P1-019`（探针符号退出生产归档）／`E-P1-020`（首个停止类胜出）／`E-P1-023`（`fs` 端到端）／`E-P2-037`（仅文件资源 M20 两个 shutdown 窗口）。I1–I7 与 M1–M36 按收窄范围有断言和 Daily 证据；`P0-02` 的 `CompletionStorage.prepare()` 公共接缝仍单独记 `partial`，不扩大声明范围，也不阻塞解耦的 `P1-11`。 |
