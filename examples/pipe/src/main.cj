@@ -4,6 +4,7 @@ import oros.bytes.ByteView
 import oros.concurrent.{CancellationSource, TaskScope, spawnScoped}
 import oros.io.*
 import oros.testing.ManualClock
+import oros.time.{Clock, MonotonicInstant, WakeToken}
 import std.sync.Monitor
 
 /* Blocks a helper task until the test opens the gate: no sleeps, no races. */
@@ -13,6 +14,24 @@ class Gate {
     func raise(): Unit { synchronized(lock) { open = true; lock.notifyAll() } }
     func isClosed(): Bool { synchronized(lock) { open } }
     func awaitOpen(): Unit { synchronized(lock) { while (!open) { lock.wait() } } }
+}
+
+private class PipeOfferClock <: Clock {
+    private let manual = ManualClock()
+    private let armed = Gate()
+    let enteringSlot = Gate()
+
+    public func now(): MonotonicInstant {
+        // Once the wake is installed, the pipe samples this deadline under the slot lock.
+        if (armed.isClosed()) { enteringSlot.raise() }
+        manual.now()
+    }
+
+    public func scheduleWake(at: MonotonicInstant, onDue: () -> Unit): WakeToken {
+        let wake = manual.scheduleWake(at, onDue)
+        armed.raise()
+        wake
+    }
 }
 
 func require(ok: Bool, message: String): Unit {
@@ -66,6 +85,32 @@ func backpressure(): Unit {
     requireBytes(rest, [0x63, 0x64, 0x65], "remaining cde")
     writer.close().await()
     reader.close().await()
+}
+
+func directBackpressure(): Unit {
+    let clock = PipeOfferClock()
+    let (reader, writer) = pipeDirect(4, clock: clock)
+    require(writer.write(ByteView("abcd")) == 4, "Direct fill accepts exactly capacity")
+    let due = clock.now() + Duration.second
+    let pending = spawnScoped { writer.write(ByteView("efg"), options: IOOptions(deadline: Some(due))) }
+    try {
+        clock.enteringSlot.awaitOpen()
+        expectIO(IOErrorKind.Busy, 0, { => writer.flush() })
+        expectIO(IOErrorKind.Busy, 0, { => writer.shutdownWrite() })
+        let prefix = Array<Byte>(2, repeat: 0)
+        require(reader.read(prefix) == 2, "Direct read makes two bytes of room")
+        requireBytes(prefix, [0x61, 0x62], "pending Direct write did not displace ab")
+        require(pending.await() == 2, "Direct pending write accepted only the freed room")
+        writer.shutdownWrite()
+        require(!writer.isClosed(), "Direct half-close leaves the resource open")
+        let rest = Array<Byte>(4, repeat: 0)
+        require(reader.read(rest) == 4, "Direct drain keeps only the accepted prefix")
+        requireBytes(rest, [0x63, 0x64, 0x65, 0x66], "Direct drain is cdef, without g")
+        require(reader.read(rest) == 0, "Direct EOF appears only after the drain")
+    } finally {
+        writer.abort()
+        reader.close()
+    }
 }
 
 /* A write into a partially free pipe accepts exactly the free room. */
@@ -662,6 +707,7 @@ func expiredDeadline(): Unit {
 func runAll(): Unit {
     capacityValidation()
     backpressure()
+    directBackpressure()
     partialRoom()
     temporaryEmptiness()
     wrappedRead()
