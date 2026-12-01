@@ -13,6 +13,11 @@ mkdir -- "$work/native" "$work/tmp" "$work/fixtures"
 export TMPDIR="$work/tmp" TMP="$work/tmp" TEMP="$work/tmp"
 export LIBRARY_PATH="$work/native${LIBRARY_PATH:+:$LIBRARY_PATH}"
 
+(
+    cd "$root/core"
+    cjpm test --target-dir "$work/core-test-target" --timeout-each=15s --no-progress
+) > "$work/core-tests.log" 2>&1 || { cat "$work/core-tests.log" >&2; exit 1; }
+
 cjc -v > "$work/sdk.txt"
 cc --version | sed -n '1p' > "$work/cc.txt"
 uname -sm > "$work/platform.txt"
@@ -49,6 +54,7 @@ if [[ ! -x "$consumer" ]]; then
 fi
 
 printf 'scenario\tstatus\tlog\n' > "$work/scenarios.tsv"
+printf 'core-lifecycle-tests\tpass\tcore-tests.log\n' >> "$work/scenarios.tsv"
 failed=0
 for name in smoke stop-order unscoped credit-before-copy upstream scope-exit late-success failure-progress \
     foreign-unscoped three-observers delegated-seek timer-quiet \

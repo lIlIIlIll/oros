@@ -124,11 +124,14 @@ public class TaskScope {
     private let cancellation = CancellationSource()
     private var draining = false
     private var remaining: Int64 = 0
+    @When[test]
+    private var nextRegistrationError: Option<Error> = None
 
     init() { identity = scopeSequence.fetchAdd(1) + 1 }
 
     public static func current(): Option<TaskScope> { installedScope.get() }
 
+    @When[!test]
     public func registerRetirement(onStop: () -> Unit): RetirementRegistration {
         synchronized(gate) {
             if (draining || installedScope.get().isNone() || !refEq(installedScope.get().getOrThrow(), this)) {
@@ -150,6 +153,46 @@ public class TaskScope {
             }
         }
     }
+
+    @When[test]
+    public func registerRetirement(onStop: () -> Unit): RetirementRegistration {
+        synchronized(gate) {
+            if (draining || installedScope.get().isNone() || !refEq(installedScope.get().getOrThrow(), this)) {
+                throw IllegalStateException("Scope registration requires its active owner task")
+            }
+            remaining++
+        }
+        var result: Option<RetirementRegistration> = None
+        var stop: Option<CancellationRegistration> = None
+        try {
+            let injected = synchronized(gate) {
+                let failure = nextRegistrationError
+                nextRegistrationError = None
+                failure
+            }
+            if (let Some(error) <- injected) { throw error }
+            let subscriber = cancellation.token.subscribe(onStop)
+            stop = Some(subscriber)
+            result = Some(RetirementRegistration(this, subscriber))
+            result.getOrThrow()
+        } finally {
+            if (result.isNone()) {
+                if (let Some(subscriber) <- stop) { subscriber.unsubscribe() }
+                unregistered()
+            }
+        }
+    }
+
+    @When[test]
+    public func failNextRetirementRegistrationForTest(error: Error): Unit {
+        synchronized(gate) {
+            if (nextRegistrationError.isSome()) {
+                throw IllegalStateException("A retirement registration error is already armed")
+            }
+            nextRegistrationError = Some(error)
+        }
+    }
+
 
     func requestCancel(): Unit { cancellation.cancel() }
 

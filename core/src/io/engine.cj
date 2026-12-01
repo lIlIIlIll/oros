@@ -209,6 +209,8 @@ public class ProviderEngine {
     private var admissionStopped = false
     private var faulted = false
     private var faultShutdownScheduled = false
+    @When[test]
+    private var nextScopeRegistrationError: Option<Error> = None
 
     public init(limits: EngineLimits, clock: Clock, storage!: CompletionStorage = OnDemandStorage()) {
         if (limits.maxBindings <= 0 || limits.ordinaryCompletions <= 0 || limits.ordinaryNativeBytes < 0) {
@@ -445,6 +447,44 @@ public class ProviderEngine {
         next
     }
 
+    @When[test]
+    internal func seedAdmissionSequenceForTest(value: Int64): Unit {
+        synchronized(gate) {
+            if (value < 0 || value >= Int64.Max || bindings.size != 0 || pendingBinds != 0 ||
+                terminalWorkers != 0 || terminalSequenceReservations != 0 || ordinaryCount != 0 ||
+                stopping || stopped || admissionStopped || faulted) {
+                throw IllegalStateException("Admission sequence can only be seeded on a fresh engine")
+            }
+            next = value
+        }
+    }
+
+    @When[test]
+    internal func failNextScopeRegistrationForTest(error: Error): Unit {
+        synchronized(gate) {
+            if (nextScopeRegistrationError.isSome()) {
+                throw IllegalStateException("A scope registration error is already armed")
+            }
+            nextScopeRegistrationError = Some(error)
+        }
+    }
+
+    @When[test]
+    private func registerScopeRetirement(current: TaskScope, onStop: () -> Unit): RetirementRegistration {
+        let injected = synchronized(gate) {
+            let failure = nextScopeRegistrationError
+            nextScopeRegistrationError = None
+            failure
+        }
+        if (let Some(error) <- injected) { throw error }
+        current.registerRetirement(onStop)
+    }
+
+    @When[!test]
+    private func registerScopeRetirement(current: TaskScope, onStop: () -> Unit): RetirementRegistration {
+        current.registerRetirement(onStop)
+    }
+
     private func newTerminalSequence(): Int64 {
         if (terminalSequenceReservations <= 0 || next == Int64.Max) {
             throw IllegalStateException("Terminal admission identity was not reserved")
@@ -476,7 +516,7 @@ public class ProviderEngine {
     }
 
     private func register(a: Admission, current: TaskScope, options: IOOptions, aborting!: Bool = false): Unit {
-        a.scopeRegistration = Some(current.registerRetirement({ => if (!aborting) { requestStop(a, IOErrorKind.Cancelled) } }))
+        a.scopeRegistration = Some(registerScopeRetirement(current, { => if (!aborting) { requestStop(a, IOErrorKind.Cancelled) } }))
         if (aborting) { return }
         a.tokenRegistration = Some(options.token.subscribe({ => requestStop(a, IOErrorKind.Cancelled) }))
         if (let Some(deadline) <- options.deadline) {

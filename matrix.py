@@ -4,6 +4,8 @@ import re
 import sys
 from pathlib import Path
 
+ANSI_ESCAPE = re.compile(r'\x1b\[[0-?]*[ -/]*[@-~]')
+
 root = Path(sys.argv[1])
 with (root / 'scenarios.tsv').open() as source:
     runs = {row['scenario']: row for row in csv.DictReader(source, delimiter='\t')}
@@ -50,7 +52,8 @@ assert set(cases) == set(range(1, 37))
 
 
 def count(run, pattern):
-    return len(re.findall(pattern, (root / runs[run]['log']).read_text(), re.MULTILINE))
+    text = ANSI_ESCAPE.sub('', (root / runs[run]['log']).read_text())
+    return len(re.findall(pattern, text, re.MULTILINE))
 
 
 def trace_ok(n):
@@ -306,15 +309,19 @@ stream_cases = {
     'SR-CLOSE-RESERVE': (
         ['stream-close-reserve', 'stream-close-reserve-prepare', 'stream-terminal-registration-failure',
          'stream-terminal-worker-rollback', 'stream-terminal-scope-registration-failure',
-         'stream-terminal-mixed-shutdown', 'stream-mixed-shutdown-storage-refusal'],
+         'stream-terminal-mixed-shutdown', 'stream-mixed-shutdown-storage-refusal', 'core-lifecycle-tests'],
         [('stream-close-reserve', r'^\[stream\] close-reserve wake-failure=original-identity closed=true released-once=true repeat-safe=true$'),
          ('stream-close-reserve-prepare', r'^\[stream\] close-reserve-prepare fail-at=2,3 same-identity=true,true prepare-count=2,3 attach-count=0,0 caller-release=true,true peer-open=true,true prepared-on-bind=3 terminal-prepare-delta=0 close-count=1 adapter-shutdown=1$'),
          ('stream-terminal-registration-failure', r'^\[stream\] terminal-registration-failure exception-identity=true error-identity=true forbid-drain=true,true$'),
          ('stream-terminal-worker-rollback', r'^\[stream\] terminal-worker-rollback attach-identity=true attached=1 adapter-shutdown=0$'),
          ('stream-terminal-scope-registration-failure', r'^\[stream\] terminal-scope-registration-failure exception=true forbid-drain=true closed=true close-count=1 adapter-shutdown=1$'),
          ('stream-terminal-mixed-shutdown', r'^\[stream\] terminal-mixed-shutdown file-closed=true stream-closed=true prepared=5 prepare-delta=0 file-close=1 stream-close=1 adapter-shutdown=1,1$'),
-         ('stream-mixed-shutdown-storage-refusal', r'^\[stream\] mixed-shutdown-storage-refusal refusal=true prepare-before=[0-9]+ prepare-after-refusal=[0-9]+ prepare-after-shutdown=[0-9]+ file-closed=true stream-closed=true stopped=true$')],
-        'Clock registration failure after commit preserves the original error and releases once; terminal-result storage refusal at either binding-time preparation point preserves caller ownership before attach. Successful shutdown uses the pre-reserved result with zero additional prepare calls. Both Exception and Error timer-registration failures preserve identity and expose forbidsDrain=true before dispatch. A real TaskScope.registerRetirement refusal while its owner is draining is reported as the expected IllegalStateException, forbids drain, and still closes and retires the binding. Each binding prestarts its terminal worker; attach rollback wakes and joins it. Shutdown walks intrusive binding/stop chains, and stop delivery captures linked-list boundaries instead of copying arrays. Per-binding terminal sequence capacity is reserved at assembly and returned on bind rollback; near-exhaustion is not injected. The shared ProviderEngine fixture verifies the host control path. A real LinuxCombined with actual File and Stream resources verifies future ProbeStorage refusal on a fresh request, then shuts down both bindings and native drivers without another preparation. Still partial: near-exhaustion and TaskScope Error injection are not covered.'),
+         ('stream-mixed-shutdown-storage-refusal', r'^\[stream\] mixed-shutdown-storage-refusal refusal=true prepare-before=[0-9]+ prepare-after-refusal=[0-9]+ prepare-after-shutdown=[0-9]+ file-closed=true stream-closed=true stopped=true$'),
+         ('core-lifecycle-tests', r'^\s+\[ PASSED \] CASE: terminalSequenceReservationAtInt64Boundary \('),
+         ('core-lifecycle-tests', r'^\s+\[ PASSED \] CASE: terminalCloseSettlesAfterScopeRegistrationError \('),
+         ('core-lifecycle-tests', r'^\s+\[ PASSED \] CASE: retirementRegistrationErrorUnregistersScope \('),
+         ('core-lifecycle-tests', r'^cjpm test success$')],
+        'Clock wake-registration failures after commit preserve the original error and release once; storage preparation refusal before attach preserves caller ownership; successful shutdown uses the pre-reserved result without additional preparation. A real draining TaskScope refusal reports IllegalStateException and still closes the binding. Core tests pin near-Int64 terminal reservation, engine cleanup when the scope-registration boundary throws Error, and TaskScope counter rollback after its own registration Error. Each binding prestarts its terminal worker; attach rollback wakes and joins it. Shutdown walks intrusive chains and stop delivery preserves linked-list boundaries.'),
     'SR-EXIT': (
         ['exit-lane'],
         [('exit-lane', r'^EXIT PROBE PASS checks=30 failures=0 quiescent=1 joined=1 destroyable=1$')],
@@ -323,7 +330,6 @@ stream_cases = {
 
 stream_partial = {
     'SR-COPY': ('Per-generation copy and completion/await events are gated, but the authority resource-return and public-commit boundary inside ProviderEngine.authorityRetired is observed only after the call; I2 ordering is not independently pinned.'),
-    'SR-CLOSE-RESERVE': ('Near-exhaustion terminal-sequence injection and TaskScope registration Error injection are not covered.'),
 }
 
 rows = []
