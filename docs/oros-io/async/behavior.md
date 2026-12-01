@@ -146,8 +146,8 @@ finally 关闭它们。payload 不预先全量装入内存。宿主指已接入�
 
 ```text
 source = CancellationSource()
-opts = IOOptions(cancellation: source.token)
-(reader, writer) = pipeAsync(capacity: 4096)
+opts = IOOptions(token: source.token)
+(reader, writer) = pipeAsync(4096)
 
 [进入宿主结构化任务作用域，以下两个子任务并发]
     [生产子任务]
@@ -199,8 +199,8 @@ copy 先得到最终异常，finally 才释放端点；取消通知不代替最�
 
 ```text
 source = CancellationSource()
-opts = IOOptions(cancellation: source.token)
-(reader, writer) = pipeDirect(capacity: 4096)
+opts = IOOptions(token: source.token)
+(reader, writer) = pipeDirect(4096)
 
 [进入宿主结构化作用域，在两个轻量任务中直接调用]
     [生产轻量任务]
@@ -261,7 +261,7 @@ work 的存储，应用可稍后在确认目标可继续后先提交后缀，再
 ### 4.1 Async 流程
 
 ```text
-opts = IOOptions(cancellation: control.token, deadline: Some(D))
+opts = IOOptions(token: control.token, deadline: Some(D))
 [在宿主结构化任务内]
     normal = false
     try:
@@ -289,7 +289,7 @@ opts = IOOptions(cancellation: control.token, deadline: Some(D))
 ### 4.2 Direct 流程
 
 ```text
-opts = IOOptions(cancellation: control.token, deadline: Some(D))
+opts = IOOptions(token: control.token, deadline: Some(D))
 [在宿主结构化轻量任务内]
     normal = false
     try:
