@@ -63,16 +63,29 @@ public struct Options {
  * is what makes a malformed line fail at its exact offset instead of silently
  * reinterpreting the rest of the file.
  */
-/* One parsed row plus the offset/line where it began, for diagnostics. */
+struct FieldPosition {
+    let offset: Int64
+    let line: Int64
+    let column: Int64
+
+    init(offset: Int64, line: Int64, column: Int64) {
+        this.offset = offset
+        this.line = line
+        this.column = column
+    }
+}
+
 struct Row {
     let fields: Array<String>
     let offset: Int64
     let line: Int64
+    let positions: Option<Array<FieldPosition>>
 
-    init(fields: Array<String>, offset: Int64, line: Int64) {
+    init(fields: Array<String>, offset: Int64, line: Int64, positions: Option<Array<FieldPosition>>) {
         this.fields = fields
         this.offset = offset
         this.line = line
+        this.positions = positions
     }
 }
 
@@ -89,7 +102,7 @@ public func parse(text: String, options!: Options = Options()): Value {
         return Value.ArrayValue(items.toArray())
     }
     let names = rows[0]
-    requireUnique(names)
+    requireUnique(names, starts[0].positions)
     let records = ArrayList<Value>()
     for (i in 1..rows.size) {
         let row = rows[i]
@@ -108,11 +121,16 @@ public func parse(text: String, options!: Options = Options()): Value {
 }
 
 /* A record model has one slot per name, so duplicates must fail loudly. */
-func requireUnique(names: Array<String>): Unit {
+func requireUnique(names: Array<String>, positions: Option<Array<FieldPosition>>): Unit {
     for (i in 0..names.size) {
         for (j in i + 1..names.size) {
             if (names[i] == names[j]) {
-                throw CsvError(Problem.TooManyFields, "duplicate column name ${names[i]}", 0, i + 1, 1)
+                let position = match (positions) {
+                    case Some(values) => if (j < values.size) { values[j] } else { FieldPosition(0, 1, 1) }
+                    case None => FieldPosition(0, 1, 1)
+                }
+                throw CsvError(Problem.TooManyFields, "duplicate column name ${names[i]}",
+                    position.offset, position.line, position.column)
             }
         }
     }
@@ -137,6 +155,12 @@ func readRows(text: String, options: Options): Array<Row> {
     /* Captured when a row begins, so a later error can cite it. */
     var rowStart: Int64 = 0
     var rowLine: Int64 = 1
+    var positions: Option<ArrayList<FieldPosition>> = if (options.header) {
+        Some(ArrayList<FieldPosition>())
+    } else { None }
+    var fieldOffset: Int64 = 0
+    var fieldLine: Int64 = 1
+    var fieldColumn: Int64 = 1
 
     /* A trailing newline ends the last row without inventing an empty one. */
     while (index < text.size) {
@@ -144,6 +168,10 @@ func readRows(text: String, options: Options): Array<Row> {
         if (quoted) {
             if (byte == 0x22) {
                 if (index + 1 < text.size && text[index + 1] == 0x22) {
+                    if (field.size >= options.limits.maxTextBytes) {
+                        throw CsvError(Problem.LimitExceeded, "field longer than ${options.limits.maxTextBytes} bytes",
+                            index, line, column)
+                    }
                     field.add(0x22)
                     index += 2
                     column += 2
@@ -190,11 +218,17 @@ func readRows(text: String, options: Options): Array<Row> {
         }
         if (byte == options.separator) {
             row.add(String.fromUtf8(field.toArray()))
+            if (options.header && rows.size == 0) {
+                positions.getOrThrow().add(FieldPosition(fieldOffset, fieldLine, fieldColumn))
+            }
             field = ArrayList<Byte>()
             fieldStarted = false
             sawAny = true
             index++
             column++
+            fieldOffset = index
+            fieldLine = line
+            fieldColumn = column
             continue
         }
         if (byte == 0x0A || byte == 0x0D) {
@@ -202,7 +236,13 @@ func readRows(text: String, options: Options): Array<Row> {
                 index++
             }
             row.add(String.fromUtf8(field.toArray()))
-            rows.add(Row(row.toArray(), rowStart, rowLine))
+            if (options.header && rows.size == 0) {
+                positions.getOrThrow().add(FieldPosition(fieldOffset, fieldLine, fieldColumn))
+            }
+            let fieldPositions: Option<Array<FieldPosition>> = if (options.header && rows.size == 0) {
+                Some(positions.getOrThrow().toArray())
+            } else { None }
+            rows.add(Row(row.toArray(), rowStart, rowLine, fieldPositions))
             if (rows.size > options.limits.maxItems) {
                 throw CsvError(Problem.LimitExceeded, "more than ${options.limits.maxItems} rows",
                     index, line, column)
@@ -216,6 +256,9 @@ func readRows(text: String, options: Options): Array<Row> {
             column = 1
             rowStart = index
             rowLine = line
+            fieldOffset = index
+            fieldLine = line
+            fieldColumn = 1
             continue
         }
         if (field.size >= options.limits.maxTextBytes) {
@@ -234,7 +277,13 @@ func readRows(text: String, options: Options): Array<Row> {
     /* Only emit a final row when it has content: a trailing newline is not one. */
     if (sawAny || field.size > 0) {
         row.add(String.fromUtf8(field.toArray()))
-        rows.add(Row(row.toArray(), rowStart, rowLine))
+        if (options.header && rows.size == 0) {
+            positions.getOrThrow().add(FieldPosition(fieldOffset, fieldLine, fieldColumn))
+        }
+        let fieldPositions: Option<Array<FieldPosition>> = if (options.header && rows.size == 0) {
+            Some(positions.getOrThrow().toArray())
+        } else { None }
+        rows.add(Row(row.toArray(), rowStart, rowLine, fieldPositions))
         if (rows.size > options.limits.maxItems) {
             throw CsvError(Problem.LimitExceeded, "more than ${options.limits.maxItems} rows",
                 text.size, line, column)
@@ -261,7 +310,7 @@ public func render(value: Value, options!: Options = Options()): String {
             case Value.Record(fields) => fields.keys
             case _ => throw CsvError(Problem.InvalidUtf8, "header row must be a record", 0, 1, 1)
         }
-        requireUnique(header)
+        requireUnique(header, None)
         writeRow(builder, header, options)
     }
     for (row in rows) {

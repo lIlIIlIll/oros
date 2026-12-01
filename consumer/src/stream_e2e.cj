@@ -10,7 +10,7 @@ package oros_consumer
 import oros.bytes.ByteView
 import oros.concurrent.{CancellationSource, spawnScoped}
 import oros.io.*
-import oros_linux.LinuxStreamEngine
+import oros_linux.{LinuxCombined, LinuxProbe, LinuxStreamEngine}
 import oros.time.*
 
 const AF_UNIX: Int32 = 1
@@ -446,17 +446,74 @@ func streamReadStop(clock: Clock): Unit {
  */
 func streamCopyRecords(clock: Clock): Unit {
     let pair = TcpStreamPair()
-    let engine = LinuxStreamEngine(clock: clock)
-    let views = engine.adopt(pair.local, streamCapabilities(true))
+    let probe = LinuxProbe()
+    let ordinaryBytes: Int64 = 16384
+    let ordinaryCompletions: Int64 = 2
+    let engine = LinuxCombined(EngineLimits(ordinaryBytes, ordinaryCompletions, 2), 4096, 8192,
+        clock: clock, probe: Some(probe))
+    let views = engine.adoptStream(pair.local, streamCapabilities(true))
     let reader = views.async.reader.getOrThrow()
     let writer = views.async.writer.getOrThrow()
 
     let firstDestination = Array<Byte>(3, repeat: 0x58)
     let firstPayload: Array<Byte> = [0x61, 0x62]
     let firstPeerWritten = pair.peerWrite(firstPayload)
-    let firstCount = spawnScoped {
-        reader.read(firstDestination, options: IOOptions()).await()
-    }.await()
+    probe.armManaged(LinuxProbe.StreamAfterPublish)
+    let firstExposed = Array<Option<Operation<Int64>>>(1, repeat: None)
+    let firstReady = Latch()
+    let firstTask = spawnScoped {
+        let operation = reader.read(firstDestination, options: IOOptions())
+        firstExposed[0] = Some(operation)
+        firstReady.open()
+        operation.await()
+    }
+    firstReady.wait()
+    var sealReached = false
+    var sealedPending = false
+    var sealedTraceExact = false
+    var busyAtSeal = false
+    var busyRejected = false
+    let contenderResult = Array<Option<Bool>>(1, repeat: None)
+    let contenderDone = Latch()
+    try {
+        sealReached = probe.waitHitAt(LinuxProbe.StreamAfterPublish)
+        if (sealReached) {
+            let firstOperationAtSeal = firstExposed[0].getOrThrow()
+            sealedPending = !firstOperationAtSeal.isCompleted
+            let contenderCompleted = Array<Bool>(1, repeat: false)
+            let contenderReady = Latch()
+            spawnScoped {
+                let contender = reader.read(Array<Byte>(1, repeat: 0x58), options: IOOptions())
+                contenderCompleted[0] = contender.isCompleted
+                if (!contenderCompleted[0]) { contender.requestCancel() }
+                contenderReady.open()
+                var refused = false
+                try {
+                    contender.await()
+                } catch (e: IOException) {
+                    refused = e.kind == IOErrorKind.Busy && e.transferred == 0
+                }
+                contenderResult[0] = Some(refused)
+                contenderDone.open()
+            }
+            contenderReady.wait()
+            busyAtSeal = contenderCompleted[0]
+            sealedTraceExact = probe.streamTrace() == [
+                "1:enqueue:bytes=3:iterations=0", "1:record:bytes=2:iterations=0",
+                "1:ack:bytes=2:iterations=0", "1:read-copy:bytes=2:iterations=2",
+                "1:sealed:bytes=2:iterations=0"
+            ]
+        }
+    } finally {
+        probe.releaseStep(LinuxProbe.StreamAfterPublish)
+    }
+    let firstCount = firstTask.await()
+    let firstAwait = "1:await:${firstCount}"
+    if (sealReached) {
+        contenderDone.wait()
+        busyRejected = contenderResult[0].getOrThrow()
+    }
+    let firstOperationCompleted = firstExposed[0].getOrThrow().isCompleted
     let firstPrefix = firstDestination[0] == 0x61 && firstDestination[1] == 0x62 &&
         firstDestination[2] == 0x58
     let firstBufferGets = unsafe { ol_test_stream_last_buffer_gets(pair.local) }
@@ -494,6 +551,8 @@ func streamCopyRecords(clock: Clock): Unit {
     let nextPayload: Array<Byte> = [0x63, 0x64]
     let nextPeerWritten = pair.peerWrite(nextPayload)
     let nextCount = pendingTask.await()
+    let secondAwait = "2:await:${nextCount}"
+    let secondOperationCompleted = exposed[0].getOrThrow().isCompleted
     let nextPrefix = destination[0] == 0x63 && destination[1] == 0x64 && destination[2] == 0x58
     let secondReadBufferGets = unsafe { ol_test_stream_last_buffer_gets(pair.local) }
     let replayReached = unsafe { ol_test_stream_replay_barrier_wait(5000) }
@@ -527,14 +586,22 @@ func streamCopyRecords(clock: Clock): Unit {
     let thirdPayload: Array<Byte> = [0x65, 0x66]
     let thirdPeerWritten = pair.peerWrite(thirdPayload)
     let thirdCount = thirdTask.await()
+    let thirdAwait = "3:await:${thirdCount}"
+    let thirdOperationCompleted = thirdExposed[0].getOrThrow().isCompleted
     let thirdPrefix = thirdDestination[0] == 0x65 && thirdDestination[1] == 0x66 &&
         thirdDestination[2] == 0x58
     let readBufferGets = unsafe { ol_test_stream_last_buffer_gets(pair.local) }
 
     let backing: Array<Byte> = [0x53, 0x78, 0x79, 0x7a, 0x45]
-    let written = spawnScoped {
-        writer.write(ByteView(backing).slice(1, 3), options: IOOptions()).await()
-    }.await()
+    let writeExposed = Array<Option<Operation<Int64>>>(1, repeat: None)
+    let writeTask = spawnScoped {
+        let operation = writer.write(ByteView(backing).slice(1, 3), options: IOOptions())
+        writeExposed[0] = Some(operation)
+        operation.await()
+    }
+    let written = writeTask.await()
+    let writeAwait = "4:await:${written}"
+    let writeOperationCompleted = writeExposed[0].getOrThrow().isCompleted
     let peerBytes = Array<Byte>(3, repeat: 0)
     let peerReadStatus = pair.peerReadExact(peerBytes)
     let writeBufferGets = unsafe { ol_test_stream_last_buffer_gets(pair.local) }
@@ -546,6 +613,40 @@ func streamCopyRecords(clock: Clock): Unit {
     pair.closePeer()
 
     let writePrefix = peerBytes[0] == 0x78 && peerBytes[1] == 0x79 && peerBytes[2] == 0x7a
+    let trace = probe.streamTrace()
+    let expectedTrace: Array<String> = [
+        "1:enqueue:bytes=3:iterations=0", "1:record:bytes=2:iterations=0",
+        "1:ack:bytes=2:iterations=0", "1:read-copy:bytes=2:iterations=2",
+        "1:sealed:bytes=2:iterations=0", "1:authority-enter:bytes=2:iterations=0",
+        "1:authority-return:bytes=2:iterations=0", "1:public-complete:bytes=2:iterations=0",
+        "2:enqueue:bytes=3:iterations=0", "2:record:bytes=2:iterations=0",
+        "2:ack:bytes=2:iterations=0", "2:read-copy:bytes=2:iterations=2",
+        "2:sealed:bytes=2:iterations=0", "2:authority-enter:bytes=2:iterations=0",
+        "2:authority-return:bytes=2:iterations=0", "2:public-complete:bytes=2:iterations=0",
+        "3:enqueue:bytes=3:iterations=0", "3:record:bytes=2:iterations=0",
+        "3:ack:bytes=2:iterations=0", "3:read-copy:bytes=2:iterations=2",
+        "3:sealed:bytes=2:iterations=0", "3:authority-enter:bytes=2:iterations=0",
+        "3:authority-return:bytes=2:iterations=0", "3:public-complete:bytes=2:iterations=0",
+        "4:write-copy:bytes=3:iterations=3", "4:enqueue:bytes=3:iterations=0",
+        "4:record:bytes=3:iterations=0", "4:ack:bytes=3:iterations=0",
+        "4:sealed:bytes=3:iterations=0", "4:authority-enter:bytes=3:iterations=0",
+        "4:authority-return:bytes=3:iterations=0", "4:public-complete:bytes=3:iterations=0"
+    ]
+    let traceExact = trace == expectedTrace
+    let reissued = nextCount == 2 && thirdCount == 2 && written == 3
+    let awaitEvents = "${firstAwait},${secondAwait},${thirdAwait},${writeAwait}"
+    let awaitExact = awaitEvents == "1:await:2,2:await:2,3:await:2,4:await:3"
+    var publicCompletedCount: Int64 = 0
+    if (firstOperationCompleted) { publicCompletedCount++ }
+    if (secondOperationCompleted) { publicCompletedCount++ }
+    if (thirdOperationCompleted) { publicCompletedCount++ }
+    if (writeOperationCompleted) { publicCompletedCount++ }
+    println("[stream] copy-events ordinary-completions=${ordinaryCompletions} ordinary-bytes=${ordinaryBytes} seal-reached=${sealReached} sealed-pending=${sealedPending} sealed-trace=${sealedTraceExact} busy-at-seal=${busyAtSeal} busy-rejected=${busyRejected} first-completed=${firstOperationCompleted} reissued=${reissued} trace-count=${trace.size} trace-exact=${traceExact} public-completed=${publicCompletedCount} await-exact=${awaitExact} await-events=${awaitEvents}")
+    require(sealReached && sealedPending && sealedTraceExact &&
+        busyAtSeal && busyRejected && firstOperationCompleted && secondOperationCompleted &&
+        thirdOperationCompleted && writeOperationCompleted && reissued && trace.size == 32 &&
+        traceExact && publicCompletedCount == 4 && awaitExact,
+        "SR-COPY: per-generation I1-I4 lifecycle and copy trace was incomplete")
     require(firstPeerWritten == 2 && firstCount == 2 && firstPrefix && firstBufferGets == 1,
         "SR-COPY: initial read did not publish the real two-byte prefix")
     require(liveReadReached == 1 && staleOne == 0 && staleTwo == 0 && sameKeyForeign == 0,

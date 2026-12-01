@@ -246,8 +246,11 @@ stream_cases = {
         'A zero-consumption cancellation leaves the destination untouched. For real TCP and OS-pipe reads, two consumed bytes remain pending and the destination stays XXX both before and after native acknowledgement; stop then publishes Cancelled(2) with abX, the next byte remains readable, and each resource-specific continuation is exercised.'),
     'SR-COPY': (
         ['stream-copy-records'],
-        [('stream-copy-records', r'^\[stream\] copy-records first-count=2 first-prefix=true old-key-inject=0,0 same-key-inject=0 fake-pending=true fake-held=true fake-retired=1 fake-acks=3 fake-frees=3 fake-buffer-gets=0 next-count=2 next-prefix=true second-buffer-gets=1 replay-arm=0 barrier-arm=0 replay-reached=1 third-submitted=1 replay-before-pending=true replay-before-held=true replay-before-buffer-gets=0 replay-acks=1 replay-frees=1 replay-after-pending=true replay-after-held=true replay-after-buffer-gets=0 third-count=2 third-prefix=true read-buffer-gets=1 write-count=3 write-prefix=true sentinels-intact=true write-buffer-gets=1$')],
-        'TCP gates the actual old-key and foreign-pointer injection results, retirement counts and untouched live destination. An identical native pointer is replayed and paused before matching while the third read is submitted; both before and after replay it stays pending with XXX and zero buffer access. Then the later exact prefix and TCP subview write are checked.'),
+        [
+            ('stream-copy-records', r'^\[stream\] copy-records first-count=2 first-prefix=true old-key-inject=0,0 same-key-inject=0 fake-pending=true fake-held=true fake-retired=1 fake-acks=3 fake-frees=3 fake-buffer-gets=0 next-count=2 next-prefix=true second-buffer-gets=1 replay-arm=0 barrier-arm=0 replay-reached=1 third-submitted=1 replay-before-pending=true replay-before-held=true replay-before-buffer-gets=0 replay-acks=1 replay-frees=1 replay-after-pending=true replay-after-held=true replay-after-buffer-gets=0 third-count=2 third-prefix=true read-buffer-gets=1 write-count=3 write-prefix=true sentinels-intact=true write-buffer-gets=1$'),
+            ('stream-copy-records', r'^\[stream\] copy-events ordinary-completions=2 ordinary-bytes=16384 seal-reached=true sealed-pending=true sealed-trace=true busy-at-seal=true busy-rejected=true first-completed=true reissued=true trace-count=32 trace-exact=true public-completed=4 await-exact=true await-events=1:await:2,2:await:2,3:await:2,4:await:3$')
+        ],
+        'TCP gates old-key and foreign-pointer retirement, same-pointer replay isolation, exact read/write prefixes and sentinels. The probe serializes native submission with enqueue-event recording under its trace lock, so a matched record cannot overtake its enqueue event. The keyed trace records one enqueue, matched record, ack, copy event with bytes and loop iterations, seal, authority-retired return, and post-call completion observation for each generation; the consumer gates each await result by generation. With two completion credits and ample byte budget, a same-direction request is Busy while the first result is sealed; later requests complete after authority retirement.'),
     'SR-NOPREFETCH': (
         ['stream-lane'],
         [('stream-lane', r'^\[stream\] no-prefetch idle-rounds=[1-9]\d*,[1-9]\d* no-request-polls=0 no-request-reads=0 read-1=100:2:2 poll-1=100:2:[1-9]\d* read-2=101:2:2 poll-2=101:2:[1-9]\d*$')],
@@ -298,8 +301,7 @@ stream_cases = {
 }
 
 stream_partial = {
-    'SR-COPY': ('An instrumented copy-loop count and the complete per-generation enqueue/complete/ack/seal/publication '
-                'chain are not covered.'),
+    'SR-COPY': ('Per-generation copy and completion/await events are gated, but the authority resource-return and public-commit boundary inside ProviderEngine.authorityRetired is observed only after the call; I2 ordering is not independently pinned.'),
     'SR-CLOSE-RESERVE': ('Near-exhaustion terminal-sequence injection and TaskScope registration Error injection are not covered.'),
 }
 

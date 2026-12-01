@@ -15,6 +15,7 @@
 | `oros.fs` 纯库面（后端选择与模式拒绝） | 可用 | `E-P1-022` |
 | `oros.fs` ＋ `oros_linux` 适配器（既有文件读写） | 实验可用，非发布级 | `E-P1-023` |
 | 数据与 CLI（`encoding`／`serialization`／`json`／`cli`） | 可用 | `E-P2-002` |
+| P3-02 配置与日志纯库切片（`csv`／`toml`／`config`／`log`） | 独立消费通过；范围有限 | `E-P3-002`、`E-P3-004` |
 | `oros.url`（解析与渲染） | 可用；不含相对解析与规范化 | `E-P3-003` |
 | Linux 叶子文件 provider（`oros_linux` 原型 + 独立 native 归档） | 实验可用，非发布级 | `E-P0-001`、`E-P1-003`–`E-P1-007` |
 | 平台 | 仅 Linux x86_64 | `platform.txt` |
@@ -26,16 +27,15 @@
 
 | 能力 | 原因 |
 | --- | --- |
-| `oros.fs`、`oros.process`、`oros.net`、`oros.http`、`oros.csv`、`oros.toml`、`oros.config`、`oros.log`、`oros.term` | 尚未实现（`oros.fs` 仅有[设计](fs.md)，无源码、无场景、无证据） |
+| `oros.process`、`oros.net`、`oros.http`、`oros.term` | 未实现 |
 | 全部 `P4` 包（`os`／`crypto`／`tls`／`random`／`uuid`／`semver`／`hash`／`numeric`／`cache`／`pool`／`glob`／`regex`／`compress`／`archive`／`db`／`metrics`） | 尚未实现 |
-| TCP／OS pipe／进程／TTY／UDP | `P2-03` 受阻：文件外观不接受流资源 |
-| TCP／OS pipe 的底层能力 | `P2-03` 宿主面、native 读写、托管适配器、R1 时序、R2 混合装配与真实 TCP 均已取证；RST 后读的分类已定义（§3.9） |
+| Linux TCP／OS pipe 底层原型 | 有真实文件外资源证据，但不是发布级；P2-03 仍为 partial：`SR-COPY` 的内部资源归还／公开提交边界与 `SR-CLOSE-RESERVE` 的近耗尽序号／TaskScope Error 路径尚未独立验证 |
 | TLS、HTTP 服务端与客户端 | `P3-01` 未开始 |
 | 制品可复现性 | 已验证（`E-P0-010`）：同源码跨目录构建逐字节相同，制品不含本机路径 |
 | Linux 以外平台、非 x86_64 架构 | 无证据 |
 | STS 1.1.3 | 外部线程收尾崩溃，不批准 |
 | `cjpm` combined 构建模式 | 未验证 |
-| 正式 API 无 test-only 注入面（`P0-02`） | **partial**：`EngineProbes` 与全部 test-only 构造参数已移除，`probe-surface` 负编译锁定命名钩子不存在；唯一残留是 `ores.io` 的公开 `CompletionStorage.prepare()`，它对生产策略本身是合理的（有界池可拒绝），同时也仍可作为注入点。收窄它需要 `@When` 或按消费者条件编译，当前工具链均不支持（`cjpm --cfg` 不下传 `cjc`；`[features]` 与 `package-configuration` 不驱动 `@When`）。因此记 `partial`，不记通过，也不因此阻塞与其解耦的后续包 |
+| 正式 API 无 test-only 注入面（`P0-02`） | **partial**：`EngineProbes` 与全部 test-only 构造参数已移除，`probe-surface` 负编译锁定命名钩子不存在；唯一残留是 `oros.io` 的公开 `CompletionStorage.prepare()`，它对生产策略本身是合理的（有界池可拒绝），同时也仍可作为注入点。收窄它需要 `@When` 或按消费者条件编译，当前工具链均不支持（`cjpm --cfg` 不下传 `cjc`；`[features]` 与 `package-configuration` 不驱动 `@When`）。因此记 `partial`，不记通过，也不因此阻塞与其解耦的后续包 |
 | M20“已接纳未派发”窗口 | **partial**：`s.active = Some(a)` 在引擎锁内完成，锁外下一条语句即 `dispatch`，两者之间没有任何外部回调，因此没有可用的注入点固定该窗口；`shutdown` 在锁内收集 `s.active`，停在缝里的请求仍会被收集并 `requestStop(Closed)`，随后由原绑定结算。行为正确，窗口不可观测 |
 | 派生宏（`serialization.deriving`／`cli.deriving`） | 未实现 |
 | 浮点 JSON 数字 | 设计上不支持（只表示整数），见 `SUPPORT.md` |
@@ -92,10 +92,10 @@ bash validate.sh "$work/evidence2"
 python3 matrix.py "$work/evidence2"
 ```
 
-`validate_packaging.sh` 覆盖 14 项独立消费；`validate.sh` 覆盖 85 个场景；矩阵当前为 42 `pass` + M20 `partial`（该窗口固定方式随 `E-P0-008` 一并变化）。两者都不产生新源码版本的结论——摘要必须与 [PROGRESS.md](../../PROGRESS.md) 记录的 `sources.sha256` 一致，否则结论属于旧树。
+`validate_packaging.sh` 覆盖 14 项独立消费；本轮 `validate.sh` 覆盖 102 个场景；矩阵为 45 `pass`、3 `partial`（M20、SR-COPY、SR-CLOSE-RESERVE）、0 `fail`／`unexecuted`。矩阵退出 3 表示义务仍不完整。两者都不产生新源码版本的结论——摘要必须与 [PROGRESS.md](../../PROGRESS.md) 记录的 `sources.sha256` 一致，否则结论属于旧树。
 
 ## 5. 声明措辞
 
-可以说：**「在 Linux x86_64 与 Cangjie Daily `1.3.0-alpha.20261126001016` 上，上述纯库与工具包已通过独立消费验证；Linux 叶子文件 provider 为实验形态。」**
+可以说：**「在 Linux x86_64 与 Cangjie Daily `1.3.0-alpha.20261126001016` 上，经独立消费验证的 `oros` 纯库、P2 工具包、P3-02 CSV／TOML／config／log 纯库切片，以及 `oros.url` 解析／渲染可用；Linux 文件与 TCP／OS pipe provider 仅为实验原型。」**
 
 不可以说：「Oros 已完整实现设计提案」「Oros 支持网络／进程／TLS」「Oros 已通过 Release 门槛」。第 2、3 节列出的每一项都必须先关闭，才能扩大声明。

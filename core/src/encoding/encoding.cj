@@ -233,9 +233,17 @@ public func formDecode(text: String): Array<Byte> {
 
 /* Appends an encoded buffer without an intermediate String copy. */
 public func hexEncodeTo(source: ByteView, buffer: ByteBuffer): Unit {
+    if (source.size == 0) { return }
+    if (source.size > Int64.Max / 2) { throw IllegalArgumentException("hex output too large") }
+    /*
+     * Read the complete source before appending: it may be a view into this
+     * buffer, and append can compact the destination in place.
+     */
+    let encoded = Array<Byte>(source.size * 2, repeat: 0)
     for (i in 0..source.size) {
         let byte = source[i]
-        let pair = [hexDigit(byte >> 4), hexDigit(byte & 0x0F)]
-        buffer.append(ByteView(pair))
+        encoded[i * 2] = hexDigit(byte >> 4)
+        encoded[i * 2 + 1] = hexDigit(byte & 0x0F)
     }
+    buffer.append(ByteView(encoded))
 }

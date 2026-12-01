@@ -21,6 +21,7 @@ public class Spec {
         required!: Bool = false, help!: String = "") {
         if (name.size == 0) { throw IllegalArgumentException("option name must not be empty") }
         if (name.startsWith("-")) { throw IllegalArgumentException("option name excludes dashes") }
+        if (name.contains("=")) { throw IllegalArgumentException("option name cannot contain '='") }
         this.name = name
         this.short = short
         this.takesValue = takesValue

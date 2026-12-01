@@ -2,7 +2,7 @@ package oros.toml
 
 import oros.serialization.{LimitError, Limits, Map, Value}
 import oros.text.parse.{ParseError, integer}
-import std.collection.ArrayList
+import std.collection.{ArrayList, HashSet}
 
 /*
  * A deliberately bounded TOML reader. It supports the constructs a configuration
@@ -33,6 +33,7 @@ class Reader {
     private var line: Int64 = 1
     private var column: Int64 = 1
     private var items: Int64 = 0
+    private let explicitTables = HashSet<String>()
 
     init(text: String, limits: Limits) {
         this.text = text
@@ -76,6 +77,15 @@ class Reader {
         Value.Record(root)
     }
 
+    private func tableIdentity(path: Array<String>): String {
+        let key = StringBuilder()
+        for (part in path) {
+            key.append("${part.size}:")
+            key.append(part)
+        }
+        key.toString()
+    }
+
     /* A `[table]` header selects a record, creating parents as needed. */
     func header(root: Map): Map {
         advance()
@@ -94,19 +104,23 @@ class Reader {
                         case _ => fail("key ${name} already holds a value")
                     }
                 case None =>
+                    countItem()
                     let created = Map()
                     current.put(name, Value.Record(created))
                     created
             }
         }
         expectLineEnd()
+        let identity = tableIdentity(path)
+        if (explicitTables.contains(identity)) { fail("table already declared") }
+        explicitTables.add(identity)
         current
     }
 
     func statement(table: Map): Unit {
         let path = dottedName()
         expect(0x3D, "expected '='")
-        let value = valueOf()
+        let value = valueOf(0)
         countItem()
         var target = table
         for (i in 0..path.size - 1) {
@@ -118,6 +132,7 @@ class Reader {
                         case _ => fail("key ${name} already holds a value")
                     }
                 case None =>
+                    countItem()
                     let created = Map()
                     target.put(name, Value.Record(created))
                     created
@@ -162,6 +177,7 @@ class Reader {
                 (current >= 0x61 && current <= 0x7A) || current == 0x5F || current == 0x2D
             if (!allowed) { break }
             out.add(current)
+            checkLength(out)
             offset++
             column++
         }
@@ -169,14 +185,14 @@ class Reader {
         String.fromUtf8(out.toArray())
     }
 
-    func valueOf(): Value {
+    func valueOf(depth: Int64): Value {
         /* Leading whitespace after `=` and inside arrays is not part of a value. */
         skipSpaces()
         if (atEnd) { fail("expected a value") }
         let byte = text[offset]
         if (byte == 0x22) { return Value.Text(string()) }
         if (byte == 0x27) { return Value.Text(literalString()) }
-        if (byte == 0x5B) { return arrayValue() }
+        if (byte == 0x5B) { return arrayValue(depth) }
         if (byte == 0x7B) { fail("inline tables are not supported") }
         /* Bare token: integer or boolean, terminated by whitespace/comment/end. */
         let start = offset
@@ -193,6 +209,7 @@ class Reader {
         if (token == "true") { return Value.Boolean(true) }
         if (token == "false") { return Value.Boolean(false) }
         if (token.size == 0) { fail("expected a value") }
+        if (!decimalInteger(token)) { fail("unsupported value ${token}") }
         try {
             let parsed = integer(token)
             if (parsed.next != token.size) { fail("invalid integer ${token}") }
@@ -202,7 +219,25 @@ class Reader {
         }
     }
 
-    func arrayValue(): Value {
+    func decimalInteger(token: String): Bool {
+        if (token.size == 0) { return false }
+        var index: Int64 = 0
+        if (token[index] == 0x2B || token[index] == 0x2D) { index++ }
+        if (index >= token.size) { return false }
+        if (token[index] == 0x30) { return index + 1 == token.size }
+        if (token[index] < 0x31 || token[index] > 0x39) { return false }
+        index++
+        while (index < token.size) {
+            if (token[index] < 0x30 || token[index] > 0x39) { return false }
+            index++
+        }
+        true
+    }
+
+    func arrayValue(depth: Int64): Value {
+        if (depth >= limits.maxDepth) {
+            throw LimitError("depth", "array nesting exceeds ${limits.maxDepth}")
+        }
         advance()
         let out = ArrayList<Value>()
         while (true) {
@@ -213,7 +248,7 @@ class Reader {
                 return Value.ArrayValue(out.toArray())
             }
             countItem()
-            out.add(valueOf())
+            out.add(valueOf(depth + 1))
             skipBlank()
             if (atEnd) { fail("unterminated array") }
             let next = peek().getOrThrow()

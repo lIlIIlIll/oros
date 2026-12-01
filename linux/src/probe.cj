@@ -33,6 +33,7 @@ public class LinuxProbe {
     public static let BeforeBindCommit: Int32 = 256
     public static let BeforeStopNotification: Int32 = 512
     public static let BeforeNativeFree: Int32 = 1024
+    public static let StreamAfterPublish: Int32 = 2048
 
     public let invalidAuthentication: Bool
     public let initialPosition: Int64
@@ -56,6 +57,7 @@ public class LinuxProbe {
     private var completionAllocationBlocked = false
     private var completionAllocationCheckCount: Int64 = 0
     private var admissionStopped = false
+    private let streamEvents = ArrayList<String>()
 
     public init(invalidAuthentication!: Bool = false, initialPosition!: Int64 = 0, escapeInvoke!: Bool = false,
         workers!: Int32 = 1) {
@@ -63,6 +65,23 @@ public class LinuxProbe {
         this.initialPosition = initialPosition
         this.escapeInvoke = escapeInvoke
         this.workers = workers
+    }
+
+    func recordStreamEvent(key: Int64, stage: String, bytes: Int64, iterations: Int64): Unit {
+        synchronized(gate) { streamEvents.add("${key}:${stage}:bytes=${bytes}:iterations=${iterations}") }
+    }
+
+    func submitStream(key: Int64, size: Int64, native: CPointer<Unit>, request: CPointer<Unit>): Int32 {
+        synchronized(gate) {
+            let submitted = unsafe { ol_stream_submit(native, request) }
+            if (submitted == 0) {
+                streamEvents.add("${key}:enqueue:bytes=${size}:iterations=0")
+            }
+            submitted
+        }
+    }
+    public func streamTrace(): Array<String> {
+        synchronized(gate) { streamEvents.toArray() }
     }
 
     public func rejectNextCompletion(mode: Int32): Unit {

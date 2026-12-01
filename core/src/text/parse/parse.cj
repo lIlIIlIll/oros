@@ -72,7 +72,12 @@ func digits(text: String, from: Int64, radix: Int64, operation: String): Parsed<
         value = value * base + wide
         index++
     }
-    if (index == start) { throw ParseError(ParseProblem.Empty, start, "no digits") }
+    if (index == start) {
+        if (atEnd(text, index)) {
+            throw ParseError(ParseProblem.Empty, start, "no digits")
+        }
+        throw ParseError(ParseProblem.InvalidDigit, start, "invalid digit")
+    }
     Parsed(value, index)
 }
 
@@ -235,8 +240,23 @@ public class TextCursor {
 
     /* Consumes exactly `token` or throws with the offset of the mismatch. */
     public func expect(token: String): Unit {
-        if (!startsWithAt(text, offset, token)) {
-            throw ParseError(ParseProblem.InvalidDigit, offset, "expected ${token}")
+        var mismatch = offset
+        var matched = true
+        var checked: Int64 = 0
+        while (checked < token.size && checked < remaining) {
+            if (text[offset + checked] != token[checked]) {
+                mismatch = offset + checked
+                matched = false
+                break
+            }
+            checked++
+        }
+        if (matched && checked < token.size) {
+            mismatch = text.size
+            matched = false
+        }
+        if (!matched) {
+            throw ParseError(ParseProblem.InvalidDigit, mismatch, "expected ${token}")
         }
         offset += token.size
     }

@@ -60,6 +60,8 @@ class StreamJob {
     let host: ProviderHost
     let admission: Admission
     let request: CPointer<Unit>
+    let key: Int64
+    let probe: Option<LinuxProbe>
     let opcode: Int32
     let size: Int64
     let destination: Option<Array<Byte>>
@@ -68,21 +70,22 @@ class StreamJob {
     /* Set once the host accepted the authority; only then may it be returned. */
     var delegated = false
 
-    init(host: ProviderHost, admission: Admission, request: CPointer<Unit>, opcode: Int32, size: Int64,
-        destination: Option<Array<Byte>>) {
+    init(host: ProviderHost, admission: Admission, request: CPointer<Unit>, key: Int64, opcode: Int32,
+        size: Int64, destination: Option<Array<Byte>>, probe: Option<LinuxProbe>) {
         this.host = host
         this.admission = admission
         this.request = request
+        this.key = key
         this.opcode = opcode
         this.size = size
         this.destination = destination
+        this.probe = probe
     }
 
     /*
-     * One record, one publish. `publish` only seals a delegated result; the
-     * public completion is committed by `authorityRetired`. Waiting for the
-     * operation to become observable before returning the authority is
-     * explicitly forbidden (§3.9), so the two calls are adjacent, not ordered.
+     * One record, one publish. In production the calls are adjacent: `publish`
+     * seals a delegated result, and `authorityRetired` commits it publicly.
+     * The dedicated Linux probe may pause between them to inspect that window.
      */
     func publish(completion: Completion, releaseAuthority!: Bool): Unit {
         if (let Some(context) <- stopContext) {
@@ -93,7 +96,22 @@ class StreamJob {
         }
         unsafe { ol_stream_request_free(request) }
         host.publish(admission, completion, true)
-        if (releaseAuthority) { host.authorityRetired(admission) }
+        if (releaseAuthority) {
+            if (let Some(p) <- probe) {
+                if (opcode == StreamOp.Read || opcode == StreamOp.Write) {
+                    p.recordStreamEvent(key, "sealed", completion.transferred, 0)
+                    p.pause(LinuxProbe.StreamAfterPublish)
+                    p.recordStreamEvent(key, "authority-enter", completion.transferred, 0)
+                }
+            }
+            host.authorityRetired(admission)
+            if (let Some(p) <- probe) {
+                if (opcode == StreamOp.Read || opcode == StreamOp.Write) {
+                    p.recordStreamEvent(key, "authority-return", completion.transferred, 0)
+                    p.recordStreamEvent(key, "public-complete", completion.transferred, 0)
+                }
+            }
+        }
     }
 }
 
@@ -123,12 +141,14 @@ public class LinuxStreamEngine {
     private var sequence: Int64 = 0
     private let native: CPointer<Unit>
     private let host: ProviderEngine
+    private let probe: Option<LinuxProbe>
     private var end: Option<Future<Unit>> = None
     private var stopping = false
     private var stopped = false
     private var joined = false
 
     public init(limits!: EngineLimits = EngineLimits(65536, 8, 4), clock!: Clock = SystemClock()) {
+        this.probe = None
         this.host = ProviderEngine(limits, clock)
         let engine = unsafe { ol_stream_engine_new() }
         if (unsafe { engine.isNull() }) { throw IllegalStateException("Could not start native stream engine") }
@@ -141,8 +161,9 @@ public class LinuxStreamEngine {
      * driver can share one credit pool and one binding count (R2). This driver
      * still owns its native poll thread; nothing else is shared.
      */
-    init(host: ProviderEngine) {
+    init(host: ProviderEngine, probe: Option<LinuxProbe>) {
         this.host = host
+        this.probe = probe
         let engine = unsafe { ol_stream_engine_new() }
         if (unsafe { engine.isNull() }) { throw IllegalStateException("Could not start native stream engine") }
         this.native = engine
@@ -264,12 +285,30 @@ public class LinuxStreamEngine {
             childBytes.add(bytesOut[0])
             index++
         }
+        if (job.opcode == StreamOp.Read || job.opcode == StreamOp.Write) {
+            if (let Some(p) <- probe) { p.recordStreamEvent(job.key, "record", count, 0) }
+        }
         let firstNative = unsafe { ol_stream_request_first_native(record) }
         unsafe { ol_stream_ack(native, record) }
+        if (job.opcode == StreamOp.Read || job.opcode == StreamOp.Write) {
+            if (let Some(p) <- probe) { p.recordStreamEvent(job.key, "ack", count, 0) }
+        }
         if (let Some(destination) <- job.destination) {
-            unsafe {
-                let source = ol_stream_request_buffer(record)
-                for (i in 0..count) { destination[i] = source.read(i) }
+            if (let Some(p) <- probe) {
+                var iterations: Int64 = 0
+                unsafe {
+                    let source = ol_stream_request_buffer(record)
+                    for (i in 0..count) {
+                        destination[i] = source.read(i)
+                        iterations++
+                    }
+                }
+                p.recordStreamEvent(job.key, "read-copy", count, iterations)
+            } else {
+                unsafe {
+                    let source = ol_stream_request_buffer(record)
+                    for (i in 0..count) { destination[i] = source.read(i) }
+                }
             }
         }
         let completion = if (laterCount == 0) {
@@ -308,14 +347,26 @@ public class LinuxStreamEngine {
             case ReadSeq(destination, _) => Some(destination)
             case _ => Option<Array<Byte>>.None
         }
-        let job = StreamJob(host, admitted.admission, request, opcode, size, destination)
+        let job = StreamJob(host, admitted.admission, request, key, opcode, size, destination, probe)
         if (let Some(source) <- match (admitted.request) {
             case WriteSeq(bytes) => Some(bytes)
             case _ => Option<ByteView>.None
         }) {
-            unsafe {
-                let buffer = ol_stream_request_buffer(request)
-                for (i in 0..source.size) { buffer.write(i, source[i]) }
+            if (let Some(p) <- probe) {
+                var iterations: Int64 = 0
+                unsafe {
+                    let buffer = ol_stream_request_buffer(request)
+                    for (i in 0..source.size) {
+                        buffer.write(i, source[i])
+                        iterations++
+                    }
+                }
+                p.recordStreamEvent(key, "write-copy", source.size, iterations)
+            } else {
+                unsafe {
+                    let buffer = ol_stream_request_buffer(request)
+                    for (i in 0..source.size) { buffer.write(i, source[i]) }
+                }
             }
         }
         synchronized(gate) { pending[key] = job }
@@ -329,7 +380,15 @@ public class LinuxStreamEngine {
             host.delegate(admitted.admission, StreamAuthority(request))
             job.delegated = true
         }
-        let submitted = unsafe { ol_stream_submit(native, request) }
+        let submitted = if (opcode == StreamOp.Read || opcode == StreamOp.Write) {
+            if (let Some(p) <- probe) {
+                p.submitStream(key, size, native, request)
+            } else {
+                unsafe { ol_stream_submit(native, request) }
+            }
+        } else {
+            unsafe { ol_stream_submit(native, request) }
+        }
         if (submitted != 0) {
             synchronized(gate) { pending.remove(key) }
             let refusal = nmStatus(submitted)

@@ -2,7 +2,7 @@ package oros_tools_example
 
 import oros.algorithm.{all, any, chunk, count, findIndex, groupRuns, sortBy, sortDescending}
 import oros.binary.{ByteCursor, BinaryRangeError, ByteWriter, encodeVarUInt, encodeVarInt, signedValue, getU32BE, getU32LE, getU64BE, getU64LE, packBits, putU16BE, putU16LE, putU32BE, putU32LE, putU64BE, putU64LE, readVarUInt, readVarInt, unpackBits}
-import oros.bytes.ByteView
+import oros.bytes.{ByteBuffer, ByteView}
 import oros.config.{ConfigError, resolve, source as configSource}
 import oros.csv.{CsvError, Options as CsvOptions, parse as parseCsv, render as renderCsv}
 import oros.log.{FixedClock, KeyValueFormatter, Level, Logger, MemorySink, field}
@@ -10,7 +10,7 @@ import oros.toml.{TomlError, parse as parseToml}
 import oros.cli.{Command, UsageError, parse as parseArgs, usage}
 import oros.json.{render, parse as parseJson, JsonError}
 import oros.serialization.{LimitError, Limits, Map, TypeError, Value}
-import oros.encoding.{EncodingError, base64Decode, base64Encode, formDecode, formEncode, hexDecode, hexEncode, percentDecode, percentEncode}
+import oros.encoding.{EncodingError, base64Decode, base64Encode, formDecode, formEncode, hexDecode, hexEncode, hexEncodeTo, percentDecode, percentEncode}
 import oros.env.{Args, Environment, searchPath}
 import oros.iter.{FromStd, chain, cursor, filter, indexed, map, skip, take, toArray}
 import oros.text.fmt.{Align, FormatWidthError, fixed, pad, signed, template, unsigned as formatUnsigned}
@@ -23,6 +23,16 @@ func ascending(left: Int64, right: Int64): Int64 {
     if (left < right) { return -1 }
     if (left > right) { return 1 }
     0
+}
+
+class StableItem {
+    let key: Int64
+    let tag: String
+
+    init(key: Int64, tag: String) {
+        this.key = key
+        this.tag = tag
+    }
 }
 
 /* One explicit name map, built per call so no test shares mutable state. */
@@ -197,6 +207,27 @@ func parsing(): Unit {
         }
         require(failed, "empty or sign-only input must fail")
     }
+
+    var invalidDigit = false
+    try {
+        unsigned("x")
+    } catch (e: ParseError) {
+        invalidDigit = match (e.problem) {
+            case ParseProblem.InvalidDigit => e.position == 0
+            case _ => false
+        }
+    }
+    require(invalidDigit, "a present non-digit must report InvalidDigit at its byte")
+    var outsideRadix = false
+    try {
+        unsigned("2", radix: 2)
+    } catch (e: ParseError) {
+        outsideRadix = match (e.problem) {
+            case ParseProblem.InvalidDigit => e.position == 0
+            case _ => false
+        }
+    }
+    require(outsideRadix, "a digit outside the radix must report InvalidDigit")
     /* A prefix is valid; the caller checks `next` instead of guessing. */
     let prefixed = unsigned("12abc")
     require(prefixed.value == 12 && prefixed.next == 2, "parser stops at the first non-digit")
@@ -273,7 +304,33 @@ func parsing(): Unit {
     let (line, column) = cursor.lineColumn(cursor.position)
     require(line == 1 && column == 3, "line/column before newline")
     require(cursor.takeWhile({ b: Byte => b != 0x0A }) == "", "takeWhile at newline")
+    let mismatch = TextCursor("abx")
+    var mismatchAt: Int64 = -1
+    try {
+        mismatch.expect("abc")
+    } catch (e: ParseError) {
+        mismatchAt = e.position
+    }
+    require(mismatchAt == 2 && mismatch.position == 0, "expect reports the first mismatch without consuming")
+    let truncated = TextCursor("ab")
+    var truncatedAt: Int64 = -1
+    try {
+        truncated.expect("abc")
+    } catch (e: ParseError) {
+        truncatedAt = e.position
+    }
+    require(truncatedAt == 2 && truncated.position == 0, "expect reports EOF when the token is truncated")
+    let mixedMismatch = TextCursor("ax")
+    var mixedMismatchAt: Int64 = -1
+    try {
+        mixedMismatch.expect("abc")
+    } catch (e: ParseError) {
+        mixedMismatchAt = e.position
+    }
+    require(mixedMismatchAt == 1 && mixedMismatch.position == 0,
+        "expect prefers a mismatch in the available prefix over the later EOF")
 }
+
 
 /* Iteration is lazy and composable. */
 func iteration(): Unit {
@@ -305,9 +362,11 @@ func algorithms(): Unit {
     require(unsorted == [5, 3, 9, 1], "sort must not mutate the input")
     require(sortDescending(unsorted, { a: Int64, b: Int64 => ascending(a, b) }) == [9, 5, 3, 1], "sort descending")
 
-    /* Stability: equal keys keep their original order. */
-    let runs = groupRuns([1, 1, 2, 2, 1], { v: Int64 => v })
-    require(runs.size == 3 && runs[0].size == 2 && runs[2].size == 1, "runs group consecutive only")
+    /* Equal keys keep distinguishable records in their input order. */
+    let items = [StableItem(1, "a"), StableItem(0, "b"), StableItem(1, "c"), StableItem(0, "d")]
+    let stable = sortBy(items, { a: StableItem, b: StableItem => ascending(a.key, b.key) })
+    require(stable[0].tag == "b" && stable[1].tag == "d" &&
+        stable[2].tag == "a" && stable[3].tag == "c", "sort preserves original order for equal keys")
     require(chunk([1, 2, 3, 4, 5], 2).size == 3, "chunk remainder")
     require(any([1, 2, 3], { v: Int64 => v == 2 }), "any")
     require(!all([1, 2, 3], { v: Int64 => v == 2 }), "all")
@@ -344,6 +403,12 @@ func encodings(): Unit {
     let bytes = ByteView([0x00u8, 0x0Fu8, 0xA5u8, 0xFFu8])
     require(hexEncode(bytes) == "000fa5ff", "lowercase hex")
     require(hexDecode("000FA5FF") == [0x00u8, 0x0Fu8, 0xA5u8, 0xFFu8], "hex decode accepts either case")
+
+    let compacting = ByteBuffer(initialCapacity: 4)
+    compacting.append(ByteView("abcd"))
+    compacting.consume(2)
+    hexEncodeTo(compacting.view(), compacting)
+    require(String.fromUtf8(compacting.toArray()) == "cd6364", "hex append preserves an aliased view during compaction")
     var odd = false
     try {
         hexDecode("abc")
@@ -494,6 +559,14 @@ func commandLine(): Unit {
         .option("config", required: true)
         .positional("target")
 
+    var equalsInLongName = false
+    try {
+        Command("bad").option("a=b")
+    } catch (_: IllegalArgumentException) {
+        equalsInLongName = true
+    }
+    require(equalsInLongName, "long option names cannot contain the inline-value delimiter")
+
     let parsed = parseArgs(command, ["--config=c.json", "-p8080", "-v", "app"])
     require(parsed.commandName == "serve", "command name")
     require(parsed.text("config") == Some("c.json"), "inline long value")
@@ -619,13 +692,18 @@ func csvDocuments(): Unit {
     require(mismatched, "a record missing a header column must be refused")
 
     /* Duplicate column names cannot be represented, so they are refused. */
-    var duplicate = false
+    var duplicateOffset: Int64 = -1
+    var duplicateLine: Int64 = -1
+    var duplicateColumn: Int64 = -1
     try {
-        parseCsv("x,x\r\n1,2\r\n")
-    } catch (_: CsvError) {
-        duplicate = true
+        parseCsv("\"x\ny\",b,\"x\ny\"\n")
+    } catch (e: CsvError) {
+        duplicateOffset = e.offset
+        duplicateLine = e.line
+        duplicateColumn = e.column
     }
-    require(duplicate, "duplicate header must be refused")
+    require(duplicateOffset == 8 && duplicateLine == 2 && duplicateColumn == 6,
+        "duplicate header reports the duplicate field's physical position")
 
     /* A field-count error cites the row's own line, not its ordinal. */
     var reportedLine = -1
@@ -637,7 +715,7 @@ func csvDocuments(): Unit {
     require(reportedLine == 4, "field-count error reports the physical line, got ${reportedLine}")
 
     /* Text and row limits apply to unquoted fields and the final row alike. */
-    for (bad in ["ab", "\"ab\""]) {
+    for (bad in ["ab", "\"ab\"", "\"\"\"\"\"\""]) {
         var overText = false
         try {
             parseCsv(bad, options: CsvOptions(header: false, limits: Limits(maxTextBytes: 1)))
@@ -702,6 +780,56 @@ func tomlDocuments(): Unit {
     let inner = more.asObject().get("e").getOrThrow().asObject().get("f").getOrThrow().asObject()
     require(inner.get("g").getOrThrow().asInteger() == 1, "table with spaced dots")
 
+    var nestedArrayTooDeep = false
+    try {
+        parseToml("x = [[1]]", limits: Limits(maxDepth: 1))
+    } catch (_: LimitError) {
+        nestedArrayTooDeep = true
+    }
+    require(nestedArrayTooDeep, "TOML array nesting obeys maxDepth")
+    var tablesOverBudget = false
+    try {
+        parseToml("[a]\n[b]\n", limits: Limits(maxItems: 1))
+    } catch (_: LimitError) {
+        tablesOverBudget = true
+    }
+    require(tablesOverBudget, "TOML table entries consume the item budget")
+
+    var dottedTableOverBudget = false
+    try {
+        parseToml("a.b = 1", limits: Limits(maxItems: 1))
+    } catch (_: LimitError) {
+        dottedTableOverBudget = true
+    }
+    require(dottedTableOverBudget, "TOML implicit dotted-key tables consume the item budget")
+    var bareKeyOverBudget = false
+    try {
+        parseToml("ab = 1", limits: Limits(maxTextBytes: 1))
+    } catch (_: LimitError) {
+        bareKeyOverBudget = true
+    }
+    require(bareKeyOverBudget, "TOML bare keys obey the text budget")
+    var duplicateTable = false
+    try {
+        parseToml("[server]\na = 1\n[server]\nb = 2\n")
+    } catch (_: TomlError) {
+        duplicateTable = true
+    }
+    require(duplicateTable, "an explicitly declared TOML table cannot be declared twice")
+
+    let disjointDottedKeys = parseToml("[\"a.b\"]\nx = 1\n[a.b]\ny = 2\n").asObject()
+    require(disjointDottedKeys.get("a.b").getOrThrow().asObject().get("x").getOrThrow().asInteger() == 1 &&
+        disjointDottedKeys.get("a").getOrThrow().asObject().get("b").getOrThrow().asObject()
+            .get("y").getOrThrow().asInteger() == 2,
+        "quoted single key and two-segment table path remain distinct")
+    var leadingZero = false
+    try {
+        parseToml("number = 007")
+    } catch (_: TomlError) {
+        leadingZero = true
+    }
+    require(leadingZero, "TOML decimal integers reject leading zeroes")
+
     for (bad in ["a = \n", "a = \"open\n", "a = 1\na = 2\n", "a = 1 b\n", "a = [1,\n", "["]) {
         var refused = false
         try {
@@ -725,6 +853,18 @@ func configValues(): Unit {
     require(resolved.origin("port").getOrThrow().name == "defaults", "origin recorded")
     let origins = resolved.origins("port")
     require(origins.size == 3 && origins[2].name == "env", "shadowed origins kept in order")
+
+    let reversed = resolve([env, file, defaults])
+    require(reversed.integer("port") == Some(9000) && reversed.text("host") == Some("prod"),
+        "reversing source order reverses the winning values")
+    let reversedPortOrigins = reversed.origins("port")
+    require(reversed.origin("port").getOrThrow().name == "env" &&
+        reversedPortOrigins.size == 3 && reversedPortOrigins[1].name == "file" &&
+        reversedPortOrigins[2].name == "defaults", "reversed source order is retained in origins")
+    let reversedHostOrigins = reversed.origins("host")
+    require(reversed.origin("host").getOrThrow().name == "env" &&
+        reversedHostOrigins.size == 2 && reversedHostOrigins[1].name == "defaults",
+        "reversed host origin and shadow are retained")
     require(resolved.integerOr("missing", 7) == 7, "explicit fallback")
     var missing = false
     try {
@@ -733,6 +873,31 @@ func configValues(): Unit {
         missing = e.key == "missing"
     }
     require(missing, "required key reports its name")
+
+    let wrongTypes = resolve([configSource("typed", [
+        ("port", Value.Text("8080")), ("name", Value.Integer(1)), ("enabled", Value.Text("yes"))
+    ])])
+    var integerMismatch = false
+    try {
+        wrongTypes.integer("port")
+    } catch (e: ConfigError) {
+        integerMismatch = e.key == "port"
+    }
+    require(integerMismatch, "typed integer mismatch reports ConfigError with its key")
+    var textMismatch = false
+    try {
+        wrongTypes.text("name")
+    } catch (e: ConfigError) {
+        textMismatch = e.key == "name"
+    }
+    require(textMismatch, "typed text mismatch reports ConfigError with its key")
+    var booleanMismatch = false
+    try {
+        wrongTypes.boolean("enabled")
+    } catch (e: ConfigError) {
+        booleanMismatch = e.key == "enabled"
+    }
+    require(booleanMismatch, "typed boolean mismatch reports ConfigError with its key")
 
     /* Nested records flatten to dotted keys. */
     let inner = Map()

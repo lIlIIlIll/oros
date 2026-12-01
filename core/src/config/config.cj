@@ -1,6 +1,6 @@
 package oros.config
 
-import oros.serialization.{Map, Value}
+import oros.serialization.{Map, TypeError, Value}
 import std.collection.{ArrayList, HashMap}
 
 /*
@@ -154,21 +154,30 @@ public class Resolved {
 
     public func text(key: String): Option<String> {
         match (entries.get(key)) {
-            case Some(entry) => Some(entry.value.asText())
+            case Some(entry) =>
+                try { Some(entry.value.asText()) } catch (_: TypeError) {
+                    throw ConfigError(key, "configuration key ${key} is not text")
+                }
             case None => None
         }
     }
 
     public func integer(key: String): Option<Int64> {
         match (entries.get(key)) {
-            case Some(entry) => Some(entry.value.asInteger())
+            case Some(entry) =>
+                try { Some(entry.value.asInteger()) } catch (_: TypeError) {
+                    throw ConfigError(key, "configuration key ${key} is not an integer")
+                }
             case None => None
         }
     }
 
     public func boolean(key: String): Option<Bool> {
         match (entries.get(key)) {
-            case Some(entry) => Some(entry.value.asBoolean())
+            case Some(entry) =>
+                try { Some(entry.value.asBoolean()) } catch (_: TypeError) {
+                    throw ConfigError(key, "configuration key ${key} is not a boolean")
+                }
             case None => None
         }
     }

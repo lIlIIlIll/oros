@@ -43,7 +43,7 @@ public class LinuxCombined {
         let files = LinuxEngine(limits, maxPayloadBytes, nativeBytes, clock, probe, host)
         this.fileDriver = Some(files)
         try {
-            this.streamDriver = Some(LinuxStreamEngine(host))
+            this.streamDriver = Some(LinuxStreamEngine(host, probe))
         } catch (e: Exception) {
             files.shutdown(owner: false)
             host.shutdown()
