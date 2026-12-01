@@ -33,7 +33,6 @@ public class LinuxProbe {
     public static let BeforeBindCommit: Int32 = 256
     public static let BeforeStopNotification: Int32 = 512
     public static let BeforeNativeFree: Int32 = 1024
-    public static let StreamAfterPublish: Int32 = 2048
 
     public let invalidAuthentication: Bool
     public let initialPosition: Int64
@@ -57,6 +56,7 @@ public class LinuxProbe {
     private var completionAllocationBlocked = false
     private var completionAllocationCheckCount: Int64 = 0
     private var admissionStopped = false
+    private var streamTraceLevel: Int32 = 0
     private let streamEvents = ArrayList<String>()
 
     public init(invalidAuthentication!: Bool = false, initialPosition!: Int64 = 0, escapeInvoke!: Bool = false,
@@ -68,20 +68,29 @@ public class LinuxProbe {
     }
 
     func recordStreamEvent(key: Int64, stage: String, bytes: Int64, iterations: Int64): Unit {
-        synchronized(gate) { streamEvents.add("${key}:${stage}:bytes=${bytes}:iterations=${iterations}") }
+        synchronized(gate) {
+            if (streamTraceLevel > 0) {
+                streamEvents.add("${key}:${stage}:bytes=${bytes}:iterations=${iterations}")
+                if (stage == "public-complete") {
+                    let trace = StringBuilder()
+                    for (i in 0..streamEvents.size) {
+                        if (i > 0) { trace.append(",") }
+                        trace.append(streamEvents[i])
+                    }
+                    println("[stream] copy-trace events=${trace.toString()}")
+                }
+            }
+        }
     }
 
     func submitStream(key: Int64, size: Int64, native: CPointer<Unit>, request: CPointer<Unit>): Int32 {
         synchronized(gate) {
             let submitted = unsafe { ol_stream_submit(native, request) }
-            if (submitted == 0) {
+            if (submitted == 0 && streamTraceLevel > 0) {
                 streamEvents.add("${key}:enqueue:bytes=${size}:iterations=0")
             }
             submitted
         }
-    }
-    public func streamTrace(): Array<String> {
-        synchronized(gate) { streamEvents.toArray() }
     }
 
     public func rejectNextCompletion(mode: Int32): Unit {
@@ -160,7 +169,10 @@ public class LinuxProbe {
         }
     }
 
-    public func trace(level: Int32): Unit { unsafe { ol_trace_set(level) } }
+    public func trace(level: Int32): Unit {
+        synchronized(gate) { streamTraceLevel = level }
+        unsafe { ol_trace_set(level) }
+    }
 
     /* Starts a fresh round with one native gate point. */
     public func arm(point: Int32): Unit {

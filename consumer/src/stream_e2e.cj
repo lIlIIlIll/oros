@@ -458,7 +458,8 @@ func streamCopyRecords(clock: Clock): Unit {
     let firstDestination = Array<Byte>(3, repeat: 0x58)
     let firstPayload: Array<Byte> = [0x61, 0x62]
     let firstPeerWritten = pair.peerWrite(firstPayload)
-    probe.armManaged(LinuxProbe.StreamAfterPublish)
+    probe.trace(1)
+    probe.armManaged(LinuxProbe.AfterPublish)
     let firstExposed = Array<Option<Operation<Int64>>>(1, repeat: None)
     let firstReady = Latch()
     let firstTask = spawnScoped {
@@ -470,13 +471,12 @@ func streamCopyRecords(clock: Clock): Unit {
     firstReady.wait()
     var sealReached = false
     var sealedPending = false
-    var sealedTraceExact = false
     var busyAtSeal = false
     var busyRejected = false
     let contenderResult = Array<Option<Bool>>(1, repeat: None)
     let contenderDone = Latch()
     try {
-        sealReached = probe.waitHitAt(LinuxProbe.StreamAfterPublish)
+        sealReached = probe.waitHitAt(LinuxProbe.AfterPublish)
         if (sealReached) {
             let firstOperationAtSeal = firstExposed[0].getOrThrow()
             sealedPending = !firstOperationAtSeal.isCompleted
@@ -498,14 +498,9 @@ func streamCopyRecords(clock: Clock): Unit {
             }
             contenderReady.wait()
             busyAtSeal = contenderCompleted[0]
-            sealedTraceExact = probe.streamTrace() == [
-                "1:enqueue:bytes=3:iterations=0", "1:record:bytes=2:iterations=0",
-                "1:ack:bytes=2:iterations=0", "1:read-copy:bytes=2:iterations=2",
-                "1:sealed:bytes=2:iterations=0"
-            ]
         }
     } finally {
-        probe.releaseStep(LinuxProbe.StreamAfterPublish)
+        probe.releaseStep(LinuxProbe.AfterPublish)
     }
     let firstCount = firstTask.await()
     let firstAwait = "1:await:${firstCount}"
@@ -613,26 +608,6 @@ func streamCopyRecords(clock: Clock): Unit {
     pair.closePeer()
 
     let writePrefix = peerBytes[0] == 0x78 && peerBytes[1] == 0x79 && peerBytes[2] == 0x7a
-    let trace = probe.streamTrace()
-    let expectedTrace: Array<String> = [
-        "1:enqueue:bytes=3:iterations=0", "1:record:bytes=2:iterations=0",
-        "1:ack:bytes=2:iterations=0", "1:read-copy:bytes=2:iterations=2",
-        "1:sealed:bytes=2:iterations=0", "1:authority-enter:bytes=2:iterations=0",
-        "1:authority-return:bytes=2:iterations=0", "1:public-complete:bytes=2:iterations=0",
-        "2:enqueue:bytes=3:iterations=0", "2:record:bytes=2:iterations=0",
-        "2:ack:bytes=2:iterations=0", "2:read-copy:bytes=2:iterations=2",
-        "2:sealed:bytes=2:iterations=0", "2:authority-enter:bytes=2:iterations=0",
-        "2:authority-return:bytes=2:iterations=0", "2:public-complete:bytes=2:iterations=0",
-        "3:enqueue:bytes=3:iterations=0", "3:record:bytes=2:iterations=0",
-        "3:ack:bytes=2:iterations=0", "3:read-copy:bytes=2:iterations=2",
-        "3:sealed:bytes=2:iterations=0", "3:authority-enter:bytes=2:iterations=0",
-        "3:authority-return:bytes=2:iterations=0", "3:public-complete:bytes=2:iterations=0",
-        "4:write-copy:bytes=3:iterations=3", "4:enqueue:bytes=3:iterations=0",
-        "4:record:bytes=3:iterations=0", "4:ack:bytes=3:iterations=0",
-        "4:sealed:bytes=3:iterations=0", "4:authority-enter:bytes=3:iterations=0",
-        "4:authority-return:bytes=3:iterations=0", "4:public-complete:bytes=3:iterations=0"
-    ]
-    let traceExact = trace == expectedTrace
     let reissued = nextCount == 2 && thirdCount == 2 && written == 3
     let awaitEvents = "${firstAwait},${secondAwait},${thirdAwait},${writeAwait}"
     let awaitExact = awaitEvents == "1:await:2,2:await:2,3:await:2,4:await:3"
@@ -641,12 +616,11 @@ func streamCopyRecords(clock: Clock): Unit {
     if (secondOperationCompleted) { publicCompletedCount++ }
     if (thirdOperationCompleted) { publicCompletedCount++ }
     if (writeOperationCompleted) { publicCompletedCount++ }
-    println("[stream] copy-events ordinary-completions=${ordinaryCompletions} ordinary-bytes=${ordinaryBytes} seal-reached=${sealReached} sealed-pending=${sealedPending} sealed-trace=${sealedTraceExact} busy-at-seal=${busyAtSeal} busy-rejected=${busyRejected} first-completed=${firstOperationCompleted} reissued=${reissued} trace-count=${trace.size} trace-exact=${traceExact} public-completed=${publicCompletedCount} await-exact=${awaitExact} await-events=${awaitEvents}")
-    require(sealReached && sealedPending && sealedTraceExact &&
-        busyAtSeal && busyRejected && firstOperationCompleted && secondOperationCompleted &&
-        thirdOperationCompleted && writeOperationCompleted && reissued && trace.size == 32 &&
-        traceExact && publicCompletedCount == 4 && awaitExact,
-        "SR-COPY: per-generation I1-I4 lifecycle and copy trace was incomplete")
+    println("[stream] copy-events ordinary-completions=${ordinaryCompletions} ordinary-bytes=${ordinaryBytes} seal-reached=${sealReached} sealed-pending=${sealedPending} busy-at-seal=${busyAtSeal} busy-rejected=${busyRejected} first-completed=${firstOperationCompleted} reissued=${reissued} public-completed=${publicCompletedCount} await-exact=${awaitExact} await-events=${awaitEvents}")
+    require(sealReached && sealedPending && busyAtSeal && busyRejected &&
+        firstOperationCompleted && secondOperationCompleted && thirdOperationCompleted &&
+        writeOperationCompleted && reissued && publicCompletedCount == 4 && awaitExact,
+        "SR-COPY: per-generation completion lifecycle was incomplete")
     require(firstPeerWritten == 2 && firstCount == 2 && firstPrefix && firstBufferGets == 1,
         "SR-COPY: initial read did not publish the real two-byte prefix")
     require(liveReadReached == 1 && staleOne == 0 && staleTwo == 0 && sameKeyForeign == 0,

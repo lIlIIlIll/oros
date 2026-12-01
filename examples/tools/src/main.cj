@@ -404,11 +404,11 @@ func encodings(): Unit {
     require(hexEncode(bytes) == "000fa5ff", "lowercase hex")
     require(hexDecode("000FA5FF") == [0x00u8, 0x0Fu8, 0xA5u8, 0xFFu8], "hex decode accepts either case")
 
-    let compacting = ByteBuffer(initialCapacity: 4)
-    compacting.append(ByteView("abcd"))
-    compacting.consume(2)
+    let compacting = ByteBuffer(initialCapacity: 8)
+    compacting.append(ByteView("abcdef"))
+    compacting.consume(4)
     hexEncodeTo(compacting.view(), compacting)
-    require(String.fromUtf8(compacting.toArray()) == "cd6364", "hex append preserves an aliased view during compaction")
+    require(String.fromUtf8(compacting.toArray()) == "ef6566", "hex append preserves an aliased view during compaction")
     var odd = false
     try {
         hexDecode("abc")

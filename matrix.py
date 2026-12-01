@@ -226,6 +226,26 @@ def trace_ok(n):
 # A row's claim must not exceed what its scenarios assert. Where an obligation
 # needs evidence that no scenario produces yet, the description says so and the
 # row is left out rather than satisfied by a string the code never prints.
+
+stream_copy_trace = ','.join((
+    '1:enqueue:bytes=3:iterations=0', '1:record:bytes=2:iterations=0',
+    '1:ack:bytes=2:iterations=0', '1:read-copy:bytes=2:iterations=2',
+    '1:sealed:bytes=2:iterations=0', '1:authority-enter:bytes=2:iterations=0',
+    '1:authority-return:bytes=2:iterations=0', '1:public-complete:bytes=2:iterations=0',
+    '2:enqueue:bytes=3:iterations=0', '2:record:bytes=2:iterations=0',
+    '2:ack:bytes=2:iterations=0', '2:read-copy:bytes=2:iterations=2',
+    '2:sealed:bytes=2:iterations=0', '2:authority-enter:bytes=2:iterations=0',
+    '2:authority-return:bytes=2:iterations=0', '2:public-complete:bytes=2:iterations=0',
+    '3:enqueue:bytes=3:iterations=0', '3:record:bytes=2:iterations=0',
+    '3:ack:bytes=2:iterations=0', '3:read-copy:bytes=2:iterations=2',
+    '3:sealed:bytes=2:iterations=0', '3:authority-enter:bytes=2:iterations=0',
+    '3:authority-return:bytes=2:iterations=0', '3:public-complete:bytes=2:iterations=0',
+    '4:write-copy:bytes=3:iterations=3', '4:enqueue:bytes=3:iterations=0',
+    '4:record:bytes=3:iterations=0', '4:ack:bytes=3:iterations=0',
+    '4:sealed:bytes=3:iterations=0', '4:authority-enter:bytes=3:iterations=0',
+    '4:authority-return:bytes=3:iterations=0', '4:public-complete:bytes=3:iterations=0',
+))
+
 stream_cases = {
     'SR-BIND': (
         ['stream-bind'],
@@ -248,9 +268,10 @@ stream_cases = {
         ['stream-copy-records'],
         [
             ('stream-copy-records', r'^\[stream\] copy-records first-count=2 first-prefix=true old-key-inject=0,0 same-key-inject=0 fake-pending=true fake-held=true fake-retired=1 fake-acks=3 fake-frees=3 fake-buffer-gets=0 next-count=2 next-prefix=true second-buffer-gets=1 replay-arm=0 barrier-arm=0 replay-reached=1 third-submitted=1 replay-before-pending=true replay-before-held=true replay-before-buffer-gets=0 replay-acks=1 replay-frees=1 replay-after-pending=true replay-after-held=true replay-after-buffer-gets=0 third-count=2 third-prefix=true read-buffer-gets=1 write-count=3 write-prefix=true sentinels-intact=true write-buffer-gets=1$'),
-            ('stream-copy-records', r'^\[stream\] copy-events ordinary-completions=2 ordinary-bytes=16384 seal-reached=true sealed-pending=true sealed-trace=true busy-at-seal=true busy-rejected=true first-completed=true reissued=true trace-count=32 trace-exact=true public-completed=4 await-exact=true await-events=1:await:2,2:await:2,3:await:2,4:await:3$')
+            ('stream-copy-records', r'^\[stream\] copy-events ordinary-completions=2 ordinary-bytes=16384 seal-reached=true sealed-pending=true busy-at-seal=true busy-rejected=true first-completed=true reissued=true public-completed=4 await-exact=true await-events=1:await:2,2:await:2,3:await:2,4:await:3$'),
+            ('stream-copy-records', r'^\[stream\] copy-trace events=' + re.escape(stream_copy_trace) + r'$')
         ],
-        'TCP gates old-key and foreign-pointer retirement, same-pointer replay isolation, exact read/write prefixes and sentinels. The probe serializes native submission with enqueue-event recording under its trace lock, so a matched record cannot overtake its enqueue event. The keyed trace records one enqueue, matched record, ack, copy event with bytes and loop iterations, seal, authority-retired return, and post-call completion observation for each generation; the consumer gates each await result by generation. With two completion credits and ample byte budget, a same-direction request is Busy while the first result is sealed; later requests complete after authority retirement.'),
+        'TCP gates old-key and foreign-pointer retirement, same-pointer replay isolation, exact read/write prefixes and sentinels. The probe serializes native submission with enqueue-event recording under its trace lock, so a matched record cannot overtake its enqueue event. The existing probe trace level emits the exact cumulative keyed queue/ack/copy/seal/authority/completion sequence; the consumer gates completion and await results. With two completion credits and ample byte budget, a same-direction request is Busy while the first result is sealed; later requests complete after authority retirement.'),
     'SR-NOPREFETCH': (
         ['stream-lane'],
         [('stream-lane', r'^\[stream\] no-prefetch idle-rounds=[1-9]\d*,[1-9]\d* no-request-polls=0 no-request-reads=0 read-1=100:2:2 poll-1=100:2:[1-9]\d* read-2=101:2:2 poll-2=101:2:[1-9]\d*$')],

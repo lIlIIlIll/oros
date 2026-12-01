@@ -126,7 +126,7 @@ func requireUnique(names: Array<String>, positions: Option<Array<FieldPosition>>
         for (j in i + 1..names.size) {
             if (names[i] == names[j]) {
                 let position = match (positions) {
-                    case Some(values) => if (j < values.size) { values[j] } else { FieldPosition(0, 1, 1) }
+                    case Some(values) => values[j]
                     case None => FieldPosition(0, 1, 1)
                 }
                 throw CsvError(Problem.TooManyFields, "duplicate column name ${names[i]}",

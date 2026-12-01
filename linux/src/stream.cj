@@ -100,7 +100,7 @@ class StreamJob {
             if (let Some(p) <- probe) {
                 if (opcode == StreamOp.Read || opcode == StreamOp.Write) {
                     p.recordStreamEvent(key, "sealed", completion.transferred, 0)
-                    p.pause(LinuxProbe.StreamAfterPublish)
+                    p.pause(LinuxProbe.AfterPublish)
                     p.recordStreamEvent(key, "authority-enter", completion.transferred, 0)
                 }
             }
