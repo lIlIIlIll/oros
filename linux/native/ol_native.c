@@ -24,6 +24,7 @@
 #include <poll.h>
 #include <pthread.h>
 #include <stdarg.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -557,10 +558,41 @@ void ol_file_dispose(void *file)
 /* Request lifetime                                                           */
 /* ------------------------------------------------------------------------- */
 
+/*
+ * Qualification-only observation of unsubmitted-request destruction.
+ *
+ * A request created but never submitted is destroyed exactly once, and that is
+ * the only place its buffer, arbitration block and file reference are released.
+ * Counting it per admission key, after those releases, separates a cleaned-up
+ * preparation from a leaked one by request identity instead of by a wrapper
+ * entry or a "free was requested" flag. The isolated p1-authority consumer
+ * process starts with no allocations, so no arming or reset is needed and
+ * nothing is inferred from unrelated read/close success.
+ *
+ * Compiled out of the shipped provider (`build_native.sh` omits
+ * `OL_TEST_PROBES`); no provider behavior depends on it.
+ */
+#ifdef OL_TEST_PROBES
+static _Atomic int32_t g_prep_destroyed[2];
+
+int32_t ol_p1_preparation_destroyed(int64_t key)
+{
+    if (key != 1 && key != 2) {
+        return 0;
+    }
+    return atomic_load_explicit(&g_prep_destroyed[key - 1], memory_order_relaxed);
+}
+#endif
+
 static void ol_request_destroy(struct ol_request *r)
 {
     struct ol_file *f = r->file;
     struct ol_engine *e = r->account_engine;
+#ifdef OL_TEST_PROBES
+    const int trace_preparation = !r->submitted && r->buf != NULL;
+    const int64_t key = r->key;
+    const int64_t size = r->size;
+#endif
 
     if (e != NULL) {
         ol_account_retire_block(e, r);
@@ -574,6 +606,16 @@ static void ol_request_destroy(struct ol_request *r)
     if (f != NULL) {
         ol_file_unref(f);
     }
+#ifdef OL_TEST_PROBES
+    /*
+     * After every release: a preparation that was cleaned up is counted exactly
+     * once here, and a leaked one never reaches this point.
+     */
+    if (trace_preparation && (key == 1 || key == 2)) {
+        atomic_fetch_add_explicit(&g_prep_destroyed[key - 1], 1, memory_order_relaxed);
+        ol_trace(2, "unsubmitted request destroyed key=%lld bytes=%lld", (long long)key, (long long)size);
+    }
+#endif
 }
 
 static int ol_op_is_data(int op)

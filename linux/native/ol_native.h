@@ -465,6 +465,17 @@ int ol_request_gate_arm(void *request, int point);
 int ol_request_gate_wait(void *request, int point, int timeout_ms); /* 1 hit, 0 timeout, -EINVAL */
 void ol_request_gate_release(void *request);
 
+#ifdef OL_TEST_PROBES
+/*
+ * Test instrumentation: number of unsubmitted requests this process has
+ * destroyed for admission `key` (1 or 2), counted after every release. The
+ * isolated p1-authority fixture starts with no allocations, so the count is
+ * the whole process history for that key. Provided by the qualification
+ * archive, not by the shipped provider.
+ */
+int32_t ol_p1_preparation_destroyed(int64_t key);
+#endif
+
 /*
  * Bounded test instrumentation for first-cause arbitration: while a request has
  * passed its commit point and is not yet decided, this offers a failure status

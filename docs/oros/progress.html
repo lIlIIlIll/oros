@@ -114,7 +114,7 @@
       <div class="diagram" role="region" aria-label="P1 依赖图，可横向滚动" tabindex="0">
         <svg viewBox="0 0 944 668" role="img" aria-labelledby="foundation-title foundation-desc">
           <title id="foundation-title">P1 基础、异步与文件资格</title>
-          <desc id="foundation-desc">基础支撑同步 I/O 和 Provider；P1-04 尚未整体交付。P1-08 与 P1-09 已按 Linux 文件范围签收，P1-07 仍缺交接前请求销毁证据，P1 全阶段出口仍未关闭。</desc>
+          <desc id="foundation-desc">基础支撑同步 I/O 和 Provider。P1-07 至 P1-09 已按 Linux 文件范围独立签收；P1-04 尚未整体交付，P1 全阶段出口仍未关闭。</desc>
           <defs>
             <marker id="p1-ready" viewBox="0 0 8 8" refX="8" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0 8 4 0 8Z"/></marker>
             <marker id="p1-gate" class="gate" viewBox="0 0 8 8" refX="8" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0 8 4 0 8Z"/></marker>
@@ -126,22 +126,22 @@
             <path d="M476 248 V288"/>
             <path d="M476 384 V424"/>
             <path d="M476 520 V560"/>
+            <path d="M796 248 V464 Q796 472 788 472 H600"/>
           </g>
           <g class="edge pending" marker-end="url(#p1-gate)">
-            <path d="M796 248 V464 Q796 472 788 472 H600"/>
             <path d="M156 400 V600 Q156 608 164 608 H224"/>
           </g>
           <g transform="translate(352 16)"><rect class="card" width="248" height="96"/><text class="tag" x="16" y="24">P1-01／01a／02 · 已交付</text><text class="label" x="16" y="52">共享类型、并发与文本</text><text class="detail" x="16" y="76">ByteView 切片单独验收</text></g>
           <g transform="translate(32 152)"><rect class="card" width="248" height="96"/><text class="tag" x="16" y="24">P1-03 · 已交付</text><text class="label" x="16" y="52">同步 I/O 与测试设施</text><text class="detail" x="16" y="76">E-P1-024–027</text></g>
           <g transform="translate(352 152)"><rect class="card" width="248" height="96"/><text class="tag" x="16" y="24">P1-05 · 限定范围签收</text><text class="label" x="16" y="52">Provider 公共接入</text><text class="detail" x="16" y="76">叶子文件切片 · E-P1-015</text></g>
-          <g class="partial" transform="translate(672 152)"><rect class="card" width="248" height="96"/><text class="tag" x="16" y="24">P1-07–09 · 两项签收</text><text class="label" x="16" y="52">同槽拒绝、扣留窗口</text><text class="detail" x="16" y="76">P1-07 待补请求销毁证据</text></g>
+          <g transform="translate(672 152)"><rect class="card" width="248" height="96"/><text class="tag" x="16" y="24">P1-07–09 · 独立签收</text><text class="label" x="16" y="52">销毁、同槽、扣留窗口</text><text class="detail" x="16" y="76">仅限 Linux 叶子文件</text></g>
           <g class="partial focus" transform="translate(32 288)"><rect class="card" width="248" height="112"/><text class="tag" x="16" y="24">P1-04 · 部分完成</text><text class="label" x="16" y="52">Async／Direct 组合</text><text class="detail" x="16" y="76">固定容量管道已验收</text><text class="detail" x="16" y="96">立即内存载体已实测 · E-P1-028</text></g>
           <g transform="translate(352 288)"><rect class="card" width="248" height="96"/><text class="tag" x="16" y="24">P1-06 · 指定轨迹已验收</text><text class="label" x="16" y="52">通知桥与队列</text><text class="detail" x="16" y="76">E-P1-006／016／017</text></g>
           <g transform="translate(352 424)"><rect class="card" width="248" height="96"/><text class="tag" x="16" y="24">P1-10 · 收窄范围签收</text><text class="label" x="16" y="52">Linux 叶子文件资格</text><text class="detail" x="16" y="76">不授予 TCP／OS pipe 资格</text></g>
           <g transform="translate(224 560)"><rect class="card" width="376" height="96"/><text class="tag" x="16" y="24">P1-11 · fs 集成完成</text><text class="label" x="16" y="52">文件切片完成，P1 整体出口未闭合</text><text class="detail" x="16" y="76">fs 证据 E-P1-021–023；P1-04 仍是阶段门槛</text></g>
         </svg>
       </div>
-      <figcaption class="note">恢复点：P1-04 用 <code>ManualClock</code> 验证缓存命中前的 deadline 检查。P1-07 补 <code>p1-authority</code> 的逐请求销毁断言；P1-08／09 的签收范围见 <a href="../../PROGRESS.md#剩余工作与阻塞">E-P1-029</a>。</figcaption>
+      <figcaption class="note">恢复点：P1-04 用 <code>ManualClock</code> 验证缓存命中前的 deadline 检查。P1-07–09 的限制与证据见 <a href="../../PROGRESS.md#剩余工作与阻塞">独立签收记录</a>。</figcaption>
     </figure>
   </section>
 

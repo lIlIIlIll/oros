@@ -11,6 +11,7 @@ foreign {
     func ol_p1_release(): Unit
     func ol_p1_close_attempts(): Int32
     func ol_p1_eio(): Int32
+    func ol_p1_preparation_destroyed(key: Int64): Int32
 }
 
 func p1InterruptedIO(file: FileViews, engine: LinuxEngine): Unit {
@@ -125,11 +126,19 @@ func p1AuthorityFailure(file: FileViews, engine: LinuxEngine, p: LinuxProbe): Un
         let op = file.async.read(dst)
         require(op.isCompleted, "pre-delegation failure did not settle in the invoking task")
         p1ExpectAuthorityFailure(fault, { => op.await(); () })
+        require(unsafe { ol_p1_preparation_destroyed(1) } == 1,
+            "p1-authority unsubmitted preparation facade=async key=1 was not destroyed exactly once")
+        eprintln("[p1] authority observed-original facade=async key=1")
         op
     }.await()
     p1ExpectAuthorityFailure(fault, { => old.await(); () })
     p.failNextAuthority(fault)
-    spawnScoped { p1ExpectAuthorityFailure(fault, { => file.direct.read(dst); () }) }.await()
+    spawnScoped {
+        p1ExpectAuthorityFailure(fault, { => file.direct.read(dst); () })
+        require(unsafe { ol_p1_preparation_destroyed(2) } == 1,
+            "p1-authority unsubmitted preparation facade=direct key=2 was not destroyed exactly once")
+        eprintln("[p1] authority observed-original facade=direct key=2")
+    }.await()
     require(engine.metric(LinuxEngineMetric.Submitted) == submitted &&
         engine.metric(LinuxEngineMetric.Completed) == completed &&
         engine.metric(LinuxEngineMetric.Acknowledged) == acked &&
@@ -140,5 +149,7 @@ func p1AuthorityFailure(file: FileViews, engine: LinuxEngine, p: LinuxProbe): Un
     spawnScoped { file.direct.close() }.await()
     expectClosed(file)
     engine.shutdown()
+    require(unsafe { ol_p1_preparation_destroyed(1) } == 1 && unsafe { ol_p1_preparation_destroyed(2) } == 1,
+        "p1-authority reused slot or close changed unsubmitted destruction counts facade=async key=1 facade=direct key=2")
     println("[p1] authority original-error submit=0 complete=0 ack=0 syscalls=0 slot-and-credit-reused shutdown=done")
 }

@@ -56,6 +56,21 @@ def count(run, pattern):
     return len(re.findall(pattern, text, re.MULTILINE))
 
 
+def p1_authority_ok():
+    """Each facade destroys its own unsubmitted preparation before observing it."""
+    text = ANSI_ESCAPE.sub('', (root / runs['p1-authority']['log']).read_text())
+    cursor = 0
+    for pattern in (r'^\[ol\] unsubmitted request destroyed key=1 bytes=1$',
+                    r'^\[p1\] authority observed-original facade=async key=1$',
+                    r'^\[ol\] unsubmitted request destroyed key=2 bytes=1$',
+                    r'^\[p1\] authority observed-original facade=direct key=2$'):
+        matches = list(re.finditer(pattern, text, re.MULTILINE))
+        if len(matches) != 1 or matches[0].start() < cursor:
+            return False
+        cursor = matches[0].end()
+    return True
+
+
 def trace_ok(n):
     if n == 1:
         return (count('nm-m1-stop-order', r'^\[nm\] M1 facade=(async|direct) refused-while-stop-notification-held$') == 2
@@ -97,6 +112,7 @@ def trace_ok(n):
                 and count('nm-m23-alloc-fail', r'^\[nm\] M23 preserved-original-exception native-submit=0 ack=0 syscalls=0$') == 1
                 and count('nm-m23-alloc-fail', r'^\[nm\] M23 slot-and-credit-reusable$') == 1
                 and count('nm-m23-alloc-fail', r'^\[ol\] (submit|ack) key=[12] ') == 0
+                and p1_authority_ok()
                 and count('p1-authority', r'^\[p1\] authority original-error submit=0 complete=0 ack=0 '
                                          r'syscalls=0 slot-and-credit-reused shutdown=done$') == 1)
     if n == 24:
