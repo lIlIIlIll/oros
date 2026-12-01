@@ -45,3 +45,11 @@
 **采用。** `oros.path.Path` 保存构造时的原字符串，不隐式折叠 `/`、不删除尾部 `/`、不消解 `.` 与 `..`。`normalize()` 才返回词法规范形式。理由是删除尾部 `/` 会改变目录要求，消解 `component/..` 在符号链接或尚不存在的组件上并不等价；词法规范化也不构成文件系统等价承诺。`join` 只组合：绝对右操作数替换基准，不校验或拒绝绝对/相对混合。`parent` 与 `fileName` 只截断语法，不解析。等值按原拼写精确比较并哈希，不做隐式规范化。剖面固定为 Linux/POSIX：`/` 是唯一分隔符，`\`、`:`、`~` 是普通文件名字节；不含盘符、UNC、URI 或主目录展开。含 U+0000 的输入在构造时拒绝，因为下游 C 字符串边界会截断。依据：[包边界 §1](docs/oros/packages.md#1-生产包职责与阶段)、[P1-01](IMPLEMENTATION_PLAN.md)；实现与矩阵见 `core/src/path/path.cj` 与 `examples/path`。
 
 **代价与边界。** String 接口无法表达非 UTF-8 文件名；需要按字节处理时另设显式入口，不做有损替换。规范化后的相等不表示文件系统同一对象。Windows 原生语义不在本剖面内。
+
+## D-011：采用 Wirestack 实现，由 Oros 交付网络包组
+
+**采用。** 按能力迁移 Wirestack 的实现和回归测试：`oros.net` 拥有地址、DNS 与 socket 能力；`oros.http` 拥有 HTTP 协议、请求／响应与流式 body；通用 URL 仍归 `oros.url`；`oros.tls` 按 P4 显式选配。Oros 拥有迁移后的公开契约和交付证据，不引入 `oros.wirestack` 门面、`wirestack.*` 发布别名或对 Wirestack 模块的生产依赖。
+
+**理由。** 直接搬入整模块会保留重复的公共类型，并把现有 HTTP 到 TLS 和默认 transport 的耦合一并带入。只给独立 Wirestack 换 transport 能保留上游 API，却不能交付 Oros 自己的网络契约。按协议实现、端点装配和选配 provider 拆迁，可以复用协议行为，不继承原模块的依赖闭包。
+
+**约束与代价。** 共享字节、取消和时钟沿用 D-002／D-009；不为迁移新增公共可写视图或把追踪字段塞进 `IOOptions`。TCP 数据路径经公共 `oros.io` 接入，满足 D-003–D-007；现有 `StdNetTransport` 不作为精确 stream 后端或隐式回退。HTTP 核心不得强制链接 TLS。迁移后的调用方须改用 Oros API，逐能力重新取得目标 SDK、平台和制品证据；Wirestack 历史通过不转移资格。工作包和门槛见[迁移清单](docs/oros/wirestack-migration.md)。
