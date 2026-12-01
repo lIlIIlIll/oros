@@ -52,6 +52,30 @@ func expectIO(kind: Int32, transferred: Int64, body: () -> Unit): Unit {
     throw IllegalStateException("Expected I/O failure ${kind}")
 }
 
+func argumentCheckBeforeScope(): Unit {
+    let clock = ManualClock()
+    let foreignDeadline = IOOptions(deadline: Some(ManualClock().now()))
+    let (reader, writer) = pipeAsync(1, clock: clock)
+    let (directReader, directWriter) = pipeDirect(1, clock: clock)
+    let calls: Array<() -> Unit> = [
+        { => reader.read(Array<Byte>(1, repeat: 0), options: foreignDeadline); () },
+        { => directWriter.close(options: foreignDeadline) }
+    ]
+    for (call in calls) {
+        try {
+            call()
+            throw IllegalStateException("Unscoped call accepted a foreign deadline")
+        } catch (_: IllegalArgumentException) {}
+    }
+    require(!directWriter.isClosed(), "Argument rejection must not terminate the resource")
+    spawnScoped {
+        reader.close().await()
+        writer.close().await()
+        directReader.close()
+        directWriter.close()
+    }.await()
+}
+
 /* Capacity is positive at construction; zero and negative are argument errors. */
 func capacityValidation(): Unit {
     for (capacity in [0, -1]) {
@@ -742,6 +766,7 @@ func runAll(): Unit {
 }
 
 main() {
+    argumentCheckBeforeScope()
     spawnScoped { runAll() }.await()
     println("PASS pipe")
 }

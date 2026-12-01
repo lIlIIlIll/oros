@@ -362,13 +362,14 @@ class PipeState {
 
     /* ---- shared entry checks ---- */
 
-    /* A foreign clock domain is an argument error, raised before any state change. */
-    private func requireDomain(options: IOOptions): Unit {
+    /* Pure argument errors precede the execution-context check. */
+    private func validateEntry(options: IOOptions): Unit {
         if (let Some(due) <- options.deadline) {
             if (!refEq(due.domain, clock.now().domain)) {
                 throw IllegalArgumentException("Deadline belongs to another clock domain")
             }
         }
+        requireIOScope()
     }
 
     /* Stop class for a request that is about to be accepted, else 0. */
@@ -383,8 +384,7 @@ class PipeState {
     /* ---- read side ---- */
 
     func submitRead(destination: Array<Byte>, options: IOOptions): Operation<Int64> {
-        requireIOScope()
-        requireDomain(options)
+        validateEntry(options)
         let hub = StopHub()
         let op = Operation<Int64>.reserveCarried(Some({ kind => hub.stop(kind) }), options.deadline,
             Some(clock), None)
@@ -406,8 +406,7 @@ class PipeState {
     }
 
     func submitPeek(options: IOOptions): Operation<ByteView> {
-        requireIOScope()
-        requireDomain(options)
+        validateEntry(options)
         let hub = StopHub()
         let op = Operation<ByteView>.reserveCarried(Some({ kind => hub.stop(kind) }), options.deadline,
             Some(clock), None)
@@ -419,8 +418,7 @@ class PipeState {
     }
 
     func submitReadByte(options: IOOptions): Operation<Option<Byte>> {
-        requireIOScope()
-        requireDomain(options)
+        validateEntry(options)
         let hub = StopHub()
         let op = Operation<Option<Byte>>.reserveCarried(Some({ kind => hub.stop(kind) }), options.deadline,
             Some(clock), None)
@@ -574,8 +572,7 @@ class PipeState {
     /* ---- write side ---- */
 
     func submitWrite(source: ByteView, options: IOOptions): Operation<Int64> {
-        requireIOScope()
-        requireDomain(options)
+        validateEntry(options)
         let hub = StopHub()
         let op = Operation<Int64>.reserveCarried(Some({ kind => hub.stop(kind) }), options.deadline,
             Some(clock), None)
@@ -599,8 +596,7 @@ class PipeState {
     }
 
     func submitWriteByte(value: Byte, options: IOOptions): Operation<Unit> {
-        requireIOScope()
-        requireDomain(options)
+        validateEntry(options)
         let hub = StopHub()
         let op = Operation<Unit>.reserveCarried(Some({ kind => hub.stop(kind) }), options.deadline,
             Some(clock), None)
@@ -613,8 +609,7 @@ class PipeState {
     }
 
     func submitFlush(options: IOOptions): Operation<Unit> {
-        requireIOScope()
-        requireDomain(options)
+        validateEntry(options)
         let hub = StopHub()
         let op = Operation<Unit>.reserveCarried(Some({ kind => hub.stop(kind) }), options.deadline,
             Some(clock), None)
@@ -731,8 +726,7 @@ class PipeState {
      * The host scope participates so a drain cannot lose this call.
      */
     func shutdownWrite(options: IOOptions): Operation<Unit> {
-        requireIOScope()
-        requireDomain(options)
+        validateEntry(options)
         let hub = StopHub()
         let session = StopSession()
         session.open(clock, options, { kind => hub.stop(kind) })
@@ -781,15 +775,13 @@ class PipeState {
      * The first call owns the policy; later calls only add a waiter.
      */
     func closeWriter(options: IOOptions): Operation<Unit> {
-        requireIOScope()
-        requireDomain(options)
+        validateEntry(options)
         let session = StopSession()
         return terminate(writeTerm, options, session, false, "Writer")
     }
 
     func closeReader(options: IOOptions): Operation<Unit> {
-        requireIOScope()
-        requireDomain(options)
+        validateEntry(options)
         let session = StopSession()
         return terminate(readTerm, options, session, false, "Reader")
     }
