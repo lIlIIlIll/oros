@@ -18,37 +18,72 @@ import oros.io.{CapabilitySet, EngineLimits, FileViews, ProviderEngine, StreamVi
 import oros.time.{Clock, SystemClock}
 import std.sync.Monitor
 
+/* Prepared with the owner, never allocated by the dispatcher on a fault. */
+class LinuxTeardown {
+    private let gate = Monitor()
+    private var requested = false
+    private var end: Option<Future<Unit>> = None
+
+    func start(retire: () -> Unit): Unit {
+        end = Some(spawn {
+            synchronized(gate) {
+                while (!requested) { gate.wait() }
+            }
+            retire()
+        })
+    }
+
+    func request(): Bool {
+        synchronized(gate) {
+            if (requested) { return false }
+            requested = true
+            gate.notifyAll()
+            true
+        }
+    }
+
+    func awaitExit(): Unit { end.getOrThrow().get() }
+}
+
 public class LinuxCombined {
     private let gate = Monitor()
     private let host: ProviderEngine
     private var fileDriver: Option<LinuxEngine> = None
     private var streamDriver: Option<LinuxStreamEngine> = None
-    private var closing = false
+    private let teardown = LinuxTeardown()
     private var stopped = false
-    private var joined = false
-    private let clock: Clock
 
     /*
      * Both drivers are assembled before either is published. A failure in the
      * second rolls the first back and waits for its threads, so a caller never
      * sees a half-built engine.
      */
-    public init(limits: EngineLimits, maxPayloadBytes: Int64, nativeBytes: Int64, clock!: Clock = SystemClock(),
-        probe!: Option<LinuxProbe> = None) {
-        this.clock = clock
-        let host = if (let Some(p) <- probe) {
-            ProviderEngine(limits, clock, storage: ProbeStorage(p))
-        } else { ProviderEngine(limits, clock) }
+    public init(limits: EngineLimits, maxPayloadBytes: Int64, nativeBytes: Int64, clock!: Clock = SystemClock()) {
+        this(limits, maxPayloadBytes, nativeBytes, clock, Option<Instrumentation>.None)
+    }
+
+    /*
+     * The instrument is supplied by the qualification source only. It is a
+     * package-internal parameter, so an ordinary consumer cannot name it and
+     * cannot reach the fault controls even though both drivers stay identical.
+     */
+    init(limits: EngineLimits, maxPayloadBytes: Int64, nativeBytes: Int64, clock: Clock,
+        probe: Option<Instrumentation>) {
+        let host = ProviderEngine(limits, clock)
         this.host = host
-        let files = LinuxEngine(limits, maxPayloadBytes, nativeBytes, clock, probe, host)
+        let files = LinuxEngine(limits, maxPayloadBytes, nativeBytes, clock, probe, host, Some(teardown))
+        if (ObserveLinuxExit) { noteFileDriverReady(files) }
         this.fileDriver = Some(files)
         try {
-            this.streamDriver = Some(LinuxStreamEngine(host, probe))
+            this.streamDriver = Some(LinuxStreamEngine(host, clock, limits, probe, Some(teardown)))
+            teardown.start({ => retireDrivers() })
         } catch (e: Exception) {
+            if (let Some(streams) <- streamDriver) { streams.stopDriver() }
             files.shutdown(owner: false)
             host.shutdown()
             throw e
         } catch (e: Error) {
+            if (let Some(streams) <- streamDriver) { streams.stopDriver() }
             files.shutdown(owner: false)
             host.shutdown()
             throw e
@@ -78,28 +113,23 @@ public class LinuxCombined {
      * consumed, so a second caller cannot observe a half-closed engine.
      */
     public func shutdown(): Unit {
-        let files: Option<LinuxEngine>
-        let streams: Option<LinuxStreamEngine>
-        synchronized(gate) {
-            if (closing) {
-                while (!stopped) { gate.wait() }
-                return
-            }
-            closing = true
-            files = fileDriver
-            streams = streamDriver
-        }
+        host.stopAdmission()
+        if (!teardown.request() && ObserveLinuxExit && !isStopped) { noteCombinedShutdownFollower() }
+        teardown.awaitExit()
+    }
+
+    private func retireDrivers(): Unit {
         /* The host retires bindings first; native sides are joined after it. */
         host.shutdown()
-        if (let Some(driver) <- files) { driver.shutdown(owner: false) }
-        if (let Some(driver) <- streams) { driver.shutdown(owner: false) }
+        if (let Some(driver) <- fileDriver) { driver.shutdown(owner: false) }
+        if (let Some(driver) <- streamDriver) { driver.stopDriver() }
         synchronized(gate) {
-            joined = true
             stopped = true
             gate.notifyAll()
         }
+        if (ObserveLinuxExit) { noteCombinedStopped() }
     }
 
     /* True only after both native sides confirmed their own exit. */
-    public prop isStopped: Bool { get() { synchronized(gate) { joined } } }
+    public prop isStopped: Bool { get() { synchronized(gate) { stopped } } }
 }

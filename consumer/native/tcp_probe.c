@@ -11,6 +11,8 @@
 #include "ol_stream.h"
 
 #include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -60,19 +62,6 @@ static void *settle(void *engine, void *expected, int want_status, int64_t want_
     return r;
 }
 
-/* Takes the next decided request, or NULL after a bounded wait. */
-static void *wait_record(void *engine)
-{
-    for (int i = 0; i < 2000; i++) {
-        void *r = ol_stream_take(engine);
-
-        if (r != NULL) {
-            return r;
-        }
-        usleep(1000);
-    }
-    return NULL;
-}
 
 /* Builds a fresh connected pair, sends `prefix` bytes, then resets it. */
 static int reset_pair(int send_prefix, int *server_fd)
@@ -98,143 +87,105 @@ static int reset_pair(int send_prefix, int *server_fd)
         return -1;
     }
     if (send_prefix > 0) {
-        if (write(client_fd, "ab", (size_t)send_prefix) != send_prefix) {
+        struct pollfd ready = {.fd = *server_fd, .events = POLLIN};
+        if (write(client_fd, "ab", (size_t)send_prefix) != send_prefix ||
+            poll(&ready, 1, 3000) != 1 || !(ready.revents & POLLIN)) {
             close(client_fd);
+            close(*server_fd);
             return -1;
         }
-        /* Let the bytes land before the reset overtakes them. */
-        usleep(50000);
     }
-    {
-        struct linger reset = {1, 0};
-
-        (void)setsockopt(client_fd, SOL_SOCKET, SO_LINGER, &reset, sizeof(reset));
+    if (ol_test_tcp_abort_peer(client_fd) == 0 && ol_test_tcp_wait_reset(*server_fd, 3000) == 1) {
+        return 0;
     }
-    close(client_fd);
-    usleep(200000);
-    return 0;
+    close(*server_fd);
+    return -1;
 }
 
-/* One read on a fresh engine; returns the status and stores the count. */
-static int read_once(int server_fd, int64_t *count)
+static void verify_reset(void *engine, int prefix, int by_write, int64_t key)
 {
-    void *engine = ol_stream_engine_new();
-    void *stream;
-    void *req;
-    void *record = NULL;
-    int status = -1;
-
-    *count = -1;
-    if (engine == NULL) {
-        return -1;
+    int fd;
+    if (reset_pair(prefix, &fd) != 0) {
+        check(0, "created a reset connection");
+        return;
     }
-    stream = ol_stream_from_fd(engine, server_fd);
+    void *stream = ol_stream_from_fd(engine, fd, NULL);
     if (stream == NULL) {
-        ol_stream_engine_free(engine);
-        return -1;
+        check(0, "adopted the reset connection");
+        close(fd);
+        return;
     }
-    req = ol_stream_request_new(stream, OL_SOP_READ, 8, 1);
-    if (req != NULL) {
-        ol_stream_submit(engine, req);
-        for (int i = 0; i < 2000 && record == NULL; i++) {
-            record = ol_stream_take(engine);
-            if (record == NULL) {
-                usleep(1000);
-            }
-        }
+    void *r;
+    if (by_write) {
+        r = ol_stream_request_new(stream, OL_SOP_WRITE, 1, key++);
+        ol_stream_request_buffer(r)[0] = 'c';
+        ol_stream_submit(engine, r);
+        settle(engine, r, ECONNRESET, 0, "RST first reported by write");
     }
-    if (record != NULL) {
-        status = ol_stream_request_status(record);
-        *count = ol_stream_request_count(record);
-        ol_stream_ack(engine, record);
-        ol_stream_request_free(record);
+    if (prefix != 0) {
+        r = ol_stream_request_new(stream, OL_SOP_READ, 8, key++);
+        ol_stream_submit(engine, r);
+        settle(engine, r, 0, prefix, by_write ? "RST-after-write queued prefix" : "RST-with-data queued prefix");
     }
+    const char *first = by_write ? "RST-after-write read" : prefix != 0 ? "RST-with-data read" : "RST-without-data read";
+    const char *later = by_write ? "RST-after-write later read" :
+        prefix != 0 ? "RST-with-data later read" : "RST-without-data later read";
+    r = ol_stream_request_new(stream, OL_SOP_READ, 8, key++);
+    ol_stream_submit(engine, r);
+    settle(engine, r, ECONNRESET, 0, first);
+    r = ol_stream_request_new(stream, OL_SOP_READ, 8, key++);
+    ol_stream_submit(engine, r);
+    settle(engine, r, ECONNRESET, 0, later);
+    r = ol_stream_request_new(stream, OL_SOP_CLOSE, 0, key);
+    ol_stream_submit(engine, r);
+    settle(engine, r, 0, 0, "closed a reset connection");
     ol_stream_release(stream);
-    ol_stream_engine_free(engine);
-    return status;
 }
 
-/* §3.9 case 2: RST with nothing queued reports the reset on the first read. */
-static int reset_without_data(void)
+static void verify_linger(void *engine, int seconds)
 {
-    int server_fd;
-    int64_t count;
-
-    if (reset_pair(0, &server_fd) != 0) {
-        return -1;
+    int fds[2];
+    if (ol_test_tcp_pair(fds, 4096) != 0) {
+        check(0, "created a linger TCP connection");
+        return;
     }
-    {
-        int status = read_once(server_fd, &count);
-
-        printf("%s RST-without-data read status=%d count=%lld\n",
-               (status == ECONNRESET && count == 0) ? "ok  " : "FAIL", status, (long long)count);
-        if (status != ECONNRESET || count != 0) {
-            return -1;
-        }
+    struct linger linger = {.l_onoff = 1, .l_linger = seconds};
+    int flags = fcntl(fds[0], F_GETFL) & ~O_NONBLOCK;
+    if (fcntl(fds[0], F_SETFL, flags) < 0 ||
+        setsockopt(fds[0], SOL_SOCKET, SO_LINGER, &linger, sizeof(linger)) != 0) {
+        check(0, "configured positive linger");
+        close(fds[0]);
+        close(fds[1]);
+        return;
     }
-    return 0;
-}
-
-/*
- * §3.9 case 2: RST with queued data delivers the prefix first, then reports the
- * reset on the *same* connection, so the engine must outlive the first read.
- */
-static int reset_with_data(void)
-{
-    int server_fd;
-    void *engine;
-    void *stream;
-    void *req;
-    void *record;
-    int64_t count;
-    int status;
-
-    if (reset_pair(2, &server_fd) != 0) {
-        return -1;
+    void *stream = ol_stream_from_fd(engine, fds[0], NULL);
+    check(stream == NULL && errno == EINVAL && fcntl(fds[0], F_GETFL) == flags,
+          seconds < 0 ? "negative-setting linger refused before fd ownership or flag mutation" :
+                        "positive linger refused before fd ownership or flag mutation");
+    if (stream != NULL) {
+        ol_stream_release(stream);
     }
-    engine = ol_stream_engine_new();
-    stream = ol_stream_from_fd(engine, server_fd);
-    if (engine == NULL || stream == NULL) {
-        return -1;
+    char seen = 0;
+    check(write(fds[1], "l", 1) == 1 && read(fds[0], &seen, 1) == 1 && seen == 'l',
+          "caller retained a working TCP descriptor after linger refusal");
+    linger.l_onoff = 0;
+    check(setsockopt(fds[0], SOL_SOCKET, SO_LINGER, &linger, sizeof(linger)) == 0,
+          "caller removed the wait-for-peer policy");
+    stream = ol_stream_from_fd(engine, fds[0], NULL);
+    if (stream == NULL) {
+        check(0, "readopted the same fd with linger disabled");
+        close(fds[0]);
+        close(fds[1]);
+        return;
     }
-
-    /* First read: the queued prefix, a success with a positive amount. */
-    req = ol_stream_request_new(stream, OL_SOP_READ, 8, 1);
-    ol_stream_submit(engine, req);
-    {
-        void *got = wait_record(engine);
-        int ok;
-
-        status = got == NULL ? -1 : ol_stream_request_status(got);
-        count = got == NULL ? -1 : ol_stream_request_count(got);
-        ok = (status == 0 && count == 2);
-        printf("%s RST-with-data first read status=%d count=%lld\n",
-               ok ? "ok  " : "FAIL", status, (long long)count);
-        if (got != NULL) {
-            ol_stream_ack(engine, got);
-            ol_stream_request_free(got);
-        }
-        if (!ok) {
-            ol_stream_engine_free(engine);
-            return -1;
-        }
-    }
-
-    /* Second read: the reset, an I/O failure with no amount. */
-    req = ol_stream_request_new(stream, OL_SOP_READ, 8, 2);
-    ol_stream_submit(engine, req);
-    record = wait_record(engine);
-    status = record == NULL ? -1 : ol_stream_request_status(record);
-    count = record == NULL ? -1 : ol_stream_request_count(record);
-    printf("%s RST-with-data second read status=%d count=%lld\n",
-           (status == ECONNRESET && count == 0) ? "ok  " : "FAIL", status, (long long)count);
-    if (record != NULL) {
-        ol_stream_ack(engine, record);
-        ol_stream_request_free(record);
-    }
+    check(ol_test_tcp_fill_send_buffer(fds[0]) > 0, "the readopted TCP send queue reached real backpressure");
+    void *r = ol_stream_request_new(stream, OL_SOP_CLOSE, 0, 120);
+    ol_stream_submit(engine, r);
+    settle(engine, r, 0, 0, "closed backpressured TCP without reading from the peer");
+    check(ol_test_fd_is_open(fds[0]) == 0 && ol_test_fd_is_open(fds[1]) == 1,
+          "close released only the readopted TCP descriptor");
     ol_stream_release(stream);
-    ol_stream_engine_free(engine);
-    return (status == ECONNRESET && count == 0) ? 0 : -1;
+    close(fds[1]);
 }
 
 int main(void)
@@ -270,9 +221,9 @@ int main(void)
         return 2;
     }
 
-    engine = ol_stream_engine_new();
-    stream = ol_stream_from_fd(engine, client_fd);
-    peer = ol_stream_from_fd(engine, peer_fd);
+    engine = ol_test_stream_engine_new(4);
+    stream = ol_stream_from_fd(engine, client_fd, NULL);
+    peer = ol_stream_from_fd(engine, peer_fd, NULL);
     check(stream != NULL && peer != NULL, "both TCP endpoints adopted");
 
     /* 1. Bytes cross a real TCP connection in both directions. */
@@ -351,8 +302,11 @@ int main(void)
      *    above already observed a FIN, and a later RST is masked by it, so
      *    measuring there would silently test the wrong thing.
      */
-    check(reset_without_data() == 0, "RST with no queued data reports ECONNRESET");
-    check(reset_with_data() == 0, "RST with queued data delivers the prefix, then ECONNRESET");
+    verify_reset(engine, 0, 0, 80);
+    verify_reset(engine, 2, 0, 90);
+    verify_reset(engine, 2, 1, 100);
+    verify_linger(engine, 1);
+    verify_linger(engine, -1);
 
     req = ol_stream_request_new(stream, OL_SOP_CLOSE, 0, 9);
     ol_stream_submit(engine, req);

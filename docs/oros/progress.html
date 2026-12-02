@@ -85,24 +85,23 @@
       <div class="diagram" role="region" aria-label="P0 依赖图，可横向滚动" tabindex="0">
         <svg viewBox="0 0 944 256" role="img" aria-labelledby="engineering-title engineering-desc">
           <title id="engineering-title">P0 工程化与制品依赖</title>
-          <desc id="engineering-desc">原型与 Daily 支撑 P0-01；P0-01 和 P1 的共享类型与 Provider 审阅共同支撑已完成的 P0-02；P0-03 仍需分别验证各选配后端及 combined 发布。</desc>
+          <desc id="engineering-desc">原型与 Daily 支撑 P0-01；共享类型与 Provider 审阅支撑 P0-02。所选静态后端分别取得资格后，P0-03 通过一次 Daily 与两次独立生产构建，包含纯库 combined。</desc>
           <defs>
             <marker id="p0-ready" viewBox="0 0 8 8" refX="8" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0 8 4 0 8Z"/></marker>
-            <marker id="p0-opt" class="opt" viewBox="0 0 8 8" refX="8" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0 8 4 0 8Z"/></marker>
           </defs>
           <g class="edge" marker-end="url(#p0-ready)">
             <path d="M156 104 V150"/>
             <path d="M280 198 H352"/>
             <path d="M476 104 V150"/>
             <path d="M600 198 H672"/>
+            <path d="M796 104 V150"/>
           </g>
-          <path class="edge optional" marker-end="url(#p0-opt)" d="M796 104 V150"/>
           <g transform="translate(32 16)"><rect class="card" width="248" height="88"/><text class="tag" x="16" y="24">既有基线</text><text class="label" x="16" y="50">独立 Linux 消费原型</text><text class="detail" x="16" y="72">指定 Daily 已实测</text></g>
           <g transform="translate(352 16)"><rect class="card" width="248" height="88"/><text class="tag" x="16" y="24">已满足 · 来自 P1</text><text class="label" x="16" y="50">共享类型与公共扩展面</text><text class="detail" x="16" y="72">P1-01 共享类型、P1-05 审阅</text></g>
-          <g class="waiting" transform="translate(672 16)"><rect class="card" width="248" height="88"/><text class="tag" x="16" y="24">随声明范围检查</text><text class="label" x="16" y="50">所选后端自身资格</text><text class="detail" x="16" y="72">按资源、SDK、平台和后端核验</text></g>
+          <g transform="translate(672 16)"><rect class="card" width="248" height="88"/><text class="tag" x="16" y="24">已满足 · 所选范围</text><text class="label" x="16" y="50">所选后端自身资格</text><text class="detail" x="16" y="72">文件、流、进程与明文网络</text></g>
           <g transform="translate(32 150)"><rect class="card" width="248" height="96"/><text class="tag" x="16" y="24">P0-01 · 已验收</text><text class="label" x="16" y="52">分离正常构建与故障注入</text><text class="detail" x="16" y="76">E-P0-001</text></g>
           <g transform="translate(352 150)"><rect class="card" width="248" height="96"/><text class="tag" x="16" y="24">P0-02 · 已完成</text><text class="label" x="16" y="52">包布局与可见性</text><text class="detail" x="16" y="76">关闭生产注入接缝 · E-P0-011</text></g>
-          <g class="partial" transform="translate(672 150)"><rect class="card" width="248" height="96"/><text class="tag" x="16" y="24">P0-03 · 部分有证据</text><text class="label" x="16" y="52">SDK 与制品资格</text><text class="detail" x="16" y="76">常规链接有证据，combined 待验</text></g>
+          <g transform="translate(672 150)"><rect class="card" width="248" height="96"/><text class="tag" x="16" y="24">P0-03 · 已独立签收</text><text class="label" x="16" y="52">SDK 与制品资格</text><text class="detail" x="16" y="76">81 项制品逐字节一致 · E-P0-015</text></g>
         </svg>
       </div>
     </figure>
@@ -149,10 +148,9 @@
       <div class="diagram" role="region" aria-label="P2 至 P3 依赖图，可横向滚动" tabindex="0">
         <svg viewBox="0 0 944 672" role="img" aria-labelledby="application-title application-desc">
           <title id="application-title">P2–P3 工具链、网络与应用依赖</title>
-          <desc id="application-desc">工具纯库和配置纯库已有验收结果；P2-03 同时阻塞进程管线与网络实现。应用链出口要求工具链出口、网络栈和配置三个前置。</desc>
+          <desc id="application-desc">原生流、进程后端、工具链和网络栈均已独立签收；配置与网络应用的三条前置已满足。</desc>
           <defs>
             <marker id="app-ready" viewBox="0 0 8 8" refX="8" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0 8 4 0 8Z"/></marker>
-            <marker id="app-gate" class="gate" viewBox="0 0 8 8" refX="8" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0 8 4 0 8Z"/></marker>
           </defs>
           <g class="edge" marker-end="url(#app-ready)">
             <path d="M156 112 V180"/>
@@ -160,24 +158,24 @@
             <path d="M96 276 V380"/>
             <path d="M184 276 V332 Q184 340 192 340 H400 Q408 340 408 348 V380"/>
             <path d="M240 276 V296 Q240 304 248 304 H464 C470 304 470 296 476 296 C482 296 482 304 488 304 H728 Q736 304 736 312 V380"/>
+            <path d="M720 112 V148 Q720 156 712 156 H536 Q528 156 528 164 V180"/>
+            <path d="M840 112 V380"/>
+            <path marker-end="none" d="M476 276 V288"/>
+            <path d="M476 312 V380"/>
           </g>
-          <g class="edge pending">
-            <path marker-end="url(#app-gate)" d="M720 112 V148 Q720 156 712 156 H536 Q528 156 528 164 V180"/>
-            <path marker-end="url(#app-gate)" d="M840 112 V380"/>
-            <path d="M476 276 V288"/>
-            <path marker-end="url(#app-gate)" d="M476 312 V380"/>
-            <path marker-end="url(#app-gate)" d="M476 484 V560"/>
-            <path marker-end="url(#app-gate)" d="M796 484 V620 Q796 628 788 628 H600"/>
+          <g class="edge" marker-end="url(#app-ready)">
+            <path d="M476 484 V560"/>
+            <path d="M796 484 V620 Q796 628 788 628 H600"/>
           </g>
           <path class="edge" marker-end="url(#app-ready)" d="M156 484 V592 Q156 600 164 600 H352"/>
           <g transform="translate(32 16)"><rect class="card" width="248" height="96"/><text class="tag" x="16" y="24">P2-01 · 已验收</text><text class="label" x="16" y="52">工具基础</text><text class="detail" x="16" y="76">二进制、格式化、迭代与环境</text></g>
-          <g class="partial focus" transform="translate(672 16)"><rect class="card" width="248" height="96"/><text class="tag" x="16" y="24">P2-03 · 部分取证，未签收</text><text class="label" x="16" y="52">TCP／OS pipe 底层资格</text><text class="detail" x="16" y="76">仍有 stream 义务待验</text></g>
+          <g transform="translate(672 16)"><rect class="card" width="248" height="96"/><text class="tag" x="16" y="24">P2-03 · 限定范围签收</text><text class="label" x="16" y="52">TCP／OS pipe 底层资格</text><text class="detail" x="16" y="76">Linux 静态 · E-P2-059</text></g>
           <g transform="translate(32 180)"><rect class="card" width="248" height="96"/><text class="tag" x="16" y="24">P2-02 · 已验收</text><text class="label" x="16" y="52">数据与 CLI</text><text class="detail" x="16" y="76">编码、序列化、JSON、CLI</text></g>
-          <g class="waiting" transform="translate(352 180)"><rect class="card" width="248" height="96"/><text class="tag" x="16" y="24">P2-04 · 等待 P2-03</text><text class="label" x="16" y="52">进程管线</text><text class="detail" x="16" y="76">依赖底层 stream，不依赖 oros.net</text></g>
+          <g transform="translate(352 180)"><rect class="card" width="248" height="96"/><text class="tag" x="16" y="24">P2-04 · 独立签收</text><text class="label" x="16" y="52">进程管线</text><text class="detail" x="16" y="76">静态选配 · E-P2-087</text></g>
           <g transform="translate(32 380)"><rect class="card" width="248" height="104"/><text class="tag" x="16" y="24">P3-02 · 纯库切片已验收</text><text class="label" x="16" y="52">配置来源与日志</text><text class="detail" x="16" y="76">CSV／TOML／config／log</text><text class="detail" x="16" y="94">派生宏与 I/O sink 未交付</text></g>
-          <g class="waiting" transform="translate(352 380)"><rect class="card" width="248" height="104"/><text class="tag" x="16" y="24">P2-05 · 等待 P2-04</text><text class="label" x="16" y="52">工具链出口</text><text class="detail" x="16" y="76">文件、CLI／JSON 与进程组合验收</text><text class="detail" x="16" y="94">term 按需选用</text></g>
-          <g class="partial" transform="translate(672 380)"><rect class="card" width="248" height="104"/><text class="tag" x="16" y="24">P3-01 · 部分完成</text><text class="label" x="16" y="52">网络栈</text><text class="detail" x="16" y="76">URL 解析／渲染已验证</text><text class="detail" x="16" y="94">TCP／HTTP 实施门槛见下图</text></g>
-          <g class="waiting" transform="translate(352 560)"><rect class="card" width="248" height="96"/><text class="tag" x="16" y="24">P3-03 · 等待网络与工具链</text><text class="label" x="16" y="52">应用链出口</text><text class="detail" x="16" y="76">配置合并、网络流与失败路径</text></g>
+          <g transform="translate(352 380)"><rect class="card" width="248" height="104"/><text class="tag" x="16" y="24">P2-05 · 已签收</text><text class="label" x="16" y="52">工具链出口</text><text class="detail" x="16" y="76">JSON、管线、独立回收与退出</text><text class="detail" x="16" y="94">E-P2-089</text></g>
+          <g transform="translate(672 380)"><rect class="card" width="248" height="104"/><text class="tag" x="16" y="24">P3-01 · 已签收</text><text class="label" x="16" y="52">网络栈</text><text class="detail" x="16" y="76">数值 TCP、UDP、明文 HTTP</text><text class="detail" x="16" y="94">显式系统解析 · E-P3-030</text></g>
+          <g transform="translate(352 560)"><rect class="card" width="248" height="96"/><text class="tag" x="16" y="24">P3-03 · 已签收</text><text class="label" x="16" y="52">配置与网络应用</text><text class="detail" x="16" y="76">11 个真实退出 · E-P3-031</text></g>
         </svg>
       </div>
       <figcaption class="note">P3-02 的实线指向当前已验的纯库范围；应用出口仍须按实际启用的配置来源和网络能力验收。</figcaption>
@@ -190,32 +188,31 @@
       <div class="diagram" role="region" aria-label="Wirestack 迁移依赖图，可横向滚动" tabindex="0">
         <svg viewBox="0 0 944 640" role="img" aria-labelledby="wirestack-title wirestack-desc">
           <title id="wirestack-title">Wirestack 迁移、许可和选配 TLS 门槛</title>
-          <desc id="wirestack-desc">WS-02 设计已签收；WS-03 仍需 WS-01 许可准入和 P2-03 原生流资格。明文 HTTP 不依赖 TLS，HTTPS 仅在启用并取得适用资格时进入交付验收。</desc>
+          <desc id="wirestack-desc">所选 DNS、TCP／UDP 和明文 HTTP/1.1 已完成准入、迁移和技术签收；TLS 未启用。</desc>
           <defs>
             <marker id="ws-ready" viewBox="0 0 8 8" refX="8" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0 8 4 0 8Z"/></marker>
-            <marker id="ws-gate" class="gate" viewBox="0 0 8 8" refX="8" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0 8 4 0 8Z"/></marker>
             <marker id="ws-opt" class="opt" viewBox="0 0 8 8" refX="8" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0 8 4 0 8Z"/></marker>
           </defs>
           <path class="edge" marker-end="url(#ws-ready)" d="M476 128 V192"/>
-          <g class="edge pending" marker-end="url(#ws-gate)">
+          <g class="edge" marker-end="url(#ws-ready)">
             <path d="M156 128 V144 Q156 152 164 152 H392 Q400 152 400 160 V192"/>
             <path d="M796 128 V144 Q796 152 788 152 H560 Q552 152 552 160 V192"/>
-            <path d="M476 304 V368"/>
-            <path d="M796 304 V368"/>
             <path d="M476 480 V544"/>
           </g>
+          <path class="edge" marker-end="url(#ws-ready)" d="M476 304 V368"/>
+          <path class="edge optional" marker-end="url(#ws-opt)" d="M796 304 V368"/>
           <g class="edge optional" marker-end="url(#ws-opt)">
             <path d="M600 424 H672"/>
             <path d="M796 480 V576 Q796 584 788 584 H600"/>
           </g>
-          <g class="partial focus" transform="translate(32 16)"><rect class="card" width="248" height="112"/><text class="tag" x="16" y="24">WS-01 · 盘点完成，准入待定</text><text class="label" x="16" y="52">源码与许可</text><text class="detail" x="16" y="76">Wirestack 来源已固定</text><text class="detail" x="16" y="96">待定 Oros 许可与逐文件声明</text></g>
+          <g transform="translate(32 16)"><rect class="card" width="248" height="112"/><text class="tag" x="16" y="24">WS-01 · 所选源码已准入</text><text class="label" x="16" y="52">源码与许可</text><text class="detail" x="16" y="76">九条上游路径逐项映射</text><text class="detail" x="16" y="96">Apache-2.0 与第三方声明</text></g>
           <g class="design" transform="translate(352 16)"><rect class="card" width="248" height="112"/><text class="tag" x="16" y="24">WS-02 · 仅设计已签收</text><text class="label" x="16" y="52">接口与链接设计</text><text class="detail" x="16" y="76">WS02-REV1；探针有据</text><text class="detail" x="16" y="96">不等于生产制品通过</text></g>
-          <g class="partial" transform="translate(672 16)"><rect class="card" width="248" height="112"/><text class="tag" x="16" y="24">来自 P2-03 · 待签收</text><text class="label" x="16" y="52">TCP 底层资格</text><text class="detail" x="16" y="76">已有流运行证据</text><text class="detail" x="16" y="96">不能以文件结果代替</text></g>
-          <g class="waiting" transform="translate(352 192)"><rect class="card" width="248" height="112"/><text class="tag" x="16" y="24">WS-03 · 未开工，前置阻塞</text><text class="label" x="16" y="52">接入 oros.net</text><text class="detail" x="16" y="76">先收拢 adopt 回滚及所有权</text><text class="detail" x="16" y="96">另一前置 P2-02 已验收</text></g>
+          <g transform="translate(672 16)"><rect class="card" width="248" height="112"/><text class="tag" x="16" y="24">来自 P2-03 · 已签收</text><text class="label" x="16" y="52">TCP 底层资格</text><text class="detail" x="16" y="76">E-P2-059</text><text class="detail" x="16" y="96">不向其他后端授予资格</text></g>
+          <g transform="translate(352 192)"><rect class="card" width="248" height="112"/><text class="tag" x="16" y="24">WS-03 · 已签收</text><text class="label" x="16" y="52">接入 oros.net</text><text class="detail" x="16" y="76">TCP 移交、UDP 与通知退役</text><text class="detail" x="16" y="96">E-P3-030</text></g>
           <g class="waiting" transform="translate(672 192)"><rect class="card" width="248" height="112"/><text class="tag" x="16" y="24">选配后另行验收</text><text class="label" x="16" y="52">crypto／TLS provider</text><text class="detail" x="16" y="76">核对平台、ABI、信任与许可</text><text class="detail" x="16" y="96">不得默认链接或明文回退</text></g>
-          <g class="waiting" transform="translate(352 368)"><rect class="card" width="248" height="112"/><text class="tag" x="16" y="24">WS-04 · 等待网络接入</text><text class="label" x="16" y="52">明文 HTTP 核心</text><text class="detail" x="16" y="76">客户端、服务端、流式 body</text><text class="detail" x="16" y="96">不强绑 TLS</text></g>
+          <g transform="translate(352 368)"><rect class="card" width="248" height="112"/><text class="tag" x="16" y="24">WS-04 · 明文核心已签收</text><text class="label" x="16" y="52">HTTP/1.1</text><text class="detail" x="16" y="76">独立客户端、服务端与截断</text><text class="detail" x="16" y="96">E-P3-024／025 · 无 TLS</text></g>
           <g class="waiting" transform="translate(672 368)"><rect class="card" width="248" height="112"/><text class="tag" x="16" y="24">WS-05／P4-01-tls · 选配待做</text><text class="label" x="16" y="52">TLS 与 HTTPS</text><text class="detail" x="16" y="76">独立 provider 制品</text><text class="detail" x="16" y="96">逐目标验证启用／未启用／缺失</text></g>
-          <g class="waiting" transform="translate(352 544)"><rect class="card" width="248" height="88"/><text class="tag" x="16" y="24">WS-06 · 按选定范围验收</text><text class="label" x="16" y="50">外部消费与交付资格</text><text class="detail" x="16" y="72">同源码实测；设计证据不替代</text></g>
+          <g transform="translate(352 544)"><rect class="card" width="248" height="88"/><text class="tag" x="16" y="24">WS-06 · 明文范围已签收</text><text class="label" x="16" y="50">外部消费与技术资格</text><text class="detail" x="16" y="72">同源码 Daily 与正常静态打包</text></g>
         </svg>
       </div>
       <figcaption class="note">P4 的其他能力不属于这条迁移链：各自按需求启用，并分别核验直接和传递依赖。</figcaption>

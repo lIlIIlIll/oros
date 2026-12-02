@@ -1,5 +1,5 @@
 /*
- * RFC 3986 URL values.
+ * RFC 3986 URI references.
  *
  * The parser is deliberately total and explicit: every component is optional
  * except the scheme in a hierarchical reference, and `parse` reports the first
@@ -7,10 +7,15 @@
  * normalized implicitly — decoding, resolving against a base, and rendering
  * are separate calls, because a URL's spelling is observable (servers route on
  * it, caches key on it).
+ *
+ * `resolve` (§5.2) and `normalize` (§6.2.2) are the operations the generic
+ * syntax itself defines. Neither adds scheme semantics: there are no default
+ * ports, no empty-path rewriting and no registry-based host canonicalization.
+ * Component encoding stays in `oros.encoding`; the URL operations work on the
+ * written spelling so a caller decides when a value is safe to decode.
  */
 package oros.url
 
-import oros.encoding.{EncodingError, percentDecode, percentEncode}
 import std.collection.ArrayList
 
 /* Raised for malformed references; `position` is the byte offset. */
@@ -24,33 +29,36 @@ public class UrlError <: Exception {
 }
 
 /*
- * A parsed reference. `authority` is present only for `//`-prefixed or
- * scheme-bearing references; `query` and `fragment` keep their delimiters out
- * of the value, so a caller can tell "no query" from "empty query".
+ * A parsed reference. `authority` records whether `//` was written, so an
+ * empty authority (`file:///etc`) stays distinguishable from no authority
+ * (`file:/etc`); `query` and `fragment` keep their delimiters out of the
+ * value, so a caller can tell "no query" from "empty query".
  */
 public struct Url {
     public let scheme: Option<String>
     public let userInfo: Option<String>
     public let host: Option<String>
     public let port: Option<Int64>
+    private let authority: Bool
     public let path: String
     public let query: Option<String>
     public let fragment: Option<String>
 
     init(scheme: Option<String>, userInfo: Option<String>, host: Option<String>, port: Option<Int64>,
-        path: String, query: Option<String>, fragment: Option<String>) {
+        authority: Bool, path: String, query: Option<String>, fragment: Option<String>) {
         this.scheme = scheme
         this.userInfo = userInfo
         this.host = host
         this.port = port
+        this.authority = authority
         this.path = path
         this.query = query
         this.fragment = fragment
     }
 
-    /* True when an authority component was written, even if it is empty. */
+    /* True when `//` was written, even when the authority itself is empty. */
     public prop hasAuthority: Bool {
-        get() { host.isSome() || userInfo.isSome() || port.isSome() }
+        get() { authority }
     }
 
     public prop isAbsolute: Bool { get() { scheme.isSome() } }
@@ -64,17 +72,9 @@ func isSchemeChar(byte: Byte): Bool {
     isAlpha(byte) || isDigit(byte) || byte == 0x2B || byte == 0x2D || byte == 0x2E
 }
 
-/* RFC 3986 characters that may appear literally in a path or query. */
-func isUnreservedOrSub(byte: Byte): Bool {
-    if (isAlpha(byte) || isDigit(byte)) { return true }
-    match (byte) {
-        /* unreserved */
-        case 0x2D | 0x2E | 0x5F | 0x7E => true
-        /* sub-delims */
-        case 0x21 | 0x24 | 0x26 | 0x27 | 0x28 | 0x29 | 0x2A | 0x2B | 0x2C | 0x3B | 0x3D => true
-        /* ':' '@' '/' '?' are handled by the caller's component split */
-        case _ => false
-    }
+/* RFC 3986 §2.3: ALPHA / DIGIT / "-" / "." / "_" / "~". */
+func isUnreserved(byte: Byte): Bool {
+    isAlpha(byte) || isDigit(byte) || byte == 0x2D || byte == 0x2E || byte == 0x5F || byte == 0x7E
 }
 
 func fail(message: String, position: Int64): Nothing {
@@ -127,6 +127,7 @@ public func parse(text: String): Url {
     }
 
     /* Authority: only after `//`. */
+    var authority = false
     var userInfo: Option<String> = None
     var host: Option<String> = None
     var port: Option<Int64> = None
@@ -138,15 +139,16 @@ public func parse(text: String): Url {
             if (byte == 0x2F) { break }
             authorityEnd++
         }
-        let authority = text[offset + 2..authorityEnd]
-        (userInfo, host, port) = authorityOf(authority, offset + 2)
+        authority = true
+        let written = text[offset + 2..authorityEnd]
+        (userInfo, host, port) = authorityOf(written, offset + 2)
         pathStart = authorityEnd
     }
     let path = text[pathStart..end]
     if (scheme.isSome() && path.size > 0 && path[0] != 0x2F && host.isSome()) {
         fail("a path after an authority must be empty or absolute", pathStart)
     }
-    Url(scheme, userInfo, host, port, path, query, fragment)
+    Url(scheme, userInfo, host, port, authority, path, query, fragment)
 }
 
 /*
@@ -240,6 +242,298 @@ public func render(url: Url): String {
     if (let Some(value) <- url.fragment) {
         out.add(0x23)
         for (byte in value.toArray()) { out.add(byte) }
+    }
+    String.fromUtf8(out.toArray())
+}
+
+/*
+ * Resolves a reference against an absolute base, RFC 3986 §5.2.2 with the
+ * §5.2.3 merge and §5.2.4 dot-segment removal. A reference that carries a
+ * scheme is returned with its own scheme and authority, so the strict reading
+ * of §5.2.2 applies: `http:g` stays `http:g` rather than borrowing the base
+ * authority. Percent-encodings are not touched — resolution keeps the
+ * reference's spelling, and `normalize` is the separate call that rewrites it.
+ */
+public func resolve(base: Url, reference: Url): Url {
+    if (base.scheme.isNone()) {
+        throw IllegalArgumentException("resolve requires a base reference with a scheme")
+    }
+    var userInfo = reference.userInfo
+    var host = reference.host
+    var port = reference.port
+    var authority = reference.hasAuthority
+    var path = reference.path
+    var query = reference.query
+    if (reference.scheme.isSome()) {
+        path = removeDotSegments(reference.path)
+    } else if (reference.hasAuthority) {
+        path = removeDotSegments(reference.path)
+    } else {
+        userInfo = base.userInfo
+        host = base.host
+        port = base.port
+        authority = base.hasAuthority
+        if (reference.path.size == 0) {
+            path = base.path
+            if (reference.query.isNone()) { query = base.query }
+        } else {
+            path = if (reference.path[0] == 0x2F) {
+                removeDotSegments(reference.path)
+            } else {
+                removeDotSegments(mergePaths(base, reference.path))
+            }
+        }
+    }
+    let scheme = if (reference.scheme.isSome()) { reference.scheme } else { base.scheme }
+    Url(scheme, userInfo, host, port, authority, pathWithoutAuthority(path, authority),
+        query, reference.fragment)
+}
+
+/*
+ * RFC 3986 §3.3: a path with no authority may not begin with "//", because
+ * `render` would emit `scheme://…` and the next `parse` would read that as an
+ * authority. Dot-segment removal can produce exactly that shape
+ * (`/a/..//x` → `//x`), so the leading empty segment is spelled `/.` — which
+ * `removeDotSegments` maps back to the same segments, keeping the transform
+ * idempotent and the component list unchanged.
+ */
+func pathWithoutAuthority(path: String, authority: Bool): String {
+    if (authority || path.size < 2 || path[0] != 0x2F || path[1] != 0x2F) { return path }
+    "/." + path
+}
+
+/*
+ * RFC 3986 §5.2.3. A base with an authority and an empty path contributes
+ * "/", which is why the empty authority has to be remembered separately.
+ */
+func mergePaths(base: Url, referencePath: String): String {
+    if (base.hasAuthority && base.path.size == 0) { return "/" + referencePath }
+    var cut: Int64 = -1
+    for (index in 0..base.path.size) {
+        if (base.path[index] == 0x2F) { cut = index }
+    }
+    if (cut < 0) { return referencePath }
+    base.path[0..cut + 1] + referencePath
+}
+
+/*
+ * RFC 3986 §5.2.4. The input is consumed left to right; the output grows one
+ * complete segment at a time, so removing the last segment is one list pop.
+ * Dot characters that arrived as `%2E` are not dots here: this algorithm runs
+ * on the spelling, and normalization is what decodes before the second pass.
+ */
+func removeDotSegments(path: String): String {
+    if (!hasDotSegment(path)) { return path }
+    let segments = ArrayList<String>()
+    let size = path.size
+    var index: Int64 = 0
+    while (index < size) {
+        if (size - index >= 3 && path[index] == 0x2E && path[index + 1] == 0x2E && path[index + 2] == 0x2F) {
+            index += 3
+        } else if (size - index >= 2 && path[index] == 0x2E && path[index + 1] == 0x2F) {
+            index += 2
+        } else if (size - index >= 3 && path[index] == 0x2F && path[index + 1] == 0x2E &&
+            path[index + 2] == 0x2F) {
+            /* "/./" becomes "/": skip the dot and keep the following slash. */
+            index += 2
+        } else if (size - index == 2 && path[index] == 0x2F && path[index + 1] == 0x2E) {
+            segments.add("/")
+            index = size
+        } else if (size - index >= 4 && path[index] == 0x2F && path[index + 1] == 0x2E &&
+            path[index + 2] == 0x2E && path[index + 3] == 0x2F) {
+            if (segments.size > 0) { segments.remove(at: segments.size - 1) }
+            /* "/../" becomes "/": the slash inside the prefix is the replacement. */
+            index += 3
+        } else if (size - index == 3 && path[index] == 0x2F && path[index + 1] == 0x2E &&
+            path[index + 2] == 0x2E) {
+            if (segments.size > 0) { segments.remove(at: segments.size - 1) }
+            segments.add("/")
+            index = size
+        } else if ((size - index == 1 && path[index] == 0x2E) ||
+            (size - index == 2 && path[index] == 0x2E && path[index + 1] == 0x2E)) {
+            index = size
+        } else {
+            var end = index
+            if (path[index] == 0x2F) { end++ }
+            while (end < size && path[end] != 0x2F) { end++ }
+            segments.add(path[index..end])
+            index = end
+        }
+    }
+    let builder = StringBuilder()
+    for (segment in segments) { builder.append(segment) }
+    builder.toString()
+}
+
+/*
+ * True when the path contains a segment `.` or `..`, which is the only input
+ * for which RFC 3986 §5.2.4 changes anything. "." and ".." count as segments
+ * only when the whole segment is exactly dots; `g.` and `..g` are ordinary.
+ */
+func hasDotSegment(path: String): Bool {
+    let size = path.size
+    var index: Int64 = 0
+    while (index < size) {
+        while (index < size && path[index] == 0x2F) { index++ }
+        let start = index
+        while (index < size && path[index] != 0x2F) { index++ }
+        let length = index - start
+        if (length == 1 && path[start] == 0x2E) { return true }
+        if (length == 2 && path[start] == 0x2E && path[start + 1] == 0x2E) { return true }
+    }
+    false
+}
+
+/*
+ * Syntax-based normalization, RFC 3986 §6.2.2: scheme and registered-name
+ * host lowercase, percent-encoding case and unreserved decoding, and removal
+ * of dot segments from a rooted path. Scheme-based normalization (§6.2.3) is
+ * deliberately absent: default ports and empty paths are protocol policy.
+ *
+ * Dot segments are removed only when the path is rooted by an authority or a
+ * leading "/". In a relative reference they are meaningful only against a
+ * base, and `resolve` is where they are consumed.
+ */
+public func normalize(url: Url): Url {
+    let scheme = match (url.scheme) {
+        case Some(value) => Some(asciiLower(value))
+        case None => Option<String>.None
+    }
+    let userInfo = normalizePart(url.userInfo)
+    let host = match (url.host) {
+        case Some(value) =>
+            let normalized = normalizePercent(value)
+            /* An IP-literal (and its zone identifier) is not case-folded. */
+            Some(if (normalized.startsWith("[")) { normalized } else { lowerHost(normalized) })
+        case None => Option<String>.None
+    }
+    let path = normalizePercent(url.path)
+    let rooted = url.hasAuthority || (path.size > 0 && path[0] == 0x2F)
+    Url(scheme, userInfo, host, url.port, url.hasAuthority,
+        pathWithoutAuthority(if (rooted) { removeDotSegments(path) } else { path }, url.hasAuthority),
+        normalizePart(url.query), normalizePart(url.fragment))
+}
+
+func normalizePart(value: Option<String>): Option<String> {
+    if (let Some(text) <- value) { return Some(normalizePercent(text)) }
+    Option<String>.None
+}
+
+func hexValue(byte: Byte): Int64 {
+    if (byte >= 0x30 && byte <= 0x39) { return Int64(byte - 0x30) }
+    if (byte >= 0x41 && byte <= 0x46) { return Int64(byte - 0x41) + 10 }
+    if (byte >= 0x61 && byte <= 0x66) { return Int64(byte - 0x61) + 10 }
+    -1
+}
+
+func upperHexDigit(value: Byte): Byte {
+    if (value < 10) { return value + 0x30 }
+    value + 0x37
+}
+
+/*
+ * RFC 3986 §6.2.2.1–2 for one component: the two hex digits become uppercase
+ * and escapes for unreserved characters are decoded. Escapes for reserved
+ * characters are never decoded, so `%2F` cannot turn into a path delimiter.
+ * A '%' that is not followed by two hex digits is copied unchanged: the parser
+ * accepts raw bytes, and normalization does not invent escapes.
+ *
+ * A component that is already canonical is returned as the same `String`; the
+ * common case allocates nothing beyond the scan.
+ */
+func normalizePercent(text: String): String {
+    if (!percentNeedsRewrite(text)) { return text }
+    let out = ArrayList<Byte>()
+    let size = text.size
+    var index: Int64 = 0
+    while (index < size) {
+        let byte = text[index]
+        if (byte == 0x25 && index + 2 < size) {
+            let high = hexValue(text[index + 1])
+            let low = hexValue(text[index + 2])
+            if (high >= 0 && low >= 0) {
+                let decoded = UInt8((high << 4) | low)
+                if (isUnreserved(decoded)) {
+                    out.add(decoded)
+                } else {
+                    out.add(0x25)
+                    out.add(upperHexDigit(UInt8(high)))
+                    out.add(upperHexDigit(UInt8(low)))
+                }
+                index += 3
+                continue
+            }
+        }
+        out.add(byte)
+        index++
+    }
+    String.fromUtf8(out.toArray())
+}
+
+/* True when `normalizePercent` would change at least one byte. */
+func percentNeedsRewrite(text: String): Bool {
+    let size = text.size
+    var index: Int64 = 0
+    while (index < size) {
+        if (text[index] != 0x25) {
+            index++
+            continue
+        }
+        if (index + 2 >= size) { return false }
+        let high = hexValue(text[index + 1])
+        let low = hexValue(text[index + 2])
+        if (high < 0 || low < 0) {
+            index++
+            continue
+        }
+        /* An unreserved escape is decoded; any lowercase hex digit is folded. */
+        if (isUnreserved(UInt8((high << 4) | low)) ||
+            text[index + 1] >= 0x61 && text[index + 1] <= 0x66 ||
+            text[index + 2] >= 0x61 && text[index + 2] <= 0x66) {
+            return true
+        }
+        index += 3
+    }
+    false
+}
+
+/* ASCII-only case folding; percent escapes are left for `normalizePercent`. */
+func asciiLower(text: String): String {
+    var index: Int64 = 0
+    while (index < text.size && !(text[index] >= 0x41 && text[index] <= 0x5A)) { index++ }
+    if (index == text.size) { return text }
+    let out = ArrayList<Byte>()
+    for (position in 0..text.size) {
+        let byte = text[position]
+        out.add(if (byte >= 0x41 && byte <= 0x5A) { byte + 0x20 } else { byte })
+    }
+    String.fromUtf8(out.toArray())
+}
+
+/* Lowercase a registered name but keep the hex digits of percent escapes. */
+func lowerHost(text: String): String {
+    var index: Int64 = 0
+    while (index < text.size) {
+        let byte = text[index]
+        if (byte >= 0x41 && byte <= 0x5A) { break }
+        index++
+    }
+    if (index == text.size) { return text }
+    let out = ArrayList<Byte>()
+    let size = text.size
+    index = 0
+    while (index < size) {
+        let byte = text[index]
+        if (byte == 0x25 && index + 2 < size && hexValue(text[index + 1]) >= 0 &&
+            hexValue(text[index + 2]) >= 0) {
+            out.add(byte)
+            out.add(text[index + 1])
+            out.add(text[index + 2])
+            index += 3
+            continue
+        }
+        out.add(if (byte >= 0x41 && byte <= 0x5A) { byte + 0x20 } else { byte })
+        index++
     }
     String.fromUtf8(out.toArray())
 }

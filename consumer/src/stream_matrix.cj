@@ -11,6 +11,7 @@
 package oros_consumer
 
 import oros.io.*
+import oros.bytes.ByteView
 import std.sync.Monitor
 import oros.concurrent.*
 import oros.time.Clock
@@ -109,31 +110,6 @@ class StreamProbeBinding <: ProviderBinding {
     }
 }
 
-/* Fails the selected pre-reservation call with one stable exception object. */
-class FailAtCompletionStorage <: CompletionStorage {
-    private let failAt: Int64
-    private let gate = Monitor()
-    let failure: Exception
-    private var calls: Int64 = 0
-    private var rejectFuture = false
-
-    public init(failAt: Int64, failure: Exception) {
-        this.failAt = failAt
-        this.failure = failure
-    }
-
-    public func prepare(): Unit {
-        let rejected = synchronized(gate) {
-            calls++
-            calls == failAt || rejectFuture
-        }
-        if (rejected) { throw failure }
-    }
-
-    func rejectFuturePreparations(): Unit { synchronized(gate) { rejectFuture = true } }
-
-    prop prepareCount: Int64 { get() { synchronized(gate) { calls } } }
-}
 
 
 class StreamProbeAdapter <: AttachedProvider {
@@ -277,120 +253,521 @@ func streamBinding(clock: Clock): Unit {
         "SR-SURFACE: a duplex stream lost a direction")
     require(readViews.direct.reader.isSome() && readViews.direct.writer.isNone(),
         "SR-SURFACE: the direct facade disagrees with the async one")
+    require(writeViews.direct.reader.isNone() && writeViews.direct.writer.isSome(),
+        "SR-SURFACE: Direct write-only projection differs")
+    require(duplexViews.direct.reader.isSome() && duplexViews.direct.writer.isSome(),
+        "SR-SURFACE: Direct duplex projection differs")
+    println("[stream] surface profiles=read,write,duplex facades=async,direct")
 
     engine.shutdown()
     println("[stream] bind profiles=3 refused=${refused} attach-on-refusal=0")
 }
 
-/*
- * P002/P003, S003/T002: terminal storage must be prepared before attach takes
- * ownership. Failure at either reserved result leaves the socket with caller.
- */
-func streamCloseReservePrepare(clock: Clock): Unit {
-    var firstIdentity = false
-    var secondIdentity = false
-    var firstCalls: Int64 = 0
-    var secondCalls: Int64 = 0
-    var firstAttach: Int64 = 0
-    var secondAttach: Int64 = 0
-    var firstReleased = false
-    var secondReleased = false
-    var firstPeerOpen = false
-    var secondPeerOpen = false
 
-    for (failAt in [2, 3]) {
-        let pair = StreamPair()
-        let expected = IllegalStateException("terminal reserve preparation sentinel")
-        let storage = FailAtCompletionStorage(failAt, expected)
-        let engine = ProviderEngine(EngineLimits(16384, 4, 4), clock, storage: storage)
-        let binding = StreamProbeBinding()
-        var bindFailed = false
-        var failurePreserved = false
-        var accepted = false
-        var released = false
-        var peerOpen = false
-        try {
-            try {
-                engine.bindStream(binding, streamCapabilities(CapabilitySet.StreamDuplexOperations))
-                accepted = true
-            } catch (e: Exception) {
-                bindFailed = true
-                failurePreserved = refEq(e, expected)
-            }
-            require(bindFailed && failurePreserved && !accepted,
-                "SR-CLOSE-RESERVE: reserve failure did not preserve its original identity")
-            require(storage.prepareCount == failAt,
-                "SR-CLOSE-RESERVE: terminal result was not prepared before attach")
-            require(binding.attachCount == 0,
-                "SR-CLOSE-RESERVE: failed terminal reserve transferred the binding")
-            require(unsafe { ol_test_fd_is_open(pair.local) } == 1,
-                "SR-CLOSE-RESERVE: caller lost its endpoint before commit")
-            let closeStatus = unsafe { close(pair.local) }
-            released = closeStatus == 0 && unsafe { ol_test_fd_is_open(pair.local) } == 0
-            peerOpen = unsafe { ol_test_fd_is_open(pair.peer) } == 1
-            require(released && peerOpen,
-                "SR-CLOSE-RESERVE: caller did not release only its endpoint")
-            engine.shutdown()
-        } finally {
-            if (unsafe { ol_test_fd_is_open(pair.local) } == 1) { unsafe { close(pair.local); () } }
-            pair.closePeer()
+/*
+ * SR-CONTEXT / SR-SLOT / SR-BUDGET: host admission with no backend at all.
+ *
+ * The provider below owns no handle. It counts what the host dispatched and,
+ * when armed, parks exactly one admitted request instead of settling it. A
+ * parked request keeps its slot and its share of the engine budget until this
+ * fixture publishes for it, so "held" and "refused" are observable without a
+ * sleep and without a fake provider status. Nothing here proves TCP or OS pipe
+ * data behaviour: every assertion is decided by the host before `invoke`, or
+ * by an adapter that never touches an endpoint.
+ */
+class StreamAdmissionBinding <: ProviderBinding {
+    private let gate = Monitor()
+    private let retired = Latch()
+    private var attached: Int64 = 0
+    private var shut: Int64 = 0
+    private var invoked: Int64 = 0
+    private var reads: Int64 = 0
+    private var writes: Int64 = 0
+    private var halfCloses: Int64 = 0
+    private var closes: Int64 = 0
+    private var holdArmed = false
+    private var parked: Option<AdmittedRequest> = None
+    private var arrival = Latch()
+    private var channel: Option<ProviderHost> = None
+
+    public func attach(host: ProviderHost): AttachedProvider {
+        synchronized(gate) {
+            attached++
+            channel = Some(host)
         }
-        if (failAt == 2) {
-            firstIdentity = failurePreserved
-            firstCalls = storage.prepareCount
-            firstAttach = binding.attachCount
-            firstReleased = released
-            firstPeerOpen = peerOpen
-        } else {
-            secondIdentity = failurePreserved
-            secondCalls = storage.prepareCount
-            secondAttach = binding.attachCount
-            secondReleased = released
-            secondPeerOpen = peerOpen
+        StreamAdmissionAdapter(host, this)
+    }
+
+    /*
+     * Arm exactly one hold: the next dispatched read, write or half-close is
+     * parked rather than settled. `Close` is deliberately not parkable, so
+     * termination stays deliverable while a failed assertion unwinds.
+     */
+    func armHold(): Unit {
+        let fresh = Latch()
+        let available = synchronized(gate) {
+            if (holdArmed || parked.isSome()) {
+                false
+            } else {
+                holdArmed = true
+                arrival = fresh
+                true
+            }
+        }
+        require(available, "SR-ADMIT: a stream request is already parked")
+    }
+
+    func waitParked(): Unit {
+        let waiting = synchronized(gate) { arrival }
+        waiting.wait()
+    }
+
+    func parkIfArmed(admitted: AdmittedRequest): Bool {
+        let (parkedNow, latch) = synchronized(gate) {
+            if (holdArmed && parked.isNone()) {
+                holdArmed = false
+                parked = Some(admitted)
+                (true, Some(arrival))
+            } else {
+                (false, Option<Latch>.None)
+            }
+        }
+        /* The latch belongs to the waiting side, so it is opened outside the lock. */
+        if (let Some(waiting) <- latch) { waiting.open() }
+        parkedNow
+    }
+
+    /*
+     * Settle the parked request and free its slot, using the byte count the
+     * request itself carried so a write still reports real progress. It also
+     * disarms an unused hold: cleanup after a failed assertion cannot leave the
+     * host waiting for a record this fixture will never send.
+     */
+    func releaseParked(): Bool {
+        let outstanding = synchronized(gate) {
+            holdArmed = false
+            let current = parked
+            parked = None
+            current
+        }
+        if (let Some(admitted) <- outstanding) {
+            let completion = match (admitted.request) {
+                case WriteSeq(source) => Completion(0, transferred: source.size, value: source.size)
+                case _ => Completion(0)
+            }
+            channel.getOrThrow().publish(admitted.admission, completion, true)
+            return true
+        }
+        false
+    }
+
+    func noteInvoke(): Unit { synchronized(gate) { invoked++ } }
+    func noteRead(): Unit { synchronized(gate) { reads++ } }
+    func noteWrite(): Unit { synchronized(gate) { writes++ } }
+    func noteHalfClose(): Unit { synchronized(gate) { halfCloses++ } }
+    func noteClose(): Unit { synchronized(gate) { closes++ } }
+
+    /* Retirement is the worker's last act, so waiting on it is exact. */
+    func noteShutdown(): Unit {
+        synchronized(gate) { shut++ }
+        retired.open()
+    }
+
+    func waitRetired(): Unit { retired.wait() }
+
+    prop attachCount: Int64 { get() { synchronized(gate) { attached } } }
+    prop shutdownCount: Int64 { get() { synchronized(gate) { shut } } }
+    prop invokeCount: Int64 { get() { synchronized(gate) { invoked } } }
+    prop readInvocations: Int64 { get() { synchronized(gate) { reads } } }
+    prop writeInvocations: Int64 { get() { synchronized(gate) { writes } } }
+    prop halfCloseInvocations: Int64 { get() { synchronized(gate) { halfCloses } } }
+    prop closeInvocations: Int64 { get() { synchronized(gate) { closes } } }
+}
+
+class StreamAdmissionAdapter <: AttachedProvider {
+    private let host: ProviderHost
+    private let owner: StreamAdmissionBinding
+
+    init(host: ProviderHost, owner: StreamAdmissionBinding) {
+        this.host = host
+        this.owner = owner
+    }
+
+    public func invoke(admitted: AdmittedRequest): Unit {
+        owner.noteInvoke()
+        match (admitted.request) {
+            case Close =>
+                owner.noteClose()
+                host.publish(admitted.admission, Completion(0), true)
+            case ShutdownWrite =>
+                owner.noteHalfClose()
+                if (!owner.parkIfArmed(admitted)) {
+                    host.publish(admitted.admission, Completion(0), true)
+                }
+            case ReadSeq(_, _) =>
+                owner.noteRead()
+                if (!owner.parkIfArmed(admitted)) {
+                    host.publish(admitted.admission, Completion(0), true)
+                }
+            case WriteSeq(source) =>
+                owner.noteWrite()
+                if (!owner.parkIfArmed(admitted)) {
+                    host.publish(admitted.admission, Completion(0, transferred: source.size, value: source.size), true)
+                }
+            case _ => throw IllegalStateException("A stream received a non-stream operation")
         }
     }
-    let tracking = FailAtCompletionStorage(100, IllegalStateException("unused completion storage sentinel"))
-    let engine = ProviderEngine(EngineLimits(16384, 4, 4), clock, storage: tracking)
-    let binding = StreamProbeBinding()
-    engine.bindStream(binding, streamCapabilities(CapabilitySet.StreamDuplexOperations))
-    let preparedOnBind = tracking.prepareCount
-    require(preparedOnBind == 3, "SR-CLOSE-RESERVE: engine and binding control results were not prepared")
-    engine.shutdown()
-    require(tracking.prepareCount == preparedOnBind,
-        "SR-CLOSE-RESERVE: terminal dispatch prepared new completion storage")
-    require(binding.closeCount == 1 && binding.shutdownCount == 1,
-        "SR-CLOSE-RESERVE: reserved terminal result did not retire its adapter")
-    println("[stream] close-reserve-prepare fail-at=2,3 same-identity=${firstIdentity},${secondIdentity} prepare-count=${firstCalls},${secondCalls} attach-count=${firstAttach},${secondAttach} caller-release=${firstReleased},${secondReleased} peer-open=${firstPeerOpen},${secondPeerOpen} prepared-on-bind=${preparedOnBind} terminal-prepare-delta=0 close-count=${binding.closeCount} adapter-shutdown=${binding.shutdownCount}")
+
+    public func shutdown(): Unit { owner.noteShutdown() }
 }
 
 /*
- * Host-level mixed File/Stream shutdown. No data path is claimed here; the
- * real LinuxCombined resources remain covered by stream-mixed-exit.
+ * SR-CONTEXT: the calling context, empty requests, and a stopped admission.
+ *
+ * All four outcomes are decided in the host entry point, so one duplex binding
+ * that is never invoked is enough. The empty cases matter twice over: a healthy
+ * empty request must return 0 even when the caller's own token is already
+ * cancelled, and the same request on a stopped engine must be `Closed(0)`.
  */
-func streamMixedShutdownUnderStorageRefusal(clock: Clock): Unit {
-    let storage = FailAtCompletionStorage(100, IllegalStateException("shutdown storage refusal sentinel"))
-    let engine = ProviderEngine(EngineLimits(16384, 4, 4), clock, storage: storage)
-    let fileBinding = StreamProbeBinding()
-    let streamBinding = StreamProbeBinding()
-    let file = engine.bindFile(fileBinding, CapabilitySet(CapabilitySet.FileOperations, 8, 4096))
-    let stream = engine.bindStream(streamBinding, streamCapabilities(CapabilitySet.StreamDuplexOperations))
-    let prepared = storage.prepareCount
-    storage.rejectFuturePreparations()
+func streamAdmissionContext(clock: Clock): Unit {
+    let engine = ProviderEngine(EngineLimits(16384, 4, 4), clock)
+    let binding = StreamAdmissionBinding()
+    let views = engine.bindStream(binding, streamCapabilities(CapabilitySet.StreamDuplexOperations))
+    let reader = views.async.reader.getOrThrow()
+    let writer = views.async.writer.getOrThrow()
+    let directReader = views.direct.reader.getOrThrow()
+    let directWriter = views.direct.writer.getOrThrow()
+    try {
+        /*
+         * A plain task is the caller, so no Oros scope is installed. Ordinary
+         * and empty calls on both entry points must fail synchronously.
+         */
+        let noScope = spawn {
+            var rejected: Int64 = 0
+            let byte = Array<Byte>(1, repeat: 0x58)
+            let nothing = Array<Byte>()
+            try {
+                directReader.read(byte, options: IOOptions())
+                ()
+            } catch (_: IllegalStateException) {
+                rejected++
+                ()
+            }
+            try {
+                directWriter.write(ByteView(byte), options: IOOptions())
+                ()
+            } catch (_: IllegalStateException) {
+                rejected++
+                ()
+            }
+            try {
+                reader.read(nothing, options: IOOptions())
+                ()
+            } catch (_: IllegalStateException) {
+                rejected++
+                ()
+            }
+            try {
+                writer.write(ByteView(nothing), options: IOOptions())
+                ()
+            } catch (_: IllegalStateException) {
+                rejected++
+                ()
+            }
+            rejected
+        }.get()
+        require(noScope == 4, "SR-CONTEXT: an unscoped stream call was not refused synchronously")
+        require(binding.invokeCount == 0, "SR-CONTEXT: an unscoped stream call reached the provider")
 
-    engine.shutdown()
-    engine.shutdown()
+        /*
+         * Healthy empty requests: success with no provider access, including
+         * an already-cancelled token, because the empty case is decided before
+         * any stop is consulted.
+         */
+        let stop = CancellationSource()
+        stop.cancel()
+        let emptyDirectRead = spawnScoped { directReader.read(Array<Byte>(), options: IOOptions()) }.await()
+        let emptyDirectWrite = spawnScoped { directWriter.write(ByteView.empty, options: IOOptions()) }.await()
+        let emptyAsyncRead = spawnScoped {
+            reader.read(Array<Byte>(), options: IOOptions(token: stop.token)).await()
+        }.await()
+        let emptyAsyncWrite = spawnScoped {
+            writer.write(ByteView.empty, options: IOOptions(token: stop.token)).await()
+        }.await()
+        require(emptyDirectRead == 0 && emptyDirectWrite == 0 && emptyAsyncRead == 0 && emptyAsyncWrite == 0,
+            "SR-CONTEXT: a healthy empty request did not return 0")
+        require(binding.invokeCount == 0, "SR-CONTEXT: a healthy empty request reached the provider")
+        println("[stream] admission context no-scope=${noScope} invoke=${binding.invokeCount} empty-open=${emptyDirectRead},${emptyDirectWrite} cancel-token=${emptyAsyncRead},${emptyAsyncWrite}")
 
-    let after = storage.prepareCount
-    let fileClosed = file.direct.isClosed()
-    let streamClosed = stream.direct.isClosed()
-    require(prepared == 5 && after == prepared && fileClosed && streamClosed &&
-        fileBinding.closeCount == 1 && streamBinding.closeCount == 1 &&
-        fileBinding.shutdownCount == 1 && streamBinding.shutdownCount == 1,
-        "SR-CLOSE-RESERVE: mixed File/Stream shutdown allocated terminal completion storage or failed to retire once")
-    println("[stream] terminal-mixed-shutdown file-closed=${fileClosed} stream-closed=${streamClosed} prepared=${prepared} prepare-delta=${after - prepared} file-close=${fileBinding.closeCount} stream-close=${streamBinding.closeCount} adapter-shutdown=${fileBinding.shutdownCount},${streamBinding.shutdownCount}")
+        /*
+         * Admission stopped: lifecycle precedes even the empty exception, and a
+         * legal profile is refused before `attach`, so no handle transfers and
+         * no control slot is reserved.
+         */
+        engine.stopAdmission()
+        spawnScoped {
+            expectIO(IOErrorKind.Closed, 0, { => directReader.read(Array<Byte>(), options: IOOptions()); () })
+            expectIO(IOErrorKind.Closed, 0, { => directWriter.write(ByteView.empty, options: IOOptions()); () })
+        }.await()
+        let late = StreamAdmissionBinding()
+        var bindKind: Int32 = 0
+        try {
+            engine.bindStream(late, streamCapabilities(CapabilitySet.StreamReadOperations))
+        } catch (e: IOException) {
+            bindKind = e.kind
+        }
+        require(bindKind == IOErrorKind.Closed,
+            "SR-CONTEXT: a stopped engine refused a new binding for the wrong reason")
+        require(late.attachCount == 0 && late.shutdownCount == 0,
+            "SR-CONTEXT: a refused binding was attached or cleaned up as if admitted")
+        require(binding.invokeCount == 0, "SR-CONTEXT: a stopped engine dispatched an empty request")
+        println("[stream] admission context closed empty=Closed(0) bind=Closed(0) attach=${late.attachCount} invoke=${binding.invokeCount}")
+    } finally {
+        try {
+            spawnScoped { views.direct.close() }.await()
+        } catch (_: Exception) {
+        } catch (_: Error) {
+        }
+        engine.shutdown()
+    }
 }
 
-private func streamRegistrationOutOfMemory(): OutOfMemoryError {
+/*
+ * SR-SLOT: one slot per direction, shared by every operation of that direction.
+ *
+ * While a read is parked in the provider the write direction still accepts,
+ * because it owns a different slot; a second read is `Busy(0)` with no extra
+ * `invoke`. The write slot then repeats the argument for a write, a half-close
+ * and another write.
+ */
+func streamAdmissionSlots(clock: Clock): Unit {
+    let engine = ProviderEngine(EngineLimits(16384, 4, 4), clock)
+    let binding = StreamAdmissionBinding()
+    let views = engine.bindStream(binding, streamCapabilities(CapabilitySet.StreamDuplexOperations))
+    let reader = views.async.reader.getOrThrow()
+    let writer = views.async.writer.getOrThrow()
+    let directReader = views.direct.reader.getOrThrow()
+    let directWriter = views.direct.writer.getOrThrow()
+    try {
+        let destination = Array<Byte>(1, repeat: 0x58)
+        let readExposed = Latch()
+        let pendingRead = Array<Option<Operation<Int64>>>(1, repeat: None)
+        binding.armHold()
+        let holding = spawnScoped {
+            let operation = reader.read(destination, options: IOOptions())
+            pendingRead[0] = Some(operation)
+            readExposed.open()
+            operation.await()
+        }
+        binding.waitParked()
+        readExposed.wait()
+        require(!pendingRead[0].getOrThrow().isCompleted && destination[0] == 0x58,
+            "SR-SLOT: the parked read completed or touched its destination")
+
+        /* Different direction: admitted, dispatched once, real byte count. */
+        let peerByte: Array<Byte> = [0x62]
+        let beforePeerWrite = binding.invokeCount
+        let written = spawnScoped { directWriter.write(ByteView(peerByte), options: IOOptions()) }.await()
+        require(written == 1, "SR-SLOT: the write direction was refused while the read slot was held")
+        require(binding.invokeCount == beforePeerWrite + 1, "SR-SLOT: the peer write was not dispatched exactly once")
+
+        /* Same direction: refused in the host, so `invoke` does not move. */
+        let beforeReadRefusal = binding.invokeCount
+        spawnScoped {
+            expectIO(IOErrorKind.Busy, 0, { => directReader.read(Array<Byte>(1, repeat: 0), options: IOOptions()); () })
+            expectIO(IOErrorKind.Busy, 0, { => reader.read(Array<Byte>(1, repeat: 0), options: IOOptions()).await(); () })
+        }.await()
+        require(binding.invokeCount == beforeReadRefusal, "SR-SLOT: a competing read reached the provider")
+        require(binding.readInvocations == 1, "SR-SLOT: the read direction was admitted more than once")
+        let readRefusalDelta = binding.invokeCount - beforeReadRefusal
+        require(binding.releaseParked(), "SR-SLOT: the parked read was not released")
+        require(holding.await() == 0, "SR-SLOT: the released read lost its completion")
+        println("[stream] admission slot read held=true peer-write=${written} same-read=async,Direct:Busy(0) invoke-delta=${readRefusalDelta} read-invokes=${binding.readInvocations} peer-write-invokes=${binding.writeInvocations}")
+
+        /* The write slot: a half-close and another write both contend for it. */
+        let writeSource: Array<Byte> = [0x63, 0x64]
+        let writeExposed = Latch()
+        let pendingWrite = Array<Option<Operation<Int64>>>(1, repeat: None)
+        binding.armHold()
+        let writing = spawnScoped {
+            let operation = writer.write(ByteView(writeSource), options: IOOptions())
+            pendingWrite[0] = Some(operation)
+            writeExposed.open()
+            operation.await()
+        }
+        binding.waitParked()
+        writeExposed.wait()
+        require(!pendingWrite[0].getOrThrow().isCompleted, "SR-SLOT: the parked write completed before release")
+        let beforeWriteRefusal = binding.invokeCount
+        spawnScoped {
+            expectIO(IOErrorKind.Busy, 0, { => writer.shutdownWrite(options: IOOptions()).await(); () })
+            expectIO(IOErrorKind.Busy, 0, { => directWriter.shutdownWrite(options: IOOptions()); () })
+            expectIO(IOErrorKind.Busy, 0, { => directWriter.write(ByteView(writeSource), options: IOOptions()); () })
+        }.await()
+        require(binding.invokeCount == beforeWriteRefusal,
+            "SR-SLOT: a competing write-direction request reached the provider")
+        require(binding.halfCloseInvocations == 0, "SR-SLOT: a Busy half-close still reached the provider")
+        require(binding.writeInvocations == 2, "SR-SLOT: the write direction was admitted more than once")
+        let writeRefusalDelta = binding.invokeCount - beforeWriteRefusal
+        require(binding.releaseParked(), "SR-SLOT: the parked write was not released")
+        require(writing.await() == 2, "SR-SLOT: the released write lost its completion")
+        println("[stream] admission slot write held=true half-close=async,Direct:Busy(0) same-write=Direct:Busy(0) invoke-delta=${writeRefusalDelta} write-invokes=${binding.writeInvocations} half-close-invokes=${binding.halfCloseInvocations}")
+    } finally {
+        binding.releaseParked()
+        try {
+            spawnScoped { views.direct.close() }.await()
+        } catch (_: Exception) {
+        } catch (_: Error) {
+        }
+        engine.shutdown()
+    }
+}
+
+/*
+ * SR-BUDGET, shared bytes: two ordinary credits, but the engine's byte budget
+ * admits only one duplex read (each read reserves half the binding's bytes).
+ * The second binding must be refused for that reason alone,
+ * with no `invoke`, and admitted once the reservation returns.
+ */
+func streamAdmissionByteBudget(clock: Clock): Unit {
+    let limits = EngineLimits(3072, 2, 2)
+    let engine = ProviderEngine(limits, clock)
+    let first = StreamAdmissionBinding()
+    let second = StreamAdmissionBinding()
+    let capabilities = streamCapabilities(CapabilitySet.StreamDuplexOperations)
+    let firstViews = engine.bindStream(first, capabilities)
+    let secondViews = engine.bindStream(second, capabilities)
+    let reader = firstViews.async.reader.getOrThrow()
+    let secondReader = secondViews.direct.reader.getOrThrow()
+    try {
+        let exposed = Latch()
+        let pending = Array<Option<Operation<Int64>>>(1, repeat: None)
+        first.armHold()
+        let holding = spawnScoped {
+            let operation = reader.read(Array<Byte>(1, repeat: 0), options: IOOptions())
+            pending[0] = Some(operation)
+            exposed.open()
+            operation.await()
+        }
+        first.waitParked()
+        exposed.wait()
+        require(!pending[0].getOrThrow().isCompleted, "SR-BUDGET: the parked read completed before release")
+        let (heldCredits, heldBytes) = hostLedgerForQualification()
+        require(heldCredits == 1 && heldBytes == capabilities.maxNativeBytes / 2,
+            "SR-BUDGET: the held read did not reserve one credit and one duplex read's bytes")
+        let creditHeadroom = limits.ordinaryCompletions - heldCredits
+        require(creditHeadroom == 1, "SR-BUDGET: the byte round did not leave a completion credit free")
+        spawnScoped {
+            expectIO(IOErrorKind.Busy, 0, { => secondReader.read(Array<Byte>(1, repeat: 0), options: IOOptions()); () })
+        }.await()
+        require(second.invokeCount == 0, "SR-BUDGET: the byte-refused read reached the provider")
+        println("[stream] admission budget bytes limit=${limits.ordinaryNativeBytes} reserved=${heldBytes} credit-headroom=${creditHeadroom} refusal=Busy(0) invoke=${second.invokeCount}")
+
+        require(first.releaseParked(), "SR-BUDGET: the held read was not released")
+        require(holding.await() == 0, "SR-BUDGET: the released read lost its completion")
+        let (freeCredits, freeBytes) = hostLedgerForQualification()
+        require(freeCredits == 0 && freeBytes == 0, "SR-BUDGET: the release did not return the whole reservation")
+        let retried = spawnScoped { secondReader.read(Array<Byte>(1, repeat: 0), options: IOOptions()) }.await()
+        require(retried == 0 && second.invokeCount == 1,
+            "SR-BUDGET: the byte-refused read was not admissible after the release")
+        println("[stream] admission budget bytes released-ledger=${freeCredits},${freeBytes} retried=${retried} second-invoke=${second.invokeCount}")
+    } finally {
+        first.releaseParked()
+        try {
+            spawnScoped { firstViews.direct.close() }.await()
+        } catch (_: Exception) {
+        } catch (_: Error) {
+        }
+        try {
+            spawnScoped { secondViews.direct.close() }.await()
+        } catch (_: Exception) {
+        } catch (_: Error) {
+        }
+        engine.shutdown()
+    }
+}
+
+/*
+ * SR-BUDGET, shared completion credit: one ordinary credit. The holder keeps it
+ * while an independent binding's terminal close settles, which the reserved
+ * control path must allow, and neither the held record nor the ordinary ledger
+ * may change as a result.
+ */
+func streamAdmissionCreditBudget(clock: Clock): Unit {
+    let limits = EngineLimits(16384, 1, 2)
+    let engine = ProviderEngine(limits, clock)
+    let holder = StreamAdmissionBinding()
+    let control = StreamAdmissionBinding()
+    let capabilities = streamCapabilities(CapabilitySet.StreamDuplexOperations)
+    let holderViews = engine.bindStream(holder, capabilities)
+    let controlViews = engine.bindStream(control, capabilities)
+    let reader = holderViews.async.reader.getOrThrow()
+    let controlReader = controlViews.direct.reader.getOrThrow()
+    try {
+        let exposed = Latch()
+        let pending = Array<Option<Operation<Int64>>>(1, repeat: None)
+        holder.armHold()
+        let holding = spawnScoped {
+            let operation = reader.read(Array<Byte>(1, repeat: 0), options: IOOptions())
+            pending[0] = Some(operation)
+            exposed.open()
+            operation.await()
+        }
+        holder.waitParked()
+        exposed.wait()
+        require(!pending[0].getOrThrow().isCompleted, "SR-BUDGET: the parked read completed before release")
+        let (usedCredits, usedBytes) = hostLedgerForQualification()
+        require(usedCredits == 1 && usedBytes == capabilities.maxNativeBytes / 2,
+            "SR-BUDGET: the holder did not take the only ordinary credit")
+        let byteHeadroom = limits.ordinaryNativeBytes - usedBytes
+        require(byteHeadroom > capabilities.maxNativeBytes / 2, "SR-BUDGET: the credit round did not leave byte headroom")
+        spawnScoped {
+            expectIO(IOErrorKind.Busy, 0, { => controlReader.read(Array<Byte>(1, repeat: 0), options: IOOptions()); () })
+        }.await()
+        require(control.invokeCount == 0, "SR-BUDGET: the credit-refused read reached the provider")
+        println("[stream] admission budget credit limit=${limits.ordinaryCompletions} used=${usedCredits} byte-headroom=${byteHeadroom} refusal=Busy(0) control-invoke=${control.invokeCount}")
+
+        /* The independent terminal close uses its own reservation. */
+        spawnScoped { controlViews.direct.close() }.await()
+        require(controlViews.direct.isClosed(), "SR-BUDGET: ordinary exhaustion blocked an independent terminal close")
+        control.waitRetired()
+        let heldPending = !pending[0].getOrThrow().isCompleted
+        require(heldPending, "SR-BUDGET: the terminal close overwrote the original record")
+        let (afterCloseCredits, afterCloseBytes) = hostLedgerForQualification()
+        require(afterCloseCredits == 1 && afterCloseBytes == usedBytes,
+            "SR-BUDGET: the terminal close changed the ordinary ledger")
+        require(holder.releaseParked(), "SR-BUDGET: the held read was not released")
+        require(holding.await() == 0, "SR-BUDGET: the released read lost its completion")
+        let (freeCredits, freeBytes) = hostLedgerForQualification()
+        require(freeCredits == 0 && freeBytes == 0, "SR-BUDGET: the release did not return the whole reservation")
+        println("[stream] admission budget credit control-close=settled control-retired=${control.shutdownCount} control-close-invokes=${control.closeInvocations} held-pending=${heldPending} ledger-after-close=${afterCloseCredits},${afterCloseBytes} released-ledger=${freeCredits},${freeBytes}")
+    } finally {
+        holder.releaseParked()
+        try {
+            spawnScoped { holderViews.direct.close() }.await()
+        } catch (_: Exception) {
+        } catch (_: Error) {
+        }
+        try {
+            spawnScoped { controlViews.direct.close() }.await()
+        } catch (_: Exception) {
+        } catch (_: Error) {
+        }
+        engine.shutdown()
+    }
+}
+
+/* `stream-admission`: the host-level admission obligations, no native data. */
+func streamAdmission(clock: ManualClock): Unit {
+    streamAdmissionContext(clock)
+    streamAdmissionSlots(clock)
+    streamAdmissionByteBudget(clock)
+    streamAdmissionCreditBudget(clock)
+}
+
+
+
+func streamRegistrationOutOfMemory(): OutOfMemoryError {
     try {
         let bytes = Array<Byte>(Int64.Max, repeat: 0).size
         throw IllegalStateException("Expected terminal-registration Error; allocated ${bytes} bytes")
@@ -518,14 +895,11 @@ func streamTerminalScopeRegistrationFailure(clock: ManualClock): Unit {
 
 func runStreamMatrix(scenario: String, clock: ManualClock): Bool {
     match (scenario) {
+        case "stream-admission" =>
+            streamAdmission(clock)
+            true
         case "stream-bind" =>
             streamBinding(clock)
-            true
-        case "stream-terminal-mixed-shutdown" =>
-            streamMixedShutdownUnderStorageRefusal(clock)
-            true
-        case "stream-close-reserve-prepare" =>
-            streamCloseReservePrepare(clock)
             true
         case "stream-terminal-registration-failure" =>
             streamTerminalRegistrationFailure(clock)

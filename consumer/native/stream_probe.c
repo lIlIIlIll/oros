@@ -211,12 +211,12 @@ int main(void)
     if (make_pair(sv) != 0) {
         return 2;
     }
-    engine = ol_stream_engine_new();
+    engine = ol_test_stream_engine_new(4);
     if (engine == NULL) {
         perror("engine");
         return 2;
     }
-    stream = ol_stream_from_fd(engine, sv[0]);
+    stream = ol_stream_from_fd(engine, sv[0], NULL);
     if (stream == NULL) {
         perror("from_fd");
         return 2;
@@ -246,7 +246,7 @@ int main(void)
     if (make_pair(sv) != 0) {
         return 2;
     }
-    stream = ol_stream_from_fd(engine, sv[0]);
+    stream = ol_stream_from_fd(engine, sv[0], NULL);
     check(stream != NULL, "second endpoint adopted");
     req = ol_stream_request_new(stream, OL_SOP_WRITE, 3, 3);
     check(req != NULL, "write request allocated");

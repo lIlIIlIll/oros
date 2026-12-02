@@ -1,0 +1,486 @@
+/*
+ * Streaming reader for one HTTP/1.1 message body.
+ *
+ * The reader borrows the transport for the body only. It never closes the
+ * borrowed reader and never accumulates the whole body: at most one decoded
+ * batch of bounded size is held while a caller reads with a smaller
+ * destination. Framing bytes are consumed but never delivered, so
+ * `bodyBytesRead` is payload progress and nothing else.
+ *
+ * The prefetched head remainder is snapshotted at construction, because the
+ * caller usually reuses its head buffer while the body is still streaming.
+ *
+ * Completion and failure are separate facts. `isComplete` means the framing
+ * was consumed exactly; `isReusable` additionally means the stream stopped at
+ * a boundary another message may follow. A truncation, a framing violation or
+ * a transport failure leaves `isReusable` false, so a connection is never
+ * handed back for reuse after a partial message. `messageRemainder` holds the
+ * bytes this reader already pulled past the body end; any further bytes of the
+ * next message are still unread on the borrowed reader.
+ */
+
+package oros.http
+
+import oros.bytes.ByteView
+import oros.concurrent.TaskScope
+import oros.io.{DirectReader, IOErrorKind, IOException, IOOptions}
+import oros.time.Clock
+
+/* Which framing rule this reader applies; decided once at construction. */
+private enum Http1BodyMode {
+    | NoBody
+    | Fixed
+    | ChunkedBody
+    | UntilClose
+}
+
+private func bodyModeOf(framing: Http1BodyFraming): Http1BodyMode {
+    match (framing) {
+        case Http1BodyFraming.Empty => Http1BodyMode.NoBody
+        case Http1BodyFraming.ContentLength(_) => Http1BodyMode.Fixed
+        case Http1BodyFraming.Chunked => Http1BodyMode.ChunkedBody
+        case Http1BodyFraming.CloseDelimited => Http1BodyMode.UntilClose
+        case Http1BodyFraming.Tunnel => Http1BodyMode.NoBody
+    }
+}
+
+/* Empty and a zero Content-Length are complete before the first read. */
+private func bodyStartsComplete(framing: Http1BodyFraming): Bool {
+    match (framing) {
+        case Http1BodyFraming.Empty => true
+        case Http1BodyFraming.ContentLength(length) => length == 0
+        case _ => false
+    }
+}
+
+public class Http1BodyReader <: DirectReader {
+    /* The framing this reader was built for; never revisited. */
+    public let framing: Http1BodyFraming
+
+    private let source: DirectReader
+    private let clockValue: Clock
+    private let mode: Http1BodyMode
+    private let prefetchedBytes: Array<Byte>
+    private let readSize: Int64
+    private let maxBodyBytes: Int64
+    private let scratch: Array<Byte>
+    private let scratchView: ByteView
+    private let decoder: Option<Http1ChunkedDecoder>
+
+    private var prefetchedOffset: Int64 = 0
+    private var remaining: Int64 = 0
+    private var pending: ByteView = ByteView.empty
+    private var pendingOffset: Int64 = 0
+    private var remainderView: ByteView = ByteView.empty
+    private var trailerValue: Option<HttpTrailer> = None<HttpTrailer>
+    private var bodyBytes: Int64 = 0
+    private var completeFlag = false
+    private var reusableFlag = false
+    private var failedFlag = false
+    private var firstFailure: Option<Exception> = None<Exception>
+
+    /*
+     * `prefetched` is the head parser's remainder: body bytes already read from
+     * the transport. It is copied once so later mutation of the caller's array
+     * cannot change the body.
+     *
+     * `readSize` bounds the scratch used when this reader must pull from the
+     * source; a chunked body's decoded batch is never larger than one feed.
+     * `streamingResponse` keeps the chunked decoder's per-chunk bounds without
+     * its lifetime byte ceiling, which is what a response stream needs.
+     *
+     * Tunnel framing is rejected here, before any byte is consumed: the bytes
+     * after a successful CONNECT are not an HTTP/1.1 message body.
+     */
+    public init(
+        framing: Http1BodyFraming,
+        source: DirectReader,
+        prefetched!: ByteView = ByteView.empty,
+        limits!: HttpLimits = HttpLimits(),
+        readSize!: Int64 = 8192,
+        streamingResponse!: Bool = false
+    ) {
+        if (readSize <= 0) { throw IllegalArgumentException("HTTP body read size must be positive") }
+        this.framing = framing
+        this.source = source
+        this.clockValue = source.clock
+        this.prefetchedBytes = prefetched.toArray()
+        this.readSize = readSize
+        let storage = Array<Byte>(readSize, repeat: 0)
+        this.scratch = storage
+        this.scratchView = ByteView(storage)
+        match (framing) {
+            case Http1BodyFraming.Tunnel =>
+                throw IllegalArgumentException("HTTP/1 CONNECT tunnel bytes are not a message body")
+            case Http1BodyFraming.ContentLength(length) =>
+                if (length < 0) { throw IllegalArgumentException("HTTP/1 Content-Length cannot be negative") }
+                /*
+                 * A declared length is known before any byte moves, so an
+                 * oversized non-streaming message is rejected here instead of
+                 * being discovered after the caller consumed it.
+                 */
+                if (!streamingResponse && length > limits.maxBodyBytes) {
+                    throw Http1FramingException(Http1FramingErrorCode.InvalidContentLength,
+                        "HTTP/1 Content-Length exceeds the configured body limit")
+                }
+                this.remaining = length
+            case _ => ()
+        }
+        this.maxBodyBytes = limits.maxBodyBytes
+        this.mode = bodyModeOf(framing)
+        this.decoder = match (framing) {
+            case Http1BodyFraming.Chunked =>
+                Some(Http1ChunkedDecoder(limits, streamingResponse: streamingResponse))
+            case _ => None<Http1ChunkedDecoder>
+        }
+        this.completeFlag = bodyStartsComplete(framing)
+        this.reusableFlag = this.completeFlag
+    }
+
+    public prop clock: Clock {
+        get() { clockValue }
+    }
+
+    /* Payload bytes delivered to callers so far; framing bytes are excluded. */
+    public prop bodyBytesRead: Int64 {
+        get() { bodyBytes }
+    }
+
+    /* True once the framing was consumed exactly; a failure leaves it false. */
+    public prop isComplete: Bool {
+        get() { completeFlag }
+    }
+
+    /* True only when the message ended at a boundary another message may follow. */
+    public prop isReusable: Bool {
+        get() { reusableFlag && completeFlag && !failedFlag }
+    }
+
+    /* Chunked trailers, available once the final chunk was decoded. */
+    public prop trailer: Option<HttpTrailer> {
+        get() { trailerValue }
+    }
+
+    /*
+     * Bytes this reader already holds past the body end; they belong to the
+     * next message. For chunked bodies that is what one decoder feed returned
+     * after the final trailer line; for a fixed-length or bodyless message it
+     * is the unconsumed tail of the prefetched head remainder. It is empty
+     * while the body is incomplete, and always empty for a close-delimited
+     * body, whose end is the end of the stream itself.
+     */
+    public prop messageRemainder: ByteView {
+        get() {
+            match (mode) {
+                case Http1BodyMode.ChunkedBody => if (completeFlag) { remainderView } else { ByteView.empty }
+                case Http1BodyMode.UntilClose => ByteView.empty
+                case _ =>
+                    if (completeFlag) {
+                        ByteView(prefetchedBytes).slice(prefetchedOffset, prefetchedBytes.size - prefetchedOffset)
+                    } else {
+                        ByteView.empty
+                    }
+            }
+        }
+    }
+
+    /*
+     * A non-empty read delivers payload only. A zero-sized read is no-work
+     * success and never consumes body bytes; use `isComplete`, not a zero
+     * return, to learn that the message body ended.
+     */
+    public func read(destination: Array<Byte>, options!: IOOptions = IOOptions()): Int64 {
+        if (destination.size == 0) {
+            checkDomain(options)
+            return 0
+        }
+        /* Stops are decided before any buffered byte is handed over. */
+        checkEntry(options)
+        if (failedFlag) { throw failedState() }
+        match (mode) {
+            case Http1BodyMode.NoBody => return 0
+            case Http1BodyMode.Fixed => return readFixed(destination, options)
+            case Http1BodyMode.ChunkedBody => return readChunked(destination, options)
+            case Http1BodyMode.UntilClose => return readUntilClose(destination, options)
+        }
+    }
+
+    /*
+     * No I/O: fails when the caller stopped before the framing end, so a
+     * connection is not reused on an incomplete message.
+     */
+    public func validateComplete(): Unit {
+        if (failedFlag) { throw failedState() }
+        if (completeFlag) { return }
+        let failure = IOException(IOErrorKind.UnexpectedEof, "HTTP/1 body framing was not fully consumed",
+            transferred: 0)
+        recordFailure(failure)
+        throw failure
+    }
+
+    /* A deadline from another clock domain is an argument error, not a timeout. */
+    private func checkDomain(options: IOOptions): Unit {
+        if (let Some(due) <- options.deadline) {
+            if (!refEq(due.domain, clockValue.now().domain)) {
+                throw IllegalArgumentException("Deadline belongs to another clock domain")
+            }
+        }
+    }
+
+    private func checkEntry(options: IOOptions): Unit {
+        checkDomain(options)
+        if (options.token.isCancellationRequested) {
+            throw IOException(IOErrorKind.Cancelled, "HTTP/1 body read was cancelled")
+        }
+        if (let Some(scope) <- TaskScope.current()) {
+            if (scope.isCancellationRequested) {
+                throw IOException(IOErrorKind.Cancelled, "HTTP/1 body read was cancelled")
+            }
+        }
+        if (let Some(due) <- options.deadline) {
+            if (due - clockValue.now() <= Duration.Zero) {
+                throw IOException(IOErrorKind.TimedOut, "HTTP/1 body read deadline elapsed")
+            }
+        }
+    }
+
+    private func recordFailure(error: Exception): Unit {
+        failedFlag = true
+        reusableFlag = false
+        if (firstFailure.isNone()) { firstFailure = Some(error) }
+    }
+
+    private func failedState(): IOException {
+        let causes: Array<Exception> = match (firstFailure) {
+            case Some(error) => [error]
+            case None => []
+        }
+        IOException(IOErrorKind.Faulted, "HTTP/1 body stream already failed", transferred: 0, causes: causes)
+    }
+
+    /* ---- fixed length ---- */
+
+    private func readFixed(destination: Array<Byte>, options: IOOptions): Int64 {
+        if (remaining == 0) { return 0 }
+        let want = min(destination.size, remaining)
+        /* Array.slice shares storage, so the bounded view writes the caller prefix. */
+        let target = if (want == destination.size) { destination } else { destination.slice(0, want) }
+        if (prefetchedOffset < prefetchedBytes.size) {
+            let available = prefetchedBytes.size - prefetchedOffset
+            let count = min(available, want)
+            ByteView(prefetchedBytes).slice(prefetchedOffset, count).copyTo(target, destinationOffset: 0)
+            prefetchedOffset += count
+            return acceptFixed(count)
+        }
+        let count = try {
+            source.read(target, options: options)
+        } catch (error: IOException) {
+            if (error.transferred < 0 || error.transferred > want) {
+                throw IllegalStateException("Reader reported an invalid transferred count")
+            }
+            /* The child wrote that prefix into the caller's array: it is payload progress. */
+            bodyBytes += error.transferred
+            remaining -= error.transferred
+            recordFailure(error)
+            throw error
+        }
+        if (count < 0 || count > want) { throw IllegalStateException("Reader returned an invalid byte count") }
+        if (count == 0) {
+            let failure = IOException(IOErrorKind.UnexpectedEof,
+                "HTTP/1 body ended before its Content-Length", transferred: 0)
+            recordFailure(failure)
+            throw failure
+        }
+        acceptFixed(count)
+    }
+
+    private func acceptFixed(count: Int64): Int64 {
+        bodyBytes += count
+        remaining -= count
+        if (remaining == 0 && !failedFlag) {
+            completeFlag = true
+            reusableFlag = true
+        }
+        count
+    }
+
+    /* ---- close delimited ---- */
+
+    private func readUntilClose(destination: Array<Byte>, options: IOOptions): Int64 {
+        if (completeFlag) { return 0 }
+        /* Unknown length: never deliver a byte past the configured body ceiling. */
+        let allowed = maxBodyBytes - bodyBytes
+        if (allowed <= 0) {
+            /* Prefetched bytes still present are already known to exceed the limit. */
+            if (prefetchedOffset < prefetchedBytes.size) { throw closeDelimitedOverLimit() }
+            return probeCloseDelimitedEnd(options)
+        }
+        if (prefetchedOffset < prefetchedBytes.size) {
+            let available = prefetchedBytes.size - prefetchedOffset
+            let count = min(min(available, destination.size), allowed)
+            ByteView(prefetchedBytes).slice(prefetchedOffset, count).copyTo(destination, destinationOffset: 0)
+            prefetchedOffset += count
+            bodyBytes += count
+            return count
+        }
+        let target = if (destination.size <= allowed) { destination } else { destination.slice(0, allowed) }
+        let count = try {
+            source.read(target, options: options)
+        } catch (error: IOException) {
+            if (error.transferred < 0 || error.transferred > target.size) {
+                throw IllegalStateException("Reader reported an invalid transferred count")
+            }
+            bodyBytes += error.transferred
+            recordFailure(error)
+            throw error
+        }
+        if (count < 0 || count > allowed) { throw IllegalStateException("Reader returned an invalid byte count") }
+        if (count == 0) {
+            /* A real EOF is the body end, but the connection itself is gone. */
+            completeFlag = true
+            reusableFlag = false
+            return 0
+        }
+        bodyBytes += count
+        count
+    }
+
+    /*
+     * At the ceiling only EOF may follow. One byte is probed to tell a body
+     * that ended exactly at the limit from one that continues; a byte that
+     * continues is never delivered, and the message is terminally rejected.
+     */
+    private func probeCloseDelimitedEnd(options: IOOptions): Int64 {
+        let count = try {
+            source.read(scratch.slice(0, 1), options: options)
+        } catch (error: IOException) {
+            recordFailure(error)
+            throw error
+        }
+        if (count == 0) {
+            completeFlag = true
+            reusableFlag = false
+            return 0
+        }
+        throw closeDelimitedOverLimit()
+    }
+
+    private func closeDelimitedOverLimit(): IOException {
+        let failure = IOException(IOErrorKind.LimitExceeded,
+            "HTTP/1 close-delimited body exceeds the configured limit", transferred: 0)
+        recordFailure(failure)
+        failure
+    }
+
+    /* ---- chunked ---- */
+
+    private func readChunked(destination: Array<Byte>, options: IOOptions): Int64 {
+        /* A completed batch may still hold undelivered payload for a small destination. */
+        if (pendingOffset < pending.size) { return deliverPending(destination) }
+        if (completeFlag) { return 0 }
+        while (true) {
+            if (prefetchedOffset < prefetchedBytes.size) {
+                let batch = decode(ByteView(prefetchedBytes), prefetchedOffset, prefetchedBytes.size - prefetchedOffset)
+                prefetchedOffset = prefetchedBytes.size
+                absorb(batch)
+                if (pendingOffset < pending.size) { return deliverPending(destination) }
+                if (completeFlag) { return 0 }
+                continue
+            }
+            let count = try {
+                source.read(scratch, options: options)
+            } catch (error: IOException) {
+                chunkedFailure(error, destination)
+            }
+            if (count < 0 || count > readSize) { throw IllegalStateException("Reader returned an invalid byte count") }
+            if (count == 0) { return chunkedEof() }
+            let batch = decode(scratchView, 0, count)
+            absorb(batch)
+            if (pendingOffset < pending.size) { return deliverPending(destination) }
+            if (completeFlag) { return 0 }
+        }
+        throw IllegalStateException("Unreachable HTTP/1 chunked read loop exit")
+    }
+
+    private func decode(input: ByteView, start: Int64, length: Int64): Http1ChunkDecodeBatch {
+        try {
+            decoder.getOrThrow().feed(input.slice(start, length))
+        } catch (error: Http1ChunkException) {
+            recordFailure(error)
+            throw error
+        }
+    }
+
+    private func absorb(batch: Http1ChunkDecodeBatch): Unit {
+        pending = batch.data
+        pendingOffset = 0
+        if (let Some(value) <- batch.trailer) { trailerValue = Some(value) }
+        if (batch.complete && !failedFlag) {
+            completeFlag = true
+            reusableFlag = true
+            remainderView = batch.remaining
+            decoder.getOrThrow().finish()
+        }
+    }
+
+    private func deliverPending(destination: Array<Byte>): Int64 {
+        let available = pending.size - pendingOffset
+        let count = if (destination.size < available) { destination.size } else { available }
+        pending.slice(pendingOffset, count).copyTo(destination, destinationOffset: 0)
+        pendingOffset += count
+        bodyBytes += count
+        count
+    }
+
+    private func chunkedEof(): Int64 {
+        try {
+            decoder.getOrThrow().finish()
+        } catch (error: Http1ChunkException) {
+            let failure = IOException(IOErrorKind.UnexpectedEof,
+                "HTTP/1 chunked body ended before the final chunk", transferred: 0, causes: [error])
+            recordFailure(failure)
+            throw failure
+        }
+        0
+    }
+
+    /*
+     * Transport failure inside chunked framing. The lower layer's verified
+     * prefix is fed back through the decoder so only decoded payload counts as
+     * progress; the lower failure is the cause whenever the top-level count
+     * differs from the byte count the child reported.
+     *
+     * The decoder batch also holds payload that arrived before the failure, so
+     * that prefix is delivered here rather than reported as raw framing bytes.
+     */
+    private func chunkedFailure(error: IOException, destination: Array<Byte>): Nothing {
+        let carried = error.transferred
+        if (carried < 0 || carried > readSize) {
+            throw IllegalStateException("Reader reported an invalid transferred count")
+        }
+        var delivered: Int64 = 0
+        if (carried > 0) {
+            let batch = try {
+                Some(decoder.getOrThrow().feed(scratchView.slice(0, carried)))
+            } catch (_: Http1ChunkException) {
+                None<Http1ChunkDecodeBatch>
+            }
+            recordFailure(error)
+            if (let Some(value) <- batch) {
+                if (let Some(trailer) <- value.trailer) { trailerValue = Some(trailer) }
+                let available = value.data.size
+                let count = if (destination.size < available) { destination.size } else { available }
+                if (count > 0) {
+                    value.data.slice(0, count).copyTo(destination, destinationOffset: 0)
+                    bodyBytes += count
+                }
+                delivered = count
+            }
+        } else {
+            recordFailure(error)
+        }
+        /* The lower error already reported exactly the payload it delivered. */
+        if (delivered == carried) { throw error }
+        throw IOException(error.kind, error.message, transferred: delivered, causes: [error])
+    }
+}

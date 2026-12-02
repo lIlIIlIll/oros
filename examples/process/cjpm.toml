@@ -1,0 +1,20 @@
+[package]
+  cjc-version = "1.3.0"
+  name = "oros_process_example"
+  organization = ""
+  description = "Independent consumer of the explicitly selected Linux process provider"
+  version = "1.0.0"
+  target-dir = ""
+  script-dir = ""
+  output-type = "executable"
+  compile-option = ""
+  override-compile-option = "--cfg=orosProcess=enabled"
+  link-option = "-lpthread"
+  package-configuration = {}
+
+[dependencies]
+  oros = { path = "../../core" }
+  oros_linux = { path = "../../linux" }
+
+[ffi.c]
+  oros_linux_native = { path = "${OROS_NATIVE_DIR}" }

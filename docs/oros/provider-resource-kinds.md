@@ -2,7 +2,7 @@
 
 # Oros Provider：按资源种类装配
 
-服务于 [`P2-03` 原生 stream 资格](../../IMPLEMENTATION_PLAN.md#p2p4沿依赖扩展)。范围是已取得的 TCP 连接及 OS pipe 端点的底层装配、收发、停止、半关闭和退役。前置 `P1-10` 已按收窄的 Linux 叶子文件范围签收；文件资源 M20 的两个 shutdown 窗口另见 `E-P2-037`，不计入本页的 TCP／OS pipe 资格；`P0-02` 仍为 `partial`。本提案拆分 [`TOOLS-STREAM`](../../TRACEABILITY.md#p2p4-范围与工作包分配)，沿用 [`NIO-HOST`／`NIO-NOTIFY`](../../TRACEABILITY.md#p1-能力族) 的宿主与通知义务，不继承文件 provider 的资源资格，也不把底层资格当成公开 `oros.net` 发布。
+服务于 [`P2-03` 原生 stream 资格](../../IMPLEMENTATION_PLAN.md#p2p4沿依赖扩展)。范围是已取得的 TCP 连接及 OS pipe 端点的底层装配、收发、停止、半关闭和退役。前置 `P1-10` 已按收窄的 Linux 叶子文件范围签收；文件资源 M20 的两个 shutdown 窗口另见 `E-P2-037`，不计入本页的 TCP／OS pipe 资格；`P0-02` 公共注入面已由 `E-P0-011` 闭合。本提案拆分 [`TOOLS-STREAM`](../../TRACEABILITY.md#p2p4-范围与工作包分配)，沿用 [`NIO-HOST`／`NIO-NOTIFY`](../../TRACEABILITY.md#p1-能力族) 的宿主与通知义务，不继承文件 provider 的资源资格，也不把底层资格当成公开 `oros.net` 发布。
 
 ## 1. 规范增量
 
@@ -72,7 +72,7 @@ public interface DirectStreamWriter <: DirectWriter & DirectWriteShutdown
 
 ### 3.1 R2：Linux 混合装配
 
-现状：[`LinuxEngine`](../../linux/src/linux.cj) 和 [`LinuxStreamEngine`](../../linux/src/stream.cj) 分别创建私有宿主，不能共享额度。
+`LinuxEngine` 和 `LinuxStreamEngine` 的独立入口各拥有自己的宿主；需要共享额度时使用 `LinuxCombined`。
 采用 `oros_linux` 组合入口，拥有唯一宿主并装配包内文件 driver 和流 driver。两者分别用同一 `ProviderEngine` 的 `bindFile`／`bindStream`，
 保留各自的执行器、队列和通知。独立入口可保留；不引入通用依赖注入接口，也不把流塞进文件 worker。
 
@@ -178,37 +178,43 @@ dispatcher 在复制或 ack 前核验原生记录的身份、退役、结果、�
 | 义务 ID／规范来源 | 实现位置及分支 | 场景与断言 | 证据组／事件 |
 | --- | --- | --- | --- |
 | `SR-BIND` · Provider §3.1／PR14 | `engine.cj` `bindStream` 掩码校验、绑定事务 | `stream-bind`：三类合法掩码各 attach 一次；额外 `Seek`、未知位、只写缺半关闭、负额度均 `IllegalArgumentException`，attach／invoke／占终结槽均为零，随后合法绑定成功 | H：`invalid-before-attach`、三个 `profile-committed` |
-| `SR-OWNER` · Provider §3.1／PR16、PR31 | `engine.cj` 入途绑定守卫与提交回滚 | `stream-bind`：同一 `StreamProbeBinding` 初次经 `bindStream` 提交后，再次经 `bindStream` 和跨入口 `bindFile` 均拒绝；`attachCount` 保持 1。该场景不覆盖提交回滚清理或调用方端点释放 | H：矩阵 `SR-OWNER` 要求 `same-entry-refused=true`、`cross-entry-refused=true`、`attach-count=1`；回滚证据仍缺 |
-| `SR-SURFACE` · Provider §2／§12、D-001／D-002 | `contracts.cj` 的共享接口与 `engine.cj` 的 `StreamViews` | `stream-bind`：单向缺失一侧为 `None`；`stream-surface-negative` 分别校验 `seek`、`length`、`readAt`、`writeAt`、`flush` 不可调用，也不能由宿主外制造接纳请求 | H／K：方向投影及逐成员编译诊断 |
+| `SR-OWNER` · Provider §3.1／PR16、PR31 | `engine.cj` 共用绑定守卫与提交回滚；`stream.cj`／`ol_stream.c` 管理未提交 fd | `stream-bind`：同一对象经 `bindStream` 提交后，同入口及跨 `bindFile` 均拒绝且 attach 仍为 1。`stream-mixed-bind-rollback`：真实 TCP 和 OS pipe 在实际 attach 后输给 shutdown，调用方取回原 flags 和未读字节，同一 fd 可重接管 | `E-P2-058`；矩阵分开门控守卫与回滚。 |
+| `SR-SURFACE` · Provider §2／§12、D-001／D-002 | `contracts.cj` 的共享接口与 `engine.cj` 的 `StreamViews` | `stream-bind` 断言 Async／Direct 各自的只读、只写和双工投影；`stream-surface-negative` 逐一拒绝两个资源外观的 `seek`、`length`、`readAt`、`writeAt`、`flush`；`budget-negative` 拒绝伪造 `AdmittedRequest` | `E-P2-038`；矩阵独立门控方向和逐成员诊断 |
 | `SR-CONTEXT` · Provider §3.3／§7、Async §5.1 | `engine.cj` `start` 入口／`dispatch` | `stream-admission`：未获准上下文同步抛 `IllegalStateException` 且零分发；已停接纳后连空读和新绑定也失败为 `Closed(0)`；健康空读写不分发 | H：`no-scope invoke=0`、`empty-open`、`empty-closed` |
 | `SR-SLOT` · Provider §3.3、Async §5.4 | `engine.cj` 普通槽选择、`returnBudget` | `stream-admission`：双工两个方向各接纳一次；Async 占读槽时 Direct 第二读 `Busy(0)`，无二次分发；写与半关闭同样争同一槽 | H：`read=1 write=1`、`same-direction invoke-delta=0` |
 | `SR-BUDGET` · Provider §3.3／PR32、Native §4 | `engine.cj` 绑定／引擎同锁计费；独立 `Close` 预留 | `stream-admission`：两份 credit 但共享字节只够一项时，第二绑定只因引擎字节额度 `Busy(0)` 且无分发；普通完成容量为 1 的独立轮次，控制终结仍完成且不覆盖原记录。真实混合另见 `SR-MIXED` | H／T／P：拒绝归因、预留峰值、独立控制计数 |
-| `SR-ALLOC` · Provider §3.2／PR25 | `engine.cj` 接纳储备；拟新增 `linux/src/stream.cj` 准备失败分支 | `stream-admission`：可捕获的分配失败保留原 `Exception`／`Error` 身份，未入队无 ack；随后槽与额度均可复用，不以 `Busy` 交付 | H／T／P：异常身份、native 入队／ack 差值 0、重新接纳；合法定向触发方式仍待证明 |
-| `SR-STOP` · Provider §3.9／PR02、PR37、Native §7 | `engine.cj` `requestStop`／`delegate`；拟新增 `linux/native/ol_stream.c` 提交仲裁 | `stream-stop-order`：停止先胜时该代数据系统调用为 0；已决定成功、已派发未发布时取消则成功量不变；分别经 Async 与 Direct | H／T／P：`stop-before-permit`、`decide-success < stop < publish`；前一 native 交错的受控证据尚缺 |
-| `SR-RETRY` · Provider §3.9、Native §6–7、本文 §4.2 | `ol_stream.c` 私有 `tryClaimAttempt` 与停止的原子仲裁 | `stream-stop-order`：第一次系统调用返回 `EAGAIN` 或无进度 `EINTR`，停止先于第二次许可；本代调用总数仍为 1、唯一结果 `Cancelled(0)` 或 `TimedOut(0)`。反向对照第二次许可先得，允许该次调用并按实结算 | T／P：`attempt-1 → no-progress → stop-won → attempt-2-denied` 与反向顺序；尚无固定此交错的证据 |
-| `SR-CLOCK` · Provider §5／§8、Native NE10 | `engine.cj` `register`／`cancelSources`，adapter 停止通知 | `stream-stop-order`：宿主 `ManualClock` 到期触发 `TimedOut(k)`，另一域 deadline 在接纳前拒绝；注销返回后旧通知不进入新一代 | H／T／P：到期、注销、代际及零错误分发 |
-| `SR-EOF` · Native §3／§8、Provider §3.5、Async §3.3 | `ol_stream.c` 读就绪／回调、`stream.cj` 读完成转换 | `stream-read-eof`：栅栏发布作用域 `Operation` 后、对端写入前断言 `isCompleted=false`；输入 `ab` 得 2 字节，正常对端关闭后非空读成功 0。此断言不钉住具体 `EAGAIN` syscall；`readExact` 缺量及 libuv `nread=0` 不在该行证据内 | H：矩阵 `SR-EOF` 精确门控 `empty-undecided`、前缀与 EOF；原生 `stream-lane` 的延时探针未被该行依赖 |
+| `SR-ALLOC` · Provider §3.2／PR25 | `engine.cj` 接纳储备；`linux/src/stream.cj` 委托前失败销毁并结算 | `stream-allocation`：真实 TCP 上的 native 存储失败与分开注入的托管 `Error` 保持原对象；已取得的 native 请求销毁后才交付结果，两条失败代际均无 submit／ack，随后同一读槽和唯一 credit 成功交付 `aX` | `E-P2-042`，矩阵 `SR-ALLOC`；未模拟进程级不可恢复的堆耗尽。 |
+| `SR-STOP` · Provider §3.9／PR02、PR37、Native §7 | `engine.cj` `requestStop`／`delegate`、`ol_stream.c` 许可仲裁 | `stream-permit-tcp`／`stream-permit-pipe`：Async 在首次许可前取消，零 syscall、`Cancelled(0)`，原 peer 字节由下一代接收；另一个 Direct 读在 native ack 后、公开前取消仍成功 | `E-P2-049`，两种真实资源及分方向顺序见 `SR-STOP`；写侧已许可后停止见 `SR-WRITE`。 |
+| `SR-RETRY` · Provider §3.9、Native §6–7、本文 §4.2 | `ol_stream.c` 许可仲裁；`EAGAIN`／`EINTR` 使旧许可失效 | `stream-permit-tcp`／`stream-permit-pipe`：真实 read EAGAIN，停止先胜只有一次调用，下一次许可先胜则恰两次并得 `Cancelled(1)`。`stream-write-retries`：真实满 OS pipe 上固定同样两种胜序，取消无前缀或对端仅得 `b`。`stream-read-interrupt`／`stream-write-retries` 在 syscall 接缝注入零进度 EINTR，证明重取许可后才调用、取消先胜时保留未消费字节 | `E-P2-049`／`E-P2-055`；EINTR 是针对边界注入，非真实信号触发。 |
+| `SR-CLOCK` · Provider §5／§8、Native NE10 | `engine.cj` `checkDeadline`／`register`／`cancelSources`，`stream.cj` 单一委托权威 | `stream-clock-tcp`／`stream-clock-pipe`：正读栅栏确认已消费 `ab`，推进宿主 `ManualClock`，先保持 pending 和原目的区，后结算 `TimedOut(2)`／`abX`。异域 deadline 在两个外观均零分发；正常读注销尚未触发的 alarm，推进旧 deadline 时下一代仍 pending，收到 `d` 后成功 | `E-P2-038`；矩阵分别门控登记、到期、注销、无旧触发和下一代结果 |
+| `SR-STREAM-ISOLATION` · Provider §3.1／§3.2、Native §8 | `ol_stream.c` 启动预留 bounded poll 快照，轮询所有在途方向；未就绪等待不占其他请求的许可 | `stream-independent-reads`：真实 TCP 先接纳且等待数据，后来提交的 OS pipe 先读到 `bX` 并释放绑定，首代仍 pending／`XX`；TCP 后独立读 `aX` | `E-P2-055`；旧源码在同一场景等待管道退役超时。 |
+| `SR-EOF` · Native §3／§8、Provider §3.5、Async §3.3 | `ol_stream.c` 撤销无进度尝试许可／真实 EOF、`stream.cj` 交付 | `stream-read-eof`／`stream-read-eof-pipe`：真正 EAGAIN 后检查同代仍 pending 且目的区 `XXX`；对端写 `ab` 后该代精确交付 `abX`，对端关闭后下一次非空读返回 0 且不修改目的区 | `E-P2-044`；矩阵核对内核资源种类、fd、代际、EAGAIN→pending→读取→ack 顺序。未覆盖 `readExact` 与 libuv。 |
 | `SR-NOPREFETCH` · Native §3／§4 | `ol_stream.c` 读关注仅随本代请求启停 | `stream-lane`：对端分别写入 `ab`／`cd` 后各等待 native idle poll 轮次，再提交 key=100／101、size=2 的读请求；每个无请求区间的读登记与业务 read syscall 差为 0，首代只交付 `ab`，次代才交付 `cd` | 矩阵 `SR-NOPREFETCH` 精确门控 `idle-rounds`、`no-request-polls=0`、`no-request-reads=0`、两代 key／长度／实量与对应 poll 登记；`E-P2-022` |
 | `SR-WRITE` · Native §3／NE05、D-004、D-005 | `ol_stream.c` 正实量采集与停止／结算原子仲裁；test-only 真实 TCP 写后栅栏 | 矩阵 `SR-WRITE` 门控 `stream-write-progress` 的完整 3 字节接受量／对端前缀，`stream-write-stop-partial` 的 TCP 双哨兵子视图、真实 `0 < k < n` 发送、停止胜出 `Cancelled(k)` 与对端恰好 `k` 字节后 EOF，`stream-write-zero` 的 test-only 非空写零结果→`WriteZero(0)`／后续写复用，以及 `stream-write-backpressure-error` 的真实 TCP 发送队列填满、`EAGAIN` 时操作仍未完成、RST 后 `Other`／零进度／实际 native errno（本轮 `ECONNRESET=104`），再加 `pipe-lane` 的真实 `n > PIPE_BUF` 短写／同前缀 | H／T／P：完整写、TCP 子视图／部分写交错、零写分类、背压后终态错误和 Linux pipe 短写分别由各自事件门控；不据此外推所有停止交错 |
-| `SR-LATE-CAUSE` · Provider §3.5／PR26、Async §5.2 | `ol_stream.c` 同代原因记录、`stream.cj` 交付；`contracts.cj` `Completion.forIOFailure`／`get` | `stream-write-progress`：独立 adapter 经 `publish` 交付夹具已知前缀 `k`，用两条可区分的后到 I/O 错误检验不会只保留一条或调换顺序；Async 重复观察与 Direct 均见 `Cancelled(k)`、顶层原生码 0、按序的 I/O `causes`。原生 PR26 另核对真实 `k`、后到原生码和该代一次发布；正数短写后不再发 syscall，只用独立观察到的后到故障 | H：`cancel-first`、各原因的值和顺序；T／P：同代进度、故障及发布顺序，原生交错尚未验证 |
-| `SR-UNKNOWN` · Provider §3.5／§9、Native §3 | `stream.cj` 后端启用资格与协议故障分支 | `stream-write-progress`：缺进度入口的候选启用失败且无写外观；如果不能从后端得到可信量，停接纳且没有伪造的成功、零进度失败或提前归还 | H／T／P：`progress-unavailable`、`admission-stopped`、零伪完成；故障证据尚缺 |
-| `SR-READ-RETIRE` · Native §3／§6／I3、PR30 | `ol_stream.c` 撤销读关注／回调退出；`stream.cj` 有效前缀交付 | `stream-read-stop`：分别覆盖零消费与已消费 `ab`；停止先胜时后者得 `Cancelled(2)`、目的区 `abX`、下一读从 `c` 开始，退役前不得改目的区。只在 TCP 核对同绑定反向仍可写；OS pipe 在独立写端点发送标记并由原读端续读，证明两端未被本次取消释放 | Linux TCP 与 OS pipe：栅栏证明 2 字节消费后，目的区在 ack 返回前仍为 `XXX`，之后为 `abX`／`Cancelled(2)`；零消费为 `Cancelled(0)`。TCP 反向 `z` 与 pipe 续读 `c`／独立写入 `d` 均有矩阵事件。`E-P2-037` 另以 core 级 `@When[test]` 栅栏独立验证 `authorityRetired` 先归还资源、后公开完成；此时序证据不把 TCP 旧 key／重放扩展到 OS pipe 或其他平台 |
-| `SR-COPY` · Native §6／I1–I4、Provider §9 | `stream.cj` 分发中转、记录校验与唯一消费 | `stream-copy-records`：TCP 真实读写与旧 key／同 key 异指针／同 native 指针重放隔离；probe 与非 probe 共享同一复制循环，逐代记录 enqueue、匹配记录、ack、复制字节／循环迭代、seal、authorityRetired 返回及其后的 completion 观察，消费方按 key 核对 await 值。`LinuxProbe.submitStream` 在 trace lock 内执行 native submit 并记录成功 enqueue；dispatcher 的 record 事件需同一锁，因而日志不能倒序。seal 栅栏验证操作仍 pending；配置 `ordinaryCompletions=2`、`ordinaryNativeBytes=16384` 后，同方向 `Busy` 排除 credit／byte 耗尽；`authorityRetirementReturnsResourcesBeforePublicCompletion` 在返回 credit／slot 后、交付封存结果前停住，证明同方向新请求已完成而首个 `Operation.isCompleted=false` | `E-P2-024`／`E-P2-034`／`E-P2-037`；矩阵 `SR-COPY` 为 `pass`。真实 TCP 记录隔离及复制 trace 仍不外推 OS pipe 或其他平台 |
-| `SR-AUTHORITY` · Provider §3.9／§6／PR38 | `engine.cj` `publish`／`authorityRetired`、`stream.cj` 权威回收 | `stream-credit-retire`：`ack < 封存 < 权威归还 < 公开完成`；封存前后旧额度均不可复用，封存后不再转发停止，等待者仍未恢复；错误代际不能提前公开。丢句柄时作用域正常或异常退出仍在公开结算和登记归还之后。`E-P2-037` 补充 authority return 后、public completion 前的同方向重接纳窗口 | H／T／P：已有独立阶段事件、`isCompleted=false`、等待者未恢复和 `Busy(0)` 来源；`E-P2-037` 仅证明归还先于公开完成的单一 stream 写交错，late-cause 与作用域正常／异常退出等其余判据仍未验证 |
-| `SR-OBSERVERS` · Provider §9／PR13、Native M11 | `engine.cj` 公开完成与等待者显式交接；`LinuxJob.publish` 封存后接缝 | `three-observers`：旧三者封存前已登记，第二个已取消；第四个在封存后已登记、放行权威归还前四者均未恢复或返回。公开完成后四者得同一结果，且仅第二个在下一检查点被取消 | D：`three-observers.log` 与 M11 按请求核对两批登记、封存、公开提交、恢复交接及返回；不能由最终值相等或单次 `Pending` 采样替代，未运行 |
-| `SR-COMPLETE-ADMIT` · Provider §9、Async §2.4、Native M36 | `engine.cj` 归还资源与公开结果的同一提交，文件和流共用 | `stream-credit-retire`／`nm-m36-byte-peak`：同一任务、同一方向、credit 与字节仅够一请求、无竞争者，两次短读／短写分别经 Async `await` 和 Direct 连续成功；带量失败后同样可续发。不等待创建任务退出，不重试。`E-P2-037` 覆盖 Async 写的最小边界：权威归还后第二写完成时首操作仍未公开完成 | H／T／P／D：第一次公开后立即见第二次接纳，正确前缀、无重放或尾部 Busy；Async／Direct 连续短传输及带量失败续发尚未覆盖 |
-| `SR-MIXED` · Native §1.1／§12.8、Provider §3.1／PR32 | `oros_linux` 组合入口及真实文件／流 driver 的同宿主装配，`engine.cj` 字节接纳 | `stream-mixed`：分别混装文件与 TCP、文件与 OS pipe；两份 credit 可用但共享字节只够一个请求，交换先占方，另一侧 Busy、零派发，公开完成后可接纳。另验单绑定关闭隔离与第二 driver 初始化失败逆序回滚 | X：按资源留存配置、拒绝原因、两侧派发、回滚释放与无半可用引擎的轨迹；未运行 |
-| `SR-MIXED-CREDIT` · Native §1.1／§12.8、Provider §3.3 | 同一 `ProviderEngine` 的 `ordinaryCompletions` 检查、扣还及公开完成 | `stream-mixed` 的 credit 轮次：两绑定已提交、字节足够、`ordinaryCompletions=1`。交换先占方；另一侧只因 credit 得 `Busy(0)`、零 `invoke`／native 命令，先占方公开完成后原请求可重发并成功 | X：配置、先占与拒绝归因、分发差值、公开完成和再次接纳；未运行 |
-| `SR-MIXED-BIND` · Native §1.1／§12.8、Provider §3.1／§3.2 | `engine.cj` 全局 `maxBindings` 预留；流 driver 提交与接管回滚 | `stream-mixed` 的绑定槽轮次：`maxBindings=1`、文件占槽且无在途操作；合法流端点因槽满得 `Busy(0)`，无外观、`attach`、`invoke` 或原生 `Close`。拒绝后调用方仍可用原端点按其方向传输；文件脱离后用同一端点装配，宿主释放一次 | X：拒绝原因、零分发与释放差值、同一端点的传输前缀／接管／释放记录；未运行 |
-| `SR-MIXED-EXIT` · Native §1.1／§9／§12.8、Provider §3.1 | `engine.cj` 宿主 `stopped`；`oros_linux` 组合入口独立退出谓词、两侧 join 确认 | `stream-mixed` 的退出轮次：两 driver 各有在途请求时启动并发组合关闭；沿文件 `BeforeNativeStop` 接缝扣住文件 join，确认宿主已 `stopped` 且两个组合调用均已进入、均未返回；放行后，两侧 join 确认已消费且最终引用归还，两个调用才返回 | X：两调用进入、宿主返回、栅栏到达／放行、两侧 join、最终引用归还和两个组合返回的顺序；未运行 |
+| `SR-LATE-CAUSE` · Provider §3.5／PR26、Async §5.2 | `ol_stream.c` 同代封存分类、正 errno、独立量；`stream.cj` ack 前校验 | `stream-cause-partial`：一次真实 TCP 短发和实际断开的命令通道，Async 两次见 `Cancelled(k)`、首因原生码 0、单子原因 EBADF(0)，对端得恰好相同前缀。`stream-cause-reset`：Direct 停止首因 `Cancelled(0)`，后到 EBADF(0)、真实 ECONNRESET(0) 按序。`notify-lane`：无停止时真实 EPIPE 是首因，EBADF 在后 | `E-P2-054`；探针核对代际只提交一次，文件 lane 的 `wakeError` 观察值保持不变。 |
+| `SR-UNKNOWN` · Provider §3.5／§9、Native §3 | `stream.cj` 按身份核对当前记录及合法进度；协议故障停止接纳、保留不可信权威，预启动任务收尾其他可信请求 | `stream-unknown-progress`：真实 TCP 读消耗 2 字节，测试层只隐去同代量；空读、新绑定被拒，另一可信代际 `Closed(0)` 并释放其 fd。坏代无 ack／复制／公开，等待 shutdown 已进入且另过 250 ms 仍保持 1 credit／4096 bytes、`XXX` 与 fd | `E-P2-047`／`E-P2-051`；8 秒是 watchdog 上限，不是保持量证据的采样间隔。未启用的替代后端仍须单独证明能取得精确量。 |
+| `SR-READ-RETIRE` · Native §3／§6／I3、PR30 | `ol_stream.c` 原 syscall 退役；`stream.cj` ack 前仅复制经验证前缀 | `stream-read-stop`：真实 TCP／OS pipe 在 native 已消费 2、尚未退役时目的区 `XXX`；ack 栅栏内 `abX` 已交付、操作仍 pending；最终 `Cancelled(2)`，下一代读 `c`；TCP 反向写 `z`，pipe 另端写 `d` | `E-P2-057`；`E-P2-037` 单独验证宿主权威归还／公开时序。 |
+| `SR-COPY` · Native §6／I1–I4、Provider §9 | `stream.cj` 唯一记录校验与复制、ack、seal、权威归还 | `stream-copy-records`：真实 TCP，旧 key／同 key 异指针／原指针重放不误触目标区；每代事件要求 `enqueue → record → copy → ack → seal → authorityRetired → public`，写前缀及两个哨兵精确；同一复制循环记录真实长度与迭代 | `E-P2-057`；零量不取缓冲；不把旧代重放证据外推到其他后端。 |
+| `SR-AUTHORITY` · Provider §3.9／§6／PR38 | `engine.cj` `publish`／`authorityRetired`、`stream.cj` 原权威回收 | `stream-dropped-tcp`／`stream-dropped-pipe`：丢弃 Async 读句柄，正常和异常 scope 均开始 drain；native 已消费 2 但未退役时为 `XXX`，seal 后为 `abX`，两阶段均不返回且额度不动，归还后方返回原值／原异常。`stream-observers` 另断言 seal 后两次停止均不进入 native | `E-P2-054`；`E-P2-037` 单独证明 authority return 后、旧结果尚未公开时可重占同方向。 |
+| `SR-OBSERVERS` · Provider §9／PR13、Native M11 | `Operation.await` 谓词与 stream `publish`／`authorityRetired` | `stream-observers`：真实 TCP，三任务在 seal 前已执行到 `await` 阻塞，第二个取消后仍阻塞；封存后第四个也阻塞。在栅栏内检查所有任务未返回、额度保留和前缀已交付；归还后均读 2，只有第二个的下一检查点为 `Cancelled(0)`，续读 `d` | `E-P2-054`；矩阵要求原代、封存、续读和最终结果有序且原代无迟到 native stop。文件观察者仍按 M11 单独取证。 |
+| `SR-COMPLETE-ADMIT` · Provider §9、Async §2.4、Native M36 | `engine.cj` 资源归还与公开结果共同提交，文件和流共用 | `stream-successors`：Async 与 Direct 各以同一 task、单 credit／单方向预算执行两次实际 TCP 短读，带量取消后立即发下一次；OS pipe 每次 8192 只接纳 4096，两个成功及带量取消后紧接着发下一次，peer 收到每代独立的前缀，无 scope 退出或重试 | `E-P2-050`，限所测 TCP 读与 OS pipe 写；归还早于公开结果的独立窗口另见 `E-P2-037`。 |
+| `SR-MIXED` · Native §1.1／§12.8、Provider §3.1／PR32 | `LinuxCombined` 将真实文件／流 driver 装配到同一 `ProviderEngine` | `stream-mixed-bytes`／`stream-mixed-slack`：真实文件分别和 TCP／OS pipe 混装，双向交换先占者；仅字节不足时 live 与 sealed 两窗均 `Busy(0)`、零分发，释放后重发；宽松额度对照先结束另一侧。`stream-mixed-isolation` 测关闭任一侧后另一侧仍能完成 I/O，原 driver 可接管替代资源；`stream-mixed-init` 注入第二 driver 启动失败，两侧逆序真实清理、保留原异常并可新建引擎 | `E-P2-041`／`E-P2-042`，矩阵 `SR-MIXED-BYTES`／`SR-MIXED-ISOLATION`／`SR-MIXED-INIT`。 |
+| `SR-MIXED-CREDIT` · Native §1.1／§12.8、Provider §3.3 | 同一 `ProviderEngine` 的 `ordinaryCompletions` 检查、扣还及公开完成 | `stream-mixed-credit`：两绑定已提交、字节足够、`ordinaryCompletions=1`；TCP／OS pipe 分别交换先占方，live 与 sealed 各拒绝一次，零 `invoke`／native 命令；先占方公开完成后重发成功 | `E-P2-041`／`E-P2-042`，矩阵 `SR-MIXED-CREDIT`。 |
+| `SR-MIXED-BIND` · Native §1.1／§12.8、Provider §3.1／§3.2 | `engine.cj` 全局 `maxBindings` 预留；流 driver 接管与回滚 | `stream-mixed-bind`：`maxBindings=1`、文件占槽而无普通请求；流端点 `Busy(0)`，拒绝窗内无 attach、invoke、native 准备或释放。用原 fd 在调用方传输，文件脱离后以同一 fd 接管、读取和释放 | `E-P2-041`／`E-P2-042`，矩阵 `SR-MIXED-BIND`，核对拒绝前后及同 fd 原生轨迹。 |
+| `SR-MIXED-EXIT` · Native §1.1／§9／§12.8、Provider §3.1 | `engine.cj` 宿主 `stopped`；`LinuxCombined` 独立退出谓词、两侧 join／释放 | `stream-mixed-exit`：两个 driver 各有一条真实读，两次组合 shutdown 均已进入；分别扣住文件 stop、文件 join 后释放及流可销毁阶段，二者均未返回；两个读以 `Closed(0)` 退役，两个原生对象真实销毁后两次调用才返回 | `E-P2-041`／`E-P2-042`，矩阵 `SR-MIXED-EXIT`。 |
+| `SR-MIXED-NOTIFY-FILE` · Native §1.1／§5／§12.8 | `linux.cj` 文件通知故障转交 `LinuxCombined` 预启动收尾者 | `stream-mixed-file-wake`：文件＋真实 TCP／OS pipe 原读均在途，文件通知断连停接纳后两代 `Closed(0)`、两侧真实析构，未调用公共 shutdown 即 `isStopped=true` | `E-P2-057`；stream 完成通知方向单独取证。 |
 | `SR-HALF` · Async §3.10／§8.1–8.2、Native §8 | `engine.cj` 写方向转换；`ol_stream.c` 本地半关闭 | 矩阵 `SR-HALF` 同时要求 managed `stream-half-close`（AF_UNIX socketpair）、`tcp-lane`（真实 TCP 上 `SHUT_WR` 后对端 EOF、反向写仍成功）和 `pipe-lane`（释放写端后 EOF）各自的断言日志；这三项不能互相代替。预取消／Busy 由下方独立 `SR-HALF-STOP` 行门控，不计入本行 pass 声明 | T／P：平台断言按各自场景日志绑定；不据 AF_UNIX 单项推及 TCP 或 OS pipe |
-| `SR-HALF-STOP` · Async §8.2／§5.2 | `engine.cj` `ShutdownWrite` 预拒绝和结算；`ol_stream.c` 释放所有权记账 | `stream-half-stop`：Async／Direct 预取消均为 `Cancelled(0)` 且 `ol_test_stream_shutdown_write_calls` 计数为 0；真实 TCP 正数写在 send 后、结算前被屏障扣住，两入口的半关闭均为 `Busy(0)` 且计数仍为 0；释放后将首个真实短写前缀与续写拼成完整 payload，再显式半关闭恰触发一次 `SHUT_WR`、对端 EOF，`isClosed=false` 且 fd 仍打开 | 矩阵 `SR-HALF-STOP` 门控上述日志；`E-P2-021`。覆盖预取消／Busy 路径；接纳后失败与全关闭竞争仍未覆盖，不由 `SR-HALF` pass 声明代替 |
-| `SR-CLOSE` · Provider §3.1／§3.4、Async §8.3–8.5、D-007 | `engine.cj` `terminal`；`ol_stream.c` 终结控制 | `stream-close-join`：Direct close 两次、保持 `isClosed`、后续请求为 `Closed`；首次 close 后旧 fd 已关闭，测试将同一 fd 编号复用给 peer，再次 close 后该 fd 仍打开，验证重复调用没有再次释放 | H：矩阵 `SR-CLOSE` 门控 fd 复用前后状态、后续 Closed；未覆盖预取消／升级、顶层零进度、停止与释放失败顺序、`flush=0`／`half-close=0` |
-| `SR-CLOSE-RESERVE` · Provider §3.2、Native §4 第 8 条、D-007、本文 §4.1 | `engine.cj` `prepareTerminal`／`assemble`／`newTerminalSequence`／`terminalWorkerMain`／`rollbackTerminalWorker`／`shutdown`；`contracts.cj` `StopNotifier` | `stream-close-reserve`：未来 deadline 的 `Clock.scheduleWake` 抛特定原对象；Async close 仍退役资源并报告同一异常，fd 复用后重复 close 不再次释放。`stream-close-reserve-prepare`：终结结果两次储备准备分别注入失败，均在 `attach` 前保留异常身份、`attach=0` 与调用方端点所有权；正常 shutdown 使用已准备结果，额外 `CompletionStorage.prepare()` 为 0。`stream-terminal-registration-failure`：timer 注册分别抛 `Exception`／`Error` 并禁止 drain。`stream-terminal-scope-registration-failure`：scope drain 回调内发起 close，实际 `TaskScope.registerRetirement` 拒绝为 `IllegalStateException`，provider 见 `forbidsDrain=true`，资源 closed 且 adapter shutdown 一次。`stream-terminal-worker-rollback`：attach 失败保留异常，未转移 adapter。`stream-terminal-mixed-shutdown`：同一 `ProviderEngine` 的 File／Stream binding 在 shutdown 前拒绝未来储备，验证已储备数、零新增 prepare、两类资源关闭及 adapter 单次 shutdown。`stream-mixed-shutdown-storage-refusal`：真实 `LinuxCombined` 文件与 socketpair-backed Stream 在 `ProbeStorage` 拒绝未来储备时关闭并 join。`core-lifecycle-tests`：测试构建注入 `next=Int64.Max-1`，验证终结序号余量及普通接纳／第二绑定拒绝；在 ProviderEngine 登记调用边界注入原身份 `Error` 验证终结关闭清理；另直接注入 TaskScope 登记 `Error` 验证计数回滚、scope drain 完成。 | `E-P2-025`–`E-P2-032`、`E-P2-036`／矩阵 `SR-CLOSE-RESERVE`：近耗尽序号、TaskScope 计数回滚和 ProviderEngine 错误清理均有测试构建断言；Daily 及外部消费打包通过。矩阵行 `pass`。 |
-| `SR-NOTIFY` · Native §4–5／NE01–NE02、NE06 | `stream.cj` dispatcher；`ol_stream.c` 双向有界队列、共享唤醒协议 | `stream-notify`：合并通知仍消费每条记录一次；队列空检查不丢新入队；通知断连后空请求及新绑定拒绝，已有完成照常结算，不报告业务 EOF | T／P：入队／drain／断连、停接纳、无业务 EOF；需单独记录竞争证据 |
-| `SR-EXIT` · Provider §3.1／PR22、Native §9／I7 | `engine.cj` `shutdown`；`stream.cj` dispatcher 和 native 退出握手 | `exit-lane`：test-only barrier 固定 stop 在 `QUIESCENT` 已发布、poll thread 尚未 join 时暂停；再验证 `JOINED` 与 `DESTROYABLE`，汇总必须精确为 30 项断言及三个阶段计数各 1 | T／P：矩阵要求 `checks=30 failures=0 quiescent=1 joined=1 destroyable=1`；对端保持打开且不读的另一场景仍未门控 |
+| `SR-HALF-STOP` · Async §8.2／§5.2 | `engine.cj` 写方向接纳、`returnBudget` 提交 `FinishedWrite`；`ol_stream.c` 原生许可与释放 | `stream-half-stop`：TCP 预取消／写槽忙不发 `SHUT_WR`；正常半关闭发 FIN、fd 打开。`stream-half-failure`：真实 OS pipe 释放写 fd 后 EIO，非空或空写 `Closed(0)`，重复半关闭零分发，全关闭不关读端。`stream-half-compete`：已接纳后取消先赢许可，真实 TCP 无 `SHUT_WR`、写已结束、可反向读；全关闭带 `Closed(0)` 结束竞争的半关闭并等退役 | `E-P2-021`／`E-P2-052`／`E-P2-054`。 |
+| `SR-CLOSE` · Provider §3.1／§3.4、Async §8.3–8.5、D-007 | `engine.cj` `terminal`／`upgradeTerminal`；`ol_stream.c` 终结 | `stream-close-errors`：健康、预取消、已过期各一次真实释放，注入 EIO 保留首因、原因顺序及零进度，重复不分发且不碰复用 fd。`stream-half-compete`：close 升级 abort，原 close 为 Cancelled+EIO，abort 和其后的 close 观察同一次释放 EIO；全程无 `SHUT_WR` | `E-P2-052`／`E-P2-054`。 |
+| `SR-CLOSE-RESERVE` · Provider §3.2、Native §4 第 8 条、D-007、本文 §4.1 | `engine.cj` `prepareTerminal`／`assemble`／`newTerminalSequence`／`terminalWorkerMain`／`rollbackTerminalWorker`／`shutdown`；`contracts.cj` `StopNotifier` | `stream-close-reserve`：未来 deadline 的 `Clock.scheduleWake` 抛特定原对象；Async close 仍退役资源并报告同一异常，fd 复用后重复 close 不再次释放。`core-lifecycle-tests` 的 `terminalResultReservationsFailBeforeAttach` 在第 2／3 次储备拒绝时断言原异常身份、`attachCount=0` 与调用方资源所有权；`mixedFileStreamShutdownUsesReservedResults` 断言 mixed shutdown 不新增储备；`reservedOperationSurvivesFutureReservationRefusal` 证明既有 Operation 仍可观察，后续拒绝不派发。`probe-surface` 负编译拒绝外部消费者命名 `CompletionStorage` 或传入 `storage:`。`stream-terminal-registration-failure`、`stream-terminal-scope-registration-failure` 与 `stream-terminal-worker-rollback` 分别覆盖登记异常／禁止 drain、scope 登记失败清理与 worker attach 回滚。真实 Linux mixed-exit 覆盖混合资源正常收尾，不声称真实 LinuxCombined 储备拒绝 | 历史 `E-P2-025`–`E-P2-032`、`E-P2-036`；当前 `E-P0-011` 与矩阵 `SR-CLOSE-RESERVE`。 |
+| `SR-CLOSE-RESERVE`（流驱动） · 本文 §4.1 | `stream.cj` `attach` 准备 `StreamClose`；终结复用宿主序号、预留托管节点及 `ol_stream_from_fd` 预留的 native 记录 | `pipe-lane` 在实际分配拒绝期间用一次性记录全关闭已半关闭的管道，复用 fd 不被关闭；同一阻塞 pipe 的终结储备拒绝后仍归调用方，重试 provisional detach 恢复原 flags；`stream-pipe-reserved-close` 复证公共 Async／Direct | `E-P2-043`／`046`／`051` 与独立评审；只覆盖所测 native 储备、转移及回滚。 |
+| `SR-NOTIFY` · Native §4–5／NE01–NE02、NE06 | `ol_stream.c` 命令唤醒、`stream.cj` 停接纳和预启动收尾 | `notify-lane` 的命令通道合并、真实两次 `EAGAIN`，三代各交付一次；`stream-notify-disconnect` 命令断开时先停接纳再消费已排队真实 TCP 结果，pipe 原读 `Closed(0)` 而非业务 EOF | `E-P2-048`／`E-P2-055`；不同于下行的完成 socket。 |
+| `SR-COMPLETION-BRIDGE`／`SR-MIXED-NOTIFY-STREAM` · Native §5、NE06、NE12 | `notification.cj` 用公开 `TcpSocket` 协作等待；`ol_stream.c` loopback 认证、合并与原子 disarm | `notify-lane` 拒错令牌、监听退役、两条完成合并且空取后重新 arm；`stream-mixed-stream-wake` 断开完成 socket，使真实文件及 TCP／OS pipe 原读各 `Closed(0)`、两侧原生对象均析构 | `E-P2-058`；另门控完成 socket 实际 `send` EAGAIN 后保留两条原记录、认证中途和 post-ack 关闭、post-ack 的命令硬错传到已认证连接。 |
+| `SR-EXHAUSTED-SHUTDOWN` · Native NE15 | `ol_stream.c` 停止胜出唤醒阻塞 poll，`engine.cj` 与 `stream.cj` 保留终结储备 | `stream-exhausted-shutdown`：实际满 pipe 无对端活动的停请求先验证 wake；唯一 credit 被另一条真实 EAGAIN 写占用，取消、close 与两次 shutdown 同时等待；原代 ack 后只释放一次，peer 得 seed 后 EOF | `E-P2-058`；另核对待决、已归还账本与真实销毁。 |
+| `SR-SIGPIPE` · Native §4.2／§8 | `ol_stream.c` poll worker 生命周期内屏蔽 SIGPIPE，保留进程 disposition | `pipe-lane`：默认且初始未屏蔽，真实断读端写得到 `EPIPE(0)`，直至关闭、join 与销毁均存活 | `E-P2-057`；旧实现退出时解除屏蔽被信号终止。 |
+| `SR-EXIT` · Provider §3.1／PR22、Native §9／I7 | `stream.cj` 关闭 dispatcher 后只协作等待；`ol_stream.c` 原生管理线程 join 并保持独立确认，托管 ack 后原生归还该块 | `exit-lane` 在 posted 未消费时拒绝确认，分段观测 `QUIESCENT`／`JOINED`／`DESTROYABLE`；`stream-exit-standalone` 在原生 manager 固定栅栏内确认托管方仍可推进，随后 `join → ack → control retired → destroy → return`，业务对端保留 | 文件和组合关闭另按各自证据；不以通知 EOF 或托管任务退出代替 join。 |
 | `SR-FILE` · Provider §3.1／§3.9、Native §12 | `engine.cj` File 分支；`linux.cj` 文件 adapter | 保留 `capabilities`、`shared-slot`、游标、精确量、控制额度等原断言；迁移 §6 点名的完成时序判据并跑全部文件回归。M20 仍按实际覆盖判定 | D：同源码 `scenarios.tsv`、`matrix.tsv` 和文件日志；历史 69 项不证明 R1 |
-| `SR-PACK` · Provider §12、Native §11、Acceptance §2、D-001／D-002 | `oros.io` 公共制品与独立 stream provider／消费构建 | `stream-pack`：独立消费通过公共扩展面；纯 `oros.bytes`／内存 I/O 不含 native 符号或依赖；启用 provider 及缺制品拒绝分别验证，无新增生产探针符号 | K：消费日志、符号／链接检查、制品摘要；正式打包含适用的 combined，尚无证据 |
+| `SR-PACK` · Provider §12、Native §11、Acceptance §2、D-001／D-002 | `oros.io` 公共制品与现有 `oros_linux` 提供方 | `validate_packaging.sh`：独立项目用公开 `LinuxCombined` 同时绑定文件与 OS pipe；纯 bytes／内存 I/O 不带 provider；已选配、缺 archive 拒绝及测试面隔离分别验证 | `E-P2-058`：指定 Daily／Linux x86_64 正常静态 archive。纯库 combined 见 `E-P0-012`；不外推到 native provider combined。 |
 
 ## 8. 独立评审检查清单
 
@@ -231,7 +237,7 @@ dispatcher 在复制或 ack 前核验原生记录的身份、退役、结果、�
 - 若正常全关闭暗中 flush／半关闭、等待对端动作，或把预取消当作省略必要释放的理由，则不合格。
 - 若把业务队列暂空、close callback 或宿主 `shutdown` 返回当成 native 已 join，或任一组合 `shutdown` 在两侧确认及最终引用归还前返回，则不合格。
 - 若以文件、`socketpair` 的顺序读或一个平台的 TCP 结果替代另一资源／平台资格，或只凭汇总通过判定覆盖，则不合格。
-- 若以新增公开注入点固定交错、用 sleep 决定胜负，或把 `P0-02`、M20 的缺口说成已闭合，则不合格。
+- 若以新增公开注入点固定交错，或用 sleep 决定胜负，则不合格。
 
 ## 9. 明确不做
 
@@ -245,37 +251,36 @@ dispatcher 在复制或 ack 前核验原生记录的身份、退役、结果、�
 
 ## 10. 未验证
 
-- [INFERENCE] 所选 Linux 非阻塞驱动应能在对端不配合的情况下撤销读写等待并安全关闭；缺真实 TCP 及两个 OS pipe 端点各自的进度、回调／就绪代际、`SIGPIPE`、关闭和退出证据。libuv 另缺 `nread=0`、回调内 accessor、制造可区分的部分失败量，以及无对端参与的取消／退役实证；版本或头文件不能补齐这些证据。
-- R1 宿主夹具用独立 `AttachedProvider` 调用真实 `publish`；返回后用 `Latch` 挡住其自有权威归还，再调用真实 `authorityRetired`。这是「已派发未公开」窗口，两端都是生产协议，不加 test-only 公开钩子。文件可用现有验证链接的 `AfterAck`／`AfterPublish` 接入点（后者只代表封存）；该夹具本身不证明其他 native 交错、提交许可或文件资源 M20 的独立窗口。
-- M11 计划走现有文件验证链接的两个栅栏；混合退出计划在宿主收尾后沿文件 driver 的 `BeforeNativeStop` 验证接缝暂不提交 native 停止，令该侧 join 不能先到。这些栅栏只控制真实路径，不替代完成或退出，不新增公开探针。混合路径与相应顺序尚无实测。
-- `P0-02` 仍为 `partial`：公开 `CompletionStorage.prepare()` 可拒绝普通操作及绑定期的终结结果储备。`E-P2-026` 证明第 2／3 次终结储备拒绝发生在 attach 前、保留原异常和调用方所有权；终结 dispatch 使用已准备结果，不再调用 `prepare()`。该公开接缝仍允许外部实现注入拒绝，真实对象分配失败尚未证明。`E-P2-037` 以 `@When[test]` 内部栅栏独立固定 M20，不增加生产公共钩子。`SR-ALLOC` 的真实分配拒绝仍需另行取证；公开 `Clock.scheduleWake` 故障只证明登记失败分支，不证明实例分配失败或固定 native 竞态。
-- [`ACCEPTANCE.md` §2](../../ACCEPTANCE.md#2-交付资格五道门槛) 的基础设计已签收。R1／R2 只同步规范，未启动两项实现或运行验证；`P2-03` 仍需完成实现、测试取证、实际交付文档与发布核验。
+- 未启用 libuv；它的 `nread=0`、回调内 accessor、部分失败和不依赖 peer 的取消／退役不能复用 POSIX 证据。
+- `E-P2-059` 分别验证了命令提示、完成 socket 的真实背压和两种混合断连，不以一侧轨迹替代另一侧。
+- `E-P2-037` 的 core 栅栏和 `E-P0-011` 的注入面负编译只证明各自时序与可见性；真实资源和 native 分配拒绝分别由 `E-P2-042`、`E-P2-054`／`055` 核对。
+- `P2-03` 的 Linux x86_64 POSIX 技术资格已独立签收（`E-P2-059`）；未核准 native combined、其他平台或库发布许可，见 [SUPPORT.md](../../SUPPORT.md)。
 
 ## 11. 实施状态
 
-宿主装配与方向投影由 `E-P2-003` 取证，native C lane 由 `E-P2-004` 局部取证。源码已含 [`stream.cj`](../../linux/src/stream.cj) 和 [`AF_UNIX` 端到端场景](../../consumer/src/stream_e2e.cj)；本轮未核对这些新增场景的源码绑定运行证据。
+宿主装配与方向投影由 `E-P2-003` 取证；`E-P2-004` 的 AF_UNIX 原生探针是历史基础，不代表真实 TCP 或 OS pipe。后续证据按 §7 的资源、义务与同源码验证范围判定。
 
 | 义务 | 状态 | 证据 |
 | --- | --- | --- |
 | `SR-BIND`（三种剖面精确匹配、非法声明在 `attach` 前拒绝） | 已实现 | `E-P2-003`，`stream-bind` |
-| `SR-OWNER`（一个绑定一个资源，跨入口共用守卫） | 已实现 | `E-P2-003`，`stream-bind` |
+| `SR-OWNER`（一个绑定一个资源，跨入口共用守卫） | 跨入口及真实装配回滚均取证 | `E-P2-058`，`stream-bind`／`stream-mixed-bind-rollback` |
 | `SR-SURFACE`（剖面决定方向存在性；无定位／长度／At／flush） | 已实现 | `E-P2-003`，`stream-bind` |
 | `SR-STOP`／`SR-RETRY` 的 native 侧（许可仲裁、`EAGAIN` 不决定） | 已实现，经 C 探针取证 | `E-P2-004`，`stream-lane` |
 | `SR-EOF`／`SR-WRITE` 的 native 侧（真实 EOF、实量、零写失败） | 已实现，经 C 探针取证 | `E-P2-004`，`stream-lane` |
 | `SR-HALF`／`SR-CLOSE` 的 native 侧（半关闭只结束写方向、关闭释放一次） | 已实现，经 C 探针取证 | `E-P2-004`，`stream-lane` |
-| `SR-CONTEXT`／`SR-SLOT`／`SR-BUDGET`／`SR-ALLOC` 等运行义务 | 有宿主及托管接入代码，资格未确认 | 待目标场景及源码绑定日志，不从装配形状或 C lane 推断 |
+| `SR-CONTEXT`／`SR-SLOT`／`SR-BUDGET`／`SR-ALLOC` | 按断言范围验证；仍缺其他故障窗口 | `E-P2-042`：宿主上下文、方向槽、bytes 与 credit 分别拒绝、独立控制关闭；TCP 委托前两种失败保留原对象并可复用。`SR-BUDGET-NATIVE` 另以 TCP／OS pipe 核对实际分配参数和按方向计费。 |
 | R1：`SR-AUTHORITY`／`SR-COMPLETE-ADMIT` | 已实现并取证 | `E-P2-006`：宿主 `publish` 只封存，`authorityRetired` 先归还再公开完成；`m11-seal`（封存窗口不可观测、封存后登记的观察者同样等待）与 `m36-reissue`（同任务续发不被 `Busy` 拒绝）。变异回「publish 即 published」→ 38 个场景 `fail:124` |
-| R2：`SR-MIXED`／`SR-MIXED-CREDIT`／`SR-MIXED-BIND`／`SR-MIXED-EXIT` | 已实现并取证 | `E-P2-007`：`LinuxCombined` 用一个 `ProviderEngine` 装配真实文件 driver 与真实流 driver；`stream-mixed-credit`（共享 credit 拒绝与复用）、`stream-mixed-bind`（引擎级绑定槽，被拒端点仍归调用方）、`stream-mixed-exit`（并发 `shutdown` 双 join 后返回）。变异为私有宿主 → 三场景全败 |
+| R2：`SR-MIXED*` | 已验证真实文件＋TCP 与文件＋OS pipe | `E-P2-041`／`E-P2-042`；范围见 §7，不外推到其他资源或平台。 |
 | `SR-FILE`（历史文件场景） | 已按 R1 复验 | `E-P2-006` 同轮 78 场景全 `pass`，含修订后的 `m11-seal` 与 `m36-reissue` |
 | 真实 TCP 连接 | 已实现并取证 | `E-P2-008`，`tcp-lane`：127.0.0.1 上真实 listen／connect／accept；双向传输、半关闭跨线、RST 后不以 `SIGPIPE` 终止 |
 | OS pipe 端到端 | 已实现并取证 | `E-P2-009`，`pipe-lane`：只写／只读剖面、`PIPE_BUF` 之上的真实部分写、半关闭释放本端写端、EOF 只在最后一个写端关闭后出现 |
 | 通知硬故障下的流收尾 | 已实现并取证（**修出缺陷**）| `E-P2-010`，`notify-lane`：唤醒通道原先用裸 `write` 且运行在调用方线程，读端关闭时 `SIGPIPE` 终止进程；改为 `socketpair` + `send(MSG_NOSIGNAL)`，故障锁存不致命，记录仍逐条完成 |
 | RST 后读的分类 | 契约已定义并取证 | `E-P2-011`：`native-io.md` §3.9 分开有序关闭、有数据重置、无数据重置三类；`tcp-lane` 断言无数据 → `104/0`，有数据 → 先 `0/2` 再 `104/0`。此前的「未固定」源于夹具在已 FIN 的连接上测 RST |
-| 后到原因的交付（`SR-LATE-CAUSE`） | 流 lane 已实现并取证；文件 lane 保持原表示 | `E-P2-015`，`notify-lane`：流请求的首因与两条有序后到原因在 `ol_sreq_finish` 封存，`stream.cj` 在复制与 ack 前校验转交；文件 lane 按 §6 仍用 `wakeError`，`M24` 断言 `nativeStatus == 5` 且无 `causes` |
+| 后到原因的交付（`SR-LATE-CAUSE`） | 流 lane 已实现并取证；文件 lane 保持原表示 | `E-P2-054` 的真实短写／reset 及 `notify-lane` 固定同代分类、errno 和进度，复制与 ack 前校验；文件 `M24` 仍断言 `nativeStatus == 5` 且无 `causes`。 |
 | native 退出事件序列（`SR-EXIT`） | 已实现并取证 | `E-P2-013`，`exit-lane`：退出拆为 `QUIESCENT`／`JOINED`／`DESTROYABLE`／释放四段并可分别读取；屏障要求记录已被 **ack**；未取得可销毁确认前 `release` 返回 `EBUSY` |
 
-`Completion.forIOFailure` 用三个**内联**槽保存后到原因，退役路径不分配数组；`E-P2-014` 补齐了两处缺口：`ioFailure()` 原先从不读取这些槽（交付是空钩子），文件 adapter 也未走工厂、把唤醒错误塞进 `wakeError`。现按 §5.1 交付首因 + 按序后到原因。`nm-m24-wake-failure` 原先断言的 `nativeStatus == 5` 与该条冲突（宿主停止的原生码必须为 0），已改为断言顶层 0、唤醒错误在 `causes`。
+`Completion.forIOFailure` 用三个内联槽保留**普通流请求**的后到原因，只在公开观察时物化异常集合。流的全关闭沿用终结的停止／释放政策，不走该工厂；文件路径仍保存 `wakeError`，`nm-m24-wake-failure` 的顶层 `nativeStatus == 5` 且 `causes` 为空。
 
 `stream-lane`（`E-P2-004`）在 `socketpair(AF_UNIX, SOCK_STREAM)` 上驱动导出的 C ABI，证明读写的许可仲裁、真实 EOF、精确量、半关闭范围与关闭释放。它**不**证明：托管适配器接入、真实 TCP 连接、OS pipe 端到端、宿主额度与 slot 的运行交错、通知桥在流场景下的合并与断连。
 
-`tcp-lane`（`E-P2-008`）改用 127.0.0.1 上的真实 TCP 连接，覆盖 `AF_UNIX` 夹具触达不到的路径。它仍不覆盖通知硬故障下的收尾。`exit-lane`（`E-P2-013`）单独观测 `last-callback < quiescent < joined < destroyable`。`P2-03` 仍未签收。
+`exit-lane` 固定原记录尚未消费、已静止未 join、join 未 ack 和可销毁的不同窗口；正式消费还需通过对应归档与选配门槛（`E-P2-059`）。

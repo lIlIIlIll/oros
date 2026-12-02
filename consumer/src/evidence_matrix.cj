@@ -14,9 +14,9 @@ func monitorWithheldRecord(a: FileViews, b: FileViews, engine: LinuxEngine, op: 
     nmSettle("M25", "trusted record interception", { => unsafe { ol_m25_withheld() } == 1 })
     nmSettle("M25", "unrelated close through the same dispatcher", { => b.direct.isClosed() })
     let nativeBytes = engine.metric(LinuxEngineMetric.BlockBytes) + dst.size
-    assertWithheld(a, engine, op, dst, shutdownReturned, nativeBytes)
+    let (credits, bytes) = assertWithheld(a, engine, op, dst, shutdownReturned, nativeBytes)
     eprintln("[host-matrix] M25 watchdog-ready peer-closed=true operation=pending shutdown=waiting " +
-        "native-acks=1 retained-native-bytes=${nativeBytes} not-destroyable")
+        "native-acks=1 retained-native-bytes=${nativeBytes} host-credits=${credits} host-bytes=${bytes} not-destroyable")
     let start = MonoTime.now()
     var observedInterval = false
     // The original record is never replayed. Only the external watchdog ends the child.
@@ -31,7 +31,7 @@ func monitorWithheldRecord(a: FileViews, b: FileViews, engine: LinuxEngine, op: 
 }
 
 private func assertWithheld(a: FileViews, engine: LinuxEngine, op: Operation<Int64>, dst: Array<Byte>,
-    shutdownReturned: Latch, nativeBytes: Int64): Unit {
+    shutdownReturned: Latch, nativeBytes: Int64): (Int64, Int64) {
     require(!op.isCompleted && !a.direct.isClosed() && !shutdownReturned.isOpen() && dst[0] == 0x58,
         "missing record nevertheless completed, closed, or copied data")
     require(engine.metric(LinuxEngineMetric.RetainedBytes) == nativeBytes &&
@@ -40,4 +40,7 @@ private func assertWithheld(a: FileViews, engine: LinuxEngine, op: Operation<Int
         "missing record retired native ownership or blocked unrelated work")
     require(engine.metric(LinuxEngineMetric.Stopping) == 0 && engine.metric(LinuxEngineMetric.Joined) == 0,
         "missing record allowed native teardown")
+    let (credits, bytes) = hostLedgerForQualification()
+    require(credits == 1 && bytes == 2048, "missing record gave back host credit or bytes")
+    (credits, bytes)
 }

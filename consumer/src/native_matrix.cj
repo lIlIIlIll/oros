@@ -6,6 +6,11 @@ import oros.io.*
 import oros_linux.*
 import std.sync.Monitor
 
+foreign {
+    func ol_m23_arm(): Unit
+    func ol_m23_reset(): Unit
+}
+
 /*
  * Native matrix: the Linux leaf provider's own extension rows of
  * docs/oros/native-io.md §12.4 and docs/oros/provider.md §13.
@@ -887,12 +892,11 @@ func nmRefusal(id: String, b: FileViews, engine: LinuxEngine, clock: ManualClock
 /* ------------------------------------------------------------------------- */
 
 /*
- * The failure is injected in the real provider: the native request allocation
- * refuses before any request state exists. A second injected fault then
- * refuses fresh Operation storage on the actual reservation path. The
- * original failure must still be published through the pre-reserved slot.
+ * A real native request allocation failure must be published through the
+ * Operation already reserved by the managed host. Once both request-allocation
+ * failures are consumed, the binding's ordinary slot and byte reservation are reusable.
  */
-func nmAllocFailure(a: FileViews, engine: LinuxEngine, p: LinuxProbe): Unit {
+func nmAllocFailure(a: FileViews, engine: LinuxEngine): Unit {
     let id = "M23"
     let submittedBefore = engine.metric(LinuxEngineMetric.Submitted)
     let ackedBefore = engine.metric(LinuxEngineMetric.Acknowledged)
@@ -901,35 +905,33 @@ func nmAllocFailure(a: FileViews, engine: LinuxEngine, p: LinuxProbe): Unit {
 
     engine.failRequestAllocationForProbe(a, 2)
     let dst = Array<Byte>(2, repeat: 0x58)
-    let empty = Array<Byte>(0, repeat: 0)
-    let denied = IllegalStateException("Completion storage allocation refused by probe")
-    p.failCompletionAllocationAfterNativeFailure(denied)
     let original = spawnScoped {
+        unsafe { ol_m23_arm() }
         try {
             let op = a.async.readAt(0, dst)
             require(op.isCompleted, "native failure did not use the pre-reserved completion")
             let first = nmReadAllocError(op)
             require(refEq(nmReadAllocError(op), first), "original completed failure was not stable")
-            expectCompletionAllocationFailure(a, empty, denied)
-            nmEvent(id, "facade=async fresh-completion-allocation=refused original-observations=2")
+            nmEvent(id, "facade=async pre-reserved-completion original-observations=2")
+            requireM23ReservationRefused(a, "async")
             first
-        } finally { p.clearCompletionAllocationFailure() }
+        } finally { unsafe { ol_m23_reset() } }
     }.await()
-    p.failCompletionAllocationAfterNativeFailure(denied)
     let same = spawnScoped {
+        unsafe { ol_m23_arm() }
         try {
-            let originalReached = try {
+            let matching = try {
                 a.direct.readAt(0, dst)
                 false
             } catch (e: IllegalStateException) {
                 refEq(e, original)
             }
-            expectCompletionAllocationFailure(a, empty, denied)
-            nmEvent(id, "facade=direct fresh-completion-allocation=refused")
-            originalReached
-        } finally { p.clearCompletionAllocationFailure() }
+            requireM23ReservationRefused(a, "direct")
+            matching
+        } finally { unsafe { ol_m23_reset() } }
     }.await()
     require(same && original.message == "Native request allocation failed", "allocation failure was reconstructed")
+    nmEvent(id, "facade=direct pre-reserved-completion=stable")
     require(engine.metric(LinuxEngineMetric.Submitted) == submittedBefore,
         "${id}: an unallocated request was counted as natively admitted")
     require(engine.metric(LinuxEngineMetric.Completed) == completedBefore && dst[0] == 0x58 && dst[1] == 0x58,
@@ -946,17 +948,20 @@ func nmAllocFailure(a: FileViews, engine: LinuxEngine, p: LinuxProbe): Unit {
     nmEvent(id, "slot-and-credit-reusable")
 }
 
+private func requireM23ReservationRefused(a: FileViews, facade: String): Unit {
+    let refused = try {
+        a.async.readAt(0, [])
+        false
+    } catch (e: IllegalStateException) {
+        e.message == "M23 result reservation refused"
+    }
+    require(refused, "M23: empty read could allocate a new result while the fault was active")
+    eprintln("[nm] M23 facade=${facade} empty-result-reservation-refused=${refused}")
+}
+
 private func nmReadAllocError(op: Operation<Int64>): IllegalStateException {
     try { op.await() } catch (e: IllegalStateException) { return e }
     throw IllegalArgumentException("expected raw allocation failure")
-}
-
-private func expectCompletionAllocationFailure(a: FileViews, empty: Array<Byte>, denied: Exception): Unit {
-    try { a.async.read(empty) } catch (error: IllegalStateException) {
-        require(refEq(error, denied), "fresh carrier allocation did not hit the injected refusal")
-        return
-    }
-    throw IllegalStateException("fresh completion storage remained allocatable after native ENOMEM")
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1031,7 +1036,7 @@ func runNativeMatrix(scenario: String, a: FileViews, b: FileViews, engine: Linux
         case "nm-m7-final-join" => nmFinalJoin(a, b, engine, p)
         case "nm-m8-seek" => nmSeek(a, engine, p)
         case "nm-m19-close-credit" => nmCloseLane(a, b, engine, p)
-        case "nm-m23-alloc-fail" => nmAllocFailure(a, engine, p)
+        case "nm-m23-alloc-fail" => nmAllocFailure(a, engine)
         case "nm-m24-wake-failure" => nmWakeFailure(a, engine, p)
         case "nm-m28-stale-record" => nmStaleRecord(a, engine, p)
         case "nm-m31-zero-syscall" => nmZeroSyscall(a, engine, p, clock)

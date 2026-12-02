@@ -8,17 +8,6 @@ import std.collection.HashMap
 import std.net.TcpSocket
 import std.sync.Monitor
 
-/*
- * Completion storage for an instrumented run: the probe may refuse a fresh
- * reservation, which surfaces as that operation's own failure.
- */
-class ProbeStorage <: CompletionStorage {
-    private let probe: LinuxProbe
-
-    init(probe: LinuxProbe) { this.probe = probe }
-
-    public func prepare(): Unit { probe.checkCompletionAllocation() }
-}
 
 foreign {
     func ol_engine_new(capacity: Int32): CPointer<Unit>
@@ -26,7 +15,6 @@ foreign {
     func ol_engine_token(engine: CPointer<Unit>, index: Int32): Int32
     func ol_engine_ready(engine: CPointer<Unit>): Int32
     func ol_engine_take(engine: CPointer<Unit>): CPointer<Unit>
-    func ol_engine_pending_done(engine: CPointer<Unit>): Int32
     func ol_engine_stop(engine: CPointer<Unit>): Unit
     func ol_engine_joined(engine: CPointer<Unit>): Int32
     func ol_engine_free(engine: CPointer<Unit>): Int32
@@ -46,16 +34,8 @@ foreign {
     func ol_request_free(request: CPointer<Unit>): Unit
     func ol_engine_metric(engine: CPointer<Unit>, metric: Int32): Int64
     func ol_engine_counter(engine: CPointer<Unit>, which: Int32): Int64
-    func ol_engine_gate_arm(engine: CPointer<Unit>, point: Int32): Int32
-    func ol_engine_gate_wait(engine: CPointer<Unit>): Int32
-    func ol_engine_gate_release(engine: CPointer<Unit>): Unit
-    func ol_engine_hold_wake(engine: CPointer<Unit>, times: Int32): Int32
-    func ol_engine_break_notify(engine: CPointer<Unit>): Int32
-    func ol_file_fail_next_request(file: CPointer<Unit>, times: Int32): Int32
-    func ol_request_synthesise(engine: CPointer<Unit>, request: CPointer<Unit>, status: Int32, count: Int64): Int32
     func ol_pointer_equal(left: CPointer<Unit>, right: CPointer<Unit>): Int32
     func ol_engine_nudge_stop(engine: CPointer<Unit>): Unit
-    func ol_engine_fail_command_wake(engine: CPointer<Unit>): Unit
     func ol_request_wake_error(request: CPointer<Unit>): Int32
 }
 
@@ -65,7 +45,7 @@ private let nativeSeekRangeStatus: Int32 = -5
 class NativeAuthority <: RequestAuthority {
     private let request: CPointer<Unit>
 
-    init(request: CPointer<Unit>, probe: Option<LinuxProbe>) {
+    init(request: CPointer<Unit>, probe: Option<Instrumentation>) {
         this.request = request
         if (let Some(p) <- probe) {
             if (let Some(failure) <- p.takeAuthorityFailure()) { throw failure }
@@ -138,7 +118,7 @@ class Pending {
         this.submission = submission
     }
 
-    func publish(completion: Completion, probe: Option<LinuxProbe>): Unit {
+    func publish(completion: Completion, probe: Option<Instrumentation>): Unit {
         if (submission.opcode == 11) {
             unsafe { ol_request_free(handle) }
             engine.disposeFile(file)
@@ -167,7 +147,7 @@ class Pending {
             host.publish(admission, completion, true)
             if (let Some(p) <- probe) {
                 println("[host] publish key=${admission.sequence}")
-                p.pause(LinuxProbe.AfterPublish)
+                p.pause(ProbePoint.AfterPublish)
             }
             unsafe { ol_request_free(handle) }
             host.authorityRetired(admission)
@@ -180,18 +160,20 @@ public class LinuxEngine {
     /* Enough slots for the maximum binding count this engine accepts. */
     private static let RegistrySlots: Int64 = 4
 
-    private let gate = Monitor()
+    let gate = Monitor()
     private let pending = HashMap<Int64, Pending>()
-    private let handle: CPointer<Unit>
-    private let socket: TcpSocket
+    let handle: CPointer<Unit>
+    let socket: TcpSocket
     private var end: Option<Future<Unit>> = None
     private let host: ProviderEngine
+    private let sharedTeardown: Option<LinuxTeardown>
     private var closing = false
     private var nativeStopping = false
     private var closed = false
     private var disconnected = false
     private let bin: CapabilitySet
-    private let probe: Option<LinuxProbe>
+    /* Package-private instrument attachment; the shipping package never sets it. */
+    let probe: Option<Instrumentation>
     /*
      * Probe-only registry of this engine's committed bindings. Slots are
      * preallocated at construction, so publishing entries never allocates and
@@ -209,9 +191,10 @@ public class LinuxEngine {
      * dependency-injection seam: only `LinuxCombined` builds one.
      */
     init(limits: EngineLimits, maxPayloadBytes: Int64, nativeBytes: Int64, clock: Clock,
-        probe: Option<LinuxProbe>, host: ProviderEngine) {
+        probe: Option<Instrumentation>, host: ProviderEngine, teardown: Option<LinuxTeardown>) {
         LinuxEngine.checkFileLimits(limits, maxPayloadBytes, nativeBytes)
         this.host = host
+        this.sharedTeardown = teardown
         this.bin = CapabilitySet(CapabilitySet.FileOperations, maxPayloadBytes, nativeBytes)
         this.probe = probe
         let slots = if (probe.isSome()) { LinuxEngine.RegistrySlots } else { 0 }
@@ -230,41 +213,13 @@ public class LinuxEngine {
         }
     }
 
-    public init(limits: EngineLimits, maxPayloadBytes: Int64, nativeBytes: Int64, clock!: Clock = SystemClock(),
-        probe!: Option<LinuxProbe> = None) {
-        LinuxEngine.checkFileLimits(limits, maxPayloadBytes, nativeBytes)
-        /*
-         * Completion storage belongs to this provider: the refusal policy is
-         * expressed by implementing the host's `CompletionStorage` seam here,
-         * so `oros.io` carries no test-only parameter.
-         */
-        this.host = if (let Some(p) <- probe) {
-            ProviderEngine(limits, clock, storage: ProbeStorage(p))
-        } else { ProviderEngine(limits, clock) }
-        this.bin = CapabilitySet(CapabilitySet.FileOperations, maxPayloadBytes, nativeBytes)
-        this.probe = probe
-        let slots = if (probe.isSome()) { LinuxEngine.RegistrySlots } else { 0 }
-        this.openedViews = Array<Option<FileViews>>(slots, repeat: None)
-        this.openedHandles = Array<Option<CPointer<Unit>>>(slots, repeat: None)
-        this.openedReserved = Array<Bool>(slots, repeat: false)
-        /*
-         * Reserved once per engine, at construction: a request that cannot get
-         * native state reports that through this exception without allocating,
-         * and every binding of this engine uses it, so no per-operation
-         * allocation is needed on the failure path.
-         */
-        this.allocationFailure = IllegalStateException("Native request allocation failed")
-        let workers = if (let Some(p) <- probe) { p.workers } else { 1i32 }
-        let native = unsafe { ol_engine_new(workers) }
-        if (unsafe { native.isNull() }) { throw IllegalStateException("Could not start native file engine") }
-        this.handle = native
-        let link = LinuxEngine.authenticate(native, probe)
-        this.socket = link
-        this.end = Some(spawn { dispatchLoop() })
+    public init(limits: EngineLimits, maxPayloadBytes: Int64, nativeBytes: Int64, clock!: Clock = SystemClock()) {
+        this(limits, maxPayloadBytes, nativeBytes, clock, Option<Instrumentation>.None,
+            ProviderEngine(limits, clock), Option<LinuxTeardown>.None)
     }
 
     /* Starts the native file engine and authenticates the wake bridge. */
-    private static func startNative(probe: Option<LinuxProbe>): (CPointer<Unit>, TcpSocket) {
+    private static func startNative(probe: Option<Instrumentation>): (CPointer<Unit>, TcpSocket) {
         let workers = if (let Some(p) <- probe) { p.workers } else { 1i32 }
         let native = unsafe { ol_engine_new(workers) }
         if (unsafe { native.isNull() }) { throw IllegalStateException("Could not start native file engine") }
@@ -279,27 +234,9 @@ public class LinuxEngine {
         return (native, link)
     }
 
-    private static func authenticate(native: CPointer<Unit>, probe: Option<LinuxProbe>): TcpSocket {
-        let link = TcpSocket("127.0.0.1", UInt16(unsafe { ol_engine_port(native) }))
-        try {
-            link.connect(timeout: Duration.second * 5)
-            let secret = Array<Byte>(16, { i => UInt8(unsafe { ol_engine_token(native, Int32(i)) }) })
-            if (let Some(p) <- probe) {
-                if (p.invalidAuthentication) { secret[0] = secret[0] ^ 1 }
-            }
-            link.write(secret)
-            let acknowledged = Array<Byte>(1, repeat: 0)
-            if (link.read(acknowledged) != 1 || acknowledged[0] != 0x41) {
-                throw IllegalStateException("Notification authentication failed")
-            }
-        } catch (e: Exception) {
-            link.close()
-            throw e
-        } catch (e: Error) {
-            link.close()
-            throw e
-        }
-        link
+    private static func authenticate(native: CPointer<Unit>, probe: Option<Instrumentation>): TcpSocket {
+        connectLinuxWake(unsafe { ol_engine_port(native) },
+            { i => UInt8(unsafe { ol_engine_token(native, i) }) }, probe)
     }
 
     private static func stopNative(native: CPointer<Unit>): Unit {
@@ -381,7 +318,7 @@ public class LinuxEngine {
     }
 
     /* The native handle of a committed binding of this engine. */
-    private func fileFor(views: FileViews): CPointer<Unit> {
+    func fileFor(views: FileViews): CPointer<Unit> {
         for (index in 0..openedViews.size) {
             if (let Some(live) <- openedViews[index]) {
                 if (refEq(live.direct, views.direct)) { return openedHandles[index].getOrThrow() }
@@ -414,7 +351,6 @@ public class LinuxEngine {
         let key = admitted.admission.sequence
         let req = unsafe { ol_request_new(file, submission.opcode, submission.argument, submission.size, key) }
         if (unsafe { req.isNull() }) {
-            if (let Some(p) <- probe) { p.nativeAllocationFailed() }
             /*
              * The Operation already has completion storage, and the engine
              * already owns this exception. No native state is needed to
@@ -424,7 +360,7 @@ public class LinuxEngine {
             let result = if (submission.opcode == 11) { candidate } else { port.decideBeforeDelegation(admitted.admission, candidate) }
             if (submission.opcode == 11) { disposeFile(file) }
             port.publish(admitted.admission, result, true)
-            if (probe.isSome()) { println("[host] pre-delegation publish key=${key}") }
+            if (probe.isSome()) { eprintln("[host] pre-delegation publish key=${key}") }
             return
         }
         var registration: Option<StopContext> = None
@@ -445,7 +381,7 @@ public class LinuxEngine {
                 let stops = admitted.context.stop
                 registration = Some(stops)
                 stopToken = Some(stops.register({ =>
-                    if (let Some(p) <- probe) { p.pause(LinuxProbe.BeforeStopNotification) }
+                    if (let Some(p) <- probe) { p.pause(ProbePoint.BeforeStopNotification) }
                     unsafe { ol_engine_nudge_stop(handle) }
                 }))
                 job.stopContext = registration
@@ -512,12 +448,12 @@ public class LinuxEngine {
 
     private func drain(): Unit {
         if (let Some(p) <- probe) {
-            if (unsafe { ol_engine_pending_done(handle) } > 0) { p.pause(LinuxProbe.BeforeTake) }
+            if (metric(LinuxEngineMetric.PendingDone) > 0) { p.pause(ProbePoint.BeforeTake) }
         }
         while (true) {
             let req = unsafe { ol_engine_take(handle) }
             if (unsafe { req.isNull() }) { return }
-            if (let Some(p) <- probe) { p.pause(LinuxProbe.BeforeDrain) }
+            if (let Some(p) <- probe) { p.pause(ProbePoint.BeforeDrain) }
             let key = unsafe { ol_request_key(req) }
             let claimed = claim(req, key)
             if (claimed.isNone()) {
@@ -534,7 +470,7 @@ public class LinuxEngine {
                  * well would be a second owner and a use after free.
                  */
                 unsafe { ol_request_ack(handle, req) }
-                if (let Some(p) <- probe) { p.pause(LinuxProbe.AfterAck) }
+                if (let Some(p) <- probe) { p.pause(ProbePoint.AfterAck) }
                 continue
             }
             returnRecord(claimed.getOrThrow(), req)
@@ -569,7 +505,7 @@ public class LinuxEngine {
                 wakeError: unsafe { ol_request_wake_error(req) })
         }
         unsafe { ol_request_ack(handle, req) }
-        if (let Some(p) <- probe) { p.pause(LinuxProbe.AfterAck) }
+        if (let Some(p) <- probe) { p.pause(ProbePoint.AfterAck) }
         job.publish(result, probe)
     }
 
@@ -584,59 +520,12 @@ public class LinuxEngine {
                 if (disconnected && !synchronized(gate) { closing }) {
                     host.stopAdmission()
                     if (let Some(p) <- probe) { p.markAdmissionStopped() }
-                    spawn { host.shutdown() }
+                    if (let Some(teardown) <- sharedTeardown) { teardown.request(); () }
+                    else { spawn { host.shutdown() }; () }
                 }
             } else {
                 sleep(Duration.millisecond * 5)
             }
-        }
-    }
-
-    public func waitQueuedForProbe(count: Int32): Unit {
-        if (probe.isNone()) { throw IllegalStateException("No Linux probe attached") }
-        for (_ in 0..5000) {
-            if (unsafe { ol_engine_pending_done(handle) } >= count) { return }
-            sleep(Duration.millisecond)
-        }
-        throw IllegalStateException("Completed records did not reach the notification queue")
-    }
-
-    public func disconnectForProbe(): Unit {
-        if (let Some(p) <- probe) {
-            socket.close()
-            p.waitAdmissionStopped()
-        } else {
-            throw IllegalStateException("No Linux probe attached")
-        }
-    }
-
-    /*
-     * Breaks the notification channel at its next wake attempt. Queued
-     * completion records are untouched, so the engine must take its documented
-     * hard-error path instead of dropping work.
-     */
-    public func breakNotificationForProbe(): Unit {
-        if (probe.isNone()) { throw IllegalStateException("No Linux probe attached") }
-        if (unsafe { ol_engine_break_notify(handle) } != 0) { throw IllegalStateException("Could not break wake channel") }
-    }
-
-    /* Makes the next `times` wake rounds behave as if the channel were not writable. */
-    public func deferWakeForProbe(times: Int32): Unit {
-        if (probe.isNone()) { throw IllegalStateException("No Linux probe attached") }
-        if (unsafe { ol_engine_hold_wake(handle, times) } != 0) { throw IllegalStateException("Could not defer wake") }
-    }
-
-    public func failCommandWakeForProbe(): Unit {
-        if (probe.isNone()) { throw IllegalStateException("No Linux probe attached") }
-        unsafe { ol_engine_fail_command_wake(handle) }
-    }
-
-    /* Refuses the next `times` native request allocations on this engine's file binding. */
-    public func failRequestAllocationForProbe(views: FileViews, times: Int32): Unit {
-        if (probe.isNone()) { throw IllegalStateException("No Linux probe attached") }
-        let status = synchronized(gate) { unsafe { ol_file_fail_next_request(fileFor(views), times) } }
-        if (status != 0) {
-            throw IllegalStateException("Could not arm request allocation failure")
         }
     }
 
@@ -645,48 +534,6 @@ public class LinuxEngine {
 
     /* Reads one bounded event counter of this engine. */
     public func counter(which: Int32): Int64 { unsafe { ol_engine_counter(handle, which) } }
-
-    /*
-     * Enqueues one synthetic completion record for `views` under an arbitrary
-     * key. The record is a real native request with a real lifetime but no
-     * system call, so the dispatcher must reject it by identity before it reads
-     * any count, payload or destination buffer.
-     */
-    public func synthesiseRecordForProbe(views: FileViews, key: Int64, status: Int32, count: Int64): Unit {
-        if (probe.isNone()) { throw IllegalStateException("No Linux probe attached") }
-        let size: Int64 = if (count > 0) { count } else { 1 }
-        let req = synchronized(gate) { unsafe { ol_request_new(fileFor(views), 1, 0, size, key) } }
-        if (unsafe { req.isNull() }) { throw IllegalStateException("Could not create synthetic request") }
-        /*
-         * On success the completion path owns the record: its ack destroys it.
-         * Freeing here as well would create a second owner for the same object.
-         */
-        if (unsafe { ol_request_synthesise(handle, req, status, count) } != 0) {
-            unsafe { ol_request_free(req) }
-            throw IllegalStateException("Could not synthesise record")
-        }
-    }
-
-    /*
-     * Fixes an engine-level interleaving: the dispatcher's empty-check window
-     * or the wake write. The gated native thread does not hold the engine lock,
-     * so producers keep running while the scenario drives its own state.
-     */
-    public func armEngineGate(point: Int32): Unit {
-        if (probe.isNone()) { throw IllegalStateException("No Linux probe attached") }
-        if (unsafe { ol_engine_gate_arm(handle, point) } != 0) { throw IllegalStateException("Engine gate already armed") }
-    }
-
-    /* Waits until the armed engine gate is hit; false when the bound expired. */
-    public func awaitEngineGate(): Bool {
-        for (_ in 0..5000) {
-            if (unsafe { ol_engine_gate_wait(handle) } == 1) { return true }
-            sleep(Duration.millisecond)
-        }
-        false
-    }
-
-    public func releaseEngineGate(): Unit { unsafe { ol_engine_gate_release(handle) } }
 
     /*
      * `owner=false` leaves the host alone: a combined entry owns it and shuts
@@ -701,13 +548,13 @@ public class LinuxEngine {
             closing = true
         }
         if (owner) { host.shutdown() }
-        if (let Some(p) <- probe) { p.pause(LinuxProbe.BeforeNativeStop) }
+        if (let Some(p) <- probe) { p.pause(ProbePoint.BeforeNativeStop) }
         synchronized(gate) { nativeStopping = true }
         unsafe { ol_engine_stop(handle) }
         end.getOrThrow().get()
         socket.close()
         while (unsafe { ol_engine_joined(handle) } == 0) { sleep(Duration.millisecond) }
-        if (let Some(p) <- probe) { p.pause(LinuxProbe.BeforeNativeFree) }
+        if (let Some(p) <- probe) { p.pause(ProbePoint.BeforeNativeFree) }
         if (unsafe { ol_engine_free(handle) } != 0) { throw IllegalStateException("Native engine still owns requests") }
         synchronized(gate) { closed = true; gate.notifyAll() }
     }
@@ -716,11 +563,11 @@ public class LinuxEngine {
 class LinuxBinding <: ProviderBinding {
     private let native: LinuxEngine
     private let file: CPointer<Unit>
-    private let probe: Option<LinuxProbe>
+    private let probe: Option<Instrumentation>
     private let allocationFailure: Exception
     private var attached = false
 
-    init(native: LinuxEngine, file: CPointer<Unit>, probe: Option<LinuxProbe>, allocationFailure: Exception) {
+    init(native: LinuxEngine, file: CPointer<Unit>, probe: Option<Instrumentation>, allocationFailure: Exception) {
         this.native = native
         this.file = file
         this.probe = probe
@@ -731,7 +578,7 @@ class LinuxBinding <: ProviderBinding {
         if (attached) { throw IllegalStateException("File binding already used") }
         attached = true
         let adapter = LinuxFile(native, file, host, allocationFailure)
-        if (let Some(p) <- probe) { p.pause(LinuxProbe.BeforeBindCommit) }
+        if (let Some(p) <- probe) { p.pause(ProbePoint.BeforeBindCommit) }
         adapter
     }
 }
@@ -816,11 +663,4 @@ public class LinuxEngineEvent {
     public static let SubmittedFlush: Int32 = 8
     public static let SubmittedClose: Int32 = 9
     public static let RejectedTestRecords: Int32 = 10
-}
-
-/* Engine-level gate points: interleavings no single request owns. */
-public class LinuxGate {
-    public static let BeforeTake: Int32 = 1
-    public static let AfterTake: Int32 = 2
-    public static let BeforeWake: Int32 = 4
 }

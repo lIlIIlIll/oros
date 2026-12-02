@@ -99,10 +99,30 @@ func manualClock(): Unit {
     past.cancelWake()
 }
 
-main() {
-    shortTransfers()
-    exactFailure()
-    scriptedWriter()
-    manualClock()
+/*
+ * Each scenario also runs alone, so a hang can be attributed to one case
+ * instead of the whole suite: `main <name>`.
+ */
+main(args: Array<String>) {
+    match (if (args.size == 0) { "all" } else { args[0] }) {
+        case "all" =>
+            shortTransfers()
+            exactFailure()
+            scriptedWriter()
+            manualClock()
+            scriptedLateRetirement()
+            scriptedRetirementContention()
+            edgeDelegationFailure()
+            edgeBarrierRecovery()
+            edgeTerminalStates()
+            edgeExhaustedStop()
+        case "late-retirement" => scriptedLateRetirement()
+        case "contention" => scriptedRetirementContention()
+        case "delegation-failure" => edgeDelegationFailure()
+        case "barrier-recovery" => edgeBarrierRecovery()
+        case "terminal-states" => edgeTerminalStates()
+        case "exhausted-stop" => edgeExhaustedStop()
+        case _ => throw IllegalArgumentException("Unknown scenario: ${args[0]}")
+    }
     println("PASS testing")
 }

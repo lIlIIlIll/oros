@@ -178,6 +178,6 @@ public func openWith(backend: Option<FileBackend>, path: Path, mode: OpenMode): 
 
 ## 9. 当前状态
 
-- 无 `oros.fs` 源码；无 `fs` 场景；`validate.sh` 与 `validate_packaging.sh` 都不覆盖本包。
-- 前置 `P1-04` 已通过；前置 `P1-10` 的叶子文件资格按 [release-ledger §2](release-ledger.md#2-明确不在发布范围) 记录为“M20 与 `P0-02` 记 `partial`”，本包不因此获得更宽的声明。
-- 本页是 `FS-SURFACE` 在 [TRACEABILITY](../../TRACEABILITY.md) 中“尚未闭合”一格的对应设计；在出现实现与证据之前，该行继续记缺口。
+- 已实现并验证 `oros.fs`，并接入 `validate.sh`／`validate_packaging.sh`；`FS-ABSENT`／`FS-PURE` 见 `E-P1-022`，`FS-OPEN`／`FS-PROGRESS`／`FS-SHARE`／`FS-CLOSE` 见 `E-P1-023`。
+- 前置 `P1-10` 的叶子文件资格已按收窄范围签收；`P0-02` 公共注入面由 `E-P0-011` 闭合。二者都不扩大本包资格范围。
+- 本页对应 [TRACEABILITY](../../TRACEABILITY.md) 的 `FS-SURFACE` 义务。目录、真路径、`FileInfo` 与临时资源仍直接使用 `std.fs`，不属于本包范围。

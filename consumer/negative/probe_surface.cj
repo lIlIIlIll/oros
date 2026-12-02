@@ -4,16 +4,8 @@ import oros.io.*
 import oros.time.Clock
 
 /*
- * The engine must expose no probe type and no per-hook constructor parameter.
- * This file is expected to FAIL to compile; the scenario asserts each
- * rejection exactly.
- *
- * What this does NOT prove: `CompletionStorage.prepare()` is called at the
- * allocation site, so an external implementation that throws still suppresses
- * the operation's completion storage. `beforeCompletionAllocation` is gone, but
- * the equivalent capability remains reachable through a production-shaped
- * seam. P0-02 stays open for that reason; this fixture only pins the removal
- * of the named hooks.
+ * The external consumer cannot name the core reservation policy or inject it
+ * through ProviderEngine. Refusal behavior is covered by @When[test] core tests.
  */
 
 /* 1. No grouped probe type. */
@@ -25,11 +17,18 @@ func byObserver(limits: EngineLimits, clock: Clock): ProviderEngine {
 }
 
 /* 3. No per-hook completion-allocation parameter. */
-func byStorage(limits: EngineLimits, clock: Clock): ProviderEngine {
+func byLegacyAllocationHook(limits: EngineLimits, clock: Clock): ProviderEngine {
     ProviderEngine(limits, clock, beforeCompletionAllocation: None)
 }
 
 /* 4. No dispatch gate parameter. */
 func byGate(limits: EngineLimits, clock: Clock): ProviderEngine {
     ProviderEngine(limits, clock, beforeInvoke: None)
+}
+/* 5. Completion storage is not part of the public package. */
+func storageType(storage: CompletionStorage): Unit {}
+
+/* 6. The public engine constructor has no storage injection parameter. */
+func byStorageConstructor(limits: EngineLimits, clock: Clock): ProviderEngine {
+    ProviderEngine(limits, clock, storage: None)
 }

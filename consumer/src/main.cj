@@ -486,7 +486,7 @@ func sharedSlot(a: FileViews, b: FileViews, engine: LinuxEngine, p: LinuxProbe):
 }
 
 func bindRollback(livePath: String, candidatePath: String, p: LinuxProbe, clock: Clock): Unit {
-    let engine = LinuxEngine(EngineLimits(2048, 2, 2), 2, 2048, probe: Some(p), clock: clock)
+    let engine = linuxEngineWithProbe(EngineLimits(2048, 2, 2), 2, 2048, probe: Some(p), clock: clock)
     let b = engine.openExisting(livePath)
     p.arm(LinuxProbe.BeforeBindCommit)
     let binding = spawn { expectIO(IOErrorKind.Closed, 0, { => engine.openExisting(candidatePath); () }) }
@@ -546,7 +546,10 @@ func escapedInvoke(a: FileViews, b: FileViews, engine: LinuxEngine, p: LinuxProb
         waitUntilObserving(shutdownWaiter)
         require(!pending[0].getOrThrow().isCompleted && !finished.isOpen() && dst[0] == 0x58,
             "withheld retirement was treated as quiescent")
-        println("[host-matrix] withheld trusted-record operation=not-completed shutdown=waiting")
+        let (credits, bytes) = hostLedgerForQualification()
+        require(credits == 1 && bytes == 2048, "stopped request returned host resources before trusted retirement")
+        println("[host-matrix] withheld trusted-record operation=not-completed shutdown=waiting " +
+            "host-credits=${credits} host-bytes=${bytes}")
     } finally { p.releaseNative() }
     if (withhold) {
         monitorWithheldRecord(a, b, engine, pending[0].getOrThrow(), dst, finished)
@@ -555,7 +558,9 @@ func escapedInvoke(a: FileViews, b: FileViews, engine: LinuxEngine, p: LinuxProb
     read.await()
     stopping.get()
     require(finished.isOpen(), "engine could not retire after the trusted result")
-    println("[host-matrix] trusted-record completion=closed:0 close-finished=1")
+    let (credits, bytes) = hostLedgerForQualification()
+    require(credits == 0 && bytes == 0, "trusted retirement did not return host resources exactly once")
+    println("[host-matrix] trusted-record completion=closed:0 close-finished=1 host-credits=${credits} host-bytes=${bytes}")
 }
 
 func closeUpgrade(a: FileViews, b: FileViews, p: LinuxProbe, clock: ManualClock): Unit {
@@ -742,7 +747,7 @@ func badAuthentication(): Unit {
     let p = LinuxProbe(invalidAuthentication: true)
     p.trace(3)
     try {
-        let engine = LinuxEngine(EngineLimits(2048, 1, 1), 2, 2048, probe: Some(p))
+        let engine = linuxEngineWithProbe(EngineLimits(2048, 1, 1), 2, 2048, probe: Some(p))
         engine.shutdown()
     } catch (e: IllegalStateException) {
         require(e.message == "Notification authentication failed", "unrelated initialization failure")
@@ -784,6 +789,11 @@ func shutdownFinal(a: FileViews, b: FileViews, engine: LinuxEngine, probe: Linux
 main(args: Array<String>): Int64 {
     if (args.size != 3) { println("usage: main <scenario> <file-a> <file-b>"); return 2 }
     let scenario = args[0]
+    if (scenario == "resolver-notify-fault") {
+        resolverNotifyFault()
+        println("PASS ${scenario}")
+        return 0
+    }
     if (scenario == "sync-buffered-reader") {
         syncBufferedReader()
         println("PASS ${scenario}")
@@ -844,6 +854,44 @@ main(args: Array<String>): Int64 {
         workers: if (scenario == "shared-slot" || scenario == "disconnect") { 2 } else { 1 })
     probe.trace(3)
     let clock = ManualClock()
+    if (scenario.startsWith("net-")) {
+        match (scenario) {
+            case "net-loopback" => linuxNetworkLoopback()
+            case "net-public-clock" => linuxNetworkClockBudget()
+            case "net-public-close" => linuxNetworkCloseContended()
+            case "net-public-delivery" => linuxNetworkShutdownDelivery()
+            case "net-delivery-witness" => netDeliveryWitness()
+            case "net-close-staged" => linuxNetworkStagedClose()
+            case "net-settlement" => netSettlement()
+            case "net-retiring-credit" => netRetiringCredit()
+            case "net-cleanup" => netCleanup()
+            case "net-shutdown-fence" => linuxNetworkStagedShutdown()
+            case "net-completion-fault" => linuxNetworkCompletionFault()
+            case "net-decided-errno" => netDecidedErrno()
+            case "net-hint-read-error" => linuxNetworkHintReadError()
+            case "net-final-hint" => linuxNetworkFinalHintFault()
+            case "net-registry-witness" => netRegistryVisibility()
+            case "net-registry-staging-refusal" => netRegistryStagingRefusal()
+            case _ => throw IllegalArgumentException("Unknown network scenario: ${scenario}")
+        }
+        println("PASS ${scenario}")
+        return 0
+    }
+    if (scenario.startsWith("process-")) {
+        unsafe { ol_stream_trace_set(3) }
+        match (scenario) {
+            case "process-argument-boundaries" => processArgumentBoundaries(args[1])
+            case "process-capture-progress" => processCaptureProgress(args[1], args[2])
+            case "process-six-lanes" => processSixLanes(args[1])
+            case "process-fault-sigpipe" => processFaultSignal(args[1])
+            case "process-observers" => processObservers(args[1], args[2])
+            case "process-exit-windows" => processExitWindows(args[1], args[2])
+            case "process-wait-fence" => processWaitFence(args[1], args[2])
+            case _ => runProcessScenario(scenario, args[1], args[2], clock)
+        }
+        println("PASS ${scenario}")
+        return 0
+    }
     if (scenario == "p1-close-eio") {
         p1CloseErrors(args[1], probe, clock)
         println("PASS ${scenario}")
@@ -854,7 +902,7 @@ main(args: Array<String>): Int64 {
      * through the `oros.fs` selection surface rather than `openExisting`.
      */
     if (scenario.startsWith("fs-")) {
-        let fsEngine = LinuxEngine(EngineLimits(2048, 2, 2), 2, 2048, probe: Some(probe), clock: clock)
+        let fsEngine = linuxEngineWithProbe(EngineLimits(2048, 2, 2), 2, 2048, probe: Some(probe), clock: clock)
         try {
             require(runFsScenarios(scenario, fsEngine, probe, args[1], args[2]), "unknown fs scenario")
         } finally { fsEngine.shutdown() }
@@ -888,7 +936,7 @@ main(args: Array<String>): Int64 {
             "disconnect" => 4096
         case _ => 2048
     }
-    let engine = LinuxEngine(EngineLimits(budget, completions, 2), 2, 2048, probe: Some(probe), clock: clock)
+    let engine = linuxEngineWithProbe(EngineLimits(budget, completions, 2), 2, 2048, probe: Some(probe), clock: clock)
     if (scenario == "escaped-invoke-withheld") {
         // An assertion failure must exit, not get stuck in the intentionally blocked shutdown.
         escapedInvoke(engine.openExisting(args[1]), engine.openExisting(args[2]), engine, probe, withhold: true)

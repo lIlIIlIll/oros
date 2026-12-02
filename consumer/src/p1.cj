@@ -76,7 +76,7 @@ func p1CloseErrors(path: String, p: LinuxProbe, clock: ManualClock): Unit {
     for ((name, kind, options) in [("healthy", IOErrorKind.Other, IOOptions()),
         ("pre-cancel", IOErrorKind.Cancelled, IOOptions(token: cancelled.token)),
         ("pre-timeout", IOErrorKind.TimedOut, IOOptions(deadline: Some(clock.now() - Duration.second)))]) {
-        let engine = LinuxEngine(EngineLimits(2048, 1, 1), 1, 2048, probe: Some(p), clock: clock)
+        let engine = linuxEngineWithProbe(EngineLimits(2048, 1, 1), 1, 2048, probe: Some(p), clock: clock)
         try {
             let file = engine.openExisting(path)
             unsafe { ol_p1_arm(3) }

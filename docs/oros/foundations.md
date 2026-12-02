@@ -292,6 +292,7 @@ ScopeTask<T>
 TaskScope
     static current() -> Option<TaskScope>
     identity -> ScopeIdentity
+    isCancellationRequested -> Bool
     registerRetirement(onStop: () -> Unit) -> RetirementRegistration
 
 RetirementRegistration
@@ -305,6 +306,8 @@ RetirementRegistration
 Linux 仓颉适配可用公开 CJThread 身份作为查找键，将其映射到 `spawnScoped` 安装的作用域上下文；不能直接把线程号当作作用域身份。
 首个目标 SDK 须验证该键在任务挂起、恢复及换 worker 时仍标识同一逻辑任务，且不同活动任务不会命中同一项。
 退出收拢完成后摘除登记。`ScopeIdentity` 只标识一次作用域，即使后续复用查找键也不复用作用域身份。
+
+`isCancellationRequested` 是该作用域的瞬时停止快照。立即内存 I/O 在无挂起的接纳点使用它；可能挂起的请求仍必须登记通知与退役。
 
 `registerRetirement` 校验接收者就是当前任务安装的作用域；未安装、来自其他任务或作用域已开始退出时抛 `IllegalStateException`。
 登记与退出入口串行：成功登记则退出必须等待该凭据；失败不调用 `onStop`，也不留下责任项。

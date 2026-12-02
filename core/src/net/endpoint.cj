@@ -1,0 +1,73 @@
+package oros.net
+
+import oros.bytes.ByteView
+import oros.io.{ClockedIO, IOOptions, StreamViews}
+import std.net.{IPAddress, IPSocketAddress}
+
+/* Resolution policy is selected by the caller; importing net does not do DNS. */
+public interface Resolver <: ClockedIO {
+    func resolve(host: String, port: UInt16, options!: IOOptions): Array<IPSocketAddress>
+}
+
+/* Numeric addresses do not query or require a resolver. The next acquisition
+ * still checks the original options before it touches an OS socket. */
+public func resolveEndpoints(host: String, port: UInt16, resolver: Option<Resolver>,
+    options!: IOOptions = IOOptions()): Array<IPSocketAddress> {
+    if (host.isEmpty() || host.contains("\u{0}")) {
+        throw IllegalArgumentException("An endpoint requires a nonempty host without NUL")
+    }
+    if (let Some(address) <- IPAddress.tryParse(host)) {
+        return [IPSocketAddress(address, port)]
+    }
+    if (let Some(policy) <- resolver) { return policy.resolve(host, port, options: options) }
+    throw IllegalStateException("Resolving a hostname requires an explicit resolver")
+}
+
+/* The stream views share one admitted duplex binding. */
+public struct TcpConnection {
+    public let localAddress: IPSocketAddress
+    public let remoteAddress: IPSocketAddress
+    public let views: StreamViews
+
+    public init(localAddress: IPSocketAddress, remoteAddress: IPSocketAddress, views: StreamViews) {
+        this.localAddress = localAddress
+        this.remoteAddress = remoteAddress
+        this.views = views
+    }
+}
+
+public interface TcpDialer <: ClockedIO {
+    func connect(peer: IPSocketAddress, options!: IOOptions): TcpConnection
+}
+
+/* Closing a listener stops acquisition, not the connections it transferred. */
+public interface TcpListener <: ClockedIO {
+    prop localAddress: IPSocketAddress
+    func accept(options!: IOOptions): TcpConnection
+    func close(): Unit
+}
+
+public struct Datagram {
+    public let source: IPSocketAddress
+    public let transferred: Int64
+    public let datagramBytes: Int64
+
+    public init(source: IPSocketAddress, transferred: Int64, datagramBytes: Int64) {
+        if (transferred < 0 || datagramBytes < transferred) {
+            throw IllegalArgumentException("Datagram prefix must fit the datagram")
+        }
+        this.source = source
+        this.transferred = transferred
+        this.datagramBytes = datagramBytes
+    }
+
+    public prop truncated: Bool { get() { transferred < datagramBytes } }
+}
+
+/* Each call handles exactly one datagram, including an empty datagram. */
+public interface DatagramSocket <: ClockedIO {
+    prop localAddress: IPSocketAddress
+    func sendTo(peer: IPSocketAddress, source: ByteView, options!: IOOptions): Unit
+    func receiveFrom(destination: Array<Byte>, options!: IOOptions): Datagram
+    func close(): Unit
+}

@@ -1,0 +1,2 @@
+# Bare file, stream, and numeric network consumers have no process dependency.
+orosProcess = "disabled"

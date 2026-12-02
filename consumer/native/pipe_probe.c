@@ -12,7 +12,9 @@
 #include "ol_stream.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
+#include <signal.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -86,6 +88,42 @@ static int64_t fill(int fd)
     }
 }
 
+static void verify_terminal_prepare_rollback(void *engine)
+{
+    int fds[2];
+    if (pipe(fds) != 0) {
+        check(0, "created a blocking pipe for reservation rollback");
+        return;
+    }
+    int flags = fcntl(fds[0], F_GETFL);
+    check(flags >= 0 && (flags & O_NONBLOCK) == 0, "rollback fixture starts blocking");
+    check(ol_test_stream_fail_next_allocation() == 0, "armed terminal reservation allocation refusal");
+    void *stream = ol_stream_from_fd(engine, fds[0], NULL);
+    int err = errno;
+    check(stream == NULL && err == ENOMEM, "native terminal reservation refused with ENOMEM before ownership");
+    if (stream != NULL) {
+        ol_stream_release(stream);
+    }
+    int after = fcntl(fds[0], F_GETFL);
+    check(after == flags && after >= 0, "reservation ENOMEM preserved caller fd and blocking flags");
+    if (after >= 0) {
+        char marker = 0;
+        check(write(fds[1], "r", 1) == 1 && read(fds[0], &marker, 1) == 1 && marker == 'r',
+              "the caller could still transfer through the same pipe after ENOMEM");
+        stream = ol_stream_from_fd(engine, fds[0], NULL);
+        after = fcntl(fds[0], F_GETFL);
+        check(stream != NULL && after >= 0 && (after & O_NONBLOCK) != 0,
+              "retry prepared that same descriptor");
+        if (stream != NULL) {
+            check(ol_stream_release(stream) == 0, "detached the provisional retry");
+            after = fcntl(fds[0], F_GETFL);
+            check(after == flags && after >= 0, "provisional detach restored blocking flags without closing");
+        }
+    }
+    close(fds[0]);
+    close(fds[1]);
+}
+
 int main(void)
 {
     int fds[2];
@@ -100,15 +138,22 @@ int main(void)
     /* Line-buffered: a probe must show where it stopped even if it is killed. */
     setvbuf(stdout, NULL, _IOLBF, 0);
     ol_stream_trace_set(3);
+    struct sigaction action = {.sa_handler = SIG_DFL};
+    sigset_t sigpipe;
+    sigemptyset(&action.sa_mask);
+    sigemptyset(&sigpipe);
+    sigaddset(&sigpipe, SIGPIPE);
+    check(sigaction(SIGPIPE, &action, NULL) == 0 && sigprocmask(SIG_UNBLOCK, &sigpipe, NULL) == 0,
+          "SIGPIPE has its default disposition and is initially unblocked");
     pipe_buf = ol_test_pipe_buf();
     check(pipe_buf > 0, "PIPE_BUF is reported by the platform");
     check(ol_test_pipe(fds) == 0, "an OS pipe was created non-blocking");
 
-    engine = ol_stream_engine_new();
+    engine = ol_test_stream_engine_new(4);
     check(engine != NULL, "stream engine started");
 
     /* ---- Write-only end: WriteSeq, ShutdownWrite, Close, no read side. ---- */
-    writer = ol_stream_from_fd(engine, fds[1]);
+    writer = ol_stream_from_fd(engine, fds[1], NULL);
     check(writer != NULL, "the write end was adopted");
 
     /*
@@ -239,27 +284,31 @@ int main(void)
         check(n == 0, "the peer reached EOF after the write end was released");
     }
 
-    /*
-     * On a pipe the half-close *is* the release of the owned write end: there
-     * is no `shutdown(2)` for a pipe, so the descriptor is gone already. A new
-     * request on that endpoint must therefore be refused rather than silently
-     * reusing or duplicating the release.
-     */
+    /* The write fd is gone, but the logical binding still owns its terminal record. */
     check(ol_stream_released_fd(writer) == (int64_t)fds[1], "the half-close released the owned write descriptor");
-    {
-        void *again = ol_stream_request_new(writer, OL_SOP_CLOSE, 0, 3);
-
-        printf("%s a request on the released write end is refused (errno=%d)\n",
-               again == NULL ? "ok  " : "FAIL", errno);
-        if (again != NULL) {
-            failures++;
-            ol_stream_request_free(again);
-        }
+    if (dup2(fds[0], fds[1]) != fds[1]) {
+        check(0, "the fixture reused the old write fd");
+        return 1;
     }
+    reader = ol_stream_from_fd(engine, fds[0], NULL);
+    check(reader != NULL, "a second binding was prepared before refusing allocations");
+    check(ol_test_stream_fail_next_allocation() == 0, "the next native request allocation must fail");
+    req = ol_stream_request_new(writer, OL_SOP_CLOSE, 0, 3);
+    check(req != NULL && ol_stream_submit(engine, req) == 0, "reserved write close submits without allocation");
+    expect(engine, req, 0, 0, "write close after half-close completed");
+    check(fcntl(fds[1], F_GETFD) >= 0, "write close did not release the reused descriptor");
+    check(ol_stream_request_new(writer, OL_SOP_CLOSE, 0, 7) == NULL && errno == EBADF,
+          "write close was consumed once");
+    check(ol_stream_request_new(reader, OL_SOP_READ, 1, 8) == NULL && errno == ENOMEM,
+          "the next ordinary request still saw the armed allocation failure");
+    check(ol_stream_release(writer) == 0, "the completed writer detached");
+    check(ol_stream_release(reader) == 0, "the unsubmitted reader rolled back");
+    close(fds[1]);
+    close(fds[0]);
 
     /* ---- Read-only end: ReadSeq, Close, no write side. ---- */
     check(ol_test_pipe(fds) == 0, "a second pipe was created");
-    reader = ol_stream_from_fd(engine, fds[0]);
+    reader = ol_stream_from_fd(engine, fds[0], NULL);
     check(reader != NULL, "the read end was adopted");
 
     check(write(fds[1], "cd", 2) == 2, "the fixture wrote two bytes into the pipe");
@@ -276,6 +325,24 @@ int main(void)
     req = ol_stream_request_new(reader, OL_SOP_CLOSE, 0, 6);
     ol_stream_submit(engine, req);
     expect(engine, req, 0, 0, "closing the read end succeeded");
+    check(ol_stream_release(reader) == 0, "the completed reader detached");
+    verify_terminal_prepare_rollback(engine);
+    if (ol_test_pipe(fds) != 0) {
+        return 2;
+    }
+    close(fds[0]);
+    writer = ol_stream_from_fd(engine, fds[1], NULL);
+    req = ol_stream_request_new(writer, OL_SOP_WRITE, 1, 90);
+    if (req == NULL) {
+        return 2;
+    }
+    ol_stream_request_buffer(req)[0] = 'p';
+    check(ol_stream_submit(engine, req) == 0, "the broken-pipe write submitted");
+    expect(engine, req, EPIPE, 0, "closed pipe reader produces EPIPE");
+    req = ol_stream_request_new(writer, OL_SOP_CLOSE, 0, 91);
+    check(req != NULL && ol_stream_submit(engine, req) == 0, "the broken-pipe writer close submitted");
+    expect(engine, req, 0, 0, "closing the broken-pipe writer succeeded");
+    check(ol_stream_release(writer) == 0, "the broken-pipe writer detached");
 
     check(ol_stream_engine_free(engine) == 0, "engine freed after the queue drained");
     printf("%s\n", failures == 0 ? "PIPE PROBE PASS" : "PIPE PROBE FAIL");

@@ -1,6 +1,6 @@
 # Wirestack 源码与许可盘点
 
-[WS-01](wirestack-migration.md#执行与验收) 的盘点基线。状态：**来源已固定，尚未准入源码**。本文的「复用」「改造」表示迁移候选，不是复制清单、发布资格或对 Oros 自有代码的授权声明。
+[WS-01](wirestack-migration.md#执行与验收) 的盘点基线。仅[下列首批文件](#首批纯协议源文件准入)已准入；其他「复用」「改造」仍表示候选，不授予复制或发布资格。
 
 ## 来源锚点
 
@@ -44,9 +44,43 @@
 | AWS-LC [v5.5.0](https://github.com/aws/aws-lc/tree/991e67ff4cf04df4dd89e407f8b920c6936cb56a) | 标签指向 `991e67ff4cf04df4dd89e407f8b920c6936cb56a`；上游 tree `ae54cd9455f9630451d505855afe808a9f028b25` 与 `provider.json` 相符。已重算构建脚本对 `commit\n`、`tree\n` 的身份摘要；它不是归档摘要。`third_party/aws-lc/{LICENSE,NOTICE}` 两文件与该提交上游字节一致。 | `Apache-2.0 OR ISC` 只覆盖 AWS-LC 自有新文件，不能代替 BoringSSL、OpenSSL 等材料的许可。随含 AWS-LC 的源码包或静态链接制品保留完整 `LICENSE`、`NOTICE` 和适用的嵌入声明；按实际编入的材料复核。 |
 | [Public Suffix List](https://github.com/publicsuffix/list/blob/3955e3ec29b94c3cca7bd4509c5f14a7c0959e26/public_suffix_list.dat) 及 `src/internal/http_model/public_suffix_data.cj` | [MPL-2.0](https://www.mozilla.org/en-US/MPL/2.0/) 覆盖快照和生成表。快照除发行添加的 `VERSION`／`COMMIT` 注释块外与上游提交字节一致；固定树上的 `generate.py --check` 通过，元数据、许可摘要与生成表相符。 | 保持 MPL 文件独立，不把生成表混入自有文件；如采用，随分发提供快照、元数据、生成器、生成源和完整 MPL 声明。只发可执行形式时仍提供对应的 MPL 源码并告知取得方式（§3.1–3.4）。首批不选 CookieJar 时，不带入 PSL 或其生成表。 |
 | HPACK 静态表和 Huffman 表：`src/internal/http2/hpack_{core,huffman}.cj` | 源码明确引用 [RFC 7541 Appendix A／B](https://www.rfc-editor.org/rfc/rfc7541.html)；Wirestack 第三方声明未列该项。 | HTTP/2 提取前确认表和测试向量的衍生范围；提取的 RFC Code Components 依 RFC 版权告知及 [IETF Trust §4](https://trustee.ietf.org/documents/trust-legal-provisions/tlp-5/) 保留 IETF 归属与适用 BSD 条款，不由 Apache-2.0 声明覆盖。 |
+| RFC 3986 §5.4.1／§5.4.2 引用解析示例表 → `examples/url/src/main.cj` | **不是 Wirestack 导入**：`oros.url` 为 Oros 自有实现，不在本页任何来源映射中，无上游 Apache-2.0 来源。逐字节复制的仅是 §5.4.1 的 23 行与 §5.4.2 的 19 行示例，作为消费方断言；其余为独立实现，仅在注释中引用少量文法产生式与条款编号，未复制 RFC 正文块、Appendix A 汇总 ABNF 或 Appendix B 正则。基线为 [RFC 3986](https://www.rfc-editor.org/rfc/rfc3986.txt)（STD 66，2005-01）。 | 该 RFC 早于现行 [Trust Legal Provisions](https://trustee.ietf.org/documents/trust-legal-provisions/tlp-5/) 生效日，按 §2.c 仍适用发布时的 BCP 78 版本（[RFC 3667](https://www.rfc-editor.org/rfc/rfc3667.txt)，2004-02，由 RFC 3978 替代）：§3.3(E) 允许为任何目的抽取并再分发 code／code fragments，§5.4／§5.5 要求随复制件保留版权声明与免责声明。归属声明见 [`THIRD_PARTY_NOTICES.md`](../../THIRD_PARTY_NOTICES.md#rfc-3986)。 |
 
 ## 导入前还要关闭什么
 
-1. Oros 当前 Git 树没有仓库级许可文件。先明确 Oros 自有代码的许可及第三方目录、逐文件修改标记和制品声明的放置方式；本盘点不替 Oros 选许可证，也不把两项目重新授权为同一许可。
-2. 首批提取 PR 须给出精确的源文件／测试／目标路径清单和随附声明。出处不明的语料、证书、RFC 摘录不随迁移；在各自能力启用前补证。AWS-LC 静态制品许可、PSL 对应源码、HPACK 归属各按实际进入的交付物核验，不阻塞不含该材料的切片。
-3. 本轮只核源码树、元数据和许可字节；未构建 Cangjie 或 AWS-LC。`WS-02` 的接口与链接设计可以继续；`P2-03` 签收、目标 SDK 的实测与发布证据仍分别按[迁移清单](wirestack-migration.md)执行。
+1. Oros 自有代码已获批准采用 Apache-2.0（[D-014](../../DECISIONS.md#d-014oros-自有代码采用-apache-20)、[LICENSE](../../LICENSE)）。复制 Wirestack 文件仍须保留原归属和适用声明，显著标记修改，并把实际制品所含材料逐项列清；不能以共同许可证代替第三方合规。
+2. 后续每批提取须给出精确的源文件／测试／目标路径和随附声明。出处不明的语料、证书、RFC 摘录不随迁移。AWS-LC 静态制品许可、PSL 对应源码、HPACK 归属各按进入的制品单独核验。
+3. `P2-03` 已按 `E-P2-059` 技术签收，`WS-02` 已签收设计。上游源码盘点未构建 Cangjie 或 AWS-LC；网络实现与发布证据仍按[迁移清单](wirestack-migration.md)在目标 SDK 重新生成。
+
+## 首批纯协议源文件准入
+
+Apache-2.0，来源为上述固定 SHA；上游根许可没有额外填入权利人或独立 `NOTICE`。逐件核对只含 Wirestack 自有实现及人工回归，不含其第三方声明里的 AWS-LC、PSL、gzip 或 RFC 表；源路径和改动记在文件头。随含这些文件的制品提供 Oros 根 `LICENSE` 和 [`THIRD_PARTY_NOTICES.md`](../../THIRD_PARTY_NOTICES.md)。
+
+| Wirestack 源 | Oros 目标 | SHA-256（上游文件） |
+| --- | --- | --- |
+| `src/net/dns_wire.cj` | `core/src/net/dns_wire.cj` | `08b6bfb5fb7b46502a2a897f44a251765947359408398bcb93442504de28bde0` |
+| `src/net/dns_wire_test.cj` | `core/src/net/dns_wire_test.cj` | `3341da7328f396631f0666f722f88e5d954724619acab7c005b2e82046a32f2c` |
+| `src/http_model.cj` | `core/src/http/model.cj` | `993ad73017a4da224b98f851e1e39d46fe6016502044b934f7ab191fb0da5a8c` |
+| `src/internal/http1/head_parser.cj` | `core/src/http/head_parser.cj` | `7d19557be039d8f5d473020fc9ebaac6df3775f5621a84be42f99a3c2ce81701` |
+| `src/internal/http1/head_parser_test.cj` | `core/src/http/head_parser_test.cj` | `abb42c15f4ca018ab4a637d49f9ab4ac36b833da4b4cf86eab8278262f0e3cb1` |
+| `src/internal/http1/package.cj` | `core/src/http/framing.cj` | `6a9b999c912b7e0a78ccc798e57ccf6323c05a8f387af37cee275bd1e15260ee` |
+| `src/internal/http1/package_test.cj` | `core/src/http/head_parser_test.cj`（合并 framing 用例） | `b15395fa71d3e9f86570833f745fed8deaf47362b48cbf0e11549fb767cd6037` |
+| `src/internal/http1/chunked.cj` | `core/src/http/chunked.cj` | `1615715b17b802fcc3499a738f0a91deea5738a4ab73c91c8a9f2fa2192bb574` |
+| `src/internal/http1/chunked_test.cj` | `core/src/http/chunked_test.cj` | `0c9243cb8644874ecf209cac800e703ecb9b92a4bd270d7b728b6c350a6d70ea` |
+
+`P3-01` 首批只实施 DNS 编解码、HTTP/1.1 消息头及 chunked framing。网络取得、真实 TCP／UDP、流式 body 与连接归还仍需各自的实现和验收。
+
+### 明文 HTTP/1.1 不包含的接口（WS-04）
+
+下列路径相对上述固定树的 [`src/`](https://github.com/lIlIIlIll/Wirestack/tree/d496a242fec98cc3271f8f71b5a79a3aba60feea/src)。这是后续审查入口，未将这些文件或对应能力作为本轮交付物。
+
+| 能力边界 | 上游实现与回归入口 | Oros 当前验收范围 |
+| --- | --- | --- |
+| HTTP/2 帧、头压缩与流控 | `internal/http2/{frame_codec,hpack_block,flow_control}.cj` 及各自的 `_test.cj` | 仅 HTTP/1.1；不协商 h2，不带 HPACK 表 |
+| 服务端 push 与客户端所有权 | `internal/http2/client_push.cj`、`client_push_ownership_test.cj`、`server_push_lifecycle_test.cj` | 没有 push 入口或被推送流的所有权承诺 |
+| Upgrade、WebSocket 握手与消息 | `http/upgrade.cj`、`websocket_handshake.cj`、`websocket.cj`、`websocket_{handshake,lifecycle}_test.cj` | 不移交升级后的连接，不提供帧、掩码或关闭握手 |
+| 代理与隧道 | `http/proxy.cj`、`proxy_test.cj` | 数值 TCP 直连；不读系统代理，不交付 CONNECT 隧道 |
+| Cookie 存储与域政策 | `http/cookie.cj`、`cookie_test.cj` | 原始 HTTP 头不是 CookieJar；不自动保存／回送，不分发 PSL |
+| multipart 实体 | `http/multipart.cj`、`multipart_test.cj` | body 只按 HTTP framing 交付，不解析表单分段或文件 |
+| 文件服务 | `http/file_handler.cj`、`file_handler_test.cj`；`native/http_files/` | 不从请求目标打开本地文件；HTTP 核心不链接文件服务 shim |
+| Unix 域端点 | `net/unix_{listener,stream,datagram_socket}.cj`；`net/package_test.cj` 的 `unixEndpointFormsAreDistinctAndOwned`、`unixEndpointRejectsUnboundedNames` | `NET-TCP`／`NET-UDP` 仅验证 IP，不授予 Unix 路径、abstract namespace 或本地数据报资格 |

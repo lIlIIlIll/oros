@@ -10,7 +10,8 @@ package oros_consumer
 import oros.bytes.ByteView
 import oros.concurrent.{CancellationSource, spawnScoped}
 import oros.io.*
-import oros_linux.{LinuxCombined, LinuxProbe, LinuxStreamEngine}
+import oros_linux.{LinuxCombined, LinuxProbe, LinuxStreamEngine, linuxCombinedWithProbe}
+import oros_linux.{armStreamJoinForQualification, waitStreamJoinForQualification, releaseStreamJoinForQualification}
 import oros.time.*
 
 const AF_UNIX: Int32 = 1
@@ -30,6 +31,7 @@ foreign {
     func ol_test_tcp_read_exact(fd: Int32, buffer: CPointer<UInt8>, count: Int64): Int32
     func ol_test_tcp_fill_send_buffer(fd: Int32): Int64
     func ol_test_tcp_abort_peer(fd: Int32): Int32
+    func ol_test_tcp_wait_reset(fd: Int32, timeoutMs: Int32): Int32
     func ol_test_tcp_expect_eof(fd: Int32): Int32
     func ol_test_pipe(fds: CPointer<Int32>): Int32
     func ol_test_write_barrier_arm(): Int32
@@ -47,6 +49,7 @@ foreign {
     func ol_test_stream_shutdown_write_calls(): Int32
     func ol_test_stream_inject_record(fd: Int32, mode: Int32): Int32
     func ol_test_stream_wait_live_read(fd: Int32, timeoutMs: Int32): Int32
+    func ol_test_stream_wait_read_eagain(fd: Int32, timeoutMs: Int32): Int32
     func ol_test_stream_wait_injected_records(ackTarget: Int64, freeTarget: Int64,
         timeoutMs: Int32): Int32
     func ol_test_stream_injected_ack_count(): Int64
@@ -192,50 +195,53 @@ class PipeStreamPair {
 }
 
 func streamCapabilities(duplex: Bool): CapabilitySet {
-    if (duplex) { CapabilitySet(CapabilitySet.StreamDuplexOperations, 4096, 8192) }
+    if (duplex) { CapabilitySet(CapabilitySet.StreamDuplexOperations, 2048, 8192) }
     else { CapabilitySet(CapabilitySet.StreamReadOperations, 4096, 8192) }
 }
 
-/*
- * SR-EOF through the host: an empty socket does not decide a read, a positive
- * prefix does, and a real peer close is a successful zero.
- */
-func streamReadEof(clock: Clock): Unit {
-    let pair = StreamPair()
+/* SR-EOF: prove the first attempt really reached the kernel and returned EAGAIN. */
+private func streamReadEof(clock: Clock, fd: Int32, kernelKind: Int32, capabilities: CapabilitySet,
+    send: (Array<Byte>) -> Int64, finishPeer: () -> Unit): Unit {
     let engine = LinuxStreamEngine(clock: clock)
-    let views = engine.adopt(pair.local, streamCapabilities(true))
-    let reader = views.async.reader.getOrThrow()
-    let destination = Array<Byte>(2, repeat: 0)
-
-    /*
-     * Peer writes only after the scoped read has been published through a
-     * latch; the parent checks the operation is still undecided before writing.
-     */
-    let exposed = Array<Option<Operation<Int64>>>(1, repeat: None)
-    let issued = Latch()
-    let pending = spawnScoped {
-        /* Issued inside the scope: admission requires a registered owner. */
-        let op = reader.read(destination, options: IOOptions())
-        exposed[0] = Some(op)
-        issued.open()
-        op.await()
+    var adopted = false
+    unsafe { ol_stream_trace_set(3) }
+    try {
+        require(unsafe { ol_test_stream_fd_kind(fd) } == kernelKind, "SR-EOF: wrong kernel resource")
+        let views = engine.adopt(fd, capabilities)
+        adopted = true
+        let reader = views.async.reader.getOrThrow()
+        let destination = Array<Byte>(3, repeat: 0x58)
+        let exposed = Array<Option<Operation<Int64>>>(1, repeat: None)
+        let issued = Latch()
+        let pending = spawnScoped {
+            let op = reader.read(destination, options: IOOptions())
+            exposed[0] = Some(op)
+            issued.open()
+            op.await()
+        }
+        issued.wait()
+        require(unsafe { ol_test_stream_wait_read_eagain(fd, 5000) } == 1,
+            "SR-EOF: the empty endpoint did not report a real EAGAIN")
+        require(!exposed[0].getOrThrow().isCompleted &&
+            destination[0] == 0x58 && destination[1] == 0x58 && destination[2] == 0x58,
+            "SR-EOF: EAGAIN decided the read or modified its destination")
+        eprintln("[stream] read-eof kernel=${kernelKind} fd=${fd} empty=pending destination=XXX")
+        let payload: Array<Byte> = [0x61, 0x62]
+        require(send(payload) == 2, "SR-EOF: peer write failed")
+        let count = pending.await()
+        require(count == 2 && destination[0] == 0x61 && destination[1] == 0x62 && destination[2] == 0x58,
+            "SR-EOF: did not deliver exactly the prefix")
+        finishPeer()
+        let eof = spawnScoped { reader.read(destination, options: IOOptions()).await() }.await()
+        require(eof == 0 && destination[0] == 0x61 && destination[1] == 0x62 && destination[2] == 0x58,
+            "SR-EOF: a real EOF did not return zero with an untouched destination")
+        eprintln("[stream] read-eof kernel=${kernelKind} fd=${fd} prefix=${count} result=abX eof=${eof}")
+        spawnScoped { views.direct.close() }.await()
+    } finally {
+        if (!adopted) { unsafe { close(fd); () } }
+        finishPeer()
+        engine.shutdown()
     }
-    issued.wait()
-    require(!exposed[0].getOrThrow().isCompleted,
-        "SR-EOF: an empty socket decided the read")
-    require(pair.peerWrite("ab") == 2, "SR-EOF: peer write failed")
-    require(pending.await() == 2, "SR-EOF: prefix read returned the wrong count")
-    require(destination[0] == 0x61 && destination[1] == 0x62, "SR-EOF: prefix bytes are wrong")
-
-    /* Real EOF: the peer closes, the next read succeeds with zero. */
-    pair.closePeer()
-    let eof = Array<Byte>(2, repeat: 0)
-    require(spawnScoped { reader.read(eof, options: IOOptions()).await() }.await() == 0, "SR-EOF: real EOF was not a zero read")
-    require(eof[0] == 0, "SR-EOF: EOF wrote into the destination")
-
-    spawnScoped { views.direct.close() }.await()
-    engine.shutdown()
-    println("[stream] read-eof prefix=2 eof=0 empty-undecided")
 }
 
 /*
@@ -302,7 +308,7 @@ func streamReadStopTcp(clock: Clock): Unit {
     let readResumed = unsafe { ol_test_stream_read_barrier_resume() }
     let ackReached = unsafe { ol_test_stream_ack_barrier_wait(5000) }
     let ackPending = !exposed[0].getOrThrow().isCompleted
-    let ackHeld = destination[0] == 0x58 && destination[1] == 0x58 && destination[2] == 0x58
+    let ackCopied = destination[0] == 0x61 && destination[1] == 0x62 && destination[2] == 0x58
     let ackResumed = unsafe { ol_test_stream_ack_barrier_resume() }
     let positiveResult: Option<IOException> = positiveTask.await()
     let cancelled = if (let Some(e) <- positiveResult) { e.kind == IOErrorKind.Cancelled } else { false }
@@ -330,13 +336,13 @@ func streamReadStopTcp(clock: Clock): Unit {
     require(peerWritten == 2 && tailWritten == 1 && readArmed == 0 && readReached == 1 && consumed == 2,
         "SR-READ-RETIRE: TCP read did not consume the expected positive prefix")
     require(readPending && readHeld && ackArmed == 0 && readResumed == 0 &&
-        ackReached == 1 && ackPending && ackHeld && ackResumed == 0,
+        ackReached == 1 && ackPending && ackCopied && ackResumed == 0,
         "SR-READ-RETIRE: destination changed before retirement or barrier ordering failed")
     require(cancelled && transferred == 2 && resultPrefix,
         "SR-READ-RETIRE: TCP stop did not publish Cancelled(2) with destination abX")
     require(tailMatches && reverseMatches && fdOpen == 1,
         "SR-READ-RETIRE: TCP stream did not continue in both directions")
-    println("[stream] read-stop tcp empty-cancelled=${emptyCancelled} empty-transferred=${emptyTransferred} consumed=${consumed} read-pending=${readPending} read-held=XXX ack-pending=${ackPending} ack-held=XXX cancelled=${cancelled} transferred=${transferred} result=abX next=c reverse=z fd-open=${fdOpen}")
+    println("[stream] read-stop tcp empty-cancelled=${emptyCancelled} empty-transferred=${emptyTransferred} consumed=${consumed} read-pending=${readPending} read-held=XXX ack-pending=${ackPending} ack-prefix=abX cancelled=${cancelled} transferred=${transferred} result=abX next=c reverse=z fd-open=${fdOpen}")
 }
 
 func streamReadStopPipe(clock: Clock): Unit {
@@ -397,7 +403,7 @@ func streamReadStopPipe(clock: Clock): Unit {
     let readResumed = unsafe { ol_test_stream_read_barrier_resume() }
     let ackReached = unsafe { ol_test_stream_ack_barrier_wait(5000) }
     let ackPending = !exposed[0].getOrThrow().isCompleted
-    let ackHeld = destination[0] == 0x58 && destination[1] == 0x58 && destination[2] == 0x58
+    let ackCopied = destination[0] == 0x61 && destination[1] == 0x62 && destination[2] == 0x58
     let ackResumed = unsafe { ol_test_stream_ack_barrier_resume() }
     let positiveResult: Option<IOException> = positiveTask.await()
     let cancelled = if (let Some(e) <- positiveResult) { e.kind == IOErrorKind.Cancelled } else { false }
@@ -426,13 +432,13 @@ func streamReadStopPipe(clock: Clock): Unit {
     require(peerWritten == 2 && tailWritten == 1 && readArmed == 0 && readReached == 1 && consumed == 2,
         "SR-READ-RETIRE: pipe read did not consume the expected positive prefix")
     require(readPending && readHeld && ackArmed == 0 && readResumed == 0 &&
-        ackReached == 1 && ackPending && ackHeld && ackResumed == 0,
+        ackReached == 1 && ackPending && ackCopied && ackResumed == 0,
         "SR-READ-RETIRE: pipe destination changed before retirement or barrier ordering failed")
     require(cancelled && transferred == 2 && resultPrefix,
         "SR-READ-RETIRE: pipe stop did not publish Cancelled(2) with destination abX")
     require(tailMatches && markerMatches && readerOpen == 1 && writerOpen == 1,
         "SR-READ-RETIRE: pipe endpoints did not survive cancellation and continue reading")
-    println("[stream] read-stop pipe empty-cancelled=${emptyCancelled} empty-transferred=${emptyTransferred} consumed=${consumed} read-pending=${readPending} read-held=XXX ack-pending=${ackPending} ack-held=XXX cancelled=${cancelled} transferred=${transferred} result=abX next=c marker=d endpoints-open=${readerOpen},${writerOpen}")
+    println("[stream] read-stop pipe empty-cancelled=${emptyCancelled} empty-transferred=${emptyTransferred} consumed=${consumed} read-pending=${readPending} read-held=XXX ack-pending=${ackPending} ack-prefix=abX cancelled=${cancelled} transferred=${transferred} result=abX next=c marker=d endpoints-open=${readerOpen},${writerOpen}")
 }
 
 func streamReadStop(clock: Clock): Unit {
@@ -449,7 +455,7 @@ func streamCopyRecords(clock: Clock): Unit {
     let probe = LinuxProbe()
     let ordinaryBytes: Int64 = 16384
     let ordinaryCompletions: Int64 = 2
-    let engine = LinuxCombined(EngineLimits(ordinaryBytes, ordinaryCompletions, 2), 4096, 8192,
+    let engine = linuxCombinedWithProbe(EngineLimits(ordinaryBytes, ordinaryCompletions, 2), 4096, 8192,
         clock: clock, probe: Some(probe))
     let views = engine.adoptStream(pair.local, streamCapabilities(true))
     let reader = views.async.reader.getOrThrow()
@@ -669,8 +675,9 @@ const STREAM_STOP_PARTIAL_BYTES: Int64 = 1048576
 func streamWriteStopPartial(clock: Clock): Unit {
     let pair = TcpStreamPair()
     let requestBytes = STREAM_STOP_PARTIAL_BYTES
-    let engine = LinuxStreamEngine(limits: EngineLimits(requestBytes, 8, 4), clock: clock)
-    let capabilities = CapabilitySet(CapabilitySet.StreamDuplexOperations, requestBytes, requestBytes)
+    let reservation = requestBytes + 1024
+    let engine = LinuxStreamEngine(limits: EngineLimits(reservation, 8, 4), clock: clock)
+    let capabilities = CapabilitySet(CapabilitySet.StreamDuplexOperations, requestBytes, reservation * 2)
     let views = engine.adopt(pair.local, capabilities)
     let writer = views.async.writer.getOrThrow()
 
@@ -788,9 +795,17 @@ func streamWriteBackpressureError(clock: Clock): Unit {
     let payload: Array<Byte> = [0x74]
     let armed = unsafe { ol_test_write_barrier_arm() }
     let operationSlot = Array<Option<Operation<Int64>>>(1, repeat: None)
+    /*
+     * The barrier is reached by the poll thread, which can be before the
+     * submitting caller resumed from `writer.write`. The handle is therefore
+     * published under this latch: reading the slot before it opens would prove
+     * nothing about either outcome.
+     */
+    let issued = Latch()
     let pendingTask = spawnScoped {
         let operation = writer.write(ByteView(payload), options: IOOptions())
         operationSlot[0] = Some(operation)
+        issued.open()
         try {
             operation.await()
             Option<IOException>.None
@@ -801,6 +816,8 @@ func streamWriteBackpressureError(clock: Clock): Unit {
 
     let reached = unsafe { ol_test_write_barrier_wait(5000) }
     let eagain = unsafe { ol_test_write_barrier_bytes() } == -LinuxEagain
+    issued.wait()
+    let published = operationSlot[0].isSome()
     let pending = match (operationSlot[0]) {
         case Some(operation) => !operation.isCompleted
         case None => false
@@ -822,10 +839,10 @@ func streamWriteBackpressureError(clock: Clock): Unit {
     } else {
         false
     }
-    require(buffered > 0 && armed == 0 && reached == 1 && eagain && pending &&
+    require(buffered > 0 && armed == 0 && reached == 1 && eagain && issued.isOpen() && published && pending &&
         reset == 0 && resumed == 0 && terminalError,
         "SR-WRITE: TCP backpressure did not remain pending through EAGAIN and report the reset without progress")
-    println("[stream] write-backpressure buffered=${buffered} eagain=${eagain} pending=${pending} reset=${reset == 0} error=${terminalError} transferred=${transferred} native=${native}")
+    println("[stream] write-backpressure buffered=${buffered} eagain=${eagain} published=${published} pending=${pending} reset=${reset == 0} error=${terminalError} transferred=${transferred} native=${native}")
 }
 
 /*
@@ -871,8 +888,9 @@ func streamHalfClose(clock: Clock): Unit {
 func streamHalfStop(clock: Clock): Unit {
     let pair = TcpStreamPair()
     let requestBytes = STREAM_STOP_PARTIAL_BYTES
-    let engine = LinuxStreamEngine(limits: EngineLimits(requestBytes, 8, 4), clock: clock)
-    let capabilities = CapabilitySet(CapabilitySet.StreamDuplexOperations, requestBytes, requestBytes)
+    let reservation = requestBytes + 1024
+    let engine = LinuxStreamEngine(limits: EngineLimits(reservation, 8, 4), clock: clock)
+    let capabilities = CapabilitySet(CapabilitySet.StreamDuplexOperations, requestBytes, reservation * 2)
     let views = engine.adopt(pair.local, capabilities)
     let writer = views.async.writer.getOrThrow()
     let directWriter = views.direct.writer.getOrThrow()
@@ -1114,13 +1132,138 @@ func streamReAdmit(clock: Clock): Unit {
     println("[stream] re-admit predecessor-released credit=1 next=accepted")
 }
 
+private func streamStandaloneExit(clock: Clock): Unit {
+    let pair = TcpStreamPair()
+    let engine = LinuxStreamEngine(clock: clock)
+    var adopted = false
+    var paused = false
+    var joinHeld = false
+    unsafe { ol_stream_trace_set(3) }
+    try {
+        let views = engine.adopt(pair.local, streamCapabilities(true))
+        adopted = true
+        let destination = Array<Byte>(1, repeat: 0x58)
+        require(unsafe { ol_test_stream_read_barrier_arm_point(2) } == 0, "Could not gate empty TCP read")
+        paused = true
+        let reading = spawnScoped {
+            expectIO(IOErrorKind.Closed, 0, { =>
+                views.direct.reader.getOrThrow().read(destination, options: IOOptions())
+                ()
+            })
+        }
+        require(unsafe {
+            ol_test_stream_read_barrier_wait(5000) == 1 && ol_test_stream_read_barrier_bytes() == -11
+        }, "Standalone TCP read did not reach kernel EAGAIN")
+        eprintln("[stream] standalone-exit tcp active-read=1")
+        require(unsafe { ol_test_stream_read_barrier_resume() } == 0, "Could not resume empty TCP read")
+        paused = false
+        require(armStreamJoinForQualification(), "Could not hold the native manager before join")
+        joinHeld = true
+        let returned = Latch()
+        let retirement = spawn { engine.shutdown(); returned.open() }
+        reading.await()
+        require(waitStreamJoinForQualification() && !returned.isOpen() && views.direct.isClosed(),
+            "Managed shutdown did not wait cooperatively for the independent native join confirmation")
+        eprintln("[stream] standalone-exit native-quiescent=1 join=pending managed=responsive")
+        releaseStreamJoinForQualification()
+        joinHeld = false
+        retirement.get()
+        let local = unsafe { ol_test_fd_is_open(pair.local) }
+        let peer = unsafe { ol_test_fd_is_open(pair.peer) }
+        require(local == 0 && peer == 1 && views.direct.isClosed() && destination[0] == 0x58,
+            "Standalone shutdown did not retire its live operation and release only the owned fd")
+        eprintln("[stream] standalone-exit tcp result=Closed(0) local-open=${local} peer-open=${peer}")
+    } finally {
+        if (paused) { unsafe { ol_test_stream_read_barrier_resume(); () } }
+        if (joinHeld) { releaseStreamJoinForQualification() }
+        engine.shutdown()
+        if (!adopted) { unsafe { close(pair.local); () } }
+        pair.closePeer()
+    }
+}
+
 func runStreamScenarios(scenario: String, clock: ManualClock): Bool {
     match (scenario) {
+        case "stream-allocation" =>
+            streamAllocation(clock)
+            true
+        case "stream-pipe-reserved-close" =>
+            streamPipeReservedClose(clock)
+            true
+        case "stream-unknown-progress" =>
+            streamUnknownProgress(clock)
+            true
+        case "stream-notify-disconnect" =>
+            streamNotifyDisconnect(clock)
+            true
+        case "stream-cause-partial" =>
+            streamLateCause(clock, true)
+            true
+        case "stream-cause-stop-wake" =>
+            streamLateCause(clock, true, breakAfterSubmit: true)
+            true
+        case "stream-cause-reset" =>
+            streamLateCause(clock, false)
+            true
+        case "stream-permit-tcp" =>
+            let pair = TcpStreamPair()
+            streamPermitOrder(clock, pair.local, 2, streamCapabilities(true),
+                { bytes => pair.peerWrite(bytes) }, { => pair.closePeer() })
+            true
+        case "stream-permit-pipe" =>
+            let pair = PipeStreamPair()
+            streamPermitOrder(clock, pair.local, 1, streamCapabilities(false),
+                { bytes => pair.peerWrite(bytes) }, { => pair.closePeer() })
+            true
+        case "stream-read-interrupt" =>
+            streamReadInterrupt(clock)
+            true
+        case "stream-write-retries" =>
+            streamWriteRetries(clock)
+            true
+        case "stream-exhausted-shutdown" =>
+            streamExhaustedShutdown(clock)
+            true
+        case "stream-exit-standalone" =>
+            streamStandaloneExit(clock)
+            true
+        case "stream-clock-tcp" =>
+            streamClockTcp(clock)
+            true
+        case "stream-clock-pipe" =>
+            streamClockPipe(clock)
+            true
         case "stream-re-admit" =>
             streamReAdmit(clock)
             true
+        case "stream-successors" =>
+            streamSuccessors(clock)
+            true
+        case "stream-dropped-tcp" =>
+            let pair = TcpStreamPair()
+            streamDroppedScope(clock, pair.local, "tcp", streamCapabilities(true),
+                { bytes => pair.peerWrite(bytes) }, { => pair.closePeer() })
+            true
+        case "stream-dropped-pipe" =>
+            let pair = PipeStreamPair()
+            streamDroppedScope(clock, pair.local, "pipe", streamCapabilities(false),
+                { bytes => pair.peerWrite(bytes) }, { => pair.closePeer() })
+            true
+        case "stream-independent-reads" =>
+            streamIndependentReads(clock)
+            true
+        case "stream-observers" =>
+            streamObservers(clock)
+            true
         case "stream-read-eof" =>
-            streamReadEof(clock)
+            let pair = TcpStreamPair()
+            streamReadEof(clock, pair.local, 2, streamCapabilities(true),
+                { bytes => pair.peerWrite(bytes) }, { => pair.closePeer() })
+            true
+        case "stream-read-eof-pipe" =>
+            let pair = PipeStreamPair()
+            streamReadEof(clock, pair.local, 1, streamCapabilities(false),
+                { bytes => pair.peerWrite(bytes) }, { => pair.closePeer() })
             true
         case "stream-read-stop" =>
             streamReadStop(clock)
@@ -1148,6 +1291,15 @@ func runStreamScenarios(scenario: String, clock: ManualClock): Bool {
             true
         case "stream-close-join" =>
             streamCloseJoin(clock)
+            true
+        case "stream-close-errors" =>
+            streamCloseErrors(clock)
+            true
+        case "stream-half-compete" =>
+            streamHalfCompete(clock)
+            true
+        case "stream-half-failure" =>
+            streamHalfFailure(clock)
             true
         case "stream-close-reserve" =>
             streamCloseReserve(clock)

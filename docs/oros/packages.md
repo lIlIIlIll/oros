@@ -28,7 +28,7 @@ P1 为首期主线，P2 为工具开发链及纯库支撑，P3 为网络和应�
 | oros.iter | 标准迭代协议上的组合 | — | P2 |
 | oros.algorithm | 搜索、排序、分组等算法，不要求专用容器 | oros.iter | P2 |
 | oros.env | 环境变量、启动参数、系统目录及可注入环境视图 | — | P2 |
-| oros.process | 子进程、标准流、管线、捕获限额、退出结果和取消 | oros.path、oros.env、oros.io、oros.time、oros.concurrent | P2 |
+| [oros.process](process.md) | 子进程、标准流、管线、捕获限额、退出结果和取消 | oros.path、oros.env、oros.bytes、oros.io、oros.time、oros.concurrent | P2 |
 | oros.encoding | hex／base64／URL 编码，内存和流式转换 | oros.bytes、oros.io | P2 |
 | oros.serialization | 格式无关的类型映射、字段策略和编码／解码协议 | oros.bytes、oros.io | P2 |
 | oros.json | JSON 解析生成、位置、资源限额和流式接入 | oros.text、oros.text.parse、oros.serialization、oros.io | P2 |

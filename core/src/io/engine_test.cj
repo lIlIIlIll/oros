@@ -22,6 +22,13 @@ class TerminalSequenceTestBinding <: ProviderBinding {
     private var shutdowns: Int64 = 0
     private var closeSequenceValue: Int64 = 0
     private var closeForbidsDrainValue = false
+    private let beforeShutdown: () -> Unit
+    let closeResult: Completion
+
+    init(beforeShutdown!: () -> Unit = { => () }, closeResult!: Completion = Completion(0)) {
+        this.beforeShutdown = beforeShutdown
+        this.closeResult = closeResult
+    }
 
     public func attach(host: ProviderHost): AttachedProvider {
         synchronized(gate) { attached++ }
@@ -38,7 +45,10 @@ class TerminalSequenceTestBinding <: ProviderBinding {
         }
     }
 
-    func noteShutdown(): Unit { synchronized(gate) { shutdowns++ } }
+    func noteShutdown(): Unit {
+        beforeShutdown()
+        synchronized(gate) { shutdowns++ }
+    }
 
     prop attachCount: Int64 { get() { synchronized(gate) { attached } } }
     prop dataInvokeCount: Int64 { get() { synchronized(gate) { dataInvokes } } }
@@ -62,7 +72,7 @@ class TerminalSequenceTestAdapter <: AttachedProvider {
         match (admitted.request) {
             case Close =>
                 owner.noteClose(admitted.admission.sequence, admitted.context.stop.state().forbidsDrain)
-                host.publish(admitted.admission, Completion(0, transferred: 0, value: 0), true)
+                host.publish(admitted.admission, owner.closeResult, true)
             case _ =>
                 owner.noteDataInvoke()
                 host.publish(admitted.admission, Completion(0, transferred: 0, value: 0), true)
@@ -115,6 +125,31 @@ func terminalSequenceReservationAtInt64Boundary(): Unit {
         firstBinding.shutdownCount != 1 || !views.direct.isClosed()) {
         throw IllegalStateException("Terminal sequence reservation crossed the Int64 boundary")
     }
+}
+
+@When[test]
+@Test
+func streamViewRefusalLeavesBindingInCallerOwnership(): Unit {
+    let engine = ProviderEngine(EngineLimits(8192, 1, 1), SystemClock())
+    let binding = TerminalSequenceTestBinding()
+    let capabilities = terminalSequenceCapabilities()
+    let original = IllegalStateException("stream view preparation refused")
+    try {
+        engine.failNextStreamViewForTest(original)
+        var observed = false
+        try { engine.bindStream(binding, capabilities) }
+        catch (error: Exception) { observed = refEq(original, error) }
+        if (!observed || binding.attachCount != 0 || binding.closeCount != 0 ||
+            engine.boundControlSlotsForTest() != 0) {
+            throw IllegalStateException("A failed stream view transferred the caller's binding")
+        }
+        let owned = engine.bindStream(binding, capabilities)
+        spawnScoped({ => owned.direct.close() }).await()
+        if (!owned.direct.isClosed() || binding.attachCount != 1 || binding.closeCount != 1 ||
+            binding.shutdownCount != 1) {
+            throw IllegalStateException("Retry did not transfer and retire the same binding once")
+        }
+    } finally { engine.shutdown() }
 }
 
 
@@ -487,3 +522,446 @@ func admittedFileRequestStoppedBeforeProviderInvokeSettlesBeforeClose(): Unit {
         throw IllegalStateException("An admitted file request was not published before its binding closed")
     }
 }
+
+@When[test]
+class FailAtCompletionStorage <: CompletionStorage {
+    private let failAt: Int64
+    private let gate = Monitor()
+    let failure: Exception
+    private var calls: Int64 = 0
+    private var rejectFuture = false
+
+    init(failAt: Int64, failure: Exception) {
+        this.failAt = failAt
+        this.failure = failure
+    }
+
+    public func prepare(): Unit {
+        let rejected = synchronized(gate) {
+            calls++
+            calls == failAt || rejectFuture
+        }
+        if (rejected) { throw failure }
+    }
+
+    func rejectFuturePreparations(): Unit { synchronized(gate) { rejectFuture = true } }
+    func allowFuturePreparations(): Unit { synchronized(gate) { rejectFuture = false } }
+    prop prepareCount: Int64 { get() { synchronized(gate) { calls } } }
+}
+
+@When[test]
+@Test
+func terminalResultReservationsFailBeforeAttach(): Unit {
+    for (failAt in [2, 3]) {
+        let failure = IllegalStateException("terminal result reservation sentinel")
+        let storage = FailAtCompletionStorage(failAt, failure)
+        let engine = ProviderEngine(EngineLimits(16384, 4, 4), SystemClock(), storage: storage)
+        let binding = TerminalSequenceTestBinding()
+        var sameFailure = false
+        try {
+            try {
+                engine.bindStream(binding, terminalSequenceCapabilities())
+            } catch (error: Exception) {
+                sameFailure = refEq(error, failure)
+            }
+            if (!sameFailure || storage.prepareCount != failAt || binding.attachCount != 0) {
+                throw IllegalStateException("Terminal result reservation failed after binding transfer")
+            }
+        } finally {
+            engine.shutdown()
+        }
+    }
+}
+
+@When[test]
+@Test
+func mixedFileStreamShutdownUsesReservedResults(): Unit {
+    let storage = FailAtCompletionStorage(100, IllegalStateException("unused storage sentinel"))
+    let engine = ProviderEngine(EngineLimits(16384, 4, 4), SystemClock(), storage: storage)
+    try {
+        let fileBinding = TerminalSequenceTestBinding()
+        let streamBinding = TerminalSequenceTestBinding()
+        let file = engine.bindFile(fileBinding, fileCapabilitiesForAdmissionDispatch())
+        let stream = engine.bindStream(streamBinding, terminalSequenceCapabilities())
+        let prepared = storage.prepareCount
+        storage.rejectFuturePreparations()
+
+        engine.shutdown()
+        engine.shutdown()
+
+        if (prepared != 5 || storage.prepareCount != prepared || !file.direct.isClosed() ||
+            !stream.direct.isClosed() || fileBinding.closeCount != 1 || streamBinding.closeCount != 1 ||
+            fileBinding.shutdownCount != 1 || streamBinding.shutdownCount != 1) {
+            throw IllegalStateException("Mixed shutdown did not reuse its reserved terminal results")
+        }
+    } finally {
+        engine.shutdown()
+    }
+}
+
+@When[test]
+class TerminalDetachTestWindow {
+    private let gate = Monitor()
+    private var detaching = false
+    private var released = false
+
+    func hold(): Unit {
+        synchronized(gate) {
+            detaching = true
+            gate.notifyAll()
+            while (!released) { gate.wait() }
+        }
+    }
+
+    func waitForDetach(): Unit { synchronized(gate) { while (!detaching) { gate.wait() } } }
+    func release(): Unit { synchronized(gate) { released = true; gate.notifyAll() } }
+}
+
+@When[test]
+@Test
+func closeReturnsBindingSlotOnlyAfterAdapterRetirement(): Unit {
+    let window = TerminalDetachTestWindow()
+    let first = TerminalSequenceTestBinding(beforeShutdown: { => window.hold() })
+    let engine = ProviderEngine(EngineLimits(4096, 1, 1), SystemClock())
+    let file = engine.bindFile(first, fileCapabilitiesForAdmissionDispatch())
+    let replacement = TerminalSequenceTestBinding()
+    try {
+        spawnScoped {
+            let close = file.async.close()
+            try {
+                window.waitForDetach()
+                if (close.isCompleted || file.direct.isClosed()) {
+                    throw IllegalStateException("Close became observable before adapter retirement")
+                }
+                let refused = try {
+                    engine.bindStream(replacement, terminalSequenceCapabilities())
+                    false
+                } catch (error: IOException) {
+                    error.kind == IOErrorKind.Busy && error.transferred == 0
+                }
+                if (!refused || replacement.attachCount != 0) {
+                    throw IllegalStateException("Binding slot became reusable before adapter retirement")
+                }
+            } finally {
+                window.release()
+            }
+            close.await()
+            let stream = engine.bindStream(replacement, terminalSequenceCapabilities())
+            if (!file.direct.isClosed() || first.shutdownCount != 1 || replacement.attachCount != 1) {
+                throw IllegalStateException("Close returned without releasing the binding slot")
+            }
+            stream.direct.close()
+        }.await()
+    } finally {
+        window.release()
+        engine.shutdown()
+    }
+}
+
+@When[test]
+@Test
+func adapterTeardownExceptionDoesNotStrandCloseWaiters(): Unit {
+    let late = IllegalStateException("adapter teardown failed after Close retired")
+    let earlier: Exception = IllegalArgumentException("original Close failure")
+    let memory = terminalRegistrationErrorForTest()
+    verifyAdapterTeardownFailure(Completion(0), { => throw late }, Some(late), None)
+    verifyAdapterTeardownFailure(Completion(0), { => throw memory }, None, Some(memory))
+    verifyAdapterTeardownFailure(Completion(0, raised: Some(earlier)), { => throw memory }, Some(earlier), None)
+    verifyAdapterTeardownFailure(Completion(0, raisedError: Some(memory)), { => throw late }, None, Some(memory))
+}
+
+@When[test]
+private func verifyAdapterTeardownFailure(closeResult: Completion, teardown: () -> Unit,
+    expected: Option<Exception>, expectedError: Option<Error>): Unit {
+    let engine = ProviderEngine(EngineLimits(4096, 1, 1), SystemClock())
+    let binding = TerminalSequenceTestBinding(beforeShutdown: teardown, closeResult: closeResult)
+    let file = engine.bindFile(binding, fileCapabilitiesForAdmissionDispatch())
+    spawnScoped {
+        let op = file.async.close()
+        for (_ in 0..2) {
+            let observed = try {
+                op.await()
+                false
+            } catch (error: Exception) {
+                expected.isSome() && refEq(error, expected.getOrThrow())
+            } catch (error: Error) {
+                expectedError.isSome() && refEq(error, expectedError.getOrThrow())
+            }
+            if (!observed) { throw IllegalStateException("Close lost the original teardown failure") }
+        }
+        file.direct.close()
+    }.await()
+    let replacement = TerminalSequenceTestBinding()
+    let faulted = try {
+        engine.bindStream(replacement, terminalSequenceCapabilities())
+        false
+    } catch (error: IOException) {
+        error.kind == IOErrorKind.Closed && error.transferred == 0
+    }
+    if (!faulted || binding.closeCount != 1 || !file.direct.isClosed() || replacement.attachCount != 0 ||
+        engine.boundControlSlotsForTest() != 1) {
+        throw IllegalStateException("An unproved detach reopened admission")
+    }
+}
+
+@When[test]
+class CompletionRefusalTestBinding <: ProviderBinding {
+    private let gate = Monitor()
+    private let storage: FailAtCompletionStorage
+    let failure: Exception
+    private var dataCalls: Int64 = 0
+    private var closeCalls: Int64 = 0
+    private var shutdowns: Int64 = 0
+
+    init(storage: FailAtCompletionStorage, failure: Exception) {
+        this.storage = storage
+        this.failure = failure
+    }
+
+    public func attach(host: ProviderHost): AttachedProvider {
+        CompletionRefusalTestAdapter(host, this)
+    }
+
+    func rejectFuturePreparations(): Unit { storage.rejectFuturePreparations() }
+    func noteData(): Int64 { synchronized(gate) { dataCalls++; dataCalls } }
+    func noteClose(): Unit { synchronized(gate) { closeCalls++ } }
+    func noteShutdown(): Unit { synchronized(gate) { shutdowns++ } }
+
+    prop dataCallCount: Int64 { get() { synchronized(gate) { dataCalls } } }
+    prop closeCount: Int64 { get() { synchronized(gate) { closeCalls } } }
+    prop shutdownCount: Int64 { get() { synchronized(gate) { shutdowns } } }
+}
+
+@When[test]
+class CompletionRefusalTestAdapter <: AttachedProvider {
+    private let host: ProviderHost
+    private let owner: CompletionRefusalTestBinding
+
+    init(host: ProviderHost, owner: CompletionRefusalTestBinding) {
+        this.host = host
+        this.owner = owner
+    }
+
+    public func invoke(admitted: AdmittedRequest): Unit {
+        match (admitted.request) {
+            case Close =>
+                owner.noteClose()
+                host.publish(admitted.admission, Completion(0), true)
+            case _ =>
+                if (owner.noteData() == 1) {
+                    owner.rejectFuturePreparations()
+                    host.publish(admitted.admission, Completion(0, raised: Some(owner.failure)), true)
+                } else {
+                    host.publish(admitted.admission, Completion(0), true)
+                }
+        }
+    }
+
+    public func shutdown(): Unit { owner.noteShutdown() }
+}
+
+@When[test]
+@Test
+func reservedOperationSurvivesFutureReservationRefusal(): Unit {
+    let failure = IllegalStateException("future result reservation refused")
+    let storage = FailAtCompletionStorage(100, failure)
+    let engine = ProviderEngine(EngineLimits(16384, 4, 4), SystemClock(), storage: storage)
+    try {
+        let binding = CompletionRefusalTestBinding(storage, failure)
+        let views = engine.bindStream(binding, terminalSequenceCapabilities())
+        let (firstCompleted, firstInitialFailure, firstRepeatedFailure) = spawnScoped {
+            let operation = views.async.reader.getOrThrow().read(Array<Byte>(1, repeat: 0), options: IOOptions())
+            let firstFailure = try {
+                operation.await()
+                false
+            } catch (error: Exception) {
+                refEq(error, failure)
+            }
+            let repeatedFailure = try {
+                operation.await()
+                false
+            } catch (error: Exception) {
+                refEq(error, failure)
+            }
+            (operation.isCompleted, firstFailure, repeatedFailure)
+        }.await()
+        let refused = spawnScoped {
+            try {
+                views.async.reader.getOrThrow().read(Array<Byte>(1, repeat: 0), options: IOOptions())
+                false
+            } catch (error: Exception) {
+                refEq(error, failure)
+            }
+        }.await()
+        storage.allowFuturePreparations()
+        let recovered = spawnScoped {
+            views.async.reader.getOrThrow().read(Array<Byte>(1, repeat: 0), options: IOOptions()).await() == 0
+        }.await()
+        let preparedBeforeShutdown = storage.prepareCount
+        engine.shutdown()
+
+        if (!firstCompleted || !firstInitialFailure || !firstRepeatedFailure || !refused || !recovered ||
+            binding.dataCallCount != 2 || binding.closeCount != 1 || binding.shutdownCount != 1 ||
+            storage.prepareCount != preparedBeforeShutdown || !views.direct.isClosed()) {
+            throw IllegalStateException("Future reservation refusal changed an already reserved operation")
+        }
+    } finally {
+        engine.shutdown()
+    }
+}
+
+@When[test]
+class TerminalContextTestBinding <: ProviderBinding {
+    private let gate = Monitor()
+    private var closeOwner: Int64 = -1
+    private var closeSuspendableValue = false
+    private var closeDirectionIsControl = false
+    private var closeStopViewUsableValue = false
+    private var closeStopKindValue: Option<Int32> = None
+    private var closeForbidsDrainValue = false
+    private var closes: Int64 = 0
+    private var shutdowns: Int64 = 0
+    private var dataInvokes: Int64 = 0
+
+    public func attach(host: ProviderHost): AttachedProvider {
+        TerminalContextTestAdapter(host, this)
+    }
+
+    /*
+     * Records what the provider actually received. `stopViewUsable` proves the
+     * context carries a live subscription to this admission's own notifier, not
+     * a detached or stale one: registering and unregistering a callback must
+     * both return without disturbing the dispatch.
+     */
+    func noteClose(context: CallContext): Unit {
+        var usable = false
+        try {
+            let token = context.stop.register({ => () })
+            context.stop.unregister(token)
+            usable = true
+        } catch (_: Exception) {
+            usable = false
+        }
+        let control = match (context.direction) {
+            case Direction.Control => true
+            case _ => false
+        }
+        let slotControl = match (context.slot.direction) {
+            case Direction.Control => true
+            case _ => false
+        }
+        let state = context.stop.state()
+        synchronized(gate) {
+            closes++
+            closeStopKindValue = state.kind
+            closeForbidsDrainValue = state.forbidsDrain
+            closeOwner = context.owner
+            closeSuspendableValue = context.suspendable
+            closeDirectionIsControl = control && slotControl
+            closeStopViewUsableValue = usable
+        }
+    }
+
+    func noteData(): Unit { synchronized(gate) { dataInvokes++ } }
+    func noteShutdown(): Unit { synchronized(gate) { shutdowns++ } }
+
+    prop closeCount: Int64 { get() { synchronized(gate) { closes } } }
+    prop closeOwnerIdentity: Int64 { get() { synchronized(gate) { closeOwner } } }
+    prop closeSuspendable: Bool { get() { synchronized(gate) { closeSuspendableValue } } }
+    prop closeControlDirection: Bool { get() { synchronized(gate) { closeDirectionIsControl } } }
+    prop closeStopViewUsable: Bool { get() { synchronized(gate) { closeStopViewUsableValue } } }
+    prop closeStopKind: Option<Int32> { get() { synchronized(gate) { closeStopKindValue } } }
+    prop closeForbidsDrain: Bool { get() { synchronized(gate) { closeForbidsDrainValue } } }
+    prop shutdownCount: Int64 { get() { synchronized(gate) { shutdowns } } }
+}
+
+@When[test]
+class TerminalContextTestAdapter <: AttachedProvider {
+    private let host: ProviderHost
+    private let owner: TerminalContextTestBinding
+
+    init(host: ProviderHost, owner: TerminalContextTestBinding) {
+        this.host = host
+        this.owner = owner
+    }
+
+    public func invoke(admitted: AdmittedRequest): Unit {
+        match (admitted.request) {
+            case Close =>
+                owner.noteClose(admitted.context)
+                host.publish(admitted.admission, Completion(0), true)
+            case _ =>
+                owner.noteData()
+                host.publish(admitted.admission, Completion(0, transferred: 0, value: 0), true)
+        }
+    }
+
+    public func shutdown(): Unit { owner.noteShutdown() }
+}
+
+/*
+ * §3.3/§7: a close is dispatched on the binding worker, but its caller context
+ * must still name the requesting scope and carry that caller's suspendability
+ * verdict. Preparing the whole context at assembly would freeze owner=0 and
+ * suspendable=false, silently misreporting every caller-driven close.
+ */
+@When[test]
+@Test
+func closeContextReportsItsRequesterNotTheAssembly(): Unit {
+    let engine = ProviderEngine(EngineLimits(4096, 2, 2), SystemClock())
+    let callerBinding = TerminalContextTestBinding()
+    let engineBinding = TerminalContextTestBinding()
+    let file = engine.bindFile(callerBinding, fileCapabilitiesForAdmissionDispatch())
+    let driven = engine.bindFile(engineBinding, fileCapabilitiesForAdmissionDispatch())
+    let callerIdentity = spawnScoped {
+        let identity = TaskScope.current().getOrThrow().identity
+        file.async.close().await()
+        identity
+    }.await()
+    engine.shutdown()
+    if (callerBinding.closeCount != 1 || callerBinding.closeOwnerIdentity != callerIdentity ||
+        callerIdentity <= 0 || !callerBinding.closeSuspendable || !callerBinding.closeControlDirection ||
+        !callerBinding.closeStopViewUsable || callerBinding.shutdownCount != 1 || !file.direct.isClosed()) {
+        throw IllegalStateException("A caller-driven close did not report its requesting scope")
+    }
+    if (engineBinding.closeCount != 1 || engineBinding.closeOwnerIdentity != 0 ||
+        engineBinding.closeSuspendable || !engineBinding.closeControlDirection ||
+        !engineBinding.closeStopViewUsable || engineBinding.shutdownCount != 1 || !driven.direct.isClosed()) {
+        throw IllegalStateException("An engine-driven close claimed a caller it never had")
+    }
+    /*
+     * A healthy close drains and carries no failure. Together with the
+     * pre-cancelled case below this pins the reserved view to the admission's
+     * own notifier: a fresh or unrelated notifier would report open in both.
+     */
+    if (callerBinding.closeStopKind.isSome() || callerBinding.closeForbidsDrain) {
+        throw IllegalStateException("A healthy close reported a stop it never received")
+    }
+}
+
+/*
+ * The reserved stop view must be the admission's own notifier. A close whose
+ * caller already cancelled latches `Cancelled` on that notifier before dispatch,
+ * so the provider sees it; a context built from any other notifier would look
+ * open and silently lose the stop.
+ */
+@When[test]
+@Test
+func preCancelledCloseStillCarriesItsLatchedStop(): Unit {
+    let engine = ProviderEngine(EngineLimits(4096, 2, 2), SystemClock())
+    let binding = TerminalContextTestBinding()
+    let file = engine.bindFile(binding, fileCapabilitiesForAdmissionDispatch())
+    spawnScoped {
+        let cancel = CancellationSource()
+        cancel.cancel()
+        try { file.async.close(options: IOOptions(token: cancel.token)).await() } catch (_: Exception) {}
+    }.await()
+    engine.shutdown()
+    let kind = binding.closeStopKind
+    if (binding.closeCount != 1 || kind.isNone() || kind.getOrThrow() != IOErrorKind.Cancelled ||
+        !binding.closeForbidsDrain || !binding.closeStopViewUsable || binding.shutdownCount != 1 ||
+        !file.direct.isClosed()) {
+        throw IllegalStateException("A pre-cancelled close lost the stop latched on its notifier")
+    }
+}
+

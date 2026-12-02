@@ -52,7 +52,7 @@
 ```text
 // 由 oros.io 实现；一实例拥有一套共享账本
 ProviderEngine
-    init(limits: EngineLimits, clock: ClockPort)
+    init(limits: EngineLimits, clock: Clock)
     func bindFile(binding: ProviderBinding, capabilities: CapabilitySet): FileViews
     func bindStream(binding: ProviderBinding, capabilities: CapabilitySet): StreamViews
     func stopAdmission(): Unit
@@ -132,8 +132,7 @@ host 只校验声明；实际操作是否符合声明须由该 adapter 的资格
 host 调用 `AttachedProvider.shutdown` 只清理临时状态，不派送 `Close`，句柄仍由装配方释放。
 
 **单资源终结。** `close` 与 `abort` 走本资源预留的 `Close` 路径：停止该资源的新数据接纳，向各活动方向提交 `Closed` 停止意图，并等待此前已接纳的请求退役
-（包括尚未派送的请求），按所有权释放本资源，再发布终结结果。重复终结按[异步接口 §8.5](../oros-io/async/interfaces.md#85-重入与竞争)
-合并或无操作，不再次释放；不关闭其他绑定或共享引擎。绑定与完成端口保持有效，直到本资源的最终结果发布且控制引用归还。
+（包括尚未派送的请求），按所有权释放本资源。`Close` 发布原请求退役结果后，宿主收尾任务还须等 adapter 的控制引用退役，再同锁归还绑定槽并公开终结结果（D-013）。重复终结按[异步接口 §8.5](../oros-io/async/interfaces.md#85-重入与竞争)合并或无操作，不再次释放；不关闭其他绑定或共享引擎。
 
 **故障时停止接纳。** `stopAdmission` 必须幂等、无阻塞、不等待在途请求：同步关闭新绑定和普通接纳，此后空请求与元数据请求也报 `Closed`；
 它不替代正在进行的收尾，也不使 `shutdown` 的等待提前返回。dispatcher 发现通知设施已失效时先调用它，
@@ -147,6 +146,7 @@ host 调用 `AttachedProvider.shutdown` 只清理临时状态，不派送 `Close
 宿主等已进入的装配退出并清理临时状态，全部绑定脱离且相关控制引用归还后才置宿主 `stopped`，放行等待 `ProviderEngine.shutdown` 的调用者。
 这个谓词不包含 native join，不放行等待 [Linux 组合 `shutdown`](native-io.md#11-linux-混合装配) 的调用者。
 `AttachedProvider.shutdown` 不再发起一次 `Close`。所有绑定退役前不能销毁共享收尾设施；不可中断的后端仍须等待真实退役。
+已确认原 `Close` 退役而 `AttachedProvider.shutdown` 抛出程序错误时，终结观察者得到首个程序错误，宿主保留未确认的 binding 控制槽、停接纳，不报告已停止。端点释放中的 I/O 错误由原 `Close` 结果报告，不从 adapter 控制清理异常推导。
 
 ### 3.2 入口
 
@@ -167,7 +167,7 @@ interface ProviderHost
 否则 provider 的一次漏记就让额度永久泄漏，而 host 无法察觉。
 仅容量不足按 `Busy(0)` 结算。接纳前发生分配失败或程序错误时，host 撤销临时预留并传播原异常，不调用 `invoke`。
 
-`publish` 核验并封存最终结果。未委托请求清理完毕后由此直接公开；委托请求的 `publish` 返回不表示 Completed，不恢复观察者。
+`publish` 核验并封存最终结果。未委托的普通请求清理完毕后由此直接公开；委托请求和终结请求的 `publish` 返回不表示 Completed，不恢复观察者。前者等 `authorityRetired`，后者等 adapter 控制退役。
 公开可见性与等待者登记由 host 管理，见[异步接口第 2.6 节](../oros-io/async/interfaces.md#26-创建者观察者与作用域)及本文第 9 节。
 
 `Admission` 是请求的完成凭据，不是资源身份。host 校验它属于该 `ProviderHost` 的绑定，再校验代际；
@@ -620,7 +620,7 @@ host 在公开结果提交、借用已归还且上游通知退役后归还作用
 
 ## 8. 时钟与截止唤醒
 
-`ClockPort` 必须同时提供“现在”和“按绝对时刻唤醒”，两者使用同一时钟域；只替换读时钟不足以驱动 fake clock 的等待。
+宿主 `Clock` 必须同时提供“现在”和“按绝对时刻唤醒”，两者使用同一时钟域；只替换读时钟不足以驱动 fake clock 的等待。
 
 - host 将到期作为停止意图交给当前权威点；它与显式取消采用同一仲裁，不用后端时钟。deadline 不保证准时返回。
 - `cancelWake` 抑制未取得执行权的通知，协作等待已取得执行权的回调退出。不得从回调内注销自身或提前释放回调引用。
@@ -729,7 +729,7 @@ peek、成功定位、存储变更、本端 close／abort）发生之前，原�
 | PR06 | 分别让注销赢过排队通知、让已取得执行权的回调赢过注销；对到期唤醒复验 | 前者不执行回调；后者在回调退出前注销不返回，控制状态仍存活；注销返回后无回调，旧令牌不影响新登记 |
 | PR07 | 重复或旧 generation 的完成记录到达 | 不结算新请求、不释放新存储，协议故障明确上报 |
 | PR08 | 观测者取消而创建者仍在等待 | 共享操作结果不变，仅该观测者在其下一检查点收到自身取消 |
-| PR09 | fake clock 到期而 native 时钟未变 | 经 `ClockPort` 到期通知停止；不与 native 时钟读数比较 |
+| PR09 | fake clock 到期而 native 时钟未变 | 经 `Clock.scheduleWake` 到期通知停止；不与 native 时钟读数比较 |
 | PR10 | 子 seek 已提交、上层尚未恢复时取消 | 仍报定位成功并提交上层缓存状态，不追加位置查询 |
 | PR11 | 对端异常与已发布 peek 视图并存 | 后续正数消费报错，但旧视图内容不被清零或覆盖 |
 | PR12 | 非获准的 foreign 上下文或未安装作用域的普通任务，通过外观发起 I/O | host 在接纳前抛 `IllegalStateException`，不登记退役责任、不分发；外观来自受管任务也不改变结果 |

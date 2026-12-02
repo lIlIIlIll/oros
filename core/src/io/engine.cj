@@ -18,6 +18,12 @@ enum ResourceKind {
     | StreamDuplex
 }
 
+enum StreamWriteState {
+    | Writable
+    | FinishingWrite
+    | FinishedWrite
+}
+
 class FileState {
     let engine: ProviderEngine
     /* Host-owned identity of this resource: the slot key must not be the caller. */
@@ -38,15 +44,23 @@ class FileState {
     var terminalCell: Option<Array<Option<Admission>>> = None
     var closeOp: Option<Operation<Unit>> = None
     var abortOp: Option<Operation<Unit>> = None
+    /*
+     * The one fallible piece of a terminal caller context: the admission's own
+     * stop view. It is prepared with the other terminal reservations, before the
+     * binding commits, because that allocation must not happen afterwards. The
+     * call-site fields (owner identity and suspendability verdict) stay unset
+     * here: they belong to whoever actually closes, not to the assembly.
+     */
+    var terminalStopView: Option<AdmissionStopContext> = None
     var closing = false
     var closed = false
     var aborting = false
+    var streamWrite = StreamWriteState.Writable
     var detached = false
     var invoking: Int64 = 0
     /* 0=pending attach, 1=committed, 2=rolled back; guarded by engine.gate. */
     var bindingPhase: Int64 = 0
     var terminalReady = false
-    var terminalDelivered = false
     var terminalWorker: Option<Future<Unit>> = None
     var terminalWorkerCounted = false
     var shutdownNext: Option<FileState> = None
@@ -81,6 +95,13 @@ class FileState {
         if (writing) { 1 } else { 0 }
     }
 
+    func streamWriteSlot(): Int64 {
+        match (kind) {
+            case StreamDuplex => 1
+            case _ => 0
+        }
+    }
+
     /*
      * The native-byte reservation for one request in a slot. A duplex stream
      * splits the binding's budget so both directions can be in flight at once;
@@ -92,8 +113,9 @@ class FileState {
             case StreamDuplex => true
             case _ => false
         }
-        if (!duplex || slot == 0) { return total }
-        total - total / 2
+        if (!duplex) { return total }
+        let readBytes = total / 2
+        if (slot == 0) { readBytes } else { total - readBytes }
     }
 
     func liveSlot(slot: Int64): Option<Admission> { slots[slot] }
@@ -164,27 +186,13 @@ class BindingHost <: ProviderHost {
 }
 
 /*
- * How an engine obtains storage for one operation result: allocate on demand,
- * or hold a bounded pool and refuse when it is exhausted.
- *
- * `prepare` runs at the allocation site, so an implementation that throws
- * suppresses the allocation this operation needed. That is the intended
- * production use (a pool under pressure), and it is also, unavoidably, the
- * same position the old completion-allocation test hook occupied: an external
- * package can use it to reproduce that failure. P0-02 is therefore still open
- * — this seam removes the probe *type* and the per-hook parameters, not the
- * ability to refuse allocation.
+ * Core-owned result-reservation policy. External providers cannot inject a
+ * policy that rejects ordinary or terminal operations through the public API.
+ * Core tests retain a test-only constructor for reservation-failure coverage.
  */
-public interface CompletionStorage {
+interface CompletionStorage {
     /* Reserves storage for one result. Throwing refuses that operation. */
     func prepare(): Unit
-}
-
-/* The ordinary policy: allocate per operation, never refuse. */
-public class OnDemandStorage <: CompletionStorage {
-    public init() {}
-
-    public func prepare(): Unit {}
 }
 
 public class ProviderEngine {
@@ -215,8 +223,30 @@ public class ProviderEngine {
     private var authorityReturnBarrierForTest: Option<() -> Unit> = None
     @When[test]
     private var beforeProviderInvokeForTest: Option<(CallContext) -> Unit> = None
+    @When[test]
+    private var streamViewFailureForTest: Option<Exception> = None
+    /* Precharge context preparation is where the next allocation failure lands. */
+    @When[test]
+    private var prechargeFailureForTest: Option<Exception> = None
 
-    public init(limits: EngineLimits, clock: Clock, storage!: CompletionStorage = OnDemandStorage()) {
+    public init(limits: EngineLimits, clock: Clock) {
+        if (limits.maxBindings <= 0 || limits.ordinaryCompletions <= 0 || limits.ordinaryNativeBytes < 0) {
+            throw IllegalArgumentException("Invalid engine limits")
+        }
+        this.limits = limits
+        this.clock = clock
+        let storage = OnDemandStorage()
+        this.storage = storage
+        let ready = Operation<Unit>.reserve({ _ => () }, None, Some({ => storage.prepare() }))
+        ready.finish(Completion(0))
+        this.settledSuccess = ready
+        if (ObserveQualificationLedger) {
+            installQualificationLedger({ => synchronized(gate) { (ordinaryCount, ordinaryBytes, stopped) } })
+        }
+    }
+
+    @When[test]
+    init(limits: EngineLimits, clock: Clock, storage!: CompletionStorage) {
         if (limits.maxBindings <= 0 || limits.ordinaryCompletions <= 0 || limits.ordinaryNativeBytes < 0) {
             throw IllegalArgumentException("Invalid engine limits")
         }
@@ -233,7 +263,7 @@ public class ProviderEngine {
             capabilities.maxPayloadBytes <= 0 || capabilities.maxNativeBytes < 0) {
             throw IllegalArgumentException("Incomplete file capability set")
         }
-        let state = assemble(binding, capabilities, ResourceKind.File)
+        let (state, _) = assemble(binding, capabilities, ResourceKind.File)
         FileViews(state)
     }
 
@@ -261,8 +291,8 @@ public class ProviderEngine {
             /* Exact match only: neither a superset nor a subset is a stream. */
             throw IllegalArgumentException("A stream must declare one complete stream profile")
         }
-        let state = assemble(binding, capabilities, kind)
-        StreamViews(state)
+        let (_, views) = assemble(binding, capabilities, kind)
+        views.getOrThrow()
     }
 
     /* The binding transaction shared by both entry points. */
@@ -274,26 +304,36 @@ public class ProviderEngine {
     private func prepareTerminal(s: FileState): Unit {
         let cell = s.terminalCell.getOrThrow()
         let closeOp = Operation<Unit>.reserve({ _ => () }, Some({ =>
-            if (let Some(a) <- cell[0]) { requestStop(a, IOErrorKind.Cancelled) }
+            if (let Some(a) <- synchronized(gate) { cell[0] }) { requestStop(a, IOErrorKind.Cancelled) }
         }), Some({ => storage.prepare() }))
         let abortOp = Operation<Unit>.reserve({ _ => () }, None, Some({ => storage.prepare() }))
+        // Called only by finishTerminal, under the engine gate.
         let admission = Admission(0, 0, s, { completion =>
             let reserved = cell[0].getOrThrow()
-            closeOp.finish(closeResult(reserved, completion))
-            let abortResult = match (synchronized(gate) { reserved.decided }) {
-                case Some(setupFailure) => setupFailure
-                case None => completion.forClose(0)
+            if (let Some(setupFailure) <- reserved.decided) {
+                closeOp.finish(setupFailure)
+                abortOp.finish(setupFailure)
+            } else {
+                closeOp.finish(completion.forClose(reserved.stops))
+                abortOp.finish(completion.forClose(0))
             }
-            abortOp.finish(abortResult)
             cell[0] = None
         }, terminal: true)
         cell[0] = Some(admission)
         s.reservedTerminal = Some(admission)
         s.closeOp = Some(closeOp)
         s.abortOp = Some(abortOp)
+        /*
+         * The terminal close is dispatched later by its worker, but its stop
+         * view is prepared here with the other reservations. Nothing in the
+         * terminal dispatch can then allocate after the binding committed, and a
+         * failure here rolls the whole assembly back before any transfer.
+         */
+        s.terminalStopView = Some(prepareStopView(admission))
     }
 
-    private func assemble(binding: ProviderBinding, capabilities: CapabilitySet, kind: ResourceKind): FileState {
+    private func assemble(binding: ProviderBinding, capabilities: CapabilitySet, kind: ResourceKind):
+        (FileState, Option<StreamViews>) {
         let state = FileState(this, newResourceIdentity(), capabilities, binding, kind)
         synchronized(gate) {
             if (stopping || admissionStopped || faulted) { throw IOException(IOErrorKind.Closed, 0) }
@@ -324,6 +364,12 @@ public class ProviderEngine {
         var worker: Option<Future<Unit>> = None
         try {
             prepareTerminal(state)
+            /* Returning successfully is the caller's descriptor transfer point.
+             * Do not allocate its public façade after committing the binding. */
+            let views: Option<StreamViews> = match (kind) {
+                case File => None
+                case _ => Some(prepareStreamViews(state))
+            }
             let started = spawn { terminalWorkerMain(state) }
             worker = Some(started)
             synchronized(gate) {
@@ -331,6 +377,7 @@ public class ProviderEngine {
                 terminalWorkers++
                 state.terminalWorkerCounted = true
             }
+            if (ObserveQualificationLedger) { recordQualificationAttach() }
             let adapter = binding.attach(BindingHost(state))
             state.adapter = Some(adapter)
             synchronized(gate) {
@@ -340,7 +387,7 @@ public class ProviderEngine {
                 state.bindingPhase = 1
                 gate.notifyAll()
             }
-            state
+            (state, views)
         } catch (e: Exception) {
             if (!committed) {
                 rollbackTerminalWorker(state, worker)
@@ -371,6 +418,94 @@ public class ProviderEngine {
         }
     }
 
+    @When[!test]
+    private func prepareStreamViews(state: FileState): StreamViews { StreamViews(state) }
+
+    @When[test]
+    private func prepareStreamViews(state: FileState): StreamViews {
+        let failure = synchronized(gate) {
+            let error = streamViewFailureForTest
+            streamViewFailureForTest = None
+            error
+        }
+        if (let Some(error) <- failure) { throw error }
+        StreamViews(state)
+    }
+
+    @When[test]
+    internal func failNextStreamViewForTest(error: Exception): Unit {
+        synchronized(gate) { streamViewFailureForTest = Some(error) }
+    }
+
+    /*
+     * Test instrumentation: makes the next request prepared for dispatch fail
+     * exactly where the host allocates its admitted state, before any accounting
+     * or binding commit. This is the only injected failure that can prove a
+     * preparation exception leaves no slot, no native invocation and no charge.
+     */
+    @When[test]
+    internal func failNextPreparedContextForTest(error: Exception): Unit {
+        synchronized(gate) {
+            if (prechargeFailureForTest.isSome()) {
+                throw IllegalStateException("A context-preparation failure is already armed")
+            }
+            prechargeFailureForTest = Some(error)
+        }
+    }
+
+    /*
+     * Prepares the one fallible piece of a request's dispatch state: the
+     * admission's own stop view. Both call sites run it before any accounting
+     * decision and before any binding commit, so an allocation failure can
+     * never strand an admitted slot or a committed resource. The stop view is
+     * the admission's own notifier, so the identity the provider observes is
+     * exactly the one the arbiter commits.
+     */
+    private func prepareStopView(a: Admission): AdmissionStopContext {
+        checkPreparedContextForTest()
+        AdmissionStopContext(a.stopNotifier)
+    }
+
+    /*
+     * The caller context of an ordinary request. Its owner identity and
+     * suspendability verdict are captured at the call site, before admission.
+     */
+    private func prepareCallContext(a: Admission, direction: Direction): CallContext {
+        let stopView = prepareStopView(a)
+        CallContext(a.owner, stopView, SlotKey(a.resource.identity, direction), direction, a.suspendable)
+    }
+
+    /*
+     * The terminal context is assembled from the stop view reserved with the
+     * binding, but from the *closing caller's* fields: a close dispatched on the
+     * binding worker still reports the owner and verdict of whoever asked for
+     * it, and an engine-driven close reports no caller and is not suspendable.
+     * Building the struct here allocates nothing; only the reserved stop view
+     * ever needed pre-commit storage.
+     */
+    private func terminalCallContext(a: Admission): CallContext {
+        CallContext(a.owner, a.resource.terminalStopView.getOrThrow(),
+            SlotKey(a.resource.identity, Direction.Control), Direction.Control, a.suspendable)
+    }
+
+    @When[!test]
+    private func checkPreparedContextForTest(): Unit {}
+
+    /*
+     * The deterministic one-shot failure of the instrumented build. It fires
+     * exactly at context preparation, which is the allocation a host performs
+     * for an admitted request; no other place consumes it.
+     */
+    @When[test]
+    private func checkPreparedContextForTest(): Unit {
+        let armed = synchronized(gate) {
+            let failure = prechargeFailureForTest
+            prechargeFailureForTest = None
+            failure
+        }
+        if (let Some(error) <- armed) { throw error }
+    }
+
     private func rollbackTerminalWorker(s: FileState, worker: Option<Future<Unit>>): Unit {
         synchronized(gate) {
             s.bindingPhase = 2
@@ -384,6 +519,7 @@ public class ProviderEngine {
             s.terminalCell = None
             s.closeOp = None
             s.abortOp = None
+            s.terminalStopView = None
             s.terminalWorker = None
             s.detached = true
         }
@@ -402,12 +538,21 @@ public class ProviderEngine {
             }
             if (run) {
                 let admission = terminal.getOrThrow()
+                /*
+                 * Built here from the caller fields the terminal path captured,
+                 * which is why the reserved view is not a whole context: a close
+                 * requested before shutdown must still report its requester.
+                 */
+                let prepared = terminalCallContext(admission)
                 if (let Some(request) <- first) { requestStop(request, IOErrorKind.Closed) }
                 if (let Some(request) <- second) { requestStop(request, IOErrorKind.Closed) }
                 synchronized(gate) { while (!idle(s) || s.invoking != 0) { gate.wait() } }
-                dispatch(admission, OperationRequest.Close, 0, Direction.Control, admission.owner)
-                synchronized(gate) { while (!s.terminalDelivered) { gate.wait() } }
-                retireBinding(s)
+                dispatch(admission, prepared, OperationRequest.Close, 0)
+                let release = synchronized(gate) {
+                    while (admission.sealed.isNone()) { gate.wait() }
+                    admission.sealed.getOrThrow()
+                }
+                finishTerminal(admission, release)
             }
         } finally {
             synchronized(gate) {
@@ -474,6 +619,9 @@ public class ProviderEngine {
             nextScopeRegistrationError = Some(error)
         }
     }
+
+    @When[test]
+    internal func boundControlSlotsForTest(): Int64 { synchronized(gate) { bindings.size } }
 
     @When[test]
     internal func pauseBeforeProviderInvokeForTest(barrier: (CallContext) -> Unit): Unit {
@@ -654,12 +802,33 @@ public class ProviderEngine {
      * refuse a write, and the two directions draw on the same engine counters
      * but different reservations.
      */
-    private func ordinaryRefusal(s: FileState, slot: Int64, empty: Bool): Int32 {
+    private func ordinaryRefusal(s: FileState, slot: Int64, empty: Bool, halfClose: Bool): Int32 {
         if (s.closing || stopping || admissionStopped || faulted) { return IOErrorKind.Closed }
+        if (let FinishedWrite <- s.streamWrite) {
+            if (slot == s.streamWriteSlot()) {
+                return if (halfClose) { 0 } else { IOErrorKind.Closed }
+            }
+        }
         if (!empty) {
-            let reserved = s.reservedBytes(slot)
-            if (s.liveSlot(slot).isSome() || ordinaryCount == limits.ordinaryCompletions ||
-                reserved > limits.ordinaryNativeBytes - ordinaryBytes) {
+            if (let Some(active) <- s.liveSlot(slot)) {
+                if (ObserveQualificationLedger) {
+                    recordQualificationSlotRefusal(active.sequence, limits.ordinaryCompletions - ordinaryCount,
+                        limits.ordinaryNativeBytes - ordinaryBytes)
+                }
+                return IOErrorKind.Busy
+            }
+            let freeBytes = limits.ordinaryNativeBytes - ordinaryBytes
+            if (ordinaryCount == limits.ordinaryCompletions) {
+                if (ObserveQualificationLedger) {
+                    recordQualificationBudgetRefusal("credit", 0, freeBytes, s.reservedBytes(slot))
+                }
+                return IOErrorKind.Busy
+            }
+            let needed = s.reservedBytes(slot)
+            if (needed > freeBytes) {
+                if (ObserveQualificationLedger) {
+                    recordQualificationBudgetRefusal("bytes", limits.ordinaryCompletions - ordinaryCount, freeBytes, needed)
+                }
                 return IOErrorKind.Busy
             }
         }
@@ -684,27 +853,33 @@ public class ProviderEngine {
         checkDeadline(options)
         let current = requireIOScope()
         let slot = s.slotOf(request)
+        let halfClose = match (request) {
+            case ShutdownWrite => true
+            case _ => false
+        }
+        let (status, noWork) = synchronized(gate) {
+            let refusal = ordinaryRefusal(s, slot, empty, halfClose)
+            let shortCircuit = empty || (halfClose && finishedWriting(s))
+            (refusal, shortCircuit)
+        }
         /*
-         * `ShutdownWrite` carries no payload but is not empty: it occupies the
-         * write slot and one ordinary credit like any other data operation.
+         * Reserved result storage is the first fallible step, exactly as before:
+         * a refusal still makes this a completed observation and admits nothing.
          */
-        let slotOp = match (request) {
-            case ShutdownWrite => false
-            case _ => empty
-        }
-        let (status, sequence) = synchronized(gate) {
-            let refusal = ordinaryRefusal(s, slot, slotOp)
-            (refusal, if (refusal != 0 || slotOp) { 0 } else { newSequence() })
-        }
-        if (status != 0 || slotOp) {
+        if (status != 0 || noWork) {
             let completed = Operation<T>.reserve(project, None, Some({ => storage.prepare() }))
             completed.finish(Completion(status))
             return completed
         }
-        let cell = Array<Option<Admission>>(1, repeat: None)
-        let op = Operation<T>.reserve(project, Some({ =>
-            if (let Some(a) <- cell[0]) { requestStop(a, IOErrorKind.Cancelled) }
-        }), Some({ => storage.prepare() }))
+        let op = Operation<T>.reserve(project, None, Some({ => storage.prepare() }))
+        /*
+         * Everything the dispatch needs is prepared before the ordinary budget
+         * or the slot is charged. A failure here therefore leaves no counter, no
+         * byte charge and no bound slot behind: the observation is simply not
+         * admitted, and the same slot is immediately reusable.
+         */
+        let direction = directionOf(request)
+        let sequence = synchronized(gate) { newSequence() }
         let (limit, isWrite) = match (request) {
             case ReadSeq(_, capacity) => (capacity, false)
             case ReadAt(_, _, capacity) => (capacity, false)
@@ -714,22 +889,27 @@ public class ProviderEngine {
         }
         let a = Admission(sequence, current.identity, s, { completion => op.finish(completion) },
             payloadLimit: limit, isWrite: isWrite)
+        op.bindReservedStop({ kind => requestStop(a, kind) })
         /* The verdict belongs to the calling task, not to whoever dispatches. */
         a.suspendable = suspendsHere()
-        cell[0] = Some(a)
-        let reason = try {
+        /* Fallible, and deliberately before any accounting or binding. */
+        let prepared = prepareCallContext(a, direction)
+        let (reason, admitted) = try {
             register(a, current, options)
             refreshParentStop(a)
             synchronized(gate) {
-                let refusal = ordinaryRefusal(s, slot, false)
-                let rejection = if (refusal != 0) { refusal } else { a.stops }
-                if (rejection == 0) {
+                let refusal = ordinaryRefusal(s, slot, false, halfClose)
+                let alreadyFinished = halfClose && finishedWriting(s)
+                let rejection = if (refusal != 0) { refusal } else if (alreadyFinished) { 0i32 } else { a.stops }
+                let accepted = rejection == 0 && !alreadyFinished
+                if (accepted) {
                     ordinaryCount++
                     ordinaryBytes += s.reservedBytes(slot)
                     a.admitting = false
                     s.slots[slot] = Some(a)
+                    if (halfClose) { s.streamWrite = StreamWriteState.FinishingWrite }
                 }
-                rejection
+                (rejection, accepted)
             }
         } catch (e: Exception) {
             abandon(a)
@@ -738,13 +918,20 @@ public class ProviderEngine {
             abandon(a)
             throw e
         }
-        if (reason != 0) {
+        if (!admitted) {
             abandon(a)
             op.finish(Completion(reason))
             return op
         }
-        dispatch(a, request, s.reservedBytes(slot), directionOf(request), current.identity)
+        dispatch(a, prepared, request, s.reservedBytes(slot))
         op
+    }
+
+    private func finishedWriting(s: FileState): Bool {
+        match (s.streamWrite) {
+            case FinishedWrite => true
+            case _ => false
+        }
     }
 
     /*
@@ -761,23 +948,24 @@ public class ProviderEngine {
             case ReadAt(_, _, _) => Direction.Read
             case WriteSeq(_) => Direction.Write
             case WriteAt(_, _) => Direction.Write
+            case ShutdownWrite => Direction.Write
             case _ => Direction.Control
         }
     }
 
+    /*
+     * Hands one already-prepared request to the provider. `prepared` was built
+     * by prepareCallContext() before this admission was charged, so nothing here
+     * allocates: a committed dispatch cannot fail for lack of host state.
+     */
     @When[!test]
-    private func dispatch(a: Admission, request: OperationRequest, bytes: Int64, direction: Direction,
-        owner: Int64, context!: Option<CallContext> = None): Unit {
+    private func dispatch(a: Admission, prepared: CallContext, request: OperationRequest,
+        bytes: Int64): Unit {
         let s = a.resource
-        /* Slots belong to the shared resource, not to whoever called. */
-        let slot = SlotKey(s.identity, direction)
-        /* One context per request: the provider may not build or reuse it. */
-        let carried = if (let Some(given) <- context) { given } else {
-            CallContext(owner, AdmissionStopContext(a.stopNotifier), slot, direction, a.suspendable)
-        }
         synchronized(gate) { s.invoking++ }
         try {
-            s.adapter.getOrThrow().invoke(AdmittedRequest(a, carried, request, bytes))
+            if (ObserveQualificationLedger) { recordQualificationInvoke() }
+            s.adapter.getOrThrow().invoke(AdmittedRequest(a, prepared, request, bytes))
         } catch (_: Exception) {
             faultDispatch(a)
         } catch (_: Error) {
@@ -790,24 +978,19 @@ public class ProviderEngine {
         }
     }
     @When[test]
-    private func dispatch(a: Admission, request: OperationRequest, bytes: Int64, direction: Direction,
-        owner: Int64, context!: Option<CallContext> = None): Unit {
+    private func dispatch(a: Admission, prepared: CallContext, request: OperationRequest,
+        bytes: Int64): Unit {
         let s = a.resource
-        /* Slots belong to the shared resource, not to whoever called. */
-        let slot = SlotKey(s.identity, direction)
-        /* One context per request: the provider may not build or reuse it. */
-        let carried = if (let Some(given) <- context) { given } else {
-            CallContext(owner, AdmissionStopContext(a.stopNotifier), slot, direction, a.suspendable)
-        }
         synchronized(gate) { s.invoking++ }
         let barrier = synchronized(gate) {
             let captured = beforeProviderInvokeForTest
             beforeProviderInvokeForTest = None
             captured
         }
-        if (let Some(wait) <- barrier) { wait(carried) }
+        if (let Some(wait) <- barrier) { wait(prepared) }
         try {
-            s.adapter.getOrThrow().invoke(AdmittedRequest(a, carried, request, bytes))
+            if (ObserveQualificationLedger) { recordQualificationInvoke() }
+            s.adapter.getOrThrow().invoke(AdmittedRequest(a, prepared, request, bytes))
         } catch (_: Exception) {
             faultDispatch(a)
         } catch (_: Error) {
@@ -895,6 +1078,9 @@ public class ProviderEngine {
             }
         }
         if (found < 0) { throw IllegalStateException("Admission already returned") }
+        if (let FinishingWrite <- s.streamWrite) {
+            if (found == s.streamWriteSlot()) { s.streamWrite = StreamWriteState.FinishedWrite }
+        }
         s.slots[found] = None
         ordinaryCount--
         ordinaryBytes -= s.reservedBytes(found)
@@ -943,25 +1129,20 @@ public class ProviderEngine {
          * resources. Publishing here would make the result observable while the
          * slot and credit were still held, and would let the next call see a
          * `Busy(0)` caused only by the request that just finished.
+         * Terminal results likewise wait for the binding worker to detach.
          */
         synchronized(gate) {
-            if (a.delegated) {
+            if (a.delegated || a.terminal) {
                 a.sealed = Some(completion)
                 gate.notifyAll()
                 return
             }
             a.published = true
-            if (a.terminal) {
-                a.resource.closed = true
-                a.resource.terminal = None
-            } else {
-                returnBudget(a)
-            }
+            returnBudget(a)
             gate.notifyAll()
         }
         a.deliver(completion)
         retireScope(a)
-        if (a.terminal) { releaseTerminalReservation(a.resource) }
     }
 
     /*
@@ -977,18 +1158,12 @@ public class ProviderEngine {
                 throw IllegalStateException("Authority is still live")
             }
             a.published = true
-            if (a.terminal) {
-                a.resource.closed = true
-                a.resource.terminal = None
-            } else {
-                returnBudget(a)
-            }
+            returnBudget(a)
             sealed = a.sealed
             gate.notifyAll()
         }
         if (let Some(completion) <- sealed) { a.deliver(completion) }
         retireScope(a)
-        if (a.terminal) { releaseTerminalReservation(a.resource) }
     }
 
     @When[test]
@@ -999,12 +1174,7 @@ public class ProviderEngine {
                 throw IllegalStateException("Authority is still live")
             }
             a.published = true
-            if (a.terminal) {
-                a.resource.closed = true
-                a.resource.terminal = None
-            } else {
-                returnBudget(a)
-            }
+            returnBudget(a)
             sealed = a.sealed
             gate.notifyAll()
         }
@@ -1016,32 +1186,49 @@ public class ProviderEngine {
         if (let Some(wait) <- barrier) { wait() }
         if (let Some(completion) <- sealed) { a.deliver(completion) }
         retireScope(a)
-        if (a.terminal) { releaseTerminalReservation(a.resource) }
     }
 
-    private func releaseTerminalReservation(s: FileState): Unit {
+    /*
+     * Native close has settled and invoke has returned. Detach remaining
+     * adapter state before returning the binding slot and committing Closed.
+     */
+    private func finishTerminal(a: Admission, release: Completion): Unit {
+        let s = a.resource
+        let earlierProgramFailure = release.raised.isSome() || release.raisedError.isSome()
+        let (detached, outcome) = try {
+            s.adapter.getOrThrow().shutdown()
+            (true, release)
+        } catch (failure: Exception) {
+            (false, if (earlierProgramFailure) { release } else { Completion(0, raised: Some(failure)) })
+        } catch (failure: Error) {
+            (false, if (earlierProgramFailure) { release } else { Completion(0, raisedError: Some(failure)) })
+        }
         synchronized(gate) {
+            if (detached) {
+                s.adapter = None
+                s.detached = true
+                var i: Int64 = 0
+                while (i < bindings.size) {
+                    if (refEq(bindings[i], s)) { bindings.remove(at: i); break }
+                    i++
+                }
+            } else {
+                // The Close request has retired, but adapter control references are unproved.
+                faulted = true
+            }
+            a.published = true
+            a.sealed = None
+            s.closed = true
+            s.terminal = None
             s.reservedTerminal = None
             s.terminalCell = None
             s.closeOp = None
             s.abortOp = None
-            s.terminalDelivered = true
+            s.terminalStopView = None
+            a.deliver(outcome)
             gate.notifyAll()
         }
-    }
-
-    private func retireBinding(s: FileState): Unit {
-        synchronized(gate) { while (s.invoking != 0) { gate.wait() } }
-        s.adapter.getOrThrow().shutdown()
-        synchronized(gate) {
-            s.detached = true
-            var i: Int64 = 0
-            while (i < bindings.size) {
-                if (refEq(bindings[i], s)) { bindings.remove(at: i); break }
-                i++
-            }
-            gate.notifyAll()
-        }
+        retireScope(a)
     }
 
     func terminal(s: FileState, options: IOOptions, aborting: Bool, internalClose!: Bool = false): Operation<Unit> {
@@ -1182,13 +1369,6 @@ public class ProviderEngine {
         }
         if (let Some(entries) <- stopped) { a.stopNotifier.deliver(entries) }
         if (let Some(entries) <- escalated) { a.stopNotifier.deliver(entries) }
-    }
-
-    private func closeResult(a: Admission, release: Completion): Completion {
-        synchronized(gate) {
-            if (let Some(setupFailure) <- a.decided) { return setupFailure }
-            release.forClose(a.stops)
-        }
     }
 
     public func shutdown(): Unit {

@@ -78,7 +78,7 @@ flowchart LR
 | ID／规范来源 | 工作包 | 实现与现有断言 | 尚未闭合 |
 | --- | --- | --- | --- |
 | `BYTES-VIEW`：[Foundation §2](docs/oros/foundations.md#2-byteview) | `P1-01a` | `oros.bytes.ByteView` 的实现、测试和证据见上表 | 只覆盖视图，不代表 `BYTES-STORAGE` 或 `P1-01` 已完成 |
-| `BYTES-STORAGE`：[包边界 §1、§3.1](docs/oros/packages.md#31-存储文本与流) | `P1-01` | `core/src/bytes/byte_buffer.cj:ByteBuffer`（增长、压缩、前缀复用、`view`／`consume`／`clear`／`toArray`），`compare`、`indexOf`、`startsWith`、`endsWith` | 无关闭、游标或 reader／writer 状态；`E-P0-004` 覆盖公开行为。`ByteQueue`／`MemoryStream` 仍归 `oros.io` 待建 |
+| `BYTES-STORAGE`：[包边界 §3.1](docs/oros/packages.md#31-存储文本与流) | `P1-01` | `core/src/bytes/byte_buffer.cj`：增长、压缩、前缀复用、视图与快照。`examples/sync/src/storage_qualification.cj` 从公开入口施加实际堆上限 | `E-P0-004`；`E-P1-050` 独立验证 append／reserve 分配被拒后状态不变、原对象可用，视图和快照按契约保持。 |
 
 | `TIME-DOMAIN`：[Foundation §5](docs/oros/foundations.md#5-monotonicinstant)／Provider §3.6 | `P1-01`、`P1-05` | `core/src/time/clock.cj:ClockDomain/MonotonicInstant/Clock/WakeToken/SystemClock`；`IOOptions.deadline` 已改型；`examples/time` 断言跨域拒绝、Duration 与同域解码；`timer-quiet`、M31 保持 | 跨域 deadline 在 `start`／`terminal` 变更前拒绝；其他 SDK 的时钟源未验证 |
 | `PATH-LEXICAL`：[包边界 §1](docs/oros/packages.md#1-生产包职责与阶段) | `P1-01` | `core/src/path/path.cj:Path`：保留拼写、`join`、`parent`、`fileName`、`isAbsolute`、`normalize`、按拼写等值与哈希；含 NUL 拒绝 | `examples/path` 覆盖 22 行词法矩阵与 11 行 join；Linux 剖面（`/` 唯一分隔符）；不做文件系统或符号链接解析。见 [D-010](DECISIONS.md) |
@@ -89,13 +89,14 @@ flowchart LR
 | `CONC-PIPELINE`：[包边界 §1](docs/oros/packages.md#1-生产包职责与阶段) | `P1-02` | `core/src/concurrent/channel.cj:Channel`（硬容量、`trySend`、close 后先排空再 End）、`scope.cj:Limiter/Permit`（阻塞与 `tryAcquire`、锁内幂等归还） | 通用完成设施（Promise 类）未实现；阻塞等待中的 send／acquire 无内建停止通道，由调用方作用域组织 |
 | `SYNC-CAP`：[同步接口 §3–4](docs/oros-io/interfaces.md#3-基础能力接口) | `P1-03` | `core/src/io/contracts.cj`：`Reader`／`Writer`／`ByteWriter`／`Flusher`／`Seekable`／`Sized`／`Resizable`／`ReaderAt`／`WriterAt`／`BufferedRead`，`SeekFrom.Begin` 对齐规范，`IOErrorKind` 补齐 12 类与 `CopyException` | `examples/sync` 断言精确进度（含 `readToEnd` 的探测字节计数）、异常分类、截断后游标不动、越尾空视图与写端点溢出拒绝；标准 `Resource` 关闭顺序由既有 `BufferedWriter` 路径覆盖 |
 | `SYNC-MEM`：[同步接口 §5](docs/oros-io/interfaces.md#5-内存介质) | `P1-03` | `core/src/io/{memory_stream,bytes_reader,byte_queue}.cj`：独占 `MemoryStream`、共享视图 `BytesReader`、环形 `ByteQueue` | `E-P1-026` 覆盖零容量、首次增长、`takeBytes()` 后容量归零、`consume(0)` 无操作和 `clear()` 保留容量；`E-P1-027` 覆盖 O(1) exact-fit 转移：`MemoryStream` 的 `used == bytes.size`、`ByteQueue` 的 `head == 0 && count == storage.size` 时直接转移 backing array，其他布局整理复制；转移后可继续使用且容量归零。 |
+| `SYNC-VIEW-GROWTH`：[同步接口 §3.14、§5](docs/oros-io/interfaces.md) | `P1-03` | `examples/sync/src/storage_qualification.cj`：`storagePeekLifetime`、`storageGrowth`。`validate_packaging.sh` 分进程调用 control／capped 两模式 | `E-P1-050`：真实分配拒绝、同实例恢复、只在有效期内观测旧视图；默认消费不要求子进程或低内存配置。 |
 | `SYNC-WRAP`：[同步接口 §6](docs/oros-io/interfaces.md#6-缓冲与组合) | `P1-03` | `core/src/io/{buffered_reader,buffered_writer,reader_combinators}.cj`：通用 `BufferedReader<R>`／`BufferedWriter<W>`、`ChainReader<R>`／`LimitedReader<R>`；缓冲读取关闭前释放缓存，写缓冲保留部分进度／pending 后缀并检查定位边界，组合读取按 EOF 与限额推进且不接管下层所有权 | `consumer/src/sync_buffered_reader.cj`、`sync_buffered_writer.cj`、`sync_reader_combinators.cj` 的定向场景覆盖游标、seek/length、关闭失败、精确部分错误与重试、嵌套 flush 进度、EOF／异常推进、限额边界和输入引用快照 |
 | `SYNC-TOOLS`：[同步接口 §7–8](docs/oros-io/interfaces.md#7-整段工具函数) | `P1-03` | `core/src/io/tools.cj`：`readExact`／`writeAll`／`readToEnd`／`copy`，失败时携带已完成前缀与 `CopyException.pending` | `Utf8Reader`／`Utf8Writer` 见 `core/src/io/utf8*.cj`：严格解码、三种行结束符、按 rune 计数限额、`Faulted`、迭代器；`examples/sync` 的 `copy` 回归以 2 字节缓冲复制 5 字节，并经每次只接收 1 字节的目标 writer 验证内容与 5 次写入 |
 | `ASYNC-LEAF`：[异步接口 §2–5](docs/oros-io/async/interfaces.md#2-取消选项与操作结果) | `P1-04`、`P1-05`、`P1-10` | `Operation`、`ProviderEngine`、`AsyncFile/DirectFile`；`p2-*`、`three-observers`、M8、M10、M11、M31、M34；`composition.cj` 的 `InheritedStopOffer` 在公开停止前向活动权威提出停止 | `composition_test.cj` 将回调固定在子通知前，对直接祖先、已加入关闭和纯 no-drain 分别验证 claim；独立 Linux 文件路径见 `async-composition`。不以文件结果代替内存或完整 provider 资格 |
 | `ASYNC-COMPOSE`：[异步接口 §4、§6–8](docs/oros-io/async/interfaces.md#4-整段工具) | `P1-04` | 立即内存 `memory_readers.cj`／`memory_stream_io.cj`／`byte_queue_io.cj`；托管管道 `pipe.cj`／`pipe_state.cj`；整段工具、缓冲、组合读及严格 UTF-8，沿 D-012 继承时钟和停止上下文 | [P1-04 验收记录](PROGRESS.md#p1-04-验收记录)：`E-P1-048` 工厂负编译、`E-P1-049` 表示上限断言与整包独立签收；源码锚点 `3c81a711c3`。不合并到叶子文件 M1–M36 或原生流 P2-03 |
-| `TEST-SUPPORT`：[包边界 §3.3](docs/oros/packages.md#33-官方复用与测试) | `P1-03` | `core/src/testing/{scripted,manual_clock}.cj`：`ScriptedReader`（短读、精确失败前缀、数据优先的错误顺序）、`ScriptedWriter`（逐调用上限与失败点）、`ManualClock`（假时钟同时驱动 now 与到期） | 晚完成与退役注入仍由消费包的原生探针覆盖；生产包均不依赖本包 |
+| `TEST-SUPPORT`：[包边界 §3.3](docs/oros/packages.md#33-官方复用与测试) | `P1-03` | `core/src/testing/{scripted,manual_clock,scripted_retirement}.cj`：短传输、精确失败前缀、假时钟、托管晚完成与原权威退役 | `E-P1-051`：`examples/testing` 经真实 `ProviderEngine` 区分停止、封存、退役与作用域退出。Async／Direct 同槽 `Busy(0)` 不派发，封存前缀受接纳容量约束；委托前原 `Exception`／`Error` 不丢失，精确额度可复用。测试包不承担原生 provider 的退出及回收义务。 |
 | `NIO-HOST`：[Provider §12–13](docs/oros/provider.md#12-合规检查表) | `P1-05`、`P1-07`–`P1-10` | `ProviderEngine`、`ProviderBinding/Host`、`Admission`、`LinuxBinding`；公开消费、三个负编译诊断、M12–M36 对应断言 | 原子合规核对；跨包时钟、能力声明／记录完整性、测试控制可见性；已核对缺口见 [PROGRESS.md](PROGRESS.md) |
-| `NIO-NOTIFY`：[Native §4–9、NE01–15](docs/oros/native-io.md#10-规范轨迹) | `P1-06`、`P1-10` | `ol_native.c` POSIX worker、loopback 与各队列；M5–M7、M19、M24；M6 数据通道、重复 deferred 判据及断连收拢分别见 `E-P2-019`／`E-P2-020` | `nm-m6-notify` 用 `nmSettle` 保留 `deferred>=2` 门控并记录 `deferred=2`；断连用 probe 条件栅栏证明停接纳、绑定退役与 `joined=1`。M6 场景不替代其余 Native I/O 资格 |
+| `NIO-NOTIFY`：[Native §4–9、NE01–15](docs/oros/native-io.md#10-规范轨迹) | `P1-06`、`P1-10` | `ol_native.c` POSIX worker、loopback 与各队列；M5–M7、M19、M24；M6 数据通道与断连收拢见 `E-P2-019`／`E-P2-020` | `nm-m6-notify` 断言记录仍交付，日志保留实际 `deferred` 值；断连用 probe 条件栅栏证明停接纳、绑定退役与 `joined=1`。M6 场景不替代其余 Native I/O 资格 |
 | `NIO-FILE`：[Native §12](docs/oros/native-io.md#12-最小验证方案) | `P1-07`–`P1-10` | `LinuxEngine.openExisting` 和叶子文件读、写、定位、查询、关闭；`matrix.py` 指向 M1–M36 断言 | Posix Linux 原型；I1–I7 和完整接入逐项对照；未批准 libuv、其他 SDK、平台或 stream |
 | `FS-SURFACE`：[包边界 §1](docs/oros/packages.md#1-生产包职责与阶段) | `P1-11` | 设计见 [fs.md](docs/oros/fs.md)：`oros.fs` 只提供 `oros.io` 能力的文件系统实现，目录／真路径／`FileInfo`／临时资源直接用 `std.fs`；实现见 `core/src/fs/fs.cj` 与 `linux/src/fs_backend.cj` | 六项义务均有证据：`FS-PURE`／`FS-ABSENT`／`FS-OPEN` 拒绝半边见 `E-P1-022`（`examples/fs`），`FS-OPEN` 成功半边／`FS-PROGRESS`／`FS-SHARE`／`FS-CLOSE` 见 `E-P1-023`（`consumer/src/fs_matrix.cj`）；唯一已获资格后端只支持 `ReadWrite` 打开已存在文件；watch/mmap/锁明确不在范围 |
 
@@ -107,14 +108,105 @@ flowchart LR
 | --- | --- | --- |
 | `TOOLS-VALUE` | `P2-01` | binary、text.fmt、text.parse、collection、iter、algorithm、env；外部消费与评审修复见 `E-P2-001`／`E-P2-035`；collection 仅在出现明确收益需求时建设 |
 | `TOOLS-DATA` | `P2-02` | encoding、serialization、json、cli；外部消费与评审修复见 `E-P2-002`／`E-P2-035`；serialization.deriving、cli.deriving 单列可选构建 |
-| `TOOLS-STREAM` | `P2-03` | TCP／OS pipe 底层资格，含写失败量、读退役、半关闭和退出；不是公开 net 发布。**宿主面**（`E-P2-003`）、native 读写（`E-P2-004`）、托管适配器（`E-P2-005`）、R1 完成时序（`E-P2-006`）、R2 混合装配（`E-P2-007`）、真实 TCP（`E-P2-008`）、OS pipe（`E-P2-009`）、通知硬故障收尾（`E-P2-010`）、RST 读分类（`E-P2-011`）、native 退出事件序列（`E-P2-013`）、后到原因交付（`E-P2-014`）均有证据；`E-P2-018` 门控 TCP 子视图与 post-send `Cancelled(k)`，`E-P2-021` 门控预取消／Busy `SR-HALF-STOP`，`E-P2-022` 门控无请求读关注／syscall 差为零及两代精确长度，`E-P2-023` 门控 Linux TCP／OS pipe 已消费前缀取消与 ack 前后目标区哨兵，`E-P2-024` 门控旧 key／同 key 异指针／同 native 指针重放期间后代读不变，`E-P2-025` 门控时钟登记失败后同原错误身份、fd 单次释放及重复关闭安全，`E-P2-026` 门控终结结果储备拒绝在 attach 前发生及终结使用已准备结果，`E-P2-027` 门控 timer 注册抛出 `Exception`／`Error` 时原身份与 provider `forbidsDrain=true`，`E-P2-028` 实现每绑定终结序号余量，`E-P2-029` 门控 draining scope 的拒绝、Close 禁 drain 与单次退役，并验证预启动 worker 回滚和无快照 shutdown，`E-P2-030` 门控 test-only 非空零写分类与真实 TCP `EAGAIN → RST` 后 `Other`／零进度，`E-P2-031` 门控共享宿主 terminal shutdown 储备拒绝，`E-P2-032` 门控真实 `LinuxCombined` File／Stream 混合关闭，`E-P2-034` 门控 32 个逐代 I1–I4 trace 事件及复制字节／迭代数，`E-P2-036` 门控近 `Int64.Max` 终结序号及登记 Error 清理，`E-P2-037` 门控 `SR-COPY` authority return→public completion 边界；该组也覆盖 `P1-10` 文件资源 M20 两个 shutdown 窗口，但不计为 TCP／OS pipe 资格。`SR-CLOSE-RESERVE`／`SR-COPY` 矩阵均为 `pass`；P2-03 仍未签收，剩余 stream 义务见 [`provider-resource-kinds.md`](docs/oros/provider-resource-kinds.md)。 |
-| `TOOLS-PROCESS` | `P2-04` | process，区分 exit、EOF、限额、取消、释放和回收 |
-| `TOOLS-TERM` | `P2-05` | term 可选；工具链端到端独立消费与失败验收 |
-| `APP-NET` | `P3-01` | net（DNS、TCP、UDP）、url、http；纯 HTTP 与可选 TLS 链接分验。**`url` 的解析与渲染已实现**（`E-P3-003`，`core/src/url/url.cj`，`examples/url`）；相对解析、规范化、`net` 与 `http` 未做 |
+| `TOOLS-STREAM` | `P2-03` | `E-P2-059` 签收指定 Linux x86_64 Daily 正常静态 provider 的 TCP／OS pipe。`E-P2-018` 分别门控 TCP 哨兵子视图和 post-send `Cancelled(k)`，`E-P2-021`–`025` 分开半关闭、读退役、旧代完成与关闭。其余 `SR-*` 条款和范围见 [`provider-resource-kinds.md`](docs/oros/provider-resource-kinds.md)；不代证公开网络、进程或发布资格。 |
+| `TOOLS-PROCESS` | `P2-04` | process，区分 exit、EOF、限额、取消、释放和回收；见 [`PROC-*`](#p2-04-进程管线义务) |
+| `TOOLS-TERM` | `P2-05` | [八项工具链义务](#p2-05-工具链应用义务)已按 `E-P2-089` 独立签收；`term` 未选。 |
+| `APP-NET` | `P3-01` | `E-P3-030` 整包技术签收。`E-P3-012`–`025` 验 TCP／UDP、明文 HTTP、显式解析及 URL；`026`–`030` 验端点 pin、取消／退役、交付前停止、登记回滚及通知故障。与文件矩阵分开。 |
 | `APP-CONFIG` | `P3-02` | csv、toml、config、log；纯库实现与来源顺序复核见 `E-P3-002`／`E-P3-004`；文件／异步 sink、config.deriving 单列可选未实现 |
-| `APP-EXIT` | `P3-03` | 外部应用，显式配置合并、网络过程和失败 |
+| `APP-EXIT` | `P3-03` | [配置与网络应用义务](#p3-03-配置与网络应用义务)已按 `E-P3-031` 独立签收；11 个 OS 退出、独立对端和最终制品摘要共同取证。 |
 | `EXT-PLATFORM` | `P4-01` | os、crypto、tls、compress、archive、regex；确认 provider、ABI、许可、无降级 |
 | `EXT-VALUES` | `P4-01` | random、uuid、semver、hash、numeric、glob；不得把普通随机用作安全生成 |
 | `EXT-RESOURCES` | `P4-01` | cache、pool、db、metrics；驱动和导出器按独立制品验收 |
 
 `P4-01` 先为已选条目登记子工作包和使用场景；未选择者不是已交付。完整项目交付以约定范围内所有工作包独立通过为准。
+
+## P2-05 工具链应用义务
+
+依据：[独立应用出口](IMPLEMENTATION_PLAN.md#p2-05-与-p3-03独立应用出口)。在同一正常静态应用上取得下列证据；`consumer/process_tool_interop.py` 从应用外观测。此表登记验收条件，不以用例存在表示通过。
+
+| ID | 必须可区分的应用事实 |
+| --- | --- |
+| `TERM-FILE` | 真实文件恰好到字节上限时成功，多一字节记录实际探测量并退出 2；打开失败、参数拒绝分别识别，不启动任一阶段。 |
+| `TERM-JSON` | 文件未超限时分别检验非法 JSON、结构深度上限和错误的顶层类型；源文本含转义时子进程收到解码后的准确字节。输入拒绝均为 2，且无子进程启动。 |
+| `TERM-ARGV` | 两段使用绝对路径；第一段独立记录字面 `-F`、`--` 和完整筛选值，空格与 shell 元字符不改变参数边界。 |
+| `TERM-CAPTURE` | stdout 和合并的 stderr 分别检查保留前缀、实际观察字节数、溢出及终态。超过限额继续排空，阶段向量独立于输出限额。 |
+| `TERM-STATUS` | 操作系统收取真实退出码；普通成功 0，只有溢出 5，非零退出或信号 4，运行期 I/O／启动／回收错误 3。相同时出现的各故障与已取得的真实阶段结果均保留，优先级 `3 > 4 > 5`。 |
+| `TERM-OBSERVE` | 同一捕获的两位观察者均登记后仅取消一位；它收到 `Cancelled(0)` 时真实子进程仍活，另一位取得放行后产生的字节和退出向量。 |
+| `TERM-REAP` | 区分捕获结果发布、每个成功启动 PID 的实际 `waitpid` 消费、引擎停机与应用退出；不以 PID 消失、日志 `reaped` 或启动失败本身代替回收。 |
+| `TERM-PACK` | 外部包用正常归档显式选用 file／stream／process；核对这三者的链接、网络／TLS／测试钩子缺席，并将应用 ELF、锁、输入和实跑日志绑定到同一发布凭据。 |
+
+`E-P2-089`：`examples/process_tool/src/{input,cli,pipeline}.cj` 负责读取、解析、启动、观察和退出。`consumer/process_tool_interop.py` 及两个独立 C 夹具按每次启动、字节、原始写入与 `waitpid` 返回值核验上述分支。`validate_packaging.sh` 检查本应用 ELF 的 `ol_file_open`、`ol_stream_from_fd`、`ol_proc_new` 及未选配符号；`process-tool-interop.log` 和摘要绑定的 ELF／锁为证据入口。
+
+`TERM-STATUS` 的回收失败另见 `E-P2-090`：同一生产 ELF 在两段 exit 均已封存后遭遇原始 `waitpid` 的内核 `ECHILD`，仍交付已取得的阶段向量，但停机失败、OS 退出码为 3。这条隔离负例不借用 `PROC-REAP-FAULT` 的库层结果。
+
+## P3-03 配置与网络应用义务
+
+[设计出口](IMPLEMENTATION_PLAN.md#p2-05-与-p3-03独立应用出口)限于两段显式 TOML、数值 IP 和明文 HTTP/1.1；两组配置均不取机器环境。
+
+| ID | 必须可区分的应用事实 |
+| --- | --- |
+| `APP-SOURCES` | 交换同两份来源时，分别核对 origin 和 target 的获胜来源。两个独立 listener 均已就绪；胜者只接纳一次，另一方零接纳；请求行与 `Host` 按实际接收字节核对。 |
+| `APP-PREFLIGHT` | 非法配置与未选配的合法 `https` 分别拒绝，诊断能区分；两者均零拨号尝试、零实际接纳。配置诊断不泄露无关键值或请求密钥。 |
+| `APP-BODY` | 固定长度和分块响应分别测试 65536 与 65537 个解码字节。成功输出逐字节相符；超限不输出第 65537 字节，不能把 chunk framing 当作正文。 |
+| `APP-TRUNCATED` | 对端声明更长正文、发送已知非空前缀后 FIN；应用保留该前缀和累计 `bodyBytesRead`，最后的非空读为 `UnexpectedEof(0)`。不把前一次成功量抄进本次错误。 |
+| `APP-CLOSE` | 分别观察响应归还、客户端及网络宿主关闭、对端真实连接结束和操作系统收取应用退出状态；清理不覆盖原协议失败。 |
+| `APP-PACK` | `examples/config_http` 通过公共 `oros.toml`、`oros.config`、`oros.http` 和数值 TCP／stream 接入。其显式 Linux 根模块也带文件符号；不依赖 TLS、系统解析或进程装配，不能据共享网络对象声称此应用取得 UDP 资格。 |
+
+实现与断言：`settingsFrom` 选出两个键各自的来源并在拨号前校验；`CountingDialer.connect` 对实际委托计数。`streamBody` 以 4096 字节缓冲读解码正文，到限后再读一个字节；`withCleanup` 分别记录响应、客户端和两个引擎的归还结果。`consumer/config_http_interop.py` 对照两处真实 accept、请求行和 Host，按字节比较 stdout；`consumer/native/config_http_connect.c` 透传真实 connect，阻止 OS 提前退出代替应用释放。终版定向 11 个 OS 状态见 `config-http-interop.log`：合法完整分块的超限和大块尚在发送的超限分开验证，后者能击穿旧版仅因块头超过 1 GiB 就报错的行为。
+
+## P2-04 进程管线义务
+
+适用目标：Linux x86_64 POSIX、指定 Daily、显式静态 `oros.process` 后端。设计路径见 [P2-04](IMPLEMENTATION_PLAN.md#p2-04linux-进程管线设计)，规范见 [Native I/O §8–10](docs/oros/native-io.md#8-各资源映射) 和[包边界](docs/oros/packages.md#1-生产包职责与阶段)。以下列验收断言，实测证据另记。并发用门闩、独立真实 fd／PID 记录或 `ManualClock` 固定因果，不靠 sleep。
+
+| ID | 契约义务 | 判别断言 |
+| --- | --- | --- |
+| `PROC-ARGS` | 文字参数快照，绝对路径；完整验证 C 字符串边界、空缺省环境，不搜 `PATH` 或调用 shell | 子进程长度帧核对 `argv[0]`、空参数、UTF-8 和元字符、显式空变量与缺项、默认空环境。分别在 `ProcessCommand` 构造后改源参数数组、管线快照后且启动前替换原阶段数组，两者都不改变子输入。空阶段、相对路径、空 `argv[0]`、空环境名、环境名含 `=` 均拒绝；NUL 分别放入路径、`argv[0]`、夹具中每个后续参数位置、环境名和环境值。每个负例均拒绝且零 `pipe2`、零 spawn。缺失路径报所属阶段和 `ENOENT`；实际程序退出 127 仍得 `Exited(127)`。 |
+| `PROC-ADMIT` | 子进程、会话、启动记录及字节、退出／回收记录的整体接纳；启动不等前段完成 | 分别钉住所占预算再申请，断言 `Busy(0)`、零 `pipe2`／spawn、未残留扣账；单次启动包太大为 `LimitExceeded(0)`。管线第一段确实写满数据 pipe、尚未退出时仍启动下一段并完整接收；失败尝试不消耗其他管线名额。 |
+| `PROC-ADMIT-IO` | 私有宿主给已接纳的每次会话三个普通方向；终结不抢普通 credit | `N=1`：绑定槽、普通 credit、native 字节各独立减到比 `3`／`3`／`3 × B` 少一，或令 `chunkBytes` 超最小方向 payload 一字节，构造必须拒绝且零 spawn；在精确容量下以真实门闩固定 stdin 大于 pipe 容量且两路输出都产生背压，最终核对数据，不能出现额度 `Busy`。固定同方向首个请求未退役，手工视图的第二请求拒绝、捕获不会再发第二请求。`N=2`：其余预算充足，两个手工会话各占满三个方向仍并进，第三会话因会话额度零 spawn。普通额度满时控制释放仍入场。 |
+| `PROC-ATTACH` | fd 只在单端成功时转移，子端阻塞；回滚不交部分视图 | 用原本打开且无 CLOEXEC 的额外 fd 与关闭的父侧标准端验证子侧只继承新 0／1／2、子端阻塞、父端非阻塞；成功管线无多余父写端延迟 EOF。分别注入视图构造失败、附接后未提交失败、成功转移一端后另一端失败，以及下游 spawn 失败。未提交 fd 由装配者持有且 flags 恢复，已提交 fd 由 provider 退役；原错误不被覆盖、无部分句柄。立即重用数值 fd 验证不会误关，同一已启动 PID 最终只回收一次。 |
+| `PROC-ATTACH-STOP` | 停接纳与最终提交同门；只处理已 claim 的 spawn | 两轮分别停在最终提交前和提交后、调用返回前：停机先胜得 `Closed(0)` 且无句柄、预启动任务不进 I/O；提交先胜给完整句柄（随后可被关闭）。另固定 claim 后、PID 未登记前让停机先胜，成功 spawn 的 PID 仍收拢且未 claim 的下一段零 spawn。先锁存启动或接管原错的变体不得改报 `Closed`。回滚返回前断言局部 fd 已退役、预启动任务已退出、结果槽撤销、活跃字节与会话控制引用已归还；受管子进程仍可运行，最终另证回收。 |
+| `PROC-EXIT` · NE11 | exit、两路真实 EOF、本地释放和实际回收是不同事件 | 后代分别持有 stdout 或 stderr 时，可先观察原子进程 exit，该读仍待决；反向固定两路真实 EOF，而子进程由独立门闩证明仍活。分别记录 EOF、端点释放、exit、reap。`Exited` 和 `Signalled` 都按各段输入顺序，互不覆盖。 |
+| `PROC-STOP` · NE11、NE13 | 每次观察有独立停止，丢弃句柄不转移所有权 | exit、reap、capture 各以同一结果上的两个等待者作独立取消和 `ManualClock` 到期轮次。停止者返回 `Cancelled(0)` 或 `TimedOut(0)`，另一位获真实结果；取消、到期和丢弃观察时不出现关流、终止信号、回收者迁移，子进程仍写后发 marker。跨时钟域的 deadline 在改变状态前拒绝；迟到停止不改已发布结果。 |
+| `PROC-REAP` · NE13、NE14 | 逐 PID 独占观察和消费；纯观察不回收；PID 名额及记录分别归还 | 在 A 的 `waitid` 与 `waitpid` 之间停住，A 的 exit 已可见、`isReaped=false`、两次 `shutdown` 未返回。B 的 exit／reap 在此窗仍可前进；引擎外子进程仍由其所有者回收。另钉住实际 `waitpid` 后而退出／回收记录未 ack，只有 PID 名额可先归还，旧记录不能复用或覆盖；保留真实 join／ack 顺序，检查每受管 PID 恰一次成功消费。 |
+| `PROC-REAP-FAULT` · NE13、NE14 | 不支持自动回收；所有权故障不伪造 exit 或 reap | 在隔离进程分别设置 `SIG_IGN`、`SA_NOCLDWAIT`，均拒绝且零 spawn。再分别在可靠 exit 前与封存后制造 `ECHILD`，断言前者 `waitExit` 交付原错、后者仍返回原 exit；两轮 `waitReaped` 均失败、`isReaped=false`、无重试或名额复用。另挡住健康 PID 的 `waitpid`：故障已记录仍不能返回 `shutdown`；该 PID 实际回收且本地屏障完成后，重复停机才交付同一故障。 |
+| `PROC-CAPTURE` | 三路和每段结果独立；前缀限额不截断数据排空 | 测精确上限、超一字节、零／空、零／非空；计数在表示边界饱和而仍排空，实际 I/O 部分量不变。三段管线的中间段实际填满 stderr 后退出非零，前后段也写 stderr marker，末段退出 0；核对合并管道的精确字节（用门闩固定写序）、末段 stdout 以及按阶段的退出向量。三端本地退役并取到各段 exit 后即使 reap 被门控也能取捕获结果。 |
+| `PROC-CAPTURE-FAULT` | 一端失败不吞其他路终态、原错误或真实退出 | 两轮分别注入带实量的终态读错、stdin 部分写后 `EPIPE`。核对同次 I/O 前缀只累计一次、失败端真实释放且不是 EOF、原错误与释放错误可区分、另一路继续完整排空。让另一输出超限及某段非零退出／信号，断言同一捕获结果同时保留各项，而不是只抛一次总异常。 |
+| `PROC-CAPTURE-BUDGET` | 单次输出、stdin 快照和活跃捕获字节分别计费，随真实寿命归还 | 活跃额度低于 `2 × chunkBytes` 拒绝构造；`stdoutBytes + stderrBytes == limits.totalBytes` 且 stdin 非空须成功；`limits.totalBytes` 更大也只按各路容量预留。三个预算分别超一字节，单调用确定超限得 `LimitExceeded(0)`；同一请求可单独接纳，但第一捕获暂占额度、仍有会话与 PID 名额时，第二调用得 `Busy(0)`；拒绝均零 spawn。总额度恰好容纳两笔时，两已接纳捕获同时收满前缀，不能中途追加扣账或因额度失败。最后一笔借用未退役时仍占额度；退役后保留已发布结果也能接纳下一次。部分分配失败保留原错、无残留额度；快照后改输入不改变 stdin。 |
+| `PROC-SHUTDOWN` · NE11、NE13、NE14 | 撤销本地流不依赖后代 EOF；显式停机与通知硬故障共用屏障 | 手工子进程只在 stdin EOF 后退出，证实父写端释放先于 exit／reap。捕获时后代持续持写端，直接子进程已实际回收且未放行后代，仍能发布无伪造 EOF 的结果；分别钉住其捕获任务尚未退出、任务已退役但引擎最后控制引用未归还，两个停机调用均仍等待。放行后验证任务退出、结果移交、字节及引用归还都早于返回，已发布结果仍可读。另在同一私有宿主的另一会话注入真实通知硬故障，让采用默认且不屏蔽 `SIGPIPE` 的子进程在父读端释放后写；核对真实 `Signalled(SIGPIPE)`、准确前缀、无主动发信号。保持其 `waitid` 已出而 `waitpid` 未执行（见 `PROC-REAP`），断言 `isReaped=false` 且两次停机不交付故障；放行后核对健康 PID 恰一次实际回收、`isReaped=true` 及两侧退出确认，再返回同一原故障。外部流宿主与另一进程引擎仍能工作。 |
+| `PROC-PACK` | 纯 `oros.process` 不拉原生归档；Linux 装配显式且不依赖 `oros.net` | 无归档独立项目实际构造和校验 `ProcessCommand` 并核对链接；正常静态选配运行多段管线及两路输出；选配漏 archive 以 process 原生符号的预期链接诊断失败。确认选配依赖闭包不含 `oros.net`；审核生产 archive 成员、最终 ELF 符号／依赖及公开 Cangjie 制品，均无测试探针。 |
+
+**修前基线。** `E-P2-060／061` 定位单端接管与 fd 复用边界；其中早期诊断仍让停止先胜的手工／捕获获得句柄，首 PID 待登记时停接纳也未阻止下一段启动。局部 `openPipeline` 返回不等于最终提交。
+
+定向修后证据（非整包签收）：`E-P2-062` 关闭旧派送超时；`E-P2-063` 为生产静态双段冒烟；`E-P2-064` 覆盖六方向同时占满、满载控制释放、部分 stdin 后 `EPIPE` 和三段 stderr 实际背压；`E-P2-065` 为独立子进程参数与环境长度帧，以及逐入口零 `pipe2`／spawn。各组对应独立冻结清单，不把它们合并为同源码 Daily。
+
+`E-P2-066` 独立验证捕获计数饱和与单次失败进度。`E-P2-067` 在 `LinuxProcessEngine.commitSession` 两侧设门闩，以 `consumer/src/process_commit.cj` 实测五个胜序（含早于停止的原错），原子进程由独立文件锁保持存活，区分退还本地控制与确认回收。该组关闭托管最终提交缺口，不是 `PROC-ATTACH-STOP` 的 native 首 PID 交接证据。
+
+`E-P2-068` 把 native 首 PID 交接与托管最终提交纳入同一矩阵行；`069`、`070` 区分真实 `SIGPIPE`、通知原错及两位停机者的回收屏障。`E-P2-071` 覆盖 `N=1` 三根真实满管、精确输入输出及回滚后立即复用三端 fd；未将定向运行算作完整 Daily。
+
+`E-P2-072`：`linux/native/ol_process.c` 的 PID 名额和记录预留分别归还；`consumer/native/process_probe.c` 的 `record_credit` 固定 PID 空闲但队列仍占满的窗口。`PROC-ADMIT` 与 `PROC-REAP` 都要求实际的拒绝／消费／重新接纳事件。`PROC-PACK` 用独立的 `validate_packaging.sh`，正向 `process_policy`／`process`、缺归档、缺 `ol_process.o` 和不可见的资格函数四路分别判读；Daily 矩阵本身不授予制品资格。
+
+`E-P2-073`：`core/src/process/capture.cj` 的 `feedInputInto`、`laneEndAfter`、`mergedRelease` 及其包内定向用例分别保留拒绝身份、EOF／停止先后和真实释放原因；`process-capture-progress`、`process-capture-fault` 另校验真实管线的前缀、独立释放和子进程状态。两类证据同时进入 `PROC-CAPTURE-FAULT`。
+
+`E-P2-074`：`PreparedProcessCapture.awaitStreams` 在取得结算权前验证已经激活。`process-commit-stop` 以同一预启动载体先拒绝、后真实传输与回收，防止一次过早等待使后续收拢失效。
+
+`E-P2-075`：`LinuxProcessEngine.stopDrivers` 在 native 关闭派送且 dispatcher 已退出后、销毁句柄前消费最后一个进程桥错误。`process-fault-sigpipe` 的 `processFinalWakeFailure` 独立观察真实对端关闭与原生 `EPIPE`，不以 stream 故障或测试注入的错误码代证。
+
+`E-P2-077/078`：`process-observers` 以手动时钟先观测三位等待者实际登记；`process-wait` 在退出封存前后分别消费真实 PID。`LinuxProcessEngine.retire` 在等待任一捕获任务前先通知全部已释放会话，`process-inherited-shutdown` 用仍持锁的第一位原进程检验后一位捕获的独立发布；`Operation.await` 与 `stream-half-compete` 检验同一已完成操作的错误对象只物化一次。
+
+`E-P2-079/080`：`process-exit-windows` 在每个输出已读出 `H` 后分别用真实 fd 的 `EAGAIN` 或 EOF 判定次序；不以退出或 `isClosed` 推断 EOF。`process-retirement` 验证 `ol_proc_new` 的部分回滚、`ol_proc_claim_stage` 的同锁仲裁、`ol_proc_plan_free` 对 manager 的最后一次唤醒和 `pthread_sigmask` 原始返回值。`process-inheritance` 在 exec 后读取实际信号处置和掩码，生产归档独立再跑两种 fd 布局。
+
+### 当前实现与验收入口
+
+以下是审阅索引，不把定向 `pass` 升为整包签收。托管引擎在 [`oros_linux`](linux/src/process.cj)，由消费方的 `orosProcess=enabled` 编译条件显式选择；原生 `ol_proc_*` 在 [`linux/native/ol_process.c`](linux/native/ol_process.c)。运行行名即 `scenarios.tsv` 和同名日志的检索键。
+
+| 义务 | 负责实现 | 能区分的观察与入口 |
+| --- | --- | --- |
+| `PROC-ARGS` | `ProcessCommand` 构造、`validateStages`／`ProcessLaunchVectors`、`ol_proc_stage_set` | `process-argument-boundaries` 对每个非法位置分别检查拒绝、零 `pipe2` 和零 spawn；独立 child 返回长度帧。见 `E-P2-065`。 |
+| `PROC-ADMIT`／`PROC-ADMIT-IO` | `admit`、`findPipelineSlot`、`ol_proc_plan_new`、`ol_proc_release_records_locked`；构造时按三个方向配置私有 `ProviderEngine` | `process-native` 分别占住启动字节、PID 名额、事件记录；链接器拦截实际 `free`，区分清指针和释放三个原始分配，在首 PID 存活时复用未启动尾段槽。`process-single-session` 同一三端背压，`process-six-lanes` 两真实会话六方向满额且控制可入场。`E-P2-064`、`071`、`072`、`082`。 |
+| `PROC-ATTACH`／`PROC-ATTACH-STOP` | `openPipeline`／`adoptTracked`、`commitSession`／`finishSetup`；`ol_proc_stage_actions`、`ol_proc_claim_stage`、`ol_proc_take_fd` | `process-inheritance` 查子 fd 与 flags；`process-attach-rollback` 和 `process-commit-stop` 查原错、fd 号重用、接纳双方胜序；`process-native` 查首子已启动而下段零启动。`E-P2-060`、`067`、`068`、`071`、`074`。 |
+| `PROC-EXIT`／`PROC-STOP` | [`LinuxProcessChild`、`ProcessObservation.awaitObserver`](linux/src/process_observation.cj)；`deliver` 分开发布 exit 和 reap | `process-exit-windows` 独立扣住 stdout、stderr，覆盖先 exit 和先 EOF；`process-observers` 对三个等待入口分别拒绝外域、取消一位、使一位到期、向最后一位交付原结果。`E-P2-077`、`079`。 |
+| `PROC-REAP`／`PROC-REAP-FAULT` | `ol_proc_wait_policy_ok`、`ol_proc_wait_child`、`ol_proc_slot_finish` 与 `ol_proc_take`；`LinuxProcessChild.loseWait` 和 `ProcessWaitCause` | `process-wait`／`process-observers` 区分 exit 封存前后真实 `ECHILD` 与原 PID 已回收；`process-wait-fence` 扣住另一健康 PID 的 `waitpid`，归还前两位停机者都不返回，归还后取同一原错。`E-P2-078`、`081`。 |
+| `PROC-CAPTURE`／`PROC-CAPTURE-FAULT` | [`pumpInput`／`pumpOutput`、`PreparedProcessCapture.awaitStreams`](core/src/process/capture.cj) 与 `completeCapture` | `process-capture-progress`、`process-capture-fault`、`process-literal` 加包内数值边界用例，分别核对三段 stderr、原部分错误、独立释放、前缀与真实退出。捕获先于实际 reap 另验。`E-P2-064`、`066`、`073`。 |
+| `PROC-CAPTURE-BUDGET` | `ProcessCaptureLimits`、`capturePipeline` 预留、`admit`、`releaseSession` | `process-capture-budget` 与 `process-close-ownership` 核对实际容量、活动会话阻塞、新旧结果独立、分配失败后同额度可复用。`E-P2-069`、`071`、`073`。 |
+| `PROC-SHUTDOWN` | `fence`、`retire`、`stopDrivers`；`ol_proc_end_dispatch`、`ol_proc_take_fault` 和 native join | `process-inherited-shutdown` 分开结果、任务退出、控制引用；`process-stream-fault`／`process-fault-sigpipe` 分开两条桥的原 errno、健康子回收与外部宿主隔离。`E-P2-069`、`070`、`075`。 |
+| `PROC-PACK` | [`linux/build_native.sh`](linux/build_native.sh) 分归档成员；[`validate_packaging.sh`](validate_packaging.sh) 检查最终链接与编译诊断 | **通过（`E-P2-087`）**：纯策略、显式静态选配、缺 archive／成员、未选配隔离分别验证。正常 `.cjo` 不可构造探针或调用资格工厂；正常 archive 与 file／process ELF 无测试控制定义或引用。 |

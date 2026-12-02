@@ -66,6 +66,45 @@ static void *stop_engine(void *opaque)
     return NULL;
 }
 
+static int queued_exit(void)
+{
+    int pair[2];
+    void *engine = ol_test_stream_engine_new(1);
+    if (engine == NULL || socketpair(AF_UNIX, SOCK_STREAM, 0, pair) != 0) {
+        return 2;
+    }
+    void *endpoint = ol_stream_from_fd(engine, pair[0], NULL);
+    void *request = ol_stream_request_new(endpoint, OL_SOP_WRITE, 1, 80);
+    if (request == NULL) { return 2; }
+    ol_stream_request_buffer(request)[0] = 'q';
+    if (ol_stream_submit(engine, request) != 0 || ol_test_stream_wait_queue(engine, 1, 0, 3000) != 1 ||
+        ol_test_stream_lifecycle_barrier_arm(engine, OL_TEST_STREAM_JOIN_WAITING_RECORD) != 0) {
+        return 2;
+    }
+    void *exit_control = ol_stream_engine_request_shutdown(engine);
+    if (ol_test_exit_barrier_wait(engine, 3000) != 1 || ol_stream_engine_ready_to_release(engine) != 0 ||
+        ol_stream_exit_stage(engine) != OL_STREAM_EXIT_RUNNING || ol_stream_exit_outcome(exit_control) != 0 ||
+        ol_stream_ack_exit(engine) != -EBUSY) {
+        return 2;
+    }
+    void *record = ol_stream_take_dispatch(engine);
+    if (record != request || ol_stream_request_count(record) != 1 ||
+        ol_stream_request_status(record) != 0 || ol_stream_quiescent(engine) != 0) {
+        return 2;
+    }
+    ol_stream_ack(engine, record);
+    ol_stream_request_free(record);
+    char got;
+    if (ol_stream_release(endpoint) != 0 || read(pair[1], &got, 1) != 1 || got != 'q' ||
+        ol_test_exit_barrier_resume(engine) != 0 || ol_stream_engine_free(engine) != 0) {
+        return 2;
+    }
+    close(pair[0]);
+    close(pair[1]);
+    puts("queued exit pending=1 early-ack=busy record=80,q destroyable=1");
+    return 0;
+}
+
 int main(void)
 {
     int sv[2];
@@ -85,14 +124,18 @@ int main(void)
 
     setvbuf(stdout, NULL, _IOLBF, 0);
     ol_stream_trace_set(3);
+    if (queued_exit() != 0) {
+        fputs("FAIL join bypassed an unconsumed original record\n", stderr);
+        return 2;
+    }
 
     if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0) {
         perror("socketpair");
         return 2;
     }
-    engine = ol_stream_engine_new();
+    engine = ol_test_stream_engine_new(4);
     check(engine != NULL, "engine started");
-    stream = ol_stream_from_fd(engine, sv[0]);
+    stream = ol_stream_from_fd(engine, sv[0], NULL);
     check(stream != NULL, "endpoint adopted");
 
     /* --- Before any work: running, not quiescent, not joined. --------------- */
@@ -187,12 +230,18 @@ int main(void)
 
     /* --- Destroyable confirmation, and only then release. ----------------- */
     check(ol_stream_release(stream) == 0, "endpoint released after the join");
-    int destroyable_ready = ol_stream_engine_ready_to_release(engine) == 1;
+    int destroyable_ready = ol_test_stream_ack_exit_and_wait(engine) == 0 &&
+        ol_stream_engine_ready_to_release(engine) == 1;
     check(destroyable_ready, "destroyable confirmation is granted");
     int destroyable_stage = ol_stream_exit_stage(engine) == OL_STREAM_EXIT_DESTROYABLE;
     check(destroyable_stage, "stage advanced to DESTROYABLE");
     destroyable_count = destroyable_ready && destroyable_stage;
     check(ol_stream_engine_release(engine) == 0, "release freed the engine after the confirmation");
+    if (ol_stream_engine_destroy(engine) != 0) {
+        fputs("FAIL final control block did not destroy\n", stderr);
+        return 2;
+    }
+    close(sv[0]);
 
     /*
      * A summary line carrying the count of assertions that actually ran, so the

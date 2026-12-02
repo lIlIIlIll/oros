@@ -13,11 +13,16 @@
 | Provider 扩展面（`CallContext`／`StopContext`／`ProviderEngine`） | 可用（叶子文件形态） | `E-P1-015` |
 | 工具值包（`binary`／`text.fmt`／`text.parse`／`iter`／`algorithm`／`env`） | 可用 | `E-P2-001` |
 | `oros.fs` 纯库面（后端选择与模式拒绝） | 可用 | `E-P1-022` |
-| `oros.fs` ＋ `oros_linux` 适配器（既有文件读写） | 实验可用，非发布级 | `E-P1-023` |
+| `oros.fs` ＋ `oros_linux` 适配器 | 显式静态选配，仅支持已存在文件的 `ReadWrite`；其他打开模式在取得文件前拒绝 | `E-P1-023`、`E-P2-089` |
 | 数据与 CLI（`encoding`／`serialization`／`json`／`cli`） | 可用 | `E-P2-002` |
 | P3-02 配置与日志纯库切片（`csv`／`toml`／`config`／`log`） | 独立消费通过；范围有限 | `E-P3-002`、`E-P3-004` |
-| `oros.url`（解析与渲染） | 可用；不含相对解析与规范化 | `E-P3-003` |
-| Linux 叶子文件 provider（`oros_linux` 原型 + 独立 native 归档） | 实验可用，非发布级 | `E-P0-001`、`E-P1-003`–`E-P1-007` |
+| `oros.url` | 静态／纯库 combined 外部消费验证了解析、回渲染、相对解析与规范化；不隐式提供 DNS、HTTP 或 TLS | `E-P3-003`、`E-P3-022` |
+| `oros.http` 纯 HTTP/1.1 核心 | 无网络／TLS 后端可独立消费，核对请求预检、流式正文、响应归还；不授予 Linux 网络装配或 HTTPS 资格 | `E-P3-011`、`E-P3-025` |
+| Linux 叶子文件 provider、TCP／OS pipe 流 | 已分别取得限定技术资格；显式选择正常静态归档，文件 M1–M36 不授予流资格 | `E-P1-017`、`E-P1-018`、`E-P2-037`（文件）；`E-P2-059`（流） |
+| `oros.process` + Linux 显式静态进程后端 | 已取得限定技术资格；不含 `term` 应用、native combined 或其他 libc／平台 | `E-P2-087`，14 行行为矩阵与独立生产选配门 |
+| `examples/process_tool` | 正常静态 file／stream／process 外部工具链；字面参数、双路限额、真实退出与回收 | `E-P2-089` |
+| Linux `oros.net` 及明文 HTTP 装配 | 数值 TCP、独立 UDP、显式系统解析、HTTP/1.1；不强制链接未选后端 | `E-P3-030` |
+| `examples/config_http` | 两段显式 TOML 按键选择来源，数值 HTTP/1.1 流式交付前缀；零拨号拒绝与正文截断有独立对端见证 | `E-P3-031` |
 | 平台 | 仅 Linux x86_64 | `platform.txt` |
 | SDK | 仅 Cangjie Daily `1.3.0-alpha.20261126001016`（cjnative） | `sdk.txt` |
 
@@ -27,30 +32,28 @@
 
 | 能力 | 原因 |
 | --- | --- |
-| `oros.process`、`oros.net`、`oros.http`、`oros.term` | 未实现 |
 | 全部 `P4` 包（`os`／`crypto`／`tls`／`random`／`uuid`／`semver`／`hash`／`numeric`／`cache`／`pool`／`glob`／`regex`／`compress`／`archive`／`db`／`metrics`） | 尚未实现 |
-| Linux TCP／OS pipe 底层原型 | 有真实文件外资源证据，但不是发布级；`E-P2-036`／`E-P2-037` 已关闭 `SR-CLOSE-RESERVE` 与 `SR-COPY`，P2-03 仍因其他 stream 义务未验而 partial，见 [`provider-resource-kinds.md`](provider-resource-kinds.md) |
-| TLS、HTTP 服务端与客户端 | `P3-01` 未开始 |
-| 制品可复现性 | 已验证（`E-P0-010`）：同源码跨目录构建逐字节相同，制品不含本机路径 |
+| 原生网络／进程的其他平台、后端或构建方式 | 文件、TCP／OS pipe、进程、数值网络各自按第 1 节的组合验收，不能互相代证 |
+| TLS／HTTPS | 未选择 TLS provider；明文客户端拒绝 `https`，不降级发送 |
+| `oros.term` | 可选，未启用 |
 | Linux 以外平台、非 x86_64 架构 | 无证据 |
 | STS 1.1.3 | 外部线程收尾崩溃，不批准 |
-| `cjpm` combined 构建模式 | 未验证 |
-| 正式 API 无 test-only 注入面（`P0-02`） | **partial**：`EngineProbes` 与历史 test-only 构造参数已移除，`probe-surface` 负编译锁定命名钩子不存在；公开 `ProviderEngine` 构造仍接受 `CompletionStorage`，`LinuxProbe` 与 stream-matrix 拒绝夹具仍用它控制普通／终结结果储备。Core 已用 `@When[test]` 固定内部测试交错，但尚未迁移这些拒绝夹具并移除公开注入 seam；完成前不记通过 |
-| File M20 shutdown windows | **已验证（`E-P2-037`）**：`hm-m20-dispatch` 用注册的 stop callback 固定已派送／未发布窗口；`admittedFileRequestStoppedBeforeProviderInvokeSettlesBeforeClose` 以 `bindFile` 和 `@When[test]` dispatch 栅栏固定已接纳／未派送窗口。后者显式断言 `publish-return < Close invoke < adapter shutdown`。原 binding 只 invoke 一次并先结算，两个栅栏均不进入生产公共 API |
+| 含 native provider 或 TLS 的 `cjpm combined` 制品 | `E-P0-012` 验证纯库二进制及 bytes／内存 I/O 外部消费，`E-P3-011` 另验无 TLS 的 HTTP 核心。两者都不是 native 或 TLS 的 combined 证据 |
 | 派生宏（`serialization.deriving`／`cli.deriving`） | 未实现 |
 | 浮点 JSON 数字 | 设计上不支持（只表示整数），见 `SUPPORT.md` |
 | `oros.collection` | 尚无「有明确收益」的容器；当前全部复用 std |
 
-## 3. 未验证或部分验证的义务
+## 3. 义务状态与证据边界
 
-下列条目**不能**按「已通过」理解。每条都写明缺什么，以及补齐所需的动作。
+已经关闭的义务保留证据入口；`partial` 只证明注明的窗口，不与其他条目的通过数合并。
 
-| 义务 | 当前判定 | 缺什么 |
+| 义务 | 当前判定 | 证据或限制 |
 | --- | --- | --- |
 | NE06 单桥“暂不可写 → 对端断连” | 已验证（`E-P1-016`） | 两个独立 completion 在暂不可写期间同时排队、各结算一次；随后真实 `EPIPE`，binding 退役且 `Joined=1` |
 | NE12 初始化中途停止、监听／候选连接退役次序 | 已验证（`E-P1-017`） | 探针等到原生侧已接收连接并读取 8 个 token 字节后才停止；退役 1 ms（修复前 5001 ms），`joined=1`、候选连接 EOF、listener 退役、native 状态回收 |
 | M23 交接前的请求销毁 | 已验证（`E-P1-029`、`E-P1-032`） | 预留存储交付 native `ENOMEM`；两种外观各在已分配请求销毁后收到原错误。分别省略释放时，新断言各自失败。未模拟 SDK 对象实例分配失败。 |
 | M25 长期永久失联 | `partial` | `E-P1-029` 已签收受控扣留窗口和分开的延迟放行轨迹；不覆盖长期运行。 |
+| 文件 M20：关闭与派送的两个窗口 | 已验证（`E-P2-037`） | `hm-m20-dispatch` 以停止回调固定已派送／未发布；`admittedFileRequestStoppedBeforeProviderInvokeSettlesBeforeClose` 用 `bindFile` 和 `@When[test]` 固定已接纳／未派送，断言 `publish-return < Close invoke < adapter shutdown`。原绑定只派送一次。 |
 | I1–I7 的独立观察 | 已逐项映射（见下表） | 每项都指向一条可独立阅读的事件，不再依赖"整体绿灯" |
 
 ### I1–I7 逐项证据入口
@@ -62,6 +65,9 @@
 | I3 退役先于复制 | `ack key=2`（第 12 行）早于 `read-copy key=2`（第 43 行） | `smoke.log` |
 | I4 每方向只中转一次 | 恰好 1 次 `read-copy`、1 次 `write-copy` | `late-success.log` |
 | I5 传输量精确 | `ack key=1 status=5 count=2`：注入失败仍保留真实 2 字节 | `failure-progress.log` |
+| I6 控制路径不受业务额度影响 | `business-quota=occupied` 时 `control-admitted`，随后 `control-settled independent-of-business-credit` | `nm-m19-close-credit.log` |
+| I7 收尾不假报 | `joined=0 not-destroyable` → `join-ready still-not-destroyed` → `final-confirmation-consumed joined=1 destroyable` | `nm-m7-final-join.log` |
+
 ### P1-10 出口点名的三项定向证据
 
 | 要求 | 观测事件 | 场景 / 日志 |
@@ -70,16 +76,18 @@
 | close 先释放描述符再注入 `EIO` | `release-eio=preserved attempts=1`，健康、预取消、预超时三种入路上释放错误都被保留，且只尝试一次 | `p1-close-eio.log` |
 | 交接前失败清理并交付原错误 | `submit=0 complete=0 ack=0 syscalls=0 slot-and-credit-reused shutdown=done`：原异常只发布一次，未入队、未 ack、未发系统调用，槽与额度可再次接纳 | `p1-authority.log` |
 
-| I6 控制路径不受业务额度影响 | `business-quota=occupied` 时 `control-admitted`，随后 `control-settled independent-of-business-credit` | `nm-m19-close-credit.log` |
-| I7 收尾不假报 | `joined=0 not-destroyable` → `join-ready still-not-destroyed` → `final-confirmation-consumed joined=1 destroyable` | `nm-m7-final-join.log` |
-| `oros.io` 异步缓冲包装（`AsyncBufferedReader`／`AsyncBufferedWriter`） | `not-run` | 未实现 |
-| 管道上的文本层、`leaveOpen` 所有权传播 | `not-run` | 未实现 |
-| `ByteBuffer`／`MemoryStream` 的增长分配失败路径 | `partial` | 只覆盖逻辑边界，未注入分配失败 |
-| `copy` 多块背压 | `partial` | 单块路径有断言，多块未固定交错 |
-| `peek` 视图失效窗口 | `partial` | 实现有保证，只有文档与单点断言 |
-| `oros.testing` 的迟到完成／退役注入 | `partial` | 仍依赖 native 探针，非纯托管注入 |
+### 其他库层义务与范围边界
+
+| 义务 | 当前判定 | 依据或限制 |
+| --- | --- | --- |
+| Async／Direct 缓冲包装 | 已签收（`E-P1-049`） | `async-buffers` 的共享槽、借用退役、缓冲进度与关闭断言；不扩大到其他 provider。 |
+| 管道上的文本层、`leaveOpen` 所有权传播 | 已签收（`E-P1-049`） | `async-text` 核对 UTF-8、EOF 与错误进度；包装器所有权范围见 [P1-04 逐项断言](../../PROGRESS.md#p1-04-验收记录)。 |
+| `ByteBuffer`／`MemoryStream` 增长失败 | 指定 Daily 定向签收（`E-P1-050`） | `ByteBuffer.append/reserve` 与 `MemoryStream.ensureCapacity/write`：同一操作在 128 MB 堆成功、8 MB 堆抛原 `OutOfMemoryError`；失败的原对象保持状态并可继续使用。 |
+| 同步 `copy` 多块背压 | 已验证（`E-P1-025` 及顺序断言） | `examples/sync` 用 2 字节缓冲复制 `abcde` 到每次只收 1 字节的 writer。每次读取（包括最后一次 EOF）先核对源偏移等于 sink 已收字节数；前一块尚未写尽时再读会失败。指定 Daily 独立消费 `PASS sync`，输入摘要 `2fda4432f91c2c2db2f2fa485ab3a5cce9e8a1d5ec5c8a041f7afc9a449ade4d`。 |
+| 同步 `peek`／`view` 有效期 | 指定 Daily 定向签收（`E-P1-050`） | 五类容器验证查询和无动作调用不会改变已借视图；实际变更后重新借用，快照不随覆写改变。不要求失效的旧视图继续可读或抛异常。 |
+| `oros.testing` 的托管晚完成与独立退役 | 指定 Daily 定向签收（`E-P1-051`） | `ScriptedRetirementBinding` 通过公开宿主分别控制停止、`publish` 封存与 `authorityRetired`。封存后操作不可观察，退役后失败量和额度才交付。原生 provider 的线程、fd 与 PID 另按对应矩阵取证。 |
 | `a.stops` 首个停止类胜出 | 已验证（`E-P1-020`） | `stop-kind-order` 两轮：委托后「先取消、后到期」与尚未委托时「token 已取消、deadline 已过期」都锁存 `Cancelled`；把守卫改为「后到的 TimedOut 覆盖首个类」后该场景 `fail:1` |
-| native 归档导出测试入口 | 部分闭合（`E-P1-019`） | `ol_engine_handshake_bytes` 已移出生产归档（0 处），`build_native.sh` 用 `nm` 断言防止回归；`ol_engine_gate_*`、`hold_wake`、`break_notify`、`pending_done` 仍导出，因为 `LinuxProbe` 的 FFI 直接引用它们，移出会使普通 `oros_linux` 消费方链接失败 |
+| 正式 API 和原生制品无资格注入控制 | 已验证（`E-P0-011`、`E-P1-029`、`E-P2-087`） | 测试控制只对资格构建可用。正常 `.cjo` 外部消费分别拒绝旧类型、构造参数、方法与资格工厂；生产归档、file ELF、process ELF 的符号表均无对应定义或引用。 |
 | Windows、macOS、aarch64 | `not-run` | 无环境 |
 
 ## 4. 复现方式
@@ -87,15 +95,16 @@
 ```bash
 mkdir -p -m 700 "$HOME/.cache/agent-tmp"
 work=$(mktemp -d "$HOME/.cache/agent-tmp/oros-release.XXXXXX")
-bash validate_packaging.sh "$work/evidence"
-bash validate.sh "$work/evidence2"
-python3 matrix.py "$work/evidence2"
+python3 release_runner.py --work "$work/run"
+# 复核留存证据，无需重新构建：
+python3 verify_delivery.py --anchor "$work/run/release-anchor.json" \
+    "$work/run/daily" "$work/run/packaging-a" "$work/run/packaging-b"
 ```
 
-`validate_packaging.sh` 覆盖 14 项独立消费；本轮 `validate.sh` 覆盖 102 个场景；矩阵为 45 `pass`、3 `partial`（M20、SR-COPY、SR-CLOSE-RESERVE）、0 `fail`／`unexecuted`。矩阵退出 3 表示义务仍不完整。两者都不产生新源码版本的结论——摘要必须与 [PROGRESS.md](../../PROGRESS.md) 记录的 `sources.sha256` 一致，否则结论属于旧树。
+`release_runner.py` 是受信执行入口，实际启动一次 Daily、两次不同目录的打包。各门退出成功才记录入口和收据的摘要；锚点在三个证据目录之外，应单独保管。`verify_delivery.py` 以该锚点复核共有源码、原始事件、重算的矩阵和两份实际制品。复制第一次打包不能替代第二次；不能防御同时重写签发器或受信锚点的一方。旧运行无锚点，不追授发布资格。
 
 ## 5. 声明措辞
 
-可以说：**「在 Linux x86_64 与 Cangjie Daily `1.3.0-alpha.20261126001016` 上，经独立消费验证的 `oros` 纯库、P2 工具包、P3-02 CSV／TOML／config／log 纯库切片，以及 `oros.url` 解析／渲染可用；Linux 文件与 TCP／OS pipe provider 仅为实验原型。」**
+`E-P0-015` 批准第 1 节列出的 Linux x86_64 组合，限 Cangjie Daily `1.3.0-alpha.20261126001016`。发布物包含纯库 combined、显式静态后端及两条外部应用；文件、TCP／OS pipe、进程和明文网络各有独立验收依据。
 
-不可以说：「Oros 已完整实现设计提案」「Oros 支持网络／进程／TLS」「Oros 已通过 Release 门槛」。第 2、3 节列出的每一项都必须先关闭，才能扩大声明。
+一次 Daily、两次独立生产构建和冻结版复核器均通过。受信三门锚点 SHA-256 为 `3a018691d64ac3435429582993d585000dea49e12d5db9ed0d4e2ff8c439bf03`，81 项制品逐字节一致。未选择 TLS／HTTPS、native combined 或其他平台／SDK。

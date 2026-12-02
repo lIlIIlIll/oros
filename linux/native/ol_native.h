@@ -35,6 +35,12 @@ extern "C" {
 /* Length in bytes of the one-shot loopback authentication token. */
 #define OL_TOKEN_BYTES 16
 
+/* Private loopback bridge startup, shared by the native file and stream lanes.
+ * Both return an owned fd or negative errno; accept never consumes listener. */
+int ol_notify_listener(uint8_t token[OL_TOKEN_BYTES], int *port);
+int ol_notify_authenticate(int listener, int stop_read, const uint8_t token[OL_TOKEN_BYTES],
+                           void (*progress)(void *, int), void *context);
+
 /* Opcodes carried by ol_request_new(). */
 enum {
     OL_OP_READ_SEQ = 1,  /* read at the shared logical cursor, advance it */
@@ -65,10 +71,12 @@ enum {
 /* Seek arithmetic exceeded the cursor domain, distinct from every errno. */
 #define OL_STATUS_SEEK_RANGE (-5)
 
+#ifdef OL_TEST_PROBES
 /* Gate points for the bounded test instrumentation below (bitmask values). */
 #define OL_GATE_BEFORE_CLAIM 1 /* worker holds the command, stop may still win */
 #define OL_GATE_AFTER_CLAIM  2 /* commit point passed, no system call yet */
 #define OL_GATE_AFTER_IO     4 /* system call returned, result not decided yet */
+#endif
 
 /*
  * Bounded engine counters and queue depths. `outstanding` counts admitted data
@@ -160,8 +168,17 @@ void *ol_engine_take(void *engine);
 void ol_engine_stop(void *engine);
 
 void ol_engine_nudge_stop(void *engine);
-void ol_engine_fail_command_wake(void *engine);
 int ol_request_wake_error(void *request);
+
+#ifdef OL_TEST_PROBES
+/*
+ * Test instrumentation: makes the next command wake report a failed
+ * `pthread_cond_signal` instead of writing its real return code. The request
+ * keeps its queue ownership either way. Provided by the qualification archive,
+ * not by the shipped provider.
+ */
+void ol_engine_fail_command_wake(void *engine);
+#endif
 
 /* 1 after the native reaper has joined the workers and notification thread. */
 int ol_engine_joined(void *engine);
@@ -175,18 +192,21 @@ int ol_engine_capacity(void *engine);
 /* Commands waiting in the bounded command queue. */
 int ol_engine_pending_commands(void *engine);
 
-/* Decided requests waiting in the bounded done queue. */
-int ol_engine_pending_done(void *engine);
-
 /* 1 when the wake channel failed or the peer disconnected, otherwise 0. */
 int ol_engine_notify_broken(void *engine);
 
 /* Copies counters and queue depths; returns 0, or -EINVAL for a NULL engine. */
 int ol_engine_snapshot(void *engine, ol_engine_stats *out);
 
-/* Trace level 0 disables tracing; higher levels add per-event lines on stderr. */
+/*
+ * Trace level 0 disables tracing; higher levels add per-event lines on stderr.
+ * Trace level is a diagnostic switch with no production consumer, so it is a
+ * qualification-only control: the shipped archive has no way to turn the
+ * per-event trace on.
+ */
+#ifdef OL_TEST_PROBES
 void ol_trace_set(int level);
-int ol_trace_level(void);
+#endif
 
 /*
  * Metric selectors for ol_engine_metric(). They report bounded engine counters
@@ -255,11 +275,12 @@ enum ol_counter {
 /* Reads one counter, or -EINVAL for an unknown selector or a NULL engine. */
 int64_t ol_engine_counter(void *engine, int which);
 
+#ifdef OL_TEST_PROBES
 /*
  * Test instrumentation: the next `times` wake rounds behave as if the channel
  * were momentarily not writable. The queued record and its pending bit are
  * left intact, so the retry delivers it later; nothing is dropped or merged
- * away. Returns 0, or -EINVAL.
+ * away. Returns 0, or -EINVAL. Compiled only into the instrumented archive.
  */
 int ol_engine_hold_wake(void *engine, int times);
 
@@ -268,7 +289,8 @@ int ol_engine_hold_wake(void *engine, int times);
  * file fail with ENOMEM before any request state is allocated. This is the
  * native allocation failure that happens after host admission and before
  * delegation, so the adapter must settle it through its reserved completion
- * storage without any further native allocation.
+ * storage without any further native allocation. Compiled only into the
+ * instrumented archive.
  */
 int ol_file_fail_next_request(void *file, int times);
 
@@ -278,9 +300,11 @@ int ol_file_fail_next_request(void *file, int times);
  * must reject such a record (its key is a duplicate of a live request or an
  * identity it no longer holds) before touching a destination buffer or
  * releasing a live buffer. Refused with EBUSY unless the request is freshly
- * created and untouched. Returns 0, or an errno value.
+ * created and untouched. Returns 0, or an errno value. Compiled only into the
+ * instrumented archive.
  */
 int ol_request_synthesise(void *engine, void *request, int status, int64_t count);
+#endif /* OL_TEST_PROBES */
 
 /*
  * Pointer identity of two opaque handles. Exposed because a managed CPointer
@@ -290,7 +314,7 @@ int ol_request_synthesise(void *engine, void *request, int status, int64_t count
  */
 int ol_pointer_equal(void *left, void *right);
 
-
+#ifdef OL_TEST_PROBES
 /*
  * Engine-level gates. Each gate fixes one interleaving that no single request
  * owns; a gated thread blocks for at most OL_GATE_TIMEOUT_MS and holds neither
@@ -302,6 +326,7 @@ int ol_pointer_equal(void *left, void *right);
  *
  * ol_engine_gate_arm() takes -EBUSY when a gate is already armed.
  * ol_engine_gate_wait() returns 1 if the armed gate was hit, 0 otherwise.
+ * Compiled only into the instrumented archive.
  */
 enum ol_engine_gate {
     OL_ENGINE_GATE_BEFORE_TAKE = 1,
@@ -318,9 +343,10 @@ void ol_engine_gate_release(void *engine);
  * attempt, without touching any queued completion record. The engine then takes
  * the documented hard-error path (stop admitting, close the notification
  * connection, retire faults) exactly as a broken socket would. Returns 0, or
- * -EINVAL for a NULL engine.
+ * -EINVAL for a NULL engine. Compiled only into the instrumented archive.
  */
 int ol_engine_break_notify(void *engine);
+#endif /* OL_TEST_PROBES */
 
 /* ------------------------------------------------------------------------- */
 /* File                                                                       */
@@ -455,17 +481,18 @@ void ol_request_ack(void *engine, void *request);
  */
 void ol_request_free(void *request);
 
+#ifdef OL_TEST_PROBES
 /*
  * Bounded test instrumentation; it performs no I/O and never fabricates bytes.
  * Arm a gate point before submission. The worker blocks at that point for at
  * most a bounded interval (30s) unless released, which fixes interleavings such
  * as "stop wins before the claim" or "cancel arrives after the system call".
+ * Compiled only into the instrumented archive.
  */
 int ol_request_gate_arm(void *request, int point);
 int ol_request_gate_wait(void *request, int point, int timeout_ms); /* 1 hit, 0 timeout, -EINVAL */
 void ol_request_gate_release(void *request);
 
-#ifdef OL_TEST_PROBES
 /*
  * Test instrumentation: number of unsubmitted requests this process has
  * destroyed for admission `key` (1 or 2), counted after every release. The
@@ -474,7 +501,6 @@ void ol_request_gate_release(void *request);
  * archive, not by the shipped provider.
  */
 int32_t ol_p1_preparation_destroyed(int64_t key);
-#endif
 
 /*
  * Bounded test instrumentation for first-cause arbitration: while a request has
@@ -484,6 +510,12 @@ int32_t ol_p1_preparation_destroyed(int64_t key);
  * when this call won the injection latch, 0 when not applicable.
  */
 int ol_request_inject_failure(void *request, int status);
+
+/* Provided by the qualification archive, not by the shipped provider. */
+void ol_m23_arm(void);
+void ol_m23_reset(void);
+int ol_m23_reservations_blocked(void);
+#endif /* OL_TEST_PROBES */
 
 #ifdef __cplusplus
 }

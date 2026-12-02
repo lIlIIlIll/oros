@@ -99,7 +99,7 @@ func asyncComposition(file: String): Unit {
 
 private func nativeComposition(path: String): Unit {
     let probe = LinuxProbe(workers: 1)
-    let engine = LinuxEngine(EngineLimits(2048, 1, 1), 1, 2048, probe: Some(probe))
+    let engine = linuxEngineWithProbe(EngineLimits(2048, 1, 1), 1, 2048, probe: Some(probe))
     try {
         let views = engine.openExisting(path)
         spawnScoped {

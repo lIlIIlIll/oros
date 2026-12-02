@@ -25,7 +25,7 @@ HTTP 解析器、帧和连接状态默认与所属包同包组织。不跨兄弟
 
 **取得与移交。** 生产后端创建独占非阻塞 fd，首次 `connect`／`accept` 之前校验上下文、时钟域并登记停止和退役。选定的连接只有在宿主装配提交、外观可交付后才能交给应用；装配方负责失败回滚和未选地址的连接。取消不能抢走已提交的成功；取消先胜时，必须回收晚到 fd，并等待原获取请求退役。复用公开 `TaskScope.registerRetirement`／`retired`；不把停止通知、`Future.cancel` 或关闭监听请求当作原获取的退出证据。
 
-**`WS-03` 的实现前项：收拢 adopt 事务。** `LinuxStreamEngine.adopt` 当前先调用 `ol_stream_from_fd`，再建 binding 和调 `ProviderEngine.bindStream`；宿主在 `attach` 前就可拒绝，现路径没有收回 native 包装的 `finally`。进入 `attach` 后回滚会调 `LinuxStreamAdapter.shutdown`；`ol_stream_release` 释放包装引用，不是 POSIX `close`。另有宿主提交后才构建 `StreamViews` 的失败窗口。新连接获取路径不能把任意 adopt 抛错当作“fd 从未转交”。须在提交前准备可交付外观和包装，绑定成功前由装配方回收；提交后只走 provider 关停。验收须区分 attach 前拒绝、attach 后提交拒绝、提交成功与停止竞争；用一次关闭和 fd 复用断言防止双关。以上是待修的实现条件，不是现有 `adopt` 的保证。
+**`WS-03` 的装配前置。** `LinuxStreamEngine.adopt` 在 `attach` 内才创建 native 包装；`ProviderEngine.bindStream` 在提交前构造两种外观并预留结算。接管返回前的失败由调用方保留 fd；native 回滚只释放包装并恢复描述符状态，已提交端只由 provider 关闭。`E-P2-059` 含真实 fd 复用与 attach 回滚，`E-P2-060` 定向验证外观准备失败时，原 binding 不 attach、额度归还、同一 binding 可重试。网络端还须用新连接验证取得、晚停止和移交的顺序。
 
 ## 3. HTTP 边界、TLS 选配及关闭
 

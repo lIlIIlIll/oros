@@ -1,0 +1,270 @@
+/*
+ * Network shutdown fences: what an acquisition and a delivered connection owe
+ * when the engine stops while they are in flight.
+ *
+ * Both windows are driven through observation points that exist only in the
+ * qualification build (`network_qualification.cj`). They park the engine's own
+ * caller at a point it already reached; they never change what the engine does,
+ * and no ordering fact below is inferred from elapsed time.
+ *
+ *   1. `linuxNetworkStagedShutdown` — a real receive is inside its own stop
+ *      registration, already pinned, prepared and charged, and its caller's
+ *      absolute deadline has been handed to the public clock. `shutdown` fences
+ *      admission but cannot return until the unsubmitted acquisition withdraws.
+ *      The caller gets `Closed`; a fresh engine can then bind the released port.
+ *   2. `linuxNetworkCompletionFault` — the internal command channel is retired
+ *      so the next control wake fails for real, which makes the production fault
+ *      latch shut the engine-owned completion write end. The dispatcher's parked
+ *      read then returns EOF without this scenario touching the reader, the live
+ *      receive is decided `Closed`, and `shutdown` reports `Faulted`.
+ */
+package oros_consumer
+
+import oros.bytes.ByteView
+import oros.concurrent.spawnScoped
+import oros.io.*
+import oros.net.*
+import oros.time.*
+import oros_linux.LinuxStreamEngine
+import oros_linux.net.{LinuxNetworkEngine, armStagedShutdownForQualification, awaitManagedWaitForQualification,
+    awaitNetworkHintEofForQualification, awaitNetworkIdleParkForQualification,
+    awaitNetworkLiveParkForQualification, awaitShutdownFencedForQualification,
+    awaitStagedShutdownForQualification, breakNextCommandChannelForQualification,
+    networkHintReadsForQualification, releaseStagedShutdownForQualification}
+import std.net.IPSocketAddress
+import std.sync.Monitor
+
+/*
+ * A `Clock` that records the instant the engine really registers, so the
+ * scenario can state that a deadline reached the engine before the fence
+ * without restating the caller's own `IOOptions`.
+ */
+class FenceWakeWitness <: Clock {
+    private let inner: ManualClock
+    private let gate = Monitor()
+    let armed = Latch()
+    private var registered: Option<MonotonicInstant> = None
+
+    init(inner: ManualClock) { this.inner = inner }
+
+    public func now(): MonotonicInstant { inner.now() }
+
+    public func scheduleWake(at: MonotonicInstant, onDue: () -> Unit): WakeToken {
+        let token = inner.scheduleWake(at, onDue)
+        synchronized(gate) { registered = Some(at) }
+        armed.open()
+        token
+    }
+
+    func registeredInstant(): Option<MonotonicInstant> { synchronized(gate) { registered } }
+}
+
+private func fenceSameInstant(left: MonotonicInstant, right: MonotonicInstant): Bool {
+    refEq(left.domain, right.domain) && left - right <= Duration.Zero && right - left <= Duration.Zero
+}
+
+/*
+ * A charged but unsubmitted acquisition must still withdraw under a fence.
+ *
+ * The window the qualification build opens sits after the stop sources are
+ * installed, so the engine holds a real admission charge, a real endpoint pin
+ * and a live deadline registration while the native reactor has no submission.
+ * Shutdown must wait for withdrawal even after it has sent the last native wake.
+ */
+func linuxNetworkStagedShutdown(): Unit {
+    let manual = ManualClock()
+    let witness = FenceWakeWitness(manual)
+    let streams = LinuxStreamEngine(clock: witness)
+    try {
+        let net = LinuxNetworkEngine(streams: streams, requestCapacity: 3)
+        let loop = IPSocketAddress("127.0.0.1", 0)
+        var reclaimed: Option<IPSocketAddress> = None
+        try {
+            let receiver = net.bindDatagram(loop)
+            let peer = net.bindDatagram(loop)
+            reclaimed = Some(receiver.localAddress)
+            try {
+                let due = manual.now() + Duration.second * 30
+                let options = IOOptions(deadline: Some(due))
+                let destination = Array<Byte>(2, repeat: 0x58)
+                /* 0 = the fence was observed, 1 = the receive wrongly proceeded. */
+                let outcome = Array<Int64>(1, repeat: -1)
+                let entered = Latch()
+                let done = Latch()
+
+                awaitNetworkIdleParkForQualification()
+                require(networkHintReadsForQualification() == 0, "unexpected completion hint before staging")
+                armStagedShutdownForQualification()
+                let staged = spawnScoped {
+                    entered.open()
+                    try {
+                        receiver.receiveFrom(destination, options: options)
+                        outcome[0] = 1
+                    } catch (failure: IOException) {
+                        outcome[0] = Int64(failure.kind)
+                    } finally { done.open() }
+                    ()
+                }
+                /* Pinned, prepared, charged, deadline registered, not submitted. */
+                entered.wait()
+                witness.armed.wait()
+                require(fenceSameInstant(witness.registeredInstant().getOrThrow(), due),
+                    "the staged request did not register the caller's absolute deadline")
+                awaitStagedShutdownForQualification()
+
+                expectIO(IOErrorKind.Busy, 0, { => net.bindDatagram(loop); () })
+                let returned = Latch()
+                let stopped = spawnScoped {
+                    try {
+                        net.shutdown()
+                    } finally { returned.open() }
+                    ()
+                }
+                awaitShutdownFencedForQualification()
+                /*
+                 * The fence alone proves only that `ol_net_stop` returned. The
+                 * claim under test is that the dispatcher parked on the engine's
+                 * own monitor, with admission fenced, no undecided record and the
+                 * staging debt still outstanding — so the wait cannot be an
+                 * accident of a later reactor hint.
+                 */
+                let (fenced, undecided, staging, managedOnly) = awaitManagedWaitForQualification()
+                require(fenced,
+                    "the dispatcher parked on the managed monitor before the fence latched")
+                require(undecided == 0,
+                    "the dispatcher parked on the managed monitor with undecided records (${undecided})")
+                require(staging > 0,
+                    "the dispatcher parked on the managed monitor without the staging debt (${staging})")
+                require(managedOnly,
+                    "the dispatcher's wait was not the managed-only window")
+                /*
+                 * Everything native has already been published and drained: the
+                 * lane produced no further bytes up to this point, and none will
+                 * arrive while the dispatcher is on the monitor.
+                 */
+                let readsBefore = networkHintReadsForQualification()
+                require(readsBefore == 1, "the reactor's final hint did not release the idle dispatcher")
+                require(!returned.isOpen(),
+                    "shutdown returned while an admitted request was still unsubmitted")
+                releaseStagedShutdownForQualification()
+                done.wait()
+                /*
+                 * The withdrawal notified the managed monitor and nothing else.
+                 * If the dispatcher had been waiting on the completion lane, a
+                 * native hint would have been needed; no byte was consumed.
+                 */
+                staged.await()
+                returned.wait()
+                stopped.await()
+                require(networkHintReadsForQualification() == readsBefore,
+                    "shutdown consumed another native hint after the staged grant withdrew")
+                require(returned.isOpen(), "the shutdown observer did not observe its own completion")
+
+                require(outcome[0] == Int64(IOErrorKind.Closed),
+                    "the staged request was not fenced as Closed (measured kind ${outcome[0]})")
+                require(destination[0] == 0x58 && destination[1] == 0x58,
+                    "the withdrawn receive touched its destination")
+                /* After the fence, further acquisition is exactly Closed(0). */
+                expectIO(IOErrorKind.Closed, 0, { => net.bindDatagram(loop); () })
+                expectIO(IOErrorKind.Closed, 0, { => net.listen(loop); () })
+                println("[net] staged-shutdown held=Busy fence=Closed withdrawn=1 destination=5858 " +
+                    "next=Closed,Closed managed-wait=fenced,undecided=0,staging>0 " +
+                    "hint-reads=${readsBefore}->${networkHintReadsForQualification()} wake=managed-monitor")
+            } finally {
+                try { peer.close() } catch (_: Exception) {}
+                try { receiver.close() } catch (_: Exception) {}
+            }
+        } finally {
+            try { net.shutdown() } catch (_: Exception) {}
+        }
+        /*
+         * A fresh engine binding the port this one reported is evidence the
+         * kernel descriptor was really released. A datagram socket tolerates no
+         * live duplicate, so a successful bind means the old one is gone.
+         */
+        let port = reclaimed.getOrThrow()
+        let closer = LinuxStreamEngine()
+        try {
+            let fresh = LinuxNetworkEngine(streams: closer)
+            try {
+                require(fresh.bindDatagram(port).localAddress == port,
+                    "a fresh engine did not reclaim the released datagram port")
+            } finally { fresh.shutdown() }
+        } finally { closer.shutdown() }
+    } finally { streams.shutdown() }
+}
+
+/*
+ * A real completion-channel death must decide live work and be reported.
+ *
+ * The lane is retired through the internal command channel: its write direction
+ * is gone, so the next control wake (`shutdown` itself) fails for real and the
+ * production fault latch runs. That latch is what shuts the engine-owned
+ * completion write end, so the dispatcher's parked read returns EOF without this
+ * scenario touching the reader.
+ */
+func linuxNetworkCompletionFault(): Unit {
+    let streams = LinuxStreamEngine()
+    try {
+        let net = LinuxNetworkEngine(streams: streams, requestCapacity: 4)
+        try {
+            let loop = IPSocketAddress("127.0.0.1", 0)
+            let receiver = net.bindDatagram(loop)
+            let destination = Array<Byte>(2, repeat: 0x58)
+            /* -1 = never decided, 1 = proceeded, otherwise the measured kind. */
+            let outcome = Array<Int64>(1, repeat: -1)
+            let entered = Latch()
+            let done = Latch()
+
+            let live = spawnScoped {
+                entered.open()
+                try {
+                    receiver.receiveFrom(destination, options: IOOptions())
+                    outcome[0] = 1
+                } catch (failure: IOException) {
+                    outcome[0] = Int64(failure.kind)
+                } finally { done.open() }
+                ()
+            }
+            entered.wait()
+            /*
+             * The dispatcher is parked on the borrowed completion lane with a
+             * live receive the reactor has not decided. Retiring the internal
+             * command lane makes the next control wake fail for real.
+             */
+            awaitNetworkLiveParkForQualification()
+            breakNextCommandChannelForQualification()
+            let stopped = spawnScoped {
+                net.shutdown()
+                ()
+            }
+            awaitNetworkHintEofForQualification()
+            done.wait()
+            live.await()
+            var fault: ?Exception = None
+            try {
+                stopped.await()
+            } catch (failure: Exception) {
+                fault = Some(failure)
+            }
+            let io = match (fault) {
+                case Some(failure: IOException) => failure
+                case Some(_) =>
+                    throw IllegalStateException("the channel fault was not reported as an IOException")
+                case None =>
+                    throw IllegalStateException("a broken completion channel was reported as a clean stop")
+            }
+            require(io.kind == IOErrorKind.Faulted && io.transferred == 0 && io.nativeStatus == LinuxEpipe,
+                "completion channel fault changed: ${io.kind}/${io.transferred}/${io.nativeStatus}")
+            require(outcome[0] == Int64(IOErrorKind.Closed),
+                "the live receive was not decided as Closed (measured kind ${outcome[0]})")
+            require(destination[0] == 0x58 && destination[1] == 0x58,
+                "the faulted receive touched its destination")
+            println("[net] completion-fault reader-EOF=1 receive=Closed sentinel=5858 shutdown=Faulted " +
+                "native=${io.nativeStatus}")
+            receiver.close()
+        } finally {
+            try { net.shutdown() } catch (_: Exception) {}
+        }
+    } finally { streams.shutdown() }
+}

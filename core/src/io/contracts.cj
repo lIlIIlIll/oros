@@ -338,34 +338,36 @@ public struct Completion {
         if (later2.isNone() && later3.isSome()) {
             throw IllegalArgumentException("Later causes must be filled without a gap")
         }
-        for (candidate in [later1, later2, later3]) {
-            if (let Some((_, _, laterBytes)) <- candidate) {
-                if (laterBytes < 0 || laterBytes > transferred) {
-                    throw IllegalArgumentException("Later cause progress is out of range")
-                }
-            }
-        }
         var result = Completion(kind, transferred: transferred)
         result.firstCauseNative = nativeStatus
         if (let Some((laterKind, laterNative, laterBytes)) <- later1) {
+            validateLaterProgress(laterBytes, transferred)
             result.laterCount = 1
             result.laterKind1 = laterKind
             result.laterNative1 = laterNative
             result.laterBytes1 = laterBytes
         }
         if (let Some((laterKind, laterNative, laterBytes)) <- later2) {
+            validateLaterProgress(laterBytes, transferred)
             result.laterCount = 2
             result.laterKind2 = laterKind
             result.laterNative2 = laterNative
             result.laterBytes2 = laterBytes
         }
         if (let Some((laterKind, laterNative, laterBytes)) <- later3) {
+            validateLaterProgress(laterBytes, transferred)
             result.laterCount = 3
             result.laterKind3 = laterKind
             result.laterNative3 = laterNative
             result.laterBytes3 = laterBytes
         }
         result
+    }
+
+    private static func validateLaterProgress(bytes: Int64, total: Int64): Unit {
+        if (bytes < 0 || bytes > total) {
+            throw IllegalArgumentException("Later cause progress is out of range")
+        }
     }
 
     /* Native status of the first cause; 0 for a host-side stop with no errno. */
@@ -489,6 +491,12 @@ public class Operation<T> {
         Operation<T>(None, cancel, deadline, clock)
     }
 
+    // Only during host admission, before registration, dispatch or publication.
+    // finish drops the reference to the original admission.
+    func bindReservedStop(action: (Int32) -> Unit): Unit {
+        stopAction = Some(action)
+    }
+
     static func completed(value: T): Operation<T> {
         let op = Operation<T>.reserveCarried(None, None, None, None)
         op.finishValue(value)
@@ -538,14 +546,16 @@ public class Operation<T> {
                     while (!completedLocked()) { gate.wait() }
                 }
             }
-            let error = synchronized(gate) { failure }
-            if (let Some(e) <- error) { throw e }
-            let fatal = synchronized(gate) { programError }
-            if (let Some(e) <- fatal) { throw e }
-            let carried = synchronized(gate) { value }
-            if (let Some(v) <- carried) { return v }
-            let completion = synchronized(gate) { result }
-            return project.getOrThrow()(completion.getOrThrow().get())
+            let raw = synchronized(gate) {
+                if (let Some(e) <- failure) { throw e }
+                if (let Some(e) <- programError) { throw e }
+                if (let Some(v) <- value) { return v }
+                /* Materialize native failure on observation, not retirement.
+                 * All observers of this one operation share its original fault. */
+                try { result.getOrThrow().get() }
+                catch (e: IOException) { failure = Some(e); throw e }
+            }
+            return project.getOrThrow()(raw)
         }
         /* Unreachable: the loop returns above. */
         throw IllegalStateException("Operation settled without a result")
@@ -854,6 +864,7 @@ public class Admission {
     /*
      * A delegated request's result, sealed by `publish` and committed by
      * `authorityRetired` in the same step that returns its resources (§3.9).
+     * A terminal request also seals here until its binding worker detaches.
      */
     var sealed: Option<Completion> = None
     var tokenRegistration: Option<CancellationRegistration> = None

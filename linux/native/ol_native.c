@@ -50,15 +50,17 @@
 
 static int g_trace_level;
 
+/*
+ * Test instrumentation: the trace switch has no production consumer, so it is
+ * compiled only into the instrumented archive. The shipped provider always runs
+ * at level 0 and never writes per-event lines.
+ */
+#ifdef OL_TEST_PROBES
 void ol_trace_set(int level)
 {
     g_trace_level = level;
 }
-
-int ol_trace_level(void)
-{
-    return g_trace_level;
-}
+#endif
 
 static void ol_trace(int level, const char *fmt, ...)
 {
@@ -99,7 +101,9 @@ struct ol_request {
 
     /* Single authoritative arbitration block for this request. */
     pthread_mutex_t mu;
+#ifdef OL_TEST_PROBES
     pthread_cond_t gate_cv; /* CLOCK_MONOTONIC */
+#endif
     int installed;
     int stop_code; /* first latched stop intent (negative) or 0 */
     int claimed;   /* commit point passed; a stop can no longer win */
@@ -121,9 +125,11 @@ struct ol_request {
     struct ol_engine *account_engine; /* engine whose budget holds this block */
 
     /* Bounded gate probes. */
+#ifdef OL_TEST_PROBES
     int gate_mask;
     int gate_hit;
     int gate_released;
+#endif
 };
 
 struct ol_file {
@@ -133,7 +139,9 @@ struct ol_file {
     int closed;  /* the close command completed */
     int closing; /* dispose called; no new request may bind */
     int refs;    /* managed reference plus one per bound request */
+#ifdef OL_TEST_PROBES
     int fail_request; /* test instrumentation: refuse this many new requests */
+#endif
 };
 
 struct ol_engine {
@@ -180,9 +188,11 @@ struct ol_engine {
     uint64_t wake_epoch;
     int wake_delivered;
     int notify_stop;
+#ifdef OL_TEST_PROBES
     int break_notify; /* test instrumentation: next wake attempt fails */
     int hold_wake;    /* test instrumentation: next N wake attempts defer */
     int fail_command_wake;
+#endif
     uint64_t wake_deferred;
 
     uint64_t submitted;
@@ -229,11 +239,13 @@ struct ol_engine {
      * owns: the dispatcher's empty-check/disarm window, and the wake write.
      * A gate blocks its own thread only, and holds no engine or request lock.
      */
+#ifdef OL_TEST_PROBES
     pthread_cond_t cv_gate;
     int gate_mask;
     int gate_hit;
     int gate_released;
     uint64_t gate_generation;
+#endif
     uint64_t gate_wait_hits;
     uint64_t gate_wait_timeouts;
     uint64_t phantom_pushed;
@@ -244,7 +256,9 @@ struct ol_engine {
 /* Small helpers                                                              */
 /* ------------------------------------------------------------------------- */
 
+#ifdef OL_TEST_PROBES
 static int ol_engine_gate_locked(struct ol_engine *e, int point);
+#endif
 static void ol_account_admit(struct ol_engine *e, struct ol_request *r, int control);
 static void ol_account_retire_buffer(struct ol_engine *e, struct ol_request *r);
 static void ol_account_retire_block(struct ol_engine *e, struct ol_request *r);
@@ -273,26 +287,6 @@ static int ol_remaining_ms(const struct timespec *deadline)
         return 0;
     }
     return ms > 60000 ? 60000 : (int)ms;
-}
-
-static int ol_make_nonblock_cloexec(int fd)
-{
-    int flags = fcntl(fd, F_GETFD);
-
-    if (flags < 0) {
-        return -errno;
-    }
-    if (fcntl(fd, F_SETFD, flags | FD_CLOEXEC) < 0) {
-        return -errno;
-    }
-    flags = fcntl(fd, F_GETFL);
-    if (flags < 0) {
-        return -errno;
-    }
-    if (fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0) {
-        return -errno;
-    }
-    return 0;
 }
 
 /* Constant-time comparison so a wrong prefix does not leak through timing. */
@@ -559,6 +553,31 @@ void ol_file_dispose(void *file)
 /* ------------------------------------------------------------------------- */
 
 /*
+ * Request gates are instrumentation only. In the shipped build there is no gate
+ * condition variable, no gate point in the worker, and nothing to release.
+ */
+#ifdef OL_TEST_PROBES
+#define OL_GATE_WAIT(e, r, point) ol_gate_wait(e, r, point)
+#define OL_GATE_COND_INIT(r) ol_gate_cond_init(r)
+#define OL_GATE_COND_DESTROY(r) pthread_cond_destroy(&(r)->gate_cv)
+static int ol_gate_cond_init(struct ol_request *r)
+{
+    pthread_condattr_t ca;
+    int rc;
+
+    pthread_condattr_init(&ca);
+    pthread_condattr_setclock(&ca, CLOCK_MONOTONIC);
+    rc = pthread_cond_init(&r->gate_cv, &ca);
+    pthread_condattr_destroy(&ca);
+    return rc;
+}
+#else
+#define OL_GATE_WAIT(e, r, point) ((void)0)
+#define OL_GATE_COND_INIT(r) 0
+#define OL_GATE_COND_DESTROY(r) ((void)0)
+#endif /* OL_TEST_PROBES */
+
+/*
  * Qualification-only observation of unsubmitted-request destruction.
  *
  * A request created but never submitted is destroyed exactly once, and that is
@@ -601,7 +620,7 @@ static void ol_request_destroy(struct ol_request *r)
         free(r->buf);
     }
     pthread_mutex_destroy(&r->mu);
-    pthread_cond_destroy(&r->gate_cv);
+    OL_GATE_COND_DESTROY(r);
     free(r);
     if (f != NULL) {
         ol_file_unref(f);
@@ -627,7 +646,6 @@ void *ol_request_new(void *file, int op, int64_t arg, int64_t size, int64_t key)
 {
     struct ol_file *f = file;
     struct ol_request *r;
-    pthread_condattr_t ca;
     int bound = 0;
 
     if (f == NULL || op < OL_OP_READ_SEQ || op > OL_OP_CLOSE) {
@@ -648,6 +666,7 @@ void *ol_request_new(void *file, int op, int64_t arg, int64_t size, int64_t key)
         return NULL;
     }
 
+#ifdef OL_TEST_PROBES
     /*
      * Test instrumentation for the post-admission native allocation failure:
      * refuse before any request state exists, so the caller settles the
@@ -662,6 +681,7 @@ void *ol_request_new(void *file, int op, int64_t arg, int64_t size, int64_t key)
         return NULL;
     }
     pthread_mutex_unlock(&f->mu);
+#endif
 
     r = calloc(1, sizeof(*r));
     if (r == NULL) {
@@ -673,21 +693,17 @@ void *ol_request_new(void *file, int op, int64_t arg, int64_t size, int64_t key)
         errno = ENOMEM;
         return NULL;
     }
-    pthread_condattr_init(&ca);
-    pthread_condattr_setclock(&ca, CLOCK_MONOTONIC);
-    if (pthread_cond_init(&r->gate_cv, &ca) != 0) {
-        pthread_condattr_destroy(&ca);
+    if (OL_GATE_COND_INIT(r) != 0) {
         pthread_mutex_destroy(&r->mu);
         free(r);
         errno = ENOMEM;
         return NULL;
     }
-    pthread_condattr_destroy(&ca);
 
     if (ol_op_is_data(op)) {
         r->buf = malloc((size_t)size);
         if (r->buf == NULL) {
-            pthread_cond_destroy(&r->gate_cv);
+            OL_GATE_COND_DESTROY(r);
             pthread_mutex_destroy(&r->mu);
             free(r);
             errno = ENOMEM;
@@ -703,7 +719,7 @@ void *ol_request_new(void *file, int op, int64_t arg, int64_t size, int64_t key)
     pthread_mutex_unlock(&f->mu);
     if (!bound) {
         free(r->buf);
-        pthread_cond_destroy(&r->gate_cv);
+        OL_GATE_COND_DESTROY(r);
         pthread_mutex_destroy(&r->mu);
         free(r);
         errno = EINVAL;
@@ -806,6 +822,7 @@ int ol_request_decide(void *request, int candidate)
     return ol_req_decide(r, candidate);
 }
 
+#ifdef OL_TEST_PROBES
 int ol_request_gate_arm(void *request, int point)
 {
     struct ol_request *r = request;
@@ -894,11 +911,17 @@ int ol_request_inject_failure(void *request, int status)
     }
     return won;
 }
+#endif /* OL_TEST_PROBES */
 
 /* ------------------------------------------------------------------------- */
 /* Gates                                                                      */
 /* ------------------------------------------------------------------------- */
 
+/*
+ * A gate point is instrumentation only: the shipped build has no gate fields
+ * to touch, so the worker runs straight through.
+ */
+#ifdef OL_TEST_PROBES
 static void ol_gate_wait(struct ol_engine *e, struct ol_request *r, int point)
 {
     struct timespec deadline;
@@ -934,6 +957,7 @@ static void ol_gate_wait(struct ol_engine *e, struct ol_request *r, int point)
         ol_trace(2, "gate timeout point=%d key=%lld", point, (long long)r->key);
     }
 }
+#endif /* OL_TEST_PROBES */
 
 /* ------------------------------------------------------------------------- */
 /* Worker execution                                                           */
@@ -988,7 +1012,9 @@ static void ol_execute(struct ol_engine *e, struct ol_request *r)
     int64_t count = 0;
     int64_t value = 0;
 
-    ol_gate_wait(e, r, OL_GATE_BEFORE_CLAIM);
+#ifdef OL_TEST_PROBES
+    OL_GATE_WAIT(e, r, OL_GATE_BEFORE_CLAIM);
+#endif
     if (!ol_req_claim(r)) {
         /* A stop won before the commit point: no system call, no cursor move. */
         pthread_mutex_lock(&e->mu);
@@ -996,7 +1022,9 @@ static void ol_execute(struct ol_engine *e, struct ol_request *r)
         pthread_mutex_unlock(&e->mu);
         return;
     }
-    ol_gate_wait(e, r, OL_GATE_AFTER_CLAIM);
+#ifdef OL_TEST_PROBES
+    OL_GATE_WAIT(e, r, OL_GATE_AFTER_CLAIM);
+#endif
 
     /*
      * The descriptor and the shared logical cursor are touched only here, after
@@ -1084,7 +1112,9 @@ static void ol_execute(struct ol_engine *e, struct ol_request *r)
 
     /* Real progress is recorded before the decision, so a failure keeps it. */
     ol_req_set_progress(r, count, value);
-    ol_gate_wait(e, r, OL_GATE_AFTER_IO);
+#ifdef OL_TEST_PROBES
+    OL_GATE_WAIT(e, r, OL_GATE_AFTER_IO);
+#endif
     ol_req_decide(r, candidate);
 }
 
@@ -1197,41 +1227,40 @@ static void ol_publish_auth(struct ol_engine *e, int state)
     pthread_mutex_unlock(&e->mu);
 }
 
-/*
- * Accepts one candidate, authenticates the 16-byte token, acknowledges with a
- * single byte, then closes the listener. Everything happens here: managed code
- * never participates in the handshake and never receives a socket descriptor.
- */
-static int ol_handshake(struct ol_engine *e)
+int ol_notify_listener(uint8_t token[OL_TOKEN_BYTES], int *port)
 {
-    struct timespec deadline;
-    uint8_t buf[OL_TOKEN_BYTES];
-    int lfd;
-    int cfd = -1;
-    int rc;
-
-    pthread_mutex_lock(&e->mu);
-    lfd = e->listener_fd;
-    pthread_mutex_unlock(&e->mu);
-    if (lfd < 0) {
-        return -ECANCELED;
+    int rc = ol_random_token(token);
+    if (rc != 0) {
+        return rc;
     }
+    int fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    if (fd < 0) {
+        return -errno;
+    }
+    struct sockaddr_in address = {
+        .sin_family = AF_INET,
+        .sin_addr.s_addr = htonl(INADDR_LOOPBACK),
+    };
+    socklen_t size = sizeof(address);
+    if (bind(fd, (struct sockaddr *)&address, size) != 0 || listen(fd, 1) != 0 ||
+        getsockname(fd, (struct sockaddr *)&address, &size) != 0) {
+        rc = -errno;
+        close(fd);
+        return rc;
+    }
+    *port = (int)ntohs(address.sin_port);
+    return fd;
+}
 
-    ol_deadline(&deadline, OL_HANDSHAKE_TIMEOUT_MS);
+static int ol_notify_ready(int fd, int stop_read, const struct timespec *deadline)
+{
     for (;;) {
-        struct pollfd p[2];
-        int left = ol_remaining_ms(&deadline);
-
-        if (left <= 0) {
+        int remaining = ol_remaining_ms(deadline);
+        if (remaining <= 0) {
             return -ETIMEDOUT;
         }
-        p[0].fd = lfd;
-        p[0].events = POLLIN;
-        p[0].revents = 0;
-        p[1].fd = e->stop_pipe[0];
-        p[1].events = POLLIN;
-        p[1].revents = 0;
-        rc = poll(p, 2, left);
+        struct pollfd interests[2] = {{.fd = fd, .events = POLLIN}, {.fd = stop_read, .events = POLLIN}};
+        int rc = poll(interests, 2, remaining);
         if (rc < 0) {
             if (errno == EINTR) {
                 continue;
@@ -1241,103 +1270,102 @@ static int ol_handshake(struct ol_engine *e)
         if (rc == 0) {
             return -ETIMEDOUT;
         }
-        if (p[1].revents != 0) {
+        if (interests[1].revents != 0) {
             return -ECANCELED;
         }
-        cfd = accept4(lfd, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC);
-        if (cfd >= 0) {
+        return 0;
+    }
+}
+
+int ol_notify_authenticate(int listener, int stop_read, const uint8_t token[OL_TOKEN_BYTES],
+                           void (*progress)(void *, int), void *context)
+{
+    struct timespec deadline;
+    int client;
+
+    ol_deadline(&deadline, OL_HANDSHAKE_TIMEOUT_MS);
+    for (;;) {
+        int rc = ol_notify_ready(listener, stop_read, &deadline);
+        if (rc != 0) {
+            return rc;
+        }
+        client = accept4(listener, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC);
+        if (client >= 0) {
             break;
         }
-        if (errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK) {
+        if (errno != EINTR && errno != EAGAIN) {
             return -errno;
         }
     }
+    if (progress != NULL) {
+        progress(context, 0);
+    }
 
-    pthread_mutex_lock(&e->mu);
-    e->handshake_accepted = 1;
-    e->handshake_bytes = 0;
-    pthread_mutex_unlock(&e->mu);
-
-    /*
-     * Reads the token while watching the stop pipe, publishing progress under
-     * the lock so a test can stop only after this side really is mid-handshake.
-     */
-    {
-        size_t got = 0;
-        struct timespec deadline;
-
-        ol_deadline(&deadline, OL_AUTH_TIMEOUT_MS);
-        while (got < sizeof(buf)) {
-            struct pollfd p[2];
-            int left = ol_remaining_ms(&deadline);
-            ssize_t n;
-
-            if (left <= 0) {
-                rc = -ETIMEDOUT;
-                break;
-            }
-            p[0].fd = cfd;
-            p[0].events = POLLIN;
-            p[0].revents = 0;
-            p[1].fd = e->stop_pipe[0];
-            p[1].events = POLLIN;
-            p[1].revents = 0;
-            if (poll(p, 2, left) < 0) {
-                if (errno == EINTR) {
-                    continue;
-                }
-                rc = -errno;
-                break;
-            }
-            if (p[1].revents != 0) {
-                rc = -ECANCELED;
-                break;
-            }
-            if (p[0].revents == 0) {
+    uint8_t received[OL_TOKEN_BYTES];
+    size_t size = 0;
+    int rc = 0;
+    ol_deadline(&deadline, OL_AUTH_TIMEOUT_MS);
+    while (size < sizeof(received)) {
+        rc = ol_notify_ready(client, stop_read, &deadline);
+        if (rc != 0) {
+            break;
+        }
+        ssize_t n = recv(client, received + size, sizeof(received) - size, MSG_DONTWAIT);
+        if (n < 0) {
+            if (errno == EINTR || errno == EAGAIN) {
                 continue;
             }
-            n = recv(cfd, buf + got, sizeof(buf) - got, MSG_DONTWAIT);
-            if (n < 0) {
-                if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) {
-                    continue;
-                }
-                rc = -errno;
-                break;
-            }
-            if (n == 0) {
-                rc = -EPIPE;
-                break;
-            }
-            got += (size_t)n;
-            pthread_mutex_lock(&e->mu);
-            e->handshake_bytes = (int)got;
-            pthread_cond_broadcast(&e->cv_gate);
-            pthread_mutex_unlock(&e->mu);
+            rc = -errno;
+            break;
         }
-        if (got == sizeof(buf)) {
-            rc = 0;
+        if (n == 0) {
+            rc = -EPIPE;
+            break;
+        }
+        size += (size_t)n;
+        if (progress != NULL) {
+            progress(context, (int)size);
         }
     }
+    if (rc == 0) {
+        rc = ol_token_equal(received, token, sizeof(received)) ? ol_send_byte(client, 'A') : -EACCES;
+    }
     if (rc != 0) {
-        close(cfd);
+        close(client);
         return rc;
     }
-    if (!ol_token_equal(buf, e->token, sizeof(buf))) {
-        close(cfd);
-        return -EACCES;
-    }
-    /* One acknowledgement byte; consuming it later is harmless: wakes are hints. */
-    rc = ol_send_byte(cfd, 'A');
-    if (rc != 0) {
-        close(cfd);
-        return rc;
-    }
+    return client;
+}
 
+static void ol_file_handshake_progress(void *context, int bytes)
+{
+    struct ol_engine *e = context;
     pthread_mutex_lock(&e->mu);
-    e->client_fd = cfd;
+    e->handshake_accepted = 1;
+    e->handshake_bytes = bytes;
+#ifdef OL_TEST_PROBES
+    pthread_cond_broadcast(&e->cv_gate);
+#endif
+    pthread_mutex_unlock(&e->mu);
+}
+
+static int ol_handshake(struct ol_engine *e)
+{
+    pthread_mutex_lock(&e->mu);
+    const int listener = e->listener_fd;
+    pthread_mutex_unlock(&e->mu);
+    if (listener < 0) {
+        return -ECANCELED;
+    }
+    int client = ol_notify_authenticate(listener, e->stop_pipe[0], e->token, ol_file_handshake_progress, e);
+    if (client < 0) {
+        return client;
+    }
+    pthread_mutex_lock(&e->mu);
+    e->client_fd = client;
     e->listener_fd = -1;
     pthread_mutex_unlock(&e->mu);
-    close(lfd);
+    close(listener);
     return 0;
 }
 
@@ -1448,6 +1476,7 @@ static void *ol_notify_main(void *arg)
         }
         fd = e->client_fd;
         wake_epoch = e->wake_epoch;
+#ifdef OL_TEST_PROBES
         if (e->hold_wake > 0) {
             /*
              * Test instrumentation: the channel is momentarily not writable, so
@@ -1467,6 +1496,8 @@ static void *ol_notify_main(void *arg)
             pthread_mutex_unlock(&e->mu);
             continue;
         }
+#endif
+#ifdef OL_TEST_PROBES
         if (e->break_notify) {
             e->break_notify = 0;
             pthread_mutex_unlock(&e->mu);
@@ -1476,6 +1507,10 @@ static void *ol_notify_main(void *arg)
             pthread_mutex_unlock(&e->mu);
             rc = ol_wake_write(e, fd);
         }
+#else
+        pthread_mutex_unlock(&e->mu);
+        rc = ol_wake_write(e, fd);
+#endif
 
         pthread_mutex_lock(&e->mu);
         if (rc == 0) {
@@ -1525,12 +1560,16 @@ static void ol_engine_request_stop(struct ol_engine *e)
      * could proceed. A test gate is instrumentation, never a reason to delay
      * retirement.
      */
+#ifdef OL_TEST_PROBES
     e->gate_mask = 0;
     e->gate_released = 1;
     e->hold_wake = 0;
+#endif
     pthread_cond_broadcast(&e->cv_work);
     pthread_cond_broadcast(&e->cv_notify);
+#ifdef OL_TEST_PROBES
     pthread_cond_broadcast(&e->cv_gate);
+#endif
     pthread_mutex_unlock(&e->mu);
 
     if (first && e->stop_pipe[1] >= 0) {
@@ -1576,8 +1615,6 @@ static void *ol_reap_main(void *arg)
 void *ol_engine_new(int capacity)
 {
     struct ol_engine *e;
-    struct sockaddr_in addr;
-    socklen_t alen = sizeof(addr);
     int lfd;
     int rc;
     int i;
@@ -1586,7 +1623,9 @@ void *ol_engine_new(int capacity)
     int mu_ok = 0;
     int cv_work_ok = 0;
     int cv_notify_ok = 0;
+#ifdef OL_TEST_PROBES
     int cv_gate_ok = 0;
+#endif
 
     if (capacity < 1) {
         capacity = 1;
@@ -1623,6 +1662,7 @@ void *ol_engine_new(int capacity)
         goto fail;
     }
     cv_notify_ok = 1;
+#ifdef OL_TEST_PROBES
     {
         pthread_condattr_t ca;
 
@@ -1639,11 +1679,7 @@ void *ol_engine_new(int capacity)
         }
         cv_gate_ok = 1;
     }
-    rc = ol_random_token(e->token);
-    if (rc != 0) {
-        errno = -rc;
-        goto fail;
-    }
+#endif
     if (pipe2(e->stop_pipe, O_NONBLOCK | O_CLOEXEC) < 0) {
         goto fail;
     }
@@ -1653,49 +1689,12 @@ void *ol_engine_new(int capacity)
      * before the managed client connects; authentication itself happens on the
      * notification thread, never inside an FFI call.
      */
-    lfd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    lfd = ol_notify_listener(e->token, &e->port);
     if (lfd < 0) {
-        goto fail;
-    }
-    {
-        int one = 1;
-
-        (void)setsockopt(lfd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
-    }
-    memset(&addr, 0, sizeof(addr));
-    addr.sin_family = AF_INET;
-    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK); /* no DNS for localhost */
-    addr.sin_port = 0;                             /* ephemeral port */
-    if (bind(lfd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
-        int err = errno;
-
-        close(lfd);
-        errno = err;
-        goto fail;
-    }
-    if (listen(lfd, 1) < 0) {
-        int err = errno;
-
-        close(lfd);
-        errno = err;
-        goto fail;
-    }
-    if (getsockname(lfd, (struct sockaddr *)&addr, &alen) < 0) {
-        int err = errno;
-
-        close(lfd);
-        errno = err;
-        goto fail;
-    }
-    if (ol_make_nonblock_cloexec(lfd) != 0) {
-        int err = errno;
-
-        close(lfd);
-        errno = err;
+        errno = -lfd;
         goto fail;
     }
     e->listener_fd = lfd;
-    e->port = (int)ntohs(addr.sin_port);
 
     e->workers = calloc((size_t)e->nworkers, sizeof(*e->workers));
     if (e->workers == NULL) {
@@ -1752,9 +1751,11 @@ fail:
             close(e->client_fd);
         }
         free(e->workers);
+#ifdef OL_TEST_PROBES
         if (cv_gate_ok) {
             pthread_cond_destroy(&e->cv_gate);
         }
+#endif
         if (cv_notify_ok) {
             pthread_cond_destroy(&e->cv_notify);
         }
@@ -1847,20 +1848,6 @@ int ol_engine_pending_commands(void *engine)
     return n;
 }
 
-int ol_engine_pending_done(void *engine)
-{
-    struct ol_engine *e = engine;
-    int n;
-
-    if (e == NULL) {
-        return 0;
-    }
-    pthread_mutex_lock(&e->mu);
-    n = e->done_count;
-    pthread_mutex_unlock(&e->mu);
-    return n;
-}
-
 int ol_engine_notify_broken(void *engine)
 {
     struct ol_engine *e = engine;
@@ -1884,7 +1871,9 @@ void *ol_engine_take(void *engine)
         return NULL;
     }
     pthread_mutex_lock(&e->mu);
+#ifdef OL_TEST_PROBES
     (void)ol_engine_gate_locked(e, OL_ENGINE_GATE_BEFORE_TAKE);
+#endif
     r = e->done_head;
     if (r == NULL) {
         /*
@@ -1895,7 +1884,9 @@ void *ol_engine_take(void *engine)
         e->armed = 0;
         e->wake_delivered = 0;
         e->empty_drains++;
+#ifdef OL_TEST_PROBES
         (void)ol_engine_gate_locked(e, OL_ENGINE_GATE_AFTER_TAKE);
+#endif
     } else {
         e->done_head = r->q_next;
         if (e->done_head == NULL) {
@@ -1925,7 +1916,9 @@ static int ol_req_is_control(const struct ol_request *r)
  * Engine-level gate. Caller holds e->mu and keeps holding it on return; the
  * wait itself releases the mutex, so producers keep making progress while the
  * gated thread is parked. Returns 1 when the gate was hit.
+ * Compiled only into the instrumented archive.
  */
+#ifdef OL_TEST_PROBES
 static int ol_engine_gate_locked(struct ol_engine *e, int point)
 {
     struct timespec deadline;
@@ -2003,6 +1996,7 @@ void ol_engine_gate_release(void *engine)
     pthread_cond_broadcast(&e->cv_gate);
     pthread_mutex_unlock(&e->mu);
 }
+#endif /* OL_TEST_PROBES */
 
 /*
  * Retained-byte accounting. Called after the request was enqueued, so the ack
@@ -2166,10 +2160,13 @@ int ol_request_submit(void *engine, void *request)
         e->submitted++;
         ol_account_admit(e, r, control);
         ol_trace(3, "submit key=%lld op=%d control=0", (long long)r->key, r->op);
+#ifdef OL_TEST_PROBES
         if (e->fail_command_wake) {
             e->fail_command_wake = 0;
             r->wake_error = EIO;
-        } else {
+        } else
+#endif
+        {
             r->wake_error = pthread_cond_signal(&e->cv_work);
         }
         if (r->wake_error != 0) {
@@ -2347,7 +2344,9 @@ int ol_engine_free(void *engine)
     pthread_mutex_destroy(&e->mu);
     pthread_cond_destroy(&e->cv_work);
     pthread_cond_destroy(&e->cv_notify);
+#ifdef OL_TEST_PROBES
     pthread_cond_destroy(&e->cv_gate);
+#endif
     ol_trace(1, "engine freed");
     free(e);
     return 0;
@@ -2442,8 +2441,10 @@ int64_t ol_engine_metric(void *engine, int metric)
  * touches any destination buffer or releases any live buffer.
  *
  * Refused unless the request is unsubmitted and undecided, so it can never
- * disturb a request that owns real state.
+ * disturb a request that owns real state. Compiled only into the instrumented
+ * archive.
  */
+#ifdef OL_TEST_PROBES
 int ol_request_synthesise(void *engine, void *request, int status, int64_t count)
 {
     struct ol_engine *e = engine;
@@ -2507,6 +2508,7 @@ int ol_engine_hold_wake(void *engine, int times)
     pthread_mutex_unlock(&e->mu);
     return 0;
 }
+#endif /* OL_TEST_PROBES */
 
 int64_t ol_engine_counter(void *engine, int which)
 {
@@ -2536,6 +2538,7 @@ int64_t ol_engine_counter(void *engine, int which)
     return value;
 }
 
+#ifdef OL_TEST_PROBES
 int ol_file_fail_next_request(void *file, int times)
 {
     struct ol_file *f = file;
@@ -2548,7 +2551,7 @@ int ol_file_fail_next_request(void *file, int times)
     pthread_mutex_unlock(&f->mu);
     return 0;
 }
-
+#endif
 
 int ol_pointer_equal(void *left, void *right)
 {
@@ -2563,6 +2566,7 @@ void ol_engine_nudge_stop(void *engine)
     pthread_mutex_unlock(&e->mu);
 }
 
+#ifdef OL_TEST_PROBES
 void ol_engine_fail_command_wake(void *engine)
 {
     struct ol_engine *e = engine;
@@ -2570,6 +2574,7 @@ void ol_engine_fail_command_wake(void *engine)
     e->fail_command_wake = 1;
     pthread_mutex_unlock(&e->mu);
 }
+#endif
 
 int ol_request_wake_error(void *request)
 {

@@ -138,9 +138,26 @@ class OneByteWriter <: Writer {
         stream.write(source.slice(0, count))
     }
 
+    prop accepted: Int64 { get() { stream.length } }
     func contents(): Array<Byte> { stream.toArray() }
 }
 
+/* Reading the next block, including the EOF probe, requires the sink to
+ * have accepted all previous bytes. Check the order, not just the total. */
+class DrainCheckedReader <: Reader {
+    private let input: BytesReader
+    private let sink: OneByteWriter
+
+    init(input: ByteView, sink: OneByteWriter) {
+        this.input = BytesReader(input)
+        this.sink = sink
+    }
+
+    public func read(destination: Array<Byte>): Int64 {
+        require(input.position == sink.accepted, "copy read ahead of the blocked writer")
+        input.read(destination)
+    }
+}
 
 func tools(): Unit {
     let exact = Array<Byte>(8, repeat: 0)
@@ -166,7 +183,7 @@ func tools(): Unit {
     require(copy(buffer: Array<Byte>(2, repeat: 0), from: ShortReader(5), to: target) == 5, "copy count")
     require(target.length == 5, "copy content length")
     let backpressured = OneByteWriter()
-    require(copy(buffer: Array<Byte>(2, repeat: 0), from: BytesReader(ByteView("abcde")),
+    require(copy(buffer: Array<Byte>(2, repeat: 0), from: DrainCheckedReader(ByteView("abcde"), backpressured),
         to: backpressured) == 5,
         "copy did not continue across source blocks and short target writes")
     require(backpressured.writes == 5, "copy did not drain each short target write before refilling")
@@ -311,7 +328,16 @@ func textWriter(): Unit {
     writer.close()
 }
 
-main() {
+main(args: Array<String>): Int64 {
+    if (args.size == 3 && args[0] == "storage-growth") {
+        return storageGrowth(args[1], args[2])
+    }
+    if (args.size > 0) {
+        println("usage: main [storage-growth control|capped bytebuffer|memorystream]")
+        return 2
+    }
+
+    storagePeekLifetime()
     memoryStream()
     holes()
     bytesReader()
@@ -321,4 +347,5 @@ main() {
     textLayer()
     textWriter()
     println("PASS sync")
+    0
 }

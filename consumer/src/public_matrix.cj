@@ -460,7 +460,7 @@ func runM33(aPath: String, bPath: String, p: LinuxProbe, clock: ManualClock): Un
 }
 
 func m33PreCancelCohort(aPath: String, bPath: String, p: LinuxProbe, clock: ManualClock): Unit {
-    let engine = LinuxEngine(EngineLimits(2048, 2, 2), 2, 2048, probe: Some(p), clock: clock)
+    let engine = linuxEngineWithProbe(EngineLimits(2048, 2, 2), 2, 2048, probe: Some(p), clock: clock)
     try {
         let first = engine.openExisting(aPath)
         let second = engine.openExisting(bPath)
@@ -476,7 +476,7 @@ func m33PreCancelCohort(aPath: String, bPath: String, p: LinuxProbe, clock: Manu
 }
 
 func m33HealthyAbortCohort(aPath: String, bPath: String, p: LinuxProbe, clock: ManualClock): Unit {
-    let engine = LinuxEngine(EngineLimits(2048, 2, 2), 2, 2048, probe: Some(p), clock: clock)
+    let engine = linuxEngineWithProbe(EngineLimits(2048, 2, 2), 2, 2048, probe: Some(p), clock: clock)
     try {
         let first = engine.openExisting(aPath)
         let second = engine.openExisting(bPath)
@@ -492,7 +492,7 @@ func m33HealthyAbortCohort(aPath: String, bPath: String, p: LinuxProbe, clock: M
 }
 
 func m33UpgradeCohort(aPath: String, bPath: String, p: LinuxProbe, clock: ManualClock, hasCause: Bool): Unit {
-    let engine = LinuxEngine(EngineLimits(2048, 2, 2), 2, 2048, probe: Some(p), clock: clock)
+    let engine = linuxEngineWithProbe(EngineLimits(2048, 2, 2), 2, 2048, probe: Some(p), clock: clock)
     try {
         let first = engine.openExisting(aPath)
         let second = engine.openExisting(bPath)

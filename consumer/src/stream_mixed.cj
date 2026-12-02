@@ -8,174 +8,574 @@
  */
 package oros_consumer
 
+import oros.bytes.ByteView
 import oros.concurrent.spawnScoped
 import oros.io.*
-import oros_linux.{LinuxCombined, LinuxProbe}
+import oros_linux.{LinuxCombined, LinuxProbe, LinuxStreamEngine, linuxCombinedWithProbe, armLinuxExitForQualification, waitCombinedFollowerForQualification,
+    waitStreamDestroyForQualification, releaseStreamDestroyForQualification}
+import oros_linux.armStreamStartupForQualification
+import oros_linux.{armMixedFileWakeForQualification, disconnectMixedFileWakeForQualification,
+    disconnectStreamCompletionForQualification, waitStreamNotifyForQualification, waitCombinedStopForQualification}
 import oros.time.Clock
+import std.sync.Monitor
 
-func mixedCapabilities(duplex: Bool): CapabilitySet {
-    if (duplex) { CapabilitySet(CapabilitySet.StreamDuplexOperations, 4096, 8192) }
-    else { CapabilitySet(CapabilitySet.StreamReadOperations, 4096, 8192) }
+foreign {
+    func ol_stream_trace_set(level: Int32): Unit
+    func ol_test_stream_fd_kind(fd: Int32): Int32
+    func ol_stream_request_overhead(): Int64
+    func ol_test_stream_status_flags(fd: Int32, makeBlocking: Int32): Int32
 }
 
-/*
- * SR-MIXED-CREDIT: one ordinary credit, two bindings. Whichever side takes it
- * first wins; the other is refused with `Busy(0)` and no dispatch. Releasing the
- * holder admits the second immediately.
- */
-func mixedCredit(filePath: String, clock: Clock): Unit {
-    let pair = StreamPair()
-    /* One ordinary completion, room for both bindings' bytes. */
-    let combined = LinuxCombined(EngineLimits(16384, 1, 2), 4096, 8192, clock: clock)
-    let file = combined.openFile(filePath)
-    let stream = combined.adoptStream(pair.local, mixedCapabilities(true))
-    let reader = stream.async.reader.getOrThrow()
-    let destination = Array<Byte>(2, repeat: 0)
+private class MixedEndpoint {
+    let fd: Int32
+    let name: String
+    let capabilities: CapabilitySet
+    let peerWrite: (Array<Byte>) -> Int64
+    private let closePeer: () -> Unit
+    private var adopted = false
 
-    /* Take the sole credit on the stream side, then ask the file side. */
-    let holding = spawnScoped { reader.read(destination, options: IOOptions()).await() }
-    /* Parked in the provider: the file side must be refused, not queued. */
-    sleep(Duration.millisecond * 100)
-    let refused = spawnScoped {
-        try {
-            file.direct.length()
-            false
-        } catch (e: IOException) { e.kind == IOErrorKind.Busy && e.transferred == 0 }
-    }.await()
-    require(refused, "SR-MIXED-CREDIT: the file side was admitted while the only credit was held")
-
-    require(pair.peerWrite("ab") == 2, "SR-MIXED-CREDIT: peer write failed")
-    require(holding.await() == 2, "SR-MIXED-CREDIT: the holding read lost its result")
-    /* The credit is back: the same file call now succeeds. */
-    require(spawnScoped { file.direct.length() }.await() == 7, "SR-MIXED-CREDIT: the released credit was not reusable")
-
-    spawnScoped { stream.direct.close() }.await()
-    pair.closePeer()
-    combined.shutdown()
-    println("[stream] mixed-credit held=stream refused-file=Busy(0) released=reused")
-}
-
-/*
- * SR-MIXED-BIND: the binding count is engine-wide. With one slot, a stream
- * endpoint cannot be committed while a file occupies it, and the refusal must
- * leave the caller still owning a usable endpoint.
- */
-func mixedBinding(filePath: String, clock: Clock): Unit {
-    let pair = StreamPair()
-    let combined = LinuxCombined(EngineLimits(16384, 4, 1), 4096, 8192, clock: clock)
-    let file = combined.openFile(filePath)
-    require(spawnScoped { file.direct.length() }.await() == 7, "SR-MIXED-BIND: the file binding is not usable")
-
-    let refused = try {
-        combined.adoptStream(pair.local, mixedCapabilities(true))
-        false
-    } catch (e: IOException) { e.kind == IOErrorKind.Busy }
-    require(refused, "SR-MIXED-BIND: a second binding was admitted with one slot")
-    /*
-     * The endpoint is still the caller's: the refused assembly must not have
-     * taken it, so a plain write on the peer side still reaches it.
-     */
-    require(pair.peerWrite("z") == 1, "SR-MIXED-BIND: the refused endpoint was consumed by the failed assembly")
-    let probe = Array<Byte>(1, repeat: 0)
-    let got = unsafe { read(pair.local, CPointer<UInt8>(handlePointer(probe)), 1) }
-    require(got == 1 && probe[0] == 0x7a, "SR-MIXED-BIND: the caller no longer owns the endpoint")
-
-    combined.shutdown()
-    pair.closePeer()
-    println("[stream] mixed-bind slot-full refused=Busy caller-still-owns-endpoint")
-}
-
-/* Raw array pointer for the ownership check above. */
-func handlePointer(buffer: Array<Byte>): CPointer<UInt8> {
-    unsafe { CPointer<UInt8>(acquireArrayRawData(buffer).pointer) }
-}
-
-/*
- * SR-MIXED-EXIT: the shared host stopping does not by itself mean the combined
- * engine exited. Both drivers hold an in-flight request, both shutdown calls
- * race, and both must return only after both native sides confirmed their exit.
- */
-func mixedExit(filePath: String, clock: Clock): Unit {
-    let pair = StreamPair()
-    let combined = LinuxCombined(EngineLimits(16384, 2, 2), 4096, 8192, clock: clock)
-    let file = combined.openFile(filePath)
-    let stream = combined.adoptStream(pair.local, mixedCapabilities(true))
-    let reader = stream.async.reader.getOrThrow()
-
-    /* Both sides have work in flight when the close starts. */
-    let streaming = spawnScoped { reader.read(Array<Byte>(2, repeat: 0), options: IOOptions()).await() }
-    sleep(Duration.millisecond * 50)
-    require(!combined.isStopped, "SR-MIXED-EXIT: reported stopped before any shutdown")
-
-    let first = spawn { combined.shutdown() }
-    let second = spawn { combined.shutdown() }
-    first.get()
-    second.get()
-    require(combined.isStopped, "SR-MIXED-EXIT: a shutdown returned without both sides exiting")
-    /* The in-flight read was retired, not abandoned: it reports Closed. */
-    let outcome = try {
-        streaming.await()
-        Int64(0)
-    } catch (e: IOException) { Int64(e.kind) }
-    require(outcome == Int64(IOErrorKind.Closed), "SR-MIXED-EXIT: the in-flight stream read was not retired as Closed")
-
-    pair.closePeer()
-    println("[stream] mixed-exit concurrent-shutdown both-joined inflight=Closed")
-}
-
-/*
- * SR-CLOSE-RESERVE: actual Linux file and stream bindings share the combined
- * host. Refuse future completion storage after assembly, prove the refusal on
- * a fresh request, then require shutdown to close and join without another
- * reservation.
- */
-func mixedShutdownStorageRefusal(filePath: String, clock: Clock): Unit {
-    let pair = StreamPair()
-    let probe = LinuxProbe()
-    let combined = LinuxCombined(EngineLimits(16384, 4, 2), 4096, 8192, clock: clock, probe: Some(probe))
-    let file = combined.openFile(filePath)
-    let stream = combined.adoptStream(pair.local, mixedCapabilities(true))
-    let beforeRefusal = probe.completionAllocationChecks
-    let denied = IllegalStateException("combined shutdown completion storage refusal")
-    probe.refuseFutureCompletionAllocations(denied)
-    let empty = Array<Byte>(0, repeat: 0)
-    let refusalObserved = spawnScoped {
-        try {
-            file.async.read(empty)
-            false
-        } catch (error: IllegalStateException) {
-            refEq(error, denied)
+    init(tcp: Bool) {
+        /* Both read directions reserve 4096; TCP splits an 8192-byte budget. */
+        if (tcp) {
+            let pair = TcpStreamPair()
+            fd = pair.local
+            name = "tcp"
+            capabilities = CapabilitySet(CapabilitySet.StreamDuplexOperations, 2048, 8192)
+            peerWrite = { bytes => pair.peerWrite(bytes) }
+            closePeer = { => pair.closePeer() }
+        } else {
+            let pair = PipeStreamPair()
+            fd = pair.local
+            name = "pipe"
+            capabilities = CapabilitySet(CapabilitySet.StreamReadOperations, 2048, 4096)
+            peerWrite = { bytes => pair.peerWrite(bytes) }
+            closePeer = { => pair.closePeer() }
         }
-    }.await()
-    let afterRefusal = probe.completionAllocationChecks
+    }
 
-    combined.shutdown()
-    combined.shutdown()
+    func checkKernelKind(): Int32 {
+        let kind = unsafe { ol_test_stream_fd_kind(fd) }
+        require(kind == (if (name == "tcp") { 2i32 } else { 1i32 }), "Mixed endpoint has the wrong kernel type")
+        kind
+    }
 
-    let afterShutdown = probe.completionAllocationChecks
-    let fileClosed = file.direct.isClosed()
-    let streamClosed = stream.direct.isClosed()
-    let stopped = combined.isStopped
-    pair.closePeer()
-    println("[stream] mixed-shutdown-storage-refusal refusal=${refusalObserved} prepare-before=${beforeRefusal} prepare-after-refusal=${afterRefusal} prepare-after-shutdown=${afterShutdown} file-closed=${fileClosed} stream-closed=${streamClosed} stopped=${stopped}")
-    require(beforeRefusal > 0 && refusalObserved && afterRefusal > beforeRefusal &&
-        afterShutdown == afterRefusal && fileClosed && streamClosed && stopped,
-        "SR-CLOSE-RESERVE: real mixed LinuxCombined shutdown allocated completion storage or failed to close and join")
+    func adopt(engine: LinuxCombined, profile!: Option<CapabilitySet> = None): StreamViews {
+        let declared = if (let Some(chosen) <- profile) { chosen } else { capabilities }
+        let stream = engine.adoptStream(fd, declared)
+        adopted = true
+        stream
+    }
+
+    func adoptStandalone(engine: LinuxStreamEngine): StreamViews {
+        let stream = engine.adopt(fd, capabilities)
+        adopted = true
+        stream
+    }
+
+    func release(): Unit {
+        if (!adopted) { unsafe { close(fd); () } }
+        closePeer()
+    }
+}
+
+private func mixedRefuse(tag: String, phase: String, held: (Int64, Int64), destination: Array<Byte>,
+    call: () -> Int64): Unit {
+    let (_, before) = hostCallsForQualification()
+    qualificationLogLine("[stream] mixed-refusal begin ${tag} phase=${phase}")
+    spawnScoped { expectIO(IOErrorKind.Busy, 0, { => call(); () }) }.await()
+    let (_, after) = hostCallsForQualification()
+    let (credits, bytes) = hostLedgerForQualification()
+    let (heldCredit, heldBytes) = held
+    require(destination[0] == 0x58 && after == before && credits == heldCredit && bytes == heldBytes,
+        "Refused read reached the provider or changed the destination or ledger")
+    qualificationLogLine("[stream] mixed-refusal end ${tag} phase=${phase} invoke-delta=${after - before} held=${credits},${bytes}")
+}
+
+private func mixedBudget(filePath: String, clock: Clock, endpoint: MixedEndpoint, fileFirst: Bool,
+    mode: String): Unit {
+    let allowsBoth = mode == "stream-mixed-slack"
+    let byteLimit: Int64 = if (mode == "stream-mixed-bytes") { 8192 } else { 16384 }
+    let creditLimit: Int64 = if (mode == "stream-mixed-credit") { 1 } else { 2 }
+    let probe = LinuxProbe()
+    probe.trace(3)
+    let combined = linuxCombinedWithProbe(EngineLimits(byteLimit, creditLimit, 2), 4096, 8192, clock: clock, probe: Some(probe))
+    let ownerMayExit = Latch()
+    try {
+        let file = combined.openFile(filePath)
+        let kernel = endpoint.checkKernelKind()
+        let stream = endpoint.adopt(combined)
+        let fileBytes = Array<Byte>(1, repeat: 0x58)
+        let streamBytes = Array<Byte>(1, repeat: 0x58)
+        let streamRead = stream.direct.reader.getOrThrow()
+        let contenderBytes = if (fileFirst) { streamBytes } else { fileBytes }
+        let contend = { =>
+            if (fileFirst) { streamRead.read(streamBytes, options: IOOptions()) }
+            else { file.direct.readAt(0, fileBytes) }
+        }
+        let prefix: Array<Byte> = [0x61]
+        let issued = Latch()
+        let exposed = Array<Option<Operation<Int64>>>(1, repeat: None)
+        let order = if (fileFirst) { "file" } else { "stream" }
+        let tag = "${endpoint.name} first=${order}"
+        if (allowsBoth) {
+            if (fileFirst) { probe.arm(LinuxProbe.BeforeClaim) }
+        } else if (fileFirst) {
+            probe.armMixed(LinuxProbe.BeforeClaim, [LinuxProbe.AfterPublish])
+        } else {
+            probe.armManaged(LinuxProbe.AfterPublish)
+        }
+        let owner = spawnScoped {
+            let op = if (fileFirst) { file.async.readAt(0, fileBytes) }
+                else { stream.async.reader.getOrThrow().read(streamBytes, options: IOOptions()) }
+            exposed[0] = Some(op)
+            issued.open()
+            try { op.await() } finally { ownerMayExit.wait() }
+        }
+        issued.wait()
+        if (fileFirst) {
+            probe.waitHit()
+            /* If a regression admits the peer, it must return, not time out. */
+            require(endpoint.peerWrite(prefix) == 1, "Could not seed the real peer")
+        } else {
+            require(unsafe { ol_test_stream_wait_live_read(endpoint.fd, 5000) } == 1, "Stream read not submitted")
+        }
+        require(!exposed[0].getOrThrow().isCompleted, "First read did not hold a live request")
+        let (heldCredit, heldBytes) = hostLedgerForQualification()
+        require(heldCredit == 1 && heldBytes == (if (fileFirst) { 8192 } else { 4096 }),
+            "Wrong charged bytes or credit for the first direction")
+        let peerCount = if (allowsBoth) {
+            let n = spawnScoped { contend() }.await()
+            require(n == 1 && !exposed[0].getOrThrow().isCompleted,
+                "A second valid request did not complete with the first still pending")
+            qualificationLogLine("[stream] mixed-slack ${tag} kernel=${kernel} bytes=${byteLimit} credits=${creditLimit} held=${heldCredit},${heldBytes} peer-before-retire=${n}")
+            n
+        } else {
+            mixedRefuse(tag, "live", (heldCredit, heldBytes), contenderBytes, contend)
+            0
+        }
+        if (fileFirst) { probe.releaseNative() }
+        else { require(endpoint.peerWrite(prefix) == 1, "Could not release the held stream read") }
+        if (!allowsBoth) {
+            require(probe.waitHitAt(LinuxProbe.AfterPublish), "First native record did not reach its seal")
+            let (sealedCredit, sealedBytes) = hostLedgerForQualification()
+            require(!exposed[0].getOrThrow().isCompleted && sealedCredit == heldCredit && sealedBytes == heldBytes,
+                "An attached authority did not retain its original charge at the seal")
+            mixedRefuse(tag, "sealed", (sealedCredit, sealedBytes), contenderBytes, contend)
+            probe.releaseStep(LinuxProbe.AfterPublish)
+        }
+        let count = spawnScoped { exposed[0].getOrThrow().await() }.await()
+        let (releasedCredit, releasedBytes) = hostLedgerForQualification()
+        require(count == 1 && releasedCredit == 0 && releasedBytes == 0, "Public result preceded ledger return")
+        let reused = if (allowsBoth) { peerCount } else { spawnScoped { contend() }.await() }
+        require(reused == 1 && streamBytes[0] == 0x61 && fileBytes[0] == 0x41,
+            "The refused side did not reuse credit or receive its original byte")
+        ownerMayExit.open()
+        require(owner.await() == count, "The original owner did not see the same read result")
+        qualificationLogLine("[stream] mixed-ledger ${tag} kernel=${kernel} byte-limit=${byteLimit} credit-limit=${creditLimit} held=${heldCredit},${heldBytes} public=${count} returned=${releasedCredit},${releasedBytes} peer-count=${reused}")
+    } finally {
+        probe.release()
+        ownerMayExit.open()
+        combined.shutdown()
+    }
+}
+
+private func mixedBinding(filePath: String, clock: Clock, endpoint: MixedEndpoint): Unit {
+    let kernel = endpoint.checkKernelKind()
+    let probe = LinuxProbe()
+    probe.trace(3)
+    let combined = linuxCombinedWithProbe(EngineLimits(16384, 2, 1), 4096, 8192, clock: clock, probe: Some(probe))
+    qualificationLogLine("[stream] mixed-bind-round begin ${endpoint.name}")
+    try {
+        let file = combined.openFile(filePath)
+        let (heldCredit, heldBytes) = hostLedgerForQualification()
+        require(heldCredit == 0 && heldBytes == 0, "Binding-only round must not hold ordinary quota")
+        let (beforeAttach, beforeInvoke) = hostCallsForQualification()
+        let tag = "${endpoint.name} fd=${endpoint.fd}"
+        qualificationLogLine("[stream] mixed-bind-refusal begin ${tag}")
+        expectIO(IOErrorKind.Busy, 0, { => combined.adoptStream(endpoint.fd, endpoint.capabilities); () })
+        qualificationLogLine("[stream] mixed-bind-refusal end ${tag}")
+        let (afterAttach, afterInvoke) = hostCallsForQualification()
+        require(afterAttach == beforeAttach && afterInvoke == beforeInvoke, "Refused binding reached provider code")
+        let prefix: Array<Byte> = [0x7a]
+        require(endpoint.peerWrite(prefix) == 1, "Refusal consumed the caller's endpoint")
+        let one = Array<Byte>(1, repeat: 0)
+        let got = unsafe {
+            let raw = acquireArrayRawData(one)
+            let count = read(endpoint.fd, CPointer<UInt8>(raw.pointer), 1)
+            releaseArrayRawData(raw)
+            count
+        }
+        require(got == 1 && one[0] == 0x7a, "Caller could not receive on the uncommitted endpoint")
+        spawnScoped { file.direct.close() }.await()
+        let stream = endpoint.adopt(combined)
+        let nextPrefix: Array<Byte> = [0x61]
+        require(endpoint.peerWrite(nextPrefix) == 1, "Re-adopted endpoint no longer receives")
+        let next = spawnScoped { stream.direct.reader.getOrThrow().read(one, options: IOOptions()) }.await()
+        require(next == 1 && one[0] == 0x61, "Committed stream did not receive the next byte")
+        spawnScoped { stream.direct.close() }.await()
+        let open = unsafe { ol_test_fd_is_open(endpoint.fd) }
+        require(open == 0, "Host did not release the re-adopted fd")
+        qualificationLogLine("[stream] mixed-bind ${tag} kernel=${kernel} held=${heldCredit},${heldBytes} refused=Busy(0) attach-delta=${afterAttach - beforeAttach} invoke-delta=${afterInvoke - beforeInvoke} caller=z readopt=a fd-open=${open}")
+    } finally { combined.shutdown() }
+    qualificationLogLine("[stream] mixed-bind-round end ${endpoint.name}")
+}
+
+private func chargeAtSeal(probe: LinuxProbe, call: () -> Int64): (Int64, Int64) {
+    probe.armManaged(LinuxProbe.AfterPublish)
+    let pending = spawnScoped { call() }
+    let bytes = try {
+        require(probe.waitHitAt(LinuxProbe.AfterPublish), "Request did not reach its seal")
+        let (credits, bytes) = hostLedgerForQualification()
+        require(credits == 1, "Sealed request lost its credit")
+        bytes
+    } finally { probe.release() }
+    (pending.await(), bytes)
+}
+
+private func directionalBudget(clock: Clock, endpoint: MixedEndpoint): Unit {
+    let kernel = endpoint.checkKernelKind()
+    let probe = LinuxProbe()
+    let combined = linuxCombinedWithProbe(EngineLimits(16384, 2, 2), 4096, 8192, clock: clock, probe: Some(probe))
+    let overhead = unsafe { ol_stream_request_overhead() }
+    let perDirection = overhead + 2
+    let short = if (kernel == 2) { 2 * perDirection - 1 } else { perDirection - 1 }
+    let total = if (kernel == 2) { 2 * perDirection + 1 } else { perDirection }
+    let ops = endpoint.capabilities.operations
+    try {
+        let (before, _) = hostCallsForQualification()
+        expectIllegalArgument({ =>
+            combined.adoptStream(endpoint.fd, CapabilitySet(ops, 2, short))
+            ()
+        }, "directional budget short by one")
+        let (after, _) = hostCallsForQualification()
+        require(before == after && unsafe { ol_test_fd_is_open(endpoint.fd) } == 1,
+            "Invalid stream budget reached attach or took ownership of fd")
+        let views = endpoint.adopt(combined, profile: Some(CapabilitySet(ops, 2, total)))
+        let destination = Array<Byte>(3, repeat: 0x58)
+        let payload: Array<Byte> = [0x61, 0x62, 0x63]
+        require(endpoint.peerWrite(payload) == 3, "Could not seed capacity-boundary read")
+        let (count, readCharge) = chargeAtSeal(probe, { =>
+            views.direct.reader.getOrThrow().read(destination, options: IOOptions())
+        })
+        let writeCharge = if (kernel == 2) {
+            let (written, charged) = chargeAtSeal(probe, { =>
+                views.direct.writer.getOrThrow().write(ByteView("xy"), options: IOOptions())
+            })
+            require(written == 2 && charged == perDirection + 1, "Odd duplex remainder did not go to the write slot")
+            charged
+        } else { 0 }
+        require(readCharge == perDirection, "Read charged more or less than its exact native footprint")
+        require(count == 2 && destination[0] == 0x61 && destination[1] == 0x62 && destination[2] == 0x58,
+            "Exact reservation did not clip to the maximum payload")
+        spawnScoped { views.direct.close() }.await()
+        qualificationLogLine("[stream] native-budget ${endpoint.name} kernel=${kernel} overhead=${overhead} one-byte-short=refused attach-delta=${after - before} total=${total} read-charge=${readCharge} write-charge=${writeCharge} exact-prefix=abX transferred=${count}")
+    } finally { combined.shutdown() }
+}
+
+private func mixedResourceRounds(name: String, filePath: String, clock: Clock): Unit {
+    unsafe { ol_stream_trace_set(3) }
+    for (tcp in [true, false]) {
+        if (name == "stream-mixed-bind") {
+            let endpoint = MixedEndpoint(tcp)
+            try { mixedBinding(filePath, clock, endpoint) } finally { endpoint.release() }
+        } else {
+            for (fileFirst in [true, false]) {
+                let endpoint = MixedEndpoint(tcp)
+                try { mixedBudget(filePath, clock, endpoint, fileFirst, name) }
+                finally { endpoint.release() }
+            }
+        }
+    }
+}
+
+private func mixedExit(filePath: String, clock: Clock, endpoint: MixedEndpoint): Unit {
+    let probe = LinuxProbe()
+    probe.trace(3)
+    let combined = linuxCombinedWithProbe(EngineLimits(16384, 2, 2), 4096, 8192, clock: clock, probe: Some(probe))
+    let resource = endpoint.name
+    try {
+        let file = combined.openFile(filePath)
+        let kernel = endpoint.checkKernelKind()
+        let stream = endpoint.adopt(combined)
+        let fileBytes = Array<Byte>(1, repeat: 0x58)
+        let streamBytes = Array<Byte>(1, repeat: 0x58)
+        armLinuxExitForQualification()
+        probe.armMixed(LinuxProbe.BeforeClaim,
+            [LinuxProbe.BeforeStopNotification, LinuxProbe.BeforeNativeStop, LinuxProbe.BeforeNativeFree])
+        let fileRead = spawnScoped {
+            expectIO(IOErrorKind.Closed, 0, { => file.direct.readAt(0, fileBytes); () })
+        }
+        probe.waitHit()
+        let streamRead = spawnScoped {
+            expectIO(IOErrorKind.Closed, 0, { => stream.direct.reader.getOrThrow().read(streamBytes, options: IOOptions()); () })
+        }
+        require(unsafe { ol_test_stream_wait_live_read(endpoint.fd, 5000) } == 1, "Stream had no real in-flight read")
+        let (heldCredit, heldBytes) = hostLedgerForQualification()
+        require(!combined.isStopped && heldCredit == 2 && heldBytes == 12288, "Shutdown did not start with both drivers active")
+        qualificationLogLine("[stream] mixed-exit ${resource} kernel=${kernel} live=${heldCredit},${heldBytes}")
+        let firstReturned = Latch()
+        let secondReturned = Latch()
+        let returnTrace = Monitor()
+        let first = spawn {
+            combined.shutdown()
+            synchronized(returnTrace) {
+                qualificationLogLine("[stream] mixed-exit ${resource} returned=first")
+                firstReturned.open()
+            }
+        }
+        require(probe.waitHitAt(LinuxProbe.BeforeStopNotification), "Shutdown did not reach the file request")
+        let second = spawn {
+            combined.shutdown()
+            synchronized(returnTrace) {
+                qualificationLogLine("[stream] mixed-exit ${resource} returned=second")
+                secondReturned.open()
+            }
+        }
+        require(waitCombinedFollowerForQualification(), "Second shutdown did not enter the closing path")
+        probe.releaseStep(LinuxProbe.BeforeStopNotification)
+        probe.releaseNative()
+        fileRead.await()
+        streamRead.await()
+        require(fileBytes[0] == 0x58 && streamBytes[0] == 0x58, "Closed(0) changed a read destination")
+
+        require(probe.waitHitAt(LinuxProbe.BeforeNativeStop), "File driver did not reach native stop")
+        let hostStopped = hostStoppedForQualification()
+        require(hostStopped && file.direct.isClosed() && stream.direct.isClosed() &&
+            !combined.isStopped && !firstReturned.isOpen() && !secondReturned.isOpen(),
+            "Combined close was observable before file native stop")
+        qualificationLogLine("[stream] mixed-exit ${resource} host-stopped=${hostStopped} entered=2 returned=0 reads=Closed(0),Closed(0)")
+        probe.releaseStep(LinuxProbe.BeforeNativeStop)
+        require(probe.waitHitAt(LinuxProbe.BeforeNativeFree), "File driver did not consume its join")
+        require(!combined.isStopped && !firstReturned.isOpen() && !secondReturned.isOpen(),
+            "Combined close was observable before file native free")
+        qualificationLogLine("[stream] mixed-exit ${resource} file-joined=true returned=0")
+        probe.releaseStep(LinuxProbe.BeforeNativeFree)
+
+        let destroyStage = waitStreamDestroyForQualification()
+        require(destroyStage == 3 && !combined.isStopped && !firstReturned.isOpen() && !secondReturned.isOpen(),
+            "Combined close returned before stream control block was destroyable")
+        qualificationLogLine("[stream] mixed-exit ${resource} stream-stage=${destroyStage} returned=0")
+        releaseStreamDestroyForQualification()
+        first.get()
+        second.get()
+        require(combined.isStopped && firstReturned.isOpen() && secondReturned.isOpen(),
+            "Both callers did not observe the confirmed engine exit")
+        qualificationLogLine("[stream] mixed-exit ${resource} combined-stopped=true returned=2")
+    } finally {
+        probe.release()
+        releaseStreamDestroyForQualification()
+        combined.shutdown()
+    }
+}
+
+
+private func mixedIsolation(filePath: String, clock: Clock, endpoint: MixedEndpoint, closeFile: Bool): Unit {
+    let combined = LinuxCombined(EngineLimits(16384, 2, 2), 4096, 8192, clock: clock)
+    try {
+        let file = combined.openFile(filePath)
+        let kernel = endpoint.checkKernelKind()
+        let stream = endpoint.adopt(combined)
+        let result = Array<Byte>(1, repeat: 0x58)
+        let (closed, n, byte) = if (closeFile) {
+            spawnScoped { file.direct.close() }.await()
+            require(file.direct.isClosed() && !stream.direct.isClosed(), "File close retired the stream too")
+            let sent: Array<Byte> = [0x61]
+            require(endpoint.peerWrite(sent) == 1, "Surviving peer was closed")
+            let count = spawnScoped { stream.direct.reader.getOrThrow().read(result, options: IOOptions()) }.await()
+            ("file", count, 0x61u8)
+        } else {
+            spawnScoped { stream.direct.close() }.await()
+            require(stream.direct.isClosed() && !file.direct.isClosed(), "Stream close retired the file too")
+            let count = spawnScoped { file.direct.readAt(0, result) }.await()
+            ("stream", count, 0x41u8)
+        }
+        let settled = hostStoppedForQualification()
+        require(n == 1 && result[0] == byte && !settled && !combined.isStopped,
+            "Closing a binding stopped the survivor or the shared engine")
+        let recovered = if (closeFile) {
+            let replacement = combined.openFile(filePath)
+            try {
+                let count = spawnScoped { replacement.direct.readAt(0, result) }.await()
+                require(result[0] == 0x41, "Replacement file did not deliver its byte")
+                count
+            } finally { spawnScoped { replacement.direct.close() }.await() }
+        } else {
+            let replacement = MixedEndpoint(kernel == 2)
+            try {
+                let views = replacement.adopt(combined)
+                try {
+                    let prefix: Array<Byte> = [0x72]
+                    require(replacement.peerWrite(prefix) == 1, "Replacement peer could not write")
+                    let count = spawnScoped { views.direct.reader.getOrThrow().read(result, options: IOOptions()) }.await()
+                    require(result[0] == 0x72, "Replacement stream did not deliver its byte")
+                    count
+                } finally { spawnScoped { views.direct.close() }.await() }
+            } finally { replacement.release() }
+        }
+        require(recovered == 1, "Closed binding stopped its own driver")
+        qualificationLogLine("[stream] mixed-isolation ${endpoint.name} kernel=${kernel} closed=${closed} survivor=${n} replacement=${recovered} host-stopped=${settled}")
+    } finally { combined.shutdown() }
+}
+
+private func mixedStartupRollback(clock: Clock): Unit {
+    let probe = LinuxProbe()
+    probe.trace(3)
+    unsafe { ol_stream_trace_set(3) }
+    let failure = IllegalStateException("Dispatcher startup failed after native stream init")
+    armStreamStartupForQualification(failure)
+    qualificationLogLine("[stream] mixed-init rollback begin")
+    let preserved = try {
+        let unexpected = linuxCombinedWithProbe(EngineLimits(16384, 2, 2), 4096, 8192, clock: clock, probe: Some(probe))
+        unexpected.shutdown()
+        false
+    } catch (error: Exception) {
+        refEq(error, failure)
+    }
+    require(preserved, "Combined construction did not preserve the second driver startup exception")
+    qualificationLogLine("[stream] mixed-init rollback end original=${preserved}")
+    let usable = LinuxCombined(EngineLimits(16384, 2, 2), 4096, 8192, clock: clock)
+    usable.shutdown()
+    require(usable.isStopped, "Fresh engine did not recover after rollback")
+    qualificationLogLine("[stream] mixed-init restart confirmed")
+}
+
+private func mixedWakeFault(filePath: String, clock: Clock, endpoint: MixedEndpoint, lane: String): Unit {
+    let probe = LinuxProbe()
+    probe.trace(3)
+    armMixedFileWakeForQualification()
+    let combined = linuxCombinedWithProbe(EngineLimits(16384, 2, 2), 4096, 8192, clock: clock, probe: Some(probe))
+    try {
+        let file = combined.openFile(filePath)
+        let kernel = endpoint.checkKernelKind()
+        let stream = endpoint.adopt(combined)
+        let fileDst = Array<Byte>(1, repeat: 0x58)
+        let streamDst = Array<Byte>(1, repeat: 0x58)
+        probe.armMixed(LinuxProbe.BeforeClaim, [LinuxProbe.BeforeStopNotification])
+        let a = spawnScoped { expectIO(IOErrorKind.Closed, 0, { => file.direct.readAt(0, fileDst); () }) }
+        probe.waitHit()
+        let b = spawnScoped {
+            expectIO(IOErrorKind.Closed, 0, { =>
+                stream.direct.reader.getOrThrow().read(streamDst, options: IOOptions())
+                ()
+            })
+        }
+        require(unsafe { ol_test_stream_wait_live_read(endpoint.fd, 5000) } == 1,
+            "Mixed file wake fault did not have a live stream")
+        qualificationLogLine("[stream] mixed-${lane}-wake ${endpoint.name} kernel=${kernel} pending=file,stream")
+        if (lane == "file") {
+            disconnectMixedFileWakeForQualification()
+        } else {
+            require(disconnectStreamCompletionForQualification() == 0, "Could not disconnect stream completion socket")
+            require(waitStreamNotifyForQualification(), "Stream completion EOF did not stop admission")
+        }
+        require(probe.waitHitAt(LinuxProbe.BeforeStopNotification) && !combined.isStopped,
+            "Wake fault did not start combined teardown before settling work")
+        spawnScoped {
+            expectIO(IOErrorKind.Closed, 0, { => file.direct.readAt(0, Array<Byte>()); () })
+        }.await()
+        probe.releaseStep(LinuxProbe.BeforeStopNotification)
+        probe.releaseNative()
+        a.await()
+        b.await()
+        require(waitCombinedStopForQualification() && combined.isStopped && file.direct.isClosed() &&
+            stream.direct.isClosed() && unsafe { ol_test_fd_is_open(endpoint.fd) } == 0 &&
+            fileDst[0] == 0x58 && streamDst[0] == 0x58, "Wake loss did not retire both drivers and requests")
+        qualificationLogLine("[stream] mixed-${lane}-wake ${endpoint.name} no-public-shutdown=1 stopped=1 reads=Closed(0),Closed(0)")
+    } finally {
+        probe.release()
+        combined.shutdown()
+    }
+}
+
+private func mixedStreamBindRollback(clock: Clock, endpoint: MixedEndpoint): Unit {
+    let probe = LinuxProbe()
+    let combined = linuxCombinedWithProbe(EngineLimits(16384, 2, 2), 4096, 8192, clock: clock, probe: Some(probe))
+    try {
+        let original = unsafe { ol_test_stream_status_flags(endpoint.fd, 1) }
+        require(original >= 0, "Could not start with a caller-owned blocking descriptor")
+        probe.armManaged(LinuxProbe.BeforeBindCommit)
+        armLinuxExitForQualification()
+        let binding = spawn {
+            expectIO(IOErrorKind.Closed, 0, { => endpoint.adopt(combined); () })
+        }
+        require(probe.waitHitAt(LinuxProbe.BeforeBindCommit), "Stream did not provisionally attach")
+        let prepared = unsafe { ol_test_stream_status_flags(endpoint.fd, 0) }
+        require(prepared >= 0 && prepared != original, "Native attach did not set nonblocking")
+        let stopping = spawn { combined.shutdown() }
+        let follower = spawn { combined.shutdown() }
+        require(waitCombinedFollowerForQualification() && !combined.isStopped,
+            "Combined shutdown did not wait for the attached but uncommitted stream")
+        qualificationLogLine("[stream] rollback ${endpoint.name} fd=${endpoint.fd} prepared=1 shutdown=waiting")
+        releaseStreamDestroyForQualification()
+        probe.release()
+        binding.get()
+        stopping.get()
+        follower.get()
+        require(combined.isStopped && unsafe { ol_test_stream_status_flags(endpoint.fd, 0) } == original,
+            "Stream rollback released the caller's descriptor or left its status flags changed")
+        let sent: Array<Byte> = [0x72]
+        let received = Array<Byte>(1, repeat: 0x58)
+        require(endpoint.peerWrite(sent) == 1, "Caller peer lost its connection on rollback")
+        let direct = LinuxStreamEngine(clock: clock)
+        try {
+            let restored = endpoint.adoptStandalone(direct)
+            let count = spawnScoped {
+                restored.direct.reader.getOrThrow().read(received, options: IOOptions())
+            }.await()
+            require(count == 1 && received[0] == 0x72, "Rolled-back descriptor lost the caller's unread byte")
+        } finally { direct.shutdown() }
+        qualificationLogLine("[stream] rollback ${endpoint.name} restored=1 bind=Closed(0) readopt=1 payload=r")
+    } finally {
+        releaseStreamDestroyForQualification()
+        probe.release()
+        combined.shutdown()
+    }
 }
 
 func runMixedScenarios(scenario: String, filePath: String, clock: Clock): Bool {
     match (scenario) {
-        case "stream-mixed-credit" =>
-            mixedCredit(filePath, clock)
+        case "stream-mixed-bytes" | "stream-mixed-credit" | "stream-mixed-bind" | "stream-mixed-slack" =>
+            mixedResourceRounds(scenario, filePath, clock)
             true
-        case "stream-mixed-bind" =>
-            mixedBinding(filePath, clock)
+        case "stream-native-budget" =>
+            unsafe { ol_stream_trace_set(3) }
+            for (tcp in [true, false]) {
+                let endpoint = MixedEndpoint(tcp)
+                try { directionalBudget(clock, endpoint) } finally { endpoint.release() }
+            }
             true
         case "stream-mixed-exit" =>
-            mixedExit(filePath, clock)
+            unsafe { ol_stream_trace_set(3) }
+            for (tcp in [true, false]) {
+                let endpoint = MixedEndpoint(tcp)
+                try { mixedExit(filePath, clock, endpoint) } finally { endpoint.release() }
+            }
             true
-        case "stream-mixed-shutdown-storage-refusal" =>
-            mixedShutdownStorageRefusal(filePath, clock)
+        case "stream-mixed-file-wake" | "stream-mixed-stream-wake" =>
+            unsafe { ol_stream_trace_set(3) }
+            for (tcp in [true, false]) {
+                let endpoint = MixedEndpoint(tcp)
+                let lane = if (scenario == "stream-mixed-file-wake") { "file" } else { "stream" }
+                try { mixedWakeFault(filePath, clock, endpoint, lane) } finally { endpoint.release() }
+            }
+            true
+        case "stream-mixed-bind-rollback" =>
+            unsafe { ol_stream_trace_set(3) }
+            for (tcp in [true, false]) {
+                let endpoint = MixedEndpoint(tcp)
+                try { mixedStreamBindRollback(clock, endpoint) } finally { endpoint.release() }
+            }
+            true
+        case "stream-mixed-isolation" =>
+            for (tcp in [true, false]) {
+                for (closeFile in [true, false]) {
+                    let endpoint = MixedEndpoint(tcp)
+                    try { mixedIsolation(filePath, clock, endpoint, closeFile) } finally { endpoint.release() }
+                }
+            }
+            true
+        case "stream-mixed-init" =>
+            mixedStartupRollback(clock)
             true
         case _ => false
     }

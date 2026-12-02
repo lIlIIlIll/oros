@@ -15,7 +15,7 @@ unset LIBRARY_PATH OROS_NATIVE_DIR
 
 cjc -v > "$work/sdk.txt"
 cjpm -v > "$work/cjpm.txt"
-cc --version > "$work/cc.txt"
+cc --version | sed -n '1p' > "$work/cc.txt"
 uname -sm > "$work/platform.txt"
 if ! grep -Fxq 'Cangjie Compiler: 1.3.0-alpha.20261126001016 (cjnative)' "$work/sdk.txt" ||
     ! grep -Fxq 'Target: x86_64-unknown-linux-gnu' "$work/sdk.txt" ||
@@ -27,16 +27,46 @@ fi
 # Snapshot the independent consumers and their source dependencies. cjpm's lock
 # and target output stay inside the evidence directory, not in the checkout.
 cd "$root"
-files=(validate_packaging.sh linux/build_native.sh)
-mapfile -d '' -t sources < <(find core linux examples/bytes examples/testing examples/sync examples/text examples/concurrent examples/time examples/path examples/pure_io examples/linux_file examples/pipe examples/tools examples/fs examples/url -type f \
+# design.md §4: six library proposals, four synchronous and four Async/Direct
+# pages. Keep the companion contracts separate from that fourteen-page count.
+proposals=(docs/oros/{design,packages,platform,foundations,native-io,provider}.md
+    docs/oros-io/{,async/}{design,interfaces,behavior,rationale}.md)
+companions=(docs/oros/{fs,process,provider-resource-kinds,wirestack-migration,wirestack-interfaces,wirestack-intake}.md)
+specification=("${proposals[@]}" "${companions[@]}" LICENSE THIRD_PARTY_NOTICES.md)
+files=("${specification[@]}" validate_packaging.sh verify_delivery.py release_inputs.py linux/build_native.sh consumer/http_interop.py
+    consumer/process_tool_interop.py consumer/native/process_tool_{child,reap}.c
+    consumer/config_http_interop.py consumer/native/config_http_connect.c
+    consumer/negative/qualification_surface.cj consumer/negative/process_qualification_surface.cj
+    consumer/negative/process_module_surface.cj consumer/negative/process_not_selected.cj
+    consumer/negative/network_qualification_surface.cj consumer/negative/network_registry_surface.cj
+    consumer/qualification/network_qualification.cj
+    consumer/negative/linux_probe_surface.cj
+    linux/src/cfg.toml consumer/native/process_inheritance.c)
+mapfile -d '' -t sources < <(find core linux examples -type f \
     \( -name '*.cj' -o -name '*.c' -o -name '*.h' -o -name cjpm.toml \) \
     ! -path '*/target/*' -print0 | sort -z)
 files+=("${sources[@]}")
 sha256sum "${files[@]}" > "$work/sources.sha256"
-mkdir "$work/source"
-cp --parents -- "${files[@]}" "$work/source"
+mkdir "$work/inputs"
+cp --parents -- "${files[@]}" "$work/inputs"
+(cd "$work/inputs" && sha256sum -c "$work/sources.sha256") > "$work/source-check.log"
+# cjpm writes locks and the trimpath step rewrites manifests. Keep the original
+# bytes available for an independent post-build source check.
+cp -a --reflink=auto -- "$work/inputs" "$work/source"
 cd "$work/source"
-sha256sum -c "$work/sources.sha256" > "$work/source-check.log"
+
+# Archive only named regular source files. Normalize machine metadata without
+# rewriting document bytes; verify both paths and contents of the actual tar.
+for page in "${specification[@]}"; do [[ -f $page && ! -L $page ]]; done
+tar --format=ustar --owner=0 --group=0 --numeric-owner --mode=0644 --mtime=@0 \
+    -cf "$work/oros-specification.tar" -- "${specification[@]}"
+printf '%s\n' "${specification[@]}" > "$work/specification.paths"
+tar -tf "$work/oros-specification.tar" | cmp "$work/specification.paths" -
+sha256sum "${specification[@]}" > "$work/specification.sha256"
+mkdir "$work/specification"
+tar -xf "$work/oros-specification.tar" -C "$work/specification"
+(cd "$work/specification" && sha256sum -c "$work/specification.sha256") > "$work/specification-check.log"
+printf 'PASS specification proposals=%s companions=%s\n' "${#proposals[@]}" "${#companions[@]}"
 
 # Strip the machine path out of the binaries before building.
 #
@@ -47,82 +77,195 @@ sha256sum -c "$work/sources.sha256" > "$work/source-check.log"
 # It must name the snapshot root, so it cannot live in the checked-in
 # cjpm.toml; the repository files stay clean and the digest above still
 # describes exactly what was copied.
-python3 - "$work/source" > "$work/trimpath.log" 2>&1 <<'TRIMPATH'
-import sys
-from pathlib import Path
-
-root = sys.argv[1]
-option = "--trimpath=" + root
-patched = 0
-for toml in sorted(Path(root).rglob("cjpm.toml")):
-    text = toml.read_text()
-    if 'compile-option = ""' in text:
-        text = text.replace('compile-option = ""', 'compile-option = "' + option + '"', 1)
-    elif "compile-option" not in text:
-        text = text.replace("[package]", '[package]\n  compile-option = "' + option + '"', 1)
-    else:
-        continue
-    toml.write_text(text)
-    patched += 1
-print("patched", patched, "manifests with", option)
-TRIMPATH
+python3 release_inputs.py trimpath "$work/source" > "$work/trimpath.log" 2>&1
 cat "$work/trimpath.log"
 
 run_build() (
     cd -- "$work/source/examples/$1"
     cjpm build --verbose --target-dir "$work/$2"
 )
+# Check definitions and dependencies. The file lane's original control ABI
+# predates `ol_test_`; these symbols change execution, not just diagnostics.
+probe_symbols='[[:space:]](ol_(test_|resolver_test_|probe_|p1_|m23_|m25_|qualification_|(engine_take|request_new)_uninstrumented|engine_(gate_(arm|wait|release)|hold_wake|break_notify|fail_command_wake|pending_done)$|trace_(set|level)$|request_(synthesise|gate_(arm|wait|release)|inject_failure)$|file_fail_next_request$)|oros_matrix_)'
 inspect_binary() {
     readelf -d "$1" > "$2.dynamic"
-    nm --defined-only "$1" > "$2.symbols"
+    nm "$1" > "$2.symbols"
     if grep -Eq 'Shared library: \[(libuv|liboros_linux_native|libssl|libcrypto|libz\.so)' "$2.dynamic" ||
-        grep -Eq '[[:space:]](ol_probe_|ol_p1_|ol_m25_|oros_matrix_|ol_engine_take_uninstrumented)' "$2.symbols"; then
+        grep -Eq "$probe_symbols|LinuxProbe" "$2.symbols"; then
         printf 'Unexpected provider or fixture linkage: %s\n' "$2" >&2
         return 1
     fi
 }
+check_url() {
+    local event
+    for event in 'resolve rows=42' 'resolve edges=6' 'normalize rows=12' 'normalize-then-resolve=2' \
+        'no-authority-path rows=6' 'authority-keeps-double-slash=2'; do
+        grep -Fxq "[url] $event" "$1" || return 1
+    done
+}
 
 # Run before building the native archive and check both final link closures.
-examples=(bytes time path concurrent text sync testing pure_io pipe tools fs url)
+examples=(bytes time path concurrent text sync testing pure_io pipe tools fs url process_policy http_core)
 for example in "${examples[@]}"; do
     label=${example/_/-}
     run_build "$example" "$label-target" > "$work/$label-build.log" 2>&1
     binary="$work/$label-target/release/bin/main"
     inspect_binary "$binary" "$work/$label"
-    if grep -Eq '[[:space:]]ol_(engine|request|file)_' "$work/$label.symbols" ||
+    if grep -Eq '[[:space:]]ol_(engine|request|file|stream|proc|net|resolver)_' "$work/$label.symbols" ||
         grep -Eq 'liboros_linux_native|liboros_linux\.' "$work/$label-build.log"; then
         printf '%s linked the Linux provider\n' "$example" >&2
         exit 1
     fi
     timeout 15s "$binary" > "$work/$label.log" 2>&1
     grep -Fx "PASS $label" "$work/$label.log"
+    if [[ $example == url ]]; then check_url "$work/$label.log"; fi
+    if [[ $example == sync ]]; then
+        grep -Fxq '[storage] peek containers=memorystream,bytequeue,bytesreader,bufferedreader,bytebuffer non-invalidating=queries,no-ops snapshot=independent' \
+            "$work/sync.log"
+        for container in bytebuffer memorystream; do
+            case $container in
+                bytebuffer) steps=('bytebuffer append' 'bytebuffer reserve');;
+                memorystream) steps=('memorystream ensureCapacity' 'memorystream write growth');;
+            esac
+            for mode in control capped; do
+                heap=128MB; result=ok
+                if [[ $mode == capped ]]; then heap=8MB; result=OutOfMemoryError; fi
+                log="$work/storage-$mode-$container.log"
+                # Fail closed if the child cannot inherit the address-space bound.
+                (ulimit -v 1048576 && exec env cjHeapSize="$heap" timeout -k 2s 30s \
+                    "$binary" storage-growth "$mode" "$container") > "$log" 2>&1
+                grep -Fx "[storage] growth container=$container expectation=$mode result=$result" "$log"
+                if [[ $mode == capped ]]; then
+                    for step in "${steps[@]}"; do
+                        grep -Fxq "[storage] refusal step=$step error=OutOfMemoryError" "$log"
+                    done
+                elif grep -Fq '[storage] refusal step=' "$log"; then
+                    printf 'Roomy storage control unexpectedly refused an allocation\n' >&2
+                    exit 1
+                fi
+            done
+        done
+    fi
+    if [[ $example == http_core ]] &&
+        grep -Ei '(^|[[:space:]_])(SSL_connect|SSL_new|OPENSSL_init_ssl|ol_(tls|net|resolver)_)|wirestack_tls|oros\.tls\.' "$work/$label.symbols"; then
+        printf 'Unselected network or TLS implementation linked into the HTTP core\n' >&2
+        exit 1
+    fi
     if [[ $example == bytes ]]; then
         # Opt-in: crosses the compiler's 2 GiB copy chunk boundary once.
         cjHeapSize=8gb timeout 240s "$binary" large > "$work/bytes-large.log" 2>&1
         grep -Fx 'PASS bytes-large-overlap' "$work/bytes-large.log"
     fi
 done
+if cjc --output-type=staticlib --import-path="$work/pure-io-target/release" \
+    consumer/negative/qualification_surface.cj -o "$work/qualification-surface.a" \
+    > "$work/qualification-surface.log" 2>&1; then
+    printf 'Shipping core exposes qualification observers\n' >&2
+    exit 1
+fi
+grep -Fq "undeclared identifier 'hostLedgerForQualification'" "$work/qualification-surface.log"
+grep -Fq "undeclared identifier 'hostCallsForQualification'" "$work/qualification-surface.log"
+printf 'PASS qualification-surface\n'
 if grep -Eq 'liboros_(io|concurrent)\.' "$work/bytes-build.log"; then
     printf 'ByteView-only consumer linked the I/O or concurrent prototype\n' >&2
     exit 1
 fi
 
-if OROS_NATIVE_DIR="$work/empty" run_build linux_file missing-target > "$work/missing-native.log" 2>&1; then
-    printf 'Linux consumer built without its explicit native archive\n' >&2
+# Combined deliberately excludes testing from the provider input, not just
+# from imports. Consumers see only installed .cjo files and the shared library.
+combined_build="$work/source/combined-build"
+combined_delivery="$work/source/combined-delivery"
+mkdir -p "$combined_build" "$combined_delivery/oros"
+cp -- LICENSE THIRD_PARTY_NOTICES.md "$combined_delivery/"
+mapfile -d '' -t combined_sources < <(find core/src -type f -name '*.cj' ! -path 'core/src/testing/*' -print0)
+cp --parents -- "${combined_sources[@]}" "$combined_build"
+{
+    cat core/cjpm.toml
+    printf '\n[profile.build.combined]\n  oros = "dynamic"\n'
+} > "$combined_build/core/cjpm.toml"
+# CJC hashes the spelling of -p into file-private type IDs before applying
+# --trimpath. Preserve the source tree and pass the same directory relatively.
+mkdir "$work/combined-tools"
+cat > "$work/combined-tools/cjc" <<'CJC'
+#!/usr/bin/env bash
+set -eu
+args=("$@")
+for ((i=0; i<${#args[@]}; i++)); do
+    [[ ${args[i]} == -p ]] || continue
+    i=$((i + 1))
+    if [[ $PWD != "$OROS_COMBINED_ROOT" || ( ${args[i]} != "$PWD/src" && ${args[i]} != "$PWD/src/"* ) ]]; then
+        printf 'Unexpected combined compiler package path\n' >&2
+        exit 1
+    fi
+    args[i]=${args[i]#"$PWD/"}
+    printf '%s\n' "${args[i]}" >> "$OROS_COMBINED_INPUTS"
+done
+exec "$OROS_REAL_CJC" "${args[@]}"
+CJC
+chmod 700 "$work/combined-tools/cjc"
+(
+    cd "$combined_build/core"
+    OROS_REAL_CJC=$(type -P cjc)
+    export OROS_REAL_CJC OROS_COMBINED_ROOT="$PWD" OROS_COMBINED_INPUTS="$work/combined-input-paths.log"
+    # CJPM's final --whole-archive list follows package completion order.
+    PATH="$work/combined-tools:$PATH" cjpm build -j1 --target-dir "$work/combined-target"
+) > "$work/combined-build.log" 2>&1
+grep -Fxq 'src/io' "$work/combined-input-paths.log"
+combined_library="$combined_delivery/oros/liboros.so"
+cp "$work/combined-target/release/oros/liboros.so" "$work/combined-target/release/oros/"*.cjo \
+    "$combined_delivery/oros/"
+[[ ! -e "$combined_delivery/oros/oros.testing.cjo" ]]
+inspect_binary "$combined_library" "$work/combined-provider"
+if grep -Eiq 'oros[.$_]testing|[[:space:]]ol_(stream|engine|proc|net|resolver|tls)_|wirestack_tls|[[:space:]](SSL_connect|SSL_new|OPENSSL_init_ssl)$' "$work/combined-provider.symbols"; then
+    printf 'Unexpected testing/provider code in the combined artifact\n' >&2
     exit 1
 fi
-if ! grep -Fq "can not find the library 'oros_linux_native' which is listed in 'ffi.c' field" \
-    "$work/missing-native.log"; then
-    printf 'Missing-archive build failed for an unexpected reason; see missing-native.log\n' >&2
-    exit 1
-fi
+combined_examples=(bytes pure_io url http_core)
+for example in "${combined_examples[@]}"; do
+    consumer="$combined_delivery/$example"
+    mkdir -p "$consumer/src"
+    cp "examples/$example/src/"*.cj "$consumer/src/"
+    cat > "$consumer/cjpm.toml" <<MANIFEST
+[package]
+  name = "oros_${example}_example"
+  version = "0.1.0"
+  cjc-version = "1.3.0"
+  output-type = "executable"
+  compile-option = "--trimpath=$work/source"
+
+[target.x86_64-unknown-linux-gnu.bin-dependencies]
+  path-option = ["../oros"]
+MANIFEST
+    target="$work/combined-${example//_/-}-target"
+    (cd "$consumer"; cjpm build --target-dir "$target") > "$work/combined-$example-build.log" 2>&1
+    binary="$target/release/bin/main"
+    inspect_binary "$binary" "$work/combined-$example"
+    grep -Fq 'Shared library: [liboros.so]' "$work/combined-$example.dynamic"
+    LD_LIBRARY_PATH="$combined_delivery/oros${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+        timeout 15s "$binary" > "$work/combined-$example.log" 2>&1
+    grep -Fxq "PASS ${example//_/-}" "$work/combined-$example.log"
+    if [[ $example == url ]]; then check_url "$work/combined-$example.log"; fi
+    printf 'PASS combined-%s\n' "${example//_/-}"
+done
+
+for example in linux_file process; do
+    log="$work/$example-missing-native.log"
+    if OROS_NATIVE_DIR="$work/empty" run_build "$example" "$example-missing-target" > "$log" 2>&1; then
+        printf '%s built without its explicit native archive\n' "$example" >&2
+        exit 1
+    fi
+    if ! grep -Fq "can not find the library 'oros_linux_native' which is listed in 'ffi.c' field" "$log"; then
+        printf '%s missing-archive build failed for an unexpected reason\n' "$example" >&2
+        exit 1
+    fi
+done
+printf 'PASS process-missing-native\n'
 
 bash -x linux/build_native.sh "$work/native" > "$work/native-build.log" 2>&1
 archive="$work/native/liboros_linux_native.a"
 ar t "$archive" > "$work/archive.members"
-# The release archive holds exactly the production objects: the file lane and
-# the stream lane. Anything else means a probe or fixture leaked in.
-if [[ $(sort "$work/archive.members" | tr '\n' ' ') != "ol_native.o ol_stream.o " ]]; then
+# Keep native acquisition, data and process acquisition separate at final link.
+if [[ $(sort "$work/archive.members" | tr '\n' ' ') != "ol_native.o ol_network.o ol_process.o ol_resolver.o ol_stream.o " ]]; then
     printf 'Unexpected archive members:\n' >&2
     cat "$work/archive.members" >&2
     exit 1
@@ -133,8 +276,11 @@ grep -Eq '[[:space:]]T ol_engine_take$' "$work/archive.symbols"
 # The stream lane ships too; assert its entry points are present and no probe leaked.
 grep -Eq '[[:space:]]T ol_stream_engine_new$' "$work/archive.symbols"
 grep -Eq '[[:space:]]T ol_stream_submit$' "$work/archive.symbols"
-if grep -Eq '[[:space:]](ol_probe_|ol_p1_|ol_m25_|oros_matrix_|ol_engine_take_uninstrumented)' \
-    "$work/archive.symbols" "$work/archive.undefined"; then
+grep -Eq '[[:space:]]T ol_proc_new$' "$work/archive.symbols"
+grep -Eq '[[:space:]]T ol_proc_submit$' "$work/archive.symbols"
+grep -Eq '[[:space:]]T ol_net_new$' "$work/archive.symbols"
+grep -Eq '[[:space:]]T ol_resolver_submit$' "$work/archive.symbols"
+if grep -Eq "$probe_symbols" "$work/archive.symbols" "$work/archive.undefined"; then
     printf 'Normal archive includes test-only interposition\n' >&2
     exit 1
 fi
@@ -146,23 +292,264 @@ OROS_NATIVE_DIR="$work/native" run_build linux_file linux-target > "$work/linux-
 linux="$work/linux-target/release/bin/main"
 inspect_binary "$linux" "$work/linux"
 grep -Eq '[[:space:]][Tt] ol_engine_take$' "$work/linux.symbols"
+grep -Eq '[[:space:]][Tt] ol_stream_from_fd$' "$work/linux.symbols"
+if grep -Eq '[[:space:]][Tt] ol_(proc|net|resolver)_' "$work/linux.symbols"; then
+    printf 'File/stream consumer linked unselected acquisition code\n' >&2
+    exit 1
+fi
 printf 'AAAAAAA' > "$work/file"
 timeout 15s "$linux" "$work/file" > "$work/linux.log" 2>&1
 grep -Fx 'PASS linux-file' "$work/linux.log"
+grep -Fx 'PASS linux-mixed' "$work/linux.log"
 [[ $(cat "$work/file") == AabAAAA ]]
+if cjc --output-type=staticlib --import-path="$work/linux-target/release" \
+    consumer/negative/process_not_selected.cj -o "$work/unselected-process.a" \
+    > "$work/process-not-selected.log" 2>&1; then
+    printf 'Default provider unexpectedly exposes LinuxProcessEngine\n' >&2
+    exit 1
+fi
+grep -Fq "undeclared identifier 'LinuxProcessEngine'" "$work/process-not-selected.log"
+printf 'PASS process-not-selected\n'
+
+if cjc --output-type=staticlib --import-path="$work/linux-target/release" \
+    consumer/negative/linux_probe_surface.cj -o "$work/linux-probe-surface.a" \
+    > "$work/linux-probe-surface.log" 2>&1; then
+    printf 'Shipping Linux engine exposes qualification controls\n' >&2
+    exit 1
+fi
+for control in LinuxProbe LinuxGate linuxEngineWithProbe linuxCombinedWithProbe; do
+    grep -Fq "undeclared identifier '$control'" "$work/linux-probe-surface.log"
+done
+grep -Fq "'armEngineGate' is not a member of class 'LinuxEngine'" "$work/linux-probe-surface.log"
+# Both formerly valid constructors must reject their old named argument.
+[[ $(grep -Fc "unknown named argument prefix 'probe:'" "$work/linux-probe-surface.log") == 2 ]]
+printf 'PASS linux-probe-surface\n'
+OROS_NATIVE_DIR="$work/native" run_build process linux-process-target > "$work/linux-process-build.log" 2>&1
+process="$work/linux-process-target/release/bin/main"
+inspect_binary "$process" "$work/linux-process"
+grep -Eq '[[:space:]][Tt] ol_proc_new$' "$work/linux-process.symbols"
+grep -Eq '[[:space:]][Tt] ol_stream_from_fd$' "$work/linux-process.symbols"
+if grep -Eq '[[:space:]][Tt] ol_(net|resolver)_|oros(_linux)?\.net([[:digit:]:.]|$)' "$work/linux-process.symbols"; then
+    printf 'Process-only consumer linked the network acquisition lane\n' >&2
+    exit 1
+fi
+timeout -k 2s 15s "$process" > "$work/linux-process.log" 2>&1
+cc -std=c17 -O2 -Wall -Wextra -Werror -pthread -Ilinux/native \
+    consumer/native/process_inheritance.c "$archive" -o "$work/production-inheritance"
+timeout -k 2s 20s "$work/production-inheritance" > "$work/production-inheritance.log" 2>&1
+for mode in open closed; do
+    grep -Fxq "inherit-supervisor mode=$mode scenario=ok exit=0" "$work/production-inheritance.log"
+    grep -Fxq "inherit-signals mode=$mode child=PIPE,CHLD:default,unblocked USR1=blocked host=unchanged" \
+        "$work/production-inheritance.log"
+done
+printf 'PASS production-inheritance\n'
+grep -Fx 'PASS linux-process' "$work/linux-process.log"
+
+OROS_NATIVE_DIR="$work/native" run_build process_tool process-tool-target > "$work/process-tool-build.log" 2>&1
+tool="$work/process-tool-target/release/bin/main"
+inspect_binary "$tool" "$work/process-tool"
+for symbol in ol_file_open ol_stream_from_fd ol_proc_new; do
+    grep -Eq "[[:space:]][Tt] $symbol\$" "$work/process-tool.symbols"
+done
+if grep -Eiq '[[:space:]](ol_(net|resolver|tls)_|SSL_connect$|SSL_new$)|wirestack_tls' "$work/process-tool.symbols"; then
+    printf 'Tool application linked an unselected network or TLS provider\n' >&2
+    exit 1
+fi
+timeout -k 2s 120s python3 -E consumer/process_tool_interop.py "$tool" "$work/process-tool-cases" \
+    > "$work/process-tool-interop.log" 2>&1
+tool_log="$work/process-tool-interop.log"
+for item in file-exact:0 argv:2 file-missing:2 file-over:2 file-over-many:2 \
+    json-depth:2 json-root:2 json-syntax:2 json-utf8:2 stdout-over:5 stderr-over:5 \
+    overflow:5 nonzero:4 signal:4 io-priority:3 launch:3 cancel:4 fd-negative:4; do
+    scenario=${item%:*}; status=${item#*:}
+    grep -Fxq "case $scenario os exit=$status" "$tool_log"
+    if [[ $status == 2 ]]; then grep -Fxq "case $scenario zero child starts" "$tool_log"; fi
+done
+grep -Fxq 'case cancel child released after observer cancelled=0' "$tool_log"
+grep -Fxq 'case cancel result published before either original waitpid consumed' "$tool_log"
+grep -Eq '^case io-priority kernel pipe-written=[1-9][0-9]* epipe=1 accepted-match=true$' "$tool_log"
+for witness in \
+    'cancel fd-check checkpoint=input objects=file closed=true' \
+    'cancel original waitpid gates entered=2 before release' \
+    'cancel fd-check checkpoint=shutdown objects=file,stdin,stdout,stderr closed=true' \
+    'fd-negative fd-check checkpoint=input retained=file rejected=true' \
+    'fd-negative fd-check checkpoint=shutdown retained=file rejected=true'; do
+    grep -Fxq "case $witness" "$tool_log"
+done
+grep -Fx 'PASS process-tool-interop' "$work/process-tool-interop.log"
+
+OROS_NATIVE_DIR="$work/native" run_build http_loopback http-loopback-target > "$work/http-loopback-build.log" 2>&1
+http="$work/http-loopback-target/release/bin/main"
+inspect_binary "$http" "$work/http-loopback"
+grep -Eq '[[:space:]][Tt] ol_net_submit$' "$work/http-loopback.symbols"
+grep -Eq '[[:space:]][Tt] ol_stream_from_fd$' "$work/http-loopback.symbols"
+if grep -Eiq '[[:space:]](ol_(proc|resolver|tls)_|SSL_connect$|SSL_new$)|wirestack_tls' "$work/http-loopback.symbols"; then
+    printf 'Numeric cleartext HTTP consumer linked an unselected implementation\n' >&2
+    exit 1
+fi
+timeout -k 2s 30s "$http" > "$work/http-loopback.log" 2>&1
+grep -Fx 'PASS http-loopback accepts=2 dials=2 requests=5 truncated=1' "$work/http-loopback.log"
+timeout -k 2s 45s python3 -E consumer/http_interop.py "$http" > "$work/http-interop.log" 2>&1
+grep -Fx 'PASS http-interop client=207/9 binary=exact server=fixed,chunked rejected=5 bad-payload=400 requests=3 accepts=6' "$work/http-interop.log"
+
+OROS_NATIVE_DIR="$work/native" run_build config_http config-http-target > "$work/config-http-build.log" 2>&1
+client="$work/config-http-target/release/bin/main"
+inspect_binary "$client" "$work/config-http"
+for symbol in ol_net_submit ol_stream_from_fd; do
+    grep -Eq "[[:space:]][Tt] $symbol\$" "$work/config-http.symbols"
+done
+if grep -Eiq '[[:space:]](ol_(proc|resolver|tls|test)_|SSL_connect$|SSL_new$)|wirestack_tls' "$work/config-http.symbols" ||
+    grep -Eiq 'NEEDED.*(libssl|libcrypto|wirestack_tls)' "$work/config-http.dynamic"; then
+    printf 'Configuration client linked an unselected implementation\n' >&2
+    exit 1
+fi
+timeout -k 2s 120s python3 -E consumer/config_http_interop.py "$client" "$work/config-http-cases" \
+    > "$work/config-http-interop.log" 2>&1
+config_log="$work/config-http-interop.log"
+for item in a-first:0 b-first:0 split:0 invalid-config:2 https:2 fixed-exact:0 chunked-exact:0 \
+    fixed-over:4 chunked-over:4 chunked-large-declaration:4 truncated:3; do
+    grep -Fxq "case ${item%:*} os exit=${item#*:}" "$config_log"
+done
+for scenario in invalid-config https; do
+    grep -Fxq "case $scenario no-route accepts=A:0,B:0 connect=A:0,B:0 dials=0" "$config_log"
+done
+for witness in \
+    'a-first route origin=A target=A listener=A accepts=A:1,B:0 connect=A:1,B:0 host=exact target=exact' \
+    'b-first route origin=B target=B listener=B accepts=A:0,B:1 connect=A:0,B:1 host=exact target=exact' \
+    'split route origin=A target=B listener=A accepts=A:1,B:0 connect=A:1,B:0 host=exact target=exact' \
+    'invalid-config error=invalid-config' 'https error=secure-route-unavailable' \
+    'chunked-over peer sent-complete-chunked-response bytes=65537' \
+    'chunked-large-declaration peer sent-active-chunk declared=1073741825 bytes=65537 peer-write-open=true' \
+    'truncated error=UnexpectedEof transferred=0' 'truncated peer sent-fin after streamed prefix'; do
+    grep -Fxq "case $witness" "$config_log"
+done
+cleanup='cleanup=response,client,network,streams secrets=redacted'
+for framing in fixed chunked; do
+    grep -Fxq "case $framing-exact response status=207 delivered=65536 bodyBytesRead=65536 peer-fin=true $cleanup" "$config_log"
+done
+for form in fixed-over chunked-over chunked-large-declaration; do
+    grep -Fxq "case $form error=body-limit" "$config_log"
+done
+grep -Fxq "case fixed-over response status=207 delivered=65536 bodyBytesRead=65537 peer-fin=true $cleanup" "$config_log"
+grep -Fxq "case chunked-large-declaration response status=207 delivered=65536 bodyBytesRead=65537 peer-fin=true $cleanup" "$config_log"
+grep -Eq "^case chunked-over response status=207 delivered=65536 bodyBytesRead=65537 peer-close=(fin|reset) $cleanup\$" "$config_log"
+grep -Fxq "case truncated response status=207 delivered=8231 bodyBytesRead=8231 peer-fin=true $cleanup" "$config_log"
+grep -Fx 'PASS config-http-interop' "$config_log"
+
+# Only the consumer explicitly selecting system resolution pulls in that member.
+OROS_NATIVE_DIR="$work/native" run_build resolver resolver-target > "$work/resolver-build.log" 2>&1
+resolver="$work/resolver-target/release/bin/main"
+inspect_binary "$resolver" "$work/resolver"
+grep -Eq '[[:space:]][Tt] ol_resolver_submit$' "$work/resolver.symbols"
+if grep -Eq '[[:space:]][Tt] ol_(proc|net)_' "$work/resolver.symbols"; then
+    printf 'Resolver-only consumer linked an unselected process or network acquisition member\n' >&2
+    exit 1
+fi
+timeout -k 2s 15s "$resolver" > "$work/resolver.log" 2>&1
+grep -Fx '[resolver] single-slot=Busy(0) host-256=LimitExceeded(0) original=81 successor=84' "$work/resolver.log"
+grep -Fx '[resolver] clock-cleanup primary=original secondary=lookup-preserved scope=retired successor=83' "$work/resolver.log"
+grep -Fx 'PASS resolver' "$work/resolver.log"
+mkdir "$work/without-resolver"
+cp "$archive" "$work/without-resolver/liboros_linux_native.a"
+ar d "$work/without-resolver/liboros_linux_native.a" ol_resolver.o
+if OROS_NATIVE_DIR="$work/without-resolver" run_build resolver resolver-symbol-negative \
+    > "$work/resolver-symbol-negative.log" 2>&1; then
+    printf 'System resolver linked without its native member\n' >&2
+    exit 1
+fi
+grep -Eiq '(undefined (reference to|symbol:)|unresolved external symbol).*ol_resolver_(new|submit|prepare)' \
+    "$work/resolver-symbol-negative.log"
+printf 'PASS resolver-symbol-negative\n'
+
+# A numeric HTTP application must depend on network acquisition, not just
+# compile because the file and stream members happen to be present.
+mkdir "$work/without-network"
+cp "$archive" "$work/without-network/liboros_linux_native.a"
+ar d "$work/without-network/liboros_linux_native.a" ol_network.o
+if OROS_NATIVE_DIR="$work/without-network" run_build http_loopback network-symbol-negative \
+    > "$work/network-symbol-negative.log" 2>&1; then
+    printf 'Numeric HTTP linked without its network acquisition member\n' >&2
+    exit 1
+fi
+grep -Eiq '(undefined (reference to|symbol:)|unresolved external symbol).*ol_net_(new|submit|stage)' \
+    "$work/network-symbol-negative.log"
+printf 'PASS network-symbol-negative\n'
+
+# An absent archive is a manifest error. A valid archive missing just process
+# code must instead fail linking the process executable on a production symbol.
+mkdir "$work/without-process"
+cp "$archive" "$work/without-process/liboros_linux_native.a"
+ar d "$work/without-process/liboros_linux_native.a" ol_process.o
+if OROS_NATIVE_DIR="$work/without-process" run_build process process-symbol-negative > "$work/process-symbol-negative.log" 2>&1; then
+    printf 'Process provider linked without its native member\n' >&2
+    exit 1
+fi
+grep -Eiq '(undefined (reference to|symbol:)|unresolved external symbol).*ol_proc_(new|submit|plan_new)' \
+    "$work/process-symbol-negative.log"
+printf 'PASS process-symbol-negative\n'
+ar d "$work/without-process/liboros_linux_native.a" ol_resolver.o
+OROS_NATIVE_DIR="$work/without-process" run_build http_loopback numeric-minimal-target \
+    > "$work/numeric-minimal-build.log" 2>&1
+timeout -k 2s 30s "$work/numeric-minimal-target/release/bin/main" > "$work/numeric-minimal.log" 2>&1
+grep -Fxq 'PASS http-loopback accepts=2 dials=2 requests=5 truncated=1' "$work/numeric-minimal.log"
+printf 'PASS numeric-without-process-or-resolver\n'
+if cjc --output-type=staticlib --import-path="$work/linux-process-target/release" \
+    consumer/negative/process_qualification_surface.cj -o "$work/process-qualification-surface.a" \
+    > "$work/process-qualification-surface.log" 2>&1; then
+    printf 'Shipping process engine exposes qualification controls\n' >&2
+    exit 1
+fi
+grep -Fq "undeclared identifier 'armProcessQualification'" "$work/process-qualification-surface.log"
+grep -Fq "undeclared identifier 'parkProcessWakeFailure'" "$work/process-qualification-surface.log"
+printf 'PASS process-qualification-surface\n'
+if cjc --output-type=staticlib --import-path="$work/linux-process-target/release" \
+    consumer/negative/process_module_surface.cj -o "$work/process-module-surface.a" \
+    > "$work/process-module-surface.log" 2>&1; then
+    printf 'Shipping stream module exposes process assembly internals\n' >&2
+    exit 1
+fi
+for helper in StreamRelease connectLinuxWake; do
+    grep -Fq "undeclared identifier '$helper'" "$work/process-module-surface.log"
+done
+printf 'PASS process-module-surface\n'
+network_negatives=(consumer/negative/network_{qualification,registry}_surface.cj)
+controls="$work/network-qualification-controls"
+sed -nE 's/^public func ([[:alnum:]_]+)\(.*/\1/p' consumer/qualification/network_qualification.cj |
+    LC_ALL=C sort -u > "$controls"
+sed -nE 's/^ +([[:alnum:]_]+ForQualification)\(.*/\1/p' "${network_negatives[@]}" |
+    LC_ALL=C sort -u > "$controls.calls"
+[[ -s "$controls" ]]
+cmp "$controls" "$controls.calls"
+for fixture in "${network_negatives[@]}"; do
+    if cjc --error-count-limit all --output-type=staticlib --import-path="$work/http-loopback-target/release" \
+        "$fixture" -o "$work/network-qualification-surface.a" >> "$work/network-qualification-surface.log" 2>&1; then
+        printf 'Shipping network engine exposes qualification controls: %s\n' "$fixture" >&2
+        exit 1
+    fi
+done
+while IFS= read -r helper; do
+    grep -Fq "undeclared identifier '$helper'" "$work/network-qualification-surface.log"
+done < "$controls"
+printf 'PASS network-qualification-surface\n'
 
 cd "$work"
 # Derived from the consumer list so a new consumer cannot silently drop out of
 # the artifact digest (it did once, when `fs` and `url` were added).
-artifacts=(native/liboros_linux_native.a)
+artifacts=(oros-specification.tar native/liboros_linux_native.a native/LICENSE source/combined-delivery/LICENSE
+    source/combined-delivery/THIRD_PARTY_NOTICES.md)
 for example in "${examples[@]}"; do
     artifacts+=("${example//_/-}-target/release/bin/main")
 done
-artifacts+=("linux-target/release/bin/main")
+artifacts+=("linux-target/release/bin/main" "linux-process-target/release/bin/main" "process-tool-target/release/bin/main"
+    "http-loopback-target/release/bin/main" "config-http-target/release/bin/main" "resolver-target/release/bin/main")
+artifacts+=(source/combined-delivery/oros/liboros.so source/combined-delivery/oros/*.cjo)
+for example in "${combined_examples[@]}"; do
+    artifacts+=("combined-${example//_/-}-target/release/bin/main")
+done
 # No artifact may carry this machine's paths after trimming.
 leaked=0
 for artifact in "${artifacts[@]}"; do
-    if strings -a "$artifact" | grep -q "$work/source"; then
+    if grep -aFq -- "$work/source" "$artifact"; then
         printf 'Artifact carries the build path: %s\n' "$artifact" >&2
         leaked=1
     fi
@@ -173,5 +560,12 @@ locks=()
 for example in "${examples[@]}"; do
     locks+=("source/examples/$example/cjpm.lock")
 done
-locks+=("source/examples/linux_file/cjpm.lock")
+locks+=("source/examples/linux_file/cjpm.lock" "source/examples/process/cjpm.lock" "source/examples/process_tool/cjpm.lock"
+    "source/examples/http_loopback/cjpm.lock" "source/examples/config_http/cjpm.lock" "source/examples/resolver/cjpm.lock")
+locks+=("source/combined-build/core/cjpm.lock")
+for example in "${combined_examples[@]}"; do
+    locks+=("source/combined-delivery/$example/cjpm.lock")
+done
 sha256sum "${locks[@]}" >> artifacts.sha256
+python3 "$work/inputs/release_inputs.py" log-manifest production "$work"
+sha256sum sources.sha256 artifacts.sha256 sdk.txt platform.txt cjpm.txt cc.txt trimpath.log events.sha256 > packaging-pass.sha256

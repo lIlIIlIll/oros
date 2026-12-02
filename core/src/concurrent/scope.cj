@@ -262,7 +262,19 @@ public class ScopeTask<T> {
     private let task: Future<T>
     private let owner: TaskScope
 
-    init(task: Future<T>, owner: TaskScope) { this.task = task; this.owner = owner }
+    /* The join handle exists before the SDK can start executing the body.
+     * Once spawn returns, storing its Future cannot lose the task. */
+    init(owner: TaskScope, body: () -> T) {
+        this.owner = owner
+        this.task = spawn {
+            installedScope.set(Some(owner))
+            try { body() }
+            finally {
+                owner.drain()
+                installedScope.set(None)
+            }
+        }
+    }
 
     public func requestCancel(): Unit { owner.requestCancel() }
 
@@ -270,16 +282,7 @@ public class ScopeTask<T> {
 }
 
 public func spawnScoped<T>(body: () -> T): ScopeTask<T> {
-    let owner = TaskScope()
-    let task = spawn {
-        installedScope.set(Some(owner))
-        try { body() }
-        finally {
-            owner.drain()
-            installedScope.set(None)
-        }
-    }
-    ScopeTask<T>(task, owner)
+    ScopeTask<T>(TaskScope(), body)
 }
 
 /*

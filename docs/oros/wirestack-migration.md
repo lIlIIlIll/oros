@@ -1,10 +1,10 @@
 # Wirestack → Oros 迁移清单
 
-[D-011](../../DECISIONS.md#d-011采用-wirestack-实现由-oros-交付网络包组) 决定实现来源；[包边界](packages.md) 和现有 I/O 规范继续定义目标契约。本页是实施清单，不新增规范页、冻结签名或授予发布资格。源码与许可已盘点，尚未准入或迁入源码。
+[D-011](../../DECISIONS.md#d-011采用-wirestack-实现由-oros-交付网络包组) 决定实现来源；[包边界](packages.md) 和现有 I/O 规范继续定义目标契约。固定版本的 DNS 报文、HTTP/1.1 消息头及 chunked 成帧源码和回归已按[逐文件映射](wirestack-intake.md#首批纯协议源文件准入)迁入。其他组件仍须分别准入；迁入不等于授予发布资格。
 
 ## 恢复点与前置
 
-- `P3-01` 负责 `oros.net`、`oros.url`、`oros.http`（`APP-NET`）。复用 `P3-01` 已有的 URL 解析／渲染，不重做该切片；其证据见 `E-P3-003`。已验收的 `P2-02` 不需重开；`P2-03` 未签收，TCP 后端实施与 P3 网络验收仍受原前置约束。可先完成来源盘点和接口设计。
+- `P3-01` 负责 `oros.net`、`oros.url`、`oros.http`（`APP-NET`）。复用 `E-P3-003` 的 URL 解析／渲染。`P2-02` 已验收，`P2-03` 已按 `E-P2-059` 签收 Linux POSIX 流。已具备 DNS 编解码与 HTTP/1.1 消息头的源码准入；TCP／UDP 生产装配仍须验证移交与退役。
 - `P4-01-tls` 负责 `oros.tls` 与显式 HTTPS 集成（`EXT-PLATFORM`）。依赖已签收的网络及适用的 crypto／TLS provider 资格，不把 TLS 变成 `P3-01` 的前置。
 - 固定来源、复用／改造范围及第三方许可见[源码与许可盘点](wirestack-intake.md)。下表的源路径以该 Wirestack 快照为准。
 
@@ -20,12 +20,12 @@
 
 ## 执行与验收
 
-- [ ] **WS-01｜固定源码和授权清单。** [盘点](wirestack-intake.md#来源锚点)已固定公开源码树，记录源码、测试、构建输入及许可。准入前仍需明确 Oros 自有代码的许可与第三方声明布局，并随首批提取提交核对精确文件清单及对应声明。许可或来源不清的文件不得导入；不从工作区、生成归档或历史日志取材。上游 STS 1.1.3 历史结果只用来追溯行为；若需重跑上游基线，只用已选 STS。
+- [x] **WS-01｜本批源码和授权。** [准入清单](wirestack-intake.md#首批纯协议源文件准入)逐文件绑定固定 Wirestack 源、上游摘要、Oros 去向及 Apache-2.0 声明；RFC 3986 示例另行标注。仅覆盖本批 DNS 与 HTTP/1.1 材料，后续提取仍需单独准入。
 - [x] **WS-02｜审查模块布局和接口（`P3-01`）。** [接口与链接设计](wirestack-interfaces.md)已通过[独立设计评审](#ws-02-独立设计评审)；不替代实际网络制品验收。
-- [ ] **WS-03｜接入 `oros.net`（`P3-01`；实施须 `P2-02`、`P2-03` 通过）。** 盘点 `src/net/`、`src/internal/resolver/` 与 `connector/`；DNS 策略、地址和 TCP 连接／监听归 net。现有 `LinuxStreamEngine.adopt` 只接收已有端点，不实现 connect／accept；新路径经公开 provider 接入，验证装配移交、失败回滚与唯一关闭。用真实 TCP 验收双工、半关闭、取消后精确前缀与退役；UDP 独立验收报文边界、空报文、截断和取消，不走 `bindStream`。若声明共享宿主，须在同一账本混用真实文件和真实流。
-- [ ] **WS-04｜迁移无 TLS 的 `oros.http`（`P3-01`）。** 从 `src/internal/http1/`、`http_model/` 和 `src/http/` 迁移 HTTP/1.1 请求／响应及流式 body，经 `oros.net` 跑独立明文客户端和服务端。复用可区分的协议回归：消息边界、截断、限额、取消和连接复用。对 `src/internal/http2/`、WebSocket、push、代理、cookie／multipart、文件服务及 Unix socket 分别记录接口、实现／测试来源和验收范围；新增能力须评审并单独取证，不凭迁入代码宣布与 Wirestack 等价。
+- [x] **WS-03｜接入 `oros.net`。** `E-P3-030` 在指定 Daily 验证数值 TCP 移交、取消、失败回滚和唯一关闭；UDP 独立验收报文、截断和取消，不走 `bindStream`。显式解析与未选配链接分别验证；共享文件／流账本另见 `E-P2-059`。
+- [x] **WS-04｜明文 HTTP/1.1。** `E-P3-024` 用独立客户端与服务器验证固定和分块消息边界、截断及一条坏连接不影响后续接纳；`E-P3-025` 独立复核 87 项协议断言与三项定向回退，纯 HTTP 核心不链接网络或 TLS。HTTP/2、push、代理、CookieJar、multipart、文件服务及 Unix socket 的来源与未选范围见[逐项清单](wirestack-intake.md#明文-http11-不包含的接口ws-04)。
 - [ ] **WS-05｜迁移选配 `oros.tls` 与 HTTPS（`P4-01-tls`）。** 评审 `src/tls/`、`src/internal/tls_engine/` 和 `native/tls/aws_lc/`，独立装配 provider 并核对 ABI、信任、握手和收尾。验证无 TLS 的 HTTP 构建不需要 AWS-LC；显式启用的 HTTPS 做证书、主机名和失败路径验证；provider 不可用时明确失败，不回退明文。ALPN／HTTP/2 等只有在目标组合取证后才列为支持。
-- [ ] **WS-06｜切换消费方并登记资格。** 将迁入的测试、示例和文档切换到所属 Oros 包；检查制品不导出旧公共别名。按 [验收标准](../../ACCEPTANCE.md) 对适用义务登记「规范 → 实现 → 断言 → 证据」，先跑定向回归，再在 Oros 指定 Linux x86_64 Daily `1.3.0-alpha.20261126001016` 上以同一源码运行网络场景和打包消费验证。网络义务独立于文件 M1–M36；历史 Wirestack 日志不计为通过。证据记录源码／制品摘要、SDK、平台、provider 和链接闭包；每项切片独立评审签收后才更新 [发布清单](release-ledger.md) 与 [支持范围](../../SUPPORT.md)。
+- [x] **WS-06｜所选明文范围的消费与资格。** `E-P3-030` 的同源 Daily／生产打包复核了外部数值 HTTP 对端、显式解析、未选配链接和正常 CJO 边界；见[发布账本](release-ledger.md)与[支持范围](../../SUPPORT.md)。网络结果不并入文件 M1–M36，不授予 WS-05。
 
 ## WS-02 独立设计评审
 
