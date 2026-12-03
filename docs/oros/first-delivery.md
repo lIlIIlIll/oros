@@ -4,7 +4,7 @@
 
 | 接收对象 | SHA-256 |
 |---|---|
-| [`oros-linux-x86_64-daily.tar`](../../dist/oros-linux-x86_64-daily-11baa5ca/oros-linux-x86_64-daily.tar)，35,788,800 字节 | `11baa5cad5c9a8aa5ba556701dd38575b5816f246bb8f6a5c99e63b93c110ae5` |
+| `oros-linux-x86_64-daily.tar`（由交接方在 Git 仓库外提供，35,788,800 字节） | `11baa5cad5c9a8aa5ba556701dd38575b5816f246bb8f6a5c99e63b93c110ae5` |
 | [三门锚点](../../evidence/oros-linux-x86_64-daily-11baa5ca/gates/release-anchor.json) | `0631bb73c10cc17792bbf9418a258ad8e3c18d0ba6e467081d6696c6bc80103a` |
 | [公开收据](../../evidence/oros-linux-x86_64-daily-11baa5ca/receipt.json) | `4a7bc9a3b1ca389b1d06a8a3821d81ae02264ae3f70ddbc7b13bce6977779828` |
 | [逐项裁决](../../evidence/oros-linux-x86_64-daily-11baa5ca/signoff/attestation.json) | `fa25f44940e73ae5e20e1520eb28fc8b54c9ef03c65727c6ec040ee287287a15` |
