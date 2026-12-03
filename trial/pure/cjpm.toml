@@ -1,0 +1,9 @@
+[package]
+  cjc-version = "1.3.0"
+  name = "trial_pure"
+  version = "0.1.0"
+  output-type = "executable"
+
+[dependencies]
+  oros = { path = "${OROS_TRIAL_ROOT}/core" }
+  trialcore = { path = "../trialcore" }

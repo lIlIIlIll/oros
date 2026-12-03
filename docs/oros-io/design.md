@@ -1,6 +1,6 @@
 # oros.io 设计与架构
 
-> 设计提案，尚未实现。`oros.io` 包在当前仓库中不存在，本文及同目录其余三页描述的接口、行为与性能承诺均为待评审的设计规范，不是已交付的 API，也不代表当前 SDK 可编译或已获得其中的运行结果。
+> 设计记录（冻结输入）。本文及同目录其余三页描述 `oros.io` 的接口、行为与性能契约；它们已是实现与验收的依据，可编译签名以源码和 [API 手册](../oros/api.md) 为准。
 
 全库边界见 [Oros 总览](../oros/design.md)。本页 `ByteView` 来自 [oros.bytes](../oros/foundations.md#2-byteview)；
 CancellationToken 与 CancellationSource 来自 `oros.concurrent`，规范分别见[令牌](../oros/foundations.md#3-cancellationtoken)与[取消源](../oros/foundations.md#4-cancellationsource)。

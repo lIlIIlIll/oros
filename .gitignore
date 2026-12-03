@@ -24,5 +24,8 @@ target/
 !/evidence/**/receipt.json
 !/evidence/**/attestation.json
 !/evidence/**/evidence-index.json
+!/evidence/**/gates/release-anchor.json
+!/evidence/**/frozen-doc-changes.json
+!/evidence/**/signoff/check-tables.log
 !/evidence/**/scope.txt
 !/evidence/**/derived/p1-exit.log

@@ -1,6 +1,6 @@
 # oros.io 异步设计依据与取舍
 
-> 设计提案，尚未实现。本页区分官方契约、采纳规则与本提案新增承诺。规范签名及最终行为以 [interfaces.md](interfaces.md) 为准，
+> 设计记录（冻结输入）。本页区分官方契约、采纳规则与本提案新增承诺。规范签名及最终行为以 [interfaces.md](interfaces.md) 为准，
 > 没有性能测量或生态独创性结论。
 
 共享短名按[基础契约](../../oros/foundations.md)解释：ByteView 归 [oros.bytes](../../oros/foundations.md#2-byteview)，

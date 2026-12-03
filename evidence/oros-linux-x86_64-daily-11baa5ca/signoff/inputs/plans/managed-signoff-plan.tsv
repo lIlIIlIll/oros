@@ -1,0 +1,3 @@
+id	assertion	evidence	verdict	scope
+MAN-ATOOL-EMPTY	外部 readExactAsync、readExactDirect、writeAllAsync、writeAllDirect：48 个空请求均不触达时钟、状态或传输；非空各命中一次原 sentinel	—	not-run	全局 exact/all 的空输入是无工作例外，含外域；同端点非空时外域优先于取消再优先于到期。
+MAN-CANCEL-CALL-WINS	两位注销者在同一已进入的回调上真实 Pending；运行时在回调实际返回之后才记录两个 unsubscribe 返回	—	not-run	取消已赢；注销不能提前归还借用。

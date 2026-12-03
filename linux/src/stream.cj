@@ -256,9 +256,9 @@ public class LinuxStreamEngine {
         }
     }
 
-    /*
-     * Prepared descriptors remain caller-owned until the binding commits.
-     */
+    /** Transfer an exclusively owned connected TCP socket or OS pipe end. Match capabilities to its direction.
+     * No borrowing or live aliases: O_NONBLOCK is shared by aliases. TCP linger must be off or zero.
+     * On failure the caller retains the fd; on success use the views and never close the raw fd. */
     public func adopt(fd: Int32, capabilities: CapabilitySet): StreamViews {
         bindFD(LinuxStreamBinding(this, fd, probe), capabilities)
     }

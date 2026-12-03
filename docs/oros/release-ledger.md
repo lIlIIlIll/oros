@@ -1,10 +1,10 @@
 # 发布范围与未验证义务清单
 
-本页记录有同源码证据的**历史发布范围**，以及整改候选需要重新验证的判据。历史声明只覆盖第 1 节的明确组合；未列能力不在该次发布范围。
+本页记录有同源码证据的**历史发布范围**，以及后续版本需要重新验证的判据。历史声明只覆盖第 1 节的明确组合；未列能力不在该次发布范围。
 
 判定口径见 [ACCEPTANCE.md](../../ACCEPTANCE.md)，逐项证据索引见 [PROGRESS.md](../../PROGRESS.md)，SDK／平台记录见 [SUPPORT.md](../../SUPPORT.md)。
 
-以下范围及签收均绑定于相应历史输入，不随源码变更自动续期。`9e62e2ab` 起的整改候选版本以[独立审查与验证记录](delivery-audit.md)为准。
+以下范围及签收均绑定于相应历史输入，不随源码变更自动续期。当前限定平台交付的范围、入口与裁决见[首版交付](first-delivery.md)。
 
 ## 1. 可声明的范围
 
@@ -71,7 +71,7 @@
 | I6 控制路径不受业务额度影响 | `business-quota=occupied` 时 `control-admitted`，随后 `control-settled independent-of-business-credit` | `nm-m19-close-credit.log` |
 | I7 收尾不假报 | `joined=0 not-destroyable` → `join-ready still-not-destroyed` → `final-confirmation-consumed joined=1 destroyable` | `nm-m7-final-join.log` |
 
-`E-P1-018`（原始清单与日志保留）曾以 `smoke.log` 的 9 次 `submit`/`ack`、7 条 `publish`、未追踪的 2 笔 close、`ack < publish` 和合并日志的 `ack < read-copy` 做映射。它只能说明当时记录的事件，不能按现行语义证明公开提交次数、权威归还之前的不可见性或原请求退役先于复制。上表给出当代定向判据，候选结果见[独立审查与验证](delivery-audit.md)。
+`E-P1-018`（原始清单与日志保留）曾以 `smoke.log` 的 9 次 `submit`/`ack`、7 条 `publish`、未追踪的 2 笔 close、`ack < publish` 和合并日志的 `ack < read-copy` 做映射。它只能说明当时记录的事件，不能按现行语义证明公开提交次数、权威归还之前的不可见性或原请求退役先于复制。上表给出当代定向判据；限定平台的现行结果见[首版交付](first-delivery.md)。
 
 ### P1-10 出口点名的三项定向证据
 

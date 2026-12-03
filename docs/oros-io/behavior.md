@@ -1,6 +1,6 @@
 # oros.io 规范行为
 
-> 设计提案，尚未实现。本页是 `oros.io` 的**预期行为规范**：每个场景给出前提、步骤与必须出现的结果，可逐步推演验证。它不是测试执行报告，没有在当前 SDK 上运行过任何一条；示例中“必须”“返回”“抛出”都是对实现的要求，不是观测记录。
+> 设计规范（冻结输入）。本页是 `oros.io` 的**行为规范**：每个场景给出前提、步骤与必须出现的结果。它是实现与断言的要求，本身不是运行报告；哪些场景已在哪个 SDK 与源码上实测，见交付证据而非本页。
 
 I/O 签名以 [interfaces.md](interfaces.md) 为准，设计意图见 [design.md](design.md)，契约来源见 [rationale.md](rationale.md)。
 共享 ByteView 归 [oros.bytes](../oros/foundations.md#2-byteview)。

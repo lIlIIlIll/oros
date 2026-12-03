@@ -1,0 +1,4 @@
+current.tsv sha256=383a110f49d21b6f0f6da13bf98a802571e4766ff7254e73ad53d9e23bf37c65 rows=1099 fail=0 n/a=20 not-run=1 partial=0 pass=1078 raw_or_banner_refs=3357 markers=1989 source_and_banner=2840 pass_without_marker=0
+INCOMPLETE: applicable obligations or discriminating markers remain open
+current.tsv sha256=2d95fedfe4cc7e3312b0dd3f1307a76284db0bb07ea5ba85a99f23e1135724e3 rows=1099 fail=0 n/a=20 not-run=0 partial=0 pass=1079 raw_or_banner_refs=3357 markers=1990 source_and_banner=2840 pass_without_marker=0
+PASS evidence replay (not a release authorization)

@@ -102,7 +102,7 @@ public class LinuxCombined {
         }
         throw IllegalStateException("The file driver is not available")
     }
-
+    /** As for LinuxStreamEngine.adopt: exclusive connected TCP (linger off or zero) or pipe end, matching capabilities. Only success transfers the fd. */
     public func adoptStream(fd: Int32, capabilities: CapabilitySet): StreamViews {
         if (let Some(driver) <- synchronized(gate) { streamDriver }) {
             return driver.adopt(fd, capabilities)

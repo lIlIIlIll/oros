@@ -13,10 +13,15 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
-/* Offsets of the libc close returns in ol_probe_close, for the pinned Daily PIE. */
+/* Offsets of the libc close returns in ol_probe_close, as they appeared in the
+   Daily PIE this source was reviewed against. They are only the fallback: the
+   driver measures the landmarks from the ELF actually under test
+   (fd-reuse-landmarks.py) and passes them in OROS_FD_NORMAL_RETURN and
+   OROS_FD_FAULT_RETURN, so another build's layout is never assumed. */
 enum { NORMAL_RETURN = 0x689ab8, INJECTED_RETURN = 0x689b2f };
 enum { MAX_RELEASES = 16 };
 static uintptr_t pie_base;
+static uintptr_t normal_return = NORMAL_RETURN, injected_return = INJECTED_RETURN;
 static int pinned, expect_eio, inject_extra_close, expected, count, physical, errors;
 static int (*real_close)(int);
 static struct stat targets[2];
@@ -65,6 +70,17 @@ __attribute__((constructor)) static void start(void)
     else if (!strcmp(mode, "shutdown-final")) { expected = 5; }
     else { _exit(85); }
     inject_extra_close = getenv("OROS_FD_EXTRA_CLOSE") != NULL;
+    const char *normal = getenv("OROS_FD_NORMAL_RETURN"), *injected = getenv("OROS_FD_FAULT_RETURN");
+    char *end = NULL;
+    if (normal && *normal) {
+        normal_return = (uintptr_t)strtoul(normal, &end, 16);
+        if (!end || *end || !normal_return) { _exit(85); }
+    }
+    if (injected && *injected) {
+        injected_return = (uintptr_t)strtoul(injected, &end, 16);
+        if (!end || *end || !injected_return) { _exit(85); }
+    }
+    if (normal_return == injected_return) { _exit(85); }
     real_close = (int (*)(int))dlsym(RTLD_NEXT, "close");
     if (!real_close) { _exit(85); }
     pinned = 1;
@@ -75,7 +91,7 @@ int close(int fd)
     int incoming = errno;
     if (!pinned) { return raw_close(fd); }
     uintptr_t return_pc = (uintptr_t)__builtin_extract_return_addr(__builtin_return_address(0));
-    int faulted = return_pc == pie_base + INJECTED_RETURN;
+    int faulted = return_pc == pie_base + injected_return;
     pthread_mutex_lock(&lock);
     for (int i = 0; i < count; ++i) {
         if (records[i].installed && records[i].fd == fd) {
@@ -83,7 +99,7 @@ int close(int fd)
         }
     }
     struct stat before;
-    if ((!faulted && return_pc != pie_base + NORMAL_RETURN) || fstat(fd, &before) ||
+    if ((!faulted && return_pc != pie_base + normal_return) || fstat(fd, &before) ||
         (!same_file(&before, &targets[0]) && !same_file(&before, &targets[1]))) {
         pthread_mutex_unlock(&lock);
         errno = incoming;
@@ -139,6 +155,8 @@ __attribute__((destructor)) static void finish(void)
         if (!inode_ok || !data_ok || r->duplicate) { ++errors; }
         if (inode_ok) { raw_close(r->fd); }
     }
+    dprintf(STDERR_FILENO, "[fd-reuse] landmark normal=+0x%lx fault=+0x%lx\n",
+        (unsigned long)normal_return, (unsigned long)injected_return);
     dprintf(STDERR_FILENO, "%s fd-reuse expected=%d physical=%d failures=%d\n",
         (count == expected && physical == expected && !errors) ? "PASS" : "FAIL", expected, physical, errors);
     pthread_mutex_unlock(&lock);

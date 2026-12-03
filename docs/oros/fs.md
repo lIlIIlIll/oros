@@ -119,7 +119,7 @@ public func openWith(backend: Option<FileBackend>, path: Path, mode: OpenMode): 
 规则：
 
 1. 纯库消费（只 `import oros.fs`）**不启动线程、不加载 native**。[`validate_packaging.sh`](../../validate_packaging.sh) 单独构建 [`examples/fs`](../../examples/fs/src/main.cj) 并检查最终链接，无须安装 native 归档。
-2. 已获资格的后端只有一个：`oros_linux` 的叶子文件 provider，且仅以“实验形态”记录（[release-ledger §1](release-ledger.md#1-可声明的范围)）。
+2. 已获资格的后端只有一个：`oros_linux` 的叶子文件 provider，按限定 Linux x86_64 组合验收（[release-ledger §1](release-ledger.md#1-可声明的范围)）。
 3. 后端缺失（`None`）时抛 `IOException(IOErrorKind.Other)` 并在消息里指明缺失的是后端而非文件，避免把“没有 provider”伪装成“文件不存在”。参数取 `Option<FileBackend>` 而不是让调用方自己判空，是因为“缺失”必须是一个可断言的公开结果，不能靠调用方约定。
 
 模式检查由**库**执行，不由后端自觉：`openWith` 在调用 `open` 之前比对 `supportedModes`，不在其中的模式抛 `IllegalArgumentException`。这条顺序是可断言的——`FS-OPEN` 的拒绝半边要求"打开前拒绝"，若把检查留给后端，库就无法证明拒绝发生在 `open` 之前，也就无法证明没有发生部分副作用。

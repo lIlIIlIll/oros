@@ -173,7 +173,7 @@ dispatcher 在复制或 ack 前核验原生记录的身份、退役、结果、�
 
 ## 7. 义务、实现、断言、证据
 
-以下归 `P2-03`，表中实现与断言是验收定位；既有证据见 §11，R1／R2 本轮均 `not-run`。证据绑定同一源码、SDK、平台、架构、后端与容量配置。计划组：`H`＝`E-P2-03-HOST`，`T`＝`E-P2-03-TCP`，`P`＝`E-P2-03-OSPIPE`，`D`＝`E-P2-03-DAILY`，`K`＝`E-P2-03-PACK`，`X`＝`E-P2-03-MIXED`。`T`／`P` 分资源、平台与后端取证；`X` 走生产组合入口。
+以下归 `P2-03`，表中实现与断言是验收定位；既有证据见 §11，R1／R2 已在 Linux POSIX 流资格中实测。证据绑定同一源码、SDK、平台、架构、后端与容量配置。计划组：`H`＝`E-P2-03-HOST`，`T`＝`E-P2-03-TCP`，`P`＝`E-P2-03-OSPIPE`，`D`＝`E-P2-03-DAILY`，`K`＝`E-P2-03-PACK`，`X`＝`E-P2-03-MIXED`。`T`／`P` 分资源、平台与后端取证；`X` 走生产组合入口。
 
 运行场景放 [`consumer/src`](../../consumer/src)，接入消费包分派和 `validate.sh`；负编译夹具进 `consumer/negative/`。场景名对应原始 `<场景>.log`。`D` 用指定 Daily 执行 `bash validate.sh <new-evidence-dir>`，`K` 用 `bash validate_packaging.sh <new-evidence-dir>`。`H`／`T`／`P`／`X` 在 Daily 入口分别记宿主、TCP、OS pipe 和混合轨迹；额外平台或 libuv 单独保留外部构建与探针日志。留存命令、夹具配置、原始事件和返回码；混合轨迹不进入文件 M1–M36。
 

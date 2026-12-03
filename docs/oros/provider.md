@@ -1,7 +1,7 @@
 # Oros 宿主与 Provider 接入规范
 
-> 设计规范，分阶段实现。本文是**跨包 provider 接入面**的唯一规范来源。`P2-03` 已有部分实现与证据；R1／R2 尚未实施或验证。
-> 它定义语义义务与契约形状，不是可编译的仓颉代码，也不表示当前 SDK 已提供这些设施。
+> 设计规范（冻结输入）。本文是**跨包 provider 接入面**的唯一规范来源。`P2-03` 的 Linux POSIX 流资格及 R1／R2 已按历史证据签收；本页定义语义义务与契约形状，不代替当前源码的重新验收。
+> 可编译入口以源码和 [API 手册](api.md) 为准。
 
 入口：[全库设计](design.md)、[包边界](packages.md)、[平台依据](platform.md)、[共享基础契约](foundations.md)、
 [同步 I/O](../oros-io/design.md)、[异步 I/O](../oros-io/async/design.md)、[Native Engine](native-io.md)。

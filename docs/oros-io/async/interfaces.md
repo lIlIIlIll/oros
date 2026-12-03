@@ -1,6 +1,6 @@
 # oros.io 双模型异步接口规范
 
-> 设计提案，尚未实现。本页是 `oros.io` 的 `Async`、`Direct`、IOOptions 与 Operation 的唯一规范签名来源。共享类型见[基础契约](../../oros/foundations.md)。全部声明是语言无关规范，不是可编译的仓颉源代码。
+> 设计规范（冻结输入）。本页是 `oros.io` 的 `Async`、`Direct`、IOOptions 与 Operation 的唯一规范签名来源。共享类型见[基础契约](../../oros/foundations.md)。这些签名已随限定平台交付实现；可编译入口以源码和 [API 手册](../../oros/api.md) 为准。
 
 ## 1. 记法与共同边界
 

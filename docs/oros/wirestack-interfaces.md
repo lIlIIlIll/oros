@@ -56,4 +56,4 @@ HTTP 解析器、帧和连接状态默认与所属包同包组织。不跨兄弟
 | 模块级 combined，独立二进制消费 | 以 `oros = "dynamic"` 生成 `liboros.so`，消费目录提供 `oros/liboros.so` 与同目录 `.cjo`，不提供源码和子包 `.a`；`bin-dependencies.path-option` 指向该 `oros/` 目录。消费者运行 `PASS plain`，最终 ELF 的 `DT_NEEDED` 含 `liboros.so`，未见探针／TLS 原生库。未过滤的根库确实包含 `oros.testing` 符号。 |
 | combined 反例 | 仅给同模块新增无 HTTP import 的 FFI 子包 `oros.tls` 并配置 archive；再次构建后，`liboros.so` 的动态符号表出现 `ws02_selected_native`，证明不能把可选 provider 放进 `oros` 子包。 |
 
-探针证明的是选配链接图和可见性，不是网络实现、TLS 明文进度或 combined 发布资格。生产 `WS-03`／`WS-04`／`WS-05` 仍须在同源码实际产物上重跑：明文端到端不带 TLS、已启用 HTTPS 使用真实 provider、缺 provider 时显式拒绝，并独立通过网络和平台资格。`WS-02` 不改变 `SUPPORT.md` 或发布清单。
+探针证明的是选配链接图和可见性，不是网络实现、TLS 明文进度或 combined 发布资格。此后的 `WS-03`／`WS-04` 已在同源码实际产物上验证明文端到端不带 TLS、显式系统解析与缺 provider 拒绝；`WS-05` 的 HTTPS 仍需真实 provider 及其平台资格。`WS-02` 不改变 `SUPPORT.md` 或发布清单。

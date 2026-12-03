@@ -1,6 +1,6 @@
 # oros.io 双模型异步行为推演
 
-> 设计提案，尚未实现。本页是依据[接口规范](interfaces.md)的人工推演，不是运行输出或测试通过报告。所有输入由调用方或符合契约的平台提供者给定。
+> 设计规范（冻结输入）。本页依据[接口规范](interfaces.md)给出行为要求，不是运行报告；所有输入由调用方或符合契约的平台提供者给定，实测结论见交付证据。
 
 本页 ByteView 来自 [oros.bytes](../../oros/foundations.md#2-byteview)。
 CancellationToken／CancellationSource 来自 `oros.concurrent`，分别见[令牌](../../oros/foundations.md#3-cancellationtoken)与[取消源](../../oros/foundations.md#4-cancellationsource)。

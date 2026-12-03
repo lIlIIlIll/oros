@@ -35,6 +35,8 @@ python3 -B release_export.py --anchor "$work/gates/release-anchor.json" \
 | 缺少可选提供方 | 用 `supplemental/bytes-absent.py` 的 `--archive --archive-sha256 --sdk-home --out` 运行，另用新目录加 `--direct-cjc`。分别保留白名单、工具与实际程序输出。 |
 | 迁移与性能 | `supplemental/relocated.sh ARCHIVE VERIFIED_TAR_SHA NEW_DIR`；`supplemental/bench_replay.py --repo <repo> --archive <tar> --archive-sha256 <pin> --out <new>`。保留原始 loader 结果；性能基线是四对独立进程，不是挑选单轮作比较。 |
 
+`fd-reuse.sh` 的 ELF 信任起点是 [`fd-reuse-trusted.sha256`](../../../supplemental/fd-reuse-trusted.sha256) 中独立复核的门锚与 ELF 摘要，不是待验目录自报的 `daily-pass.sha256`。后者只作交叉核对。未知构建须先取得可信门收据并审查后加入，不能仅因为能提取到两个观察位置就授予资格。
+
 ## 重放现有裁决
 
 首轮六张表属于裁决基线，不是发布 tar 的载荷。首轮独立复核的原始输出 SHA-256 为 `f702b3eac89f5d60f9d10c0b5032bdd299845cb5b68ece94cb39b7ef98cb9832`。V2 驱动在读入原表后、接受其中任何 ID 或 `n/a` 之前，逐一比对从这份旧输出固定的六个 SHA-256。即使文件名、行数、ID 集或各种结论的计数没有变化，调换任何一行仍拒绝签发。旧制品收据和随后生成的裁决摘要均不能代替这一步。
@@ -45,4 +47,4 @@ Git 中的 `evidence/` 只收录公开收据、判定表和清单，不是三门
 
 运行裁决包内的 `replay.sh`，传入 `--checker supplemental/signoff_check.py`、`--checker-sha256`、两份 `--original-config` / `--candidate-config` 及相应的 `--original-receipt-sha256` / `--candidate-receipt-sha256`、`--attestation-sha256`。驱动重新验证两个 release 身份、全部 ID 及 P1 的真实独立前置，随后逐字节比对结果。`0` 表示此范围的证据重放成功；`3` 表示仍有适用义务未关；身份或文件错误不能按跳过处理。即使重放成功，也不给其他平台、资源种类、未选配 provider 或外部发布操作授予资格。
 
-本次入口是 [V2 `replay.sh`](../../../evidence/oros-evidence-1d0cd5a8-v2/replay.sh)，信任摘要见[发布决定](../release-signoff.md#发布决定)。旧签收仍可用其目录自带的驱动和原 62 项索引回放；不要用 V2 工具替换旧包内的文件。
+按归档摘要选择驱动。[限定平台首版交接](../first-delivery.md)列出当前包、证据和重放入口。归档 `1d0cd5a8…` 使用自己的 [V2 `replay.sh`](../../../evidence/oros-evidence-1d0cd5a8-v2/replay.sh) 和[信任摘要](../release-signoff.md#发布决定)；更早的签收仍用其目录自带驱动和原 62 项索引，不混用不同归档的证据。

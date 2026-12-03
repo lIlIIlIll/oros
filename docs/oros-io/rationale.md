@@ -1,6 +1,6 @@
 # oros.io 设计依据与取舍
 
-> 设计提案，尚未实现。本页记录 `oros.io` 的契约来源：与主流语言官方 I/O 契约的对照、采纳与不采纳的理由，以及当前 `std.io` 每项能力的去向。签名以 [interfaces.md](interfaces.md) 为准，本页不复述完整声明。
+> 设计记录（冻结输入）。本页记录 `oros.io` 的契约来源：与主流语言官方 I/O 契约的对照、采纳与不采纳的理由，以及当前 `std.io` 每项能力的去向。签名以 [interfaces.md](interfaces.md) 为准，本页不复述完整声明。
 
 共享类型以[基础契约](../oros/foundations.md)为准：ByteView 归 [oros.bytes](../oros/foundations.md#2-byteview)，
 CancellationToken／CancellationSource 归 `oros.concurrent`，分别见[令牌](../oros/foundations.md#3-cancellationtoken)与[取消源](../oros/foundations.md#4-cancellationsource)。

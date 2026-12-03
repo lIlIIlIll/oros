@@ -4,7 +4,7 @@
 
 ## 恢复点与前置
 
-- `P3-01` 负责 `oros.net`、`oros.url`、`oros.http`（`APP-NET`）。复用 `E-P3-003` 的 URL 解析／渲染。`P2-02` 已验收，`P2-03` 已按 `E-P2-059` 签收 Linux POSIX 流。已具备 DNS 编解码与 HTTP/1.1 消息头的源码准入；TCP／UDP 生产装配仍须验证移交与退役。
+- `P3-01` 负责 `oros.net`、`oros.url`、`oros.http`（`APP-NET`）。复用 `E-P3-003` 的 URL 解析／渲染。`P2-02` 已验收，`P2-03` 已按 `E-P2-059` 签收 Linux POSIX 流。DNS 编解码与 HTTP/1.1 消息头已准入，TCP／UDP 生产装配与移交退役已按 `WS-03` 取证（见下节勾选）。
 - `P4-01-tls` 负责 `oros.tls` 与显式 HTTPS 集成（`EXT-PLATFORM`）。依赖已签收的网络及适用的 crypto／TLS provider 资格，不把 TLS 变成 `P3-01` 的前置。
 - 固定来源、复用／改造范围及第三方许可见[源码与许可盘点](wirestack-intake.md)。下表的源路径以该 Wirestack 快照为准。
 
@@ -34,4 +34,4 @@
 - **接口与所有权（`APP-NET`、`ARCH-PUBLIC`、`ARCH-EXACT`）**：对照同版本 Provider、Async／Direct 与作用域契约、现有 `bindStream`／`adopt` 及 Wirestack 固定源码，核对接收与拨号的所有权移交、退役、HTTP body 归还连接的条件、各层精确进度与 HTTPS 显式选配。
 - **包布局与链接（`ARCH-PUBLIC`、`ARCH-OPTIONAL`、`REL-SCOPE`）**：对照现有 CJPM 布局及 [WS02-LINK](wirestack-interfaces.md#5-链接证据与验收边界) 的原始日志、符号表和脚本摘要，核对静态选配、兄弟包与外部可见性，以及 combined 把未导入的 FFI 子包链接进根库的反例。
 
-本轮复用探针证据，未重跑。签收仅覆盖设计。`WS-03` 仍以 `P2-03` 签收和 `WS-01` 源码准入为前置，并须处理 `adopt` 装配事务；实际网络实现、TLS 精确进度和 combined 发布资格均未验收。
+本轮复用探针证据，未重跑；签收范围为设计。该设计随后由 `WS-03`／`WS-04`／`WS-06` 的实际网络实现与限定平台资格补齐；TLS 精确进度属 `WS-05`，native combined 发布资格仍未取证。

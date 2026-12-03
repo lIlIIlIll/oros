@@ -1,6 +1,6 @@
-# 独立消费原型
+# 独立消费示例
 
-这些项目演示当前工程的公开接入面，不是正式 `oros.*` 发布包。历史已验证配置为 Linux x86_64、Cangjie Daily `1.3.0-alpha.20261126001016`（cjnative）；整改候选状态见[独立交付审查](../docs/oros/delivery-audit.md)。清单里的 `cjc-version` 不是最低 SDK 承诺。先加载这套 SDK 环境，再从仓库根目录执行命令。验证另需 Bash、C17 编译器、GNU binutils、GNU `timeout` 和 Python 3。
+这些项目以外部消费方身份使用公开接入面，每个示例只演示自己那条入口，不等于「外部项目已经采纳」。验证配置为 Linux x86_64、Cangjie Daily `1.3.0-alpha.20261126001016`（cjnative）；支持范围与资格见[支持表](../SUPPORT.md)，首次交付的范围与入口见[首版交付](../docs/oros/first-delivery.md)，入口与选配见 [API 手册](../docs/oros/api.md)。清单里的 `cjc-version` 不是最低 SDK 承诺。先加载这套 SDK 环境，再从仓库根目录执行命令。验证另需 Bash、C17 编译器、GNU binutils、GNU `timeout` 和 Python 3。
 
 ```bash
 mkdir -p -m 700 "$HOME/.cache/agent-tmp"
@@ -10,11 +10,11 @@ bash validate_packaging.sh "$work/evidence"
 
 脚本逐个运行消费程序，并保存源码清单、构建日志、符号、动态依赖和制品摘要。Linux 消费项目另验证漏装原生归档会以预期原因拒绝构建。故障注入与 Native I/O 资格见 [`validate.sh`](../validate.sh)。
 
-公开 API 和源码／combined 选配见[交付使用手册](../docs/oros/api.md)。[流式编码](encoding_stream/src/main.cj)与[流式 JSON](json_stream/src/main.cj)分别以短读、短写和失败前缀验证；JSON 的 `Reader`／`Writer` 入口处理一份完整文档，使用 `Value` 树及结构限额。两个示例是静态独立消费入口；纯库 combined 的具名验证范围见[支持表](../SUPPORT.md#5-制品资格记录p0-03)。
+公开 API 和源码／combined 选配见[交付使用手册](../docs/oros/api.md)。示例目录本身不是发布物：安装、选配和重定位以交付包 `README.txt` 为准。[流式编码](encoding_stream/src/main.cj)与[流式 JSON](json_stream/src/main.cj)分别以短读、短写和失败前缀验证；JSON 的 `Reader`／`Writer` 入口处理一份完整文档，使用 `Value` 树及结构限额。两个示例是静态独立消费入口；纯库 combined 的具名验证范围见[支持表](../SUPPORT.md#5-制品资格记录p0-03)。
 
 ## 只使用 `oros.bytes.ByteView`
 
-[字节视图示例](bytes/src/main.cj)只依赖 `core/` 中的 `oros` 模块。用 `import oros.bytes.ByteView` 导入；原型的 `oros_io.ByteView` 已迁移到 `oros.bytes`，不保留别名；`oros_io` 包本身也已迁为 `oros.io`。
+[字节视图示例](bytes/src/main.cj)只依赖 `core/` 中的 `oros` 模块。用 `import oros.bytes.ByteView` 导入；早期 `oros_io.ByteView` 已迁移到 `oros.bytes`，不保留别名；`oros_io` 包本身也已迁为 `oros.io`。
 
 `ByteView(data)` 保留数组的共享只读区间；修改原数组会反映到视图。`ByteView(text)` 查看字符串已有的 UTF-8 字节。`size`、索引和 `slice(start, length)` 均以字节为单位，范围超出抛 `IndexOutOfBoundsException`。`copyTo(destination, destinationOffset: n)` 允许重叠；`toArray()` 创建独立快照。视图本身不保护底层数组免受并发写入。精确定义见 [Foundation §2](../docs/oros/foundations.md#2-byteview)。
 

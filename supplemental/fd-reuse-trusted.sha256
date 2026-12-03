@@ -1,0 +1,13 @@
+# Independently verified Daily qualification ELF digests that fd-reuse.sh accepts.
+#
+# Format: <elf sha256>  <provenance>
+#
+# A digest reaches this file only after an independent run verified, in order:
+# the anchor record's exit code is 0; the receipt file's digest equals that
+# record's receipt_sha256; `sha256sum -c` passes over the whole receipt; and
+# only then that the receipt's target/release/bin/main entry equals the file on
+# disk. The anchor digest named below is the release-anchor.json those
+# checks were run against. Nothing here is taken from a gate directory's own
+# daily-pass.sha256, which any build could rewrite.
+6b08dbfab6d8e110d44e58dff36f1d6a7494beac761eefa3e1c60828a7d0cd2c  frozen original; anchor ce72b4adbd7805af264e259dd7f35b42cf1fe17b280587ab093fa2fd104d1528, daily receipt 0f0a75f59843f72ef49404a1e8b8b7e103ad613cec55112bad671a4ae2b09d23
+c88523114aad817dc5486e43e413ed155d4b20d401f4e997ba76acd976550391  candidate; final anchor 0631bb73c10cc17792bbf9418a258ad8e3c18d0ba6e467081d6696c6bc80103a, daily receipt 472a70b3ff9a05a7a276e1c63c35752ebd67d7677cd478750752a3977578216d

@@ -6,7 +6,7 @@
 |---|---|---|
 | 内存字节、文本、同步 I/O、JSON、CLI、URI、HTTP/1.1 协议 | `core/` 的 `oros` 静态源码，或纯库 combined 的 `liboros.so` 和同版 `.cjo` | 不创建 Linux I/O 引擎；不提供 TLS、系统 DNS 或子进程实现。 |
 | 编写可控时钟或短 I/O 测试 | 静态源码，显式 `import oros.testing` | 测试支持不是普通库的依赖，不在 combined 中。它不同于只在验收时替换的原生资格钩子。 |
-| 已存在文件、TCP、OS pipe、UDP、进程或系统解析 | 静态 `oros` + `oros_linux`，显式选择所需能力，并链接所附 native 归档 | 安装及重定位命令见制品 `README.txt`。文件的 M1–M36 不授予流、网络、进程或解析器。 |
+| 已存在文件、TCP、OS pipe、UDP、进程或系统解析 | 静态 `oros` + `oros_linux`，显式选择所需能力，并链接所附 native 归档 | 安装及重定位命令见制品 `README.txt`。文件的 M1–M36 不授予流、网络、进程或解析器。已打开端点见[移交已有描述符](#移交已有描述符-adopt-与-adoptstream)。 |
 
 ### I/O 生命周期与错误
 
@@ -59,3 +59,25 @@
 `oros.serialization` 的 `StreamDecoder`／`StreamEncoder` 借用字节端点，格式自行定义文档边界、语法和错误。实现 `ValueMapping<T>.fromValue`／`toValue` 后，可用 `decodeMapped(reader, decoder, mapping)` 和 `encodeMapped(value, to: writer, encoder: encoder, mapping: mapping)` 组合格式与应用映射，无需派生宏。
 
 用 `Field<T>(name, decode, encode, defaultValue: ...)` 声明文档中的字段名。`read(map)` 仅在该名称缺失时调用 `Some({ => ... })` 中的默认值函数；未提供默认值则抛 `MissingFieldError`，其 `name` 为缺失的字段名。显式 `null` 仍交给 `decode`。`write(map, value)` 总是以该名称写出编码结果，包括与默认值相同的显式值。可运行示例见 [`examples/json_stream`](../../examples/json_stream/src/main.cj)。
+
+### 移交已有描述符 adopt 与 adoptStream
+
+两个入口装配**调用方已经打开的**描述符：`adopt(fd: Int32, capabilities: CapabilitySet)` 走独立宿主，`LinuxCombined.adoptStream(fd, capabilities)` 走与文件共享的宿主；两者是同一个装配事务，成功返回即把描述符所有权移交给 provider。Oros 不建连、不监听、不打开文件。
+
+**支持的端点。** 只有两类：已 `connect`／`accept` 完成的 TCP 连接用双工剖面；OS pipe 的真实读端用只读剖面、真实写端用只写剖面。`socketpair(AF_UNIX, SOCK_STREAM)` 是资格夹具，不是公开支持范围。
+
+**调用前置。**
+
+- 调用方须独占这个打开文件描述（open file description）。不得留有 `dup`、`fork` 继承等仍打开的别名，即使它们暂时闲置；不得把同一个 fd 交给多个所有者。
+- 用完整剖面声明能力：`operations` 必须**恰好**是 `CapabilitySet.StreamReadOperations`、`StreamWriteOperations` 或 `StreamDuplexOperations` 之一。多一位（如 `Seek`）、缺半关闭或只声明 `Close` 都是参数错误；剖面还必须与端点方向一致。
+- `maxPayloadBytes > 0`，且装入 native 请求开销后仍放得进本方向预留：单向用整个 `maxNativeBytes`；双工读用 `floor(maxNativeBytes / 2)`，写用其余量。放不下按参数错误拒绝，不伪报 `Busy`。
+- 描述符必须能被 `fcntl(F_GETFL)` 查询；套接字关闭不允许等对端，因此要禁用 `SO_LINGER` 或令 `l_linger = 0`。
+- 装配会校验 fd 可用、`SO_LINGER`、能力掩码和容量，**不会**核实 TCP 已连接或 pipe 方向与剖面相符。不支持的端点可能装配成功，也不保证在首次 I/O 时被拒绝。
+- 驱动原地使用这个 fd，不调用 `dup`。装配会设置 `O_NONBLOCK`；这是打开文件描述的状态，别名也会看到变化。`close(fd)` 只释放该编号，其他别名仍有效，可能让 pipe 写端继续存活、推迟读端 EOF。
+
+**成功、失败与关闭分工。**
+
+- 返回 `StreamViews` 前失败：fd 仍归调用方；已准备的绑定回滚标志，不关闭原 fd。调用方可在纠正配置后重试，或自行关闭。成功返回后，原所有者不得再读写、改 flags 或关闭这个编号，避免误关后来复用该编号的资源。
+- 成功返回即所有权转移：由 `views.async.close(options:)`／`abort()`（或 `views.direct` 的同名成员）关闭，恰好一次；也可以在引擎级 `shutdown()` 中随绑定收尾一并终结。
+- 无效能力掩码、方向预算放不下、负 fd 或启用了非零时间的 linger 均为 `IllegalArgumentException`。已关闭且未被复用的非负 fd 报 `IOException`，`kind` 为 `Other`、`transferred` 为 0、`nativeStatus` 为 `EBADF`（9）。绑定槽已满与宿主停止接纳分别报 `Busy(0)`、`Closed(0)`；不要根据装配是否成功推断端点类型。
+- `StreamViews` 的方向存在性由剖面决定：只读端没有 `writer`，只写端没有 `reader`，不是运行时探测。一个绑定只装配一个资源，同一绑定不能重复 `attach`。

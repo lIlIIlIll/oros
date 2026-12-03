@@ -1,6 +1,6 @@
 # Oros 支持范围与制品资格
 
-本页各 E 组只记录对应冻结输入**已实测**的组合。整改候选的验证与裁决见[独立交付审查](docs/oros/delivery-audit.md)。清单里的 `cjc-version` 不是最低 SDK 承诺；未列出的 SDK、平台、架构或构建模式都没有证据，不能据推断为支持。证据组编号见 [PROGRESS.md](PROGRESS.md)，验收口径见 [ACCEPTANCE.md](ACCEPTANCE.md)。
+本页各 E 组只记录对应冻结输入**已实测**的组合。限定平台交付的范围与入口见[首版交付](docs/oros/first-delivery.md)。清单里的 `cjc-version` 不是最低 SDK 承诺；未列出的 SDK、平台、架构或构建模式都没有证据，不能据推断为支持。证据组编号见 [PROGRESS.md](PROGRESS.md)，验收口径见 [ACCEPTANCE.md](ACCEPTANCE.md)。
 
 ## 1. 已验证的基线
 
@@ -53,7 +53,7 @@
 
 ## 3. Linux 显式静态后端
 
-`linux` 模块仍是原型名 `oros_linux`，原生归档由 `linux/build_native.sh` 单独构建，消费方必须显式链接。
+`linux` 模块名固定为 `oros_linux`，原生归档由 `linux/build_native.sh` 单独构建，消费方必须显式链接。
 
 | 项 | 状态 | 证据 |
 | --- | --- | --- |

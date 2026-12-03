@@ -1,0 +1,29 @@
+{
+  "daily": [
+    "linux/src/combined.cj",
+    "linux/src/stream.cj"
+  ],
+  "packaging": [
+    "docs/oros-io/async/behavior.md",
+    "docs/oros-io/async/design.md",
+    "docs/oros-io/async/interfaces.md",
+    "docs/oros-io/async/rationale.md",
+    "docs/oros-io/behavior.md",
+    "docs/oros-io/design.md",
+    "docs/oros-io/interfaces.md",
+    "docs/oros-io/rationale.md",
+    "docs/oros/api.md",
+    "docs/oros/design.md",
+    "docs/oros/foundations.md",
+    "docs/oros/fs.md",
+    "docs/oros/native-io.md",
+    "docs/oros/packages.md",
+    "docs/oros/platform.md",
+    "docs/oros/provider-resource-kinds.md",
+    "docs/oros/provider.md",
+    "docs/oros/wirestack-interfaces.md",
+    "docs/oros/wirestack-migration.md",
+    "linux/src/combined.cj",
+    "linux/src/stream.cj"
+  ]
+}
