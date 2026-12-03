@@ -2,7 +2,7 @@ package oros.io
 
 import oros.bytes.ByteView
 import oros.time.Clock
-import std.sync.Monitor
+import std.sync.{AtomicBool, Monitor}
 
 /*
  * The write-ahead state machine of interfaces §6.5, shared by both front ends.
@@ -229,7 +229,8 @@ public class AsyncBufferedWriter<W> <: AsyncByteWriter & AsyncFlusher & AsyncRes
     let leaveOpen: Bool
     let cache: BufferedWriteCache
     let slot: CompositeResource
-    var finished = false
+    /* Admission reads this before checking whether the finishing call still owns the slot. */
+    private let finished = AtomicBool(false)
     /*
      * True once bytes were accepted below this layer and no later lower flush
      * confirmed them: submitted pending, or a large write passed straight
@@ -287,14 +288,14 @@ public class AsyncBufferedWriter<W> <: AsyncByteWriter & AsyncFlusher & AsyncRes
      * and any failure — including a program error — still ends it.
      */
     func endWrite(): Unit {
-        finished = true
         lowerDirty = false
         cache.discard()
+        finished.store(true)
     }
 
     /* Submit pending, then hand the lower half-close the same inherited context. */
     func shutdownInto(call: CompositeCall): Unit {
-        if (finished) {
+        if (finished.load()) {
             call.seal()
             return
         }
@@ -320,7 +321,7 @@ public class AsyncBufferedWriter<W> <: AsyncByteWriter & AsyncFlusher & AsyncRes
         if (let Some(error) <- failure) {
             throw call.failure(IOException(error.kind, 0, causes: [error]), 0)
         }
-        call.seal()
+        call.commit({ => () })
     }
 
     /* Small writes copy in; a full cache is drained first, nothing is replayed. */
@@ -373,7 +374,7 @@ public class AsyncBufferedWriter<W> <: AsyncByteWriter & AsyncFlusher & AsyncRes
     }
 
     private func flushInto(call: CompositeCall): Unit {
-        if (finished) {
+        if (finished.load()) {
             call.seal()
             return
         }
@@ -398,18 +399,17 @@ public class AsyncBufferedWriter<W> <: AsyncByteWriter & AsyncFlusher & AsyncRes
      * wrapper whose output is already clean does not flush the same sink twice.
      */
     private func drainOnly(call: CompositeCall): Unit {
-        if (finished) { return }
-        if (cache.pending > 0) {
-            bufferedDrain(call, cache, { pending => output.write(pending, options: call.options).await() })
+        if (finished.load()) { return }
+        let sent = if (cache.pending > 0) {
+            let accepted = bufferedDrain(call, cache, { pending => output.write(pending, options: call.options).await() })
             lowerDirty = true
-        }
-        if (lowerDirty) { flushLower(call, 0) }
+            accepted
+        } else { Int64(0) }
+        if (lowerDirty) { flushLower(call, sent) }
     }
 
     private func release(call: CompositeCall, aborting: Bool): Unit {
-        finished = true
-        lowerDirty = false
-        cache.discard()
+        endWrite()
         if (leaveOpen) { return }
         if (let Some(resource) <- (output as AsyncResource)) {
             if (aborting) {
@@ -421,7 +421,7 @@ public class AsyncBufferedWriter<W> <: AsyncByteWriter & AsyncFlusher & AsyncRes
     }
 
     private func requireWritable(): Unit {
-        if (finished) { throw IOException(IOErrorKind.Closed, 0) }
+        if (finished.load()) { throw IOException(IOErrorKind.Closed, 0) }
     }
 
     /*
@@ -450,7 +450,8 @@ public class AsyncBufferedWriter<W> <: AsyncByteWriter & AsyncFlusher & AsyncRes
             try {
                 lower.flush(options: call.options).await()
             } catch (error: IOException) {
-                throw call.failure(IOException(error.kind, error.message, transferred: sent, causes: [error]), sent)
+                /* Terminal drains still have to arbitrate a later abort. */
+                throw IOException(error.kind, sent, nativeStatus: error.nativeStatus, causes: [error])
             }
         }
         lowerDirty = false
@@ -525,7 +526,7 @@ public class DirectBufferedWriter<W> <: DirectByteWriter & DirectFlusher & Direc
     let leaveOpen: Bool
     let cache: BufferedWriteCache
     let slot: CompositeResource
-    var finished = false
+    private let finished = AtomicBool(false)
     /* Same meaning as the async model: accepted below, not yet flushed below. */
     var lowerDirty = false
 
@@ -574,13 +575,13 @@ public class DirectBufferedWriter<W> <: DirectByteWriter & DirectFlusher & Direc
     }
 
     func endWrite(): Unit {
-        finished = true
         lowerDirty = false
         cache.discard()
+        finished.store(true)
     }
 
     func shutdownInto(call: CompositeCall): Unit {
-        if (finished) {
+        if (finished.load()) {
             call.seal()
             return
         }
@@ -604,7 +605,7 @@ public class DirectBufferedWriter<W> <: DirectByteWriter & DirectFlusher & Direc
         if (let Some(error) <- failure) {
             throw call.failure(IOException(error.kind, 0, causes: [error]), 0)
         }
-        call.seal()
+        call.commit({ => () })
     }
 
     private func accept(call: CompositeCall, source: ByteView): Int64 {
@@ -660,14 +661,15 @@ public class DirectBufferedWriter<W> <: DirectByteWriter & DirectFlusher & Direc
             try {
                 lower.flush(options: call.options)
             } catch (error: IOException) {
-                throw call.failure(IOException(error.kind, error.message, transferred: sent, causes: [error]), sent)
+                /* Terminal drains still have to arbitrate a later abort. */
+                throw IOException(error.kind, sent, nativeStatus: error.nativeStatus, causes: [error])
             }
         }
         lowerDirty = false
     }
 
     private func flushInto(call: CompositeCall): Unit {
-        if (finished) {
+        if (finished.load()) {
             call.seal()
             return
         }
@@ -687,18 +689,17 @@ public class DirectBufferedWriter<W> <: DirectByteWriter & DirectFlusher & Direc
     }
 
     private func drainOnly(call: CompositeCall): Unit {
-        if (finished) { return }
-        if (cache.pending > 0) {
-            bufferedDrain(call, cache, { pending => output.write(pending, options: call.options) })
+        if (finished.load()) { return }
+        let sent = if (cache.pending > 0) {
+            let accepted = bufferedDrain(call, cache, { pending => output.write(pending, options: call.options) })
             lowerDirty = true
-        }
-        if (lowerDirty) { flushLower(call, 0) }
+            accepted
+        } else { Int64(0) }
+        if (lowerDirty) { flushLower(call, sent) }
     }
 
     private func release(call: CompositeCall, aborting: Bool): Unit {
-        finished = true
-        lowerDirty = false
-        cache.discard()
+        endWrite()
         if (leaveOpen) { return }
         if (let Some(resource) <- (output as DirectResource)) {
             if (aborting) {
@@ -710,7 +711,7 @@ public class DirectBufferedWriter<W> <: DirectByteWriter & DirectFlusher & Direc
     }
 
     private func requireWritable(): Unit {
-        if (finished) { throw IOException(IOErrorKind.Closed, 0) }
+        if (finished.load()) { throw IOException(IOErrorKind.Closed, 0) }
     }
 
     private func ensureRange(call: CompositeCall, count: Int64): Unit {

@@ -1,20 +1,16 @@
 # Oros 需求追踪矩阵
 
-[十四篇提案](docs/oros/design.md#4-官方边界与交付闭包)给出规范；[实施计划](IMPLEMENTATION_PLAN.md)分配责任，[验收标准](ACCEPTANCE.md)定义判定。此页是全库能力族的索引；工作包开工时把适用要求拆成原子义务，未拆项不能判通过。当前运行及原始日志索引见 [PROGRESS.md](PROGRESS.md)。
+[十四篇提案](docs/oros/design.md#4-官方边界与交付闭包)给出规范；[实施计划](IMPLEMENTATION_PLAN.md)分配责任，[验收标准](ACCEPTANCE.md)定义判定。此页是全库能力族的索引；工作包开工时把适用要求拆成原子义务，未拆项不能判通过。历史 E 组及原始日志索引见 [PROGRESS.md](PROGRESS.md)，仅适用于对应的冻结输入。整改候选的验证及裁决见[独立交付审查](docs/oros/delivery-audit.md)。
 
 ## 依赖与实施顺序
 
-当前工程有三个生产模块；纯 `oros` 承载 `oros.bytes`、`oros.time`、`oros.path`、`oros.text` 与 `oros.concurrent`，`oros.io` 也已并入其中，`oros_linux` 仍是原型模块名。箭头为 `cjpm.toml` 的实际直接依赖。
+当前有两个生产 `cjpm` 模块：`oros` 包含纯基础包、`oros.io` 及纯上层协议，`oros_linux` 提供可选的原生后端。下图只画模块清单的直接路径依赖；子包间的 `import` 不另算模块。
 
 ```mermaid
 flowchart LR
     Fault[consumer：故障注入] --> Linux[oros_linux]
-    Fault --> IO[oros.io]
     Fault --> Core[oros：纯基础]
-    Linux --> IO
     Linux --> Core
-    IO --> Core
-    Core --> Std[std.core / std.time]
 ```
 
 目标生产图的直接边以 [P1 基础依赖图](docs/oros/design.md#2-基础依赖图)和[全库包表](docs/oros/packages.md#1-生产包职责与阶段)为准；[选配、宏和测试边](docs/oros/packages.md#2-非核心依赖与可选集成)不属于默认闭包。下图仅画跨阶段的交付前置，不把资格前置误写成生产依赖：
@@ -75,14 +71,14 @@ flowchart LR
 
 “缺失”描述源码，“未验证”描述证据；有原型不等于符合正式 API。M、PR、NE 和同步／异步轨迹作为原子义务的反查入口，不代替义务清单。
 
+本次 Linux x86_64 Daily 重新验收见[正式发布复核](docs/oros/release-signoff.md)：按候选分别列出实际读取的断言、原始证据及未闭项。本页的 `E-*`、场景数与阶段出口均限其历史输入。例如下文 `APP-EXIT` 的 11 个 OS 退出属于 `E-P3-031`，不是后续候选的用例数。
+
 | ID／规范来源 | 工作包 | 实现与现有断言 | 尚未闭合 |
 | --- | --- | --- | --- |
 | `BYTES-VIEW`：[Foundation §2](docs/oros/foundations.md#2-byteview) | `P1-01a` | `oros.bytes.ByteView` 的实现、测试和证据见上表 | 只覆盖视图，不代表 `BYTES-STORAGE` 或 `P1-01` 已完成 |
 | `BYTES-STORAGE`：[包边界 §3.1](docs/oros/packages.md#31-存储文本与流) | `P1-01` | `core/src/bytes/byte_buffer.cj`：增长、压缩、前缀复用、视图与快照。`examples/sync/src/storage_qualification.cj` 从公开入口施加实际堆上限 | `E-P0-004`；`E-P1-050` 独立验证 append／reserve 分配被拒后状态不变、原对象可用，视图和快照按契约保持。 |
-
 | `TIME-DOMAIN`：[Foundation §5](docs/oros/foundations.md#5-monotonicinstant)／Provider §3.6 | `P1-01`、`P1-05` | `core/src/time/clock.cj:ClockDomain/MonotonicInstant/Clock/WakeToken/SystemClock`；`IOOptions.deadline` 已改型；`examples/time` 断言跨域拒绝、Duration 与同域解码；`timer-quiet`、M31 保持 | 跨域 deadline 在 `start`／`terminal` 变更前拒绝；其他 SDK 的时钟源未验证 |
 | `PATH-LEXICAL`：[包边界 §1](docs/oros/packages.md#1-生产包职责与阶段) | `P1-01` | `core/src/path/path.cj:Path`：保留拼写、`join`、`parent`、`fileName`、`isAbsolute`、`normalize`、按拼写等值与哈希；含 NUL 拒绝 | `examples/path` 覆盖 22 行词法矩阵与 11 行 join；Linux 剖面（`/` 唯一分隔符）；不做文件系统或符号链接解析。见 [D-010](DECISIONS.md) |
-
 | `TEXT-PURE`：[包边界 §3.1](docs/oros/packages.md#31-存储文本与流) | `P1-02` | `core/src/text/text.cj`：`runeCount`、`isAscii`、`sliceRunes`（按码点）、`byteOffsetOfRune`、`escapeAscii`／`unescapeAscii`、`isTrimmed` | `examples/text` 覆盖码点切片边界、非法范围、UTF-8 透传与非法转义拒绝；格式化与解析分别留给 `oros.text.fmt`／`oros.text.parse` |
 | `CONC-STOP`：[Foundation §3–4](docs/oros/foundations.md#3-cancellationtoken) | `P1-02` | `core/src/concurrent/scope.cj`；`examples/concurrent` 断言已取消时订阅前交付、注销抑制未执行回调、重复取消只一次 | 分配失败路径未实测；并发交错仅有外部单线程断言与 Daily 场景 |
 | `CONC-SCOPE`：[Foundation §6](docs/oros/foundations.md#6-最小任务作用域) | `P1-02`、`P1-05` | `spawnScoped`、`TaskScope`、`RetirementRegistration`；`examples/concurrent` 断言退出等待退役、重复退役无副作用；`scope-exit`、`observer-isolation`、M10、M34 | 登记失败与 identity 复用未在外部夹具单独断言 |
@@ -97,7 +93,7 @@ flowchart LR
 | `TEST-SUPPORT`：[包边界 §3.3](docs/oros/packages.md#33-官方复用与测试) | `P1-03` | `core/src/testing/{scripted,manual_clock,scripted_retirement}.cj`：短传输、精确失败前缀、假时钟、托管晚完成与原权威退役 | `E-P1-051`：`examples/testing` 经真实 `ProviderEngine` 区分停止、封存、退役与作用域退出。Async／Direct 同槽 `Busy(0)` 不派发，封存前缀受接纳容量约束；委托前原 `Exception`／`Error` 不丢失，精确额度可复用。测试包不承担原生 provider 的退出及回收义务。 |
 | `NIO-HOST`：[Provider §12–13](docs/oros/provider.md#12-合规检查表) | `P1-05`、`P1-07`–`P1-10` | `ProviderEngine`、`ProviderBinding/Host`、`Admission`、`LinuxBinding`；公开消费、三个负编译诊断、M12–M36 对应断言 | 原子合规核对；跨包时钟、能力声明／记录完整性、测试控制可见性；已核对缺口见 [PROGRESS.md](PROGRESS.md) |
 | `NIO-NOTIFY`：[Native §4–9、NE01–15](docs/oros/native-io.md#10-规范轨迹) | `P1-06`、`P1-10` | `ol_native.c` POSIX worker、loopback 与各队列；M5–M7、M19、M24；M6 数据通道与断连收拢见 `E-P2-019`／`E-P2-020` | `nm-m6-notify` 断言记录仍交付，日志保留实际 `deferred` 值；断连用 probe 条件栅栏证明停接纳、绑定退役与 `joined=1`。M6 场景不替代其余 Native I/O 资格 |
-| `NIO-FILE`：[Native §12](docs/oros/native-io.md#12-最小验证方案) | `P1-07`–`P1-10` | `LinuxEngine.openExisting` 和叶子文件读、写、定位、查询、关闭；`matrix.py` 指向 M1–M36 断言 | Posix Linux 原型；I1–I7 和完整接入逐项对照；未批准 libuv、其他 SDK、平台或 stream |
+| `NIO-FILE`：[Native §12](docs/oros/native-io.md#12-最小验证方案) | `P1-07`–`P1-10` | `LinuxEngine.openExisting` 和叶子文件读、写、定位、查询、关闭；`matrix.py` 指向 M1–M36 断言 | POSIX Linux 文件原型；[发布账本](docs/oros/release-ledger.md#i1i7-逐项证据入口)另列 I1–I7 现行判据。历史映射不代候选取证，文件结果不授予 libuv、其他 SDK、平台或 stream 资格。 |
 | `FS-SURFACE`：[包边界 §1](docs/oros/packages.md#1-生产包职责与阶段) | `P1-11` | 设计见 [fs.md](docs/oros/fs.md)：`oros.fs` 只提供 `oros.io` 能力的文件系统实现，目录／真路径／`FileInfo`／临时资源直接用 `std.fs`；实现见 `core/src/fs/fs.cj` 与 `linux/src/fs_backend.cj` | 六项义务均有证据：`FS-PURE`／`FS-ABSENT`／`FS-OPEN` 拒绝半边见 `E-P1-022`（`examples/fs`），`FS-OPEN` 成功半边／`FS-PROGRESS`／`FS-SHARE`／`FS-CLOSE` 见 `E-P1-023`（`consumer/src/fs_matrix.cj`）；唯一已获资格后端只支持 `ReadWrite` 打开已存在文件；watch/mmap/锁明确不在范围 |
 
 ## P2–P4 范围与工作包分配
@@ -107,12 +103,12 @@ flowchart LR
 | ID | 负责工作包 | 需分别设计和验收的交付范围 |
 | --- | --- | --- |
 | `TOOLS-VALUE` | `P2-01` | binary、text.fmt、text.parse、collection、iter、algorithm、env；外部消费与评审修复见 `E-P2-001`／`E-P2-035`；collection 仅在出现明确收益需求时建设 |
-| `TOOLS-DATA` | `P2-02` | encoding、serialization、json、cli；外部消费与评审修复见 `E-P2-002`／`E-P2-035`；serialization.deriving、cli.deriving 单列可选构建 |
+| `TOOLS-DATA` | `P2-02` | `E-P2-002`／`E-P2-035` 对应历史内存编码、JSON、值树与显式 CLI。当前源码分别用 `examples/encoding_stream`、`examples/json_stream` 验证增量 I/O 与显式字段映射，用 `examples/tools` 验证运行时声明、`usage`、子命令和补全；派生宏单列可选，不由这些入口授予资格。 |
 | `TOOLS-STREAM` | `P2-03` | `E-P2-059` 签收指定 Linux x86_64 Daily 正常静态 provider 的 TCP／OS pipe。`E-P2-018` 分别门控 TCP 哨兵子视图和 post-send `Cancelled(k)`，`E-P2-021`–`025` 分开半关闭、读退役、旧代完成与关闭。其余 `SR-*` 条款和范围见 [`provider-resource-kinds.md`](docs/oros/provider-resource-kinds.md)；不代证公开网络、进程或发布资格。 |
 | `TOOLS-PROCESS` | `P2-04` | process，区分 exit、EOF、限额、取消、释放和回收；见 [`PROC-*`](#p2-04-进程管线义务) |
 | `TOOLS-TERM` | `P2-05` | [八项工具链义务](#p2-05-工具链应用义务)已按 `E-P2-089` 独立签收；`term` 未选。 |
 | `APP-NET` | `P3-01` | `E-P3-030` 整包技术签收。`E-P3-012`–`025` 验 TCP／UDP、明文 HTTP、显式解析及 URL；`026`–`030` 验端点 pin、取消／退役、交付前停止、登记回滚及通知故障。与文件矩阵分开。 |
-| `APP-CONFIG` | `P3-02` | csv、toml、config、log；纯库实现与来源顺序复核见 `E-P3-002`／`E-P3-004`；文件／异步 sink、config.deriving 单列可选未实现 |
+| `APP-CONFIG` | `P3-02` | CSV、TOML 处理整段文本；TOML 限额度内子集，解析与渲染分别取证。`E-P3-002`／`E-P3-004` 是旧 CSV 解析／渲染、TOML 解析与配置、日志证据；TOML 渲染另见 `examples/tools`。文件／异步 sink 与 `config.deriving` 单列可选。 |
 | `APP-EXIT` | `P3-03` | [配置与网络应用义务](#p3-03-配置与网络应用义务)已按 `E-P3-031` 独立签收；11 个 OS 退出、独立对端和最终制品摘要共同取证。 |
 | `EXT-PLATFORM` | `P4-01` | os、crypto、tls、compress、archive、regex；确认 provider、ABI、许可、无降级 |
 | `EXT-VALUES` | `P4-01` | random、uuid、semver、hash、numeric、glob；不得把普通随机用作安全生成 |
@@ -195,9 +191,9 @@ flowchart LR
 
 `E-P2-079/080`：`process-exit-windows` 在每个输出已读出 `H` 后分别用真实 fd 的 `EAGAIN` 或 EOF 判定次序；不以退出或 `isClosed` 推断 EOF。`process-retirement` 验证 `ol_proc_new` 的部分回滚、`ol_proc_claim_stage` 的同锁仲裁、`ol_proc_plan_free` 对 manager 的最后一次唤醒和 `pthread_sigmask` 原始返回值。`process-inheritance` 在 exec 后读取实际信号处置和掩码，生产归档独立再跑两种 fd 布局。
 
-### 当前实现与验收入口
+### 当前源码与验证入口
 
-以下是审阅索引，不把定向 `pass` 升为整包签收。托管引擎在 [`oros_linux`](linux/src/process.cj)，由消费方的 `orosProcess=enabled` 编译条件显式选择；原生 `ol_proc_*` 在 [`linux/native/ol_process.c`](linux/native/ol_process.c)。运行行名即 `scenarios.tsv` 和同名日志的检索键。
+以下是当前源码和定向断言的索引；引用的 E 组记录历史结果，不能据此签收当前候选。托管引擎在 [`oros_linux`](linux/src/process.cj)，由消费方的 `orosProcess=enabled` 编译条件显式选择；原生 `ol_proc_*` 在 [`linux/native/ol_process.c`](linux/native/ol_process.c)。运行行名即 `scenarios.tsv` 和同名日志的检索键。
 
 | 义务 | 负责实现 | 能区分的观察与入口 |
 | --- | --- | --- |
@@ -209,4 +205,4 @@ flowchart LR
 | `PROC-CAPTURE`／`PROC-CAPTURE-FAULT` | [`pumpInput`／`pumpOutput`、`PreparedProcessCapture.awaitStreams`](core/src/process/capture.cj) 与 `completeCapture` | `process-capture-progress`、`process-capture-fault`、`process-literal` 加包内数值边界用例，分别核对三段 stderr、原部分错误、独立释放、前缀与真实退出。捕获先于实际 reap 另验。`E-P2-064`、`066`、`073`。 |
 | `PROC-CAPTURE-BUDGET` | `ProcessCaptureLimits`、`capturePipeline` 预留、`admit`、`releaseSession` | `process-capture-budget` 与 `process-close-ownership` 核对实际容量、活动会话阻塞、新旧结果独立、分配失败后同额度可复用。`E-P2-069`、`071`、`073`。 |
 | `PROC-SHUTDOWN` | `fence`、`retire`、`stopDrivers`；`ol_proc_end_dispatch`、`ol_proc_take_fault` 和 native join | `process-inherited-shutdown` 分开结果、任务退出、控制引用；`process-stream-fault`／`process-fault-sigpipe` 分开两条桥的原 errno、健康子回收与外部宿主隔离。`E-P2-069`、`070`、`075`。 |
-| `PROC-PACK` | [`linux/build_native.sh`](linux/build_native.sh) 分归档成员；[`validate_packaging.sh`](validate_packaging.sh) 检查最终链接与编译诊断 | **通过（`E-P2-087`）**：纯策略、显式静态选配、缺 archive／成员、未选配隔离分别验证。正常 `.cjo` 不可构造探针或调用资格工厂；正常 archive 与 file／process ELF 无测试控制定义或引用。 |
+| `PROC-PACK` | [`linux/build_native.sh`](linux/build_native.sh) 分归档成员；[`validate_packaging.sh`](validate_packaging.sh) 检查最终链接与编译诊断 | **历史通过（`E-P2-087`）**：纯策略、显式静态选配、缺 archive／成员、未选配隔离分别验证。正常 `.cjo` 不可构造探针或调用资格工厂；正常 archive 与 file／process ELF 无测试控制定义或引用。 |

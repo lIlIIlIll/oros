@@ -1,0 +1,9 @@
+[package]
+  cjc-version = "1.3.0"
+  name = "oros_encoding_stream_consumer"
+  description = "Independent public consumer of synchronous Oros encoding streams"
+  version = "0.1.0"
+  output-type = "executable"
+
+[dependencies]
+  oros = { path = "../../core" }

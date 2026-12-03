@@ -1,0 +1,7 @@
+Original stdout SHA-256: f702b3eac89f5d60f9d10c0b5032bdd299845cb5b68ece94cb39b7ef98cb9832
+release-p0.tsv sha256=b52c006c94905e368a3ee515f907357f52e3881f5bc8807c24bada4aa620a4a6 rows=15 fail=0 n/a=0 not-run=0 partial=0 pass=15 raw_or_banner_refs=40 markers=0 pass_without_marker=15
+initial-data-obligations.tsv sha256=935b3df7eaec00f196cb75ef3c4317ce79a54f66b073fa94ea6e4c470f020f56 rows=217 fail=2 n/a=9 not-run=6 partial=2 pass=198 raw_or_banner_refs=410 markers=116 pass_without_marker=179
+initial-file-obligations.tsv sha256=ca02f6cfa408ad8251e1218ea22a1b7e7ea010d8189bffe2fb971b7040eedd11 rows=123 fail=0 n/a=5 not-run=0 partial=16 pass=102 raw_or_banner_refs=31 markers=292 pass_without_marker=0
+initial-managed-obligations.tsv sha256=318905b05e74a24f3d8887bcf8f5a1bead6f1ec8f40a54ec949e9900a60b9886 rows=236 fail=2 n/a=2 not-run=1 partial=27 pass=204 raw_or_banner_refs=232 markers=82 pass_without_marker=142
+initial-network-obligations.tsv sha256=49d17986b8fb685f89079fb9d746faf2ac6e52d28e0163a2b2cb50acd95c5f2a rows=319 fail=0 n/a=2 not-run=0 partial=0 pass=317 raw_or_banner_refs=8 markers=339 pass_without_marker=14
+initial-stream-proc-obligations.tsv sha256=c2ea6a99e070bd7450ca0c385841c851c1df30deb4d562013d1e2dec81bd2c8e rows=189 fail=0 n/a=2 not-run=0 partial=5 pass=182 raw_or_banner_refs=33 markers=378 pass_without_marker=4

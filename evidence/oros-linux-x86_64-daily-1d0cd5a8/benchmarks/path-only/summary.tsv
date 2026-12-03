@@ -1,0 +1,3 @@
+variant	n	median_ns_op	q1_ns_op	q3_ns_op
+HEAD	4	127465.344	118615.234	149553.621
+candidate	4	126624.344	120914.586	128272.957

@@ -68,7 +68,7 @@ private func streamClockRound(clock: ManualClock, resource: String, fd: Int32, c
             op.await()
         }
         nextReady.wait()
-        require(unsafe { ol_test_stream_wait_live_read(fd, 5000) } == 1, "New generation was not submitted")
+        require(waitStreamLiveRead(fd) == 1, "New generation was not submitted")
         clock.advance()
         require(!next[0].getOrThrow().isCompleted && one[0] == 0x63,
             "Crossing retired deadline changed new generation")

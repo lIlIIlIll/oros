@@ -74,6 +74,17 @@ func joins(): Unit {
     }
 }
 
+func manyComponents(): Unit {
+    let source = StringBuilder()
+    let expected = StringBuilder()
+    for (_ in 0..256) {
+        source.append("/目录/./drop/..")
+        expected.append("/目录")
+    }
+    let normalized = Path(source.toString()).normalize()
+    require(normalized.toString() == expected.toString(), "long normalized path changed components")
+}
+
 func validation(): Unit {
     expectIllegal({ => Path("a\u{0}b"); () })
     expectIllegal({ => Path("a\u{0}/../b"); () })
@@ -96,6 +107,7 @@ func values(): Unit {
 main() {
     table()
     joins()
+    manyComponents()
     validation()
     values()
     println("PASS path")

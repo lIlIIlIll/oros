@@ -41,6 +41,7 @@ import os
 import re
 import sys
 import tempfile
+import tarfile
 from pathlib import Path
 
 SOURCE_SUFFIXES = ('.cj', '.c', '.h')
@@ -58,16 +59,23 @@ PRODUCTION_ROOTS = ('core', 'linux', 'examples', 'consumer')
 # Declared selections, mirrored from validate_packaging.sh.  A new consumer
 # must be added here; otherwise its logs and artifacts drop out silently.
 EXAMPLES = ('bytes', 'time', 'path', 'concurrent', 'text', 'sync', 'testing',
-            'pure_io', 'pipe', 'tools', 'fs', 'url', 'process_policy', 'http_core')
+            'pure_io', 'pipe', 'tools', 'fs', 'url', 'process_policy', 'http_core',
+            'encoding_stream', 'json_stream')
 COMBINED_EXAMPLES = ('bytes', 'pure_io', 'url', 'http_core')
 
 PROPOSALS = ('design', 'packages', 'platform', 'foundations', 'native-io', 'provider')
 COMPANIONS = ('fs', 'process', 'provider-resource-kinds', 'wirestack-migration',
               'wirestack-interfaces', 'wirestack-intake')
+SPECIFICATION_MEMBERS = (
+    *(f'docs/oros/{page}.md' for page in PROPOSALS),
+    *(f'docs/oros-io/{prefix}{page}.md' for prefix in ('', 'async/')
+      for page in ('design', 'interfaces', 'behavior', 'rationale')),
+    *(f'docs/oros/{page}.md' for page in COMPANIONS),
+    'LICENSE', 'THIRD_PARTY_NOTICES.md',
+)
 
 # The complete set of substitutions validate.sh may make on the qualification
-# copy.  The runner may extend it only with an explicit (retained source,
-# qualification target) tuple; an unlisted file is never copied.
+# copy. No undeclared substitution can change the compiled tree.
 DAILY_OVERLAYS = (
     ('consumer/qualification/m23_completion_storage.cj',
      'core/src/io/completion_storage.cj'),
@@ -77,40 +85,41 @@ DAILY_OVERLAYS = (
      'linux/src/process_qualification.cj'),
     ('consumer/qualification/network_qualification.cj',
      'linux/src/net/network_qualification.cj'),
+    ('consumer/qualification/resolver_qualification.cj',
+     'linux/src/net/resolver/resolver_qualification.cj'),
     ('consumer/qualification/probe_qualification.cj',
      'linux/src/probe_qualification.cj'),
 )
 
 PACKAGING_EXTRAS = (
-    *[f'docs/oros/{page}.md' for page in PROPOSALS],
-    *[f'docs/oros/{page}.md' for page in COMPANIONS],
-    *['docs/oros-io/design.md', 'docs/oros-io/interfaces.md',
-      'docs/oros-io/behavior.md', 'docs/oros-io/rationale.md'],
-    *['docs/oros-io/async/design.md', 'docs/oros-io/async/interfaces.md',
-      'docs/oros-io/async/behavior.md', 'docs/oros-io/async/rationale.md'],
-    'LICENSE', 'THIRD_PARTY_NOTICES.md',
-    'validate_packaging.sh', 'verify_delivery.py', 'release_inputs.py',
+    *SPECIFICATION_MEMBERS,
+    'docs/oros/api.md', 'docs/oros/encoding-streams.md',
+    'validate_packaging.sh', 'release_gate.sh', 'verify_delivery.py', 'release_inputs.py',
     'linux/build_native.sh', 'consumer/http_interop.py',
     'consumer/process_tool_interop.py', 'consumer/native/process_tool_child.c',
     'consumer/native/process_tool_reap.c',
     'consumer/config_http_interop.py', 'consumer/native/config_http_connect.c',
-    'consumer/negative/qualification_surface.cj',
+    'consumer/negative/qualification_surface.cj', 'consumer/negative/io_error_kind.cj',
     'consumer/negative/process_qualification_surface.cj',
     'consumer/negative/process_module_surface.cj',
     'consumer/negative/process_not_selected.cj',
     'consumer/negative/network_qualification_surface.cj',
     'consumer/negative/network_registry_surface.cj',
+    'consumer/negative/resolver_qualification_surface.cj',
     'consumer/qualification/network_qualification.cj',
+    'consumer/qualification/resolver_qualification.cj',
     'consumer/negative/linux_probe_surface.cj',
     'linux/src/cfg.toml', 'consumer/native/process_inheritance.c',
 )
-DAILY_EXTRAS = ('validate.sh', 'matrix.py', 'release_inputs.py', 'verify_delivery.py')
+DAILY_SCENARIO_PLAN = 'daily_scenarios.tsv'
+DAILY_EXTRAS = ('validate.sh', 'release_gate.sh', DAILY_SCENARIO_PLAN,
+                'matrix.py', 'release_inputs.py', 'verify_delivery.py')
 
 PRODUCTION_FIXED_LOGS = (
     'source-check.log',
     'specification-check.log',
     TRIMPATH_LOG,
-    'qualification-surface.log',
+    'qualification-surface.log', 'io-error-kind-negative.log',
     'combined-build.log',
     'combined-input-paths.log',
     'native-build.log',
@@ -136,16 +145,26 @@ PRODUCTION_FIXED_LOGS = (
     'process-qualification-surface.log',
     'process-module-surface.log',
     'network-qualification-surface.log',
+    'resolver-qualification-surface.log',
     'linux_file-missing-native.log',
     'process-missing-native.log',
     'bytes-large.log',
+    'subscribe-control.log', 'subscribe-capped.log',
+    'archive.members', 'archive.symbols', 'archive.undefined',
+    *(f'{name}{suffix}' for name in (
+        'linux', 'linux-process', 'process-tool', 'http-loopback', 'config-http',
+        'resolver', 'combined-provider',
+        *(example.replace('_', '-') for example in EXAMPLES),
+        *(f'combined-{example}' for example in COMBINED_EXAMPLES),
+    ) for suffix in ('.dynamic', '.symbols')),
     *(f'storage-{mode}-{container}.log' for mode in ('control', 'capped')
       for container in ('bytebuffer', 'memorystream')),
 )
 # Build evidence every Daily run must retain.  It is part of events.sha256 so
 # the receipt covers deletion of a build or test log, not only the scenario logs
 # that scenarios.tsv happens to name.
-DAILY_FIXED_LOGS = ('source-check.log', 'core-tests.log', 'build.log', 'network-qualification-positive.log')
+DAILY_FIXED_LOGS = ('source-check.log', 'core-tests.log', 'build.log', 'network-qualification-positive.log',
+                    'resolver-qualification-positive.log')
 PRODUCTION_EXAMPLE_LOGS = frozenset(
     f'{example.replace("_", "-")}{suffix}'
     for example in EXAMPLES for suffix in ('-build.log', '.log')
@@ -417,14 +436,14 @@ def verify_combined_build(run):
     return len(selected)
 
 
-def combined_manifest(example, option):
+def combined_manifest(example, option=None):
     return (
         '[package]\n'
         f'  name = "oros_{example}_example"\n'
         '  version = "0.1.0"\n'
         '  cjc-version = "1.3.0"\n'
         '  output-type = "executable"\n'
-        f'  compile-option = "{option}"\n'
+        + (f'  compile-option = "{option}"\n' if option is not None else '') +
         '\n'
         '[target.x86_64-unknown-linux-gnu.bin-dependencies]\n'
         '  path-option = ["../oros"]\n'
@@ -509,8 +528,11 @@ def verify_combined_delivery(run):
         manifest = consumer / CONFIG_NAME
         if manifest.is_symlink() or not manifest.is_file():
             raise ValueError(f'combined-delivery/{example}: missing generated manifest')
-        if manifest.read_text() != combined_manifest(example, option):
-            raise ValueError(f'combined-delivery/{example}: manifest is not the declared template')
+        if manifest.read_text() != combined_manifest(example):
+            raise ValueError(f'combined-delivery/{example}: manifest is not the portable template')
+        compiled = run / 'combined-compile-manifests' / f'{example}.toml'
+        if compiled.is_symlink() or not compiled.is_file() or compiled.read_text() != combined_manifest(example, option):
+            raise ValueError(f'combined-delivery/{example}: missing or altered compiled manifest')
         lock = consumer / LOCK
         if lock.is_symlink() or not lock.is_file():
             raise ValueError(f'combined-delivery/{example}: missing generated lock')
@@ -629,7 +651,7 @@ def _validate_log_names(names, label):
 
 
 def required_logs(kind, run=None, extra=()):
-    """Names the gate must retain. `daily` derives them from scenarios.tsv."""
+    """Names the gate must retain, including the complete declared Daily scenario plan."""
     if kind == 'production':
         names = list(PRODUCTION_FIXED_LOGS)
         names.extend(sorted(PRODUCTION_EXAMPLE_LOGS))
@@ -638,7 +660,7 @@ def required_logs(kind, run=None, extra=()):
         return tuple(_validate_log_names(names, 'production logs'))
     if kind == 'daily':
         if run is None:
-            raise ValueError('daily logs are derived from scenarios.tsv; a run is required')
+            raise ValueError('daily logs require a run and its source-bound scenario plan')
         names = list(DAILY_FIXED_LOGS)
         # A fixed log can also witness a matrix scenario (core-lifecycle-tests).
         # Bind that file once without making its presence depend on the scenario.
@@ -648,20 +670,51 @@ def required_logs(kind, run=None, extra=()):
     raise ValueError(f'unknown log kind: {kind}')
 
 
+def scenario_plan(path):
+    if path.is_symlink() or not path.is_file():
+        raise ValueError(f'{DAILY_SCENARIO_PLAN}: missing')
+    result = {}
+    with path.open(newline='') as handle:
+        rows = csv.reader(handle, delimiter='\t')
+        if next(rows, None) != ['mode', 'scenario', 'log']:
+            raise ValueError(f'{DAILY_SCENARIO_PLAN}: invalid header')
+        for row in rows:
+            if len(row) != 3:
+                raise ValueError(f'{DAILY_SCENARIO_PLAN}: invalid row')
+            mode, name, log = row
+            if mode not in ('consumer', 'gate') or not re.fullmatch(r'[a-z][a-z0-9-]*', name):
+                raise ValueError(f'{DAILY_SCENARIO_PLAN}: invalid mode or scenario: {name}')
+            if name in result:
+                raise ValueError(f'{DAILY_SCENARIO_PLAN}: duplicate scenario: {name}')
+            if mode == 'consumer' and log != f'{name}.log':
+                raise ValueError(f'{DAILY_SCENARIO_PLAN}: wrong consumer log: {name}')
+            result[name] = (mode, require_relative(log, DAILY_SCENARIO_PLAN).as_posix())
+    if not any(mode == 'consumer' for mode, _ in result.values()):
+        raise ValueError(f'{DAILY_SCENARIO_PLAN}: no consumer scenarios')
+    return result
+
+
 def scenario_logs(run):
-    path = Path(run) / 'scenarios.tsv'
+    run = Path(run)
+    plan = scenario_plan(run / 'source' / DAILY_SCENARIO_PLAN)
+    expected = {name: log for name, (_, log) in plan.items()}
+    path = run / 'scenarios.tsv'
     if path.is_symlink() or not path.is_file():
         raise ValueError('scenarios.tsv: missing')
+    actual = {}
     with path.open(newline='') as handle:
-        rows = list(csv.DictReader(handle, delimiter='\t'))
-    if not rows:
-        raise ValueError('scenarios.tsv: no scenarios')
-    # validate.sh digests the deduplicated log set, so repeated rows share one.
-    seen = {}
-    for row in rows:
-        name = _validate_log_names((row.get('log', ''),), 'scenario logs')[0]
-        seen[name] = None
-    return tuple(seen)
+        rows = csv.reader(handle, delimiter='\t')
+        if next(rows, None) != ['scenario', 'status', 'log']:
+            raise ValueError('scenarios.tsv: invalid header')
+        for row in rows:
+            if len(row) != 3:
+                raise ValueError('scenarios.tsv: invalid row')
+            name, _, log = row
+            if name in actual:
+                raise ValueError(f'scenarios.tsv: duplicate scenario: {name}')
+            actual[name] = log
+    require_equal(expected, actual, 'scenario log inventory')
+    return tuple(dict.fromkeys(expected.values()))
 
 
 def verify_logs(run, names, manifest=None):
@@ -791,11 +844,58 @@ def declared_snapshot(root=Path(__file__).resolve().parent):
     return {'daily': sorted(daily), 'packaging': sorted(packaging)}
 
 
+def verify_specification(run, entries):
+    archive = run / 'oros-specification.tar'
+    if archive.is_symlink() or not archive.is_file():
+        raise ValueError('specification archive: missing')
+    block_size = tarfile.BLOCKSIZE
+    zero = bytes(block_size)
+    try:
+        with archive.open('rb') as stream:
+            for name in SPECIFICATION_MEMBERS:
+                header = stream.read(block_size)
+                member = tarfile.TarInfo.frombuf(header, 'utf-8', 'strict')
+                if member.name != name:
+                    raise ValueError('specification archive: wrong member inventory or order')
+                # TarInfo alone hides extension records and unused bytes in text fields.
+                if (header[257:265] != tarfile.POSIX_MAGIC or member.type != tarfile.REGTYPE
+                        or header[:100] != name.encode().ljust(100, b'\0')
+                        or any(header[157:257]) or any(header[265:329]) or any(header[345:])
+                        or member.mode != 0o644 or member.mtime != 0 or member.size < 0
+                        or member.uid != 0 or member.gid != 0
+                        or member.devmajor != 0 or member.devminor != 0):
+                    raise ValueError(f'specification archive: wrong member metadata: {name}')
+                digest = hashlib.sha256()
+                remaining = member.size
+                while remaining:
+                    block = stream.read(min(remaining, 1024 * 1024))
+                    if not block:
+                        raise ValueError(f'specification archive: truncated payload: {name}')
+                    digest.update(block)
+                    remaining -= len(block)
+                if digest.hexdigest() != entries.get(name):
+                    raise ValueError(f'specification archive: payload differs from input: {name}')
+                padding = (-member.size) % block_size
+                if stream.read(padding) != zero[:padding]:
+                    raise ValueError(f'specification archive: invalid member padding: {name}')
+            if stream.read(block_size) != zero or stream.read(block_size) != zero:
+                raise ValueError('specification archive: missing two-block end marker')
+            for block in iter(lambda: stream.read(64 * 1024), b''):
+                if len(block) % block_size or block.count(0) != len(block):
+                    raise ValueError('specification archive: invalid post-archive padding')
+    except tarfile.TarError as error:
+        raise ValueError('specification archive: invalid tar') from error
+
+
 def verify_production(run, extra_logs=(), require_log_manifest=False,
                       log_manifest=None):
     """Verify one packaging run's retained inputs, generated trees and logs."""
     run = Path(run)
     inputs = verify_manifest(run / 'inputs', run / 'sources.sha256')
+    verify_specification(run, inputs)
+    licence = run / 'native/LICENSE'
+    if licence.is_symlink() or not licence.is_file() or sha256_file(licence) != inputs.get('LICENSE'):
+        raise ValueError('native/LICENSE differs from the retained license')
     verify_no_extra_inputs(run / 'inputs', inputs, PRODUCTION_ROOTS)
     verify_no_extra_inputs(run / 'source', inputs, PRODUCTION_ROOTS)
     rewritten = verify_compiled_tree(run, inputs)
@@ -813,6 +913,8 @@ def verify_daily(run, extra_overlays=(), defaults=True, extra_logs=(),
     run = Path(run)
     source = run / 'source'
     entries = verify_manifest(source, run / 'sources.sha256')
+    if DAILY_SCENARIO_PLAN not in entries:
+        raise ValueError('sources.sha256 does not bind the Daily scenario plan')
     verify_no_extra_inputs(source, entries, DAILY_ROOTS)
     files = verify_overlay(run, extra_overlays, defaults=defaults, entries=entries)
     manifest = _log_manifest_path(run, log_manifest, require_log_manifest)
@@ -820,6 +922,28 @@ def verify_daily(run, extra_overlays=(), defaults=True, extra_logs=(),
     return {'inputs': len(entries), 'overlays': len(declared_overlays(extra_overlays,
                                                                      defaults=defaults)),
             'qualification': files, 'logs': logs}
+
+def replay_inputs(gate):
+    """Non-shipping executables and static modules used by independent observers."""
+    pure = ('oros.bytes', 'oros.time', 'oros.path', 'oros.concurrent', 'oros.io',
+            'oros.fs', 'oros.testing')
+    if gate == 'daily':
+        members = {'target/release/bin/main', 'native/liboros_linux_native.a',
+                   'process-child', 'qualification-overlays.tsv'}
+        groups = [('target/release', (*pure, 'oros.net', 'oros.process', 'oros.env', 'oros.iter',
+                                      'oros_linux', 'oros_linux.net', 'oros_linux.net.resolver'))]
+    elif gate == 'packaging':
+        members = set()
+        groups = [(f'{name}-target/release', pure) for name in ('fs', 'sync')]
+    else:
+        raise ValueError('unknown replay gate')
+    for base, packages in groups:
+        for name in packages:
+            directory = name.split('.')[0]
+            for file in (f'lib{name}.a', f'{name}.cjo'):
+                members.add(f'{base}/{directory}/{file}')
+    return sorted(members)
+
 
 
 def _summary(label, counts):
@@ -830,6 +954,8 @@ def _summary(label, counts):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest='command', required=True)
+    replay = commands.add_parser('replay-inputs', help='list qualification-only binaries required in the receipt')
+    replay.add_argument('gate', choices=('daily', 'packaging'))
 
     production = commands.add_parser('production', help='verify one packaging run')
     production.add_argument('run', type=Path)
@@ -868,6 +994,8 @@ def main(argv=None):
     snapshot = commands.add_parser('snapshot',
                                    help='print the inputs a gate must snapshot')
     snapshot.add_argument('gate', choices=('daily', 'packaging'))
+    scenarios = commands.add_parser('consumer-scenarios', help='list declared Daily consumer scenarios')
+    scenarios.add_argument('plan', type=Path)
 
     trimpath = commands.add_parser('trimpath', help='apply the allowed manifest rewrite')
     trimpath.add_argument('root', type=Path)
@@ -875,6 +1003,9 @@ def main(argv=None):
 
     args = parser.parse_args(argv)
     try:
+        if args.command == 'replay-inputs':
+            print(*replay_inputs(args.gate), sep='\n')
+            return 0
         if args.command == 'inputs':
             for name in sorted(frozen_inventories(Path(__file__).resolve().parent)[args.group]):
                 print(name)
@@ -882,6 +1013,11 @@ def main(argv=None):
         if args.command == 'snapshot':
             for name in declared_snapshot()[args.gate]:
                 print(name)
+            return 0
+        if args.command == 'consumer-scenarios':
+            for name, (mode, _) in scenario_plan(args.plan).items():
+                if mode == 'consumer':
+                    print(name)
             return 0
         if args.command == 'overlays':
             pairs = [] if args.no_defaults else list(DAILY_OVERLAYS)
@@ -898,7 +1034,7 @@ def main(argv=None):
             return 0
         if args.command == 'logs':
             if args.kind == 'daily' and args.run is None:
-                parser.error('daily log names are derived from scenarios.tsv; pass a run')
+                parser.error('daily logs require a run and its source-bound scenario plan')
             for name in required_logs(args.kind, args.run):
                 print(name)
             return 0

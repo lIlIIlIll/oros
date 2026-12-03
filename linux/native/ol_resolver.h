@@ -232,6 +232,7 @@ int32_t ol_resolver_destroy(void *engine);
  *     result.
  */
 int64_t ol_resolver_test_lookup_calls(void);
+int64_t ol_resolver_test_completed_destroys(void);
 void ol_resolver_test_break_next_hint(void);
 int32_t ol_resolver_test_manager_held(void *engine);
 int32_t ol_resolver_test_arm_claim_gate(void *engine);

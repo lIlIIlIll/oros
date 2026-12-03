@@ -92,6 +92,8 @@ private func stoppedObservers(base: ManualClock, clock: ProcessTestClock, prior:
     require(foreignRejected, "observer installed a deadline from a foreign clock")
     let source = CancellationSource()
     let due = Some(base.now() + Duration.second * 2)
+    let before = clock.retirementFailures()
+    clock.failRetirementAt(due.getOrThrow())
     let survivor = spawn {
         observe(IOOptions(deadline: Some(base.now() + Duration.minute)))
         observe(IOOptions(token: source.token)) // Late cancellation cannot rewrite a decided observation.
@@ -105,6 +107,7 @@ private func stoppedObservers(base: ManualClock, clock: ProcessTestClock, prior:
     cancelled.get()
     base.advance()
     expired.get()
+    require(clock.retirementFailures() == before + 2, "both stopped observers must retire their failing wake")
     survivor
 }
 
@@ -277,19 +280,22 @@ private func reapFaultBeforeExit(helper: String, control: String): Unit {
     require(unsafe { ol_test_wait_gate_arm_any() } == 0, "could not select the next real waitid")
     require(unsafe { ol_test_wait_gate_steal_before() } == 0, "could not arm the pre-exit ownership theft")
     var parked = true
-    let engine = LinuxProcessEngine(maxChildren: 1)
+    let base = ManualClock()
+    let clock = ProcessTestClock(base)
+    let engine = LinuxProcessEngine(maxChildren: 1, clock: clock)
     try {
         let pipeline = engine.startPipeline([observerCmd(helper, ["report-eof", control])])
         let child = pipeline.child(0)
-        /* No gate release: the child's exit is stolen the moment it happens. */
+        let due = base.now() + Duration.minute
+        clock.failRetirementAt(due)
+        let opts = IOOptions(deadline: Some(due))
+        let exitWait = spawn { originalWaitFailure({ => child.waitExit(options: opts); () }) }
+        let reapWait = spawn { originalWaitFailure({ => child.waitReaped(options: opts) }) }
+        clock.awaitInstalled(2)
         spawnScoped { pipeline.stdin.direct.close() }.await()
-        var exitFailure: Option<ProcessWaitError> = None
-        try { child.waitExit() } catch (error: ProcessWaitError) { exitFailure = Some(error) }
-        let original = exitFailure.getOrThrow()
-        require(original.nativeStatus == ObserverEchild, "a pre-reap wait delivered a fabricated exit")
-        var reapFailure: Option<ProcessWaitError> = None
-        try { child.waitReaped() } catch (error: ProcessWaitError) { reapFailure = Some(error) }
-        require(refEq(original, reapFailure.getOrThrow()), "the two observations disagree about the same fault")
+        let original = exitWait.get()
+        require(original.nativeStatus == ObserverEchild && refEq(original, reapWait.get()) &&
+            clock.retirementFailures() == 2, "a secondary cleanup error replaced an original PID ownership failure")
         require(!child.isReaped(), "a stolen exit was reported as reaped")
         require(unsafe { ol_test_observation_reaps() } == 1, "the steal consumed the PID exactly once")
         parked = false

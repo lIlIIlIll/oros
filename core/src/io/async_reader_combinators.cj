@@ -15,25 +15,27 @@ import std.sync.AtomicInt64
  * deadline footprint through single-input wrappers without a new public API. */
 class ChainClock <: Clock {
     private let first: Clock
-    private let validate: (IOOptions) -> Unit
+    let size: Int64
+    let memberAt: (Int64) -> Clock
 
-    init(first: Clock, validate: (IOOptions) -> Unit) {
+    init(first: Clock, size: Int64, memberAt: (Int64) -> Clock) {
         this.first = first
-        this.validate = validate
+        this.size = size
+        this.memberAt = memberAt
     }
 
     public func now(): MonotonicInstant { first.now() }
     public func scheduleWake(at: MonotonicInstant, onDue: () -> Unit): WakeToken { first.scheduleWake(at, onDue) }
-    func checkMembers(options: IOOptions): Unit { validate(options) }
+    func checkMembers(options: IOOptions): Unit {
+        for (i in 0..size) { options.checkClock(memberAt(i)) }
+    }
 }
 
 private func chainClockOf<R>(inputs: Array<R>): Clock where R <: ClockedIO {
     if (inputs.size == 0) { return SystemClock() }
     let first = inputs[0].clock
     if (inputs.size == 1) { return first }
-    ChainClock(first, { options =>
-        for (input in inputs) { options.checkClock(input.clock) }
-    })
+    ChainClock(first, inputs.size, { i => inputs[i].clock })
 }
 
 /*
@@ -75,7 +77,7 @@ public class AsyncChainReader<R> <: AsyncReader where R <: AsyncReader {
     public init(inputs: Array<R>) {
         this.inputs = inputs.clone()
         this.clockValue = chainClockOf(this.inputs)
-        this.slot = CompositeResource(clockValue)
+        this.slot = CompositeResource(clockValue, ownsTerminal: false)
     }
 
     public prop clock: Clock {
@@ -101,7 +103,7 @@ public class DirectChainReader<R> <: DirectReader where R <: DirectReader {
     public init(inputs: Array<R>) {
         this.inputs = inputs.clone()
         this.clockValue = chainClockOf(this.inputs)
-        this.slot = CompositeResource(clockValue)
+        this.slot = CompositeResource(clockValue, ownsTerminal: false)
     }
 
     public prop clock: Clock {
@@ -160,7 +162,7 @@ public class AsyncLimitedReader<R> <: AsyncReader where R <: AsyncReader {
         if (limit < 0) { throw IllegalArgumentException("Negative read limit") }
         this.input = input
         this.clockValue = input.clock
-        this.slot = CompositeResource(clockValue)
+        this.slot = CompositeResource(clockValue, ownsTerminal: false)
         this.remaining = AtomicInt64(limit)
     }
 
@@ -198,7 +200,7 @@ public class DirectLimitedReader<R> <: DirectReader where R <: DirectReader {
         if (limit < 0) { throw IllegalArgumentException("Negative read limit") }
         this.input = input
         this.clockValue = input.clock
-        this.slot = CompositeResource(clockValue)
+        this.slot = CompositeResource(clockValue, ownsTerminal: false)
         this.remaining = AtomicInt64(limit)
     }
 

@@ -30,3 +30,7 @@ func inspectDispatcher(): Unit {
 func inspectHintFailure(): Unit {
     wrapNextNetworkHintReadForQualification({ read => read() }, { => () })
 }
+
+func refuseStorage(failure: Error): Unit {
+    refuseNetworkStorageForQualification("report", failure)
+}

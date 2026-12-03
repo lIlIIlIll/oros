@@ -348,7 +348,7 @@ void ol_stream_request_free(void *request);
 /* `shutdown(SHUT_WR)` result for a half-closed endpoint: 0 or a positive errno. */
 int ol_stream_shutdown_result(void *stream);
 
-/* Bytes actually released by this endpoint's close: 0 until it runs. */
+/* Descriptor number released by this endpoint, or -1 until one was released. */
 int64_t ol_stream_released_fd(void *stream);
 
 void ol_stream_trace_set(int level);

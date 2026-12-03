@@ -1,0 +1,10 @@
+--- a/scope.cj
++++ b/scope.cj
+@@ -25,7 +25,6 @@
+     func quiet(): Unit {
+         synchronized(gate) {
+             callback = None
+-            while (running) { gate.wait() }
+         }
+     }
+ }

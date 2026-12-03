@@ -8,7 +8,7 @@ import std.sync.Monitor
 
 @When[orosProcess == "enabled"]
 private class ProcessObserverStop {
-    var kind: Int32 = 0
+    var kind: ?IOErrorKind = None
 }
 
 @When[orosProcess == "enabled"]
@@ -42,18 +42,18 @@ class ProcessObservation<T> {
         }
     }
 
-    func awaitObserver(options: IOOptions, clock: Clock): T {
+    func awaitObserver<R>(options: IOOptions, clock: Clock, decode: (T) -> R): R {
         let due = options.deadline
         if (let Some(at) <- due) {
             if (!refEq(at.domain, clock.now().domain)) {
                 throw IllegalArgumentException("Process deadline belongs to another clock domain")
             }
         }
-        synchronized(gate) { if (decided) { return result() } }
+        synchronized(gate) { if (decided) { return decode(result()) } }
         let stopped = ProcessObserverStop()
-        let stop: (Int32) -> Unit = { kind =>
+        let stop: (IOErrorKind) -> Unit = { kind =>
             synchronized(gate) {
-                if (!decided && stopped.kind == 0) {
+                if (!decided && stopped.kind.isNone()) {
                     stopped.kind = kind
                     gate.notifyAll()
                 }
@@ -61,19 +61,27 @@ class ProcessObservation<T> {
         }
         let unregister = options.token.subscribe({ => stop(IOErrorKind.Cancelled) })
         var wake: Option<WakeToken> = None
+        var succeeded = false
         try {
             if (let Some(at) <- due) {
                 if (clock.now() - at >= Duration.Zero) { stop(IOErrorKind.TimedOut) }
                 else { wake = Some(clock.scheduleWake(at, { => stop(IOErrorKind.TimedOut) })) }
             }
-            synchronized(gate) {
-                while (!decided && stopped.kind == 0) { gate.wait() }
-                if (stopped.kind != 0) { throw IOException(stopped.kind, 0) }
-                result()
+            let observed = synchronized(gate) {
+                while (!decided && stopped.kind.isNone()) { gate.wait() }
+                if (let Some(kind) <- stopped.kind) { throw IOException(kind, 0) }
+                decode(result())
             }
+            succeeded = true
+            observed
         } finally {
             unregister.unsubscribe()
-            if (let Some(active) <- wake) { active.cancelWake() }
+            if (let Some(active) <- wake) {
+                if (succeeded) { active.cancelWake() }
+                else {
+                    try { active.cancelWake() } catch (_: Exception) { () } catch (_: Error) { () }
+                }
+            }
         }
     }
 
@@ -116,13 +124,15 @@ class LinuxProcessChild <: ProcessChild {
     init(clock: Clock) { this.clock = clock }
 
     public func waitExit(): ProcessExit { requireExit(exit.awaitOwner()) }
-    public func waitExit(options!: IOOptions): ProcessExit { requireExit(exit.awaitObserver(options, clock)) }
+    public func waitExit(options!: IOOptions): ProcessExit {
+        exit.awaitObserver(options, clock, { observed => requireExit(observed) })
+    }
     public func isReaped(): Bool {
         if (let Some(confirmed) <- reapResult.snapshot()) { confirmed } else { false }
     }
     public func waitReaped(): Unit { if (!reapResult.awaitOwner()) { throw waitCause.error() } }
     public func waitReaped(options!: IOOptions): Unit {
-        if (!reapResult.awaitObserver(options, clock)) { throw waitCause.error() }
+        reapResult.awaitObserver(options, clock, { confirmed => if (!confirmed) { throw waitCause.error() } })
     }
     func awaitOutcome(): ProcessStageOutcome {
         if (let Some(observed) <- exit.awaitOwner()) { ProcessStageOutcome.Observed(observed) }

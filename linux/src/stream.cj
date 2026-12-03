@@ -143,12 +143,12 @@ class StreamAuthority <: RequestAuthority {
         this.request = request
     }
 
-    public func install(initialStop: Int32): Unit {
+    public func install(initialStop: Option<IOErrorKind>): Unit {
         /* The admission-time stop is latched before submission, not on install. */
-        if (initialStop != 0) { unsafe { ol_stream_request_stop(request, initialStop); () } }
+        if (let Some(kind) <- initialStop) { unsafe { ol_stream_request_stop(request, kind.statusCode); () } }
     }
 
-    public func offerStop(kind: Int32): Bool { unsafe { ol_stream_request_stop(request, kind) != 0 } }
+    public func offerStop(kind: IOErrorKind): Bool { unsafe { ol_stream_request_stop(request, kind.statusCode) != 0 } }
 }
 
 /* One endpoint plus its binding, as the provider lane sees it. */
@@ -498,7 +498,7 @@ public class LinuxStreamEngine {
         if (ok != 0 || causeBytes[0] < 0 || causeBytes[0] > count) { return None }
         let kind = causeKind[0]
         let code = causeNative[0]
-        if (!((kind == IOErrorKind.Other && code > 0) || (kind == IOErrorKind.WriteZero && code == 0))) {
+        if (!((kind == IOErrorKind.Other.statusCode && code > 0) || (kind == IOErrorKind.WriteZero.statusCode && code == 0))) {
             return None
         }
         Some((kind, code, causeBytes[0]))
@@ -605,9 +605,9 @@ public class LinuxStreamEngine {
 
     /* Negative errno from a rejected submission, as an Oros kind. */
     private func nmStatus(errno: Int32): Int32 {
-        if (errno == -EBUSY) { IOErrorKind.Busy }
-        else if (errno == -ECANCELED) { IOErrorKind.Cancelled }
-        else { IOErrorKind.Other }
+        if (errno == -EBUSY) { IOErrorKind.Busy.statusCode }
+        else if (errno == -ECANCELED) { IOErrorKind.Cancelled.statusCode }
+        else { IOErrorKind.Other.statusCode }
     }
 
     static let EBUSY: Int32 = 16

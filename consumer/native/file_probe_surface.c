@@ -14,11 +14,13 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <time.h>
 #include <unistd.h>
 
 static int failures;
@@ -117,7 +119,7 @@ static void *gated_submit(void *arg)
 
 static void case_request_gate(void *engine, const char *path)
 {
-    void *file = ol_file_open(path, 0);
+    void *file = ol_file_open_status(path, 0, NULL);
     void *request = NULL;
     pthread_t thread;
     void *parts[2];
@@ -166,7 +168,7 @@ static void case_request_gate(void *engine, const char *path)
 
 static void case_inject_failure(void *engine, const char *path)
 {
-    void *file = ol_file_open(path, 0);
+    void *file = ol_file_open_status(path, 0, NULL);
     void *request;
     void *parts[2];
     pthread_t thread;
@@ -216,7 +218,7 @@ static void case_inject_failure(void *engine, const char *path)
 
 static void case_synthesise(void *engine, const char *path)
 {
-    void *file = ol_file_open(path, 0);
+    void *file = ol_file_open_status(path, 0, NULL);
     void *phantom;
     void *record;
 
@@ -250,7 +252,7 @@ static void case_synthesise(void *engine, const char *path)
 
 static void case_alloc_failure(const char *path)
 {
-    void *file = ol_file_open(path, 0);
+    void *file = ol_file_open_status(path, 0, NULL);
     void *request = NULL;
 
     check(file != NULL, "alloc: file opens");
@@ -278,7 +280,7 @@ static void case_alloc_failure(const char *path)
  */
 static void case_command_wake(void *engine, const char *path)
 {
-    void *file = ol_file_open(path, 0);
+    void *file = ol_file_open_status(path, 0, NULL);
     void *request;
     void *record;
 
@@ -305,6 +307,44 @@ static void case_command_wake(void *engine, const char *path)
     ol_file_dispose(file);
 }
 
+/* Start on a fresh bridge so no prior record's hint can satisfy this poll. */
+static void case_deferred_wake(void *engine, const char *path, int wake_fd)
+{
+    void *file = ol_file_open_status(path, 0, NULL);
+    check(file != NULL, "deferred wake: file opens");
+    if (file == NULL) { return; }
+    void *request = ol_request_new(file, OL_OP_READ_AT, 0, 1, 91);
+    check(request != NULL, "deferred wake: the original request allocates");
+    if (request == NULL) { ol_file_dispose(file); return; }
+
+    const int64_t before = ol_engine_counter(engine, OL_COUNTER_WAKE_DEFERRED);
+    check(ol_engine_hold_wake(engine, 2) == 0, "wake: deferral arms");
+    check(ol_engine_hold_wake(engine, -1) == -EINVAL, "wake: negative count refused");
+    struct timespec begun = {0}, ended = {0};
+    check(clock_gettime(CLOCK_MONOTONIC, &begun) == 0, "deferred wake: starting time is readable");
+    if (ol_request_submit(engine, request) != 0) {
+        check(0, "deferred wake: the original request submits");
+        ol_request_free(request);
+        ol_file_dispose(file);
+        return;
+    }
+    struct pollfd interest = { .fd = wake_fd, .events = POLLIN };
+    unsigned char hint = 0;
+    const int delivered = poll(&interest, 1, 1000) == 1 && recv(wake_fd, &hint, 1, MSG_DONTWAIT) == 1 && hint == 1;
+    check(clock_gettime(CLOCK_MONOTONIC, &ended) == 0, "deferred wake: delivery time is readable");
+    const int64_t elapsed_ns = (int64_t)(ended.tv_sec - begun.tv_sec) * INT64_C(1000000000) +
+        ended.tv_nsec - begun.tv_nsec;
+    check(delivered && elapsed_ns >= INT64_C(40000000), "wake: the real hint waited for both retry windows");
+    check(ol_engine_counter(engine, OL_COUNTER_WAKE_DEFERRED) == before + 2,
+          "wake: exactly two deferrals preceded the real hint");
+    void *record = take_record(engine);
+    check(record == request && ol_request_status(record) == 0 && ol_request_count(record) == 1,
+          "wake: a deferred wake still delivers its record");
+    if (record != NULL) { ol_request_ack(engine, record); }
+    ol_request_free(request);
+    ol_file_dispose(file);
+}
+
 /*
  * A hard notification break only bites the next wake attempt, so a real data
  * completion must arm the channel first. The queued record survives; the
@@ -312,50 +352,33 @@ static void case_command_wake(void *engine, const char *path)
  */
 static void case_wake_controls(void *engine, const char *path)
 {
-    void *file = ol_file_open(path, 0);
+    void *file = ol_file_open_status(path, 0, NULL);
     void *request;
     void *record;
-    int64_t before = ol_engine_counter(engine, OL_COUNTER_WAKE_DEFERRED);
 
     check(file != NULL, "wake: file opens");
     if (file == NULL) {
         return;
     }
-    check(ol_engine_hold_wake(engine, 2) == 0, "wake: deferral arms");
-    check(ol_engine_hold_wake(engine, -1) == -EINVAL, "wake: negative count refused");
-    check(ol_engine_counter(engine, OL_COUNTER_WAKE_DEFERRED) == before,
-          "wake: the deferral counter is readable");
-
-    /* Consume the two deferrals with real completions. */
-    request = ol_request_new(file, OL_OP_READ_AT, 0, 1, 91);
-    if (request != NULL) {
-        if (ol_request_submit(engine, request) == 0) {
-            record = take_record(engine);
-            check(record == request, "wake: a deferred wake still delivers its record");
-            if (record != NULL) {
-                ol_request_ack(engine, record);
-            }
-            ol_request_free(request);
-        }
-    }
-    check(ol_engine_counter(engine, OL_COUNTER_WAKE_DEFERRED) > before,
-          "wake: the deferrals were consumed by real wakes");
-
     check(ol_engine_break_notify(engine) == 0, "wake: hard break arms");
     request = ol_request_new(file, OL_OP_READ_AT, 0, 1, 92);
+    check(request != NULL, "wake: the original request allocates");
     if (request != NULL) {
         int submitted = ol_request_submit(engine, request);
-        check(submitted == 0 || submitted == OL_STOP_CLOSED,
-              "wake: the break does not corrupt the data lane");
+        check(submitted == 0, "wake: the break does not corrupt the data lane");
         if (submitted == 0) {
+            /* Taking the last record disarms the bridge. Keep it queued until
+             * the notifier has attempted the actual broken write. */
+            check(engine_await(engine, OL_METRIC_NOTIFY_ERRORS, 1), "wake: the break is counted");
             record = take_record(engine);
+            check(record == request && ol_request_status(record) == 0 && ol_request_count(record) == 1,
+                  "wake: the original read survives the hard break");
             if (record != NULL) {
                 ol_request_ack(engine, record);
             }
         }
         ol_request_free(request);
     }
-    check(engine_await(engine, OL_METRIC_NOTIFY_ERRORS, 1), "wake: the break is counted");
     check(ol_engine_metric(engine, OL_METRIC_FATAL) == 1, "wake: the break is fatal");
     ol_file_dispose(file);
 }
@@ -391,6 +414,129 @@ static void case_engine_gate(void *engine)
 
 /* --- 7. failed command wake is reported on the request -------------------- */
 
+static void case_open_status(const char *path)
+{
+    int32_t error = -1;
+    void *file = ol_file_open_status(path, 0, &error);
+    check(file != NULL && error == 0, "open status: success writes zero");
+    ol_file_dispose(file);
+
+    error = -1;
+    errno = 0;
+    file = ol_file_open_status("", 0, &error);
+    check(file == NULL && error == ENOENT && errno == ENOENT, "open status: empty path preserves ENOENT");
+    ol_file_dispose(file);
+
+    error = -1;
+    errno = 0;
+    file = ol_file_open_status(path, -1, &error);
+    check(file == NULL && error == EINVAL && errno == EINVAL, "open status: failed initial seek preserves EINVAL");
+    ol_file_dispose(file);
+}
+
+static int wait_file_exit_stage(void *engine, int stage)
+{
+    for (int i = 0; i < 5000; i++) {
+        if (ol_engine_exit_stage(engine) == stage) { return 1; }
+        usleep(1000);
+    }
+    return 0;
+}
+
+static void finish_file_exit(void *engine, void *confirmation, int cause)
+{
+    check(wait_file_exit_stage(engine, OL_FILE_EXIT_JOINED), "file exit: native threads really joined");
+    check(ol_file_exit_outcome(confirmation) == 1, "file exit: independent confirmation is successful");
+    if (cause >= 0) {
+        check(ol_file_exit_cause(confirmation) == cause, "file exit: confirmed native transport errno");
+    }
+    check(ol_engine_free(engine) == EBUSY, "file exit: join alone cannot free the engine");
+    if (ol_engine_ack_exit(engine) != 0) {
+        check(0, "file exit: consumer acknowledgement succeeds");
+        return;
+    }
+    check(wait_file_exit_stage(engine, OL_FILE_EXIT_DESTROYABLE), "file exit: manager retires acknowledged confirmation");
+    check(ol_engine_free(engine) == 0, "file exit: engine storage is released");
+}
+
+/* An authenticated peer receives either an actual wake byte or actual EOF. */
+static ssize_t read_file_wake(int fd, uint8_t *byte)
+{
+    struct pollfd event = { .fd = fd, .events = POLLIN };
+    return poll(&event, 1, 5000) == 1 ? recv(fd, byte, 1, MSG_DONTWAIT) : -1;
+}
+
+static void case_file_exit_pending(const char *path, int notify_error)
+{
+    void *engine = ol_engine_new(1);
+    check(engine != NULL, "file exit: normal engine starts");
+    if (engine == NULL) { return; }
+    void *wake = engine_wake(engine);
+    void *file = ol_file_open_status(path, 0, NULL);
+    void *request = ol_request_new(file, OL_OP_READ_AT, 0, 1, 101);
+    int submitted = wake != NULL && request != NULL && ol_request_gate_arm(request, OL_GATE_AFTER_IO) == 0 &&
+                    ol_request_submit(engine, request) == 0;
+    check(submitted, "file exit: real pread submitted on an authenticated engine");
+    if (!submitted) {
+        ol_request_free(request);
+        ol_file_dispose(file);
+        if (wake != NULL) { close((int)(intptr_t)wake - 1); }
+        finish_file_exit(engine, ol_engine_stop(engine), -1);
+        return;
+    }
+    int wake_fd = (int)(intptr_t)wake - 1;
+    uint8_t byte = 0;
+    check(ol_request_gate_wait(request, OL_GATE_AFTER_IO, 5000) == 1 &&
+          ol_engine_metric(engine, OL_METRIC_PENDING_DONE) == 0,
+          "file exit: real pread ran but could not publish before stop");
+    ol_test_file_hold_exit(engine, 1);
+    void *confirmation = ol_engine_stop(engine);
+    check(confirmation != NULL && ol_file_exit_outcome(confirmation) == 0 &&
+          ol_engine_exit_stage(engine) == OL_FILE_EXIT_RUNNING, "file exit: running read precedes quiescence");
+    if (notify_error) {
+        check(ol_engine_break_notify(engine) == 0, "file exit: hard wake error armed after stop");
+    }
+    ol_request_gate_release(request);
+    if (notify_error) {
+        check(read_file_wake(wake_fd, &byte) == 0, "file exit: hard wake error closes peer before quiescence");
+    } else {
+        check(read_file_wake(wake_fd, &byte) == 1 && byte == 1,
+              "file exit: real final wake reaches peer after stop and before acknowledgement");
+    }
+    check(engine_await(engine, OL_METRIC_PENDING_DONE, 1) && ol_engine_exit_stage(engine) == OL_FILE_EXIT_RUNNING,
+          "file exit: queued result precedes quiescence");
+    void *late = ol_request_new(file, OL_OP_CLOSE, 0, 0, 102);
+    check(late != NULL && ol_request_submit(engine, late) == OL_STOP_CLOSED,
+          "file exit: stop also fences new control commands");
+    ol_request_free(late);
+    late = ol_request_new(file, OL_OP_READ_AT, 0, 1, 103);
+    check(late != NULL && ol_request_synthesise(engine, late, 0, 0) == OL_STOP_CLOSED,
+          "file exit: no synthetic record can publish behind the final fence");
+    ol_request_free(late);
+    void *record = take_record(engine);
+    check(record == request && ol_request_count(record) == 1 && ol_request_status(record) == 0,
+          "file exit: final completion preserved its exact pread result");
+    check(ol_engine_exit_stage(engine) == OL_FILE_EXIT_RUNNING, "file exit: a taken but unacked record prevents quiescence");
+    if (!notify_error) {
+        check(recv(wake_fd, &byte, 1, MSG_DONTWAIT) == -1 && (errno == EAGAIN || errno == EWOULDBLOCK),
+              "file exit: authenticated peer has no planned EOF while real pread is unacked");
+    }
+    ol_request_ack(engine, record);
+    check(ol_engine_exit_stage(engine) == OL_FILE_EXIT_RUNNING, "file exit: ack does not yet retire request authority");
+    ol_request_free(request);
+    ol_file_dispose(file);
+    check(wait_file_exit_stage(engine, OL_FILE_EXIT_QUIESCENT), "file exit: native quiescence observed independently");
+    if (!notify_error) {
+        check(read_file_wake(wake_fd, &byte) == 0, "file exit: planned EOF follows native quiescence");
+    }
+    check(ol_file_exit_outcome(confirmation) == 0 && ol_file_exit_cause(confirmation) == -EBUSY &&
+          ol_engine_ack_exit(engine) == EBUSY && ol_engine_free(engine) == EBUSY,
+          "file exit: quiescence is neither join, acknowledgement nor free");
+    ol_test_file_hold_exit(engine, 0);
+    finish_file_exit(engine, confirmation, notify_error);
+    close(wake_fd);
+}
+
 int main(int argc, char **argv)
 {
     const char *path;
@@ -402,6 +548,7 @@ int main(int argc, char **argv)
         return 2;
     }
     path = argv[1];
+    case_open_status(path);
 
     /* Command-wake and gate cases need an engine that is not stopped yet. */
     engine = ol_engine_new(1);
@@ -412,10 +559,10 @@ int main(int argc, char **argv)
     wake = engine_wake(engine);
     check(wake != NULL, "wake channel authenticates");
     if (wake == NULL) {
-        ol_engine_stop(engine);
-        ol_engine_free(engine);
+        finish_file_exit(engine, ol_engine_stop(engine), -1);
         return 1;
     }
+    case_deferred_wake(engine, path, (int)(intptr_t)wake - 1);
     case_request_gate(engine, path);
     case_inject_failure(engine, path);
     case_synthesise(engine, path);
@@ -424,22 +571,10 @@ int main(int argc, char **argv)
     case_engine_gate(engine);
     case_wake_controls(engine, path);
 
-    ol_engine_stop(engine);
-    {
-        int joined = 0;
-        int i;
-
-        for (i = 0; i < 5000; i++) {
-            if (ol_engine_joined(engine) == 1) {
-                joined = 1;
-                break;
-            }
-            usleep(1000);
-        }
-        check(joined, "engine joins its native threads");
-    }
-    check(ol_engine_free(engine) == 0, "engine is released");
+    finish_file_exit(engine, ol_engine_stop(engine), EPIPE);
     close((int)(intptr_t)wake - 1);
+    case_file_exit_pending(path, 0);
+    case_file_exit_pending(path, EPIPE);
 
     printf("PROBE PASS checks=%d failures=%d\n", checks, failures);
     return failures == 0 ? 0 : 1;

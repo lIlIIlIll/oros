@@ -455,6 +455,6 @@ public func finishProcessQualification(): (Array<Int32>, Int64) {
  * The engine never reads this; it exists so a caller can name what it saw.
  */
 public func processShutdownFaultOf(error: Exception): (Int32, Int32, Int64) {
-    if (let Some(io) <- (error as IOException)) { return (io.kind, io.nativeStatus, io.transferred) }
+    if (let Some(io) <- (error as IOException)) { return (io.kind.statusCode, io.nativeStatus, io.transferred) }
     (0, 0, 0)
 }

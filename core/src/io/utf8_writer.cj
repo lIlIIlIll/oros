@@ -38,65 +38,69 @@ public class Utf8Writer <: Flusher & Resource {
 
     public func close(): Unit {
         if (closed) { return }
-        var failure: Option<IOException> = None
-        try { flush() } catch (e: IOException) { failure = Some(e) }
+        var flushFailure: Option<IOException> = None
+        var releaseFailure: Option<IOException> = None
+        var programFailure: Option<Exception> = None
+        var fatalFailure: Option<Error> = None
+
+        try { flush() }
+        catch (error: IOException) { flushFailure = Some(error) }
+        catch (error: Exception) { programFailure = Some(error) }
+        catch (error: Error) { fatalFailure = Some(error) }
+
         closed = true
-        var release: Option<IOException> = None
         if (!leaveOpen) {
             if (let Some(resource) <- lowerResource) {
-                try { resource.close() } catch (e: IOException) { release = Some(e) }
+                try { resource.close() }
+                catch (error: IOException) { releaseFailure = Some(error) }
+                catch (error: Exception) {
+                    if (programFailure.isNone() && fatalFailure.isNone()) { programFailure = Some(error) }
+                }
+                catch (error: Error) {
+                    if (programFailure.isNone() && fatalFailure.isNone()) { fatalFailure = Some(error) }
+                }
             }
         }
-        if (let Some(e) <- failure) {
-            if (let Some(r) <- release) {
-                throw IOException(e.kind, "Text close failed", transferred: e.transferred, causes: [e, r])
+
+        if (let Some(error) <- programFailure) { throw error }
+        if (let Some(error) <- fatalFailure) { throw error }
+        if (let Some(error) <- flushFailure) {
+            if (let Some(release) <- releaseFailure) {
+                throw IOException(error.kind, 0, nativeStatus: error.nativeStatus, causes: [error, release])
             }
-            throw e
+            throw IOException(error.kind, 0, nativeStatus: error.nativeStatus, causes: [error])
         }
-        if (let Some(r) <- release) { throw r }
+        if (let Some(error) <- releaseFailure) {
+            throw IOException(error.kind, 0, nativeStatus: error.nativeStatus, causes: [error])
+        }
     }
 
     /* Valid while faulted: accepted bytes still belong to the lower layer. */
     public func flush(): Unit {
         if (closed) { throw IOException(IOErrorKind.Closed, "Text writer is closed") }
-        if (let Some(lower) <- lowerFlusher) { lower.flush() }
+        if (let Some(lower) <- lowerFlusher) {
+            try { lower.flush() } catch (error: IOException) {
+                faulted = true
+                throw IOException(error.kind, 0, nativeStatus: error.nativeStatus, causes: [error])
+            }
+        }
     }
 
     public func write(text: String): Unit { writeBytes(ByteView(text)) }
 
     public func writeRune(value: Rune): Unit {
-        /* One code point needs at most four bytes; encode into the scratch area. */
-        let size = encode(value)
+        let size = encodeRuneInto(value, scratch)
         writeBytes(ByteView(scratch).slice(0, size))
     }
 
     public func writeLine(text: String): Unit {
-        write(text)
-        writeBytes(ByteView("\n"))
-    }
-
-    private func encode(value: Rune): Int64 {
-        let code = UInt32(value)
-        if (code < 0x80) {
-            scratch[0] = Byte(code)
-            return 1
+        let body = ByteView(text)
+        writeBytes(body)
+        try { writeBytes(ByteView("\n")) } catch (error: IOException) {
+            if (body.size == 0) { throw error }
+            throw IOException(error.kind, body.size + error.transferred,
+                nativeStatus: error.nativeStatus, causes: [error])
         }
-        if (code < 0x800) {
-            scratch[0] = Byte(0xc0 | (code >> 6))
-            scratch[1] = Byte(0x80 | (code & 0x3f))
-            return 2
-        }
-        if (code < 0x10000) {
-            scratch[0] = Byte(0xe0 | (code >> 12))
-            scratch[1] = Byte(0x80 | ((code >> 6) & 0x3f))
-            scratch[2] = Byte(0x80 | (code & 0x3f))
-            return 3
-        }
-        scratch[0] = Byte(0xf0 | (code >> 18))
-        scratch[1] = Byte(0x80 | ((code >> 12) & 0x3f))
-        scratch[2] = Byte(0x80 | ((code >> 6) & 0x3f))
-        scratch[3] = Byte(0x80 | (code & 0x3f))
-        4
     }
 
     /*

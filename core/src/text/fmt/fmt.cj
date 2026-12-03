@@ -24,10 +24,12 @@ public class FormatWidthError <: Exception {
 
 /*
  * Pads `text` to `width` runes. Width is counted in runes, not bytes, so a
- * multi-byte character occupies one column. A wider input is an error.
+ * multi-byte character occupies one column. A wider input is an error; the
+ * single-byte fill must be ASCII.
  */
 public func pad(text: String, width: Int64, align!: Align = Align.Left, fill!: Byte = 0x20): String {
     if (width < 0) { throw FormatWidthError("negative width") }
+    if (fill >= 0x80) { throw FormatWidthError("fill byte must be ASCII") }
     let current = runeCount(text)
     if (current > width) {
         throw FormatWidthError("text of ${current} runes exceeds width ${width}")
@@ -73,6 +75,7 @@ public func unsigned(value: UInt64, radix!: Int64 = 10, width!: Int64 = 0): Stri
 
 /* Signed form: one leading minus for negatives, magnitude in the chosen radix. */
 public func signed(value: Int64, radix!: Int64 = 10, width!: Int64 = 0): String {
+    if (width < 0) { throw FormatWidthError("negative width") }
     if (value >= 0) { return unsigned(UInt64(value), radix: radix, width: width) }
     let magnitude = if (value == Int64.Min) { UInt64(Int64.Max) + 1 } else { UInt64(-value) }
     /* Pad the magnitude, then prepend the sign: `00-42` would not parse. */

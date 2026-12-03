@@ -1,0 +1,64 @@
+{
+  "archive": {
+    "bytes": 35778560,
+    "name": "oros-linux-x86_64-daily.tar",
+    "regular_members": 217,
+    "sha256": "1d0cd5a854b603744cdb5e7a37c8701893394595b79fdba1d7e00e1e58c6599b"
+  },
+  "baseline": "9e62e2ab5e67e83ae3db9335ee2a92402130d763",
+  "benchmark_projection": {
+    "attachment_sha256sums_sha256": "a62b9a1acf653857b30c6db5def6bf549eda34e394404bdf1d558dbe614fba99",
+    "batches_per_operation": 7,
+    "paired_batches": 168,
+    "paired_processes_per_variant": 4,
+    "paired_raw_sha256": "bb7cbbd4942ca4fbdd4543a28165f7c9c570a7bc3ea30ae5786d32a1d8093d55",
+    "round": 2,
+    "variant": "candidate"
+  },
+  "benchmark_raw_sha256": "3ee5e71e67b4e9bacb39e83f2f6807b99db337dbf5fbf4759dafcd994a27e814",
+  "median_ns_per_operation": {
+    "file-direct-readAt-4096": 608228.8,
+    "path-normalize-128": 177105.5,
+    "utf8-rune": 631.8
+  },
+  "passed": {
+    "core_tests": 189,
+    "daily/matrix.tsv": 95,
+    "daily/scenarios.tsv": 184
+  },
+  "relocated_consumers": [
+    "http-core: supplied combined liboros.so",
+    "json-stream: supplied combined liboros.so",
+    "encoding-stream: supplied combined liboros.so",
+    "tools: supplied combined liboros.so",
+    "linux-process: supplied static Linux archive"
+  ],
+  "relocated_executable_sha256": {
+    "encoding_stream": "fe11d82212a170a30311d565d662c7747cc056bff096c9684bcc624bc67e9e80",
+    "http_core": "2ba6cd5f4e1de2ac000aedec20736a7c94a26d746d524eb831291174735f269e",
+    "json_stream": "7532caa8232eec1fdf036a0725df5ea6399289f0cbe7b61c6a66e719fc77d1f5",
+    "process": "47f0373f64dfb7f817fa33ba309c84c63a1242e6e98825a5c4a27f75394ae32f",
+    "tools": "68ad526de105d09e84b46ad2aa958482d6333acc6a5318e41f9b08656947a940"
+  },
+  "relocation_evidence_index_sha256": "619000e6fdbb1626628965e60507c591f4321cad3ac690467e782d3b124b120d",
+  "target": "Linux x86_64 / Cangjie Daily 1.3.0-alpha.20261126001016",
+  "tools": {
+    "bench/cjpm.toml": "094d52fbc519bc64b744563d8e88733380340bd17c35041f98ce603588b63108",
+    "bench/src/main.cj": "3fa8ccc596c8ba712a368ceeda6bcf4f561daf737d429c709c2a6f37e538d8e0",
+    "release_export.py": "f8677a963ab1591b8d90e55451e61aba092bd2d93bd7728e76b2fe9de1cdb952",
+    "release_runner.py": "9d06061287087c77c8d60ef813a1c629838a4cdbd3beeb0dcff362c9298de0fb"
+  },
+  "witness_digests": {
+    "daily/daily-pass.sha256": "0f0a75f59843f72ef49404a1e8b8b7e103ad613cec55112bad671a4ae2b09d23",
+    "daily/matrix.tsv": "2e7b8478895f6e2c461706db12b69c380a12d2489362d73179b191655e84c8f2",
+    "daily/scenarios.tsv": "1bec33dc59887c8c1955d079d8e23f14d9c8d275dec6d71ea36e39ca445ae5fd",
+    "daily/sources.sha256": "b1c5aa631174e18637db31ca20a4159d8581f38b02460213d6dfad566efc14f0",
+    "packaging-a/artifacts.sha256": "4deb445e8673af294c281046b31f5b70ed2f65b291146e787c70a27fe24cc347",
+    "packaging-a/packaging-pass.sha256": "401910a298cc237070703dcce278df5a8cfe905a89da81fd42210f02b39de088",
+    "packaging-a/sources.sha256": "ef62d9e3fa1022f08b0ff0ff9e0132d00cc2dda468eded2e9b5d00ee0dcbe278",
+    "packaging-b/artifacts.sha256": "4deb445e8673af294c281046b31f5b70ed2f65b291146e787c70a27fe24cc347",
+    "packaging-b/packaging-pass.sha256": "949d61917d66aa4402ccc9a3ba5f6f59e20c88829d57cf96a0ef383eabe737bd",
+    "packaging-b/sources.sha256": "ef62d9e3fa1022f08b0ff0ff9e0132d00cc2dda468eded2e9b5d00ee0dcbe278",
+    "release-anchor.json": "ce72b4adbd7805af264e259dd7f35b42cf1fe17b280587ab093fa2fd104d1528"
+  }
+}

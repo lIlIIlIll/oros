@@ -183,7 +183,7 @@ func withNetError(create: (CPointer<Int32>) -> CPointer<Unit>): (Option<CPointer
  * reporting `Cancelled` here would invent a stop the caller never requested.
  * The original errno is kept in `nativeStatus` either way.
  */
-func netCallKind(errno: Int32): Int32 {
+func netCallKind(errno: Int32): IOErrorKind {
     if (errno == 11 || errno == 16) {
         IOErrorKind.Busy
     } else if (errno == 125 || errno == 9) {
@@ -220,7 +220,7 @@ func checkNetCall(status: Int32, message: String): Unit {
  * Only retirement (`EBADF`) and capacity (`EAGAIN`/`EBUSY`) keep a class of their
  * own, and an already arbitrated negative stop class never reaches this map.
  */
-func netDecidedKind(errno: Int32): Int32 {
+func netDecidedKind(errno: Int32): IOErrorKind {
     if (errno == 11 || errno == 16) {
         IOErrorKind.Busy
     } else if (errno == 9) {

@@ -186,12 +186,12 @@ func nmControlCredit(id: String, a: FileViews, b: FileViews, engine: LinuxEngine
     let (refusedKind, refusedCount) = spawnScoped {
         try {
             b.direct.readAt(0, Array<Byte>(1, repeat: 0))
-            (Int32(0), Int64(0))
+            (None<IOErrorKind>, Int64(0))
         } catch (e: IOException) {
-            (e.kind, e.transferred)
+            (Some(e.kind), e.transferred)
         }
     }.await()
-    require(refusedKind == IOErrorKind.Busy && refusedCount == 0,
+    require(refusedKind == Some(IOErrorKind.Busy) && refusedCount == 0,
         "${id}: a second binding was admitted while the only business completion slot was held")
     require(!settled.isOpen(), "${id}: Close settled before the held business record retired")
     /*
@@ -268,10 +268,10 @@ func nmCloseLane(a: FileViews, b: FileViews, engine: LinuxEngine, p: LinuxProbe)
 
     /* A further data request is still refused: the refusal is the business quota. */
     let (kind, count) = spawnScoped {
-        try { a.direct.read(Array<Byte>(1, repeat: 0)); (Int32(0), Int64(0)) }
-        catch (e: IOException) { (e.kind, e.transferred) }
+        try { a.direct.read(Array<Byte>(1, repeat: 0)); (None<IOErrorKind>, Int64(0)) }
+        catch (e: IOException) { (Some(e.kind), e.transferred) }
     }.await()
-    require(kind == IOErrorKind.Busy && count == 0,
+    require(kind == Some(IOErrorKind.Busy) && count == 0,
         "${id}: a data request was admitted while the business quota was occupied")
 
     strike.cancel()
@@ -395,9 +395,19 @@ func nmNotify(a: FileViews, b: FileViews, engine: LinuxEngine, p: LinuxProbe, pa
         let completed = engine.metric(LinuxEngineMetric.Completed)
         let syscalls = engine.counter(LinuxEngineEvent.Syscalls)
         let destination = Array<Byte>(1, repeat: 0x58)
+        p.arm(LinuxProbe.BeforeClaim)
         spawnScoped {
             expectIO(IOErrorKind.Closed, 0, { => b.direct.readAt(0, destination); () })
         }.await()
+        try {
+            let targetRetired = try {
+                p.injectFailure(5)
+                false
+            } catch (failure: IllegalStateException) {
+                failure.message == "Failure injection did not win on a live request"
+            }
+            require(targetRetired, "Refused native submission left a stale probe target")
+        } finally { p.release() }
         require(destination[0] == 0x58 && engine.metric(LinuxEngineMetric.Submitted) == submitted &&
             engine.metric(LinuxEngineMetric.Completed) == completed &&
             engine.metric(LinuxEngineMetric.Acknowledged) == ackBeforeBreak &&
@@ -437,6 +447,9 @@ func nmNotify(a: FileViews, b: FileViews, engine: LinuxEngine, p: LinuxProbe, pa
     }.await()
     nmEvent(id, "host-admission-stopped empty=Closed metadata=Closed close-and-not-new-binding")
     nmEvent(id, "fault-path-retired not-a-business-eof")
+    require(p.waitFileNativeFreed(), "Native hard notification failure did not automatically free the standalone engine")
+    require(engine.exitCauseForProbe() == 32, "Native hard notification failure did not confirm EPIPE")
+    nmEvent(id, "standalone-hard-notify automatic=freed explicit-shutdown=0")
 }
 
 /* ------------------------------------------------------------------------- */
@@ -460,7 +473,7 @@ func nmFinalJoin(a: FileViews, b: FileViews, engine: LinuxEngine, p: LinuxProbe)
     }
     /* AfterClaim is a worker-side point: it is awaited with waitHit(). */
     p.waitHit()
-    nmEvent(id, "worker-parked-after-claim record-pending")
+    p.recordFileTrace("[nm] ${id} worker-parked-after-claim record-pending")
 
     let returned = Latch()
     let stopping = spawn { engine.shutdown(); returned.open() }
@@ -475,16 +488,16 @@ func nmFinalJoin(a: FileViews, b: FileViews, engine: LinuxEngine, p: LinuxProbe)
         require(p.waitHitAt(LinuxProbe.BeforeNativeStop), "host bindings did not retire")
         require(a.async.isClosed() && b.direct.isClosed() && !returned.isOpen() &&
             engine.metric(LinuxEngineMetric.Joined) == 0, "host binding retirement was confused with native join")
-        nmEvent(id, "bindings-settled joined=0 not-destroyable")
+        p.recordFileTrace("[nm] ${id} bindings-settled joined=0 not-destroyable")
         p.releaseStep(LinuxProbe.BeforeNativeStop)
         require(p.waitHitAt(LinuxProbe.BeforeNativeFree), "native join did not finish")
         require(!returned.isOpen() && engine.metric(LinuxEngineMetric.Joined) == 1,
             "consumer returned before observing native join")
-        nmEvent(id, "join-ready still-not-destroyed")
+        p.recordFileTrace("[nm] ${id} join-ready still-not-destroyed")
     } finally { p.release() }
     stopping.get()
     require(returned.isOpen(), "${id}: shutdown never returned after the final confirmation")
-    nmEvent(id, "final-confirmation-consumed joined=1 destroyable")
+    p.recordFileTrace("[nm] ${id} final-confirmation-consumed joined=1 destroyable")
 }
 
 /* ------------------------------------------------------------------------- */
@@ -797,7 +810,7 @@ func nmBytePeak(a: FileViews, b: FileViews, engine: LinuxEngine, p: LinuxProbe, 
      * retained bytes return the same request is admitted. Each step is asserted
      * below rather than derived from a configured number.
      */
-    nmEvent(id, "baseline retained=${baseRetained} peak=${basePeak}")
+    qualificationLogLine("[nm] ${id} baseline retained=${baseRetained} peak=${basePeak}")
 
     /*
      * Two retained amounts are involved: the request's byte buffer, released by
@@ -806,61 +819,102 @@ func nmBytePeak(a: FileViews, b: FileViews, engine: LinuxEngine, p: LinuxProbe, 
      * expected values below are exact rather than "greater than".
      */
     let jobBytes = Int64(2)
+    let destination = Array<Byte>(3, repeat: 0x58)
     let blockBytes = engine.metric(LinuxEngineMetric.BlockBytes)
     require(blockBytes > 0, "${id}: the engine reported no request block size")
     let afterAckExpected = baseRetained + blockBytes
     let peakExpected = baseRetained + jobBytes + blockBytes
-    p.armPoints([LinuxProbe.AfterAck, LinuxProbe.AfterPublish])
+    p.armMixed(LinuxProbe.BeforeClaim, [LinuxProbe.BeforeDrain, LinuxProbe.AfterAck, LinuxProbe.AfterPublish])
     let token = CancellationSource()
     let deadline = clock.now() + Duration.second * 2
+    let issued = Latch()
+    let awaitExited = Latch()
+    let exposed = Array<Option<Operation<Int64>>>(1, repeat: None)
+    let observer = Array<Option<Thread>>(1, repeat: None)
     let holding = spawnScoped {
         let options = IOOptions(token: token.token, deadline: Some(deadline))
-        a.async.readAt(0, Array<Byte>(jobBytes, repeat: 0), options: options).await()
+        let op = a.async.readAt(0, destination, options: options)
+        exposed[0] = Some(op)
+        observer[0] = Some(Thread.currentThread)
+        issued.open()
+        try { op.await() } finally { awaitExited.open() }
     }
 
-    require(p.waitHitAt(LinuxProbe.AfterAck), "${id}: the after-ack window was never entered")
-    let afterAckRetained = engine.metric(LinuxEngineMetric.RetainedBytes)
-    require(afterAckRetained == afterAckExpected,
-        "${id}: after the native ack the retained bytes were ${afterAckRetained}, expected ${afterAckExpected} " +
-        "(the byte buffer is released, the arbitration block is not)")
-    nmEvent(id, "window=after-ack retained=${afterAckRetained} buffer-released block-retained")
-    token.cancel()
-    nmEvent(id, "window=after-ack old-token-cancelled")
+    try {
+        issued.wait()
+        let op = exposed[0].getOrThrow()
+        p.waitHit()
+        // The owner is already in the public await before the first syscall can run.
+        waitUntilObserving(observer)
+        p.releaseNative()
 
-    /* Refused for bytes, with a deadline armed, and with no dispatch. */
-    require(nmRefusal(id, b, engine, clock, "after-ack"),
-        "${id}: a second binding was admitted inside the shared byte budget (after ack)")
-    nmEvent(id, "window=after-ack second-binding Busy(0) not-dispatched")
+        require(p.waitHitAt(LinuxProbe.BeforeDrain), "${id}: missing original record before the copy")
+        // Qualification-only inspection with the sole dispatcher parked before touching the payload.
+        let beforeCopy = String.fromUtf8(destination)
+        require(beforeCopy == "XXX" && !op.isCompleted && !awaitExited.isOpen(),
+            "${id}: destination or public result changed before copy")
+        qualificationLogLine("[nm] M36 before-copy destination=${beforeCopy}")
+        p.releaseStep(LinuxProbe.BeforeDrain)
 
-    p.releaseStep(LinuxProbe.AfterAck)
-    require(p.waitHitAt(LinuxProbe.AfterPublish), "${id}: the after-publish window was never entered")
-    let afterPublishRetained = engine.metric(LinuxEngineMetric.RetainedBytes)
-    require(afterPublishRetained == afterAckExpected,
-        "${id}: after publication the retained bytes were ${afterPublishRetained}, expected ${afterAckExpected}")
-    nmEvent(id, "window=after-publish retained=${afterPublishRetained} authority-not-yet-retired")
-    clock.advance()
-    nmEvent(id, "window=after-publish old-deadline-crossed")
+        require(p.waitHitAt(LinuxProbe.AfterAck), "${id}: the after-ack window was never entered")
+        let afterCopy = String.fromUtf8(destination)
+        require(afterCopy == "AAX", "${id}: copy must deliver exactly the file prefix and retain the sentinel")
+        qualificationLogLine("[nm] M36 after-copy destination=${afterCopy}")
+        let afterAckRetained = engine.metric(LinuxEngineMetric.RetainedBytes)
+        require(afterAckRetained == afterAckExpected,
+            "${id}: ack released more or less than the native buffer")
+        qualificationLogLine("[nm] ${id} window=after-ack retained=${afterAckRetained} buffer-released block-retained")
+        token.cancel()
+        qualificationLogLine("[nm] ${id} window=after-ack old-token-cancelled")
+        require(nmRefusal(id, b, engine, clock, "after-ack"),
+            "${id}: a second binding was admitted inside the shared byte budget (after ack)")
+        nmRequireUnpublished(op, awaitExited, "after-ack")
 
-    require(nmRefusal(id, b, engine, clock, "after-publish"),
-        "${id}: the shared byte budget was not enforced after publication")
+        p.releaseStep(LinuxProbe.AfterAck)
+        require(p.waitHitAt(LinuxProbe.AfterPublish), "${id}: the after-publish window was never entered")
+        let afterPublishRetained = engine.metric(LinuxEngineMetric.RetainedBytes)
+        require(afterPublishRetained == afterAckExpected,
+            "${id}: the native arbitration block was not held until retirement")
+        qualificationLogLine("[nm] ${id} window=after-publish retained=${afterPublishRetained} authority-not-yet-retired")
+        clock.advance()
+        qualificationLogLine("[nm] ${id} window=after-publish old-deadline-crossed")
+        require(nmRefusal(id, b, engine, clock, "after-publish"),
+            "${id}: the shared byte budget was not enforced after publication")
+        nmRequireUnpublished(op, awaitExited, "after-publish")
+    } finally { p.release() }
 
-    /* Retirement releases the block: the same bytes are once more available. */
-    p.releaseStep(LinuxProbe.AfterPublish)
-    require(holding.await() == jobBytes, "${id}: the held request lost its result")
+    let transferred = holding.await()
+    let original = exposed[0].getOrThrow()
+    let completed = original.isCompleted
+    let returned = awaitExited.isOpen()
+    let (credits, bytes) = hostLedgerForQualification()
+    require(transferred == jobBytes && completed && returned && credits == 0 && bytes == 0 &&
+        original.await() == transferred && String.fromUtf8(destination) == "AAX",
+        "${id}: original public result or its retired charge was lost")
+    qualificationLogLine("[nm] ${id} public completed=${completed} await-exited=${returned} transferred=${transferred} ledger=${credits},${bytes}")
     nmSettle(id, "authority retired", { => engine.metric(LinuxEngineMetric.RetainedBytes) == baseRetained })
 
     let peak = engine.metric(LinuxEngineMetric.RetainedBytesPeak)
     require(peak == peakExpected,
         "${id}: the retained-byte peak was ${peak}, expected exactly ${peakExpected} " +
         "(one in-flight request: ${jobBytes} bytes plus its ${blockBytes}-byte block)")
-    nmEvent(id, "peak=${peak} per-request=buffer+${blockBytes}-byte-block returned-to-baseline=" +
+    qualificationLogLine("[nm] ${id} peak=${peak} per-request=buffer+${blockBytes}-byte-block returned-to-baseline=" +
         "${engine.metric(LinuxEngineMetric.RetainedBytes)}")
 
     /* The second binding recovers, and is unaffected by the earlier notification. */
     let after = Array<Byte>(1, repeat: 0)
     require(spawnScoped { b.direct.readAt(0, after) }.await() == 1,
         "${id}: the second binding did not recover after the authority retired")
-    nmEvent(id, "second-binding-recovered independent-of-old-notification")
+    qualificationLogLine("[nm] ${id} second-binding-recovered independent-of-old-notification")
+}
+
+private func nmRequireUnpublished(op: Operation<Int64>, awaitExited: Latch, phase: String): Unit {
+    let completed = op.isCompleted
+    let returned = awaitExited.isOpen()
+    let (credits, bytes) = hostLedgerForQualification()
+    require(!completed && !returned && credits == 1 && bytes == 2048,
+        "M36/${phase}: sealed or acknowledged work became observable or released host quota")
+    qualificationLogLine("[nm] M36 observed window=${phase} completed=${completed} await-exited=${returned} ledger=${credits},${bytes}")
 }
 
 /*
@@ -1002,8 +1056,8 @@ func nmStaleRecord(a: FileViews, engine: LinuxEngine, p: LinuxProbe): Unit {
     let second = spawnScoped { a.async.readAt(2, later).await() }
     p.waitHit()
     try {
-        engine.synthesiseRecordForProbe(a, 1, IOErrorKind.Cancelled, 2)
-        engine.synthesiseRecordForProbe(a, 1, IOErrorKind.Cancelled, 2)
+        engine.synthesiseRecordForProbe(a, 1, IOErrorKind.Cancelled.statusCode, 2)
+        engine.synthesiseRecordForProbe(a, 1, IOErrorKind.Cancelled.statusCode, 2)
         nmSettle(id, "old record and replay rejected", { =>
             engine.counter(LinuxEngineEvent.RejectedTestRecords) == rejected + 2
         })

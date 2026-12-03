@@ -100,7 +100,7 @@ func processFaultSignal(helper: String): Unit {
                     (e.kind == IOErrorKind.Closed || e.kind == IOErrorKind.Faulted) && e.transferred == 0
                 }
             }
-            require(unsafe { ol_test_stream_wait_read_eagain(readFd, 5000) } == 1, "sibling read did not reach the kernel")
+            require(waitStreamReadEagain(readFd) == 1, "sibling read did not reach the kernel")
             require(breakProcessStreamCompletionForQualification() == 0 && waitProcessAdmissionFenced(),
                 "a real sibling-stream wake failure did not stop admission")
             require(unsafe { ol_test_wait_gate_held(5000) } == 1, "no waitpid parked after the child's actual exit")

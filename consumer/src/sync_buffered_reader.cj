@@ -3,29 +3,31 @@ package oros_consumer
 import oros.bytes.ByteView
 import oros.io.*
 
-class BufferedReaderCountingSource <: Reader & Resource {
-    private let source: Array<Byte>
+class BufferedReaderCountingSource <: Reader & Seekable & Resource {
+    private let stream: MemoryStream
     private let closeFails: Bool
-    private var cursor: Int64 = 0
     private var closed = false
     var reads: Int64 = 0
+    var seeks: Int64 = 0
     var closes: Int64 = 0
     var lastDestination: Option<Array<Byte>> = None
 
     init(source: Array<Byte>, closeFails!: Bool = false) {
-        this.source = source
+        this.stream = MemoryStream.fromBytes(ByteView(source))
         this.closeFails = closeFails
     }
 
     public func read(destination: Array<Byte>): Int64 {
         reads++
         lastDestination = Some(destination)
-        if (cursor >= source.size || destination.size == 0) { return 0 }
-        let remaining = source.size - cursor
-        let count = if (destination.size < remaining) { destination.size } else { remaining }
-        for (i in 0..count) { destination[i] = source[cursor + i] }
-        cursor += count
-        count
+        stream.read(destination)
+    }
+
+    public prop position: Int64 { get() { stream.position } }
+
+    public func seek(from: SeekFrom): Int64 {
+        seeks++
+        stream.seek(from)
     }
 
     public func isClosed(): Bool { closed }
@@ -186,17 +188,20 @@ func syncBufferedReader(): Unit {
         zeroFaultReader.readByte() == Option<Byte>.None && zeroFaultSource.reads == 2,
         "zero-progress failure left a deferred error")
 
-    let relativeSource = MemoryStream.fromBytes(ByteView("abcdef"))
+    let relativeSource = BufferedReaderCountingSource([0x61, 0x62, 0x63, 0x64, 0x65, 0x66])
     let relativeReader = BufferedReader(relativeSource, capacity: 4)
-    require(relativeReader.peek().size == 4, "relative-seek setup did not fill the cache")
+    require(relativeReader.peek().size == 4 && relativeSource.position == 4 && relativeSource.reads == 1,
+        "relative-seek setup did not fill the cache exactly once")
     require(relativeReader.seek(SeekFrom.Current(2)) == 2 && relativeReader.position == 2 &&
-        relativeReader.bufferedBytes == 2,
-        "relative seek inside the cache used the physical position")
-    require(relativeReader.readByte() == Some(0x63) && relativeReader.position == 3,
-        "relative seek did not share the read cursor")
-    require(relativeReader.seek(SeekFrom.Current(3)) == 6 && relativeReader.bufferedBytes == 0,
-        "relative seek outside the cache did not invalidate it")
-    require(relativeReader.seek(SeekFrom.End(-1)) == 5 &&
+        relativeReader.bufferedBytes == 2 && relativeSource.seeks == 0 && relativeSource.position == 4,
+        "relative seek inside the cache touched the underlying seek or used the physical position")
+    require(relativeReader.readByte() == Some(0x63) && relativeReader.position == 3 &&
+        relativeSource.reads == 1 && relativeSource.seeks == 0,
+        "relative seek did not return the target byte directly from the cache")
+    require(relativeReader.seek(SeekFrom.Current(3)) == 6 && relativeReader.bufferedBytes == 0 &&
+        relativeSource.seeks == 1 && relativeSource.position == 6,
+        "relative seek outside the cache did not delegate exactly once and invalidate the cache")
+    require(relativeReader.seek(SeekFrom.End(-1)) == 5 && relativeSource.seeks == 2 &&
         relativeReader.readByte() == Some(0x66),
         "end-relative seek did not delegate to the source")
 

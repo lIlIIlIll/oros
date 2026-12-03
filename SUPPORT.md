@@ -1,6 +1,6 @@
 # Oros 支持范围与制品资格
 
-本页只记录**已经实测**的组合。清单里的 `cjc-version` 不是最低 SDK 承诺；未列出的 SDK、平台、架构或构建模式都没有证据，不能据推断为支持。证据组编号见 [PROGRESS.md](PROGRESS.md)，验收口径见 [ACCEPTANCE.md](ACCEPTANCE.md)。
+本页各 E 组只记录对应冻结输入**已实测**的组合。整改候选的验证与裁决见[独立交付审查](docs/oros/delivery-audit.md)。清单里的 `cjc-version` 不是最低 SDK 承诺；未列出的 SDK、平台、架构或构建模式都没有证据，不能据推断为支持。证据组编号见 [PROGRESS.md](PROGRESS.md)，验收口径见 [ACCEPTANCE.md](ACCEPTANCE.md)。
 
 ## 1. 已验证的基线
 
@@ -17,7 +17,7 @@
 
 ## 2. 纯库组合
 
-这些包不加载原生 provider，也不启动线程。`validate_packaging.sh` 的纯库消费方最终链接不含 provider 符号；显式选择 `oros_linux` 的 File／Stream 消费独立验证。`E-P0-012` 在常规打包之上覆盖 `combined-bytes` 和 `combined-pure-io`，共 18 个目标。
+导入纯库不加载原生 provider，也不启动后台任务；使用闹钟或异步管道等能力可以启动托管任务。`validate_packaging.sh` 的纯库消费方最终链接不含 provider 符号；显式选择 `oros_linux` 的 File／Stream 消费独立验证。`E-P0-012` 在常规打包之上覆盖 `combined-bytes` 和 `combined-pure-io`，共 18 个目标。
 
 | 包 | 验证内容 | 证据 |
 | --- | --- | --- |
@@ -26,21 +26,24 @@
 | `oros.path` | 22 行词法矩阵、11 行 join、NUL 拒绝 | `E-P0-005` |
 | `oros.concurrent` | 取消两种胜序、作用域、限额、Channel | `E-P0-006` |
 | `oros.text` | 码点切片、字节偏移、ASCII 转义 | `E-P0-006` |
-| `oros.io`（同步部分） | 能力接口、内存介质、整段工具、UTF-8 文本层；五类视图的有效期及两类容器实际增长拒绝后的原实例恢复 | `E-P1-010`–`E-P1-012`、`E-P1-050` |
-| `oros.testing` | 脚本化短传输、假时钟；经真实宿主驱动的单请求晚完成、先封存后退役、作用域释放。仅用于测试。 | `E-P1-013`、`E-P1-051` |
+| `oros.io`（同步部分） | 能力接口、内存介质、整段工具、UTF-8 文本层；五类视图的有效期及两类容器实际增长拒绝后的原实例恢复 | `E-P1-011`、`E-P1-012`、`E-P1-025`、`E-P1-050` |
+| `oros.testing` | 脚本化短传输、假时钟；经真实宿主驱动的单请求晚完成、先封存后退役、作用域释放。仅用于静态测试消费，不在纯库 combined 制品中。 | `E-P1-013`、`E-P1-051` |
 | `oros.io`（内存管道） | `pipeAsync`／`pipeDirect`：背压、双槽、半关闭、异常终结、已发布 peek | `E-P1-014` |
 | `oros.fs`（纯库面） | 后端选择、缺失后端可断言、未声明模式在打开前拒绝 | `E-P1-022` |
-| `oros.fs` + `oros_linux` 适配器 | 打开既有文件、精确失败进度、跨 facade 共享游标、`Busy(0)` 同向拒绝、幂等关闭 | `E-P1-023` |
 | `oros.binary` | 显式字节序定宽读写、规范 LEB128、位域、有界游标 | `E-P2-001` |
 | `oros.text.fmt`／`text.parse` | 按码点宽度、溢出报错、定点；值加精确偏移与结构化问题 | `E-P2-001` |
 | `oros.iter`／`algorithm` | 惰性组合、稳定排序不改写输入、分组与分块 | `E-P2-001` |
 | `oros.env` | 值为快照的 `Environment`、`Args` 不切分 shell 字符串 | `E-P2-001` |
-| `oros.encoding` | hex／base64／percent／form，严格拒绝非规范输入 | `E-P2-002` |
-| `oros.serialization`／`json` | 插入有序值树、严格访问器、限额；严格 JSON 解析与保序渲染 | `E-P2-002` |
-| `oros.cli` | 显式参数数组、长短选项、`--` 终止、类型化访问与派生用法 | `E-P2-002` |
-| `oros.url` | RFC 3986 引用解析、渲染、相对解析和规范化；静态及纯库 combined 外部消费 | `E-P3-003`、`E-P3-022` |
+| `oros.encoding` | 内存 hex／base64／percent／form，严格拒绝非规范输入 | `E-P2-002` |
+| `oros.serialization`／`json` | 插入有序值树、严格访问器、限额；内存 JSON 解析与保序渲染 | `E-P2-002` |
+| `oros.cli` | 显式参数数组、长短选项、`--` 终止、类型化访问；`usage(program, command)` 从显式声明生成帮助，不需要派生宏 | `E-P2-002` |
+| `oros.url` | RFC 3986 引用语法（显式十进制端口限 0..65535）、渲染、相对解析和规范化；静态及纯库 combined 外部消费 | `E-P3-003`、`E-P3-022` |
 
-以上是**库层**支持：构建和运行通过。它们不是 API 稳定性承诺。
+以上为历史库层验证，不是 API 稳定性承诺。
+
+**当前源码入口（不附加发布资格）。** 编码的 `…Stream` 入口基于 `Reader`／`Writer`，收独立的输入和输出字节预算；JSON 的 `parseFrom`／`renderTo` 读写整份 UTF-8 文档，仍使用 `Value` 树及结构限额。显式 `ValueMapping`／`Field` 不需宏。CLI 另外提供子命令与补全。CSV／TOML 使用整段文本；TOML 渲染另有输出字节限额。见 [API 手册](docs/oros/api.md) 和[独立消费示例](examples/README.md)。
+
+新增编码流／JSON 流示例是静态独立消费入口，与第 5 节的四个具名 combined 消费者分开；旧工具应用整段读取文件不代证流式 API。
 
 **注入面现状（`P0-02`，`E-P0-011`／`E-P1-029`／`E-P2-038`）：** 公开 `ProviderEngine` 构造只接受 limits 与 clock。正常消费不能命名 `CompletionStorage`、传入 `storage:` 或调用资格构建的 `hostLedgerForQualification`／`hostCallsForQualification`。拒绝注入和账本观察只编入 core 单测或独立验证构建；普通制品不链接对应 native 探针。
 
@@ -57,6 +60,7 @@
 | 生产归档含 `ol_native.o` 和 `ol_stream.o`，真实引用 `pread`／`pwrite`／`close`，无测试探针符号 | 通过（归档形状，不授予流资格） | `E-P2-053` |
 | 缺显式 archive 时构建失败 | 通过 | `E-P0-001`、`E-P0-007` |
 | Async／Direct 定位短传输、共享游标、关闭 | 通过 | `E-P0-001` |
+| `oros.fs` + `oros_linux` 适配器 | 打开既有文件、精确失败进度、跨 facade 共享游标、`Busy(0)` 同向拒绝、幂等关闭 | `E-P1-023` |
 | 注入回归 M1–M36 全绿 | 通过（指定 Daily） | `E-P1-006`、`E-P1-007` |
 | NE06 单桥“暂不可写 → 对端断连” | 已验证：同一 engine 上两个独立 completion 在暂不可写期间同时排队并各结算一次，随后真实 `EPIPE`，binding 退役且 `Joined=1` | `E-P1-016` |
 | NE12 初始化中途停止与监听退役次序 | 已验证（`E-P1-017`） |
@@ -72,12 +76,12 @@
 ## 4. 不支持或未定义的行为
 
 - 未在本表列出的 SDK 版本；`cjc-version` 字段不是支持声明。
-- 未启用 `oros.io.native` 时，不得期待任何原生 I/O 路径可用；纯库路径不受影响。
+- 原生 I/O 由调用方显式依赖 `oros_linux` 并链接 `liboros_linux_native.a`；进程另启用 `orosProcess=enabled`。未选 provider 时仍可使用纯库。
 - `oros.testing` 只用于测试；生产包依赖它属于违约。
 
 ## 5. 制品资格记录（`P0-03`）
 
-每条证据组的 `evidence/` 目录保存同一份源码对应的清单与制品摘要；下面的对应关系来自本轮实际运行，而不是推断。
+每条证据组的 `evidence/` 目录保存同一份源码对应的清单与制品摘要；下表记录所列历史运行中的对应关系，不适用于未重新冻结、验证的候选输入。
 
 | 项 | 记录 | 值 |
 | --- | --- | --- |

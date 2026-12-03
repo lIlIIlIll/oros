@@ -2292,7 +2292,7 @@ static void ol_sreq_finish(struct ol_sreq *r, int status, int64_t count)
     }
     if (r->stop_code != 0) {
         if (status != 0 && status != r->stop_code) {
-            ol_sreq_add_later_locked(r, status > 0 ? OL_S_CAUSE_OTHER : status, status > 0 ? status : 0, 0);
+            ol_sreq_add_later_locked(r, status > 0 ? OL_S_CAUSE_OTHER : status, status > 0 ? status : 0, count);
         }
         status = r->stop_code;
     }

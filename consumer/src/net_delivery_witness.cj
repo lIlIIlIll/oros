@@ -84,7 +84,7 @@ private func witnessPeerEof(peer: TcpConnection, label: String): Unit {
 }
 
 /* The measured class, named in the marker for the run's own record. */
-private func witnessKindName(kind: Int32): String {
+private func witnessKindName(kind: IOErrorKind): String {
     if (kind == IOErrorKind.Cancelled) { return "Cancelled" }
     if (kind == IOErrorKind.TimedOut) { return "TimedOut" }
     if (kind == IOErrorKind.Closed) { return "Closed" }
@@ -92,7 +92,7 @@ private func witnessKindName(kind: Int32): String {
 }
 
 /* A stopped acquisition is measured by its own class, never by a guess. */
-private func witnessStopKind(action: () -> TcpConnection): Int32 {
+private func witnessStopKind(action: () -> TcpConnection): IOErrorKind {
     try {
         let escaped = action()
         witnessClose(escaped.views)
@@ -114,7 +114,7 @@ private func witnessStopKind(action: () -> TcpConnection): Int32 {
  * own per-window release counts: raw descriptor closes and binding aborts.
  */
 private func witnessHandOffStop(net: LinuxNetworkEngine, loop: IPSocketAddress,
-    side: Int32, stage: Int32, byDeadline: Bool, clock: ManualClock): (Int32, Int64, Int64) {
+    side: Int32, stage: Int32, byDeadline: Bool, clock: ManualClock): (IOErrorKind, Int64, Int64) {
     let listener = net.listen(loop)
     let (beforeRaw, beforeBinding) = handOffAbandonsForQualification()
     let plain = IOOptions()

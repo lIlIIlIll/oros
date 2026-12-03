@@ -1,0 +1,23 @@
+--- a/scope.cj
++++ b/scope.cj
+@@ -7,6 +7,7 @@
+     private let gate = Monitor()
+     private var callback: Option<() -> Unit>
+     private var running = false
++    private var quietCalls: Int64 = 0
+ 
+     init(callback: () -> Unit) { this.callback = Some(callback) }
+ 
+@@ -25,7 +26,11 @@
+     func quiet(): Unit {
+         synchronized(gate) {
+             callback = None
+-            while (running) { gate.wait() }
++            if (running) {
++                quietCalls++
++                gate.notifyAll()
++                while (quietCalls < 2) { gate.wait() }
++            }
+         }
+     }
+ }

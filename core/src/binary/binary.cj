@@ -358,7 +358,7 @@ public class ByteCursor {
 
     public func varInt(): Int64 { signedValue(varIntBits()) }
 
-    /* The raw zig-zag pattern, for callers that must not interpret it. */
+    /* The decoded signed value in two's-complement bits, not the wire zig-zag pattern. */
     public func varIntBits(): UInt64 {
         let read = readVarInt(source, offset: offset)
         offset = read.next

@@ -34,6 +34,11 @@ import oros_linux.net.{LinuxNetworkEngine, armStagedShutdownForQualification, aw
 import std.net.IPSocketAddress
 import std.sync.Monitor
 
+foreign {
+    func ol_test_net_udp_witness(): Int32
+    func ol_test_net_bind_loopback_udp(fd: Int32, port: Int32): Int32
+}
+
 /*
  * A `Clock` that records the instant the engine really registers, so the
  * scenario can state that a deadline reached the engine before the fence
@@ -75,7 +80,9 @@ func linuxNetworkStagedShutdown(): Unit {
     let manual = ManualClock()
     let witness = FenceWakeWitness(manual)
     let streams = LinuxStreamEngine(clock: witness)
+    let witnessFd = unsafe { ol_test_net_udp_witness() }
     try {
+        require(witnessFd >= 0, "could not create independent UDP bind witness")
         let net = LinuxNetworkEngine(streams: streams, requestCapacity: 3)
         let loop = IPSocketAddress("127.0.0.1", 0)
         var reclaimed: Option<IPSocketAddress> = None
@@ -84,6 +91,8 @@ func linuxNetworkStagedShutdown(): Unit {
             let peer = net.bindDatagram(loop)
             reclaimed = Some(receiver.localAddress)
             try {
+                require(unsafe { ol_test_net_bind_loopback_udp(witnessFd, Int32(receiver.localAddress.port)) } == -98,
+                    "a live UDP endpoint did not produce EADDRINUSE on an independent non-reuse socket")
                 let due = manual.now() + Duration.second * 30
                 let options = IOOptions(deadline: Some(due))
                 let destination = Array<Byte>(2, repeat: 0x58)
@@ -101,7 +110,7 @@ func linuxNetworkStagedShutdown(): Unit {
                         receiver.receiveFrom(destination, options: options)
                         outcome[0] = 1
                     } catch (failure: IOException) {
-                        outcome[0] = Int64(failure.kind)
+                        outcome[0] = Int64(failure.kind.statusCode)
                     } finally { done.open() }
                     ()
                 }
@@ -160,7 +169,7 @@ func linuxNetworkStagedShutdown(): Unit {
                     "shutdown consumed another native hint after the staged grant withdrew")
                 require(returned.isOpen(), "the shutdown observer did not observe its own completion")
 
-                require(outcome[0] == Int64(IOErrorKind.Closed),
+                require(outcome[0] == Int64(IOErrorKind.Closed.statusCode),
                     "the staged request was not fenced as Closed (measured kind ${outcome[0]})")
                 require(destination[0] == 0x58 && destination[1] == 0x58,
                     "the withdrawn receive touched its destination")
@@ -177,21 +186,12 @@ func linuxNetworkStagedShutdown(): Unit {
         } finally {
             try { net.shutdown() } catch (_: Exception) {}
         }
-        /*
-         * A fresh engine binding the port this one reported is evidence the
-         * kernel descriptor was really released. A datagram socket tolerates no
-         * live duplicate, so a successful bind means the old one is gone.
-         */
-        let port = reclaimed.getOrThrow()
-        let closer = LinuxStreamEngine()
-        try {
-            let fresh = LinuxNetworkEngine(streams: closer)
-            try {
-                require(fresh.bindDatagram(port).localAddress == port,
-                    "a fresh engine did not reclaim the released datagram port")
-            } finally { fresh.shutdown() }
-        } finally { closer.shutdown() }
-    } finally { streams.shutdown() }
+        require(unsafe { ol_test_net_bind_loopback_udp(witnessFd, Int32(reclaimed.getOrThrow().port)) } == 0,
+            "shutdown did not release the exact UDP port that the kernel had refused on this socket")
+    } finally {
+        if (witnessFd >= 0) { unsafe { close(witnessFd); () } }
+        streams.shutdown()
+    }
 }
 
 /*
@@ -222,7 +222,7 @@ func linuxNetworkCompletionFault(): Unit {
                     receiver.receiveFrom(destination, options: IOOptions())
                     outcome[0] = 1
                 } catch (failure: IOException) {
-                    outcome[0] = Int64(failure.kind)
+                    outcome[0] = Int64(failure.kind.statusCode)
                 } finally { done.open() }
                 ()
             }
@@ -256,7 +256,7 @@ func linuxNetworkCompletionFault(): Unit {
             }
             require(io.kind == IOErrorKind.Faulted && io.transferred == 0 && io.nativeStatus == LinuxEpipe,
                 "completion channel fault changed: ${io.kind}/${io.transferred}/${io.nativeStatus}")
-            require(outcome[0] == Int64(IOErrorKind.Closed),
+            require(outcome[0] == Int64(IOErrorKind.Closed.statusCode),
                 "the live receive was not decided as Closed (measured kind ${outcome[0]})")
             require(destination[0] == 0x58 && destination[1] == 0x58,
                 "the faulted receive touched its destination")

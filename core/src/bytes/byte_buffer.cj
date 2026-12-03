@@ -5,9 +5,8 @@ package oros.bytes
  * close state, no reader/writer identity. Consumers such as the queue and the
  * memory stream in oros.io add those semantics on top.
  *
- * The backing store never shrinks and `view` is valid until the next mutation
- * of this buffer. A view keeps its old array alive, so a later append may
- * reallocate but never invalidates the bytes a previous view sees.
+ * `view` is valid until the next mutation of this buffer. Ordinary writes and
+ * clear retain capacity; takeArray transfers the backing store to the caller.
  */
 public class ByteBuffer {
     private static let MinimumCapacity: Int64 = 8
@@ -102,8 +101,9 @@ public class ByteBuffer {
     /* Independent copy of the stored bytes. */
     public func toArray(): Array<Byte> { view().toArray() }
 
-    /* Move the live range to a new owner without compacting or cloning it. */
-    protected func takeArray(): Array<Byte> {
+    /* Move the live range without cloning. The empty buffer is reusable and
+     * no longer aliases the returned bytes; earlier views may still alias them. */
+    public func takeArray(): Array<Byte> {
         let result = storage.slice(begin, length)
         storage = Array<Byte>()
         clear()

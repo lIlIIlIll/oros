@@ -1,6 +1,6 @@
 package oros.concurrent
 
-import std.collection.ArrayList
+import std.collection.ArrayQueue
 import std.sync.Monitor
 
 /*
@@ -13,7 +13,7 @@ import std.sync.Monitor
 public class Channel<T> {
     private let gate = Monitor()
     private let capacity: Int64
-    private let values = ArrayList<T>()
+    private let values = ArrayQueue<T>()
     private var closed = false
 
     public init(capacity: Int64) {
@@ -66,10 +66,9 @@ public class Channel<T> {
         synchronized(gate) {
             while (values.size == 0 && !closed) { gate.wait() }
             if (values.size == 0) { return None }
-            let value = values[0]
-            values.remove(at: 0)
+            let value = values.remove()
             gate.notifyAll()
-            Some(value)
+            value
         }
     }
 

@@ -215,6 +215,8 @@ func acceptsOriginAbsoluteAuthorityAndAsteriskFormsOnlyWhereValid(): Unit {
 
     let ipv6 = parseRequest("GET http://[::1]:8080/a HTTP/1.1\r\nHost: [::1]:8080\r\n\r\n")
     expectText("ipv6 target", ipv6.head.target, "http://[::1]:8080/a")
+    let origin = parseRequest("GET //p/a%5Bb?u=x/y?z HTTP/1.1\r\nHost: example.test\r\n\r\n")
+    expectText("double slash remains an origin-form path", origin.head.target, "//p/a%5Bb?u=x/y?z")
 }
 
 @When[test]
@@ -262,7 +264,8 @@ func requiresOneValidHostAndMatchingAbsoluteAuthority(): Unit {
         "CONNECT a.test:443 HTTP/1.1\r\nHost: a.test:8443\r\n\r\n"
     )
 
-    for (host in ["", "a.test:", "user@a.test", "a.test/path", "a..test", "-bad.test", "a.test:99999"]) {
+    for (host in ["", "a.test:", "user@a.test", "a.test/path", "a..test", "-bad.test", "a.test:99999",
+        "192.0.2.1.", "999.0.0.1", "123456789012345678901234.0.0.1"]) {
         expectParseFailure("host \"${host}\"", Http1ParseErrorCode.MissingOrDuplicateHost,
             "GET / HTTP/1.1\r\nHost: ${host}\r\n\r\n")
     }
@@ -273,6 +276,8 @@ func requiresOneValidHostAndMatchingAbsoluteAuthority(): Unit {
 func rejectsInvalidTargetVersionAndBoundViolations(): Unit {
     expectParseFailure("bad percent escape", Http1ParseErrorCode.InvalidRequestTarget,
         "GET /bad%zz HTTP/1.1\r\nHost: example.com\r\n\r\n")
+    expectParseFailure("raw bracket in path", Http1ParseErrorCode.InvalidRequestTarget,
+        "GET /a[ HTTP/1.1\r\nHost: example.test\r\n\r\n")
     expectParseFailure("asterisk on GET", Http1ParseErrorCode.InvalidRequestTarget, "GET * HTTP/1.1\r\nHost: example.com\r\n\r\n")
     expectParseFailure("relative origin form", Http1ParseErrorCode.InvalidRequestTarget,
         "GET a/b HTTP/1.1\r\nHost: example.com\r\n\r\n")
@@ -368,7 +373,7 @@ func contentLengthAndTransferEncodingNeverCoexist(): Unit {
 @When[test]
 @Test
 func ambiguousTransferEncodingIsRejected(): Unit {
-    for (value in ["gzip", "chunked, gzip", "gzip, chunked", "chunked, chunked", ",chunked"]) {
+    for (value in ["gzip", "chunked, gzip", "gzip, chunked", "chunked, chunked", ",chunked", " \t ", "chunked, \t ,chunked"]) {
         expectFramingFailure("coding \"${value}\"", Http1FramingErrorCode.AmbiguousTransferEncoding) { =>
             resolveRequestFraming(headers("Transfer-Encoding", value))
         }

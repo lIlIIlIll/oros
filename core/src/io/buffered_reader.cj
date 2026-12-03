@@ -79,10 +79,10 @@ public class BufferedReader<R> <: BufferedRead & Resource where R <: Reader {
             fillBuffer()
             if (begin >= end) { return None }
         }
-        let value = currentBuffer()[begin]
+        let value = ByteView(currentBuffer()).byteAt(begin)
         begin++
         resetWhenEmpty()
-        Some(value)
+        value
     }
 
     func ensureOpen(): Unit {

@@ -1,6 +1,10 @@
 package oros.io
 
 import oros.bytes.{ByteBuffer, ByteView}
+@When[test]
+import std.unittest.*
+@When[test]
+import std.unittest.testmacro.*
 
 /*
  * Synchronous whole-transfer helpers. None of them owns the underlying
@@ -15,8 +19,10 @@ public func readExact(destination: Array<Byte>, from!: Reader): Unit {
         let count = try {
             from.read(target)
         } catch (e: IOException) {
-            throw IOException(e.kind, "", transferred: done + e.transferred, causes: [e])
+            requireToolPrefix(e.transferred, target.size, "Reader")
+            throw IOException(e.kind, done + e.transferred, nativeStatus: e.nativeStatus, causes: [e])
         }
+        requireToolCount(count, target.size, "Reader")
         if (count == 0) {
             throw IOException(IOErrorKind.UnexpectedEof, "Source ended before the destination filled", transferred: done)
         }
@@ -32,8 +38,10 @@ public func writeAll(source: ByteView, to!: Writer): Unit {
         let count = try {
             to.write(remaining)
         } catch (e: IOException) {
-            throw IOException(e.kind, "", transferred: done + e.transferred, causes: [e])
+            requireToolPrefix(e.transferred, remaining.size, "Writer")
+            throw IOException(e.kind, done + e.transferred, nativeStatus: e.nativeStatus, causes: [e])
         }
+        requireToolCount(count, remaining.size, "Writer")
         if (count == 0) {
             throw IOException(IOErrorKind.WriteZero, "Target accepted no bytes", transferred: done)
         }
@@ -41,27 +49,36 @@ public func writeAll(source: ByteView, to!: Writer): Unit {
     }
 }
 
-/*
- * Reads to the end, refusing to exceed `maxBytes`. Each request stays within
- * the remaining allowance plus one probe byte, so a source larger than the
- * limit consumes exactly `maxBytes + 1` bytes and reports that count. The
- * probe byte is consumed, not handed back.
- */
+/* Reserve room in the counter before sending a probe to either model. */
+func boundedReadToEndSize(accumulated: Int64, remaining: Int64, chunkSize: Int64): Int64 {
+    if (remaining >= chunkSize) { return chunkSize }
+    let room = Int64.Max - accumulated
+    if (remaining < room) { return remaining + 1 }
+    room
+}
+
+/* Reads to EOF or consumes the first representable byte beyond maxBytes. */
 public func readToEnd(maxBytes!: Int64, from!: Reader): Array<Byte> {
     if (maxBytes < 0) { throw IllegalArgumentException("Negative limit") }
     let out = ByteBuffer()
-    /* Room for one probe byte past the limit, without overflowing Int64. */
+    /* Each request stays within the remaining allowance plus one probe byte. */
     let chunk = Array<Byte>(8192, repeat: 0)
     while (true) {
         let remaining = maxBytes - out.length
-        let want = if (remaining >= chunk.size) { chunk.size } else { remaining + 1 }
+        let want = boundedReadToEndSize(out.length, remaining, chunk.size)
+        if (want == 0) {
+            throw IOException(IOErrorKind.LimitExceeded, "Read progress cannot be represented",
+                transferred: out.length)
+        }
         /* A shared descriptor, so the reader writes into the work buffer. */
         let target = chunk.slice(0, want)
         let count = try {
             from.read(target)
         } catch (e: IOException) {
-            throw IOException(e.kind, "", transferred: out.length + e.transferred, causes: [e])
+            requireToolPrefix(e.transferred, want, "Reader")
+            throw IOException(e.kind, out.length + e.transferred, nativeStatus: e.nativeStatus, causes: [e])
         }
+        requireToolCount(count, want, "Reader")
         if (count == 0) { break }
         if (count > remaining) {
             /*
@@ -75,54 +92,169 @@ public func readToEnd(maxBytes!: Int64, from!: Reader): Array<Byte> {
         }
         out.append(ByteView(chunk).slice(0, count))
     }
-    out.toArray()
+    out.takeArray()
 }
 
-/*
- * Copies until the source ends. `buffer` is the only working memory; bytes read
- * but not accepted on failure are preserved in the exception, including a
- * partial prefix reported by a failing source read.
- */
+/* The default workspace is privately owned and can be moved into a failure. */
+public func copy(from: Reader, to: Writer): Int64 {
+    copyUsing(Array<Byte>(8192, repeat: 0), from, to, false, 0)
+}
+
 public func copy(buffer!: Array<Byte>, from!: Reader, to!: Writer): Int64 {
     if (buffer.size == 0) { throw IllegalArgumentException("Copy buffer must not be empty") }
-    let pending = ByteBuffer()
-    var total: Int64 = 0
+    copyUsing(buffer, from, to, true, 0)
+}
+
+private func copyUsing(buffer: Array<Byte>, from: Reader, to: Writer, callerOwned: Bool, copied: Int64): Int64 {
+    var total = copied
     while (true) {
-        let count = try {
-            from.read(buffer)
-        } catch (e: IOException) {
-            /*
-             * The reader may have produced a valid prefix before failing. Those
-             * bytes belong to `pending`; copy does not write them itself.
-             */
-            pending.clear()
-            if (e.transferred > 0 && e.transferred <= buffer.size) {
-                pending.append(ByteView(buffer).slice(0, e.transferred))
-            }
-            throw CopyException(e.kind, "", readBytes: total + e.transferred, writtenBytes: total,
-                pending: pending.view(), causes: [e])
+        let room = Int64.Max - total
+        if (room == 0) {
+            throw CopyException(IOErrorKind.LimitExceeded, "Copy progress cannot be represented",
+                readBytes: total, writtenBytes: total, pending: ByteView.empty)
         }
-        if (count == 0) { break }
+        let target = if (buffer.size <= room) { buffer } else { buffer.slice(0, room) }
+        let count = try {
+            from.read(target)
+        } catch (error: IOException) {
+            requireToolPrefix(error.transferred, target.size, "Reader")
+            throw CopyException(error.kind, "", readBytes: total + error.transferred, writtenBytes: total,
+                pending: copyPendingView(buffer, 0, error.transferred, callerOwned), causes: [error])
+        }
+        requireToolCount(count, target.size, "Reader")
+        if (count == 0) { return total }
         var offset: Int64 = 0
         while (offset < count) {
             let accepted = try {
                 to.write(ByteView(buffer).slice(offset, count - offset))
-            } catch (e: IOException) {
-                pending.clear()
-                let produced = offset + e.transferred
-                if (produced < count) { pending.append(ByteView(buffer).slice(produced, count - produced)) }
-                throw CopyException(e.kind, "", readBytes: total + count, writtenBytes: total + produced,
-                    pending: pending.view(), causes: [e])
+            } catch (error: IOException) {
+                requireToolPrefix(error.transferred, count - offset, "Writer")
+                let produced = offset + error.transferred
+                throw CopyException(error.kind, "", readBytes: total + count, writtenBytes: total + produced,
+                    pending: copyPendingView(buffer, produced, count, callerOwned), causes: [error])
             }
+            requireToolCount(accepted, count - offset, "Writer")
             if (accepted == 0) {
-                pending.clear()
-                pending.append(ByteView(buffer).slice(offset, count - offset))
                 throw CopyException(IOErrorKind.WriteZero, "", readBytes: total + count,
-                    writtenBytes: total + offset, pending: pending.view(), causes: [])
+                    writtenBytes: total + offset, pending: copyPendingView(buffer, offset, count, callerOwned))
             }
             offset += accepted
         }
         total += count
     }
     total
+}
+
+public func remaining<R>(from: R): Int64 where R <: Reader & Seekable & Sized {
+    let length = from.length
+    let position = from.position
+    if (length > position) { length - position } else { 0 }
+}
+
+/* A cost witness only: pin both live arrays and compare the address of the
+ * first byte. No invalidated ByteView is read or made part of the contract. */
+@When[test]
+private func requireTransferredBacking(before: Array<Byte>, after: Array<Byte>, offset: Int64): Unit {
+    let same = unsafe {
+        let source = acquireArrayRawData(before)
+        try {
+            let result = acquireArrayRawData(after)
+            try { result.pointer.toUIntNative() == source.pointer.toUIntNative() + UIntNative(offset) }
+            finally { releaseArrayRawData(result) }
+        } finally { releaseArrayRawData(source) }
+    }
+    if (!same) { throw IllegalStateException("takeBytes copied a contiguous range") }
+}
+
+@When[test]
+@Test
+func memoryStreamTransfersSpareBackingWithoutCopy(): Unit {
+    let stream = MemoryStream(capacity: 8)
+    stream.write(ByteView("ab"))
+    stream.seek(SeekFrom.Begin(1))
+    let before = stream.takeBytesBackingForTest()
+    let after = stream.takeBytes()
+    requireTransferredBacking(before, after, 0)
+    if (after.size != 2 || stream.capacity != 0 || stream.length != 0 || stream.position != 0) {
+        throw IllegalStateException("takeBytes did not transfer the full logical content and reset the stream")
+    }
+    stream.write(ByteView("XY"))
+    if (after[0] != 0x61 || after[1] != 0x62) {
+        throw IllegalStateException("Reusing the stream changed the transferred bytes")
+    }
+}
+
+@When[test]
+private func checkQueueTransferBacking(source: String, removed: Int64, expected: String): Unit {
+    let queue = ByteQueue(capacity: 6)
+    queue.write(ByteView(source))
+    queue.consume(removed)
+    let before = queue.takeBytesBackingForTest()
+    let after = queue.takeBytes()
+    requireTransferredBacking(before, after, removed)
+    if (after.size != ByteView(expected).size || queue.size != 0 || queue.capacity != 0) {
+        throw IllegalStateException("takeBytes retained the queue's capacity or exposed unused bytes")
+    }
+    queue.write(ByteView("XXXXXX"))
+    let expect = ByteView(expected)
+    for (i in 0..after.size) {
+        if (after[i] != expect[i]) { throw IllegalStateException("takeBytes did not preserve FIFO content") }
+    }
+}
+
+@When[test]
+@Test
+func byteQueueTransfersEveryContiguousLayoutWithoutCopy(): Unit {
+    checkQueueTransferBacking("ab", 0, "ab")
+    checkQueueTransferBacking("abcdef", 0, "abcdef")
+    checkQueueTransferBacking("xyab", 2, "ab")
+    checkQueueTransferBacking("wxyzab", 4, "ab")
+}
+
+@When[test]
+private class FinalCopyReader <: Reader {
+    var reads: Int64 = 0
+
+    public func read(destination: Array<Byte>): Int64 {
+        if (reads >= 2 || destination.size != 2 - reads) {
+            throw IllegalStateException("Copy read outside the remaining representable progress")
+        }
+        destination[0] = if (reads == 0) { 0x61 } else { 0x62 }
+        reads++
+        1
+    }
+}
+
+@When[test]
+@Test
+func syncCopyStopsAtRepresentableProgress(): Unit {
+    let from = FinalCopyReader()
+    let to = MemoryStream()
+    let scratch = Array<Byte>(3, repeat: 0x58)
+    try {
+        copyUsing(scratch, from, to, true, Int64.Max - 2)
+    } catch (error: CopyException) {
+        if (error.kind != IOErrorKind.LimitExceeded || error.readBytes != Int64.Max ||
+            error.writtenBytes != Int64.Max || error.transferred != Int64.Max || error.pending.size != 0) {
+            throw error
+        }
+        let delivered = to.toArray()
+        if (from.reads != 2 || delivered.size != 2 || delivered[0] != 0x61 || delivered[1] != 0x62 ||
+            scratch[1] != 0x58 || scratch[2] != 0x58) {
+            throw IllegalStateException("Copy changed the final two bytes or probed after using the last byte of progress")
+        }
+        return
+    }
+    throw IllegalStateException("Copy succeeded without room for an EOF probe")
+}
+
+@When[test]
+@Test
+func syncReadToEndOnlyProbesWithinRepresentableProgress(): Unit {
+    if (boundedReadToEndSize(Int64.Max - 2, 1, 8) != 2 ||
+        boundedReadToEndSize(Int64.Max - 2, 2, 8) != 2 ||
+        boundedReadToEndSize(Int64.Max - 1, 0, 8) != 1 ||
+        boundedReadToEndSize(Int64.Max, 0, 8) != 0) {
+        throw IllegalStateException("readToEnd lost a representable probe or requested an unrepresentable prefix")
+    }
 }

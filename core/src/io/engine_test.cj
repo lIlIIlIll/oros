@@ -5,7 +5,7 @@ import oros.bytes.ByteView
 @When[test]
 import oros.concurrent.*
 @When[test]
-import oros.time.SystemClock
+import oros.time.{Clock, ClockDomain, MonotonicInstant, SystemClock, WakeToken}
 @When[test]
 import std.sync.Monitor
 @When[test]
@@ -135,7 +135,7 @@ func streamViewRefusalLeavesBindingInCallerOwnership(): Unit {
     let capabilities = terminalSequenceCapabilities()
     let original = IllegalStateException("stream view preparation refused")
     try {
-        engine.failNextStreamViewForTest(original)
+        engine.failNextViewForTest(original)
         var observed = false
         try { engine.bindStream(binding, capabilities) }
         catch (error: Exception) { observed = refEq(original, error) }
@@ -152,6 +152,24 @@ func streamViewRefusalLeavesBindingInCallerOwnership(): Unit {
     } finally { engine.shutdown() }
 }
 
+
+@When[test]
+@Test
+func fileViewRefusalLeavesBindingInCallerOwnership(): Unit {
+    let engine = ProviderEngine(EngineLimits(4096, 1, 1), SystemClock())
+    let binding = TerminalSequenceTestBinding()
+    let original = IllegalStateException("file view preparation refused")
+    try {
+        engine.failNextViewForTest(original)
+        let error = @AssertThrows[IllegalStateException](engine.bindFile(binding, fileCapabilitiesForAdmissionDispatch()))
+        @Assert(refEq(error, original))
+        @Assert(binding.attachCount, 0)
+        let file = engine.bindFile(binding, fileCapabilitiesForAdmissionDispatch())
+        spawnScoped { file.direct.close() }.await()
+        @Assert(binding.closeCount, 1)
+        @Assert(binding.shutdownCount, 1)
+    } finally { engine.shutdown() }
+}
 
 @When[test]
 private func terminalRegistrationErrorForTest(): OutOfMemoryError {
@@ -173,7 +191,9 @@ func terminalCloseSettlesAfterScopeRegistrationError(): Unit {
     let preserved = spawnScoped {
         engine.failNextScopeRegistrationForTest(expected)
         try {
-            views.async.close().await()
+            let op = views.async.close()
+            @Assert(op.isCompleted && views.direct.isClosed())
+            op.await()
             false
         } catch (error: Error) {
             refEq(error, expected)
@@ -185,6 +205,65 @@ func terminalCloseSettlesAfterScopeRegistrationError(): Unit {
     if (!preserved || !views.direct.isClosed() || !binding.closeForbidsDrain ||
         binding.closeCount != 1 || binding.shutdownCount != 1) {
         throw IllegalStateException("Scope registration Error stranded terminal cleanup")
+    }
+}
+
+@When[test]
+private class TerminalReadClock <: Clock {
+    let initial = SystemClock().now()
+    var onRead: () -> Unit = { => () }
+    var reads = 0
+    public func now(): MonotonicInstant { reads++; onRead(); initial }
+    public func scheduleWake(at: MonotonicInstant, onDue: () -> Unit): WakeToken {
+        throw IllegalStateException("Unexpected timer registration")
+    }
+}
+
+@When[test]
+@Test
+func terminalClockFailureRetiresBeforeObservation(): Unit {
+    let original = IllegalArgumentException("clock read failed")
+    let memory = terminalRegistrationErrorForTest()
+    for (direct in [false, true]) {
+        let clock = TerminalReadClock()
+        let engine = ProviderEngine(EngineLimits(4096, 1, 1), clock)
+        let binding = TerminalSequenceTestBinding()
+        let file = engine.bindFile(binding, fileCapabilitiesForAdmissionDispatch())
+        let options = IOOptions(deadline: Some(clock.initial))
+        let initialized = clock.reads
+        try {
+            spawnScoped {
+                clock.onRead = { =>
+                    // Re-entry while now() is running must already see the terminal intent.
+                    let closed = @AssertThrows[IOException](file.direct.length())
+                    @Assert(closed.kind, IOErrorKind.Closed)
+                    if (direct) { throw memory }
+                    throw original
+                }
+                let foreignDue = MonotonicInstant(clock.initial.toMonoTime(), domain: ClockDomain())
+                @AssertThrows[IllegalArgumentException](file.async.close(options: IOOptions(deadline: Some(foreignDue))))
+                @Assert(clock.reads, initialized)
+                @Assert(!file.direct.isClosed())
+                if (direct) {
+                    let error = @AssertThrows[Error](file.direct.close(options: options))
+                    @Assert(refEq(error, memory))
+                } else {
+                    let op = file.async.close(options: options)
+                    for (_ in 0..2) {
+                        let error = @AssertThrows[Exception](op.await())
+                        @Assert(refEq(error, original))
+                    }
+                }
+                @Assert(file.direct.isClosed())
+                file.direct.close(options: options)
+                file.async.abort().await()
+                @Assert(clock.reads, initialized + 1)
+                @Assert(binding.dataInvokeCount, 0)
+                @Assert(binding.closeForbidsDrain)
+                @Assert(binding.closeCount, 1)
+                @Assert(binding.shutdownCount, 1)
+            }.await()
+        } finally { engine.shutdown() }
     }
 }
 
@@ -269,8 +348,8 @@ class AuthorityBoundaryTestAdapter <: AttachedProvider {
 
 @When[test]
 class AuthorityBoundaryTestAuthority <: RequestAuthority {
-    public func install(initialStop: Int32): Unit {}
-    public func offerStop(kind: Int32): Bool { true }
+    public func install(initialStop: Option<IOErrorKind>): Unit {}
+    public func offerStop(kind: IOErrorKind): Bool { true }
 }
 
 @When[test]
@@ -614,6 +693,18 @@ class TerminalDetachTestWindow {
     }
 
     func waitForDetach(): Unit { synchronized(gate) { while (!detaching) { gate.wait() } } }
+    func waitForDetachWithin(timeout: Duration): Bool {
+        let clock = SystemClock()
+        let end = clock.now() + timeout
+        synchronized(gate) {
+            while (!detaching) {
+                let left = end - clock.now()
+                if (left <= Duration.Zero) { return false }
+                gate.wait(timeout: left)
+            }
+            true
+        }
+    }
     func release(): Unit { synchronized(gate) { released = true; gate.notifyAll() } }
 }
 
@@ -817,7 +908,7 @@ class TerminalContextTestBinding <: ProviderBinding {
     private var closeSuspendableValue = false
     private var closeDirectionIsControl = false
     private var closeStopViewUsableValue = false
-    private var closeStopKindValue: Option<Int32> = None
+    private var closeStopKindValue: Option<IOErrorKind> = None
     private var closeForbidsDrainValue = false
     private var closes: Int64 = 0
     private var shutdowns: Int64 = 0
@@ -870,7 +961,7 @@ class TerminalContextTestBinding <: ProviderBinding {
     prop closeSuspendable: Bool { get() { synchronized(gate) { closeSuspendableValue } } }
     prop closeControlDirection: Bool { get() { synchronized(gate) { closeDirectionIsControl } } }
     prop closeStopViewUsable: Bool { get() { synchronized(gate) { closeStopViewUsableValue } } }
-    prop closeStopKind: Option<Int32> { get() { synchronized(gate) { closeStopKindValue } } }
+    prop closeStopKind: Option<IOErrorKind> { get() { synchronized(gate) { closeStopKindValue } } }
     prop closeForbidsDrain: Bool { get() { synchronized(gate) { closeForbidsDrainValue } } }
     prop shutdownCount: Int64 { get() { synchronized(gate) { shutdowns } } }
 }
@@ -965,3 +1056,511 @@ func preCancelledCloseStillCarriesItsLatchedStop(): Unit {
     }
 }
 
+@When[test]
+@Test
+func nestedCloseObservesStopBeforeDeliveryReachesParent(): Unit {
+    let clock = SystemClock()
+    let engine = ProviderEngine(EngineLimits(4096, 1, 1), clock)
+    let binding = TerminalContextTestBinding()
+    let file = engine.bindFile(binding, fileCapabilitiesForAdmissionDispatch())
+    try {
+        spawnScoped {
+            let outer = CompositeCall(clock, IOOptions(), closing: true)
+            let middle = CompositeCall(clock, outer.options, closing: true)
+            let window = TerminalDetachTestWindow()
+            let first = outer.register({ => window.hold() })
+            middle.attach(TaskScope.current().getOrThrow())
+            let delivery = spawn { outer.stop(IOErrorKind.Cancelled.statusCode) }
+            try {
+                window.waitForDetach()
+                let cancelled = try { file.direct.close(options: middle.options); false }
+                    catch (error: IOException) { error.kind == IOErrorKind.Cancelled && error.transferred == 0 }
+                if (!cancelled || !binding.closeForbidsDrain || binding.closeCount != 1 ||
+                    binding.shutdownCount != 1) {
+                    throw IllegalStateException("A delayed ancestor notification allowed a leaf to drain")
+                }
+            } finally {
+                window.release()
+                delivery.get()
+                middle.detachSignals()
+                middle.retire()
+                outer.unregister(first)
+            }
+        }.await()
+    } finally { engine.shutdown() }
+}
+
+@When[test]
+private class HostThrowingWake <: WakeToken {
+    private let armed: WakeToken
+    private let afterQuiet: () -> Unit
+    init(armed: WakeToken, afterQuiet: () -> Unit) { this.armed = armed; this.afterQuiet = afterQuiet }
+    public func cancelWake(): Unit { armed.cancelWake(); afterQuiet() }
+}
+
+@When[test]
+private class HostRetirementClock <: Clock {
+    private let source = SystemClock()
+    private let gate = Monitor()
+    private var retired: Int64 = 0
+    var onQuiet: () -> Unit
+    var onRead: () -> Unit = { => () }
+    init(fail: () -> Unit) { this.onQuiet = fail }
+    public func now(): MonotonicInstant { onRead(); source.now() }
+    public func scheduleWake(at: MonotonicInstant, onDue: () -> Unit): WakeToken {
+        HostThrowingWake(source.scheduleWake(at, onDue), { => synchronized(gate) { retired++ }; onQuiet() })
+    }
+    prop quietCount: Int64 { get() { synchronized(gate) { retired } } }
+}
+
+@When[test]
+private class TerminalHandleWindow {
+    private let gate = Monitor()
+    private var op: ?Operation<Unit> = None
+    func put(handle: Operation<Unit>): Unit { synchronized(gate) { op = Some(handle); gate.notifyAll() } }
+    func take(): Operation<Unit> {
+        synchronized(gate) { while (op.isNone()) { gate.wait() }; op.getOrThrow() }
+    }
+}
+
+@When[test]
+@Test
+func terminalWakeFailureSealsOnlyAfterRealRelease(): Unit {
+    let cleanup = terminalRegistrationErrorForTest()
+    let prior = IllegalArgumentException("provider release failed first")
+    for (failed in [false, true]) {
+        let clock = HostRetirementClock({ => throw cleanup })
+        let engine = ProviderEngine(EngineLimits(4096, 1, 1), clock)
+        let detach = TerminalDetachTestWindow()
+        let record = if (failed) { Completion(0, raised: Some(prior)) } else { Completion(0) }
+        let binding = TerminalSequenceTestBinding(beforeShutdown: { => detach.hold() }, closeResult: record)
+        let file = engine.bindFile(binding, fileCapabilitiesForAdmissionDispatch())
+        let handles = TerminalHandleWindow()
+        let owner = spawnScoped {
+            handles.put(file.async.close(options: IOOptions(deadline: Some(clock.now() + Duration.hour))))
+            // Drop the handle: the scope, not an explicit await, owns retirement.
+        }
+        let exit = spawn { owner.await(); (handles.take().isCompleted, binding.shutdownCount) }
+        try {
+            let old = handles.take()
+            detach.waitForDetach()
+            let join = try {
+                @Assert(clock.quietCount, 1)
+                @Assert(!old.isCompleted && !file.direct.isClosed())
+                // Detached is held. The dropped handle must keep the actual scope join pending.
+                @AssertThrows[TimeoutException](exit.get(Duration.millisecond * 25))
+                let busy = @AssertThrows[IOException](engine.bindFile(TerminalSequenceTestBinding(), fileCapabilitiesForAdmissionDispatch()))
+                @Assert(busy.kind, IOErrorKind.Busy)
+                spawnScoped { file.async.abort() }.await()
+            } finally { detach.release() }
+            let (published, released) = exit.get()
+            @Assert(published && released == 1)
+            for (op in [old, join]) {
+                @Assert(op.isCompleted)
+                if (failed) {
+                    let error = @AssertThrows[Exception](op.await())
+                    @Assert(refEq(error, prior))
+                } else {
+                    let error = @AssertThrows[Error](op.await())
+                    @Assert(refEq(error, cleanup))
+                }
+            }
+            @Assert(file.direct.isClosed() && binding.closeCount == 1 && binding.shutdownCount == 1)
+            let next = engine.bindFile(TerminalSequenceTestBinding(), fileCapabilitiesForAdmissionDispatch())
+            spawnScoped { next.direct.close() }.await()
+        } finally { detach.release(); engine.shutdown() }
+    }
+}
+
+@When[test]
+@Test
+func delegatedWakeFailureWaitsForAuthorityAndReturnsScope(): Unit {
+    let original = IllegalStateException("alarm retired then reported failure")
+    let clock = HostRetirementClock({ => throw original })
+    let engine = ProviderEngine(EngineLimits(8192, 1, 2), clock)
+    let binding = AuthorityBoundaryTestBinding()
+    let stream = engine.bindStream(binding, terminalSequenceCapabilities())
+    let other = engine.bindFile(TerminalSequenceTestBinding(), fileCapabilitiesForAdmissionDispatch())
+    let handles = AuthorityBoundaryTestWindow()
+    clock.onQuiet = { =>
+        @Assert(TaskScope.current().isSome())
+        @AssertThrows[IllegalStateException](handles.waitForFirstOperation().await())
+        @AssertThrows[IllegalStateException](engine.shutdown())
+        throw original
+    }
+    try {
+        let owner = spawnScoped {
+            let op = stream.async.writer.getOrThrow().write(ByteView("a"),
+                options: IOOptions(deadline: Some(clock.now() + Duration.hour)))
+            handles.setFirstOperation(op)
+            let error = @AssertThrows[Exception](op.await())
+            @Assert(refEq(error, original))
+        }
+        let op = handles.waitForFirstOperation()
+        spawnScoped { binding.publishFirst() }.await()
+        @Assert(clock.quietCount, 1)
+        @Assert(!op.isCompleted)
+        spawnScoped {
+            let busy = @AssertThrows[IOException](other.direct.length())
+            @Assert(busy.kind, IOErrorKind.Busy)
+        }.await()
+        binding.retireFirst()
+        owner.await()
+        let repeated = @AssertThrows[Exception](op.await())
+        @Assert(refEq(repeated, original))
+        @Assert(spawnScoped { other.direct.length() }.await(), 0)
+    } finally { engine.shutdown() }
+}
+
+@When[test]
+@Test
+func registeredTerminalClockRejectsSelfWaitButAllowsIndependentJoin(): Unit {
+    let original = IllegalArgumentException("clock refused the first close")
+    let clock = TerminalReadClock()
+    let engine = ProviderEngine(EngineLimits(8192, 2, 2), clock)
+    let binding = TerminalContextTestBinding()
+    let file = engine.bindFile(binding, fileCapabilitiesForAdmissionDispatch())
+    let sibling = engine.bindFile(TerminalSequenceTestBinding(), fileCapabilitiesForAdmissionDispatch())
+    let reading = TerminalDetachTestWindow()
+    let handles = TerminalHandleWindow()
+    try {
+        clock.onRead = { =>
+            @Assert(TaskScope.current().isSome())
+            let saved = handles.take()
+            @Assert(refEq(saved, file.async.close())) // joining without waiting is safe
+            @AssertThrows[IllegalStateException](saved.await())
+            @AssertThrows[IllegalStateException](file.direct.close())
+            @AssertThrows[IllegalStateException](engine.shutdown())
+            reading.hold()
+            throw original
+        }
+        let owner = spawnScoped {
+            let op = file.async.close(options: IOOptions(deadline: Some(clock.initial)))
+            handles.put(op)
+            let error = @AssertThrows[Exception](op.await())
+            @Assert(refEq(error, original))
+        }
+        let op = handles.take()
+        reading.waitForDetach()
+        let abort = try {
+            let joined = spawnScoped { file.async.close() }.await()
+            @Assert(refEq(op, joined) && !op.isCompleted && !file.direct.isClosed())
+            @Assert(spawnScoped { sibling.direct.length() }.await(), 0)
+            let upgrade = spawnScoped { file.async.abort() }.await()
+            @Assert(!upgrade.isCompleted)
+            upgrade
+        } finally { reading.release() }
+        owner.await()
+        for (handle in [op, abort]) {
+            let error = @AssertThrows[Exception](handle.await())
+            @Assert(refEq(error, original))
+        }
+        @Assert(binding.closeStopKind.getOrThrow(), IOErrorKind.Cancelled)
+        @Assert(binding.closeForbidsDrain && binding.closeCount == 1 && binding.shutdownCount == 1)
+        @Assert(file.direct.isClosed())
+    } finally { reading.release(); engine.shutdown() }
+}
+
+@When[test]
+private class ScopedPublication <: ProviderBinding {
+    private let binding: ProviderBinding
+    init(binding: ProviderBinding) { this.binding = binding }
+    public func attach(host: ProviderHost): AttachedProvider { ScopedPublicationAdapter(binding.attach(host)) }
+}
+
+@When[test]
+private class ScopedPublicationAdapter <: AttachedProvider {
+    private let original: AttachedProvider
+    init(original: AttachedProvider) { this.original = original }
+    public func invoke(request: AdmittedRequest): Unit { spawnScoped { original.invoke(request) }.await() }
+    public func shutdown(): Unit { original.shutdown() }
+}
+
+@When[test]
+@Test
+func terminalCancelWakeRejectsSavedWaitAndReportsProgramOverIO(): Unit {
+    let original = terminalRegistrationErrorForTest()
+    let clock = HostRetirementClock({ => throw original })
+    let engine = ProviderEngine(EngineLimits(8192, 2, 2), clock)
+    let provider = TerminalSequenceTestBinding(closeResult: Completion(5)) // the native EIO record shape
+    let file = engine.bindFile(ScopedPublication(provider), fileCapabilitiesForAdmissionDispatch())
+    let other = engine.bindFile(TerminalSequenceTestBinding(), fileCapabilitiesForAdmissionDispatch())
+    let saved = TerminalHandleWindow()
+    try {
+        let settled = spawnScoped { other.async.length() }.await()
+        clock.onQuiet = { =>
+            // This publisher really has a scope: a refusal cannot be a missing-scope fallback.
+            @Assert(TaskScope.current().isSome())
+            let op = saved.take()
+            @Assert(refEq(op, file.async.close()))
+            @AssertThrows[IllegalStateException](op.await())
+            @AssertThrows[IllegalStateException](file.async.abort().await())
+            @AssertThrows[IllegalStateException](file.direct.close())
+            @AssertThrows[IllegalStateException](file.direct.abort())
+            @AssertThrows[IllegalStateException](engine.shutdown())
+            @Assert(settled.await(), 0)
+            @Assert(other.direct.length(), 0)
+            throw original
+        }
+        spawnScoped {
+            let op = file.async.close(options: IOOptions(deadline: Some(clock.now() + Duration.hour)))
+            saved.put(op)
+            let failure = @AssertThrows[Error](op.await())
+            @Assert(refEq(failure, original))
+        }.await()
+        let replay = @AssertThrows[Error](saved.take().await())
+        @Assert(refEq(replay, original))
+        @Assert(file.direct.isClosed() && provider.closeCount == 1 && provider.shutdownCount == 1 && clock.quietCount == 1)
+    } finally { engine.shutdown() }
+}
+
+@When[test]
+private func checkTerminalWakeIO(op: Operation<Unit>, stopped: Bool, native: Int32, cleanup: IOException): Unit {
+    let top = @AssertThrows[IOException](op.await())
+    let expected = if (stopped) { IOErrorKind.Cancelled } else if (native != 0) { IOErrorKind.Other } else { cleanup.kind }
+    let status = if (stopped) { 0i32 } else if (native != 0) { native } else { cleanup.nativeStatus }
+    @Assert(top.kind == expected && top.transferred == 0 && top.nativeStatus == status)
+    let causes = top.causes
+    let before: Int64 = if (stopped) { 1 } else { 0 }
+    let count: Int64 = if (native != 0) { 1 } else { 0 }
+    @Assert(causes.size, before + count + 1)
+    if (stopped) {
+        let stop = (causes[0] as IOException).getOrThrow()
+        @Assert(stop.kind == IOErrorKind.Cancelled && stop.transferred == 0)
+    }
+    if (native != 0) {
+        let release = (causes[before] as IOException).getOrThrow()
+        @Assert(release.kind == IOErrorKind.Other && release.nativeStatus == native && release.transferred == 0)
+    }
+    @Assert(refEq(causes[before + count], cleanup) && cleanup.transferred == 7)
+    let again = @AssertThrows[IOException](op.await())
+    @Assert(refEq(top, again))
+}
+
+@When[test]
+@Test
+func terminalWakeIOKeepsStopReleaseAndChildProgressInOrder(): Unit {
+    let cleanup = IOException(IOErrorKind.InvalidData, 7, nativeStatus: 74)
+    for (native in [0i32, 5i32]) {
+        for (stopped in [false, true]) {
+            let clock = HostRetirementClock({ => throw cleanup })
+            let engine = ProviderEngine(EngineLimits(4096, 1, 1), clock)
+            let detach = TerminalDetachTestWindow()
+            let binding = TerminalSequenceTestBinding(beforeShutdown: { => detach.hold() }, closeResult: Completion(native))
+            let file = engine.bindFile(binding, fileCapabilitiesForAdmissionDispatch())
+            let saved = TerminalHandleWindow()
+            let cancel = CancellationSource()
+            if (stopped) { cancel.cancel() }
+            try {
+                let owner = spawnScoped {
+                    let op = file.async.close(options: IOOptions(token: cancel.token, deadline: Some(clock.now() + Duration.hour)))
+                    saved.put(op)
+                    checkTerminalWakeIO(op, stopped, native, cleanup)
+                }
+                detach.waitForDetach()
+                let abort = try {
+                    @Assert(!saved.take().isCompleted && !file.direct.isClosed())
+                    spawnScoped { file.async.abort() }.await()
+                } finally { detach.release() }
+                owner.await()
+                checkTerminalWakeIO(abort, false, native, cleanup)
+                @Assert(file.direct.isClosed() && binding.closeCount == 1 && binding.shutdownCount == 1 && clock.quietCount == 1)
+            } finally { detach.release(); engine.shutdown() }
+        }
+    }
+}
+@When[test]
+private class TerminalStopReadBinding <: ProviderBinding & AttachedProvider {
+    private let gate = Monitor()
+    private var host: ?ProviderHost = None
+    private var byteReady = false
+    private var stopped = false
+    private var closes: Int64 = 0
+    private var releases: Int64 = 0
+
+    public func attach(port: ProviderHost): AttachedProvider { host = Some(port); this }
+    func deliverByte(): Unit { synchronized(gate) { byteReady = true; gate.notifyAll() } }
+    prop closeCount: Int64 { get() { synchronized(gate) { closes } } }
+    prop releaseCount: Int64 { get() { synchronized(gate) { releases } } }
+
+    public func invoke(request: AdmittedRequest): Unit {
+        let port = host.getOrThrow()
+        match (request.request) {
+            case ReadSeq(into, _) =>
+                let watch = request.context.stop.register({ => synchronized(gate) { stopped = true; gate.notifyAll() } })
+                spawn {
+                    let supply = synchronized(gate) {
+                        while (!byteReady && !stopped) { gate.wait() }
+                        byteReady && !stopped
+                    }
+                    request.context.stop.unregister(watch)
+                    let record = if (supply) {
+                        into[0] = 0x71
+                        Completion(0, transferred: 1, value: 1)
+                    } else { Completion(request.context.stop.state().kind.getOrThrow().statusCode) }
+                    port.publish(request.admission, port.decideBeforeDelegation(request.admission, record), true)
+                }
+                ()
+            case Close =>
+                synchronized(gate) { closes++ }
+                port.publish(request.admission, Completion(0), true)
+            case _ => throw IllegalStateException("Unexpected request to a parked file reader")
+        }
+    }
+
+    public func shutdown(): Unit { synchronized(gate) { releases++ } }
+}
+
+@When[test]
+@Test
+func terminalClockRejectsItsStopDependentReadButWaitsForSiblingRead(): Unit {
+    let clock = TerminalReadClock()
+    let engine = ProviderEngine(EngineLimits(8192, 2, 2), clock)
+    let first = TerminalStopReadBinding()
+    let second = TerminalStopReadBinding()
+    let file = engine.bindFile(first, fileCapabilitiesForAdmissionDispatch())
+    let sibling = engine.bindFile(second, fileCapabilitiesForAdmissionDispatch())
+    let a = AuthorityBoundaryTestWindow()
+    let b = AuthorityBoundaryTestWindow()
+    let window = TerminalDetachTestWindow()
+    let untouched: Array<Byte> = [0x58]
+    let body: Array<Byte> = [0x59]
+    try {
+        let stopped = spawnScoped {
+            let op = file.async.read(untouched)
+            a.setFirstOperation(op)
+            let error = @AssertThrows[IOException](op.await())
+            @Assert(error.kind == IOErrorKind.Closed && error.transferred == 0)
+        }
+        let independent = spawnScoped {
+            let op = sibling.async.read(body)
+            b.setFirstOperation(op)
+            op.await()
+        }
+        let dependent = a.waitForFirstOperation()
+        let other = b.waitForFirstOperation()
+        clock.onRead = { =>
+            @Assert(!dependent.isCompleted && !other.isCompleted && TaskScope.current().isSome())
+            let denied = @AssertThrows[IllegalStateException](dependent.await())
+            @Assert(denied.message, "A callback cannot wait for its own retirement")
+            window.hold()
+            @Assert(other.await(), 1)
+        }
+        let closing = spawn {
+            spawnScoped {
+                let error = @AssertThrows[IOException](file.direct.close(options: IOOptions(deadline: Some(clock.initial))))
+                @Assert(error.kind == IOErrorKind.TimedOut && error.transferred == 0)
+            }.await()
+        }
+        try {
+            @Assert(window.waitForDetachWithin(Duration.second * 2))
+            window.release()
+            @AssertThrows[TimeoutException](closing.get(Duration.millisecond * 25))
+            @Assert(!dependent.isCompleted && !other.isCompleted && untouched[0] == 0x58 && body[0] == 0x59)
+            second.deliverByte()
+            closing.get(Duration.second * 2)
+            @Assert(independent.await(), 1)
+            stopped.await()
+            @Assert(untouched[0] == 0x58 && body[0] == 0x71 && file.direct.isClosed() && !sibling.direct.isClosed())
+            @Assert(first.releaseCount == 1 && second.releaseCount == 0)
+        } finally { window.release(); first.deliverByte(); second.deliverByte() }
+    } finally { engine.shutdown() }
+}
+
+@When[test]
+@Test
+func terminalClockMayWaitForSameFileAlreadySealedOnAnotherExecution(): Unit {
+    let clock = TerminalReadClock()
+    let engine = ProviderEngine(EngineLimits(4096, 1, 1), clock)
+    let provider = AuthorityBoundaryTestBinding()
+    let file = engine.bindFile(provider, fileCapabilitiesForAdmissionDispatch())
+    let handles = AuthorityBoundaryTestWindow()
+    let entered = TerminalDetachTestWindow()
+    let sealed = TerminalDetachTestWindow()
+    try {
+        let owner = spawnScoped {
+            let op = file.async.write(ByteView("x"))
+            handles.setFirstOperation(op)
+            op.await()
+        }
+        let op = handles.waitForFirstOperation()
+        clock.onRead = { =>
+            entered.hold()
+            @Assert(!op.isCompleted)
+            sealed.hold()
+            @Assert(op.await(), 1)
+        }
+        let close = spawn {
+            spawnScoped {
+                let error = @AssertThrows[IOException](file.direct.close(options: IOOptions(deadline: Some(clock.initial))))
+                @Assert(error.kind == IOErrorKind.TimedOut && error.transferred == 0)
+            }.await()
+        }
+        var published = false
+        try {
+            @Assert(entered.waitForDetachWithin(Duration.second * 2))
+            provider.publishFirst() // the clock is running, but the original operation is still publicly pending
+            published = true
+            entered.release()
+            @Assert(sealed.waitForDetachWithin(Duration.second * 2))
+            sealed.release()
+            @AssertThrows[TimeoutException](close.get(Duration.millisecond * 25))
+            @Assert(!op.isCompleted)
+        } finally {
+            entered.release(); sealed.release()
+            if (!published) { provider.publishFirst() }
+            provider.retireFirst()
+        }
+        @Assert(owner.await(), 1)
+        close.get(Duration.second * 2)
+        @Assert(file.direct.isClosed() && provider.closeCount == 1 && provider.shutdownCount == 1)
+    } finally { entered.release(); sealed.release(); engine.shutdown() }
+}
+
+@When[test]
+@Test
+func terminalClockRefusesUndecidedReadThatLaterSucceedsOnSameFile(): Unit {
+    let clock = HostRetirementClock({ => () })
+    let engine = ProviderEngine(EngineLimits(4096, 1, 1), clock)
+    let provider = TerminalStopReadBinding()
+    let file = engine.bindFile(provider, fileCapabilitiesForAdmissionDispatch())
+    let handles = AuthorityBoundaryTestWindow()
+    let denied = TerminalDetachTestWindow()
+    let body: Array<Byte> = [0x58, 0x59]
+    let due = clock.now() + Duration.hour
+    try {
+        let reader = spawn {
+            spawnScoped {
+                let op = file.async.read(body)
+                handles.setFirstOperation(op)
+                op.await()
+            }.await()
+        }
+        let read = handles.waitForFirstOperation()
+        clock.onRead = { =>
+            @Assert(TaskScope.current().isSome() && !read.isCompleted)
+            @AssertThrows[IllegalStateException](read.await())
+            @Assert(!read.isCompleted && body[0] == 0x58 && body[1] == 0x59)
+            denied.hold()
+            // The independent provider has now published and retired the read.
+            @Assert(read.isCompleted)
+            @Assert(read.await(), 1)
+        }
+        let closing = spawn {
+            spawnScoped { file.direct.close(options: IOOptions(deadline: Some(due))) }.await()
+        }
+        try {
+            @Assert(denied.waitForDetachWithin(Duration.second * 2))
+            @Assert(!read.isCompleted && provider.closeCount == 0 && provider.releaseCount == 0)
+            // Only this signal lets the provider's already running task choose and publish the data result.
+            provider.deliverByte()
+            @Assert(reader.get(Duration.second * 2), 1)
+            @Assert(read.isCompleted && body[0] == 0x71 && body[1] == 0x59)
+            @Assert(!file.direct.isClosed() && provider.closeCount == 0 && provider.releaseCount == 0)
+        } finally { provider.deliverByte(); denied.release() }
+        closing.get(Duration.second * 2) // a normal close, not a stop or the observer's rejection
+        spawnScoped { file.direct.close(); file.direct.abort() }.await()
+        @Assert(read.await(), 1)
+        @Assert(file.direct.isClosed() && provider.closeCount == 1 && provider.releaseCount == 1 && clock.quietCount == 1)
+    } finally { provider.deliverByte(); denied.release(); engine.shutdown() }
+}

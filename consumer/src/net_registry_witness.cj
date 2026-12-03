@@ -229,7 +229,7 @@ func netRegistryStagingRefusal(): Unit {
                     listener.accept(options: IOOptions(deadline: Some(clock.now() + Duration.second)))
                     outcome[0] = 2
                 } catch (failure: IOException) {
-                    outcome[0] = Int64(failure.kind)
+                    outcome[0] = Int64(failure.kind.statusCode)
                     outcome[1] = failure.transferred
                     outcome[2] = Int64(failure.nativeStatus)
                 } finally { decided.open() }
@@ -247,7 +247,7 @@ func netRegistryStagingRefusal(): Unit {
             decided.wait()
             pending.await()
             closer.await()
-            require(outcome[0] == Int64(IOErrorKind.Closed) && outcome[1] == 0 &&
+            require(outcome[0] == Int64(IOErrorKind.Closed.statusCode) && outcome[1] == 0 &&
                 outcome[2] == 125,
                 "the refused staged submit was not Closed(0)/ECANCELED " +
                 "(kind=${outcome[0]} transferred=${outcome[1]} errno=${outcome[2]})")

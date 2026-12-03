@@ -124,7 +124,7 @@ class NetworkObservation {
         synchronized(gate) {
             if (stopCode != 0) { return false }
             if (expired()) {
-                stopCode = IOErrorKind.TimedOut
+                stopCode = IOErrorKind.TimedOut.statusCode
                 gate.notifyAll()
                 return false
             }
@@ -219,9 +219,9 @@ class NetworkStopSources {
 
     func install(token: CancellationToken, at: ?MonotonicInstant, clock: Clock,
         onStop: (Int32) -> Unit): Unit {
-        subscription = Some(token.subscribe({ => onStop(IOErrorKind.Cancelled) }))
+        subscription = Some(token.subscribe({ => onStop(IOErrorKind.Cancelled.statusCode) }))
         match (at) {
-            case Some(due) => wake = Some(clock.scheduleWake(due, { => onStop(IOErrorKind.TimedOut) }))
+            case Some(due) => wake = Some(clock.scheduleWake(due, { => onStop(IOErrorKind.TimedOut.statusCode) }))
             case None => ()
         }
     }
@@ -282,6 +282,7 @@ class NetworkGrant {
     private var retirement: ?RetirementRegistration = None
     private let stopSources = NetworkStopSources()
     private var finished = false
+    var submitted = false
 
     init(opcode: Int32, endpointId: Int64, destination: ?Array<Byte>,
         observation: NetworkObservation) {
@@ -347,14 +348,14 @@ class NetworkGrant {
 
 /* A registered endpoint: monotonic identity plus the native handle. */
 class NetworkEndpoint {
-    let id: Int64
+    var slot: Int64
     let handle: CPointer<Unit>
     /* Requests that reference this endpoint and have not retired yet. */
     var live: Int64 = 0
     var closeRequested = false
 
-    init(id: Int64, handle: CPointer<Unit>) {
-        this.id = id
+    init(slot: Int64, handle: CPointer<Unit>) {
+        this.slot = slot
         this.handle = handle
     }
 }
@@ -381,6 +382,7 @@ public class LinuxNetworkEngine <: TcpDialer {
     private static let DispatcherFaultBackoff: Duration = Duration.millisecond * 5
 
     private let gate = Monitor()
+    private let hint = Array<Byte>(1, repeat: 0)
     private var jobs = HashMap<UIntNative, NetworkGrant>()
     private var endpoints = HashMap<Int64, NetworkEndpoint>()
     private let capacity: Int64
@@ -390,7 +392,8 @@ public class LinuxNetworkEngine <: TcpDialer {
     private let control: LinuxStreamEngine
     private var wakeViews: ?StreamViews = None
     private var dispatcher: ?ScopeTask<Unit> = None
-    private var endpointCount: Int64 = 0
+    // Dense endpoint IDs are reserved at open, never allocated after fencing.
+    private var endpointIds: ?ArrayList<Int64> = Some(ArrayList<Int64>())
     /* Identity 0 is reserved for "no endpoint" (CONNECT). */
     private var nextEndpointId: Int64 = 1
     /* Staged or submitted acquisitions, including grants not yet delivered. */
@@ -403,6 +406,7 @@ public class LinuxNetworkEngine <: TcpDialer {
     /* The first terminal channel failure, kept without translating read errors. */
     private var channelFailure: ?Exception = None
     private var channelFatal: ?Error = None
+    private var channelErrno: Int32 = 0
     /* An Error raised while delivering one record; reported at shutdown. */
     private var dispatcherFatal: ?Error = None
     /* Set once hints cannot be relied on; drain records without reading again. */
@@ -526,7 +530,7 @@ public class LinuxNetworkEngine <: TcpDialer {
          */
         var prepared: Option<PreparedConnection> = Option<PreparedConnection>.None
         try {
-            prepared = Some(prepareConnection(grant, Some(peer)))
+            prepared = Some(prepareConnection(grant))
         } catch (failure: Exception) {
             finishQuietly(grant)
             throw failure
@@ -634,7 +638,7 @@ public class LinuxNetworkEngine <: TcpDialer {
         listening: Bool): (Int64, IPSocketAddress) {
         synchronized(gate) {
             if (stopping) { throw IOException(IOErrorKind.Closed, 0) }
-            if (endpointCount >= capacity - preparing) {
+            if (endpoints.size >= capacity - preparing) {
                 throw IOException(IOErrorKind.Busy, 0,
                     causes: [IOException(IOErrorKind.Busy, "Network endpoint capacity is exhausted")])
             }
@@ -643,7 +647,10 @@ public class LinuxNetworkEngine <: TcpDialer {
                 throw IOException(IOErrorKind.Busy, 0,
                     causes: [IllegalStateException("Endpoint identity exhausted")])
             }
-            endpointCount++
+            let ids = endpointIds.getOrThrow()
+            let slot = ids.size
+            if (ObserveNetworkFences) { checkNetworkStorageForQualification("endpoint") }
+            ids.add(id)
             var created: ?CPointer<Unit> = None
             var registered = false
             try {
@@ -655,7 +662,7 @@ public class LinuxNetworkEngine <: TcpDialer {
                 created = Some(handle)
                 let bound = readNetworkAddress(handle, NetAddressSelector.Local)
                 if (bound.isNone()) { throw IllegalStateException("Endpoint has no local address") }
-                endpoints[id] = NetworkEndpoint(id, handle)
+                endpoints[id] = NetworkEndpoint(slot, handle)
                 registered = true
                 (id, bound.getOrThrow())
             } finally {
@@ -668,7 +675,7 @@ public class LinuxNetworkEngine <: TcpDialer {
                         requestEndpointClose(handle)
                         if (!freeClosedEndpoint(handle)) { recordHardFault(-5) }
                     }
-                    endpointCount--
+                    ids.remove(at: slot)
                     gate.notifyAll()
                 }
             }
@@ -729,11 +736,8 @@ public class LinuxNetworkEngine <: TcpDialer {
             Some(pinEndpoint(endpointId))
         }
         var staged: ?CPointer<Unit> = None
-        /* A one-element array, not a mutable local: the submission action runs
-         * under the observation's monitor, which must not capture a local the
-         * surrounding body also assigns. */
-        let submitted = Array<Bool>(1, repeat: false)
         try {
+            if (ObserveNetworkFences) { checkNetworkStorageForQualification("stage") }
             let request = synchronized(gate) {
                 if (stopping) {
                     throw IOException(IOErrorKind.Closed, 0,
@@ -744,7 +748,7 @@ public class LinuxNetworkEngine <: TcpDialer {
                 if (size > payloadLimit) {
                     throw IOException(IOErrorKind.LimitExceeded, "Datagram exceeds the network payload budget")
                 }
-                if (endpointCount >= capacity - preparing) {
+                if (endpoints.size >= capacity - preparing) {
                     throw IOException(IOErrorKind.Busy, "Network acquisition capacity is exhausted")
                 }
                 let reserved = prepareNetworkRequest(native, opcode, endpointHandle, size)
@@ -765,7 +769,7 @@ public class LinuxNetworkEngine <: TcpDialer {
             /* The registration and the caller's sources belong to the grant, so
              * they outlive this call and are released by its single owner. */
             let retirement: RetirementRegistration = scope.registerRetirement({ =>
-                observation.latchStop(IOErrorKind.Closed)
+                observation.latchStop(IOErrorKind.Closed.statusCode)
             })
             grant.install(retirement)
             grant.installSources(options.token, options.deadline, clock,
@@ -821,7 +825,7 @@ public class LinuxNetworkEngine <: TcpDialer {
                         }
                         checkNetCall(status, "Network request submission was refused")
                     }
-                    submitted[0] = true
+                    grant.submitted = true
                     gate.notifyAll()
                 }
             }, expired: { =>
@@ -830,7 +834,7 @@ public class LinuxNetworkEngine <: TcpDialer {
                     case None => false
                 }
             })
-            if (!ran) { throw IOException(observation.latchedKind(), 0) }
+            if (!ran) { throw IOException(IOErrorKind.fromStatusCode(observation.latchedKind()), 0) }
             if (ObserveNetworkFences) { noteNetworkRequestSubmitted() }
             /*
              * Qualification window: the submission really reached the reactor
@@ -841,10 +845,10 @@ public class LinuxNetworkEngine <: TcpDialer {
             if (ObserveNetworkFences) { holdSubmittedBeforeReturn() }
             grant
         } catch (failure: Exception) {
-            if (!submitted[0]) { withdrawQuietly(grant, staged) }
+            if (!grant.submitted) { withdrawQuietly(grant, staged) }
             throw failure
         } catch (failure: Error) {
-            if (!submitted[0]) { withdrawQuietly(grant, staged) }
+            if (!grant.submitted) { withdrawQuietly(grant, staged) }
             throw failure
         }
     }
@@ -935,7 +939,7 @@ public class LinuxNetworkEngine <: TcpDialer {
      *
      * A failure on any step releases exactly one owner and keeps precedence.
      */
-    private func prepareConnection(grant: NetworkGrant, peer: ?IPSocketAddress): PreparedConnection {
+    private func prepareConnection(grant: NetworkGrant): PreparedConnection {
         let opcode = grant.opcode
         let outcome = grant.observation.awaitDecided()
         var raw = outcome.fd
@@ -954,7 +958,7 @@ public class LinuxNetworkEngine <: TcpDialer {
             let latched = grant.observation.deliveryStop()
             if (latched != 0) {
                 /* Nothing adopted yet: this code is the descriptor's only owner. */
-                let stop = IOException(latched, 0)
+                let stop = IOException(IOErrorKind.fromStatusCode(latched), 0)
                 abandonHandOff(raw, None, preserve: true)
                 raw = -1
                 throw stop
@@ -964,13 +968,10 @@ public class LinuxNetworkEngine <: TcpDialer {
                 case None => throw IOException(IOErrorKind.Other, 0,
                     causes: [IllegalStateException("Decided acquisition recorded no local address")])
             }
-            let remote = match (peer) {
-                case Some(given) => given
-                case None => match (outcome.peer) {
-                    case Some(value) => value
-                    case None => throw IOException(IOErrorKind.Other, 0,
-                        causes: [IllegalStateException("Accepted connection recorded no peer address")])
-                }
+            let remote = match (outcome.peer) {
+                case Some(value) => value
+                case None => throw IOException(IOErrorKind.Other, 0,
+                    causes: [IllegalStateException("Decided connection recorded no peer address")])
             }
             adopted = Some(adoptConnection(raw))
             raw = -1
@@ -982,7 +983,7 @@ public class LinuxNetworkEngine <: TcpDialer {
             if (ObserveHandOffStages) { handOffPark(opcode, NetHandOffStage.AdoptedBeforeCommit) }
             let late = grant.observation.commitDelivery()
             if (late != 0) {
-                let stop = IOException(late, 0)
+                let stop = IOException(IOErrorKind.fromStatusCode(late), 0)
                 abandonHandOff(-1, adopted, preserve: true)
                 adopted = None
                 throw stop
@@ -1067,7 +1068,6 @@ public class LinuxNetworkEngine <: TcpDialer {
     }
 
     private func dispatchLoop(): Unit {
-        let hint = Array<Byte>(1, repeat: 0)
         while (true) {
             latchChannelFailure()
             var drained: Int64 = 0
@@ -1161,11 +1161,11 @@ public class LinuxNetworkEngine <: TcpDialer {
         fallback!: Int32 = 0, broken!: Bool = false): Unit {
         synchronized(gate) {
             if (broken) { hintBroken = true }
-            if (channelFailure.isSome() || channelFatal.isSome()) { return }
+            if (channelFailure.isSome() || channelFatal.isSome() || channelErrno != 0) { return }
             let nativeFault = unsafe { ol_net_take_fault(native) }
             let errno = if (nativeFault < 0) { -nativeFault } else { fallback }
             if (nativeFault < 0 || (raised.isNone() && fatal.isNone() && errno != 0)) {
-                channelFailure = Some(networkChannelFault(errno))
+                channelErrno = errno
                 if (nativeFault < 0) { hintBroken = true }
             } else if (raised.isSome() || fatal.isSome()) {
                 channelFailure = raised
@@ -1228,67 +1228,52 @@ public class LinuxNetworkEngine <: TcpDialer {
                 if (ObserveHandOffStages && found.needsDescriptor()) {
                     handOffPark(found.opcode, NetHandOffStage.SealedBeforeDetach)
                 }
-                var fault: ?IOException = None
-                var local: ?IPSocketAddress = None
-                var peer: ?IPSocketAddress = None
-                var decidedFailure: ?IOException = None
-                try {
-                    /* A record that claims success without a decision is a
-                     * native protocol fault; it is reported, never converted
-                     * into a fabricated result. */
-                    if (status == NetResult.NotDecided) { throw IllegalStateException("Decided record reported no status") }
-                    if (count < 0) { throw IllegalStateException("Decided network count is negative") }
-                    if (found.opcode == NetOp.Connect || found.opcode == NetOp.Accept) {
-                        local = readNetworkAddress(record, NetAddressSelector.Local)
-                        if (found.opcode == NetOp.Accept) {
+                var failure: ?IOException = None
+                let planned = try {
+                    var local: ?IPSocketAddress = None
+                    var peer: ?IPSocketAddress = None
+                    try {
+                        if (status == NetResult.NotDecided || count < 0) {
+                            throw IllegalStateException("Invalid decided network status or count")
+                        }
+                        if (found.needsDescriptor()) {
+                            local = readNetworkAddress(record, NetAddressSelector.Local)
+                            peer = readNetworkAddress(record, NetAddressSelector.Peer)
+                        } else if (found.opcode == NetOp.ReceiveFrom) {
+                            if (count > 0) {
+                                match (found.destination) {
+                                    case Some(buffer) => readNetworkPayload(record, buffer, count)
+                                    case None => throw IllegalStateException("Datagram receive has no buffer")
+                                }
+                            }
                             peer = readNetworkAddress(record, NetAddressSelector.Peer)
                         }
-                    } else if (found.opcode == NetOp.ReceiveFrom) {
-                        /* Only a receive copies: a late stop can still have moved
-                         * a real prefix, preserved with its amount. */
-                        if (count > 0) {
-                            match (found.destination) {
-                                case Some(buffer) => readNetworkPayload(record, buffer, count)
-                                case None => throw IllegalStateException("Datagram receive has no buffer")
-                            }
-                        }
-                        peer = readNetworkAddress(record, NetAddressSelector.Peer)
+                    } catch (cause: Exception) {
+                        failure = Some(IOException(IOErrorKind.Faulted, count, nativeStatus: 0, causes: [cause]))
                     }
-                    /* A send owns no destination and copies nothing. */
-                } catch (error: Exception) {
-                    fault = Some(IOException(IOErrorKind.Faulted, count, nativeStatus: 0,
-                        causes: [error]))
+                    if (ObserveNetworkFences) { checkNetworkStorageForQualification("settle") }
+                    if (failure.isNone() && status != 0) { failure = Some(netResultFailure(status, nativeStatus, count)) }
+                    let outcome = NetworkOutcome(count, value, -1, local, peer)
+                    if (failure.isNone() && found.needsDescriptor()) {
+                        let fd = unsafe { ol_net_take_fd(record) }
+                        if (fd < 0) {
+                            failure = Some(IOException(IOErrorKind.Other, 0,
+                                causes: [IllegalStateException("Decided acquisition transferred no descriptor")]))
+                        } else { outcome.fd = fd }
+                    }
+                    outcome
                 } catch (error: Error) {
-                    /* The record still owns its descriptor, so retiring it is
-                     * enough; the affected caller sees the original error and
-                     * the dispatcher continues with the other records. */
+                    // No fallible preparation follows a successful descriptor take.
                     retireRecord(observation, record)
                     observation.failFatal(error)
                     recordDispatcherFatal(error)
                     return
                 }
-                if (status != 0) { decidedFailure = Some(netResultFailure(status, nativeStatus, count)) }
-                /* Prepared storage: one outcome object, and the failure object
-                 * when the record is already a failure. Nothing allocates after
-                 * the descriptor leaves the record. */
-                let planned = NetworkOutcome(count, value, -1, local, peer)
-                if (fault.isNone() && decidedFailure.isNone() && found.needsDescriptor()) {
-                    let fd = unsafe { ol_net_take_fd(record) }
-                    if (fd < 0) {
-                        fault = Some(IOException(IOErrorKind.Other, 0,
-                            causes: [IllegalStateException("Decided acquisition transferred no descriptor")]))
-                    } else {
-                        planned.fd = fd
-                    }
-                }
                 retireRecord(observation, record)
                 if (ObserveHandOffStages && found.needsDescriptor()) {
                     handOffPark(found.opcode, NetHandOffStage.DetachedBeforeDecision)
                 }
-                if (let Some(error) <- fault) {
-                    closeOwnedFD(planned.fd)
-                    observation.fail(error)
-                } else if (let Some(error) <- decidedFailure) {
+                if (let Some(error) <- failure) {
                     observation.fail(error)
                 } else {
                     observation.succeed(planned)
@@ -1322,7 +1307,7 @@ public class LinuxNetworkEngine <: TcpDialer {
          */
         var prepared: Option<PreparedConnection> = Option<PreparedConnection>.None
         try {
-            prepared = Some(prepareConnection(grant, None))
+            prepared = Some(prepareConnection(grant))
         } catch (failure: Exception) {
             finishQuietly(grant)
             throw failure
@@ -1428,8 +1413,19 @@ public class LinuxNetworkEngine <: TcpDialer {
                     gate.wait()
                     continue
                 }
+                // Once fenced, the ID vector is immutable and belongs to the
+                // shutdown walk. The map remains the authority for live handles.
+                if (!stopping) {
+                    let ids = endpointIds.getOrThrow()
+                    let last = ids.size - 1
+                    if (endpoint.slot != last) {
+                        let moved = ids[last]
+                        ids[endpoint.slot] = moved
+                        endpoints.get(moved).getOrThrow().slot = endpoint.slot
+                    }
+                    ids.remove(at: last)
+                }
                 endpoints.remove(id)
-                endpointCount--
                 gate.notifyAll()
                 return
             }
@@ -1490,13 +1486,13 @@ public class LinuxNetworkEngine <: TcpDialer {
         latchChannelFailure()
         /* Every request has retired, so every endpoint can be closed now. */
         let ids = synchronized(gate) {
-            let open = ArrayList<Int64>()
-            for ((id, _) in endpoints) { open.add(id) }
-            open.toArray()
+            let owned = endpointIds.getOrThrow()
+            endpointIds = None
+            owned
         }
-        for (id in ids) {
+        for (i in 0..ids.size) {
             try {
-                closeEndpoint(id)
+                closeEndpoint(ids[i])
             } catch (error: Exception) {
                 if (failure.isNone() && fatal.isNone()) { failure = Some(error) }
             } catch (error: Error) {
@@ -1528,9 +1524,16 @@ public class LinuxNetworkEngine <: TcpDialer {
             } else if (let Some(error) <- channelFatal) {
                 failure = None
                 fatal = Some(error)
-            } else if (finalNativeFault < 0) {
-                failure = Some(networkChannelFault(-finalNativeFault))
-                fatal = None
+            } else if (channelErrno != 0 || finalNativeFault < 0) {
+                let code = if (channelErrno != 0) { channelErrno } else { -finalNativeFault }
+                try {
+                    if (ObserveNetworkFences) { checkNetworkStorageForQualification("report") }
+                    failure = Some(networkChannelFault(code))
+                    fatal = None
+                } catch (error: Error) {
+                    failure = None
+                    fatal = Some(error)
+                }
             } else if (failure.isNone() && fatal.isNone()) {
                 fatal = dispatcherFatal
             }

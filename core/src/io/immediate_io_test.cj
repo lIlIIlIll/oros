@@ -47,3 +47,34 @@ private func expectMemoryBusy(body: () -> Unit): Unit {
     }
     throw IllegalStateException("Contending memory operation did not report Busy(0)")
 }
+
+@When[test]
+private class ShortSyncCopySink <: Writer {
+    let collected = MemoryStream()
+    public func write(source: ByteView): Int64 {
+        if (collected.length == 0) { return collected.write(source.slice(0, 2)) }
+        collected.write(source.slice(0, 1))
+        throw IOException(IOErrorKind.Other, 1)
+    }
+}
+
+@When[test]
+@Test
+func defaultSyncCopyReportsPendingAndRemainingDoesNotSeek(): Unit {
+    let input = BytesReader(ByteView("zabcde"))
+    input.seek(SeekFrom.Begin(1))
+    if (remaining(input) != 5 || input.position != 1) {
+        throw IllegalStateException("remaining changed the shared cursor or measured total length")
+    }
+    let sink = ShortSyncCopySink()
+    try { copy(input, sink); throw IllegalStateException("Expected copy failure") }
+    catch (error: CopyException) {
+        if (error.kind != IOErrorKind.Other || error.transferred != 3 || error.writtenBytes != 3 ||
+            error.readBytes != 5 || String.fromUtf8(error.pending.toArray()) != "de" ||
+            String.fromUtf8(sink.collected.toArray()) != "abc" || remaining(input) != 0) { throw error }
+    }
+    input.seek(SeekFrom.Begin(9))
+    if (remaining(input) != 0 || input.position != 9) {
+        throw IllegalStateException("remaining rewound the cursor after EOF")
+    }
+}

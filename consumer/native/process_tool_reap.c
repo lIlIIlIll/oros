@@ -1,14 +1,14 @@
-/* Qualification only. Report the actual libc calls of the packaged binary,
- * not a probe-built provider. A gate delays the original waitpid before it
- * consumes a status; no wait is duplicated, replaced or stolen. One small
- * write per frame gives a common event order with the app's stdout, even
- * between writes of a single app line. */
+/* Qualification only. Report actual libc calls of the packaged binary.
+ * By default the gate only delays an original waitpid. In the ownership-loss
+ * case a real competing wait consumes one selected PID before its original
+ * waitpid still reaches libc. Each frame shares the app's stdout order. */
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <errno.h>
 #include <inttypes.h>
 #include <limits.h>
 #include <spawn.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -23,6 +23,8 @@ static int (*real_spawn)(pid_t *, const char *, const posix_spawn_file_actions_t
                          const posix_spawnattr_t *, char *const[], char *const[]);
 static int gate = -1;
 static int count_pipe_writes;
+static const char *lost_path;
+static _Atomic pid_t lost_pid;
 
 __attribute__((constructor)) static void setup(void) {
     real_waitpid = (pid_t (*)(pid_t, int *, int))dlsym(RTLD_NEXT, "waitpid");
@@ -40,6 +42,8 @@ __attribute__((constructor)) static void setup(void) {
         if (errno || *end != '\0' || fd < 3 || fd > INT_MAX) _exit(125);
         gate = (int)fd;
     }
+    lost_path = getenv("PROCESS_TOOL_REAP_LOSS_PATH");
+    if (lost_path != NULL && gate < 0) _exit(125);
 }
 
 static void frame(const char *line, int length, size_t capacity) {
@@ -62,6 +66,9 @@ int posix_spawn(pid_t *restrict pid, const char *restrict path,
                 const posix_spawn_file_actions_t *actions, const posix_spawnattr_t *restrict attrs,
                 char *const argv[restrict], char *const env[restrict]) {
     int rc = real_spawn(pid, path, actions, attrs, argv, env);
+    if (rc == 0 && lost_path != NULL && strcmp(path, lost_path) == 0) {
+        if (atomic_exchange(&lost_pid, *pid) != 0) _exit(125);
+    }
     event("spawn", rc == 0 ? *pid : 0, rc);
     return rc;
 }
@@ -112,7 +119,17 @@ pid_t waitpid(pid_t pid, int *status, int options) {
     }
     int discarded;
     int *actual = status == NULL ? &discarded : status;
+    int lose = atomic_load(&lost_pid) == pid;
+    if (lose) {
+        int consumed;
+        pid_t competitor;
+        do { competitor = real_waitpid(pid, &consumed, options); }
+        while (competitor < 0 && errno == EINTR);
+        if (competitor != pid) _exit(125);
+        event("competing-waitpid", pid, consumed);
+    }
     pid_t rc = real_waitpid(pid, actual, options);
     if (rc == pid) event("waitpid", pid, *actual);
+    else if (lose && rc == -1 && errno != EINTR) event("waitpid-error", pid, errno);
     return rc;
 }

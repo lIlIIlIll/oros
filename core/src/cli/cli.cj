@@ -22,6 +22,11 @@ public class Spec {
         if (name.size == 0) { throw IllegalArgumentException("option name must not be empty") }
         if (name.startsWith("-")) { throw IllegalArgumentException("option name excludes dashes") }
         if (name.contains("=")) { throw IllegalArgumentException("option name cannot contain '='") }
+        if (let Some(letter) <- short) {
+            if (letter < 0x21 || letter > 0x7E || letter == 0x2D) {
+                throw IllegalArgumentException("short option must be one printable ASCII byte other than '-'")
+            }
+        }
         this.name = name
         this.short = short
         this.takesValue = takesValue
@@ -30,13 +35,17 @@ public class Spec {
     }
 }
 
-/* One declared subcommand: its own options plus positional names. */
+/* A branch declares subcommands; a leaf declares its own options and operands. */
 public class Command {
     public let name: String
     public let help: String
     private let specs = ArrayList<Spec>()
     private let positionals = ArrayList<String>()
     private let requiredPositionals: ArrayList<Bool> = ArrayList<Bool>()
+    private let children = ArrayList<Command>()
+    private var parent: Option<Command> = None
+    private var valueChoices: Option<HashMap<String, Array<String>>> = None
+    private var operandChoices: Option<HashMap<Int64, Array<String>>> = None
 
     public init(name: String, help!: String = "") {
         if (name.size == 0 || name.startsWith("-")) {
@@ -48,11 +57,20 @@ public class Command {
 
     public func option(name: String, short!: Option<Byte> = None, takesValue!: Bool = true,
         required!: Bool = false, help!: String = ""): Command {
-        specs.add(Spec(name, short: short, takesValue: takesValue, required: required, help: help))
+        requireLeaf()
+        let spec = Spec(name, short: short, takesValue: takesValue, required: required, help: help)
+        for (option in specs) {
+            if (option.name == spec.name) { throw IllegalArgumentException("duplicate option --${name}") }
+            if (spec.short.isSome() && option.short == spec.short) {
+                throw IllegalArgumentException("duplicate short option for --${name}")
+            }
+        }
+        specs.add(spec)
         this
     }
 
     public func positional(name: String, required!: Bool = false): Command {
+        requireLeaf()
         positionals.add(name)
         requiredPositionals.add(required)
         this
@@ -63,16 +81,95 @@ public class Command {
     public func positionalNames(): Array<String> { positionals.toArray() }
 
     public func positionalRequired(): Array<Bool> { requiredPositionals.toArray() }
+
+    /* Returns this branch. A child may belong to only one branch. */
+    public func subcommand(command: Command): Command {
+        if (!specs.isEmpty() || !positionals.isEmpty()) {
+            throw IllegalArgumentException("a command with options or arguments cannot declare subcommands")
+        }
+        var ancestor = Some(this)
+        while (let Some(node) <- ancestor) {
+            if (refEq(node, command)) { throw IllegalArgumentException("cyclic subcommand declaration") }
+            ancestor = node.parent
+        }
+        if (command.parent.isSome()) { throw IllegalArgumentException("the subcommand already has a parent") }
+        if (findChild(command.name).isSome()) { throw IllegalArgumentException("duplicate subcommand ${command.name}") }
+        children.add(command)
+        command.parent = Some(this)
+        this
+    }
+
+    public func subcommands(): Array<Command> { children.toArray() }
+
+    /* Optional literal suggestions; they do not constrain accepted values. */
+    public func completeOption(name: String, values: Array<String>): Command {
+        for (spec in specs) {
+            if (spec.name != name) { continue }
+            if (!spec.takesValue) { throw IllegalArgumentException("--${name} does not take a value") }
+            let choices = match (valueChoices) {
+                case Some(existing) => existing
+                case None =>
+                    let created = HashMap<String, Array<String>>()
+                    valueChoices = Some(created)
+                    created
+            }
+            choices[name] = values.clone()
+            return this
+        }
+        throw IllegalArgumentException("unknown option --${name}")
+    }
+
+    public func completePositional(index: Int64, values: Array<String>): Command {
+        if (index < 0 || index >= positionals.size) { throw IllegalArgumentException("unknown argument ${index}") }
+        let choices = match (operandChoices) {
+            case Some(existing) => existing
+            case None =>
+                let created = HashMap<Int64, Array<String>>()
+                operandChoices = Some(created)
+                created
+        }
+        choices[index] = values.clone()
+        this
+    }
+
+    internal prop hasChildren: Bool { get() { !children.isEmpty() } }
+
+    internal func findChild(name: String): Option<Command> {
+        for (child in children) { if (child.name == name) { return Some(child) } }
+        None
+    }
+
+    internal func choicesForOption(name: String): Option<Array<String>> {
+        match (valueChoices) {
+            case Some(choices) => choices.get(name)
+            case None => None
+        }
+    }
+
+    internal func choicesForPositional(index: Int64): Option<Array<String>> {
+        match (operandChoices) {
+            case Some(choices) => choices.get(index)
+            case None => None
+        }
+    }
+
+    private func requireLeaf(): Unit {
+        if (hasChildren) { throw IllegalArgumentException("a command with subcommands cannot declare options or arguments") }
+    }
 }
 
 /* The parsed form of one command invocation. */
 public class Match {
     private let command: Command
+    private let route: Array<String>
     private let values = HashMap<String, String>()
     private let flags = HashMap<String, Bool>()
     private let args = ArrayList<String>()
 
-    init(command: Command) { this.command = command }
+    init(command: Command, route: Array<String>) {
+        this.command = command
+        this.route = route
+    }
 
     func setValue(name: String, value: String): Unit { values[name] = value }
 
@@ -81,6 +178,9 @@ public class Match {
     func addPositional(value: String): Unit { args.add(value) }
 
     public prop commandName: String { get() { command.name } }
+
+    /* Includes the Command supplied to parse, then each selected subcommand. */
+    public func commandPath(): Array<String> { route.clone() }
 
     /* Typed accessors return None for "not supplied", never a silent default. */
     public func text(name: String): Option<String> { values.get(name) }
@@ -149,11 +249,49 @@ func booleanValue(raw: String, name: String): Bool {
  * positional that begins with a dash remains expressible.
  */
 public func parse(command: Command, args: Array<String>): Match {
-    let result = Match(command)
+    let route = ArrayList<String>()
+    let (leaf, start) = selectCommand(command, args, route: Some(route))
+    if (leaf.hasChildren) { throw UsageError("missing subcommand for ${leaf.name}") }
+    let result = Match(leaf, route.toArray())
+    scanArguments(leaf, args, start, result: Some(result))
+    result
+}
+
+/* Consumes exact subcommand names before interpreting any options. */
+internal func selectCommand(root: Command, args: Array<String>, route!: Option<ArrayList<String>> = None): (Command, Int64) {
+    var command = root
+    var index: Int64 = 0
+    if (let Some(path) <- route) { path.add(command.name) }
+    while (command.hasChildren && index < args.size) {
+        let token = args[index]
+        command = match (command.findChild(token)) {
+            case Some(child) => child
+            case None => throw UsageError("unknown subcommand for ${command.name}", token: Some(token))
+        }
+        if (let Some(path) <- route) { path.add(command.name) }
+        index++
+    }
+    (command, index)
+}
+
+internal struct ArgumentState {
+    let onlyPositionals: Bool
+    let nextPositional: Int64
+    let pending: Option<Spec>
+
+    init(onlyPositionals: Bool, nextPositional: Int64, pending: Option<Spec>) {
+        this.onlyPositionals = onlyPositionals
+        this.nextPositional = nextPositional
+        this.pending = pending
+    }
+}
+
+/* Completion scans the same syntax, without a Match or end-of-input requirements. */
+internal func scanArguments(command: Command, args: Array<String>, start: Int64,
+    result!: Option<Match> = None): ArgumentState {
     let declared = command.options()
     let positionals = command.positionalNames()
-    let required = command.positionalRequired()
-    var position: Int64 = 0
+    var position = start
     var positionalIndex: Int64 = 0
     var onlyPositionals = false
     while (position < args.size) {
@@ -173,18 +311,19 @@ public func parse(command: Command, args: Array<String>): Match {
                         case Some(given) => given
                         case None =>
                             if (position >= args.size) {
+                                if (result.isNone()) { return ArgumentState(onlyPositionals, positionalIndex, Some(found)) }
                                 throw UsageError("--${name} requires a value", token: Some(token))
                             }
                             let next = args[position]
                             position++
                             next
                     }
-                    result.setValue(found.name, value)
+                    if (let Some(parsed) <- result) { parsed.setValue(found.name, value) }
                 } else {
                     if (inline.isSome()) {
                         throw UsageError("--${name} does not take a value", token: Some(token))
                     }
-                    result.setFlag(found.name)
+                    if (let Some(parsed) <- result) { parsed.setFlag(found.name) }
                 }
             } else {
                 throw UsageError("unknown option --${name}", token: Some(token))
@@ -199,20 +338,21 @@ public func parse(command: Command, args: Array<String>): Match {
                     if (found.takesValue) {
                         /* `-n5` and `-n 5` are both accepted; the rest is the value. */
                         if (token.size > 2) {
-                            result.setValue(found.name, token[2..token.size])
+                            if (let Some(parsed) <- result) { parsed.setValue(found.name, token[2..token.size]) }
                         } else {
                             if (position >= args.size) {
+                                if (result.isNone()) { return ArgumentState(onlyPositionals, positionalIndex, Some(found)) }
                                 throw UsageError("option requires a value", token: Some(token))
                             }
                             let value = args[position]
                             position++
-                            result.setValue(found.name, value)
+                            if (let Some(parsed) <- result) { parsed.setValue(found.name, value) }
                         }
                     } else {
                         if (token.size > 2) {
                             throw UsageError("combined short flags are not supported", token: Some(token))
                         }
-                        result.setFlag(found.name)
+                        if (let Some(parsed) <- result) { parsed.setFlag(found.name) }
                     }
                 /*
                  * Quote the whole token: a short option may be a multi-byte
@@ -226,21 +366,24 @@ public func parse(command: Command, args: Array<String>): Match {
         if (positionalIndex >= positionals.size) {
             throw UsageError("unexpected argument", token: Some(token))
         }
-        result.addPositional(token)
+        if (let Some(parsed) <- result) { parsed.addPositional(token) }
         positionalIndex++
     }
     /* Required checks run after the scan so the message names the missing item. */
-    for (option in declared) {
-        if (option.required && !result.provided(option.name)) {
-            throw UsageError("missing required option --${option.name}")
+    if (let Some(parsed) <- result) {
+        for (option in declared) {
+            if (option.required && !parsed.provided(option.name)) {
+                throw UsageError("missing required option --${option.name}")
+            }
+        }
+        let required = command.positionalRequired()
+        for (i in 0..positionals.size) {
+            if (required[i] && i >= positionalIndex) {
+                throw UsageError("missing required argument ${positionals[i]}")
+            }
         }
     }
-    for (i in 0..positionals.size) {
-        if (required[i] && i >= positionalIndex) {
-            throw UsageError("missing required argument ${positionals[i]}")
-        }
-    }
-    result
+    ArgumentState(onlyPositionals, positionalIndex, None)
 }
 
 func splitInline(body: String): (String, Option<String>) {
@@ -272,20 +415,36 @@ func findShort(declared: Array<Spec>, letter: Byte): Option<Spec> {
 public func usage(program: String, command: Command): String {
     let builder = StringBuilder()
     builder.append("Usage: ${program} ${command.name}")
-    if (command.options().size > 0) { builder.append(" [options]") }
-    for (name in command.positionalNames()) { builder.append(" <${name}>") }
+    if (command.hasChildren) {
+        builder.append(" <command>\n")
+        if (command.help.size > 0) { builder.append("\n${command.help}\n") }
+        builder.append("\nCommands:\n")
+        for (child in command.subcommands()) {
+            builder.append("  ${child.name}")
+            if (child.help.size > 0) { builder.append("  ${child.help}") }
+            builder.append("\n")
+        }
+        return builder.toString()
+    }
+    let declared = command.options()
+    if (declared.size > 0) { builder.append(" [options]") }
+    let names = command.positionalNames()
+    let required = command.positionalRequired()
+    var requiredThrough: Int64 = 0
+    for (i in 0..names.size) {
+        if (required[i]) { requiredThrough = i + 1 }
+    }
+    for (i in 0..names.size) {
+        builder.append(if (i < requiredThrough) { " <${names[i]}>" } else { " [<${names[i]}>]" })
+    }
     builder.append("\n")
     if (command.help.size > 0) { builder.append("\n${command.help}\n") }
-    let declared = command.options()
     if (declared.size > 0) {
         builder.append("\nOptions:\n")
         for (option in declared) {
             builder.append("  ")
             match (option.short) {
-                /*
-                 * A short name is one byte by construction, so this decoding is
-                 * safe here; multi-byte tokens are only echoed as whole tokens.
-                 */
+                /* Spec validates the short option as a printable ASCII byte. */
                 case Some(letter) => builder.append("-${String.fromUtf8([letter])}, ")
                 case None => builder.append("    ")
             }

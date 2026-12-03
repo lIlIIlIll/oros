@@ -30,7 +30,7 @@ func require(ok: Bool, message: String): Unit {
     if (!ok) { throw IllegalStateException(message) }
 }
 
-func expectIO(kind: Int32, transferred: Int64, body: () -> Unit): Unit {
+func expectIO(kind: IOErrorKind, transferred: Int64, body: () -> Unit): Unit {
     try {
         body()
     } catch (e: IOException) {

@@ -12,7 +12,7 @@ import oros.fs.{OpenMode, openWith}
 import oros.bytes.ByteView
 import oros.io.{IOErrorKind, IOException}
 import oros.path.Path
-import oros_linux.{LinuxEngine, LinuxFileBackend, LinuxProbe}
+import oros_linux.{LinuxEngine, LinuxEngineEvent, LinuxEngineMetric, LinuxFileBackend, LinuxProbe}
 
 /*
  * FS-OPEN success half: the declared mode opens an existing file and the
@@ -38,6 +38,19 @@ func fsOpen(engine: LinuxEngine, path: String): Unit {
         false
     } catch (_: IllegalArgumentException) { true }
     require(undeclared, "FS-OPEN: a mode the backend cannot honour was accepted")
+
+    let nativeFailure = try {
+        openWith(Some(backend), Path(path + "/child"), OpenMode.ReadWrite)
+        false
+    } catch (e: IOException) {
+        e.kind == IOErrorKind.Other && e.nativeStatus == 20 && e.transferred == 0 // Linux ENOTDIR.
+    }
+    require(nativeFailure, "FS-OPEN: a failed native open lost its errno or reported progress")
+    let rejectedNul = try {
+        engine.openExisting(path + "\u{0}/child")
+        false
+    } catch (_: IllegalArgumentException) { true }
+    require(rejectedNul, "FS-OPEN: a path containing NUL opened a different file")
 
     let opened = openWith(Some(LinuxFileBackend(engine)), Path(path), OpenMode.ReadWrite)
     let length = spawnScoped { opened.views.direct.length() }.await()
@@ -137,6 +150,7 @@ func fsProgress(engine: LinuxEngine, path: String, probe: LinuxProbe): Unit {
 func fsClose(engine: LinuxEngine, path: String): Unit {
     let opened = openWith(Some(LinuxFileBackend(engine)), Path(path), OpenMode.ReadWrite)
     let file = opened.views
+    let priorCloses = engine.counter(LinuxEngineEvent.SubmittedClose)
     spawnScoped { file.direct.close() }.await()
     require(file.direct.isClosed(), "FS-CLOSE: close did not take effect")
     /* Second close is a no-op, not an error and not a second release. */
@@ -152,6 +166,13 @@ func fsClose(engine: LinuxEngine, path: String): Unit {
         }
     }.await()
     require(refused, "FS-CLOSE: a closed resource did not report Closed(0)")
+    let finalCloses = engine.counter(LinuxEngineEvent.SubmittedClose)
+    require(finalCloses == priorCloses + 1, "FS-CLOSE: repeated close issued a second native release")
+    engine.shutdown()
+    require(engine.metric(LinuxEngineMetric.Joined) == 1 &&
+        engine.metric(LinuxEngineMetric.RetainedBytes) == 0 &&
+        engine.counter(LinuxEngineEvent.SubmittedClose) == finalCloses,
+        "FS-CLOSE: retired engine did not preserve its final native counters")
     println("[fs] close once release-once repeat=noop later=Closed(0)")
 }
 

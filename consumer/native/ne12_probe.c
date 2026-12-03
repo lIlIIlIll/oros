@@ -116,7 +116,7 @@ int oros_ne12_init_stop(void)
             ne12_note(line);
         }
     }
-    if (ol_engine_joined(engine) != 0) {
+    if (ol_engine_exit_stage(engine) != OL_FILE_EXIT_RUNNING) {
         ne12_note("engine-reported-joined-before-stop");
         close(fd);
         (void)ol_engine_stop(engine);
@@ -124,7 +124,7 @@ int oros_ne12_init_stop(void)
     }
 
     /* Stop while the handshake is still waiting for the remaining bytes. */
-    ol_engine_stop(engine);
+    void *confirmation = ol_engine_stop(engine);
     {
         struct timespec started;
         struct timespec finished;
@@ -132,7 +132,7 @@ int oros_ne12_init_stop(void)
 
         (void)clock_gettime(CLOCK_MONOTONIC, &started);
         for (i = 0; i < 5000; i++) {
-            if (ol_engine_joined(engine) != 0) {
+            if (ol_file_exit_outcome(confirmation) == 1) {
                 joined = 1;
                 break;
             }
@@ -156,6 +156,11 @@ int oros_ne12_init_stop(void)
     }
     if (!joined) {
         ne12_note("retirement-did-not-complete");
+        close(fd);
+        return -1;
+    }
+    if (ol_file_exit_cause(confirmation) != 0) {
+        ne12_note("planned-stop-has-fault-cause");
         close(fd);
         return -1;
     }
@@ -201,6 +206,14 @@ int oros_ne12_init_stop(void)
      * Only now may the native state be reclaimed, and only once. A non-zero
      * return would mean requests outlived retirement.
      */
+    if (ol_engine_ack_exit(engine) != 0) {
+        ne12_note("exit-confirmation-not-acknowledged");
+        return -1;
+    }
+    for (i = 0; i < 5000 && ol_engine_exit_stage(engine) != OL_FILE_EXIT_DESTROYABLE; i++) {
+        const struct timespec nap = { .tv_nsec = 1000000L };
+        (void)nanosleep(&nap, NULL);
+    }
     if (ol_engine_free(engine) != 0) {
         ne12_note("native-state-not-reclaimable");
         return -1;

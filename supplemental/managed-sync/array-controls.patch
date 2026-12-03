@@ -1,0 +1,36 @@
+--- a/core/src/io/bytes_reader.cj
++++ b/core/src/io/bytes_reader.cj
+@@ -36,9 +36,9 @@
+     }
+ 
+     public func readByte(): Option<Byte> {
+-        let value = source.byteAt(cursor)
+-        if (let Some(_) <- value) { cursor++ }
+-        value
++        let one = Array<Byte>(1, repeat: 0)
++        if (read(one) == 0) { return None }
++        Some(one[0])
+     }
+ 
+     public func read(destination: Array<Byte>): Int64 {
+--- a/core/src/io/buffered_writer.cj
++++ b/core/src/io/buffered_writer.cj
+@@ -63,17 +63,7 @@
+     }
+ 
+     public func writeByte(value: Byte): Unit {
+-        ensureOpen()
+-        ensureWriteRange(1)
+-        if (end == capacity) {
+-            try {
+-                drain()
+-            } catch (e: IOException) {
+-                throw IOException(e.kind, e.message, transferred: 0, causes: [e])
+-            }
+-        }
+-        pendingStorage()[end] = value
+-        end++
++        write(ByteView([value]))
+     }
+ 
+     public func flush(): Unit {

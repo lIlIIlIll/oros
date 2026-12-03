@@ -306,6 +306,7 @@ int32_t ol_net_destroyable(void *engine);
 int32_t ol_net_destroy(void *engine);
 
 #ifdef OL_TEST_PROBES
+int64_t ol_test_net_completed_destroys(void);
 /* 1: manager waited for outstanding ack alone; -1: already quiescent; 0: neither. */
 int ol_test_net_record_fence(void *engine);
 

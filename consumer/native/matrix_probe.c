@@ -65,15 +65,12 @@ void *ol_engine_take(void *engine)
         }
         int64_t key = atomic_load(&m25_key);
         if (key > 0 && ol_request_key(record) == key && atomic_compare_exchange_strong(&m25_key, &key, 0)) {
-            /*
-             * No ack, no free, no replay: pending ownership stays in the adapter.
-             * The leading newline matters: ol_trace writes its prefix, message
-             * and newline separately, so this marker must not depend on it
-             * finishing a line first. One write() of a short string is atomic
-             * against the trace writes on the same descriptor.
-             */
-            static const char note[] = "\n[fault] M25 original record withheld at native-to-managed boundary\n";
-            (void)write(STDERR_FILENO, note, sizeof(note) - 1);
+            /* No ack, no free, no replay: pending ownership stays in the adapter. */
+            static const char note[] = "[fault] M25 original record withheld at native-to-managed boundary\n";
+            flockfile(stderr);
+            fputs(note, stderr);
+            fflush(stderr);
+            funlockfile(stderr);
             atomic_store(&m25_withheld, 1);
             continue;
         }

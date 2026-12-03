@@ -124,7 +124,7 @@ func hostStopBeforeInvoke(clock: Clock): Unit {
                     dispatch.wait()
                     invoked.open()
                     let stopped = port.decideBeforeDelegation(request.admission, Completion(0, value: 5))
-                    require(stopped.status == IOErrorKind.Closed, "shutdown intent missed already-admitted request")
+                    require(stopped.status == IOErrorKind.Closed.statusCode, "shutdown intent missed already-admitted request")
                     port.publish(request.admission, stopped, true)
                 } finally {
                     request.context.stop.unregister(stopToken)
@@ -356,7 +356,7 @@ func hostCloseStopNotification(clock: Clock): Unit {
                 require(stopped.forbidsDrain, "a stopped close kept drain permission")
                 stops.unregister(token)
                 /* The peer reports the stopped drain as a Cancelled close. */
-                port.publish(request.admission, Completion(IOErrorKind.Cancelled), true)
+                port.publish(request.admission, Completion(IOErrorKind.Cancelled.statusCode), true)
             case _ => throw IllegalStateException("unexpected close-stop request")
         }
     })

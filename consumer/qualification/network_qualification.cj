@@ -15,6 +15,29 @@ import std.sync.Monitor
 
 const ObserveNetworkFences: Bool = true
 
+private let storageGate = Monitor()
+private var storagePhase = ""
+private var storageRefusal: ?Error = None
+
+public func refuseNetworkStorageForQualification(phase: String, cause: Error): Unit {
+    synchronized(storageGate) {
+        if (storageRefusal.isSome()) { throw IllegalStateException("Network storage refusal already armed") }
+        storagePhase = phase
+        storageRefusal = Some(cause)
+    }
+}
+
+func checkNetworkStorageForQualification(phase: String): Unit {
+    synchronized(storageGate) {
+        if (storagePhase == phase) {
+            if (let Some(error) <- storageRefusal) {
+                storageRefusal = None
+                throw error
+            }
+        }
+    }
+}
+
 /* ---- endpoint fence (existing) ---- */
 
 private let endpointFenceGate = Monitor()

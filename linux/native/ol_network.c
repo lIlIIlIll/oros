@@ -68,6 +68,8 @@ static int g_net_trace;
 static _Atomic int test_break_next_command;
 static _Atomic int test_break_final_hint;
 static _Atomic int test_final_hint_peer_read;
+static _Atomic int64_t test_completed_destroys;
+int64_t ol_test_net_completed_destroys(void) { return atomic_load(&test_completed_destroys); }
 #endif
 
 void ol_net_trace_set(int level) { g_net_trace = level; }
@@ -569,6 +571,34 @@ static void ol_net_req_finish_socket(struct ol_net_request *r, int fd)
 /* Attempts (reactor thread only)                                            */
 /* ------------------------------------------------------------------------- */
 
+/* A zero SO_ERROR alone does not prove that a connection was established.
+ * Retain the kernel peer, not the dial target (Linux may canonicalize it). */
+static int ol_net_finish_connect(struct ol_net_request *r)
+{
+    struct sockaddr_storage peer;
+    socklen_t len = (socklen_t)sizeof(peer);
+    const int fd = r->fd;
+    int error;
+
+    if (getpeername(fd, (struct sockaddr *)&peer, &len) != 0) {
+        error = errno;
+        if (error == ENOTCONN || error == EINPROGRESS) {
+            ol_net_req_unclaim(r);
+            return 0;
+        }
+    } else {
+        error = -ol_net_addr_from_sockaddr(&r->result_addr, (struct sockaddr *)&peer, len);
+    }
+    r->fd = -1;
+    if (error != 0) {
+        close(fd);
+        ol_net_req_finish(r, error, 0);
+    } else {
+        ol_net_req_finish_socket(r, fd);
+    }
+    return 1;
+}
+
 /*
  * TCP connect. The socket is created non-blocking and close-on-exec, so
  * connect() may only report EINPROGRESS or success; the outcome is the
@@ -604,9 +634,8 @@ static int ol_net_connect_once(struct ol_net_request *r)
             return 1;
         }
         if (connect(fd, (const struct sockaddr *)&target, target_len) == 0) {
-            /* Completed immediately: there is no EINPROGRESS to wait for. */
-            ol_net_req_finish_socket(r, fd);
-            return 1;
+            r->fd = fd;
+            return ol_net_finish_connect(r);
         }
         if (errno != EINPROGRESS && errno != EINTR) {
             const int failure = errno;
@@ -633,33 +662,7 @@ static int ol_net_connect_once(struct ol_net_request *r)
             return 1;
         }
         if (error == 0) {
-            /*
-             * SO_ERROR is not a connection proof: a socket that is still
-             * connecting also reports 0. Only a peer the kernel can name is a
-             * completed connect, so an unfinished one keeps waiting instead of
-             * publishing a success that would fail on first write.
-             */
-            struct sockaddr_storage peer;
-            socklen_t peer_len = (socklen_t)sizeof(peer);
-
-            if (getpeername(r->fd, (struct sockaddr *)&peer, &peer_len) != 0) {
-                if (errno == ENOTCONN || errno == EINPROGRESS) {
-                    ol_net_req_unclaim(r);
-                    return 0;
-                }
-                {
-                    const int failure = errno;
-                    const int fd = r->fd;
-                    r->fd = -1;
-                    close(fd);
-                    ol_net_req_finish(r, failure, 0);
-                }
-                return 1;
-            }
-            const int fd = r->fd;
-            r->fd = -1;
-            ol_net_req_finish_socket(r, fd);
-            return 1;
+            return ol_net_finish_connect(r);
         }
         if (error == EINPROGRESS) {
             /* Still connecting: the permit is spent, waiting continues. */
@@ -1012,7 +1015,7 @@ static void ol_net_round(struct ol_net_engine *e)
                 pthread_mutex_lock(&e->mu);
                 ol_net_latch_fault_locked(e, EPIPE);
                 pthread_mutex_unlock(&e->mu);
-            } else if (errno != EAGAIN && errno != EWOULDBLOCK) {
+            } else if (n < 0 && errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK) {
                 const int error = errno;
                 pthread_mutex_lock(&e->mu);
                 ol_net_latch_fault_locked(e, error);
@@ -1241,18 +1244,6 @@ static int ol_net_make_channel(int fds[2])
 {
     if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, fds) != 0) {
         return -errno;
-    }
-    for (int i = 0; i < 2; i++) {
-        const int fd_flags = fcntl(fds[i], F_GETFD, 0);
-        const int flags = fcntl(fds[i], F_GETFL, 0);
-
-        if (fd_flags < 0 || fcntl(fds[i], F_SETFD, fd_flags | FD_CLOEXEC) < 0 || flags < 0 ||
-            fcntl(fds[i], F_SETFL, flags | O_NONBLOCK) < 0) {
-            const int error = -errno;
-            close(fds[0]);
-            close(fds[1]);
-            return error;
-        }
     }
     return 0;
 }
@@ -1871,18 +1862,7 @@ void *ol_net_prepare(void *engine, int32_t op, void *endpoint, int64_t size, int
     if (size > 0) {
         r->buf = malloc((size_t)size);
         if (r->buf == NULL) {
-            pthread_mutex_lock(&e->mu);
-            e->live_count--;
-            e->payload -= size;
-            pthread_cond_broadcast(&e->cv);
-            pthread_mutex_unlock(&e->mu);
-            if (ep != NULL) {
-                pthread_mutex_lock(&ep->mu);
-                ep->refs--;
-                pthread_mutex_unlock(&ep->mu);
-            }
-            pthread_mutex_destroy(&r->mu);
-            free(r);
+            (void)ol_net_free(r);
             ol_net_engine_leave(e);
             return ol_net_prepare_refuse(error, ENOMEM);
         }
@@ -2548,5 +2528,8 @@ int32_t ol_net_destroy(void *engine)
     pthread_cond_destroy(&e->cv);
     pthread_mutex_destroy(&e->mu);
     ol_net_engine_free(e);
+#ifdef OL_TEST_PROBES
+    atomic_fetch_add(&test_completed_destroys, 1);
+#endif
     return 0;
 }

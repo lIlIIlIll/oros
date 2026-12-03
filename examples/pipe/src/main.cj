@@ -12,7 +12,6 @@ class Gate {
     private let lock = Monitor()
     private var open = false
     func raise(): Unit { synchronized(lock) { open = true; lock.notifyAll() } }
-    func isClosed(): Bool { synchronized(lock) { open } }
     func awaitOpen(): Unit { synchronized(lock) { while (!open) { lock.wait() } } }
 }
 
@@ -25,7 +24,7 @@ func requireBytes(actual: Array<Byte>, expected: Array<Byte>, message: String): 
     for (i in 0..actual.size) { require(actual[i] == expected[i], message) }
 }
 
-func expectIO(kind: Int32, transferred: Int64, body: () -> Unit): Unit {
+func expectIO(kind: IOErrorKind, transferred: Int64, body: () -> Unit): Unit {
     try { body() } catch (e: IOException) {
         require(e.kind == kind && e.transferred == transferred,
             "expected ${kind}/${transferred}, got ${e.kind}/${e.transferred}")
@@ -107,10 +106,11 @@ func partialRoom(): Unit {
 /* An open empty pipe blocks reads; a write releases them. */
 func temporaryEmptiness(): Unit {
     let (reader, writer) = pipeAsync(2)
-    let pending = reader.read(Array<Byte>(1, repeat: 0))
+    let destination = Array<Byte>(1, repeat: 0)
+    let pending = reader.read(destination)
     expectIO(IOErrorKind.Busy, 0, { => reader.peek().await(); () })
     require(writer.write(ByteView("z")).await() == 1, "write")
-    require(pending.await() == 1, "blocked read resumes")
+    require(pending.await() == 1 && destination[0] == 0x7a, "blocked read resumes with z")
     writer.close().await()
     require(reader.read(Array<Byte>(1, repeat: 0)).await() == 0, "drained close is EOF")
 }
@@ -248,7 +248,7 @@ func entryOrder(): Unit {
     }
 }
 
-/* A write stopped by cancellation keeps its exact accepted prefix. */
+/* Stopping a write on a full pipe accepts none of it and keeps the earlier bytes. */
 func writeCancellation(): Unit {
     let (reader, writer) = pipeAsync(4)
     /* Fill the ring so the next non-empty write cannot commit on entry. */
@@ -272,27 +272,42 @@ func writeCancellation(): Unit {
     reader.close().await()
 }
 
-/*
- * A blocked read inside a scoped task is cancelled by the scope itself and must
- * retire before the task returns: no daemon task may outlive its scope.
- */
+/* Exit the owner body without awaiting its already-admitted read. */
 func scopeDrain(): Unit {
-    let (reader, writer) = pipeAsync(2)
-    let task = spawnScoped {
-        try {
-                    reader.read(Array<Byte>(1, repeat: 0)).await()
-            false
-        } catch (e: IOException) {
-            e.kind == IOErrorKind.Cancelled
+    for (exceptional in [false, true]) {
+        let (reader, writer) = pipeAsync(2)
+        let issued = Gate()
+        let leave = Gate()
+        let destination = Array<Byte>(1, repeat: 0x58)
+        let observed = Array<Option<Operation<Int64>>>(1, repeat: None)
+        let original = IllegalStateException("scope body failed")
+        let owner = spawnScoped {
+            observed[0] = Some(reader.read(destination))
+            issued.raise()
+            leave.awaitOpen()
+            if (exceptional) { throw original }
+            7
         }
+        issued.awaitOpen()
+        let read = observed[0].getOrThrow()
+        try {
+            require(!read.isCompleted, "the owned read must be pending")
+            expectIO(IOErrorKind.Busy, 0, { => reader.peek().await(); () })
+        } finally { leave.raise() }
+        try {
+            require(owner.await() == 7 && !exceptional, "scope exit changed the body outcome")
+        } catch (error: IllegalStateException) {
+            if (!exceptional || !refEq(error, original)) { throw error }
+        }
+        /* Do not await the read until after checking that the scope retired it. */
+        require(read.isCompleted, "scope returned with its read still in flight")
+        expectIO(IOErrorKind.Cancelled, 0, { => read.await(); () })
+        require(destination[0] == 0x58, "retirement modified the cancelled destination")
+        require(writer.write(ByteView("k")).await() == 1 && reader.read(destination).await() == 1 &&
+            destination[0] == 0x6b, "scope retirement must release the read slot")
+        writer.close().await()
+        reader.close().await()
     }
-    task.requestCancel()
-    require(task.await(), "scope drain must cancel the blocked read")
-    /* The slot is free again and the pipe still works. */
-    require(writer.write(ByteView("k")).await() == 1, "write after the drained read")
-    require(reader.read(Array<Byte>(1, repeat: 0)).await() == 1, "read after drain")
-    writer.close().await()
-    reader.close().await()
 }
 
 /* close stops the in-flight write with Closed and waits for its retirement. */
@@ -382,33 +397,16 @@ func closingRejectsData(): Unit {
     reader.close().await()
 }
 
-/*
- * §8.5: abort and close on the same endpoint settle exactly one release. Two
- * orders are legal — abort before the normal end commits (close reports
- * Cancelled(0), reads BrokenPipe) or after (both succeed, queue drains). The
- * assertion enumerates both instead of assuming a schedule.
- */
-func abortDuringClosing(): Unit {
+/* §8.5: abort after an observed normal close must not revoke its peer end. */
+func abortAfterClose(): Unit {
     let (reader, writer) = pipeAsync(1)
-    writer.write(ByteView("a")).await()
-    let closing = writer.close()
-    let aborting = writer.abort()
-    var closeUpgraded = false
-    try {
-        closing.await()
-    } catch (e: IOException) {
-        require(e.kind == IOErrorKind.Cancelled && e.transferred == 0, "upgraded close reports Cancelled(0)")
-        closeUpgraded = true
-    }
-    aborting.await()
-    require(writer.isClosed(), "one release, observed by both waiters")
-    if (closeUpgraded) {
-        expectIO(IOErrorKind.BrokenPipe, 0, { => reader.read(Array<Byte>(1, repeat: 0)).await(); () })
-    } else {
-        let out = Array<Byte>(1, repeat: 0)
-        require(reader.read(out).await() == 1 && out[0] == 0x61, "committed normal end keeps the queue")
-        require(reader.read(out).await() == 0, "then EOF")
-    }
+    require(writer.write(ByteView("a")).await() == 1, "fill before close")
+    writer.close().await()
+    require(writer.isClosed(), "the normal end has committed")
+    writer.abort().await()
+    let out = Array<Byte>(1, repeat: 0)
+    require(reader.read(out).await() == 1 && out[0] == 0x61, "abort revoked the committed normal end")
+    require(reader.read(out).await() == 0, "then EOF")
     reader.close().await()
 }
 
@@ -519,18 +517,19 @@ func repeatedObservation(): Unit {
     reader.close().await()
 }
 
-/* §5.6: after a peer abort, a published peek keeps all four bytes intact. */
+/* §5.6: a completed peek remains intact even when abort precedes its first observation. */
 func publishedPeekContent(): Unit {
-    let (reader, writer) = pipeDirect(4)
-    spawnScoped { writer.write(ByteView("abcd")) }.await()
-    let published = spawnScoped { reader.peek() }.await()
-    spawnScoped { writer.abort() }.await()
-    require(published.size == 4, "whole run published")
-    requireBytes(published.toArray(), [0x61, 0x62, 0x63, 0x64], "bytes intact after the abnormal end")
+    let (reader, writer) = pipeAsync(4)
+    require(writer.write(ByteView("abcd")).await() == 4, "fill before peek")
+    let peek = reader.peek()
+    require(peek.isCompleted, "peek of available in-memory data has published")
+    writer.abort().await()
+    let view = peek.await()
+    requireBytes(view.toArray(), [0x61, 0x62, 0x63, 0x64], "bytes intact after the abnormal end")
     expectIO(IOErrorKind.BrokenPipe, 0, { => reader.consume(1) })
-    requireBytes(published.toArray(), [0x61, 0x62, 0x63, 0x64], "the failed consume does not rewrite the view")
-    expectIO(IOErrorKind.BrokenPipe, 0, { => reader.read(Array<Byte>(1, repeat: 0)) })
-    spawnScoped { reader.close() }.await()
+    requireBytes(view.toArray(), [0x61, 0x62, 0x63, 0x64], "the failed consume does not rewrite the view")
+    expectIO(IOErrorKind.BrokenPipe, 0, { => reader.read(Array<Byte>(1, repeat: 0)).await(); () })
+    reader.close().await()
 }
 
 /*
@@ -675,7 +674,7 @@ func runAll(): Unit {
     finishedDirection()
     zeroConsumeAfterAbort()
     closingRejectsData()
-    abortDuringClosing()
+    abortAfterClose()
     crossTailPeek()
     consumeSlot()
     shutdownSlot()

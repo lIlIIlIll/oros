@@ -1,5 +1,6 @@
 package oros_consumer
 
+import oros.bytes.ByteView
 import oros.concurrent.*
 import oros.io.*
 import oros_linux.*
@@ -101,7 +102,7 @@ func threeObservers(a: FileViews, b: FileViews, p: LinuxProbe): Unit {
 }
 
 /*
- * SR-OBSERVERS (M11) under the R1 seal ordering.
+ * File M11 / PR13: cancelled observer B and a post-seal observer of the same read.
  *
  * `AfterPublish` fires inside the seal window: `publish` has sealed the result
  * and closed the stop route, but the authority has not returned, so the
@@ -113,73 +114,103 @@ func threeObservers(a: FileViews, b: FileViews, p: LinuxProbe): Unit {
  * observer returned immediately there and `isCompleted` was already true —
  * both are asserted false here.
  */
-func m11SealObservers(a: FileViews, p: LinuxProbe): Unit {
+func m11SealObservers(a: FileViews, b: FileViews, p: LinuxProbe): Unit {
     let began = Latch()
     let exposed = Array<Option<Operation<Int64>>>(1, repeat: None)
     let early = Array<Option<Thread>>(3, repeat: None)
-    let fourthRegistered = Latch()
-    p.arm(LinuxProbe.AfterPublish)
+    let secondReady = Latch()
+    let thirdReady = Latch()
+    let fourthReady = Latch()
+    let late = Array<Option<Thread>>(1, repeat: None)
+    p.armPoints([LinuxProbe.BeforeDrain, LinuxProbe.AfterPublish])
     let owner = spawnScoped {
         let op = a.async.readAt(0, Array<Byte>(2, repeat: 0))
         exposed[0] = Some(op)
         early[0] = Some(Thread.currentThread)
         began.open()
-        op.await()
+        m11Observe(op, 1)
     }
     began.wait()
     let op = exposed[0].getOrThrow()
     let second = spawnScoped {
         early[1] = Some(Thread.currentThread)
-        op.await()
+        secondReady.open()
+        let result = m11Observe(op, 2)
+        expectIO(IOErrorKind.Cancelled, 0, { => b.direct.readAt(0, Array<Byte>(1, repeat: 0)); () })
+        qualificationLogLine("[scope] m11 own-checkpoint observer=2 result=Cancelled(0)")
+        result
     }
     let third = spawnScoped {
         early[2] = Some(Thread.currentThread)
-        op.await()
+        thirdReady.open()
+        m11Observe(op, 3)
     }
-    /* Park until the record is sealed and its authority has not returned. */
-    p.waitHit()
-    require(!op.isCompleted, "M11: a sealed result was already observable")
-    let fourth = spawnScoped {
-        fourthRegistered.open()
-        op.await()
-    }
-    fourthRegistered.wait()
-    /*
-     * The fourth observer is registered inside the window. Give it a chance to
-     * wrongly observe the sealed result before the authority returns.
-     */
-    sleep(Duration.millisecond * 50)
-    require(!op.isCompleted, "M11: a post-seal observer saw the result before authority return")
-    println("[scope] m11 sealed-not-observable early=3 late=1")
-    p.release()
+    let fourth = try {
+        require(p.waitHitAt(LinuxProbe.BeforeDrain), "M11: missing pre-seal barrier")
+        secondReady.wait()
+        thirdReady.wait()
+        waitUntilObserving(early)
+        second.requestCancel()
+        waitUntilObserving(early)
+        require(!op.isCompleted, "M11: observer stop completed the shared read")
+        qualificationLogLine("[scope] m11 before-seal waiting=3 cancelled-observer=2")
+        p.releaseStep(LinuxProbe.BeforeDrain)
+        require(p.waitHitAt(LinuxProbe.AfterPublish) && !op.isCompleted, "M11: a sealed result was already observable")
+        let observer = spawnScoped {
+            late[0] = Some(Thread.currentThread)
+            fourthReady.open()
+            m11Observe(op, 4)
+        }
+        fourthReady.wait()
+        waitUntilObserving(late)
+        waitUntilObserving(early)
+        require(!op.isCompleted, "M11: a post-seal observer saw the result before authority return")
+        qualificationLogLine("[scope] m11 sealed-not-observable early=3 late=1")
+        observer
+    } finally { p.release() }
     require(owner.await() == 2 && second.await() == 2 && third.await() == 2 && fourth.await() == 2,
         "M11: observers disagree on the shared result")
     require(op.isCompleted, "M11: the result never became observable")
-    println("[scope] m11 all-observers-same-result early=3 late=1")
+    require(spawnScoped { b.direct.readAt(0, Array<Byte>(1, repeat: 0)) }.await() == 1,
+        "M11: observer cancellation escaped its own scope")
+    qualificationLogLine("[scope] m11 all-observers-same-result early=3 late=1")
 }
 
-/*
- * SR-COMPLETE-ADMIT (M36) in one task, no scope exit in between.
- *
- * Exactly one ordinary credit is available, so the successor can be admitted
- * only if the predecessor's slot and credit were returned in the same commit
- * that made its result observable. The call below is in the same task
- * immediately after `await`, so a retry loop or a fresh scope cannot hide a
- * window where the finished request still holds its resources.
- */
-func m36ImmediateReissue(a: FileViews): Unit {
-    /*
-     * Both calls run in one task inside one scope: the second is issued on the
-     * line after the first `await` returns, with no scope exit, no fresh task
-     * and no retry loop in between.
-     */
-    let second = spawnScoped {
-        let first = a.async.readAt(0, Array<Byte>(2, repeat: 0)).await()
-        require(first == 2, "M36: the first request did not complete")
-        a.direct.readAt(1, Array<Byte>(1, repeat: 0))
-    }.await()
-    require(second == 1, "M36: the successor was refused by the finished request")
-    println("[scope] m36 immediate-reissue accepted=1")
+private func m11Observe(op: Operation<Int64>, ordinal: Int64): Int64 {
+    let result = op.await()
+    require(TaskScope.current().getOrThrow().isCancellationRequested == (ordinal == 2),
+        "M11: cancellation did not remain local to observer B")
+    require(op.isCompleted && result == 2, "M11: observer resumed without the shared result")
+    qualificationLogLine("[scope] m11 observed=${ordinal} completed=true count=${result}")
+    result
+}
+
+/* M36: one ordinary credit and one binding; no scope exit or retry between calls. */
+func m36ImmediateReissue(file: FileViews): Unit {
+    for (direct in [false, true]) {
+        let facade = if (direct) { "direct" } else { "async" }
+        let offset: Int64 = if (direct) { 4 } else { 0 }
+        spawnScoped {
+            require(file.direct.seek(SeekFrom.Begin(offset)) == offset, "M36/${facade}: read setup moved to the wrong offset")
+            let firstDst = Array<Byte>(3, repeat: 0x58)
+            let nextDst = Array<Byte>(3, repeat: 0x58)
+            let firstRead = if (direct) { file.direct.read(firstDst) } else { file.async.read(firstDst).await() }
+            let nextRead = if (direct) { file.direct.read(nextDst) } else { file.async.read(nextDst).await() }
+            let prefixes = String.fromUtf8(firstDst) + "," + String.fromUtf8(nextDst)
+            require(firstRead == 2 && nextRead == 2 && prefixes == (if (direct) { "efX,ghX" } else { "abX,cdX" }) &&
+                file.direct.position() == offset + 4, "M36/${facade}: consecutive short reads lost the prefix, cursor, or credit")
+
+            require(file.direct.seek(SeekFrom.Begin(offset)) == offset, "M36/${facade}: write setup moved to the wrong offset")
+            let firstSrc = ByteView(if (direct) { "EF_" } else { "AB_" })
+            let nextSrc = ByteView(if (direct) { "GH_" } else { "CD_" })
+            let firstWrite = if (direct) { file.direct.write(firstSrc) } else { file.async.write(firstSrc).await() }
+            let nextWrite = if (direct) { file.direct.write(nextSrc) } else { file.async.write(nextSrc).await() }
+            require(firstWrite == 2 && nextWrite == 2 && file.direct.position() == offset + 4,
+                "M36/${facade}: consecutive short writes lost progress, cursor, or credit")
+            qualificationLogLine("[scope] m36 reissue facade=${facade} reads=${firstRead},${nextRead} prefixes=${prefixes} " +
+                "writes=${firstWrite},${nextWrite}")
+        }.await()
+    }
 }
 
 func waitUntilObserving(observers: Array<Option<Thread>>): Unit {

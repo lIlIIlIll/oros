@@ -1,7 +1,7 @@
 package oros.csv
 
-import oros.serialization.{Limits, Map, Value}
-import std.collection.ArrayList
+import oros.serialization.{Limits, Map, Value, arrayOf}
+import std.collection.{ArrayList, HashSet}
 
 /*
  * RFC 4180 CSV over the shared value tree. Fields are always text: a CSV
@@ -16,7 +16,7 @@ public enum Problem {
     | TooManyFields
     | TooFewFields
     | LimitExceeded
-    | InvalidUtf8
+    | InvalidShape
 }
 
 public class CsvError <: Exception {
@@ -35,9 +35,10 @@ public class CsvError <: Exception {
 }
 
 /*
- * Parsing and rendering policy. `crlf` chooses the rendered terminator:
- * RFC 4180 prefers CRLF, but a caller comparing against LF-separated input
- * must be able to say so instead of discovering the difference at round trip.
+ * Parsing and rendering policy. `limits.maxItems` counts CSV records,
+ * including the header when present; `limits.maxTextBytes` counts decoded
+ * UTF-8 bytes in each field, including header fields. `crlf` chooses the
+ * rendered terminator (CRLF by default, or LF).
  */
 public struct Options {
     public let separator: Byte
@@ -47,6 +48,7 @@ public struct Options {
 
     public init(separator!: Byte = 0x2C, header!: Bool = true, limits!: Limits = Limits(),
         crlf!: Bool = true) {
+        if (separator >= 0x80) { throw IllegalArgumentException("separator must be ASCII") }
         if (separator == 0x22 || separator == 0x0A || separator == 0x0D) {
             throw IllegalArgumentException("separator cannot be a quote or newline")
         }
@@ -95,11 +97,11 @@ public func parse(text: String, options!: Options = Options()): Value {
     for (row in parsed) { rows.add(row.fields) }
     let starts = parsed
     let map = Map()
-    if (rows.size == 0) { return Value.ArrayValue(Array<Value>()) }
+    if (rows.size == 0) { return arrayOf(Array<Value>()) }
     if (!options.header) {
         let items = ArrayList<Value>()
         for (row in rows) { items.add(rowValue(row)) }
-        return Value.ArrayValue(items.toArray())
+        return arrayOf(items.toArray())
     }
     let names = rows[0]
     requireUnique(names, starts[0].positions)
@@ -117,29 +119,30 @@ public func parse(text: String, options!: Options = Options()): Value {
         for (j in 0..names.size) { record.put(names[j], Value.Text(row[j])) }
         records.add(Value.Record(record))
     }
-    Value.ArrayValue(records.toArray())
+    arrayOf(records.toArray())
 }
 
 /* A record model has one slot per name, so duplicates must fail loudly. */
 func requireUnique(names: Array<String>, positions: Option<Array<FieldPosition>>): Unit {
-    for (i in 0..names.size) {
-        for (j in i + 1..names.size) {
-            if (names[i] == names[j]) {
-                let position = match (positions) {
-                    case Some(values) => values[j]
-                    case None => FieldPosition(0, 1, 1)
-                }
-                throw CsvError(Problem.TooManyFields, "duplicate column name ${names[i]}",
-                    position.offset, position.line, position.column)
+    let seen = HashSet<String>()
+    for (index in 0..names.size) {
+        let name = names[index]
+        if (seen.contains(name)) {
+            let position = match (positions) {
+                case Some(values) => values[index]
+                case None => FieldPosition(0, 1, 1)
             }
+            throw CsvError(Problem.TooManyFields, "duplicate column name ${name}",
+                position.offset, position.line, position.column)
         }
+        seen.add(name)
     }
 }
 
 func rowValue(row: Array<String>): Value {
     let items = ArrayList<Value>()
     for (field in row) { items.add(Value.Text(field)) }
-    Value.ArrayValue(items.toArray())
+    arrayOf(items.toArray())
 }
 
 func readRows(text: String, options: Options): Array<Row> {
@@ -300,15 +303,19 @@ func readRows(text: String, options: Options): Array<Row> {
 public func render(value: Value, options!: Options = Options()): String {
     let builder = StringBuilder()
     let rows = match (value) {
-        case Value.ArrayValue(items) => items
-        case _ => throw CsvError(Problem.InvalidUtf8, "render expects an array of records", 0, 1, 1)
+        case Value.ArrayValue(array) => array.items
+        case _ => throw CsvError(Problem.InvalidShape, "render expects an array of rows", 0, 1, 1)
     }
     if (rows.size == 0) { return "" }
+    let headerRows: Int64 = if (options.header) { 1 } else { 0 }
+    if (rows.size > options.limits.maxItems - headerRows) {
+        throw CsvError(Problem.LimitExceeded, "more than ${options.limits.maxItems} rows", 0, 1, 1)
+    }
     var header: Array<String> = Array<String>()
     if (options.header) {
         header = match (rows[0]) {
             case Value.Record(fields) => fields.keys
-            case _ => throw CsvError(Problem.InvalidUtf8, "header row must be a record", 0, 1, 1)
+            case _ => throw CsvError(Problem.InvalidShape, "a header requires a record for the first row", 0, 1, 1)
         }
         requireUnique(header, None)
         writeRow(builder, header, options)
@@ -323,33 +330,50 @@ public func render(value: Value, options!: Options = Options()): String {
                  */
                 let names = if (options.header) { header } else { fields.keys }
                 if (fields.size != names.size) {
-                    throw CsvError(Problem.TooFewFields, "record has ${fields.size} fields but the header has ${names.size}",
-                        0, 0, 0)
+                    throw CsvError(if (fields.size > names.size) { Problem.TooManyFields } else { Problem.TooFewFields },
+                        "record has ${fields.size} fields but the header has ${names.size}", 0, 1, 1)
                 }
                 let values = ArrayList<String>()
                 for (name in names) {
                     match (fields.get(name)) {
-                        case Some(field) => values.add(field.asText())
+                        case Some(field) => values.add(textField(field))
                         case None => throw CsvError(Problem.TooFewFields, "record is missing ${name}", 0, 0, 0)
                     }
                 }
                 writeRow(builder, values.toArray(), options)
-            case Value.ArrayValue(items) =>
+            case Value.ArrayValue(array) =>
+                let items = array.items
+                if (options.header && items.size != header.size) {
+                    throw CsvError(if (items.size > header.size) { Problem.TooManyFields } else { Problem.TooFewFields },
+                        "row has ${items.size} fields but the header has ${header.size}", 0, 1, 1)
+                }
                 let values = ArrayList<String>()
-                for (item in items) { values.add(item.asText()) }
+                for (item in items) { values.add(textField(item)) }
                 writeRow(builder, values.toArray(), options)
-            case _ => throw CsvError(Problem.InvalidUtf8, "row must be a record or array", 0, 1, 1)
+            case _ => throw CsvError(Problem.InvalidShape, "row must be a record or array", 0, 1, 1)
         }
     }
     builder.toString()
 }
 
+private func textField(field: Value): String {
+    match (field) {
+        case Value.Text(text) => text
+        case _ => throw CsvError(Problem.InvalidShape, "CSV fields must be text", 0, 1, 1)
+    }
+}
+
 func writeRow(builder: StringBuilder, fields: Array<String>, options: Options): Unit {
+    if (fields.size == 0) { throw CsvError(Problem.TooFewFields, "a CSV row needs at least one field", 0, 1, 1) }
     for (i in 0..fields.size) {
+        let field = fields[i]
+        if (field.size > options.limits.maxTextBytes) {
+            throw CsvError(Problem.LimitExceeded, "field longer than ${options.limits.maxTextBytes} bytes", 0, 1, 1)
+        }
         if (i > 0) {
             builder.append(String.fromUtf8([options.separator]))
         }
-        writeField(builder, fields[i], options.separator)
+        writeField(builder, field, options.separator)
     }
     builder.append(if (options.crlf) { "\r\n" } else { "\n" })
 }

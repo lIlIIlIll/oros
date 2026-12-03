@@ -1,6 +1,6 @@
 package oros_bytes_example
 
-import oros.bytes.ByteView
+import oros.bytes.{ByteBuffer, ByteView}
 
 func require(ok: Bool, message: String): Unit {
     if (!ok) { throw IllegalStateException(message) }
@@ -79,6 +79,14 @@ main(args: Array<String>) {
     overlappingCopies()
     rangeBoundaries()
     aliasesAndSnapshots()
+    let owner = ByteBuffer()
+    owner.append(ByteView("abc"))
+    owner.consume(1)
+    let moved = owner.takeArray()
+    owner.append(ByteView("xy"))
+    moved[0] = 0x7a
+    requireBytes(moved, [0x7a, 0x63], "Move did not return just the live range")
+    requireBytes(owner.toArray(), [0x78, 0x79], "Reuse after transfer aliases the returned array")
     utf8()
     byteStorageChecks()
     // The multi-gigabyte case is opt-in so the default example stays small.

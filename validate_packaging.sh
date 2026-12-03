@@ -33,14 +33,15 @@ proposals=(docs/oros/{design,packages,platform,foundations,native-io,provider}.m
     docs/oros-io/{,async/}{design,interfaces,behavior,rationale}.md)
 companions=(docs/oros/{fs,process,provider-resource-kinds,wirestack-migration,wirestack-interfaces,wirestack-intake}.md)
 specification=("${proposals[@]}" "${companions[@]}" LICENSE THIRD_PARTY_NOTICES.md)
-files=("${specification[@]}" validate_packaging.sh verify_delivery.py release_inputs.py linux/build_native.sh consumer/http_interop.py
+guides=(docs/oros/api.md docs/oros/encoding-streams.md)
+files=("${specification[@]}" "${guides[@]}" validate_packaging.sh release_gate.sh verify_delivery.py release_inputs.py linux/build_native.sh consumer/http_interop.py
     consumer/process_tool_interop.py consumer/native/process_tool_{child,reap}.c
     consumer/config_http_interop.py consumer/native/config_http_connect.c
     consumer/negative/qualification_surface.cj consumer/negative/process_qualification_surface.cj
     consumer/negative/process_module_surface.cj consumer/negative/process_not_selected.cj
     consumer/negative/network_qualification_surface.cj consumer/negative/network_registry_surface.cj
-    consumer/qualification/network_qualification.cj
-    consumer/negative/linux_probe_surface.cj
+    consumer/negative/resolver_qualification_surface.cj consumer/qualification/{network,resolver}_qualification.cj
+    consumer/negative/linux_probe_surface.cj consumer/negative/io_error_kind.cj
     linux/src/cfg.toml consumer/native/process_inheritance.c)
 mapfile -d '' -t sources < <(find core linux examples -type f \
     \( -name '*.cj' -o -name '*.c' -o -name '*.h' -o -name cjpm.toml \) \
@@ -54,6 +55,7 @@ cp --parents -- "${files[@]}" "$work/inputs"
 # bytes available for an independent post-build source check.
 cp -a --reflink=auto -- "$work/inputs" "$work/source"
 cd "$work/source"
+source ./release_gate.sh
 
 # Archive only named regular source files. Normalize machine metadata without
 # rewriting document bytes; verify both paths and contents of the actual tar.
@@ -98,14 +100,14 @@ inspect_binary() {
 }
 check_url() {
     local event
-    for event in 'resolve rows=42' 'resolve edges=6' 'normalize rows=12' 'normalize-then-resolve=2' \
+    for event in 'resolve rows=42' 'resolve edges=6' 'normalize rows=13' 'normalize-then-resolve=2' \
         'no-authority-path rows=6' 'authority-keeps-double-slash=2'; do
         grep -Fxq "[url] $event" "$1" || return 1
     done
 }
 
 # Run before building the native archive and check both final link closures.
-examples=(bytes time path concurrent text sync testing pure_io pipe tools fs url process_policy http_core)
+examples=(bytes time path concurrent text sync testing pure_io pipe tools fs url process_policy http_core encoding_stream json_stream)
 for example in "${examples[@]}"; do
     label=${example/_/-}
     run_build "$example" "$label-target" > "$work/$label-build.log" 2>&1
@@ -116,10 +118,29 @@ for example in "${examples[@]}"; do
         printf '%s linked the Linux provider\n' "$example" >&2
         exit 1
     fi
-    timeout 15s "$binary" > "$work/$label.log" 2>&1
+    if [[ $example == tools ]]; then
+        OROS_QUALIFY_TOOLS_ENV=explicit-external-value \
+            timeout 15s "$binary" qualify-environment > "$work/$label.log" 2>&1
+        grep -Fxq 'PASS tools-explicit-current' "$work/$label.log"
+    else
+        timeout 15s "$binary" > "$work/$label.log" 2>&1
+    fi
     grep -Fx "PASS $label" "$work/$label.log"
     if [[ $example == url ]]; then check_url "$work/$label.log"; fi
+    if [[ $example == testing ]]; then
+        for mode in control capped; do
+            heap=128MB
+            [[ $mode != capped ]] || heap=12MB
+            log="$work/subscribe-$mode.log"
+            (ulimit -v 1048576 && exec env cjHeapSize="$heap" timeout -k 2s 20s \
+                "$binary" "subscribe-$mode") > "$log" 2>&1
+            grep -Fx 'PASS testing' "$log"
+        done
+        grep -Fxq '[subscribe] control=all-accepted accepted=65536 recovery-calls=1' "$work/subscribe-control.log"
+        grep -Eq '^\[subscribe\] refusal=OutOfMemoryError accepted=[1-9][0-9]* refused-calls=0 recovery-calls=1$' "$work/subscribe-capped.log"
+    fi
     if [[ $example == sync ]]; then
+        grep -Fxq '[sync] typed-errors cases=12 native=4 original-cause=retained' "$work/sync.log"
         grep -Fxq '[storage] peek containers=memorystream,bytequeue,bytesreader,bufferedreader,bytebuffer non-invalidating=queries,no-ops snapshot=independent' \
             "$work/sync.log"
         for container in bytebuffer memorystream; do
@@ -157,15 +178,28 @@ for example in "${examples[@]}"; do
         grep -Fx 'PASS bytes-large-overlap' "$work/bytes-large.log"
     fi
 done
-if cjc --output-type=staticlib --import-path="$work/pure-io-target/release" \
+if ! expect_compile_rejection cjc --output-type=staticlib --import-path="$work/pure-io-target/release" \
     consumer/negative/qualification_surface.cj -o "$work/qualification-surface.a" \
     > "$work/qualification-surface.log" 2>&1; then
-    printf 'Shipping core exposes qualification observers\n' >&2
+    printf 'Expected a normal compiler rejection: qualification-surface.log\n' >&2
     exit 1
 fi
 grep -Fq "undeclared identifier 'hostLedgerForQualification'" "$work/qualification-surface.log"
 grep -Fq "undeclared identifier 'hostCallsForQualification'" "$work/qualification-surface.log"
 printf 'PASS qualification-surface\n'
+if ! expect_compile_rejection cjc --error-count-limit all --output-type=staticlib \
+    --import-path="$work/pure-io-target/release" consumer/negative/io_error_kind.cj -o "$work/io-error-kind-negative.a" \
+    > "$work/io-error-kind-negative.log" 2>&1; then
+    printf 'Expected a normal compiler rejection: io-error-kind-negative.log\n' >&2
+    exit 1
+fi
+negative="$work/io-error-kind-negative.log"
+grep -Fq 'IOException(raw, 3, nativeStatus: 5)' "$negative"
+grep -Fq 'IOException(raw, "unclassified", transferred: 3)' "$negative"
+[[ $(grep -Fc "expected 'Enum-IOErrorKind', found 'Int32'" "$negative") == 2 ]]
+grep -Fq "expected 'Int32', found 'Enum-IOErrorKind'" "$negative"
+grep -Fq "invalid binary operator '==' on type 'Enum-IOErrorKind' and 'Int32'" "$negative"
+printf 'PASS io-error-kind-negative\n'
 if grep -Eq 'liboros_(io|concurrent)\.' "$work/bytes-build.log"; then
     printf 'ByteView-only consumer linked the I/O or concurrent prototype\n' >&2
     exit 1
@@ -221,6 +255,7 @@ if grep -Eiq 'oros[.$_]testing|[[:space:]]ol_(stream|engine|proc|net|resolver|tl
     exit 1
 fi
 combined_examples=(bytes pure_io url http_core)
+mkdir "$work/combined-compile-manifests"
 for example in "${combined_examples[@]}"; do
     consumer="$combined_delivery/$example"
     mkdir -p "$consumer/src"
@@ -245,6 +280,9 @@ MANIFEST
         timeout 15s "$binary" > "$work/combined-$example.log" 2>&1
     grep -Fxq "PASS ${example//_/-}" "$work/combined-$example.log"
     if [[ $example == url ]]; then check_url "$work/combined-$example.log"; fi
+    # The build manifest is private evidence; deliver the portable bin-dependency.
+    mv -- "$consumer/cjpm.toml" "$work/combined-compile-manifests/$example.toml"
+    sed '/^  compile-option = /d' "$work/combined-compile-manifests/$example.toml" > "$consumer/cjpm.toml"
     printf 'PASS combined-%s\n' "${example//_/-}"
 done
 
@@ -302,19 +340,19 @@ timeout 15s "$linux" "$work/file" > "$work/linux.log" 2>&1
 grep -Fx 'PASS linux-file' "$work/linux.log"
 grep -Fx 'PASS linux-mixed' "$work/linux.log"
 [[ $(cat "$work/file") == AabAAAA ]]
-if cjc --output-type=staticlib --import-path="$work/linux-target/release" \
+if ! expect_compile_rejection cjc --output-type=staticlib --import-path="$work/linux-target/release" \
     consumer/negative/process_not_selected.cj -o "$work/unselected-process.a" \
     > "$work/process-not-selected.log" 2>&1; then
-    printf 'Default provider unexpectedly exposes LinuxProcessEngine\n' >&2
+    printf 'Expected a normal compiler rejection: process-not-selected.log\n' >&2
     exit 1
 fi
 grep -Fq "undeclared identifier 'LinuxProcessEngine'" "$work/process-not-selected.log"
 printf 'PASS process-not-selected\n'
 
-if cjc --output-type=staticlib --import-path="$work/linux-target/release" \
+if ! expect_compile_rejection cjc --output-type=staticlib --import-path="$work/linux-target/release" \
     consumer/negative/linux_probe_surface.cj -o "$work/linux-probe-surface.a" \
     > "$work/linux-probe-surface.log" 2>&1; then
-    printf 'Shipping Linux engine exposes qualification controls\n' >&2
+    printf 'Expected a normal compiler rejection: linux-probe-surface.log\n' >&2
     exit 1
 fi
 for control in LinuxProbe LinuxGate linuxEngineWithProbe linuxCombinedWithProbe; do
@@ -348,7 +386,11 @@ grep -Fx 'PASS linux-process' "$work/linux-process.log"
 OROS_NATIVE_DIR="$work/native" run_build process_tool process-tool-target > "$work/process-tool-build.log" 2>&1
 tool="$work/process-tool-target/release/bin/main"
 inspect_binary "$tool" "$work/process-tool"
-for symbol in ol_file_open ol_stream_from_fd ol_proc_new; do
+# The old two-argument ABI must not bind to the status-returning entry.
+if grep -Eq '[[:space:]]ol_file_open$' "$work/archive.symbols"; then
+    echo "obsolete file-open ABI exported" >&2; exit 1
+fi
+for symbol in ol_file_open_status ol_stream_from_fd ol_proc_new; do
     grep -Eq "[[:space:]][Tt] $symbol\$" "$work/process-tool.symbols"
 done
 if grep -Eiq '[[:space:]](ol_(net|resolver|tls)_|SSL_connect$|SSL_new$)|wirestack_tls' "$work/process-tool.symbols"; then
@@ -360,7 +402,7 @@ timeout -k 2s 120s python3 -E consumer/process_tool_interop.py "$tool" "$work/pr
 tool_log="$work/process-tool-interop.log"
 for item in file-exact:0 argv:2 file-missing:2 file-over:2 file-over-many:2 \
     json-depth:2 json-root:2 json-syntax:2 json-utf8:2 stdout-over:5 stderr-over:5 \
-    overflow:5 nonzero:4 signal:4 io-priority:3 launch:3 cancel:4 fd-negative:4; do
+    overflow:5 nonzero:4 signal:4 io-priority:3 launch:3 cancel:4 fd-negative:4 reap-loss:3; do
     scenario=${item%:*}; status=${item#*:}
     grep -Fxq "case $scenario os exit=$status" "$tool_log"
     if [[ $status == 2 ]]; then grep -Fxq "case $scenario zero child starts" "$tool_log"; fi
@@ -368,6 +410,12 @@ done
 grep -Fxq 'case cancel child released after observer cancelled=0' "$tool_log"
 grep -Fxq 'case cancel result published before either original waitpid consumed' "$tool_log"
 grep -Eq '^case io-priority kernel pipe-written=[1-9][0-9]* epipe=1 accepted-match=true$' "$tool_log"
+grep -Fxq 'case reap-loss both original waits held after capture publication before release' "$tool_log"
+grep -Fxq 'case reap-loss waitpid-loss stage=0 consumed-status=37 original-errno=10' "$tool_log"
+grep -Fxq 'case reap-loss waitpid stage=1 raw=0 status=0' "$tool_log"
+grep -Fxq 'case reap-loss app stage 0 exit=37' "$tool_log"
+grep -Fxq 'case reap-loss app stage 1 exit=0' "$tool_log"
+grep -Fxq 'case reap-loss shutdown error=ECHILD complete=false' "$tool_log"
 for witness in \
     'cancel fd-check checkpoint=input objects=file closed=true' \
     'cancel original waitpid gates entered=2 before release' \
@@ -406,18 +454,20 @@ fi
 timeout -k 2s 120s python3 -E consumer/config_http_interop.py "$client" "$work/config-http-cases" \
     > "$work/config-http-interop.log" 2>&1
 config_log="$work/config-http-interop.log"
-for item in a-first:0 b-first:0 split:0 invalid-config:2 https:2 fixed-exact:0 chunked-exact:0 \
-    fixed-over:4 chunked-over:4 chunked-large-declaration:4 truncated:3; do
+for item in a-first:0 b-first:0 split:0 invalid-config:2 invalid-target-grammar:2 https:2 \
+    fixed-exact:0 chunked-exact:0 fixed-over:4 chunked-over:4 chunked-large-declaration:4 truncated:3 \
+    fixed-over-close-fault:4 truncated-close-fault:3; do
     grep -Fxq "case ${item%:*} os exit=${item#*:}" "$config_log"
 done
-for scenario in invalid-config https; do
+for scenario in invalid-config invalid-target-grammar https; do
     grep -Fxq "case $scenario no-route accepts=A:0,B:0 connect=A:0,B:0 dials=0" "$config_log"
 done
 for witness in \
     'a-first route origin=A target=A listener=A accepts=A:1,B:0 connect=A:1,B:0 host=exact target=exact' \
     'b-first route origin=B target=B listener=B accepts=A:0,B:1 connect=A:0,B:1 host=exact target=exact' \
     'split route origin=A target=B listener=A accepts=A:1,B:0 connect=A:1,B:0 host=exact target=exact' \
-    'invalid-config error=invalid-config' 'https error=secure-route-unavailable' \
+    'invalid-config error=invalid-config' 'invalid-target-grammar error=invalid-config' \
+    'https error=secure-route-unavailable' \
     'chunked-over peer sent-complete-chunked-response bytes=65537' \
     'chunked-large-declaration peer sent-active-chunk declared=1073741825 bytes=65537 peer-write-open=true' \
     'truncated error=UnexpectedEof transferred=0' 'truncated peer sent-fin after streamed prefix'; do
@@ -434,6 +484,15 @@ grep -Fxq "case fixed-over response status=207 delivered=65536 bodyBytesRead=655
 grep -Fxq "case chunked-large-declaration response status=207 delivered=65536 bodyBytesRead=65537 peer-fin=true $cleanup" "$config_log"
 grep -Eq "^case chunked-over response status=207 delivered=65536 bodyBytesRead=65537 peer-close=(fin|reset) $cleanup\$" "$config_log"
 grep -Fxq "case truncated response status=207 delivered=8231 bodyBytesRead=8231 peer-fin=true $cleanup" "$config_log"
+for fault in fixed-over-close-fault truncated-close-fault; do
+    grep -Fxq "case $fault native close=1 real=success injected=EIO" "$config_log"
+done
+grep -Fxq 'case fixed-over-close-fault error=body-limit' "$config_log"
+grep -Fxq 'case truncated-close-fault error=UnexpectedEof transferred=0' "$config_log"
+grep -Fxq 'case truncated-close-fault peer sent-fin after streamed prefix' "$config_log"
+grep -Fxq 'case fixed-over-close-fault response status=207 delivered=65536 bodyBytesRead=65537 peer-fin=true cleanup=response,client-EIO,network,streams secrets=redacted' "$config_log"
+fault_cleanup='cleanup=response-EIO,client,network,streams secrets=redacted'
+grep -Fxq "case truncated-close-fault response status=207 delivered=8231 bodyBytesRead=8231 peer-fin=true $fault_cleanup" "$config_log"
 grep -Fx 'PASS config-http-interop' "$config_log"
 
 # Only the consumer explicitly selecting system resolution pulls in that member.
@@ -493,44 +552,49 @@ OROS_NATIVE_DIR="$work/without-process" run_build http_loopback numeric-minimal-
 timeout -k 2s 30s "$work/numeric-minimal-target/release/bin/main" > "$work/numeric-minimal.log" 2>&1
 grep -Fxq 'PASS http-loopback accepts=2 dials=2 requests=5 truncated=1' "$work/numeric-minimal.log"
 printf 'PASS numeric-without-process-or-resolver\n'
-if cjc --output-type=staticlib --import-path="$work/linux-process-target/release" \
+if ! expect_compile_rejection cjc --output-type=staticlib --import-path="$work/linux-process-target/release" \
     consumer/negative/process_qualification_surface.cj -o "$work/process-qualification-surface.a" \
     > "$work/process-qualification-surface.log" 2>&1; then
-    printf 'Shipping process engine exposes qualification controls\n' >&2
+    printf 'Expected a normal compiler rejection: process-qualification-surface.log\n' >&2
     exit 1
 fi
 grep -Fq "undeclared identifier 'armProcessQualification'" "$work/process-qualification-surface.log"
 grep -Fq "undeclared identifier 'parkProcessWakeFailure'" "$work/process-qualification-surface.log"
 printf 'PASS process-qualification-surface\n'
-if cjc --output-type=staticlib --import-path="$work/linux-process-target/release" \
+if ! expect_compile_rejection cjc --output-type=staticlib --import-path="$work/linux-process-target/release" \
     consumer/negative/process_module_surface.cj -o "$work/process-module-surface.a" \
     > "$work/process-module-surface.log" 2>&1; then
-    printf 'Shipping stream module exposes process assembly internals\n' >&2
+    printf 'Expected a normal compiler rejection: process-module-surface.log\n' >&2
     exit 1
 fi
 for helper in StreamRelease connectLinuxWake; do
     grep -Fq "undeclared identifier '$helper'" "$work/process-module-surface.log"
 done
 printf 'PASS process-module-surface\n'
-network_negatives=(consumer/negative/network_{qualification,registry}_surface.cj)
-controls="$work/network-qualification-controls"
-sed -nE 's/^public func ([[:alnum:]_]+)\(.*/\1/p' consumer/qualification/network_qualification.cj |
-    LC_ALL=C sort -u > "$controls"
-sed -nE 's/^ +([[:alnum:]_]+ForQualification)\(.*/\1/p' "${network_negatives[@]}" |
-    LC_ALL=C sort -u > "$controls.calls"
-[[ -s "$controls" ]]
-cmp "$controls" "$controls.calls"
-for fixture in "${network_negatives[@]}"; do
-    if cjc --error-count-limit all --output-type=staticlib --import-path="$work/http-loopback-target/release" \
-        "$fixture" -o "$work/network-qualification-surface.a" >> "$work/network-qualification-surface.log" 2>&1; then
-        printf 'Shipping network engine exposes qualification controls: %s\n' "$fixture" >&2
-        exit 1
-    fi
-done
-while IFS= read -r helper; do
-    grep -Fq "undeclared identifier '$helper'" "$work/network-qualification-surface.log"
-done < "$controls"
-printf 'PASS network-qualification-surface\n'
+qualification_surface() {
+    local label=$1 normal=$2 policy=$3 fixture helper
+    local controls="$work/$label-qualification-controls" log="$work/$label-qualification-surface.log"
+    shift 3
+    sed -nE 's/^public func ([[:alnum:]_]+)\(.*/\1/p' "$policy" | LC_ALL=C sort -u > "$controls"
+    sed -nE 's/^ +([[:alnum:]_]+ForQualification)\(.*/\1/p' "$@" | LC_ALL=C sort -u > "$controls.calls"
+    [[ -s "$controls" ]]
+    cmp "$controls" "$controls.calls"
+    for fixture in "$@"; do
+        if ! expect_compile_rejection cjc --error-count-limit all --output-type=staticlib \
+            --import-path="$work/$normal/release" "$fixture" -o "$work/$label-qualification-surface.a" >> "$log" 2>&1; then
+            printf 'Expected a normal compiler rejection for %s: %s-qualification-surface.log\n' "$fixture" "$label" >&2
+            exit 1
+        fi
+    done
+    while IFS= read -r helper; do grep -Fq "undeclared identifier '$helper'" "$log"; done < "$controls"
+    printf 'PASS %s-qualification-surface\n' "$label"
+}
+qualification_surface network http-loopback-target consumer/qualification/network_qualification.cj \
+    consumer/negative/network_{qualification,registry}_surface.cj
+# This is the very same normal CJO whose external resolver above was built and ran;
+# the numeric HTTP consumer alone cannot prove the selected resolver surface.
+qualification_surface resolver resolver-target consumer/qualification/resolver_qualification.cj \
+    consumer/negative/resolver_qualification_surface.cj
 
 cd "$work"
 # Derived from the consumer list so a new consumer cannot silently drop out of
@@ -545,6 +609,7 @@ artifacts+=("linux-target/release/bin/main" "linux-process-target/release/bin/ma
 artifacts+=(source/combined-delivery/oros/liboros.so source/combined-delivery/oros/*.cjo)
 for example in "${combined_examples[@]}"; do
     artifacts+=("combined-${example//_/-}-target/release/bin/main")
+    artifacts+=("source/combined-delivery/$example/cjpm.toml" "source/combined-delivery/$example/src/"*.cj)
 done
 # No artifact may carry this machine's paths after trimming.
 leaked=0
@@ -568,4 +633,7 @@ for example in "${combined_examples[@]}"; do
 done
 sha256sum "${locks[@]}" >> artifacts.sha256
 python3 "$work/inputs/release_inputs.py" log-manifest production "$work"
-sha256sum sources.sha256 artifacts.sha256 sdk.txt platform.txt cjpm.txt cc.txt trimpath.log events.sha256 > packaging-pass.sha256
+python3 inputs/release_inputs.py replay-inputs packaging > replay-inputs.paths
+mapfile -t replay_inputs < replay-inputs.paths
+sha256sum sources.sha256 artifacts.sha256 sdk.txt platform.txt cjpm.txt cc.txt trimpath.log events.sha256 \
+    "${replay_inputs[@]}" > packaging-pass.sha256

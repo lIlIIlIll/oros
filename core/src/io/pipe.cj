@@ -86,9 +86,9 @@ public class DirectPipeReader <: DirectBufferedRead & DirectResource {
 
     public func consume(count: Int64): Unit { state.consume(count) }
 
-    public func close(options!: IOOptions = IOOptions()): Unit { state.closeReader(options).await() }
+    public func close(options!: IOOptions = IOOptions()): Unit { state.closeReader(options, waiting: true).await() }
 
-    public func abort(): Unit { state.abortReader().await() }
+    public func abort(): Unit { state.abortReader(waiting: true).await() }
 
     public func isClosed(): Bool { state.readerIsClosed() }
 }
@@ -112,9 +112,9 @@ public class DirectPipeWriter <: DirectByteWriter & DirectFlusher & DirectWriteS
 
     public func shutdownWrite(options!: IOOptions = IOOptions()): Unit { state.shutdownWrite(options).await() }
 
-    public func close(options!: IOOptions = IOOptions()): Unit { state.closeWriter(options).await() }
+    public func close(options!: IOOptions = IOOptions()): Unit { state.closeWriter(options, waiting: true).await() }
 
-    public func abort(): Unit { state.abortWriter().await() }
+    public func abort(): Unit { state.abortWriter(waiting: true).await() }
 
     public func isClosed(): Bool { state.writerIsClosed() }
 }

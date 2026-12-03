@@ -1,6 +1,7 @@
 # Build output. Evidence directories are created outside the checkout, but a
 # stray local build must never be committed.
 target/
+/dist/
 *.o
 *.a
 
@@ -11,3 +12,17 @@ target/
 # The root agent contract is part of the repository even when a user-level
 # ignore rule excludes agent files.
 !/AGENTS.md
+
+# Public acceptance records and replay fixtures, not raw run logs.
+!/docs/oros/audit/independent-signoff.txt
+!/docs/oros/audit/independent-signoff-v2.txt
+!/docs/oros/audit/original-reviewed-pins.txt
+!/supplemental/file-extra.patch
+!/supplemental/stream-proc.patch
+!/supplemental/cancel-quiet/*.patch
+!/supplemental/managed-sync/*.patch
+!/evidence/**/receipt.json
+!/evidence/**/attestation.json
+!/evidence/**/evidence-index.json
+!/evidence/**/scope.txt
+!/evidence/**/derived/p1-exit.log

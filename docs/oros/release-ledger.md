@@ -1,20 +1,22 @@
 # 发布范围与未验证义务清单
 
-本页回答一个问题：**当前仓库能对外声明什么，不能声明什么。** 声明只覆盖下表明确列出、且有同源码证据的组合；未列出的能力不是「尚未测试」，而是「不在发布范围」。
+本页记录有同源码证据的**历史发布范围**，以及整改候选需要重新验证的判据。历史声明只覆盖第 1 节的明确组合；未列能力不在该次发布范围。
 
 判定口径见 [ACCEPTANCE.md](../../ACCEPTANCE.md)，逐项证据索引见 [PROGRESS.md](../../PROGRESS.md)，SDK／平台记录见 [SUPPORT.md](../../SUPPORT.md)。
+
+以下范围及签收均绑定于相应历史输入，不随源码变更自动续期。`9e62e2ab` 起的整改候选版本以[独立审查与验证记录](delivery-audit.md)为准。
 
 ## 1. 可声明的范围
 
 | 范围 | 状态 | 依据 |
 | --- | --- | --- |
-| `oros` 纯库模块（`bytes`／`time`／`path`／`text`／`concurrent`／`io`／`testing`） | 可用 | `E-P0-002` … `E-P1-014` |
+| `oros` 纯库模块（`bytes`／`time`／`path`／`text`／`concurrent`／`io`）及静态测试设施 `oros.testing` | 对应历史制品可用；`oros.testing` 不进 combined | `E-P0-002` … `E-P1-014` |
 | 固定容量内存管道（`pipeAsync`／`pipeDirect`） | 可用 | `E-P1-014` |
 | Provider 扩展面（`CallContext`／`StopContext`／`ProviderEngine`） | 可用（叶子文件形态） | `E-P1-015` |
 | 工具值包（`binary`／`text.fmt`／`text.parse`／`iter`／`algorithm`／`env`） | 可用 | `E-P2-001` |
 | `oros.fs` 纯库面（后端选择与模式拒绝） | 可用 | `E-P1-022` |
 | `oros.fs` ＋ `oros_linux` 适配器 | 显式静态选配，仅支持已存在文件的 `ReadWrite`；其他打开模式在取得文件前拒绝 | `E-P1-023`、`E-P2-089` |
-| 数据与 CLI（`encoding`／`serialization`／`json`／`cli`） | 可用 | `E-P2-002` |
+| 数据与 CLI（`encoding`／`serialization`／`json`／`cli`） | 限内存编码／JSON、值树、显式 `Command` 与 `usage`；不授予新增流式入口、子命令、补全或宏资格 | `E-P2-002` |
 | P3-02 配置与日志纯库切片（`csv`／`toml`／`config`／`log`） | 独立消费通过；范围有限 | `E-P3-002`、`E-P3-004` |
 | `oros.url` | 静态／纯库 combined 外部消费验证了解析、回渲染、相对解析与规范化；不隐式提供 DNS、HTTP 或 TLS | `E-P3-003`、`E-P3-022` |
 | `oros.http` 纯 HTTP/1.1 核心 | 无网络／TLS 后端可独立消费，核对请求预检、流式正文、响应归还；不授予 Linux 网络装配或 HTTPS 资格 | `E-P3-011`、`E-P3-025` |
@@ -26,7 +28,7 @@
 | 平台 | 仅 Linux x86_64 | `platform.txt` |
 | SDK | 仅 Cangjie Daily `1.3.0-alpha.20261126001016`（cjnative） | `sdk.txt` |
 
-「可用」指：在声明组合上构建、运行与外部消费断言通过。它不是 API 稳定性承诺，也不表示契约义务已全部通过——见第 3 节。
+「可用」指在对应历史组合上构建、运行与外部消费断言通过，不是候选通过或 API 稳定性承诺。
 
 ## 2. 明确不在发布范围
 
@@ -39,34 +41,37 @@
 | Linux 以外平台、非 x86_64 架构 | 无证据 |
 | STS 1.1.3 | 外部线程收尾崩溃，不批准 |
 | 含 native provider 或 TLS 的 `cjpm combined` 制品 | `E-P0-012` 验证纯库二进制及 bytes／内存 I/O 外部消费，`E-P3-011` 另验无 TLS 的 HTTP 核心。两者都不是 native 或 TLS 的 combined 证据 |
-| 派生宏（`serialization.deriving`／`cli.deriving`） | 未实现 |
+| 派生宏（`serialization.deriving`／`cli.deriving`／`config.deriving`） | 未实现 |
 | 浮点 JSON 数字 | 设计上不支持（只表示整数），见 `SUPPORT.md` |
 | `oros.collection` | 尚无「有明确收益」的容器；当前全部复用 std |
 
 ## 3. 义务状态与证据边界
 
-已经关闭的义务保留证据入口；`partial` 只证明注明的窗口，不与其他条目的通过数合并。
+旧义务保留历史证据入口；`partial` 只证明注明的窗口。I1–I7 的现行判据单列，不由旧结果补齐。
 
-| 义务 | 当前判定 | 证据或限制 |
+| 义务 | 证据状态 | 证据或限制 |
 | --- | --- | --- |
 | NE06 单桥“暂不可写 → 对端断连” | 已验证（`E-P1-016`） | 两个独立 completion 在暂不可写期间同时排队、各结算一次；随后真实 `EPIPE`，binding 退役且 `Joined=1` |
 | NE12 初始化中途停止、监听／候选连接退役次序 | 已验证（`E-P1-017`） | 探针等到原生侧已接收连接并读取 8 个 token 字节后才停止；退役 1 ms（修复前 5001 ms），`joined=1`、候选连接 EOF、listener 退役、native 状态回收 |
 | M23 交接前的请求销毁 | 已验证（`E-P1-029`、`E-P1-032`） | 预留存储交付 native `ENOMEM`；两种外观各在已分配请求销毁后收到原错误。分别省略释放时，新断言各自失败。未模拟 SDK 对象实例分配失败。 |
-| M25 长期永久失联 | `partial` | `E-P1-029` 已签收受控扣留窗口和分开的延迟放行轨迹；不覆盖长期运行。 |
+| M25 实测窗口 | 旧窗口见 `E-P1-029`；长期实测仍为 `partial`；新增断言须匹配候选源码实跑 | 独立运行已生成记录的延迟交付与始终不放行的 watchdog 子进程。只记录实际观测区间，不声明任意时长均已实测。 |
+| M25／PR27 无可信记录时的安全不变式 | 需核对候选源码中的全部相关转换 | 无同代、同身份的可信结果，adapter 不解除请求登记、不复制或 ack；未封存不得归还 host 槽、credit 和借用。仍占槽的绑定阻断宿主退出，未 ack 的记录另阻断 native 可销毁。此论证不是长期实测，观察窗口也不能替代该论证。 |
 | 文件 M20：关闭与派送的两个窗口 | 已验证（`E-P2-037`） | `hm-m20-dispatch` 以停止回调固定已派送／未发布；`admittedFileRequestStoppedBeforeProviderInvokeSettlesBeforeClose` 用 `bindFile` 和 `@When[test]` 固定已接纳／未派送，断言 `publish-return < Close invoke < adapter shutdown`。原绑定只派送一次。 |
-| I1–I7 的独立观察 | 已逐项映射（见下表） | 每项都指向一条可独立阅读的事件，不再依赖"整体绿灯" |
+| I1–I7 的独立观察 | 历史映射与现行判据分别记录 | 每项须有独立证据；不能由退出码、入队／ack 次数或整体通过推导 |
 
 ### I1–I7 逐项证据入口
 
 | 不变量 | 观测事件 | 场景 / 日志 |
 | --- | --- | --- |
-| I1 每个已接纳请求恰好一次公开结算 | 9 次 `submit` 对应 9 次 `ack`；7 条数据请求各有 1 条 `publish` 追踪，2 条 close（opcode 11）经控制分支发布，该分支不打印追踪行 | `smoke.log`、`linux/src/linux.cj` `LinuxJob.publish` |
-| I2 完成记录先于公开 Completed | `ack key=1`（第 8 行）早于 `publish key=1`（第 41 行） | `smoke.log` |
-| I3 退役先于复制 | `ack key=2`（第 12 行）早于 `read-copy key=2`（第 43 行） | `smoke.log` |
+| I1 每个已接纳请求恰好一次公开结算 | 同一代仅一次公开提交；记录 `publish` 封存与公开提交的区别。已经入队、未委托和终结路径各自取证 | 委托文件读：`m11-seal` 的多观察者同一稳定结果、`nm-m36-byte-peak` 的一次封存／权威归还／首次成功观察；旧代拒绝见 `nm-m28-stale-record`。未委托、终结分别以 `nm-m23-alloc-fail`、M20/M33 的独立轨迹定位；同一结果稳定重放不能单独证明公开提交次数，委托文件读不外推其他接纳分支。 |
+| I2 可信记录及权威归还先于公开 Completed | 按同一 key 核对可信记录、native `ack`、`publish` 封存；ack 和封存窗口分别断言 `isCompleted=false`、`await` 未退出、额度仍占用；归还权威后才可观察成功及已归还的额度 | `nm-m36-byte-peak` 的固定窗口及同代事件；`m36-reissue` 另证同一作用域立即续发。 |
+| I3 原请求退役先于复制 | 原 worker 系统调用结束且不再访问本次载荷；复制前目的区保持哨兵，然后只复制有效前缀一次、保留后缀，最后 native `ack` 归还记录 | `nm-m36-byte-peak` 的 `worker-retired → before-copy destination=XXX → read-copy → ack → after-copy destination=AAX`；带停止的同代精确量和旧代拒绝由 `nm-m28-stale-record` 补证。 |
 | I4 每方向只中转一次 | 恰好 1 次 `read-copy`、1 次 `write-copy` | `late-success.log` |
 | I5 传输量精确 | `ack key=1 status=5 count=2`：注入失败仍保留真实 2 字节 | `failure-progress.log` |
 | I6 控制路径不受业务额度影响 | `business-quota=occupied` 时 `control-admitted`，随后 `control-settled independent-of-business-credit` | `nm-m19-close-credit.log` |
 | I7 收尾不假报 | `joined=0 not-destroyable` → `join-ready still-not-destroyed` → `final-confirmation-consumed joined=1 destroyable` | `nm-m7-final-join.log` |
+
+`E-P1-018`（原始清单与日志保留）曾以 `smoke.log` 的 9 次 `submit`/`ack`、7 条 `publish`、未追踪的 2 笔 close、`ack < publish` 和合并日志的 `ack < read-copy` 做映射。它只能说明当时记录的事件，不能按现行语义证明公开提交次数、权威归还之前的不可见性或原请求退役先于复制。上表给出当代定向判据，候选结果见[独立审查与验证](delivery-audit.md)。
 
 ### P1-10 出口点名的三项定向证据
 
@@ -78,7 +83,7 @@
 
 ### 其他库层义务与范围边界
 
-| 义务 | 当前判定 | 依据或限制 |
+| 义务 | 历史判定 | 依据或限制 |
 | --- | --- | --- |
 | Async／Direct 缓冲包装 | 已签收（`E-P1-049`） | `async-buffers` 的共享槽、借用退役、缓冲进度与关闭断言；不扩大到其他 provider。 |
 | 管道上的文本层、`leaveOpen` 所有权传播 | 已签收（`E-P1-049`） | `async-text` 核对 UTF-8、EOF 与错误进度；包装器所有权范围见 [P1-04 逐项断言](../../PROGRESS.md#p1-04-验收记录)。 |
@@ -103,8 +108,8 @@ python3 verify_delivery.py --anchor "$work/run/release-anchor.json" \
 
 `release_runner.py` 是受信执行入口，实际启动一次 Daily、两次不同目录的打包。各门退出成功才记录入口和收据的摘要；锚点在三个证据目录之外，应单独保管。`verify_delivery.py` 以该锚点复核共有源码、原始事件、重算的矩阵和两份实际制品。复制第一次打包不能替代第二次；不能防御同时重写签发器或受信锚点的一方。旧运行无锚点，不追授发布资格。
 
-## 5. 声明措辞
+## 5. 历史声明措辞
 
-`E-P0-015` 批准第 1 节列出的 Linux x86_64 组合，限 Cangjie Daily `1.3.0-alpha.20261126001016`。发布物包含纯库 combined、显式静态后端及两条外部应用；文件、TCP／OS pipe、进程和明文网络各有独立验收依据。
+`E-P0-015` 曾批准第 1 节列出的 Linux x86_64 组合，限 Cangjie Daily `1.3.0-alpha.20261126001016`。发布物包含纯库 combined、显式静态后端及两条外部应用；文件、TCP／OS pipe、进程和明文网络各有独立验收依据。
 
 一次 Daily、两次独立生产构建和冻结版复核器均通过。受信三门锚点 SHA-256 为 `3a018691d64ac3435429582993d585000dea49e12d5db9ed0d4e2ff8c439bf03`，81 项制品逐字节一致。未选择 TLS／HTTPS、native combined 或其他平台／SDK。

@@ -1,6 +1,6 @@
 package oros.http
 
-import oros.url.{parse as parseUrl, UrlError}
+import oros.url.{parse as parseUrl, validatePathAndQuery, UrlError}
 import std.collection.ArrayList
 
 /*
@@ -418,20 +418,9 @@ func validateRequestTarget(method: HttpMethod, target: String): Unit {
         let _ = absoluteTargetAuthority(target)
         return
     }
-    /* origin-form: absolute path plus optional query, ASCII and percent-clean. */
+    /* The method selects origin-form; the URL package owns component grammar. */
     if (target.isEmpty() || target[0] != 0x2F) { invalidTarget() }
-    var index: Int64 = 0
-    while (index < target.size) {
-        let value = target[index]
-        if (value <= 0x20 || value >= 0x7F || value == 0x5C || value == 0x23) { invalidTarget() }
-        if (value == 0x25) {
-            if (index + 2 >= target.size || !isHexDigit(target[index + 1]) || !isHexDigit(target[index + 2])) {
-                invalidTarget()
-            }
-            index += 2
-        }
-        index++
-    }
+    try { validatePathAndQuery(target) } catch (_: UrlError) { invalidTarget() }
 }
 
 /* One HTTP authority: lowercase host spelling, effective port, whether it was written. */
@@ -540,7 +529,7 @@ private func parseHostAuthorityInner(value: String, scheme: String, invalidViaTa
 }
 
 /* HTTP host grammar: a bracketed IPv6 literal, a dotted-quad, or a DNS name. */
-private func validateHostTextOr(host: String, invalidViaTarget: Bool) {
+func validateHostTextOr(host: String, invalidViaTarget: Bool) {
     if (host.startsWith("[")) {
         /* "[]" and "[" cannot hold a literal; refuse before slicing the inside. */
         if (host.size < 3 || !host.endsWith("]")) { invalidHost(invalidViaTarget) }
@@ -591,15 +580,19 @@ private func validateIpv4LiteralOr(host: String, invalidViaTarget: Bool) {
         while (index < host.size && host[index] != 0x2E) {
             let digit = host[index]
             if (digit < 0x30 || digit > 0x39) { invalidHost(invalidViaTarget) }
+            if (index - groupStart >= 3) { invalidHost(invalidViaTarget) }
             value = value * 10 + Int64(digit - 0x30)
             index++
         }
         let length = index - groupStart
-        if (length == 0 || length > 3 || value > 255 || (length > 1 && host[groupStart] == 0x30)) {
+        if (length == 0 || value > 255 || (length > 1 && host[groupStart] == 0x30)) {
             invalidHost(invalidViaTarget)
         }
         groups++
-        if (index < host.size) { index++ }
+        if (index < host.size) {
+            index++
+            if (index == host.size) { invalidHost(invalidViaTarget) }
+        }
     }
     if (groups != 4) { invalidHost(invalidViaTarget) }
 }

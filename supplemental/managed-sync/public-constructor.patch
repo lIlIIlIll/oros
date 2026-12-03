@@ -1,0 +1,11 @@
+--- a/core/src/io/contracts.cj
++++ b/core/src/io/contracts.cj
+@@ -104,7 +104,7 @@
+     public let writtenBytes: Int64
+     public let pending: ByteView
+ 
+-    init(kind: IOErrorKind, message: String, readBytes!: Int64, writtenBytes!: Int64, pending!: ByteView,
++    public init(kind: IOErrorKind, message: String, readBytes!: Int64, writtenBytes!: Int64, pending!: ByteView,
+         causes!: Array<Exception> = []) {
+         super(kind, message, transferred: writtenBytes, causes: causes)
+         this.readBytes = readBytes

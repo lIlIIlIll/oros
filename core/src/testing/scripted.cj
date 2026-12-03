@@ -6,13 +6,13 @@ import std.collection.ArrayList
 import std.sync.Monitor
 
 /*
- * One scripted step. `Emit` produces bytes, `Fail` reports an exact transferred
- * prefix before failing, and `Eof` ends the source. A script is consumed in
- * order; reading past its end observes EOF.
+ * `Emit` supplies explicit bytes. `Fail(kind, n)` models a failed fill with
+ * n zero-valued fixture bytes; the buffered reader delivers them before its
+ * zero-progress error. The original fill count remains in that error's cause.
  */
 public enum Step {
     | Emit(Array<Byte>)
-    | Fail(Int32, Int64)
+    | Fail(IOErrorKind, Int64)
     | Eof
 }
 
@@ -38,13 +38,18 @@ public class ScriptedReader <: BufferedRead {
      * ordering rather than throwing away the prefix.
      */
     private var deferred: Option<IOException> = None
-    /* Set while a read call has already copied bytes from this script. */
-    private var deliveredThisCall = false
+    private var failureBlock: Option<Array<Byte>> = None
+    private var failureBytesLeft: Int64 = 0
 
     public init(steps: Array<Step>, chunk!: Int64 = Int64.Max) {
         if (chunk <= 0) { throw IllegalArgumentException("Chunk must be positive") }
         this.steps = ArrayList<Step>()
-        for (step in steps) { this.steps.add(step) }
+        for (step in steps) {
+            if (let Step.Fail(_, count) <- step) {
+                if (count < 0) { throw IllegalArgumentException("Negative scripted failure prefix") }
+            }
+            this.steps.add(step)
+        }
         this.chunk = chunk
     }
 
@@ -67,8 +72,7 @@ public class ScriptedReader <: BufferedRead {
 
     public func peek(): ByteView {
         synchronized(gate) {
-            if (current.isNone()) { takeDeferred() }
-            if (finished || current.isNone()) { return ByteView.empty }
+            if (current.isNone() && !advance()) { takeDeferred(); return ByteView.empty }
             let pending = current.getOrThrow()
             ByteView(pending).slice(offset, pending.size - offset)
         }
@@ -76,7 +80,7 @@ public class ScriptedReader <: BufferedRead {
 
     public func consume(count: Int64): Unit {
         synchronized(gate) {
-            if (finished || current.isNone()) {
+            if (current.isNone()) {
                 if (count != 0) { throw IllegalArgumentException("Nothing to consume") }
                 return
             }
@@ -93,31 +97,31 @@ public class ScriptedReader <: BufferedRead {
 
     public func readByte(): Option<Byte> {
         synchronized (gate) {
-            if (current.isNone()) { takeDeferred() }
-            if (finished) { return None }
-            if (current.isNone() && !advance()) { return None }
-            let pending = current.getOrThrow()
-            let value = pending[offset]
-            offset++
-            consumed++
-            if (offset == pending.size) { current = None; offset = 0 }
-            Some(value)
+            if (let Some(bytes) <- current) { return readCurrentByte(bytes) }
+            if (!advance()) { takeDeferred(); return None }
+            readCurrentByte(current.getOrThrow())
         }
         /* `advance` inside the lock does not call out, so no user code runs here. */
+    }
+
+    private func readCurrentByte(pending: Array<Byte>): Option<Byte> {
+        let value = ByteView(pending).byteAt(offset)
+        offset++
+        consumed++
+        if (offset == pending.size) { current = None; offset = 0 }
+        value
     }
 
     public func read(destination: Array<Byte>): Int64 {
         synchronized(gate) {
             if (destination.size == 0) { return 0 }
-            if (current.isNone()) { takeDeferred() }
-            if (finished) { return 0 }
             /* `chunk` caps this whole call, so one read is one short transfer. */
             let limit = if (destination.size < chunk) { destination.size } else { chunk }
             var written: Int64 = 0
             while (written < limit) {
-                if (current.isNone()) {
-                    deliveredThisCall = written > 0
-                    if (!advance()) { deliveredThisCall = false; break }
+                if (current.isNone() && !advance()) {
+                    if (written == 0) { takeDeferred() }
+                    break
                 }
                 let pending = current.getOrThrow()
                 let available = pending.size - offset
@@ -133,37 +137,39 @@ public class ScriptedReader <: BufferedRead {
         }
     }
 
-    /* Loads the next Emit step, or reports the scripted failure. Called under gate. */
+    /* Loads one bounded interval. Only callers know whether this read already
+     * delivered bytes; a past call never determines when an error is reported. */
     private func advance(): Bool {
-        if (finished || next >= steps.size) {
-            finished = true
-            return false
-        }
-        match (steps[next]) {
-            case Emit(bytes) =>
-                next++
-                if (bytes.size == 0) { return advance() }
-                current = Some(bytes.clone())
+        while (!finished || failureBytesLeft != 0) {
+            if (failureBytesLeft > 0) {
+                let block = failureBlock.getOrThrow()
+                let count = min(failureBytesLeft, block.size)
+                failureBytesLeft -= count
+                current = Some(if (count == block.size) { block } else { block.slice(0, count) })
+                if (failureBytesLeft == 0) { failureBlock = None }
                 offset = 0
-                true
-            case Fail(kind, transferred) =>
-                next++
-                finished = true
-                let error = IOException(kind, "Scripted failure", transferred: transferred)
-                /*
-                 * Reached only when the current read already produced bytes in
-                 * this call; the prefix is real, so the error waits one call.
-                 */
-                if (deliveredThisCall) {
-                    deferred = Some(error)
-                    return false
-                }
-                throw error
-            case Eof =>
-                next++
-                finished = true
-                false
+                return true
+            }
+            if (next == steps.size) { finished = true; return false }
+            let step = steps[next]
+            next++
+            match (step) {
+                case Emit(bytes) =>
+                    if (bytes.size != 0) { current = Some(bytes.clone()); offset = 0; return true }
+                case Fail(kind, count) =>
+                    let error = IOException(kind, count)
+                    if (count > 0) {
+                        failureBlock = Some(Array<Byte>(min(count, 4096), repeat: 0))
+                        failureBytesLeft = count
+                        deferred = Some(IOException(kind, 0, causes: [error]))
+                    } else {
+                        deferred = Some(error)
+                    }
+                    finished = true
+                case Eof => finished = true
+            }
         }
+        false
     }
 }
 
@@ -176,11 +182,11 @@ public class ScriptedWriter <: Writer {
     private let gate = Monitor()
     private let perCall: Int64
     private let failAt: Int64
-    private let failKind: Int32
+    private let failKind: IOErrorKind
     private let log = ArrayList<Byte>()
     private var accepted: Int64 = 0
 
-    public init(perCall!: Int64 = Int64.Max, failAt!: Int64 = Int64.Max, failKind!: Int32 = IOErrorKind.Other) {
+    public init(perCall!: Int64 = Int64.Max, failAt!: Int64 = Int64.Max, failKind!: IOErrorKind = IOErrorKind.Other) {
         if (perCall <= 0) { throw IllegalArgumentException("perCall must be positive") }
         if (failAt < 0) { throw IllegalArgumentException("Negative failure point") }
         this.perCall = perCall

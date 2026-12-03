@@ -1,21 +1,22 @@
 package oros_tools_example
 
 import oros.algorithm.{all, any, chunk, count, findIndex, groupRuns, sortBy, sortDescending}
-import oros.binary.{ByteCursor, BinaryRangeError, ByteWriter, encodeVarUInt, encodeVarInt, signedValue, getU32BE, getU32LE, getU64BE, getU64LE, packBits, putU16BE, putU16LE, putU32BE, putU32LE, putU64BE, putU64LE, readVarUInt, readVarInt, unpackBits}
+import oros.binary.{ByteCursor, BinaryRangeError, ByteWriter, encodeVarUInt, encodeVarInt, signedValue, getU16LE, getU32BE, getU32LE, getU64BE, getU64LE, packBits, putU16BE, putU16LE, putU32BE, putU32LE, putU64BE, putU64LE, readVarUInt, readVarInt, unpackBits}
 import oros.bytes.{ByteBuffer, ByteView}
-import oros.config.{ConfigError, resolve, source as configSource}
-import oros.csv.{CsvError, Options as CsvOptions, parse as parseCsv, render as renderCsv}
-import oros.log.{FixedClock, KeyValueFormatter, Level, Logger, MemorySink, field}
+import oros.config.{ConfigError, Source, resolve, source as configSource}
+import oros.csv.{CsvError, Options as CsvOptions, Problem as CsvProblem, parse as parseCsv, render as renderCsv}
+import oros.log.{FixedClock, KeyValueFormatter, Level, Logger, MemorySink, Record as LogRecord, Sink as LogSink, field}
 import oros.toml.{TomlError, parse as parseToml}
 import oros.cli.{Command, UsageError, parse as parseArgs, usage}
 import oros.json.{render, parse as parseJson, JsonError}
-import oros.serialization.{LimitError, Limits, Map, TypeError, Value}
+import oros.serialization.{LimitError, Limits, Map, TypeError, Value, arrayOf}
 import oros.encoding.{EncodingError, base64Decode, base64Encode, formDecode, formEncode, hexDecode, hexEncode, hexEncodeTo, percentDecode, percentEncode}
-import oros.env.{Args, Environment, searchPath}
+import oros.env.{Args, EnvError, Environment, directory, searchPath}
 import oros.iter.{FromStd, chain, cursor, filter, indexed, map, skip, take, toArray}
 import oros.text.fmt.{Align, FormatWidthError, fixed, pad, signed, template, unsigned as formatUnsigned}
 import oros.text.parse.{ParseError, ParseProblem, TextCursor, decimal, integer, unsigned}
 import std.collection.{ArrayList, HashMap}
+import std.env.setVariable
 
 
 /* The comparator contract here is Int64, not std's Ordering. */
@@ -53,6 +54,7 @@ func binaryWidths(): Unit {
     require(scratch[0] == 0x01 && scratch[1] == 0x02, "u16 big-endian layout")
     putU16LE(scratch, 0, 0x0102)
     require(scratch[0] == 0x02 && scratch[1] == 0x01, "u16 little-endian layout")
+    require(getU16LE(ByteView([0x02u8, 0x01u8]), 0) == 0x0102, "independent little-endian u16 input")
 
     putU32BE(scratch, 0, 0xDEADBEEF)
     require(scratch[0] == 0xDE && scratch[3] == 0xEF, "u32 big-endian layout")
@@ -137,6 +139,10 @@ func cursorProgress(): Unit {
     require(reader.u16() == 0x1234, "cursor u16")
     require(reader.varUInt() == 300, "cursor varuint")
     require(reader.remaining == 0, "cursor consumed the buffer")
+    let bits = ByteCursor(ByteView([0x01u8, 0x02u8]))
+    require(bits.varIntBits() == UInt64.Max && bits.position == 1,
+        "signed -1 yields decoded two's-complement bits, not wire zig-zag 1")
+    require(bits.varInt() == 1 && bits.remaining == 0, "the adjacent signed value remains readable")
     var refused = false
     try {
         reader.u8()
@@ -153,6 +159,16 @@ func formatting(): Unit {
     require(pad("ab", 4, fill: 0x2E) == "ab..", "custom fill")
     /* Padding a negative keeps the sign first: `00-42` would not parse. */
     require(signed(-42, width: 5) == "-0042", "sign precedes zero padding")
+    for (width in [-1, Int64.Min]) {
+        var refusedNegativeWidth = false
+        try { signed(-42, width: width) }
+        catch (_: FormatWidthError) { refusedNegativeWidth = true }
+        require(refusedNegativeWidth, "negative width must be a FormatWidthError for signed negatives")
+    }
+    var refusedFill = false
+    try { pad("", 1, fill: 0xC3) }
+    catch (_: FormatWidthError) { refusedFill = true }
+    require(refusedFill, "a single non-ASCII fill byte cannot produce a rune")
     /* Non-ASCII literals must not be split mid-character. */
     require(template("é{name}", contextValues()) == "éoros", "multi-byte literal")
     /* Two runes, not five bytes: a multi-byte character counts once. */
@@ -298,6 +314,17 @@ func parsing(): Unit {
         }
     }
     require(tooFine, "over-precise decimal must fail")
+    for (text in ["ab9223372036854775808", "ab-9223372036854775809"]) {
+        var exactSignedOverflow = false
+        try { integer(text, from: 2) }
+        catch (error: ParseError) {
+            exactSignedOverflow = match (error.problem) {
+                case ParseProblem.Overflow => error.position == text.size - 1
+                case _ => false
+            }
+        }
+        require(exactSignedOverflow, "signed overflow points at the first unrepresentable digit")
+    }
 
     let cursor = TextCursor("ab\ncd")
     cursor.advance(count: 2)
@@ -329,6 +356,24 @@ func parsing(): Unit {
     }
     require(mixedMismatchAt == 1 && mixedMismatch.position == 0,
         "expect prefers a mismatch in the available prefix over the later EOF")
+    let splitRune = TextCursor("é!")
+    var runeError: Int64 = -1
+    try { splitRune.takeWhile({ b: Byte => b == 0xC3 }) }
+    catch (error: ParseError) {
+        runeError = match (error.problem) {
+            case ParseProblem.OutOfRange => error.position
+            case _ => -1
+        }
+    }
+    require(runeError == 1 && splitRune.position == 0, "failed rune slice lost cursor progress or its byte position")
+    require(splitRune.takeWhile({ b: Byte => b != 0x21 }) == "é" && splitRune.position == 2,
+        "a retry can consume the whole code point and leave the punctuation")
+    let partialStart = TextCursor("é!")
+    partialStart.advance()
+    var startError: Int64 = -1
+    try { partialStart.takeWhile({ b: Byte => b != 0x21 }) }
+    catch (error: ParseError) { startError = error.position }
+    require(startError == 1 && partialStart.position == 1, "starting mid-code-point also fails without advancing")
 }
 
 
@@ -352,6 +397,15 @@ func iteration(): Unit {
     })
     let firstOnly = toArray(take(counted, 1))
     require(firstOnly == [1] && pulled[0] == 1, "take must not drain the source")
+    let recovering = take(map(cursor<Int64>([1, 2, 3]), { v: Int64 =>
+        if (v == 1) { throw IllegalStateException("transform refused the first input") }
+        v
+    }), 1)
+    var sawFailure = false
+    try { recovering.next() }
+    catch (_: IllegalStateException) { sawFailure = true }
+    require(sawFailure && recovering.next() == Some(2) && recovering.next().isNone(),
+        "a recoverable pull failure must not consume one successful yield")
 }
 
 /* Algorithms expose their ordering decisions. */
@@ -367,7 +421,13 @@ func algorithms(): Unit {
     let stable = sortBy(items, { a: StableItem, b: StableItem => ascending(a.key, b.key) })
     require(stable[0].tag == "b" && stable[1].tag == "d" &&
         stable[2].tag == "a" && stable[3].tag == "c", "sort preserves original order for equal keys")
-    require(chunk([1, 2, 3, 4, 5], 2).size == 3, "chunk remainder")
+    let batches = chunk([1, 2, 3, 4, 5], 2)
+    require(batches.size == 3 && batches[0] == [1, 2] && batches[1] == [3, 4] && batches[2] == [5],
+        "chunk preserves order and the short final batch")
+    require(chunk(Array<Int64>(0, repeat: 0), 2).size == 0, "empty input produces no batches")
+    let runs = groupRuns([1, 3, 2, 4, 5], { v: Int64 => v % 2 })
+    require(runs.size == 3 && runs[0] == [1, 3] && runs[1] == [2, 4] && runs[2] == [5],
+        "equal keys in disjoint runs must not be merged")
     require(any([1, 2, 3], { v: Int64 => v == 2 }), "any")
     require(!all([1, 2, 3], { v: Int64 => v == 2 }), "all")
     require(findIndex([1, 2, 3], { v: Int64 => v == 3 }) == Some(2), "findIndex")
@@ -379,6 +439,12 @@ func environment(): Unit {
     let base = Environment.empty().extended("HOME", "/srv/app").extended("PATH", "/bin:/usr/bin")
     require(base.get("HOME") == Some("/srv/app"), "explicit environment")
     require(base.get("MISSING").isNone(), "absent key")
+    require(directory(base, "HOME") == "/srv/app", "directory uses the explicit view")
+    for (view in [Environment.empty(), base.extended("HOME", "")]) {
+        var failed = false
+        try { directory(view, "HOME") } catch (_: EnvError) { failed = true }
+        require(failed, "an unset or empty directory does not fall back to the machine environment")
+    }
     require(base.getOr("MISSING", "fallback") == "fallback", "default")
     require(base.names() == ["HOME", "PATH"], "sorted names")
     /* A snapshot ignores later mutation of the map it was built from. */
@@ -433,6 +499,10 @@ func encodings(): Unit {
         }
         require(refused, "non-canonical base64 must be refused: ${bad}")
     }
+    var nonFinalPadAt: Int64 = -1
+    try { base64Decode("Zm8=AAAA") }
+    catch (error: EncodingError) { nonFinalPadAt = error.position }
+    require(nonFinalPadAt == 3, "non-final base64 padding points at the equals sign, not the preceding valid digit")
     /* Trailing bits outside the data would let two strings decode alike. */
     var slack = false
     try {
@@ -526,11 +596,11 @@ func jsonDocuments(): Unit {
     /* A numeric overflow is a JSON error with document position. */
     var located = false
     try {
-        parseJson("{\"n\":9223372036854775808}")
+        parseJson("{\n  \"n\": 9223372036854775808}")
     } catch (e: JsonError) {
-        located = e.line == 1 && e.column > 0
+        located = e.line == 2 && e.column == 8
     }
-    require(located, "integer overflow reports a document position")
+    require(located, "integer overflow points to the start of its literal")
 
     /* An invalid escape points at the offending character, not past it. */
     var escapeAt = -1
@@ -566,6 +636,25 @@ func commandLine(): Unit {
         equalsInLongName = true
     }
     require(equalsInLongName, "long option names cannot contain the inline-value delimiter")
+    for (letter in [0x2Du8, 0xC3u8]) {
+        var refusedShort = false
+        try { Command("bad").option("short", short: Some(letter)) }
+        catch (_: IllegalArgumentException) { refusedShort = true }
+        require(refusedShort, "unusable short options must be rejected at declaration")
+    }
+    for (alias in [0x70u8, 0x71u8]) {
+        let ambiguous = Command("bad").option("port", short: Some(0x70u8))
+        let name = if (alias == 0x70) { "other" } else { "port" }
+        var refusedDuplicate = false
+        try { ambiguous.option(name, short: Some(alias)) }
+        catch (_: IllegalArgumentException) { refusedDuplicate = true }
+        require(refusedDuplicate, "duplicate long names and duplicate short aliases must each be rejected")
+        require(parseArgs(ambiguous, ["-p80"]).integer("port") == Some(80),
+            "a refused option declaration changed the original option")
+    }
+    let positionalUsage = Command("read").positional("file", required: true).positional("mode")
+    require(usage("tool", positionalUsage).startsWith("Usage: tool read <file> [<mode>]\n"),
+        "usage needs to distinguish a required prefix from optional arguments")
 
     let parsed = parseArgs(command, ["--config=c.json", "-p8080", "-v", "app"])
     require(parsed.commandName == "serve", "command name")
@@ -579,33 +668,31 @@ func commandLine(): Unit {
     require(separated.text("config") == Some("c.json"), "separate long value")
     require(separated.positional(0) == Some("-dashed"), "terminator keeps a dashed positional")
 
-    /* Every usage fault is reported, naming the offending token. */
-    let faults = [
-        ["--port=1"],                      /* missing required option */
-        ["--config", "c", "--nope"],       /* unknown option */
-        ["--config", "c", "--port=abc"],   /* wrong type on access */
-        ["--config", "c", "--verbose=1"],  /* flag with a value */
-        ["--config", "c", "a", "b"]        /* too many positionals */
+    /* Syntax errors carry the offending token; a missing item has no token. */
+    let faults: Array<(Array<String>, Option<String>)> = [
+        (["--port=1"], None),
+        (["--config", "c", "--nope"], Some("--nope")),
+        (["--config", "c", "--verbose=1"], Some("--verbose=1")),
+        (["--config", "c", "a", "b"], Some("b"))
     ]
-    for (args in faults) {
-        if (args.size == 3 && args[2] == "--port=abc") { continue }  /* typed at access, below */
+    for ((args, expected) in faults) {
         var refused = false
         try {
             parseArgs(command, args)
-        } catch (_: UsageError) {
-            refused = true
+        } catch (error: UsageError) {
+            refused = error.token == expected
         }
-        require(refused, "usage fault must be reported: ${args}")
+        require(refused, "usage fault must report the correct token: ${args}")
     }
     /* Type errors surface at access, so parsing stays a pure syntax step. */
     let typed = parseArgs(command, ["--config", "c", "--port=abc"])
     var typeFault = false
     try {
         typed.integer("port")
-    } catch (_: UsageError) {
-        typeFault = true
+    } catch (error: UsageError) {
+        typeFault = error.token == Some("abc")
     }
-    require(typeFault, "a typed accessor must reject a bad value")
+    require(typeFault, "a typed accessor must identify the bad value")
 
     /* Missing positional is reported separately from a missing option. */
     let withPositional = Command("show").positional("name", required: true)
@@ -647,6 +734,40 @@ func csvDocuments(): Unit {
      */
     let tricky = "a,b\n\"x,y\",\"line\nbreak\"\n\"q\"\"q\",\"\"\n"
     let raw = CsvOptions(header: false, crlf: false)
+    let emptyField = arrayOf([arrayOf([Value.Text("")])])
+    let emptyFieldBack = parseCsv(renderCsv(emptyField, options: raw), options: raw).asArray()[0].asArray()
+    require(emptyFieldBack.size == 1 && emptyFieldBack[0].asText() == "", "one empty CSV field must survive")
+    var zeroWidthRefused = false
+    try { renderCsv(arrayOf([arrayOf(Array<Value>())]), options: raw) }
+    catch (error: CsvError) {
+        zeroWidthRefused = match (error.problem) {
+            case CsvProblem.TooFewFields => true
+            case _ => false
+        }
+    }
+    require(zeroWidthRefused, "a row without a field cannot be rendered as a row with one empty field")
+    let recordWithInteger = Map()
+    recordWithInteger.put("id", Value.Integer(1))
+    let textRecord = Map()
+    textRecord.put("id", Value.Text("1"))
+    let badShapes: Array<(Value, CsvOptions)> = [
+        (Value.Integer(1), CsvOptions()),
+        (arrayOf([arrayOf([Value.Text("header")])]), CsvOptions()),
+        (arrayOf([Value.Record(recordWithInteger)]), CsvOptions()),
+        (arrayOf([Value.Record(textRecord), Value.Boolean(false)]), CsvOptions()),
+        (arrayOf([arrayOf([Value.Integer(1)])]), raw)
+    ]
+    for ((invalid, options) in badShapes) {
+        var shapeError = false
+        try { renderCsv(invalid, options: options) }
+        catch (error: CsvError) {
+            shapeError = match (error.problem) {
+                case CsvProblem.InvalidShape => true
+                case _ => false
+            }
+        }
+        require(shapeError, "invalid CSV value shape is not invalid UTF-8 or a serialization cast error")
+    }
     /*
      * Rendering normalises: an empty field needs no quotes, so the bytes may
      * differ from the input. The invariant is semantic — values survive, and a
@@ -679,17 +800,33 @@ func csvDocuments(): Unit {
     let reordered = Map()
     reordered.put("b", Value.Text("3"))
     reordered.put("a", Value.Text("4"))
-    let rendered = renderCsv(Value.ArrayValue([Value.Record(first), Value.Record(reordered)]))
+    let rendered = renderCsv(arrayOf([Value.Record(first), Value.Record(reordered)]))
     require(rendered == "a,b\r\n1,2\r\n4,3\r\n", "records follow header order")
     var mismatched = false
     try {
         let missing = Map()
         missing.put("a", Value.Text("5"))
-        renderCsv(Value.ArrayValue([Value.Record(first), Value.Record(missing)]))
+        renderCsv(arrayOf([Value.Record(first), Value.Record(missing)]))
     } catch (_: CsvError) {
         mismatched = true
     }
     require(mismatched, "a record missing a header column must be refused")
+    for (fields in [[Value.Text("x")], [Value.Text("x"), Value.Text("y"), Value.Text("z")]]) {
+        var refusedWidth = false
+        try { renderCsv(arrayOf([Value.Record(first), arrayOf(fields)])) }
+        catch (error: CsvError) {
+            refusedWidth = match (error.problem) {
+                case CsvProblem.TooFewFields => fields.size < 2
+                case CsvProblem.TooManyFields => fields.size > 2
+                case _ => false
+            }
+        }
+        require(refusedWidth, "an array row written under a header must have the header's width")
+    }
+    var badSeparator = false
+    try { CsvOptions(separator: 0xC3) }
+    catch (_: IllegalArgumentException) { badSeparator = true }
+    require(badSeparator, "a separator cannot split or produce a UTF-8 sequence")
 
     /* Duplicate column names cannot be represented, so they are refused. */
     var duplicateOffset: Int64 = -1
@@ -704,6 +841,10 @@ func csvDocuments(): Unit {
     }
     require(duplicateOffset == 8 && duplicateLine == 2 && duplicateColumn == 6,
         "duplicate header reports the duplicate field's physical position")
+    duplicateOffset = -1
+    try { parseCsv("a,b,b,a\n") }
+    catch (error: CsvError) { duplicateOffset = error.offset }
+    require(duplicateOffset == 4, "duplicate header reports the first repeated field in input order")
 
     /* A field-count error cites the row's own line, not its ordinal. */
     var reportedLine = -1
@@ -749,6 +890,46 @@ func csvDocuments(): Unit {
     }
 }
 
+private func requireCsvLimit(action: () -> Unit): Unit {
+    try {
+        action()
+    } catch (error: CsvError) {
+        match (error.problem) {
+            case CsvProblem.LimitExceeded => return
+            case _ => throw error
+        }
+    }
+    throw IllegalStateException("expected a CSV limit error")
+}
+
+private func csvRenderBudgets(): Unit {
+    let exact = CsvOptions(header: false, crlf: false, limits: Limits(maxItems: 1, maxTextBytes: 3))
+    // Decoded é plus a double quote is three bytes even though CSV framing is longer.
+    let text = "\"é\"\"\"\n"
+    let row = parseCsv(text, options: exact)
+    require(renderCsv(row, options: exact) == text && row.asArray()[0].asArray()[0].asText() == "é\"",
+        "the same limits accept exact field bytes and row count in both directions")
+
+    let tooMany = text + "x\n"
+    let tooLong = "éxy\n"
+    for (document in [tooMany, tooLong]) {
+        let unbounded = parseCsv(document, options: CsvOptions(header: false))
+        requireCsvLimit({ => parseCsv(document, options: exact); () })
+        requireCsvLimit({ => renderCsv(unbounded, options: exact); () })
+    }
+
+    let headerText = "é\nx\n"
+    let withHeader = CsvOptions(crlf: false, limits: Limits(maxItems: 2, maxTextBytes: 2))
+    let record = parseCsv(headerText, options: withHeader)
+    require(renderCsv(record, options: withHeader) == headerText &&
+        record.asArray()[0].asObject().get("é").getOrThrow().asText() == "x",
+        "a header consumes one row and its field bytes count independently")
+    for (tooSmall in [CsvOptions(limits: Limits(maxItems: 1)), CsvOptions(limits: Limits(maxTextBytes: 1))]) {
+        requireCsvLimit({ => parseCsv(headerText, options: tooSmall); () })
+        requireCsvLimit({ => renderCsv(record, options: tooSmall); () })
+    }
+}
+
 /* TOML covers tables, dotted keys, arrays and both string forms. */
 func tomlDocuments(): Unit {
     let doc = parseToml("# comment\n" +
@@ -787,6 +968,15 @@ func tomlDocuments(): Unit {
         nestedArrayTooDeep = true
     }
     require(nestedArrayTooDeep, "TOML array nesting obeys maxDepth")
+    for (document in ["[a]\nx = [1]", "[a]\nb.c = 1", "a.b = [1]"]) {
+        var wholeDepth = false
+        try { parseToml(document, limits: Limits(maxDepth: 1)) }
+        catch (error: LimitError) { wholeDepth = error.limit == "depth" }
+        require(wholeDepth, "TOML's depth budget includes table parents and arrays together")
+    }
+    require(parseToml("[a]\nb = 1", limits: Limits(maxDepth: 1)).asObject()
+        .get("a").getOrThrow().asObject().get("b").getOrThrow().asInteger() == 1,
+        "a scalar inside exactly one table fits the depth budget")
     var tablesOverBudget = false
     try {
         parseToml("[a]\n[b]\n", limits: Limits(maxItems: 1))
@@ -816,6 +1006,16 @@ func tomlDocuments(): Unit {
         duplicateTable = true
     }
     require(duplicateTable, "an explicitly declared TOML table cannot be declared twice")
+    for (document in ["a.b = 1\n[a]\nc = 2", "[a.b]\nx = 1\n[a]\nb.y = 2"]) {
+        var redefined = false
+        try { parseToml(document) }
+        catch (_: TomlError) { redefined = true }
+        require(redefined, "explicit headers and dotted keys cannot redefine each other's tables")
+    }
+    let validKinds = parseToml("a.b = 1\n[a.child]\nx = 2\n[c.child]\nx = 3\n[c]\ny = 4").asObject()
+    require(validKinds.get("a").getOrThrow().asObject().get("child").getOrThrow().asObject()
+        .get("x").getOrThrow().asInteger() == 2 && validKinds.get("c").getOrThrow().asObject()
+        .get("y").getOrThrow().asInteger() == 4, "a subtable of a dotted table and an implicit parent remain declarable")
 
     let disjointDottedKeys = parseToml("[\"a.b\"]\nx = 1\n[a.b]\ny = 2\n").asObject()
     require(disjointDottedKeys.get("a.b").getOrThrow().asObject().get("x").getOrThrow().asInteger() == 1 &&
@@ -829,6 +1029,14 @@ func tomlDocuments(): Unit {
         leadingZero = true
     }
     require(leadingZero, "TOML decimal integers reject leading zeroes")
+    for (document in ["x = \"a\u{0001}b\"", "x = 'a\u{007f}b'", "x = 1\ry = 2", "# \u{0001}\nx = 1"]) {
+        var control = false
+        try { parseToml(document) }
+        catch (_: TomlError) { control = true }
+        require(control, "raw controls and bare CR are not TOML syntax")
+    }
+    require(parseToml("#\tcomment\r\nx = \"\t\"\r\n").asObject().get("x").getOrThrow().asText() == "\t",
+        "CRLF and raw tab remain legal")
 
     for (bad in ["a = \n", "a = \"open\n", "a = 1\na = 2\n", "a = 1 b\n", "a = [1,\n", "["]) {
         var refused = false
@@ -907,6 +1115,29 @@ func configValues(): Unit {
     /* A literal dotted name keeps its own value rather than being re-walked. */
     let literal = configSource("literal", [("db.pool", Value.Integer(3))])
     require(resolve([literal]).integer("db.pool") == Some(3), "literal dotted key value")
+    let crossed = resolve([nested, literal])
+    require(crossed.integer("db.pool") == Some(8) && crossed.origins("db.pool").size == 2,
+        "an equivalent external key in distinct sources still follows source precedence")
+    for (document in ["\"db.pool\" = 3\ndb.pool = 8", "db.pool = 8\n\"db.pool\" = 3"]) {
+        var ambiguous = false
+        try { resolve([configSource("defaults", [("db.pool", Value.Integer(1))]),
+            Source("file", parseToml(document))]) }
+        catch (error: ConfigError) { ambiguous = error.key == "db.pool" }
+        require(ambiguous, "two distinct paths in the same source must not become one resolved key")
+    }
+    let emptyKeys = resolve([Source("quoted", parseToml("\"\" = 2\n[container]\n\"\" = 3"))])
+    require(emptyKeys.integer("") == Some(2) && emptyKeys.integer("container.") == Some(3),
+        "quoted empty keys must be retained at both levels")
+}
+
+class RecordIsolationSink <: LogSink {
+    var line = ""
+
+    public func write(record: LogRecord): Unit {
+        let fields = record.fields
+        fields[0] = field("status", "other")
+        line = KeyValueFormatter().format(record)
+    }
 }
 
 /* Logging is reproducible: explicit clock, explicit sink, explicit filter. */
@@ -936,11 +1167,25 @@ func logRecords(): Unit {
     child.info("child")
     require(!sink.lines()[0].contains("request=") && sink.lines()[1].contains("request=r1"),
         "scope must not mutate the receiver")
+    let isolated = RecordIsolationSink()
+    Logger(isolated, clock).info("same record", fields: [field("status", "original")])
+    require(isolated.line.endsWith("status=original"), "a sink must not be able to mutate the published record")
 }
 
-main() {
+main(argv: Array<String>) {
+    if (argv == ["qualify-environment"]) {
+        let key = "OROS_QUALIFY_TOOLS_ENV"
+        let snapshot = Environment.current()
+        require(snapshot.get(key) == Some("explicit-external-value"), "current reads the launcher-supplied environment")
+        setVariable(key, "changed-in-isolated-consumer")
+        require(Environment.current().get(key) == Some("changed-in-isolated-consumer") &&
+            snapshot.get(key) == Some("explicit-external-value"), "current snapshots do not track later process changes")
+        require(Environment.empty().get(key).isNone(), "empty is independent of the launcher-supplied environment")
+        println("PASS tools-explicit-current")
+    }
     encodings()
     commandLine()
+    cliDispatchAndCompletion()
     jsonDocuments()
     binaryWidths()
     varints()
@@ -952,8 +1197,11 @@ main() {
     algorithms()
     environment()
     csvDocuments()
+    csvRenderBudgets()
     tomlDocuments()
+    tomlRenderAndRead()
     configValues()
+    configGraphs()
     logRecords()
     println("PASS tools")
 }

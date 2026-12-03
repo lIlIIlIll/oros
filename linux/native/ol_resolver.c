@@ -129,6 +129,8 @@ struct ol_resolver_engine {
 static _Atomic int g_resolver_trace;
 #ifdef OL_TEST_PROBES
 static _Atomic int test_break_next_hint;
+static _Atomic int64_t test_completed_destroys;
+int64_t ol_resolver_test_completed_destroys(void) { return atomic_load(&test_completed_destroys); }
 
 void ol_resolver_test_break_next_hint(void) { atomic_store(&test_break_next_hint, 1); }
 #endif
@@ -1158,6 +1160,9 @@ int32_t ol_resolver_destroy(void *engine)
     pthread_cond_destroy(&e->cv);
     pthread_mutex_destroy(&e->mu);
     ol_resolver_engine_free(e);
+#ifdef OL_TEST_PROBES
+    atomic_fetch_add(&test_completed_destroys, 1);
+#endif
     return 0;
 }
 

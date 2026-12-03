@@ -45,7 +45,7 @@ private func expectBodyTrue(what: String, value: Bool): Unit {
 }
 
 @When[test]
-private func expectBodyFailure(kind: Int32, what: String, action: () -> Unit): IOException {
+private func expectBodyFailure(kind: IOErrorKind, what: String, action: () -> Unit): IOException {
     try {
         action()
     } catch (error: IOException) {
@@ -71,11 +71,11 @@ private func readBodyText(reader: DirectReader): String {
 private class FaultingReader <: DirectReader {
     private let prefix: Array<Byte>
     private let partial: Array<Byte>
-    private let failureKind: Int32
+    private let failureKind: IOErrorKind
     private var served = false
     private var thrown: Option<IOException> = None<IOException>
 
-    init(prefix: String, partial: String, failureKind!: Int32 = IOErrorKind.Faulted) {
+    init(prefix: String, partial: String, failureKind!: IOErrorKind = IOErrorKind.Faulted) {
         this.prefix = prefix.toArray()
         this.partial = partial.toArray()
         this.failureKind = failureKind
@@ -101,7 +101,7 @@ private class FaultingReader <: DirectReader {
         }
         let count = min(destination.size, partial.size)
         for (index in 0..count) { destination[index] = partial[index] }
-        let error = IOException(failureKind, "lower transport failed", transferred: count)
+        let error = IOException(failureKind, count, nativeStatus: 54)
         thrown = Some(error)
         throw error
     }
@@ -394,6 +394,9 @@ class Http1BodyReaderTest {
                 let count = reader.read(one, options: IOOptions())
                 if (count == 0) { break }
                 text.add(one[0])
+                if (text.size < 3) {
+                    expectBodyTrue("wire completion is not payload consumption", !reader.isComplete && !reader.isReusable)
+                }
             }
             expectBodyBytes("single-byte destinations keep the whole batch", text.toArray(), "abc")
             expectBodyCount("single-byte destination progress", reader.bodyBytesRead, 3)
@@ -546,6 +549,7 @@ class Http1BodyReaderTest {
             expectBodyBytes("decoded payload bytes", buffer.slice(0, 2), "ab")
             expectBodyCount("chunked progress is decoded payload", body.bodyBytesRead, 2)
             expectBodyCount("cause is the lower failure", caught.causes.size, 1)
+            expectBodyTrue("native failure status survives framing conversion", caught.nativeStatus == 54)
             let cause = (caught.causes[0] as IOException).getOrThrow()
             expectBodyCount("lower failure kept its raw count", cause.transferred, 5)
             expectBodyTrue("failed chunked body not reusable", !body.isReusable)
@@ -566,6 +570,23 @@ class Http1BodyReaderTest {
             let buffer = Array<Byte>(8, repeat: 0)
             expectBodyCount("tunnel bytes untouched", source.read(buffer, options: IOOptions()), 6)
             expectBodyBytes("tunnel bytes", buffer.slice(0, 6), "TUNNEL")
+        }.await()
+    }
+
+    @TestCase
+    func closeDelimitedProbeNeverReportsItsScratchByteAsPayload(): Unit {
+        spawnScoped {
+            let source = FaultingReader("a", "x")
+            let body = Http1BodyReader(Http1BodyFraming.CloseDelimited, source, limits: HttpLimits(maxBodyBytes: 1))
+            let buffer = Array<Byte>(1, repeat: 0x58)
+            expectBodyCount("one real payload byte", body.read(buffer), 1)
+            let error = expectBodyFailure(IOErrorKind.Faulted, "one-byte EOF probe", { => body.read(buffer); () })
+            expectBodyCount("no probe byte reached the caller", error.transferred, 0)
+            expectBodyCount("prior delivery remains exact", body.bodyBytesRead, 1)
+            expectBodyBytes("probe never changed destination", buffer, "a")
+            expectBodyTrue("probe failure has original native status", error.nativeStatus == 54)
+            expectBodyTrue("original failing probe retained", error.causes.size == 1 &&
+                refEq(error.causes[0], source.lastFailure.getOrThrow()))
         }.await()
     }
 

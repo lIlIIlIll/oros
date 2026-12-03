@@ -2,7 +2,7 @@ package oros.io
 
 import oros.bytes.ByteView
 import oros.concurrent.{CancellationRegistration, RetirementRegistration, TaskScope}
-import oros.time.{Clock, MonotonicInstant, WakeToken}
+import oros.time.{Clock, ClockDomain, MonotonicInstant, WakeToken}
 import std.collection.ArrayList
 import std.sync.Monitor
 
@@ -62,7 +62,7 @@ public interface DirectResource <: ClockedIO {
 
 /* Anything the pipe must hand back once it stops using it. */
 interface Releasable {
-    func release(): Unit
+    func release(key: Object, related: ?Object): PipeTerminalFault
 }
 
 /*
@@ -76,7 +76,24 @@ interface Releasable {
  * run outside this lock because a callback may fire inline and re-enter the
  * pipe latch.
  */
-class StopSession <: Releasable {
+class StopSession {
+    private let waitFrame: ?CallbackWaitFrame
+
+    init(options: IOOptions) {
+        // Ordinary calls without an external stop source need no frame.
+        waitFrame = if (options.deadline.isSome() || options.inheritedStop().isSome()) {
+            Some(CallbackWaitFrame())
+        } else { None }
+    }
+
+    func withWaitFrame<T>(key: Object, body: () -> T, related!: ?Object = None): T {
+        if (let Some(frame) <- waitFrame) {
+            frame.enter(key, related: related)
+            try { return body() } finally { frame.leave() }
+        }
+        body()
+    }
+
     private let gate = Monitor()
     private var retired = false
     private var scopePart: Option<RetirementRegistration> = None
@@ -97,15 +114,15 @@ class StopSession <: Releasable {
             parentReg = watchParent(options, onStop)
             if (let Some(scope) <- TaskScope.current()) {
                 try {
-                    scopeReg = Some(scope.registerIORetirement({ => onStop(IOErrorKind.Cancelled) }))
+                    scopeReg = Some(scope.registerIORetirement({ => onStop(IOErrorKind.Cancelled.statusCode) }))
                 } catch (_: IllegalStateException) {
                     /* Draining: the host has already asked this task to stop. */
-                    onStop(IOErrorKind.Cancelled)
+                    onStop(IOErrorKind.Cancelled.statusCode)
                 }
             }
-            tokenReg = Some(options.token.subscribe({ => onStop(IOErrorKind.Cancelled) }))
+            tokenReg = Some(options.token.subscribe({ => onStop(IOErrorKind.Cancelled.statusCode) }))
             if (let Some(due) <- options.deadline) {
-                wakeReg = Some(clock.scheduleWake(due, { => onStop(IOErrorKind.TimedOut) }))
+                wakeReg = Some(clock.scheduleWake(due, { => onStop(IOErrorKind.TimedOut.statusCode) }))
             }
         } catch (failure: Exception) {
             drop(scopeReg, tokenReg, wakeReg, parent: parentReg)
@@ -127,79 +144,40 @@ class StopSession <: Releasable {
                 true
             }
         }
-        if (!stored) { drop(scopeReg, tokenReg, wakeReg, parent: parentReg) }
+        if (!stored) { drop(scopeReg, tokenReg, wakeReg, parent: parentReg).raise() }
     }
 
-    /*
-     * Registers a host retirement only: the operation must finish, never abort.
-     * Returns whether the host accepted the entry; a draining scope refuses it,
-     * and starting work nobody waits for would break the retirement contract.
-     */
-    func openUnstoppable(onStop: () -> Unit): Bool {
-        var scopeReg: Option<RetirementRegistration> = None
-        try {
-            if (let Some(scope) <- TaskScope.current()) {
-                scopeReg = Some(scope.registerIORetirement(onStop))
-            }
-        } catch (_: IllegalStateException) {
-            /* Nothing can join a draining scope; the caller decides what to do. */
-            return false
-        }
-        let stored = synchronized(gate) {
-            if (retired) {
-                false
-            } else {
-                scopePart = scopeReg
-                true
-            }
-        }
-        if (!stored) {
-            drop(scopeReg, Option<CancellationRegistration>.None, Option<WakeToken>.None)
-            return false
-        }
-        true
+    /* Installation owns the terminal session until it makes the terminal ready. */
+    func attachTerminal(scope: TaskScope, onStop: () -> Unit): Unit {
+        scopePart = Some(scope.registerIORetirement(onStop))
     }
 
-    /*
-     * Adds the caller's stop sources on top of the retirement entry. Kept
-     * separate so ownership of the terminal policy is decided before any
-     * token or deadline can influence it.
-     */
-    func watch(clock: Clock, options: IOOptions, onStop: (Int32) -> Unit): Unit {
-        var tokenReg: Option<CancellationRegistration> = None
-        var wakeReg: Option<WakeToken> = None
-        var parentReg: Option<(StopContext, RegistrationToken)> = None
-        try {
-            parentReg = watchParent(options, onStop, closing: true)
-            tokenReg = Some(options.token.subscribe({ => onStop(IOErrorKind.Cancelled) }))
-            if (let Some(due) <- options.deadline) {
-                wakeReg = Some(clock.scheduleWake(due, { => onStop(IOErrorKind.TimedOut) }))
-            }
-        } catch (failure: Exception) {
-            drop(None, tokenReg, wakeReg, parent: parentReg)
-            throw failure
-        } catch (failure: Error) {
-            drop(None, tokenReg, wakeReg, parent: parentReg)
-            throw failure
+    func watchTerminal(clock: Clock, options: IOOptions, onStop: (Int32) -> Unit, onParent: () -> Unit): Unit {
+        if (let Some(parent) <- options.inheritedStop()) {
+            parentPart = Some((parent, parent.register(onParent)))
         }
-        let retiredNow = synchronized(gate) {
-            if (retired) {
-                true
-            } else {
-                tokenPart = tokenReg
-                wakePart = wakeReg
-                parentPart = parentReg
-                false
+        tokenPart = Some(options.token.subscribe({ => onStop(IOErrorKind.Cancelled.statusCode) }))
+        if (let Some(due) <- options.deadline) {
+            if (!options.token.isCancellationRequested) {
+                if (due - clock.now() <= Duration.Zero) { onStop(IOErrorKind.TimedOut.statusCode) }
+                else { wakePart = Some(clock.scheduleWake(due, { => onStop(IOErrorKind.TimedOut.statusCode) })) }
             }
         }
-        /* A concurrent release already ran, so these parts are ours to drop. */
-        if (retiredNow) { drop(None, tokenReg, wakeReg, parent: parentReg) }
     }
 
-    /* Cancels the wake first: it may be waiting for a callback of its own. */
-    public func release(): Unit {
+    func quietTerminal(): PipeTerminalFault {
+        drop(None, tokenPart, wakePart, parent: parentPart)
+    }
+
+    func retireTerminal(): Unit {
+        if (let Some(registration) <- scopePart) { registration.retired() }
+    }
+
+    func release(): Unit { releaseResult().raise() }
+
+    func releaseResult(): PipeTerminalFault {
         let parts = synchronized(gate) {
-            if (retired) { return }
+            if (retired) { return PipeTerminalFault.Healthy }
             retired = true
             let saved = (wakePart, tokenPart, scopePart, parentPart)
             wakePart = None
@@ -213,11 +191,24 @@ class StopSession <: Releasable {
     }
 
     private func drop(scope: Option<RetirementRegistration>, token: Option<CancellationRegistration>,
-        wake: Option<WakeToken>, parent!: Option<(StopContext, RegistrationToken)> = None): Unit {
-        if (let Some((context, token)) <- parent) { context.unregister(token) }
-        if (let Some(alarm) <- wake) { alarm.cancelWake() }
-        if (let Some(registration) <- token) { registration.unsubscribe() }
-        if (let Some(registration) <- scope) { registration.retired() }
+        wake: Option<WakeToken>, parent!: Option<(StopContext, RegistrationToken)> = None): PipeTerminalFault {
+        var fault = PipeTerminalFault.Healthy
+        if (let Some((context, registration)) <- parent) {
+            try { context.unregister(registration) }
+            catch (error: Exception) { fault = PipeTerminalFault.Failed(error) }
+            catch (error: Error) { fault = PipeTerminalFault.Raised(error) }
+        }
+        try {
+            if (let Some(alarm) <- wake) {
+                try { alarm.cancelWake() }
+                catch (error: Exception) { fault = fault.followedBy(PipeTerminalFault.Failed(error)) }
+                catch (error: Error) { fault = fault.followedBy(PipeTerminalFault.Raised(error)) }
+            }
+        } finally {
+            try { if (let Some(registration) <- token) { registration.unsubscribe() } }
+            finally { if (let Some(registration) <- scope) { registration.retired() } }
+        }
+        fault
     }
 
     private func watchParent(options: IOOptions, onStop: (Int32) -> Unit,
@@ -237,10 +228,88 @@ class StopSession <: Releasable {
         0
     }
 
-    func parentState(): Option<StopState> {
-        let link = synchronized(gate) { parentPart }
-        if (let Some((context, _)) <- link) { return Some(context.state()) }
-        None
+}
+
+enum PipeTerminalFault {
+    | Healthy
+    | Failed(Exception)
+    | Raised(Error)
+    | IOFailures(ArrayList<Exception>)
+
+    private func isProgramFault(): Bool {
+        match (this) {
+            case Failed(error) => !(error is IOException)
+            case Raised(_) => true
+            case _ => false
+        }
+    }
+
+    func ioCount(): Int64 {
+        match (this) {
+            case Failed(error) where error is IOException => 1
+            case IOFailures(errors) => errors.size
+            case _ => 0
+        }
+    }
+
+    private func appendIO(to: ArrayList<Exception>): Unit {
+        match (this) {
+            case Failed(error) => to.add(error)
+            case IOFailures(errors) => for (error in errors) { to.add(error) }
+            case _ => ()
+        }
+    }
+
+    /* These values are moved into the terminal accumulator, never shared between terminals. */
+    func followedBy(next: PipeTerminalFault): PipeTerminalFault {
+        if (isProgramFault()) { return this }
+        if (next.isProgramFault() || ioCount() == 0) { return next }
+        if (next.ioCount() == 0) { return this }
+        try {
+            if (let IOFailures(errors) <- this) {
+                next.appendIO(errors)
+                return this
+            }
+            let errors = ArrayList<Exception>()
+            appendIO(errors)
+            next.appendIO(errors)
+            IOFailures(errors)
+        } catch (error: Exception) { Failed(error) }
+          catch (error: Error) { Raised(error) }
+    }
+
+    func outcome(stop: Int32, stopAfter: Int64): PipeTerminalFault {
+        if (isProgramFault() || (stop == 0 && ioCount() == 0)) { return this }
+        try {
+            let io = ArrayList<Exception>()
+            appendIO(io)
+            let causes = Array<Exception>(io.size + (if (stop == 0) { 0 } else { 1 }), { index =>
+                if (stop == 0 || index < stopAfter) { io[index] }
+                else if (index == stopAfter) { IOException(IOErrorKind.fromStatusCode(stop), 0) }
+                else { io[index - 1] }
+            })
+            let first = (causes[0] as IOException).getOrThrow()
+            Failed(IOException(first.kind, 0, nativeStatus: first.nativeStatus, causes: causes))
+        } catch (error: Exception) { Failed(error) }
+          catch (error: Error) { Raised(error) }
+    }
+
+    func publish(op: Operation<Unit>): Unit {
+        match (this) {
+            case Healthy => op.finishValue(())
+            case Failed(error) => op.finishFailure(error)
+            case Raised(error) => op.finishError(error)
+            case IOFailures(_) => throw IllegalStateException("Unnormalized terminal result")
+        }
+    }
+
+    func raise(): Unit {
+        match (this) {
+            case Healthy => ()
+            case Failed(error) => throw error
+            case Raised(error) => throw error
+            case IOFailures(errors) => throw errors[0]
+        }
     }
 }
 
@@ -251,21 +320,15 @@ class StopSession <: Releasable {
  */
 class CloseWaiter {
     private let operation: Operation<Unit>
-    private let fromAbort: Bool
+    var fromAbort: Bool
 
     init(operation: Operation<Unit>, fromAbort: Bool) {
         this.operation = operation
         this.fromAbort = fromAbort
     }
 
-    func settle(stop: Int32, endpoint: String): Unit {
-        if (fromAbort || stop == 0) {
-            operation.finishValue(())
-        } else {
-            /* §8.3: the stop reason rides in `causes`; progress stays zero. */
-            let first = IOException(stop, 0)
-            operation.finishFailure(IOException(stop, "${endpoint} close stopped", causes: [first]))
-        }
+    func settle(close: PipeTerminalFault, abort: PipeTerminalFault): Unit {
+        (if (fromAbort) { abort } else { close }).publish(operation)
     }
 }
 
@@ -278,11 +341,22 @@ class CloseWaiter {
 class Terminal {
     var state: Int32 = 0
     var stop: Int32 = 0
+    var stopAfter: Int64 = 0
     /* Set once an abort owns this terminal, which is not the same as Closing. */
     var aborting = false
     let waiters = ArrayList<CloseWaiter>()
     var session: Option<StopSession> = None
-    var joined: Option<ArrayList<StopContext>> = None
+    var retiringRequests: Int64 = 0
+    var ready = false
+    var finishing = false
+    var committed = false
+    var fault = PipeTerminalFault.Healthy
+    var parent: Option<StopContext> = None
+    var joined: Option<ArrayList<(StopContext, CloseWaiter)>> = None
+
+    func recordStop(kind: Int32): Unit {
+        if (stop == 0) { stop = kind; stopAfter = fault.ioCount() }
+    }
 }
 
 /*
@@ -308,6 +382,8 @@ class PipeState {
 
     /* Write direction: 0 open, 1 finished normally, 2 finished abnormally. */
     private var writeEnd: Int32 = 0
+    /* The peer can already observe normal end while this write slot retires. */
+    private var halfClosing = false
     private var readAbandoned = false
 
     private var pendingRead: Option<PendingPipeRead> = None
@@ -316,6 +392,7 @@ class PipeState {
     private let writeTerm = Terminal()
 
     private let clock: Clock
+    private let clockDomain: ClockDomain
     private var coordinated = false
     private var generation: Int64 = 0
 
@@ -323,6 +400,7 @@ class PipeState {
         if (capacity <= 0) { throw IllegalArgumentException("Pipe capacity must be positive") }
         ring = Array<Byte>(capacity, repeat: 0)
         this.clock = clock
+        clockDomain = clock.now().domain
     }
 
     func clockSource(): Clock { clock }
@@ -332,8 +410,25 @@ class PipeState {
     /* Starts the single coordinator lazily; called under gate. */
     private func ensureCoordinator(): Unit {
         if (coordinated) { return }
+        launchCoordinator()
         coordinated = true
-        spawn { coordinate() }
+    }
+
+    @When[!test]
+    private func launchCoordinator(): Unit { spawn { coordinate() }; () }
+
+    @When[test]
+    var beforeCoordinateForTest: Option<() -> Unit> = None
+
+    @When[test]
+    private func launchCoordinator(): Unit {
+        let before = beforeCoordinateForTest
+        beforeCoordinateForTest = None
+        spawn {
+            if (let Some(action) <- before) { action() }
+            coordinate()
+        }
+        ()
     }
 
     /*
@@ -358,7 +453,6 @@ class PipeState {
                     moved = false
                     if (progressReadLocked(settled)) { moved = true }
                     if (progressWriteLocked(settled)) { moved = true }
-                    if (progressTerminalsLocked(settled)) { moved = true }
                 }
                 /*
                  * Nothing is outstanding, so the coordinator has no work left:
@@ -371,8 +465,9 @@ class PipeState {
                 if (stop) { coordinated = false }
                 generation = this.generation
             }
-            releaseAll(settled)
+            releaseAll(settled, sharedCoordinator: !stop)
             if (stop) { return }
+            if (finishReadyTerminals()) { continue }
             synchronized(gate) {
                 if (this.generation == generation) { gate.wait() }
             }
@@ -381,8 +476,32 @@ class PipeState {
 
     /* Stop sources are released outside the pipe lock: unsubscribing waits for
      * a callback that itself needs this lock. */
-    private func releaseAll(settled: ArrayList<Releasable>): Unit {
-        for (request in settled) { request.release() }
+    private func releaseAll(settled: ArrayList<Releasable>, sharedCoordinator!: Bool = false): Unit {
+        for (request in settled) {
+            let reading = request is PendingPipeRead
+            let key = if (reading) { readTerm } else { writeTerm }
+            let peer: ?Object = if (sharedCoordinator) { Some(if (reading) { writeTerm } else { readTerm }) } else { None }
+            var fault = PipeTerminalFault.Healthy
+            try { fault = request.release(key, peer) }
+            catch (error: Exception) { fault = PipeTerminalFault.Failed(error) }
+            catch (error: Error) { fault = PipeTerminalFault.Raised(error) }
+            requestRetired(request, fault)
+        }
+    }
+
+    private func queueRetirement(settled: ArrayList<Releasable>, request: Releasable): Unit {
+        settled.add(request)
+        let term = if (request is PendingPipeRead) { readTerm } else { writeTerm }
+        term.retiringRequests++
+    }
+
+    private func requestRetired(request: Releasable, fault: PipeTerminalFault): Unit {
+        synchronized(gate) {
+            let term = if (request is PendingPipeRead) { readTerm } else { writeTerm }
+            term.retiringRequests--
+            if (term.state == 1 && !term.committed) { term.fault = term.fault.followedBy(fault) }
+            bumpAndNotify()
+        }
     }
 
     /* Wakes the coordinator and records that state changed while it released. */
@@ -396,7 +515,7 @@ class PipeState {
     /* Pure argument errors precede the execution-context check. */
     private func validateEntry(options: IOOptions): Unit {
         if (let Some(due) <- options.deadline) {
-            if (!refEq(due.domain, clock.now().domain)) {
+            if (!refEq(due.domain, clockDomain)) {
                 throw IllegalArgumentException("Deadline belongs to another clock domain")
             }
         }
@@ -404,12 +523,12 @@ class PipeState {
     }
 
     /* Stop class for a request that is about to be accepted, else 0. */
-    private func admissionStop(options: IOOptions, closing!: Bool = false): Int32 {
-        let inherited = options.inheritedKind(ignoreNoDrain: closing)
+    private func admissionStop(options: IOOptions): Int32 {
+        let inherited = options.inheritedKind()
         if (inherited != 0) { return inherited }
-        if (options.token.isCancellationRequested) { return IOErrorKind.Cancelled }
+        if (options.token.isCancellationRequested) { return IOErrorKind.Cancelled.statusCode }
         if (let Some(due) <- options.deadline) {
-            if (due - clock.now() <= Duration.Zero) { return IOErrorKind.TimedOut }
+            if (due - clock.now() <= Duration.Zero) { return IOErrorKind.TimedOut.statusCode }
         }
         0
     }
@@ -421,12 +540,13 @@ class PipeState {
         let hub = StopHub()
         let op = Operation<Int64>.reserveCarried(Some({ kind => hub.stop(kind) }), options.deadline,
             Some(clock), None)
+        op.bindWaitKey(readTerm)
         if (destination.size == 0) {
             /* Empty reads prove local liveness only; stops and peer fate do not apply. */
             var refusal: Int32 = 0
-            synchronized(gate) { if (readTerm.state != 0) { refusal = IOErrorKind.Closed } }
+            synchronized(gate) { if (readTerm.state != 0) { refusal = IOErrorKind.Closed.statusCode } }
             if (refusal != 0) {
-                op.finishFailure(IOException(refusal, "Reader is closed"))
+                op.finishFailure(IOException(IOErrorKind.fromStatusCode(refusal), "Reader is closed"))
             } else {
                 op.finishValue(0)
             }
@@ -443,6 +563,7 @@ class PipeState {
         let hub = StopHub()
         let op = Operation<ByteView>.reserveCarried(Some({ kind => hub.stop(kind) }), options.deadline,
             Some(clock), None)
+        op.bindWaitKey(readTerm)
         let request = PendingPipeRead(0, Array<Byte>(0, repeat: 0), hub, ViewReadCompletion(op))
         request.isPeek = true
         hub.install({ kind => latchRead(request, kind) })
@@ -455,6 +576,7 @@ class PipeState {
         let hub = StopHub()
         let op = Operation<Option<Byte>>.reserveCarried(Some({ kind => hub.stop(kind) }), options.deadline,
             Some(clock), None)
+        op.bindWaitKey(readTerm)
         let request = PendingPipeRead(0, Array<Byte>(0, repeat: 0), hub, ByteReadCompletion(op))
         request.isByte = true
         hub.install({ kind => latchRead(request, kind) })
@@ -469,15 +591,15 @@ class PipeState {
      * not by when it subscribes: Closed, then Busy, then the stop, then data.
      */
     private func admitRead(request: PendingPipeRead, options: IOOptions): Unit {
-        let session = StopSession()
+        let session = StopSession(options)
         session.open(clock, options, { kind => request.hub.stop(kind) })
         let settled = ArrayList<Releasable>()
         var refusal: Int32 = 0
         synchronized(gate) {
             if (readTerm.state != 0) {
-                refusal = IOErrorKind.Closed
+                refusal = IOErrorKind.Closed.statusCode
             } else if (pendingRead.isSome()) {
-                refusal = IOErrorKind.Busy
+                refusal = IOErrorKind.Busy.statusCode
             } else {
                 refusal = admissionStop(options)
                 if (refusal == 0 && request.stopped != 0) { refusal = request.stopped }
@@ -492,7 +614,7 @@ class PipeState {
         if (refusal != 0) {
             request.markSettled()
             session.release()
-            request.fail(IOException(refusal, "Read refused"))
+            request.fail(IOException(IOErrorKind.fromStatusCode(refusal), "Read refused"))
         }
         releaseAll(settled)
     }
@@ -504,16 +626,16 @@ class PipeState {
             if (request.stopped != 0) {
                 pendingRead = None
                 request.markSettled()
-                settled.add(request)
+                queueRetirement(settled, request)
                 bumpAndNotify()
-                request.fail(IOException(request.stopped, "Read stopped"))
+                request.fail(IOException(IOErrorKind.fromStatusCode(request.stopped), "Read stopped"))
                 return true
             }
             if (count == 0) {
                 if (writeEnd == 2) {
                     pendingRead = None
                     request.markSettled()
-                    settled.add(request)
+                    queueRetirement(settled, request)
                     bumpAndNotify()
                     request.fail(IOException(IOErrorKind.BrokenPipe, "Writer ended abnormally"))
                     return true
@@ -521,7 +643,7 @@ class PipeState {
                 if (writeEnd == 1) {
                     pendingRead = None
                     request.markSettled()
-                    settled.add(request)
+                    queueRetirement(settled, request)
                     bumpAndNotify()
                     request.complete(0, ByteView.empty, None)
                     return true
@@ -538,7 +660,7 @@ class PipeState {
                 let size = if (count < run) { count } else { run }
                 pendingRead = None
                 request.markSettled()
-                settled.add(request)
+                queueRetirement(settled, request)
                 bumpAndNotify()
                 request.complete(size, ByteView(ring).slice(head, size), None)
                 return true
@@ -548,7 +670,7 @@ class PipeState {
                 advanceHead(1)
                 pendingRead = None
                 request.markSettled()
-                settled.add(request)
+                queueRetirement(settled, request)
                 bumpAndNotify()
                 request.complete(1, ByteView.empty, Some(value))
                 return true
@@ -558,7 +680,7 @@ class PipeState {
             advanceHead(want)
             pendingRead = None
             request.markSettled()
-            settled.add(request)
+            queueRetirement(settled, request)
             bumpAndNotify()
             request.complete(want, ByteView.empty, None)
             return true
@@ -610,14 +732,15 @@ class PipeState {
         let hub = StopHub()
         let op = Operation<Int64>.reserveCarried(Some({ kind => hub.stop(kind) }), options.deadline,
             Some(clock), None)
+        op.bindWaitKey(writeTerm)
         if (source.size == 0) {
             var refusal: Int32 = 0
             /* A finished write direction rejects even an empty write. */
             synchronized(gate) {
-                if (writeTerm.state != 0 || writeEnd != 0) { refusal = IOErrorKind.Closed }
+                if (writeTerm.state != 0 || (writeEnd != 0 && !halfClosing)) { refusal = IOErrorKind.Closed.statusCode }
             }
             if (refusal != 0) {
-                op.finishFailure(IOException(refusal, "Writer is closed"))
+                op.finishFailure(IOException(IOErrorKind.fromStatusCode(refusal), "Writer is closed"))
             } else {
                 op.finishValue(0)
             }
@@ -634,6 +757,7 @@ class PipeState {
         let hub = StopHub()
         let op = Operation<Unit>.reserveCarried(Some({ kind => hub.stop(kind) }), options.deadline,
             Some(clock), None)
+        op.bindWaitKey(writeTerm)
         /* One byte rides in the request: writeByte never allocates an array. */
         let request = PendingPipeWrite(ByteView.empty, hub, UnitWriteCompletion(op), byte: Some(value))
         request.isByte = true
@@ -647,6 +771,7 @@ class PipeState {
         let hub = StopHub()
         let op = Operation<Unit>.reserveCarried(Some({ kind => hub.stop(kind) }), options.deadline,
             Some(clock), None)
+        op.bindWaitKey(writeTerm)
         let request = PendingPipeWrite(ByteView.empty, hub, UnitWriteCompletion(op))
         request.isFlush = true
         hub.install({ kind => latchWrite(request, kind) })
@@ -655,22 +780,22 @@ class PipeState {
     }
 
     private func admitWrite(request: PendingPipeWrite, options: IOOptions): Unit {
-        let session = StopSession()
+        let session = StopSession(options)
         session.open(clock, options, { kind => request.hub.stop(kind) })
         let settled = ArrayList<Releasable>()
         var refusal: Int32 = 0
         synchronized(gate) {
             /* A finished direction still accepts a no-op flush. */
-            if (writeTerm.state != 0 || (writeEnd != 0 && !request.isFlush)) {
-                refusal = IOErrorKind.Closed
-            } else if (pendingWrite.isSome()) {
-                refusal = IOErrorKind.Busy
+            if (writeTerm.state != 0 || (writeEnd != 0 && !halfClosing && !request.isFlush)) {
+                refusal = IOErrorKind.Closed.statusCode
+            } else if (pendingWrite.isSome() || halfClosing) {
+                refusal = IOErrorKind.Busy.statusCode
             } else {
                 /* Slot first, then stop; peer fate is checked with the data. */
                 refusal = admissionStop(options)
                 if (refusal == 0 && request.stopped != 0) { refusal = request.stopped }
                 if (refusal == 0 && !request.isFlush && readAbandoned) {
-                    refusal = IOErrorKind.BrokenPipe
+                    refusal = IOErrorKind.BrokenPipe.statusCode
                 }
                 if (refusal == 0) {
                     request.session = Some(session)
@@ -683,7 +808,7 @@ class PipeState {
         if (refusal != 0) {
             request.markSettled()
             session.release()
-            request.fail(IOException(refusal, "Write refused"))
+            request.fail(IOException(IOErrorKind.fromStatusCode(refusal), "Write refused"))
         }
         releaseAll(settled)
     }
@@ -694,16 +819,16 @@ class PipeState {
             if (request.stopped != 0) {
                 pendingWrite = None
                 request.markSettled()
-                settled.add(request)
+                queueRetirement(settled, request)
                 bumpAndNotify()
-                request.fail(IOException(request.stopped, "Write stopped"))
+                request.fail(IOException(IOErrorKind.fromStatusCode(request.stopped), "Write stopped"))
                 return true
             }
             /* A finished direction's flush is a no-op and owes nothing to the peer. */
             if (request.isFlush) {
                 pendingWrite = None
                 request.markSettled()
-                settled.add(request)
+                queueRetirement(settled, request)
                 bumpAndNotify()
                 request.complete(0)
                 return true
@@ -711,7 +836,7 @@ class PipeState {
             if (readAbandoned) {
                 pendingWrite = None
                 request.markSettled()
-                settled.add(request)
+                queueRetirement(settled, request)
                 bumpAndNotify()
                 request.fail(IOException(IOErrorKind.BrokenPipe, "Reader abandoned"))
                 return true
@@ -723,7 +848,7 @@ class PipeState {
                 count++
                 pendingWrite = None
                 request.markSettled()
-                settled.add(request)
+                queueRetirement(settled, request)
                 bumpAndNotify()
                 request.complete(1)
                 return true
@@ -736,7 +861,7 @@ class PipeState {
             count += accepted
             pendingWrite = None
             request.markSettled()
-            settled.add(request)
+            queueRetirement(settled, request)
             bumpAndNotify()
             request.complete(accepted)
             return true
@@ -763,7 +888,7 @@ class PipeState {
     func shutdownWrite(options: IOOptions): Operation<Unit> {
         validateEntry(options)
         let hub = StopHub()
-        let session = StopSession()
+        let session = StopSession(options)
         session.open(clock, options, { kind => hub.stop(kind) })
         let op = try {
             Operation<Unit>.reserveCarried(Some({ kind => hub.stop(kind) }),
@@ -775,12 +900,13 @@ class PipeState {
             session.release()
             throw failure
         }
+        op.bindWaitKey(writeTerm)
         var refusal: Int32 = 0
         synchronized(gate) {
             if (writeTerm.state != 0) {
-                refusal = IOErrorKind.Closed
-            } else if (pendingWrite.isSome()) {
-                refusal = IOErrorKind.Busy
+                refusal = IOErrorKind.Closed.statusCode
+            } else if (pendingWrite.isSome() || halfClosing) {
+                refusal = IOErrorKind.Busy.statusCode
             } else if (writeEnd != 0) {
                 /* Repeated shutdown is a no-op success. A private sentinel keeps
                  * it distinct from every real kind, including Cancelled (-1). */
@@ -789,19 +915,30 @@ class PipeState {
                 refusal = admissionStop(options)
                 if (refusal == 0) { refusal = hub.latched() }
                 if (refusal == 0) {
+                    halfClosing = true
                     writeEnd = 1
                     bumpAndNotify()
                 }
             }
         }
-        session.release()
-        if (refusal == ShutdownFinished) {
-            op.finishValue(())
-        } else if (refusal != 0) {
-            op.finishFailure(IOException(refusal, "Shutdown refused"))
-        } else {
-            op.finishValue(())
+        if (refusal != 0) {
+            session.release()
+            if (refusal == ShutdownFinished) { op.finishValue(()) }
+            else { op.finishFailure(IOException(IOErrorKind.fromStatusCode(refusal), "Shutdown refused")) }
+            return op
         }
+
+        var fault = PipeTerminalFault.Healthy
+        try { fault = session.withWaitFrame(writeTerm, { => session.quietTerminal() }) }
+        catch (error: Exception) { fault = PipeTerminalFault.Failed(error) }
+        catch (error: Error) { fault = PipeTerminalFault.Raised(error) }
+        try {
+            synchronized(gate) {
+                halfClosing = false
+                fault.outcome(0, 0).publish(op)
+                bumpAndNotify()
+            }
+        } finally { session.retireTerminal() }
         op
     }
 
@@ -809,224 +946,164 @@ class PipeState {
      * Writer close: reject new writes, stop the in-flight one, keep the queue.
      * The first call owns the policy; later calls only add a waiter.
      */
-    func closeWriter(options: IOOptions): Operation<Unit> {
+    func closeWriter(options: IOOptions, waiting!: Bool = false): Operation<Unit> {
         validateEntry(options)
-        let session = StopSession()
-        return terminate(writeTerm, options, session, false, "Writer")
+        terminate(writeTerm, options, false, waiting)
     }
 
-    func closeReader(options: IOOptions): Operation<Unit> {
+    func closeReader(options: IOOptions, waiting!: Bool = false): Operation<Unit> {
         validateEntry(options)
-        let session = StopSession()
-        return terminate(readTerm, options, session, false, "Reader")
+        terminate(readTerm, options, false, waiting)
     }
 
-    func abortWriter(): Operation<Unit> {
+    func abortWriter(waiting!: Bool = false): Operation<Unit> {
         requireIOScope()
-        let session = StopSession()
-        return terminate(writeTerm, IOOptions(), session, true, "Writer")
+        terminate(writeTerm, IOOptions(), true, waiting)
     }
 
-    func abortReader(): Operation<Unit> {
+    func abortReader(waiting!: Bool = false): Operation<Unit> {
         requireIOScope()
-        let session = StopSession()
-        return terminate(readTerm, IOOptions(), session, true, "Reader")
+        terminate(readTerm, IOOptions(), true, waiting)
     }
 
-    /*
-     * Shared terminal entry. `fromAbort` distinguishes the two policies:
-     * close latches its own stop class and performs a normal peer end; abort
-     * upgrades a live close, latches Cancelled once, and ends abnormally while
-     * no normal end has been committed.
-     */
-    private func terminate(term: Terminal, options: IOOptions, session: StopSession, fromAbort: Bool,
-        endpoint: String): Operation<Unit> {
-        /*
-         * Ownership of the terminal policy is decided inside one critical
-         * section, and the stop routing is armed only after winning it. A call
-         * that loses the race therefore cannot influence the shared result just
-         * because its token fired in between (§8.5).
-         */
-        let hub = StopHub()
-        /*
-         * close honours the host's stop (§8.3): a cancelled scope must make the
-         * drain report Cancelled while still performing the release. abort is
-         * not cancellable (§8.4), so its entry only keeps the creator's drain
-         * waiting; routing it into `term.stop` would make a joining close report
-         * Cancelled for a cleanup that never failed.
-         */
-        let accepted = session.openUnstoppable(
-            if (fromAbort) { { => () } } else { { => hub.stop(IOErrorKind.Cancelled) } })
-        if (!accepted && fromAbort) {
-            /*
-             * §8.4: abort must be completed before its creator retires. A
-             * draining scope refuses the registration, so the ordering cannot
-             * be honoured; refuse before changing any endpoint state.
-             */
-            throw IllegalStateException("Cannot start an abort in a draining scope")
-        }
-        if (!fromAbort) {
-            try {
-                session.watch(clock, options, { kind => hub.stop(kind) })
-            } catch (failure: Exception) {
-                session.release()
-                throw failure
-            } catch (failure: Error) {
-                session.release()
-                throw failure
-            }
-        }
-        let op = try {
-            Operation<Unit>.reserveCarried(
-                if (fromAbort) { None } else { Some({ kind => stopSharedClose(term, kind) }) },
-                None, None, None)
-        } catch (failure: Exception) {
-            session.release()
-            throw failure
-        } catch (failure: Error) {
-            session.release()
-            throw failure
-        }
-        var role: Int32 = 0  /* 0 = owner, 1 = joined, 2 = already closed */
-        var abortView = fromAbort
-        try { synchronized(gate) {
-            if (term.state == 2) {
-                role = 2
-            } else if (term.state == 0) {
-                abortView = fromAbort || options.inheritedAbort()
-                /*
-                 * Arm the stop latch before the state change becomes visible to
-                 * the coordinator, so a stop that arrived during registration is
-                 * replayed while this operation is still pending.
-                 */
-                if (!abortView) { hub.install({ kind => latchTerminal(term, kind) }) }
-                term.state = 1
-                term.aborting = abortView
-                term.session = Some(session)
-                /* A closing call that cannot drain still completes the release. */
-                if (!abortView) {
-                    /* Only the owner's own options can refuse its drain. */
-                    let entryStop = admissionStop(options, closing: true)
-                    if (entryStop != 0 && term.stop == 0) { term.stop = entryStop }
+    private func terminate(term: Terminal, options: IOOptions, fromAbort: Bool, waiting: Bool): Operation<Unit> {
+        let op = Operation<Unit>.reserveCarried(
+            if (fromAbort) { None } else { Some({ kind => stopSharedClose(term, kind) }) }, None, None, None)
+        op.bindWaitKey(term)
+        let waiter = CloseWaiter(op, fromAbort)
+        let parent = options.inheritedStop()
+        let session = StopSession(options)
+        synchronized(gate) {
+            if (term.state == 2) { op.finishValue(()); return op }
+            if (waiting) { rejectCallbackWait(term) }
+            if (term.state == 1) {
+                /* Do not add an unobservable waiter if storing its parent fails. */
+                if (!term.committed && parent.isSome()) {
+                    let context = parent.getOrThrow()
+                    if (term.joined.isNone()) { term.joined = Some(ArrayList<(StopContext, CloseWaiter)>()) }
+                    term.joined.getOrThrow().add((context, waiter))
                 }
-                if (refEq(term, readTerm)) {
-                    readAbandoned = true
-                    discardQueueLocked()
-                } else if (!abortView) {
-                    /* A close requests the in-flight write with Closed. */
-                    if (let Some(request) <- pendingWrite) {
-                        if (request.stopped == 0) { request.stopped = IOErrorKind.Closed }
+                term.waiters.add(waiter)
+                waiter.fromAbort = fromAbort || term.aborting
+                if (fromAbort && !term.committed) { upgradePipeTerminal(term, IOErrorKind.Cancelled.statusCode) }
+                return op
+            }
+            term.waiters.add(waiter)
+            term.session = Some(session)
+            term.parent = parent
+            term.state = 1
+            term.aborting = fromAbort
+            if (refEq(term, readTerm)) {
+                readAbandoned = true
+                discardQueueLocked()
+            } else if (fromAbort) {
+                abnormalEndLocked(term)
+            } else if (let Some(request) <- pendingWrite) {
+                if (request.stopped == 0) { request.stopped = IOErrorKind.Closed.statusCode }
+            }
+            bumpAndNotify()
+        }
+
+        var registered = false
+        var fault = PipeTerminalFault.Healthy
+        try {
+            session.attachTerminal(requireIOScope(),
+                if (fromAbort) { { => () } } else { { => stopSharedClose(term, IOErrorKind.Cancelled.statusCode) } })
+            registered = true
+            if (!fromAbort) {
+                if (let Some(context) <- parent) {
+                    let state = context.state()
+                    synchronized(gate) {
+                        if (let Some(TerminationMode.Abort) <- state.termination) {
+                            waiter.fromAbort = true
+                            term.aborting = true
+                            abnormalEndLocked(term)
+                        } else { applyTerminalParent(term, state) }
                     }
                 }
-            } else {
-                role = 1
-                refreshTerminalParentsLocked(term)
-                if (fromAbort || options.inheritedAbort()) {
-                    abortView = true
-                    if (!term.aborting) {
-                        /* Upgrading a live close: this abort is what stopped it. */
-                        term.aborting = true
-                        if (term.stop == 0) {
-                            let inherited = options.inheritedKind(ignoreNoDrain: true)
-                            term.stop = if (inherited == 0) { IOErrorKind.Cancelled } else { inherited }
-                        }
-                    }
-                    /* A repeated abort only joins; it never invents a reason. */
-                } else if (term.aborting) {
-                    abortView = true
-                } else {
-                    let kind = options.inheritedKind(ignoreNoDrain: true)
-                    if (term.stop == 0 && kind != 0) { term.stop = kind }
-                    joinParentClose(term, options)
-                }
+                session.withWaitFrame(term, { =>
+                    session.watchTerminal(clock, options, { kind => stopSharedClose(term, kind) }, { =>
+                        if (let Some(context) <- parent) { observeTerminalParent(term, context) }
+                    })
+                })
             }
-            if (role != 2) {
-                if (term.aborting) { abnormalEndLocked(term) }
-                term.waiters.add(CloseWaiter(op, abortView))
-                bumpAndNotify()
-                ensureCoordinator()
-            }
-        } } catch (failure: Exception) {
-            session.release()
-            throw failure
-        } catch (failure: Error) {
-            session.release()
-            throw failure
+        } catch (error: Exception) { fault = PipeTerminalFault.Failed(error) }
+          catch (error: Error) { fault = PipeTerminalFault.Raised(error) }
+
+        let launched = synchronized(gate) {
+            term.fault = term.fault.followedBy(fault)
+            term.ready = true
+            bumpAndNotify()
+            try { ensureCoordinator(); true }
+            catch (error: Exception) { term.fault = term.fault.followedBy(PipeTerminalFault.Failed(error)); false }
+            catch (error: Error) { term.fault = term.fault.followedBy(PipeTerminalFault.Raised(error)); false }
         }
-        if (!accepted) {
-            /*
-             * No host will wait for this cleanup, so it must not be handed to
-             * the coordinator: drive it here to completion before returning.
-             * §8.3 requires the release even when the scope is finishing.
-             */
-            driveInline(term)
-        }
-        if (role != 0) {
-            session.release()
-            if (role == 2) { op.finishValue(()) }
+        if (!launched) { driveInline(term) }
+        if (!registered) {
+            /* No owning registration: return a settled Async result, without throwing it here. */
+            try { op.await() } catch (_: Exception) {} catch (_: Error) {}
         }
         op
     }
 
-    private func joinParentClose(term: Terminal, options: IOOptions): Unit {
-        if (let Some(parent) <- options.inheritedStop()) {
-            /* No drain to wake. Retain the owner snapshot until the arbiter
-             * publishes the shared close; never replace its public options. */
-            if (term.joined.isNone()) { term.joined = Some(ArrayList<StopContext>()) }
-            term.joined.getOrThrow().add(parent)
-        }
-    }
-
     private func stopSharedClose(term: Terminal, kind: Int32): Unit {
         synchronized(gate) {
-            if (term.state == 1 && !term.aborting && term.stop == 0) {
-                term.stop = kind
+            if (term.state == 1 && !term.committed && !term.aborting && term.stop == 0) {
+                term.recordStop(kind)
                 bumpAndNotify()
             }
         }
     }
 
-    /*
-     * Drives one terminal to Closed on the calling task. Used only when the host
-     * refused the retirement entry, so no coordinator may outlive the call.
-     *
-     * Progress is made under the lock and every release happens outside it, as
-     * in the coordinator. When nothing can move the loop waits on the monitor
-     * instead of spinning: a peer task may still be feeding the other direction,
-     * and the requests this close owns are already stopped by the entry above.
-     */
+    /* A failed coordinator launch leaves this caller responsible for release. */
     private func driveInline(term: Terminal): Unit {
         while (true) {
             let settled = ArrayList<Releasable>()
-            var done = false
-            var moved = false
-            var generation = 0
-            synchronized(gate) {
-                moved = true
-                while (moved) {
-                    moved = false
-                    if (progressReadLocked(settled)) { moved = true }
-                    if (progressWriteLocked(settled)) { moved = true }
-                    if (progressTerminalsLocked(settled)) { moved = true }
-                }
-                done = term.state == 2 && pendingRead.isNone() && pendingWrite.isNone()
-                generation = this.generation
+            let before = synchronized(gate) {
+                progressReadLocked(settled)
+                progressWriteLocked(settled)
+                generation
             }
-            releaseAll(settled)
-            if (done) { return }
+            releaseAll(settled, sharedCoordinator: true)
+            finishReadyTerminals()
             synchronized(gate) {
-                if (term.state != 2 && this.generation == generation) { gate.wait() }
+                if (term.state == 2) { return }
+                if (generation == before) { gate.wait() }
             }
         }
     }
 
-    /* Latches the first stop class onto a terminal; later calls never reset it. */
-    private func latchTerminal(term: Terminal, kind: Int32): Unit {
-        synchronized(gate) {
-            if (term.stop == 0) {
-                term.stop = kind
-                bumpAndNotify()
+    private func upgradePipeTerminal(term: Terminal, reason: Int32): Unit {
+        if (term.aborting) { return }
+        term.aborting = true
+        term.recordStop(reason)
+        abnormalEndLocked(term)
+        bumpAndNotify()
+    }
+
+    private func applyTerminalParent(term: Terminal, state: StopState): Unit {
+        if (term.committed || term.aborting) { return }
+        if (let Some(kind) <- state.kind) {
+            term.recordStop(kind.statusCode)
+        }
+        if (let Some(TerminationMode.Abort) <- state.termination) {
+            upgradePipeTerminal(term, IOErrorKind.Cancelled.statusCode)
+        }
+    }
+
+    private func observeTerminalParent(term: Terminal, parent: StopContext, joining!: Option<CloseWaiter> = None): Unit {
+        try {
+            let state = parent.state()
+            synchronized(gate) {
+                if (let Some(waiter) <- joining) {
+                    if (let Some(TerminationMode.Abort) <- state.termination) { waiter.fromAbort = true }
+                }
+                applyTerminalParent(term, state)
             }
+        } catch (error: Exception) {
+            synchronized(gate) { if (!term.committed) { term.fault = term.fault.followedBy(PipeTerminalFault.Failed(error)) } }
+        } catch (error: Error) {
+            synchronized(gate) { if (!term.committed) { term.fault = term.fault.followedBy(PipeTerminalFault.Raised(error)) } }
         }
     }
 
@@ -1042,11 +1119,11 @@ class PipeState {
             head = 0
             tail = 0
             if (let Some(request) <- pendingRead) {
-                if (request.stopped == 0) { request.stopped = IOErrorKind.BrokenPipe }
+                if (request.stopped == 0) { request.stopped = IOErrorKind.BrokenPipe.statusCode }
             }
         }
         if (let Some(request) <- pendingWrite) {
-            if (request.stopped == 0) { request.stopped = IOErrorKind.Closed }
+            if (request.stopped == 0) { request.stopped = IOErrorKind.Closed.statusCode }
         }
     }
 
@@ -1056,64 +1133,67 @@ class PipeState {
         head = 0
         tail = 0
         if (let Some(request) <- pendingRead) {
-            if (request.stopped == 0) { request.stopped = IOErrorKind.Closed }
+            if (request.stopped == 0) { request.stopped = IOErrorKind.Closed.statusCode }
         }
         if (let Some(request) <- pendingWrite) {
-            if (request.stopped == 0) { request.stopped = IOErrorKind.BrokenPipe }
+            if (request.stopped == 0) { request.stopped = IOErrorKind.BrokenPipe.statusCode }
         }
     }
 
-    /* Publishes every terminal waiter once their own requests have retired. */
-    private func progressTerminalsLocked(settled: ArrayList<Releasable>): Bool {
-        var moved = false
-        if (readTerm.state == 1 && pendingRead.isNone() && readTerm.waiters.size > 0) {
-            refreshTerminalParentsLocked(readTerm)
-            readTerm.state = 2
-            for (waiter in readTerm.waiters) { waiter.settle(readTerm.stop, "Reader") }
-            readTerm.waiters.clear()
-            if (let Some(session) <- readTerm.session) {
-                readTerm.session = None
-                settled.add(session)
+    private func finishReadyTerminals(): Bool {
+        let reader = finishTerminal(readTerm, reading: true)
+        let writer = finishTerminal(writeTerm, reading: false)
+        reader || writer
+    }
+
+    private func finishTerminal(term: Terminal, reading!: Bool): Bool {
+        let session = synchronized(gate) {
+            let busy = if (reading) { pendingRead.isSome() } else { pendingWrite.isSome() || halfClosing }
+            if (!term.ready || term.finishing || busy || term.retiringRequests != 0) { return false }
+            term.finishing = true
+            term.session.getOrThrow()
+        }
+        if (let Some(parent) <- term.parent) { observeTerminalParent(term, parent) }
+        var next: Int64 = 0
+        while (true) {
+            let join = synchronized(gate) {
+                if (let Some(joins) <- term.joined) {
+                    if (next < joins.size) { Some(joins[next]) }
+                    else { commitTerminalEnd(term, reading); Option<(StopContext, CloseWaiter)>.None }
+                } else { commitTerminalEnd(term, reading); Option<(StopContext, CloseWaiter)>.None }
             }
-            readTerm.joined = None
-            moved = true
+            if (let Some((parent, waiter)) <- join) {
+                observeTerminalParent(term, parent, joining: Some(waiter))
+                next++
+            } else { break }
         }
-        if (writeTerm.state == 1 && pendingWrite.isNone() && writeTerm.waiters.size > 0) {
-            refreshTerminalParentsLocked(writeTerm)
-            if (writeTerm.aborting) { abnormalEndLocked(writeTerm) }
-            /* Commit the normal peer end unless an abort already did. */
-            if (writeEnd == 0) { writeEnd = 1 }
-            writeTerm.state = 2
-            for (waiter in writeTerm.waiters) { waiter.settle(writeTerm.stop, "Writer") }
-            writeTerm.waiters.clear()
-            if (let Some(session) <- writeTerm.session) {
-                writeTerm.session = None
-                settled.add(session)
+        var releaseFault = PipeTerminalFault.Healthy
+        let peer: Object = if (reading) { writeTerm } else { readTerm }
+        try { releaseFault = session.withWaitFrame(term, { => session.quietTerminal() }, related: Some(peer)) }
+        catch (error: Exception) { releaseFault = PipeTerminalFault.Failed(error) }
+        catch (error: Error) { releaseFault = PipeTerminalFault.Raised(error) }
+        try {
+            synchronized(gate) {
+                term.state = 2
+                let faults = term.fault.followedBy(releaseFault)
+                let abort = faults.outcome(0, 0)
+                let close = if (term.stop == 0) { abort } else { faults.outcome(term.stop, term.stopAfter) }
+                for (waiter in term.waiters) { waiter.settle(close, abort) }
+                term.waiters.clear()
+                term.session = None
+                term.parent = None
+                term.joined = None
+                term.fault = PipeTerminalFault.Healthy
+                bumpAndNotify()
             }
-            writeTerm.joined = None
-            moved = true
-        }
-        moved
+        } finally { session.retireTerminal() }
+        true
     }
 
-    private func refreshTerminalParentsLocked(term: Terminal): Unit {
-        if (term.aborting) { return }
-        if (let Some(session) <- term.session) {
-            if (let Some(state) <- session.parentState()) { sampleTerminalParentLocked(term, state) }
-        }
-        if (let Some(links) <- term.joined) {
-            for (link in links) { sampleTerminalParentLocked(term, link.state()) }
-        }
-    }
-
-    private func sampleTerminalParentLocked(term: Terminal, state: StopState): Unit {
-        if (term.stop == 0) {
-            if (let Some(kind) <- state.kind) { term.stop = kind }
-        }
-        if (let Some(TerminationMode.Abort) <- state.termination) {
-            term.aborting = true
-            if (term.stop == 0) { term.stop = IOErrorKind.Cancelled }
-        }
+    private func commitTerminalEnd(term: Terminal, reading: Bool): Unit {
+        if (!reading && writeEnd == 0) { writeEnd = 1 }
+        term.committed = true
+        bumpAndNotify()
     }
 
     /* ---- endpoint visibility ---- */
@@ -1171,8 +1251,11 @@ class PendingPipeRead <: Releasable {
     func isSettled(): Bool { synchronized(gate) { settled } }
     func markSettled(): Unit { synchronized(gate) { settled = true } }
 
-    public func release(): Unit {
-        if (let Some(active) <- synchronized(gate) { let s = session; session = None; s }) { active.release() }
+    public func release(key: Object, related: ?Object): PipeTerminalFault {
+        if (let Some(active) <- synchronized(gate) { let s = session; session = None; s }) {
+            return active.withWaitFrame(key, { => active.releaseResult() }, related: related)
+        }
+        PipeTerminalFault.Healthy
     }
 
     func fail(error: IOException): Unit { result.fail(error) }
@@ -1203,8 +1286,11 @@ class PendingPipeWrite <: Releasable {
     func isSettled(): Bool { synchronized(gate) { settled } }
     func markSettled(): Unit { synchronized(gate) { settled = true } }
 
-    public func release(): Unit {
-        if (let Some(active) <- synchronized(gate) { let s = session; session = None; s }) { active.release() }
+    public func release(key: Object, related: ?Object): PipeTerminalFault {
+        if (let Some(active) <- synchronized(gate) { let s = session; session = None; s }) {
+            return active.withWaitFrame(key, { => active.releaseResult() }, related: related)
+        }
+        PipeTerminalFault.Healthy
     }
 
     func fail(error: IOException): Unit { result.fail(error) }

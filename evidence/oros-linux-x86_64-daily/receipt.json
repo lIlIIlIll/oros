@@ -1,0 +1,46 @@
+{
+  "archive": {
+    "bytes": 35665920,
+    "name": "oros-linux-x86_64-daily.tar",
+    "regular_members": 214,
+    "sha256": "2b14dc1d93bd3e8fc97566c990793c88927075d460061a950fa73873d54a6fb4"
+  },
+  "baseline": "9e62e2ab5e67e83ae3db9335ee2a92402130d763",
+  "benchmark_raw_sha256": "f046880717e40fb954f5993449f55a813cc4c3c24a19a36a7888bc256339bdc2",
+  "median_ns_per_operation": {
+    "file-direct-readAt-4096": 235902.4,
+    "path-normalize-128": 68456.3,
+    "utf8-rune": 247.1
+  },
+  "passed": {
+    "core_tests": 188,
+    "daily/matrix.tsv": 95,
+    "daily/scenarios.tsv": 184
+  },
+  "relocated_consumers": [
+    "http-core: supplied combined liboros.so",
+    "linux-process: supplied static Linux archive",
+    "json-stream: supplied combined liboros.so",
+    "encoding-stream: supplied combined liboros.so"
+  ],
+  "target": "Linux x86_64 / Cangjie Daily 1.3.0-alpha.20261126001016",
+  "tools": {
+    "bench/cjpm.toml": "094d52fbc519bc64b744563d8e88733380340bd17c35041f98ce603588b63108",
+    "bench/src/main.cj": "3fa8ccc596c8ba712a368ceeda6bcf4f561daf737d429c709c2a6f37e538d8e0",
+    "release_export.py": "f8677a963ab1591b8d90e55451e61aba092bd2d93bd7728e76b2fe9de1cdb952",
+    "release_runner.py": "9d06061287087c77c8d60ef813a1c629838a4cdbd3beeb0dcff362c9298de0fb"
+  },
+  "witness_digests": {
+    "daily/daily-pass.sha256": "d6268a03cf9df651af85f79ec4cf43d896f78874ef0d5fc654170bce159df3f0",
+    "daily/matrix.tsv": "5d2aaaefe6c4002c14d89853388a7b29a53b9fc9ae7b3c4db216a5dd043271fa",
+    "daily/scenarios.tsv": "1bec33dc59887c8c1955d079d8e23f14d9c8d275dec6d71ea36e39ca445ae5fd",
+    "daily/sources.sha256": "0713cc96c3051f862238fbc7402cb52f09ae764dacef7a4577bbd4a7427c8cb5",
+    "packaging-a/artifacts.sha256": "08f8b9e075c28ab51e3a3fb875114954ddeb9056b0dd1280148af7a2ca91bd38",
+    "packaging-a/packaging-pass.sha256": "9bd275c91362137325045e1dfb38c1cac10a0b853d036617f3b004cd6b27d0ca",
+    "packaging-a/sources.sha256": "2447a7b55f9366c8e23d167e51cf7a173f13c003f82224bce20aa323cffd1115",
+    "packaging-b/artifacts.sha256": "08f8b9e075c28ab51e3a3fb875114954ddeb9056b0dd1280148af7a2ca91bd38",
+    "packaging-b/packaging-pass.sha256": "604a45a35c9c6ad315ffaf2d19c30c7337a1621acad1c401ad6276d35adfac8f",
+    "packaging-b/sources.sha256": "2447a7b55f9366c8e23d167e51cf7a173f13c003f82224bce20aa323cffd1115",
+    "release-anchor.json": "25f56680b56631d13dc57a6c9fb42a93ba32af78ab8e1adbd3bb0e69ccf12009"
+  }
+}

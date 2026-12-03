@@ -11,7 +11,7 @@ import oros.bytes.ByteView
  * This type is not thread-safe; one consumer and one producer must coordinate
  * externally.
  */
-public class ByteQueue <: BufferedRead & ByteSource & ByteWriter {
+public class ByteQueue <: BufferedRead & ByteWriter {
     private var storage: Array<Byte>
     private var head: Int64 = 0
     private var count: Int64 = 0
@@ -51,12 +51,24 @@ public class ByteQueue <: BufferedRead & ByteSource & ByteWriter {
     }
 
     public func takeBytes(): Array<Byte> {
-        let content = if (head == 0 && count == storage.size) { storage } else { toArray() }
-        storage = Array<Byte>(0, repeat: 0)
+        let empty = Array<Byte>()
+        let content = if (count == 0) {
+            empty
+        } else if (count == storage.size && head == 0) {
+            storage
+        } else if (count <= storage.size - head) {
+            storage.slice(head, count)
+        } else {
+            toArray()
+        }
+        storage = empty
         head = 0
         count = 0
         content
     }
+
+    @When[test]
+    func takeBytesBackingForTest(): Array<Byte> { storage }
 
     public func peek(): ByteView {
         if (count == 0) { return ByteView.empty }
@@ -82,9 +94,9 @@ public class ByteQueue <: BufferedRead & ByteSource & ByteWriter {
 
     public func readByte(): Option<Byte> {
         if (count == 0) { return None }
-        let value = storage[head]
+        let value = ByteView(storage).byteAt(head)
         advance(1)
-        Some(value)
+        value
     }
 
     public func read(destination: Array<Byte>): Int64 {

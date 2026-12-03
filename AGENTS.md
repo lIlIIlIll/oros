@@ -8,7 +8,7 @@
 
 ## 架构约束
 
-- 保持 [包职责与依赖](docs/oros/packages.md) 中的单向关系。生产包不依赖 `oros.testing`，运行时主包不反向依赖派生宏；资源包可显式选择 provider，基础包和 I/O 宿主不反向依赖它。当前原型是 `oros_consumer` 消费静态库；纯基础包 `oros` 承载 `oros.bytes`、`oros.time`、`oros.path`、`oros.text`、`oros.concurrent`，`oros.io` 与 `oros_linux` 都依赖它，`oros_linux` 另依赖 `oros.io`。这不是最终发布布局。
+- 保持 [包职责与依赖](docs/oros/packages.md) 中的单向关系。生产包不依赖 `oros.testing`，运行时主包不反向依赖派生宏；资源包可显式选择 provider，基础包和 I/O 宿主不反向依赖它。当前两个生产模块是 `core/`（`oros`，包含 `oros.io`）和可选 `linux/`（`oros_linux`，依赖 `oros`）。独立资格消费者直接依赖两者，正常消费者仅选择所需模块。
 - 标准类型和公开 std 契约优先。跨包只走公开接入面，不用兄弟包 `internal`、私有 Runtime API、自建调度器或平行标准类型。可选集成由调用方选择，不因导入纯库而启动线程或加载 native provider。
 - Async 和 Direct 共享语义核心。当前 `LinuxEngine.openExisting` 经 `ProviderEngine` 返回共享文件状态和普通槽的 `FileViews`。参数和上下文校验可同步抛出；普通接纳拒绝由 Async 返回已完成的失败操作，由 Direct 在调用内抛出。记账属于宿主；不得隐式排队或把分配失败伪装成 `Busy`。
 - 作用域拥有操作，观察者不接管操作。通过 `spawnScoped` 发起受管文件 I/O；任务正常或异常退出均等它拥有的请求退役，即使操作句柄已丢弃。不能把 `Future.cancel` 或轮询停止标志当作通知协议。
@@ -18,7 +18,7 @@
 ## 编码与验证惯例
 
 - 四空格缩进；类型和 Cangjie 常量用 `PascalCase`（如 `BeforeClaim`），方法和变量用 `camelCase`，文件名用 `snake_case`。C ABI 符号用 `ol_`，常量用 `OL_`；变更同时更新 `foreign` 声明与 [`ol_native.h`](linux/native/ol_native.h)。
-- 共享状态用 `Monitor` 谓词循环，清理放入 `finally`；注销通知时等已进入的回调退出。注入 provider 用 `ProviderBinding`／`ProviderHost`，时钟用 `ClockPort`，缓冲写的 sink 用构造闭包。保留 `IOException.transferred` 与原 `Exception`／`Error`。
+- 共享状态用 `Monitor` 谓词循环，清理放入 `finally`；注销通知时等已进入的回调退出。注入 provider 用 `ProviderBinding`／`ProviderHost`，时钟用 `oros.time.Clock`（受管资源可查询 `clock`），缓冲写的 sink 用构造闭包。保留 `IOException.transferred` 与原 `Exception`／`Error`。
 - 从 [`scope.cj`](core/src/concurrent/scope.cj)、[`byte_view.cj`](core/src/bytes/byte_view.cj)、[`contracts.cj`](core/src/io/contracts.cj)、[`engine.cj`](core/src/io/engine.cj)、[`buffered_writer.cj`](core/src/io/buffered_writer.cj) 和 [`linux.cj`](linux/src/linux.cj) 定位职责。独立消费测试入口是 [`consumer/src/main.cj`](consumer/src/main.cj)；编译失败夹具留在 `consumer/negative/`，独立原生探针留在 `consumer/native/`。
 - 回归优先断言公开结果、准确数量和可区分的事件顺序。并发用 `Latch`、`ManualClock` 或 `LinuxProbe` 固定窗口，不靠 sleep 判断胜负。新增场景接入消费包分派和 [`validate.sh`](validate.sh)；若用于 M1–M36，同时更新 [`matrix.py`](matrix.py) 的映射与对应证据判定。`budget-negative` 必须匹配全部三个预期诊断。
 

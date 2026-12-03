@@ -13,7 +13,7 @@ func require(ok: Bool, message: String): Unit {
     if (!ok) { throw IllegalStateException(message) }
 }
 
-func expectIO(kind: Int32, count: Int64, body: () -> Unit): Unit {
+func expectIO(kind: IOErrorKind, count: Int64, body: () -> Unit): Unit {
     try { body() } catch (e: IOException) {
         require(e.kind == kind && e.transferred == count, "Unexpected ${e.message}")
         return
@@ -297,10 +297,10 @@ func stopKindOrder(a: FileViews, p: LinuxProbe, clock: ManualClock): Unit {
     let latched = spawnScoped {
         try {
             a.async.read(early, options: IOOptions(token: spent.token, deadline: Some(clock.origin))).await()
-            Int32(0)
-        } catch (e: IOException) { e.kind }
+            None<IOErrorKind>
+        } catch (e: IOException) { Some(e.kind) }
     }.await()
-    require(latched == IOErrorKind.Cancelled, "an expired deadline outranked the first stop class")
+    require(latched == Some(IOErrorKind.Cancelled), "an expired deadline outranked the first stop class")
     require(early[0] == 0x58 && early[1] == 0x58, "pre-stopped request copied data")
     println("[stop-kind] admitted-only token-then-deadline latched=cancelled")
     require(spawnScoped { a.direct.position() }.await() == 0, "stopped request did I/O")
@@ -509,7 +509,10 @@ func bindRollback(livePath: String, candidatePath: String, p: LinuxProbe, clock:
 }
 
 func escapedInvoke(a: FileViews, b: FileViews, engine: LinuxEngine, p: LinuxProbe, withhold!: Bool = false): Unit {
-    let returned = Latch()
+    let bodyReturning = Latch()
+    let drainEntered = Latch()
+    let witnessRetired = Latch()
+    let scopeReturned = Latch()
     let checked = Latch()
     let dst = Array<Byte>(1, repeat: 0x58)
     let pending = Array<Option<Operation<Int64>>>(1, repeat: None)
@@ -518,49 +521,76 @@ func escapedInvoke(a: FileViews, b: FileViews, engine: LinuxEngine, p: LinuxProb
         // Even a broken early shutdown must not free handles the fixture is measuring.
         p.armMixed(LinuxProbe.BeforeClaim, [LinuxProbe.BeforeNativeFree])
     } else {
-        p.arm(LinuxProbe.BeforeClaim)
+        p.armMixed(LinuxProbe.BeforeClaim, [LinuxProbe.BeforeDrain])
     }
-    let read = spawnScoped {
+    let owner = spawnScoped {
         let op = a.async.read(dst)
         require(!op.isCompleted, "escaped invoke fabricated completion")
         pending[0] = Some(op)
-        returned.open()
-        expectIO(IOErrorKind.Closed, 0, { => op.await(); () })
-        expectIO(IOErrorKind.Closed, 0, { => op.await(); () })
+        let witness = TaskScope.current().getOrThrow().registerRetirement({ => drainEntered.open() })
+        spawn {
+            drainEntered.wait()
+            witness.retired()
+            witnessRetired.open()
+        }
+        // Return without observing the operation; only scope drain can hold the task now.
+        bodyReturning.open()
+        7
     }
-    returned.wait()
-    p.waitHit()
-    spawnScoped { expectIO(IOErrorKind.Closed, 0, { => b.direct.position(); () }) }.await()
-    require(engine.counter(LinuxEngineEvent.SubmittedData) == 1 &&
-        engine.counter(LinuxEngineEvent.SubmittedPosition) == 0, "faulted engine dispatched another business request")
-    let finished = Latch()
-    let shutdownWaiter = Array<Option<Thread>>(1, repeat: None)
-    let stopping = spawn {
-        shutdownWaiter[0] = Some(Thread.currentThread)
-        checked.open()
-        engine.shutdown()
-        finished.open()
+    let ownerJoin = spawn {
+        try { owner.await() } finally { scopeReturned.open() }
     }
-    checked.wait()
     try {
+        bodyReturning.wait()
+        p.waitHit()
+        witnessRetired.wait()
+        spawnScoped { expectIO(IOErrorKind.Closed, 0, { => b.direct.position(); () }) }.await()
+        require(engine.counter(LinuxEngineEvent.SubmittedData) == 1 &&
+            engine.counter(LinuxEngineEvent.SubmittedPosition) == 0, "faulted engine dispatched another business request")
+        let finished = Latch()
+        let shutdownWaiter = Array<Option<Thread>>(1, repeat: None)
+        let stopping = spawn {
+            shutdownWaiter[0] = Some(Thread.currentThread)
+            checked.open()
+            try { engine.shutdown() } finally { finished.open() }
+        }
+        checked.wait()
         waitUntilObserving(shutdownWaiter)
-        require(!pending[0].getOrThrow().isCompleted && !finished.isOpen() && dst[0] == 0x58,
-            "withheld retirement was treated as quiescent")
+        let op = pending[0].getOrThrow()
+        require(!op.isCompleted && !scopeReturned.isOpen() && !finished.isOpen() && dst[0] == 0x58,
+            "The original request escaped its scope or was treated as quiescent")
         let (credits, bytes) = hostLedgerForQualification()
         require(credits == 1 && bytes == 2048, "stopped request returned host resources before trusted retirement")
-        println("[host-matrix] withheld trusted-record operation=not-completed shutdown=waiting " +
+        qualificationLogLine("[host-matrix] M25 scope-draining witness-retired=true operation=pending shutdown=waiting " +
             "host-credits=${credits} host-bytes=${bytes}")
-    } finally { p.releaseNative() }
-    if (withhold) {
-        monitorWithheldRecord(a, b, engine, pending[0].getOrThrow(), dst, finished)
-        return
-    }
-    read.await()
-    stopping.get()
-    require(finished.isOpen(), "engine could not retire after the trusted result")
-    let (credits, bytes) = hostLedgerForQualification()
-    require(credits == 0 && bytes == 0, "trusted retirement did not return host resources exactly once")
-    println("[host-matrix] trusted-record completion=closed:0 close-finished=1 host-credits=${credits} host-bytes=${bytes}")
+        p.releaseNative()
+        if (withhold) {
+            monitorWithheldRecord(a, b, engine, op, dst, scopeReturned, finished)
+            return
+        }
+
+        // BeforeDrain is after native take, before the dispatcher can claim, ack or copy.
+        require(p.waitHitAt(LinuxProbe.BeforeDrain), "The completed native record did not reach the delivery fence")
+        let (heldCredits, heldBytes) = hostLedgerForQualification()
+        require(engine.metric(LinuxEngineMetric.Completed) >= 1 &&
+            engine.metric(LinuxEngineMetric.Acknowledged) == 0 && !op.isCompleted &&
+            !scopeReturned.isOpen() && !finished.isOpen() && !hostStoppedForQualification() &&
+            dst[0] == 0x58 && heldCredits == 1 && heldBytes == 2048,
+            "A generated record settled before its delivery fence was released")
+        qualificationLogLine("[host-matrix] M25 record-taken native-ack=0 operation=pending scope=waiting shutdown=waiting")
+        p.releaseStep(LinuxProbe.BeforeDrain)
+
+        require(ownerJoin.get() == 7, "Scope did not return the original body result")
+        require(op.isCompleted, "Scope returned before the operation completed")
+        expectIO(IOErrorKind.Closed, 0, { => op.await(); () })
+        expectIO(IOErrorKind.Closed, 0, { => op.await(); () })
+        stopping.get()
+        require(finished.isOpen() && dst[0] == 0x58, "Trusted retirement changed the zero-progress result")
+        let (finalCredits, finalBytes) = hostLedgerForQualification()
+        require(finalCredits == 0 && finalBytes == 0, "trusted retirement did not return host resources exactly once")
+        qualificationLogLine("[host-matrix] M25 trusted-record completion=closed:0 scope-return=7 shutdown=returned " +
+            "host-credits=${finalCredits} host-bytes=${finalBytes}")
+    } finally { p.release() }
 }
 
 func closeUpgrade(a: FileViews, b: FileViews, p: LinuxProbe, clock: ManualClock): Unit {
@@ -732,15 +762,13 @@ func disconnect(a: FileViews, b: FileViews, engine: LinuxEngine, probe: LinuxPro
     reading.await()
     require(bytes[0] == 0x41 && bytes[2] == 0x58, "disconnect lost effective prefix")
 
-    /*
-     * Real peer closure, not an injected failure: the managed side saw EOF on
-     * the wake socket, stopped admission, and shutdown must now retire both
-     * bindings and consume the native join confirmation.
-     */
-    engine.shutdown()
+    /* EOF must drive the already started owner, with no public shutdown call. */
+    require(probe.waitFileNativeFreed(), "Standalone notification loss did not retire the native engine")
+    require(engine.exitCauseForProbe() == 32, "Unsolicited file notification disconnect did not retain EPIPE")
     require(a.async.isClosed() && b.direct.isClosed(), "peer disconnect left a live binding")
     require(engine.metric(LinuxEngineMetric.Joined) == 1, "peer disconnect did not join the native side")
     println("[nm] M6 phase=peer-disconnect admission-stopped bindings-retired joined=1")
+    println("[file] standalone notification fault automatic=freed explicit-shutdown=0")
 }
 
 func badAuthentication(): Unit {
@@ -784,6 +812,71 @@ func shutdownFinal(a: FileViews, b: FileViews, engine: LinuxEngine, probe: Linux
     } finally { probe.release() }
     stopping.get()
     require(returned.isOpen(), "engine shutdown did not finish")
+}
+
+func shutdownFailure(path: String, clock: Clock, point: Int32): Unit {
+    let probe = LinuxProbe()
+    let engine = linuxEngineWithProbe(EngineLimits(2048, 1, 1), 2, 2048, probe: Some(probe), clock: clock)
+    let file = engine.openExisting(path)
+    let original = IllegalStateException("file stop failure at qualification point ${point}")
+    probe.armManaged(point)
+    probe.failFileShutdown(original, point)
+    let observe = { =>
+        try {
+            engine.shutdown()
+            false
+        } catch (failure: Exception) { refEq(failure, original) }
+    }
+    let first = spawn { observe() }
+    let second = try {
+        require(probe.waitHitAt(point) && file.direct.isClosed() && !probe.wasFileNativeFreed(),
+            "File stop gate did not hold after host retirement and before native free")
+        let follower = spawn { observe() }
+        require(probe.waitFileShutdownFollower(), "Independent follower did not join the original shutdown")
+        follower
+    } finally { probe.release() }
+    require(first.get() && second.get() && observe(), "File shutdown did not share the original failure")
+    require(probe.wasFileNativeFreed() && engine.metric(LinuxEngineMetric.Joined) == 1 &&
+        engine.metric(LinuxEngineMetric.RetainedBytes) == 0,
+        "File shutdown error left native ownership outstanding")
+    let rejected = try {
+        engine.breakNotificationForProbe()
+        false
+    } catch (failure: IllegalStateException) {
+        failure.message == "No live Linux file probe"
+    }
+    require(rejected, "A qualification command reached the retired native engine")
+    println("[file] shutdown failure phase=${point} shared=2 repeat=same joined=1 freed=1 retired-probe=rejected")
+}
+
+func shutdownLateSynthetic(path: String, clock: Clock): Unit {
+    let probe = LinuxProbe()
+    let engine = linuxEngineWithProbe(EngineLimits(2048, 1, 1), 2, 2048, probe: Some(probe), clock: clock)
+    let file = engine.openExisting(path)
+    probe.armManaged(LinuxProbe.AfterEmptyDrain)
+    try {
+        // Either wakes the idle dispatcher or arrives after its first empty
+        // take; in both schedules the second record arrives at the same fence.
+        engine.synthesiseRecordForProbe(file, -1, 0, 1)
+        require(probe.waitHitAt(LinuxProbe.AfterEmptyDrain), "Dispatcher did not finish an empty drain")
+        let priorRetired = engine.counter(LinuxEngineEvent.RejectedTestRecords)
+        let priorDone = engine.metric(LinuxEngineMetric.PendingDone)
+        require(priorRetired + priorDone == 1, "Setup lost the first synthetic record")
+        engine.synthesiseRecordForProbe(file, -2, 0, 1)
+        require(engine.metric(LinuxEngineMetric.PendingDone) == priorDone + 1,
+            "Late synthetic record did not enqueue after the empty take")
+        engine.failRequestAllocationForProbe(file, 1)
+        let stopping = spawn { engine.shutdown() }
+        require(probe.waitFileNativeStopRequested() && file.direct.isClosed() &&
+            engine.counter(LinuxEngineEvent.SubmittedClose) == 0 && !probe.wasFileNativeFreed(),
+            "Native stop did not follow fallback host close while the records were still queued")
+        probe.releaseStep(LinuxProbe.AfterEmptyDrain)
+        stopping.get()
+        require(probe.wasFileNativeFreed() && engine.metric(LinuxEngineMetric.PendingDone) == 0 &&
+            engine.counter(LinuxEngineEvent.RejectedTestRecords) == 2,
+            "Dispatcher lost late untracked records or left the native engine unfreed")
+        println("[file] shutdown late-synthetic host-close=fallback accepted=2 retired=2 done=0 freed=1")
+    } finally { probe.release(); engine.shutdown() }
 }
 
 main(args: Array<String>): Int64 {
@@ -897,6 +990,12 @@ main(args: Array<String>): Int64 {
         println("PASS ${scenario}")
         return 0
     }
+    if (scenario == "m36-reissue") {
+        let engine = linuxEngineWithProbe(EngineLimits(2048, 1, 1), 2, 2048, probe: Some(probe), clock: clock)
+        try { m36ImmediateReissue(engine.openExisting(args[1])) } finally { engine.shutdown() }
+        println("PASS ${scenario}")
+        return 0
+    }
     /*
      * The `oros.fs` end-to-end cases need their own engine because they open
      * through the `oros.fs` selection surface rather than `openExisting`.
@@ -951,8 +1050,7 @@ main(args: Array<String>): Int64 {
             case "unscoped" => scopeReject(a)
             case "foreign-unscoped" => foreignScopeReject(a)
             case "three-observers" => threeObservers(a, b, probe)
-            case "m11-seal" => m11SealObservers(a, probe)
-            case "m36-reissue" => m36ImmediateReissue(a)
+            case "m11-seal" => m11SealObservers(a, b, probe)
             case "credit-before-copy" => credits(a, b, probe, LinuxProbe.BeforeDrain)
             case "upstream" => upstream(a, probe, clock)
             case "timer-quiet" => timerQuiet(a, b, probe, clock)
@@ -984,7 +1082,11 @@ main(args: Array<String>): Int64 {
             case "disconnect" => disconnect(a, b, engine, probe)
             case "stop-kind-order" => stopKindOrder(a, probe, clock)
             case "capabilities" => verifyCapabilities(clock)
-            case "shutdown-final" => shutdownFinal(a, b, engine, probe)
+            case "shutdown-final" =>
+                shutdownFinal(a, b, engine, probe)
+                shutdownFailure(args[1], clock, LinuxProbe.BeforeNativeStop)
+                shutdownFailure(args[1], clock, LinuxProbe.BeforeNativeFree)
+                shutdownLateSynthetic(args[1], clock)
             case "credit-after-ack" =>
                 credits(a, b, probe, LinuxProbe.AfterAck)
                 credits(a, b, probe, LinuxProbe.AfterPublish)

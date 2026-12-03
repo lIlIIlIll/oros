@@ -1,0 +1,22 @@
+PASS delivery common=115 daily=97 packaging=103 scenarios=184 matrix=95 artifacts=95 overlays=6 logs=188
+archive sha256=2b14dc1d93bd3e8fc97566c990793c88927075d460061a950fa73873d54a6fb4 members=214 payloads=213 bytes=35665920
+anchor sha256=25f56680b56631d13dc57a6c9fb42a93ba32af78ab8e1adbd3bb0e69ccf12009 receipt sha256=5ca1d0b93c064c0a950cbfae8a6da80807cb7acd62a5f09044a3184eef38e340 core_tests=188 scenarios=184 matrix=95 production_artifacts=95
+receipt relocation labels are not execution evidence; use an independently pinned extra index
+PASS delivery common=116 daily=99 packaging=107 scenarios=184 matrix=95 artifacts=95 overlays=6 logs=188
+archive sha256=1d0cd5a854b603744cdb5e7a37c8701893394595b79fdba1d7e00e1e58c6599b members=217 payloads=216 bytes=35778560
+anchor sha256=ce72b4adbd7805af264e259dd7f35b42cf1fe17b280587ab093fa2fd104d1528 receipt sha256=464ee9c2cbfc994ffc8a5cf88880025018d2d60cb23dd1b37e14a5718c2cb263 core_tests=189 scenarios=184 matrix=95 production_artifacts=95
+receipt relocation labels are not execution evidence; use an independently pinned extra index
+9e25cddc4b4d4a59cfa6a2f3505c607c665fa48534bb0f762ea9d400586c59d5  attestation.json
+1099 current rows: {'n/a': 20, 'pass': 1079}; verdict=evidence-replayed
+independent V2 replay exit=0
+935b3df7eaec00f196cb75ef3c4317ce79a54f66b073fa94ea6e4c470f020f56 initial-data-obligations.tsv
+ca02f6cfa408ad8251e1218ea22a1b7e7ea010d8189bffe2fb971b7040eedd11 initial-file-obligations.tsv
+318905b05e74a24f3d8887bcf8f5a1bead6f1ec8f40a54ec949e9900a60b9886 initial-managed-obligations.tsv
+49d17986b8fb685f89079fb9d746faf2ac6e52d28e0163a2b2cb50acd95c5f2a initial-network-obligations.tsv
+c2ea6a99e070bd7450ca0c385841c851c1df30deb4d562013d1e2dec81bd2c8e initial-stream-proc-obligations.tsv
+b52c006c94905e368a3ee515f907357f52e3881f5bc8807c24bada4aa620a4a6 release-p0.tsv
+supplemental/fd-reuse/double-close.log: negative control rejected; original consumer passed
+supplemental/fd-reuse/m33.log: 8 real closes, 8 same-number sentinels intact after shutdown
+supplemental/fd-reuse/p1-close-eio.log: 3 real closes, 3 same-number sentinels intact after shutdown
+supplemental/fd-reuse/shutdown-final.log: 5 real closes, 5 same-number sentinels intact after shutdown
+Independent cross-check: unchanged six original tables; only M33 assertion/evidence changed; 62 prior witnesses untouched; all 4 new raw logs match the pinned index and the same Daily ELF.

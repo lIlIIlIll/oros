@@ -3,12 +3,13 @@ package oros_consumer
 import oros.concurrent.spawnScoped
 import oros.io.{IOException, IOErrorKind, IOOptions}
 import oros.time.{Clock, MonotonicInstant, WakeToken}
-import oros_linux.net.resolver.LinuxSystemResolver
+import oros_linux.net.resolver.{LinuxSystemResolver, refuseResolverDecisionForQualification}
 import std.net.IPSocketAddress
 
 foreign {
     func ol_resolver_test_break_next_hint(): Unit
     func ol_resolver_test_lookup_calls(): Int64
+    func ol_resolver_test_completed_destroys(): Int64
 }
 
 private func resolverShutdownFailure(resolver: LinuxSystemResolver): IOException {
@@ -61,7 +62,61 @@ private func expiredDuringStaging(): Unit {
     println("[resolver] staging-expiry=TimedOut(0) callback=held lookup=0 successor=86")
 }
 
+private func requireResolverStorageError(original: Error, action: () -> Unit): Unit {
+    try { action() } catch (error: Error) {
+        require(refEq(original, error), "resolver replaced the managed decision error")
+        return
+    }
+    throw IllegalStateException("resolver lost the managed decision error")
+}
+
+private func resolverDecisionStorage(): Unit {
+    let fatal = streamRegistrationOutOfMemory()
+    let resolver = LinuxSystemResolver(requestCapacity: 1, workerCount: 1)
+    let before = unsafe { ol_resolver_test_lookup_calls() }
+    let destroyed = unsafe { ol_resolver_test_completed_destroys() }
+    try {
+        refuseResolverDecisionForQualification(fatal)
+        spawnScoped {
+            requireResolverStorageError(fatal, { => resolver.resolve("a..b", 87, options: IOOptions()); () })
+        }.await()
+        require(unsafe { ol_resolver_test_lookup_calls() } == before + 1, "unresolved decision did not come from the native worker")
+        requireResolverStorageError(fatal, { => resolver.shutdown() })
+        requireResolverStorageError(fatal, { => resolver.shutdown() })
+        require(unsafe { ol_resolver_test_completed_destroys() } == destroyed + 1,
+            "failed resolver decision did not physically destroy its engine exactly once")
+        println("[resolver] storage-fault worker=1 lookup=original destroy=1 replay=same")
+    } finally {
+        try { resolver.shutdown() } catch (_: Error) { () }
+    }
+}
+
+private func resolverChannelReportStorage(): Unit {
+    let fatal = streamRegistrationOutOfMemory()
+    let resolver = LinuxSystemResolver(requestCapacity: 1, workerCount: 1)
+    let before = unsafe { ol_resolver_test_completed_destroys() }
+    try {
+        refuseResolverDecisionForQualification(fatal)
+        unsafe { ol_resolver_test_break_next_hint() }
+        let address = IPSocketAddress("127.0.0.1", 756)
+        let answer = spawnScoped { resolver.resolve("127.0.0.1", 756, options: IOOptions()) }.await()
+        require(answer.size == 1 && answer[0] == address, "failed hint report rewrote the real lookup")
+        spawnScoped {
+            expectIO(IOErrorKind.Closed, 0, { => resolver.resolve("127.0.0.1", 757, options: IOOptions()); () })
+        }.await()
+        requireResolverStorageError(fatal, { => resolver.shutdown() })
+        requireResolverStorageError(fatal, { => resolver.shutdown() })
+        require(unsafe { ol_resolver_test_completed_destroys() } == before + 1,
+            "channel report failure did not physically destroy its DNS worker engine exactly once")
+        println("[resolver] hint-report lookup=127.0.0.1:756 next=Closed shutdown=Error destroy=1 replay=same")
+    } finally {
+        try { resolver.shutdown() } catch (_: Error) { () }
+    }
+}
+
 func resolverNotifyFault(): Unit {
+    resolverDecisionStorage()
+    resolverChannelReportStorage()
     expiredDuringStaging()
     let resolver = LinuxSystemResolver(requestCapacity: 1, workerCount: 1)
     try {

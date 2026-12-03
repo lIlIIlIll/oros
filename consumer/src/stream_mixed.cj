@@ -13,11 +13,13 @@ import oros.concurrent.spawnScoped
 import oros.io.*
 import oros_linux.{LinuxCombined, LinuxProbe, LinuxStreamEngine, linuxCombinedWithProbe, armLinuxExitForQualification, waitCombinedFollowerForQualification,
     waitStreamDestroyForQualification, releaseStreamDestroyForQualification}
-import oros_linux.armStreamStartupForQualification
+import oros_linux.{armFileStartupForQualification, armStreamStartupForQualification, fileStartupRolledBackForQualification}
 import oros_linux.{armMixedFileWakeForQualification, disconnectMixedFileWakeForQualification,
-    disconnectStreamCompletionForQualification, waitStreamNotifyForQualification, waitCombinedStopForQualification}
+    disconnectStreamCompletionForQualification, waitStreamNotifyForQualification, waitCombinedStopForQualification,
+    waitStreamDestroyDoneForQualification}
 import oros.time.Clock
 import std.sync.Monitor
+import std.time.MonoTime
 
 foreign {
     func ol_stream_trace_set(level: Int32): Unit
@@ -25,6 +27,22 @@ foreign {
     func ol_stream_request_overhead(): Int64
     func ol_test_stream_status_flags(fd: Int32, makeBlocking: Int32): Int32
 }
+
+/* Waiting for a managed child to submit must not park a scheduler thread in C. */
+func waitStreamProbe(check: () -> Int32): Int32 {
+    let started = MonoTime.now()
+    while (MonoTime.now() - started < Duration.second * 5) {
+        let ready = check()
+        if (ready != 0) { return ready }
+        sleep(Duration.millisecond)
+    }
+    0
+}
+
+func waitStreamLiveRead(fd: Int32): Int32 { waitStreamProbe({ => unsafe { ol_test_stream_wait_live_read(fd, 0) } }) }
+func waitStreamReadEagain(fd: Int32): Int32 { waitStreamProbe({ => unsafe { ol_test_stream_wait_read_eagain(fd, 0) } }) }
+func waitStreamAckBarrier(): Int32 { waitStreamProbe({ => unsafe { ol_test_stream_ack_barrier_wait(0) } }) }
+func waitStreamWriteBarrier(): Int32 { waitStreamProbe({ => unsafe { ol_test_write_barrier_wait(0) } }) }
 
 private class MixedEndpoint {
     let fd: Int32
@@ -137,7 +155,7 @@ private func mixedBudget(filePath: String, clock: Clock, endpoint: MixedEndpoint
             /* If a regression admits the peer, it must return, not time out. */
             require(endpoint.peerWrite(prefix) == 1, "Could not seed the real peer")
         } else {
-            require(unsafe { ol_test_stream_wait_live_read(endpoint.fd, 5000) } == 1, "Stream read not submitted")
+            require((waitStreamLiveRead(endpoint.fd) == 1), "Stream read not submitted")
         }
         require(!exposed[0].getOrThrow().isCompleted, "First read did not hold a live request")
         let (heldCredit, heldBytes) = hostLedgerForQualification()
@@ -309,7 +327,7 @@ private func mixedExit(filePath: String, clock: Clock, endpoint: MixedEndpoint):
         let streamRead = spawnScoped {
             expectIO(IOErrorKind.Closed, 0, { => stream.direct.reader.getOrThrow().read(streamBytes, options: IOOptions()); () })
         }
-        require(unsafe { ol_test_stream_wait_live_read(endpoint.fd, 5000) } == 1, "Stream had no real in-flight read")
+        require((waitStreamLiveRead(endpoint.fd) == 1), "Stream had no real in-flight read")
         let (heldCredit, heldBytes) = hostLedgerForQualification()
         require(!combined.isStopped && heldCredit == 2 && heldBytes == 12288, "Shutdown did not start with both drivers active")
         qualificationLogLine("[stream] mixed-exit ${resource} kernel=${kernel} live=${heldCredit},${heldBytes}")
@@ -368,6 +386,55 @@ private func mixedExit(filePath: String, clock: Clock, endpoint: MixedEndpoint):
     }
 }
 
+
+private func mixedExitFileFailure(filePath: String, clock: Clock, endpoint: MixedEndpoint): Unit {
+    let probe = LinuxProbe()
+    let combined = linuxCombinedWithProbe(EngineLimits(16384, 2, 2), 4096, 8192, clock: clock, probe: Some(probe))
+    let failure = IllegalStateException("mixed file failure after native join")
+    let shutdown = { =>
+        try { combined.shutdown(); false }
+        catch (caught: Exception) { refEq(caught, failure) }
+    }
+    try {
+        let file = combined.openFile(filePath)
+        let kernel = endpoint.checkKernelKind()
+        let stream = endpoint.adopt(combined)
+        let fileBytes = Array<Byte>(1, repeat: 0)
+        let streamBytes = Array<Byte>(1, repeat: 0)
+        let sent: Array<Byte> = [0x71]
+        require(endpoint.peerWrite(sent) == 1, "Mixed exit fault setup could not seed its peer")
+        spawnScoped {
+            require(file.direct.readAt(0, fileBytes) == 1 && fileBytes[0] == 0x41 &&
+                stream.direct.reader.getOrThrow().read(streamBytes, options: IOOptions()) == 1 && streamBytes[0] == 0x71,
+                "Mixed exit fault setup did not use both real drivers")
+        }.await()
+        armLinuxExitForQualification()
+        probe.armManaged(LinuxProbe.BeforeNativeFree)
+        probe.failFileShutdown(failure, LinuxProbe.BeforeNativeFree)
+        let firstReturned = Latch()
+        let secondReturned = Latch()
+        let first = spawn { try { shutdown() } finally { firstReturned.open() } }
+        require(probe.waitHitAt(LinuxProbe.BeforeNativeFree) && !probe.wasFileNativeFreed(),
+            "The file driver did not block before free")
+        let second = spawn { try { shutdown() } finally { secondReturned.open() } }
+        require(waitCombinedFollowerForQualification(), "The other mixed shutdown did not join the original")
+        probe.releaseStep(LinuxProbe.BeforeNativeFree)
+        require(waitStreamDestroyForQualification() == 3 && probe.wasFileNativeFreed() &&
+            !firstReturned.isOpen() && !secondReturned.isOpen() && !combined.isStopped,
+            "A file shutdown error skipped native stream retirement or escaped early")
+        releaseStreamDestroyForQualification()
+        require(first.get() && second.get() && shutdown(), "Combined callers did not observe the same original file error")
+        require(waitStreamDestroyDoneForQualification(5000) && combined.isStopped && file.direct.isClosed() &&
+            stream.direct.isClosed() && unsafe { ol_test_fd_is_open(endpoint.fd) } == 0,
+            "The mixed file error left either native driver or the stream descriptor live")
+        qualificationLogLine("[stream] mixed-exit-error ${endpoint.name} kernel=${kernel} returned=2 original=same file-freed=1 stream-destroyed=1")
+    } finally {
+        probe.release()
+        releaseStreamDestroyForQualification()
+        shutdown()
+        ()
+    }
+}
 
 private func mixedIsolation(filePath: String, clock: Clock, endpoint: MixedEndpoint, closeFile: Bool): Unit {
     let combined = LinuxCombined(EngineLimits(16384, 2, 2), 4096, 8192, clock: clock)
@@ -437,6 +504,20 @@ private func mixedStartupRollback(clock: Clock): Unit {
     usable.shutdown()
     require(usable.isStopped, "Fresh engine did not recover after rollback")
     qualificationLogLine("[stream] mixed-init restart confirmed")
+
+    let fileFailure = streamRegistrationOutOfMemory()
+    armFileStartupForQualification(fileFailure)
+    qualificationLogLine("[stream] mixed-init file rollback begin")
+    let preservedFile = try {
+        let unexpected = LinuxCombined(EngineLimits(16384, 2, 2), 4096, 8192, clock: clock)
+        unexpected.shutdown()
+        false
+    } catch (error: Error) {
+        refEq(error, fileFailure)
+    }
+    require(preservedFile && fileStartupRolledBackForQualification(),
+        "First driver startup did not retire its native engine and preserve the original error")
+    qualificationLogLine("[stream] mixed-init file rollback end original=${preservedFile}")
 }
 
 private func mixedWakeFault(filePath: String, clock: Clock, endpoint: MixedEndpoint, lane: String): Unit {
@@ -459,7 +540,7 @@ private func mixedWakeFault(filePath: String, clock: Clock, endpoint: MixedEndpo
                 ()
             })
         }
-        require(unsafe { ol_test_stream_wait_live_read(endpoint.fd, 5000) } == 1,
+        require((waitStreamLiveRead(endpoint.fd) == 1),
             "Mixed file wake fault did not have a live stream")
         qualificationLogLine("[stream] mixed-${lane}-wake ${endpoint.name} kernel=${kernel} pending=file,stream")
         if (lane == "file") {
@@ -549,6 +630,8 @@ func runMixedScenarios(scenario: String, filePath: String, clock: Clock): Bool {
             for (tcp in [true, false]) {
                 let endpoint = MixedEndpoint(tcp)
                 try { mixedExit(filePath, clock, endpoint) } finally { endpoint.release() }
+                let faultEndpoint = MixedEndpoint(tcp)
+                try { mixedExitFileFailure(filePath, clock, faultEndpoint) } finally { faultEndpoint.release() }
             }
             true
         case "stream-mixed-file-wake" | "stream-mixed-stream-wake" =>

@@ -53,13 +53,14 @@ public class Field {
 public class Record {
     public let level: Level
     public let message: String
-    public let fields: Array<Field>
+    internal let fieldValues: Array<Field>
+    public prop fields: Array<Field> { get() { fieldValues.clone() } }
     public let timestampMillis: Int64
 
     init(level: Level, message: String, fields: Array<Field>, timestampMillis: Int64) {
         this.level = level
         this.message = message
-        this.fields = fields
+        this.fieldValues = fields
         this.timestampMillis = timestampMillis
     }
 }
@@ -75,7 +76,7 @@ public interface Formatter {
     func format(record: Record): String
 }
 
-/* Renders `time LEVEL message key=value ...` with sorted, quoted values. */
+/* Renders `time LEVEL message key=value ...` with fields in record order. */
 public class KeyValueFormatter <: Formatter {
     public init() {}
 
@@ -87,7 +88,7 @@ public class KeyValueFormatter <: Formatter {
         builder.append(" ")
         /* The message is escaped too: one record is one physical line. */
         builder.append(quoteIfNeeded(record.message))
-        for (field in record.fields) {
+        for (field in record.fieldValues) {
             builder.append(" ")
             builder.append(quoteIfNeeded(field.name))
             builder.append("=")

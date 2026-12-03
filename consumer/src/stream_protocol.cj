@@ -10,6 +10,7 @@ import oros_linux.{LinuxStreamEngine, breakStreamWakeForQualification, waitStrea
 
 foreign {
     func ol_test_stream_hide_read_count(fd: Int32): Int32
+    func ol_test_stream_fail_after_prefix(fd: Int32): Int32
 }
 
 /* The child process is allowed to exit only through the qualification watchdog. */
@@ -34,13 +35,13 @@ func streamUnknownProgress(clock: Clock): Unit {
         read.await()
     }
     exposed.wait()
-    require(unsafe { ol_test_stream_wait_live_read(bad.local, 5000) } == 1, "Unknown read did not submit")
+    require(waitStreamLiveRead(bad.local) == 1, "Unknown read did not submit")
     let otherDst = Array<Byte>(1, repeat: 0x59)
     let trusted = spawnScoped {
         expectIO(IOErrorKind.Closed, 0, { => otherReader.read(otherDst, options: IOOptions()).await(); () })
         other.direct.close()
     }
-    require(unsafe { ol_test_stream_wait_live_read(good.local, 5000) } == 1, "Trusted read did not submit")
+    require(waitStreamLiveRead(good.local) == 1, "Trusted read did not submit")
     let payload: Array<Byte> = [0x61, 0x62]
     require(bad.peerWrite(payload) == 2, "Could not feed bad record")
     require(waitStreamFaultForQualification() == 1, "Progress fault did not stop admission")
@@ -99,22 +100,22 @@ func streamNotifyDisconnect(clock: Clock): Unit {
         let pending = spawnScoped {
             tcpReader.read(delivered, options: IOOptions()).await()
         }
-        require(unsafe { ol_test_stream_wait_live_read(tcp.local, 5000) } == 1, "TCP read did not submit")
+        require(waitStreamLiveRead(tcp.local) == 1, "TCP read did not submit")
         let payload: Array<Byte> = [0x61, 0x62]
         require(tcp.peerWrite(payload) == 2, "Could not seed confirmed TCP result")
-        require(unsafe { ol_test_stream_ack_barrier_wait(5000) } == 1, "TCP did not reach native ack")
+        require(waitStreamAckBarrier() == 1, "TCP did not reach native ack")
         let other = spawnScoped {
             expectIO(IOErrorKind.Closed, 0, { => pipeReader.read(stopped, options: IOOptions()); () })
         }
-        require(unsafe { ol_test_stream_wait_live_read(pipe.local, 5000) } == 1, "Pipe read did not submit")
+        require(waitStreamLiveRead(pipe.local) == 1, "Pipe read did not submit")
         require(delivered[0] == 0x61 && delivered[1] == 0x62 && delivered[2] == 0x58,
             "Native ack preceded validated prefix delivery")
-        eprintln("[stream] notify tcp=${tcp.local} pipe=${pipe.local} confirmed=tcp:2 pending=pipe")
+        qualificationLogLine("[stream] notify tcp=${tcp.local} pipe=${pipe.local} confirmed=tcp:2 pending=pipe")
         require(breakStreamWakeForQualification() == 0, "Could not disconnect the native wake channel")
         require(waitStreamQueueForQualification(0, true), "Kernel wake EOF was not latched while dispatch was held")
         let queued = spawnScoped { tcpWriter.write(ByteView("q"), options: IOOptions()).await() }
         require(waitStreamQueueForQualification(1, true), "The native fault or queued record was lost")
-        eprintln("[stream] notify fault-latched queued=1")
+        qualificationLogLine("[stream] notify fault-latched queued=1")
         require(unsafe { ol_test_stream_ack_barrier_resume() } == 0, "Could not release the TCP ack")
         gated = false
         require(waitStreamNotifyForQualification(), "Native notification fault did not stop admission")
@@ -131,12 +132,12 @@ func streamNotifyDisconnect(clock: Clock): Unit {
             "The queued TCP write did not reach the peer")
         require(count == 2 && delivered[0] == 0x61 && delivered[1] == 0x62 && delivered[2] == 0x58 &&
             stopped[0] == 0x58, "Notification loss changed payload or became a business EOF")
-        eprintln("[stream] notify transferred=${count} dst=abX queued-write=${sent} pipe=Closed(0) empty=Closed(0) bind=Closed(0)")
+        qualificationLogLine("[stream] notify transferred=${count} dst=abX queued-write=${sent} pipe=Closed(0) empty=Closed(0) bind=Closed(0)")
         require(waitStreamDestroyDoneForQualification(5000), "The engine did not tear down on its own")
         require(unsafe { ol_test_fd_is_open(tcp.local) == 0 && ol_test_fd_is_open(pipe.local) == 0 &&
             ol_test_fd_is_open(tcp.peer) == 1 && ol_test_fd_is_open(pipe.peer) == 1 },
             "Shutdown did not release only the owned endpoints")
-        eprintln("[stream] notify automatic=destroyed local=closed,closed peer=open,open")
+        qualificationLogLine("[stream] notify automatic=destroyed local=closed,closed peer=open,open")
     } finally {
         if (gated) { unsafe { ol_test_stream_ack_barrier_resume(); () } }
         engine.shutdown()
@@ -186,9 +187,9 @@ func streamLateCause(clock: Clock, positive: Bool, breakAfterSubmit!: Bool = fal
         require(unsafe { ol_test_stream_ack_barrier_arm() } == 0, "Could not hold stream dispatcher")
         ackHeld = true
         let first = spawnScoped { reader.read(hold, options: IOOptions()).await() }
-        require(unsafe { ol_test_stream_wait_live_read(pipe.local, 5000) } == 1, "Pipe read did not reach native")
+        require(waitStreamLiveRead(pipe.local) == 1, "Pipe read did not reach native")
         let marker: Array<Byte> = [0x68]
-        require(pipe.peerWrite(marker) == 1 && unsafe { ol_test_stream_ack_barrier_wait(5000) } == 1,
+        require(pipe.peerWrite(marker) == 1 && waitStreamAckBarrier() == 1,
             "Dispatcher did not enter the prior record's ack barrier")
         if (!breakAfterSubmit) {
             require(breakStreamWakeForQualification() == 0 && waitStreamQueueForQualification(0, true),
@@ -220,7 +221,7 @@ func streamLateCause(clock: Clock, positive: Bool, breakAfterSubmit!: Bool = fal
                 }, 0, 104)
             }
         }
-        require(unsafe { ol_test_write_barrier_wait(5000) } == 1, "TCP did not reach its actual write result")
+        require(waitStreamWriteBarrier() == 1, "TCP did not reach its actual write result")
         result[0] = unsafe { ol_test_write_barrier_bytes() }
         if (positive) {
             require(result[0] > 0 && result[0] < bytes, "TCP did not accept a positive short prefix")
@@ -265,6 +266,54 @@ func streamLateCause(clock: Clock, positive: Bool, breakAfterSubmit!: Bool = fal
     }
 }
 
+func streamLateCauseRead(clock: Clock): Unit {
+    let pair = TcpStreamPair()
+    let engine = LinuxStreamEngine(clock: clock)
+    var adopted = false
+    var held = false
+    try {
+        let views = engine.adopt(pair.local, streamCapabilities(true))
+        adopted = true
+        let reader = views.async.reader.getOrThrow()
+        let source = CancellationSource()
+        let dst = Array<Byte>(3, repeat: 0x58)
+        require(unsafe { ol_test_stream_read_barrier_arm() } == 0, "Could not hold the positive read")
+        held = true
+        require(unsafe { ol_test_stream_fail_after_prefix(pair.local) } == 0, "Could not arm the delivery EIO")
+        let result = spawnScoped {
+            let op = reader.read(dst, options: IOOptions(token: source.token))
+            for (_ in 0..2) {
+                try {
+                    op.await()
+                    throw IllegalStateException("Stopped read did not fail")
+                } catch (e: IOException) {
+                    let causes = e.causes
+                    require(e.kind == IOErrorKind.Cancelled && e.transferred == 2 && e.nativeStatus == 0 &&
+                        causes.size == 1, "Stopped read lost its winning cause or exact progress")
+                    let late = (causes[0] as IOException).getOrThrow()
+                    require(late.kind == IOErrorKind.Other && late.nativeStatus == 5 && late.transferred == 2,
+                        "The original I/O error lost its confirmed prefix")
+                }
+            }
+        }
+        let payload: Array<Byte> = [0x61, 0x62]
+        require(pair.peerWrite(payload) == 2 && unsafe { ol_test_stream_read_barrier_wait(5000) } == 1 &&
+            unsafe { ol_test_stream_read_barrier_bytes() } == 2, "The read did not consume ab before settlement")
+        source.cancel()
+        require(unsafe { ol_test_stream_read_barrier_resume() } == 0, "Could not retire the stopped read")
+        held = false
+        result.await()
+        require(dst[0] == 0x61 && dst[1] == 0x62 && dst[2] == 0x58, "The stopped read copied the wrong prefix")
+        spawnScoped { views.direct.close() }.await()
+        eprintln("[stream] late-cause TCP read Cancelled(2) native-first=0 causes=5:2 result=abX awaits=2")
+    } finally {
+        if (held) { unsafe { ol_test_stream_read_barrier_resume(); () } }
+        engine.shutdown()
+        if (!adopted) { unsafe { close(pair.local); () } }
+        pair.closePeer()
+    }
+}
+
 func streamIndependentReads(clock: Clock): Unit {
     let tcp = TcpStreamPair()
     let pipe = PipeStreamPair()
@@ -287,13 +336,13 @@ func streamIndependentReads(clock: Clock): Unit {
             read.await()
         }
         started.wait()
-        require(unsafe { ol_test_stream_wait_live_read(tcp.local, 5000) } == 1, "Idle TCP read did not submit")
+        require(waitStreamLiveRead(tcp.local) == 1, "Idle TCP read did not submit")
         let retired = Latch()
         let second = spawnScoped {
             try { pipeViews.direct.reader.getOrThrow().read(pipeBytes, options: IOOptions()) }
             finally { retired.open() }
         }
-        require(unsafe { ol_test_stream_wait_live_read(pipe.local, 5000) } == 1, "Pipe read did not submit second")
+        require(waitStreamLiveRead(pipe.local) == 1, "Pipe read did not submit second")
         let b: Array<Byte> = [0x62]
         require(pipe.peerWrite(b) == 1, "Could not make the second read ready")
         retired.wait()

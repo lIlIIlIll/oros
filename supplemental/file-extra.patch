@@ -1,0 +1,388 @@
+--- a/linux/src/linux.cj
++++ b/linux/src/linux.cj
+@@ -440,11 +440,20 @@
+             }
+             if (submission.opcode != 11) {
+                 let stops = admitted.context.stop
++                if (let Some(p) <- probe) {
++                    if (p.takeRegistrationWitness()) {
++                        if (stops.state().kind.isSome()) { throw IllegalStateException("PR01 stop already set") }
++                        p.recordFileTrace("[file-extra] PR01 checked-open key=${key}")
++                        p.pause(4096)
++                    }
++                }
+                 registration = Some(stops)
+                 stopToken = Some(stops.register({ =>
+                     if (let Some(p) <- probe) { p.pause(ProbePoint.BeforeStopNotification) }
+                     unsafe { ol_engine_nudge_stop(handle) }
++                    if (let Some(p) <- probe) { p.registrationWitness("callback", key) }
+                 }))
++                if (let Some(p) <- probe) { p.registrationWitness("register-return", key) }
+                 job.stopContext = registration
+                 job.stopToken = stopToken
+             }
+--- a/linux/src/probe_qualification.cj
++++ b/linux/src/probe_qualification.cj
+@@ -133,6 +133,33 @@
+         synchronized(gate) { corrupt = mode }
+     }
+ 
++    private var fileRegistrationState: Int32 = 0
++
++    public func armFileRegistrationWitness(): Unit {
++        synchronized(gate) { fileRegistrationState = 1 }
++        armManaged(4096)
++    }
++
++    public func takeRegistrationWitness(): Bool {
++        synchronized(gate) {
++            if (fileRegistrationState != 1) { return false }
++            fileRegistrationState = 2
++            true
++        }
++    }
++
++    public func registrationWitness(step: String, key: Int64): Unit {
++        let log = synchronized(gate) {
++            if (fileRegistrationState != 2) {
++                false
++            } else {
++                if (step == "register-return") { fileRegistrationState = 0 }
++                true
++            }
++        }
++        if (log) { recordFileTrace("[file-extra] PR01 ${step} key=${key}") }
++    }
++
+     public func takeCorruption(): Int32 {
+         synchronized(gate) {
+             let mode = corrupt
+--- a/linux/src/probe.cj
++++ b/linux/src/probe.cj
+@@ -29,6 +29,8 @@
+     func markAdmissionStopped(): Unit
+     func waitAdmissionStopped(): Unit
+     func takeCorruption(): Int32
++    func takeRegistrationWitness(): Bool
++    func registrationWitness(step: String, key: Int64): Unit
+     func takeAuthorityFailure(): Option<Error>
+ }
+ 
+--- a/core/src/concurrent/scope.cj
++++ b/core/src/concurrent/scope.cj
+@@ -294,6 +294,8 @@
+     public func requestCancel(): Unit { owner.requestCancel() }
+ 
+     public func await(): T { task.get() }
++
++    public func fileWitnessCancelStdFuture(): Unit { task.cancel() }
+ }
+ 
+ public func spawnScoped<T>(body: () -> T): ScopeTask<T> {
+--- a/core/src/io/contracts.cj
++++ b/core/src/io/contracts.cj
+@@ -597,6 +597,44 @@
+  * as a `ByteView` or `Option<Byte>`, and a failure that must be thrown at
+  * observation. `await` never replays I/O: it returns the committed value.
+  */
++private let fileWitnessGate = Monitor()
++private var fileWitnessCell: Option<Object> = None
++private var fileWitnessWake: Option<() -> Unit> = None
++private var fileWitnessAfterCommit: Option<() -> Unit> = None
++private var fileWitnessStores: Int64 = 0
++
++public func fileWitnessObserveCompletion(cell: Object, wake: () -> Unit, afterCommit: () -> Unit): Unit {
++    synchronized(fileWitnessGate) {
++        fileWitnessCell = Some(cell)
++        fileWitnessWake = Some(wake)
++        fileWitnessAfterCommit = Some(afterCommit)
++        fileWitnessStores = 0
++    }
++}
++
++public func fileWitnessCompletionStores(): Int64 {
++    synchronized(fileWitnessGate) { fileWitnessStores }
++}
++
++private func fileWitnessRecordStore(cell: Object): Unit {
++    synchronized(fileWitnessGate) {
++        if (let Some(observed) <- fileWitnessCell) {
++            if (refEq(observed, cell)) { fileWitnessStores++ }
++        }
++    }
++}
++
++private func fileWitnessRun(cell: Object, afterCommit: Bool): Unit {
++    let barrier = synchronized(fileWitnessGate) {
++        if (let Some(observed) <- fileWitnessCell) {
++            if (refEq(observed, cell)) {
++                if (afterCommit) { fileWitnessAfterCommit } else { fileWitnessWake }
++            } else { Option<() -> Unit>.None }
++        } else { Option<() -> Unit>.None }
++    }
++    if (let Some(wait) <- barrier) { wait() }
++}
++
+ public class Operation<T> {
+     private let gate = Monitor()
+     private let project: Option<(Int64) -> T>
+@@ -688,7 +726,9 @@
+                                 break
+                             }
+                             gate.wait(timeout: left)
+-                        case None => gate.wait()
++                        case None =>
++                            gate.wait()
++                            fileWitnessRun(this, false)
+                     }
+                 }
+             }
+@@ -718,10 +758,12 @@
+     func finish(value: Completion): Unit {
+         synchronized(gate) {
+             result = Some(value)
++            fileWitnessRecordStore(this)
+             stopAction = None
+             waitKey = None
+             gate.notifyAll()
+         }
++        fileWitnessRun(this, true)
+     }
+ 
+     func finishValue(value: T): Unit {
+--- a/consumer/src/main.cj
++++ b/consumer/src/main.cj
+@@ -948,6 +948,11 @@
+         workers: if (scenario == "shared-slot" || scenario == "disconnect") { 2 } else { 1 })
+     probe.trace(3)
+     let clock = ManualClock()
++    if (scenario == "file-extra-pr15") {
++        fileExtraPr15(clock)
++        println("PASS ${scenario}")
++        return 0
++    }
+     if (scenario.startsWith("net-")) {
+         match (scenario) {
+             case "net-loopback" => linuxNetworkLoopback()
+@@ -1046,6 +1051,10 @@
+         let a = engine.openExisting(args[1])
+         let b = engine.openExisting(args[2])
+         match (scenario) {
++            case "file-extra-pr01" => fileExtraPr01(a, engine, probe)
++            case "file-extra-pr05" => fileExtraPr05(a, engine, probe)
++            case "file-extra-pr24" => fileExtraPr24(a, b, engine, probe)
++            case "file-extra-ne10" => fileExtraNe10(a, engine, probe, clock)
+             case "smoke" => smoke(a, b)
+             case "stop-order" => stopBeforeAndAfter(a, probe)
+             case "unscoped" => scopeReject(a)
+--- a/consumer/src/native_matrix.cj
++++ b/consumer/src/native_matrix.cj
+@@ -395,11 +395,27 @@
+         let completed = engine.metric(LinuxEngineMetric.Completed)
+         let syscalls = engine.counter(LinuxEngineEvent.Syscalls)
+         let destination = Array<Byte>(1, repeat: 0x58)
+-        p.arm(LinuxProbe.BeforeClaim)
+-        spawnScoped {
++        p.armMixed(LinuxProbe.BeforeClaim, [LinuxProbe.AfterPublish])
++        let (_, invokesBefore) = hostCallsForQualification()
++        let refusing = spawnScoped {
+             expectIO(IOErrorKind.Closed, 0, { => b.direct.readAt(0, destination); () })
+-        }.await()
++        }
+         try {
++            require(p.waitHitAt(LinuxProbe.AfterPublish), "PR04 did not seal the refused delegated request")
++            let (heldCredits, heldBytes) = hostLedgerForQualification()
++            let (_, invokesAfter) = hostCallsForQualification()
++            require(heldCredits == 2 && heldBytes == 4096 && invokesAfter == invokesBefore + 1 &&
++                engine.metric(LinuxEngineMetric.Submitted) == submitted &&
++                engine.metric(LinuxEngineMetric.Completed) == completed &&
++                engine.metric(LinuxEngineMetric.Acknowledged) == ackBeforeBreak,
++                "PR04 was not a delegated pre-enqueue refusal with its original charge")
++            qualificationLogLine("[file-extra] PR04 sealed submit=0 ack=0 invoke=1 credits=2 bytes=4096")
++            p.releaseStep(LinuxProbe.AfterPublish)
++            refusing.await()
++            let (returnedCredits, returnedBytes) = hostLedgerForQualification()
++            require(returnedCredits == 1 && returnedBytes == 2048,
++                "PR04 failed to return exactly the refused authority's resources")
++            qualificationLogLine("[file-extra] PR04 observed Closed(0) credits=1 bytes=2048")
+             let targetRetired = try {
+                 p.injectFailure(5)
+                 false
+--- /dev/null
++++ b/consumer/src/file_extra.cj
+@@ -0,0 +1,175 @@
++package oros_consumer
++
++import oros.concurrent.*
++import oros.io.*
++import oros.time.Clock
++import oros_linux.*
++
++func fileExtraPr01(a: FileViews, engine: LinuxEngine, probe: LinuxProbe): Unit {
++    let source = CancellationSource()
++    let bytes = Array<Byte>(2, repeat: 0x58)
++    let calls = engine.counter(LinuxEngineEvent.Syscalls)
++    probe.armFileRegistrationWitness()
++    let reading = spawnScoped {
++        expectIO(IOErrorKind.Cancelled, 0,
++            { => a.async.readAt(0, bytes, options: IOOptions(token: source.token)).await(); () })
++    }
++    try {
++        require(probe.waitHitAt(4096), "PR01 did not reach the before-register window")
++        source.cancel()
++        qualificationLogLine("[file-extra] PR01 cancellation-returned-before-register key=1")
++    } finally { probe.release() }
++    reading.await()
++    require(engine.counter(LinuxEngineEvent.Syscalls) == calls && bytes[0] == 0x58 && bytes[1] == 0x58,
++        "PR01 reached kernel I/O or wrote the destination")
++    qualificationLogLine("[file-extra] PR01 observed Cancelled(0) data-syscalls=0 dst=XX")
++}
++
++func fileExtraPr05(a: FileViews, engine: LinuxEngine, probe: LinuxProbe): Unit {
++    let bytes = Array<Byte>(3, repeat: 0x58)
++    let exposed = Array<Option<Operation<Int64>>>(1, repeat: None)
++    let thread = Array<Option<Thread>>(1, repeat: None)
++    let entered = Latch()
++    let observerAwake = Latch()
++    let cancelReturned = Latch()
++    probe.armManaged(LinuxProbe.BeforeDrain)
++    let reading = spawnScoped {
++        let op = a.async.readAt(0, bytes)
++        exposed[0] = Some(op)
++        thread[0] = Some(Thread.currentThread)
++        entered.open()
++        let count = op.await()
++        qualificationLogLine("[file-extra] PR05 await-return result=${count}")
++        count
++    }
++    try {
++        entered.wait()
++        require(probe.waitHitAt(LinuxProbe.BeforeDrain), "PR05 did not reach the real record delivery")
++        waitUntilObserving(thread)
++        let op = exposed[0].getOrThrow()
++        fileWitnessObserveCompletion(op, { => observerAwake.open() }, { =>
++            if (op.isCompleted && !observerAwake.isOpen() && fileWitnessCompletionStores() == 1) {
++                op.requestCancel()
++                if (op.isCompleted && !observerAwake.isOpen() && fileWitnessCompletionStores() == 1) {
++                    qualificationLogLine("[file-extra] PR05 completed=true stores=1 wait-returned=false late-cancel-returned=true")
++                    cancelReturned.open()
++                }
++            }
++        })
++    } finally { probe.release() }
++    require(reading.await() == 2 && observerAwake.isOpen() && cancelReturned.isOpen() &&
++        String.fromUtf8(bytes) == "AAX" && fileWitnessCompletionStores() == 1 &&
++        engine.metric(LinuxEngineMetric.Acknowledged) == 1, "PR05 rewrote the result or retired twice")
++}
++
++func fileExtraPr15(clock: Clock): Unit {
++    let engine = ProviderEngine(EngineLimits(4096, 2, 2), clock)
++    let cap = CapabilitySet(CapabilitySet.FileOperations, 2, 0)
++    let bPort = Array<Option<ProviderHost>>(1, repeat: None)
++    let bLive = Latch()
++    let bRelease = Latch()
++    let b = engine.bindFile(HostTraceBinding(Latch(), { port, request =>
++        match (request.request) {
++            case Position =>
++                bPort[0] = Some(port)
++                bLive.open()
++                bRelease.wait()
++                port.publish(request.admission, Completion(0, value: 13), true)
++            case Close => port.publish(request.admission, Completion(0), true)
++            case _ => throw IllegalStateException("unexpected B request")
++        }
++    }), cap)
++    let a = engine.bindFile(HostTraceBinding(Latch(), { port, request =>
++        match (request.request) {
++            case Position =>
++                let wrong = try {
++                    bPort[0].getOrThrow().publish(request.admission, Completion(0, value: 99), true)
++                    false
++                } catch (e: IllegalStateException) { e.message == "Wrong resource completion port" }
++                require(wrong, "PR15 accepted A's live admission at B's port")
++                qualificationLogLine("[file-extra] PR15 wrong-binding rejected A-live B-live")
++                port.publish(request.admission, Completion(0, value: 7), true)
++            case Close => port.publish(request.admission, Completion(0), true)
++            case _ => throw IllegalStateException("unexpected A request")
++        }
++    }), cap)
++    let onB = spawnScoped { b.direct.position() }
++    try {
++        try {
++            bLive.wait()
++            require(spawnScoped { a.direct.position() }.await() == 7, "PR15 wrong port replaced A's result")
++        } finally { bRelease.open() }
++        require(onB.await() == 13, "PR15 wrong port replaced B's result")
++        qualificationLogLine("[file-extra] PR15 A=7 B=13")
++    } finally { engine.shutdown() }
++}
++
++func fileExtraPr24(a: FileViews, b: FileViews, engine: LinuxEngine, probe: LinuxProbe): Unit {
++    probe.armManaged(LinuxProbe.BeforeDrain)
++    let first = spawnScoped { a.async.readAt(0, Array<Byte>(2, repeat: 0)).await() }
++    try {
++        require(probe.waitHitAt(LinuxProbe.BeforeDrain), "PR24 did not hold the original record")
++        let (_, before) = hostCallsForQualification()
++        let nativeBefore = engine.counter(LinuxEngineEvent.SubmittedData)
++        let bytes = Array<Byte>(1, repeat: 0x58)
++        spawnScoped { expectIO(IOErrorKind.Busy, 0, { => b.direct.readAt(0, bytes); () }) }.await()
++        let (_, after) = hostCallsForQualification()
++        let (credits, bytesUsed) = hostLedgerForQualification()
++        require(after == before && engine.counter(LinuxEngineEvent.SubmittedData) == nativeBefore &&
++            bytes[0] == 0x58 && credits == 1 && bytesUsed == 2048,
++            "PR24 refusal invoked the provider or changed the original charge")
++        qualificationLogLine("[file-extra] PR24 Busy(0) invoke=0 native=0 dst=X ledger=1,2048")
++    } finally { probe.release() }
++    require(first.await() == 2, "PR24 did not preserve the original read")
++    let (_, beforeRetry) = hostCallsForQualification()
++    require(spawnScoped { b.direct.readAt(0, Array<Byte>(1, repeat: 0)) }.await() == 1,
++        "PR24 did not return B's capacity")
++    let (_, afterRetry) = hostCallsForQualification()
++    require(afterRetry == beforeRetry + 1, "PR24 positive control did not really invoke B")
++    qualificationLogLine("[file-extra] PR24 B-eligible invoke=1 transferred=1")
++}
++
++func fileExtraNe10(a: FileViews, engine: LinuxEngine, probe: LinuxProbe, clock: ManualClock): Unit {
++    let begun = Latch()
++    let flagged = Latch()
++    let thread = Array<Option<Thread>>(1, repeat: None)
++    let exposed = Array<Option<Operation<Int64>>>(1, repeat: None)
++    let bytes = Array<Byte>(2, repeat: 0x58)
++    probe.arm(LinuxProbe.BeforeClaim)
++    let reading = spawnScoped {
++        let op = a.async.readAt(0, bytes)
++        exposed[0] = Some(op)
++        thread[0] = Some(Thread.currentThread)
++        begun.open()
++        let result = op.await()
++        if (Thread.currentThread.hasPendingCancellation) { flagged.open() }
++        result
++    }
++    try {
++        begun.wait()
++        probe.waitHit()
++        waitUntilObserving(thread)
++        reading.fileWitnessCancelStdFuture()
++        require(!exposed[0].getOrThrow().isCompleted && String.fromUtf8(bytes) == "XX",
++            "NE10 SDK Future flag unexpectedly settled the Oros operation")
++        qualificationLogLine("[file-extra] NE10 future-only op-pending dst=XX")
++    } finally { probe.release() }
++    require(reading.await() == 2 && flagged.isOpen() && String.fromUtf8(bytes) == "AA",
++        "NE10 did not receive the SDK flag independently of truthful Oros success")
++    qualificationLogLine("[file-extra] NE10 sdk-flag=true result=2")
++    let calls = engine.counter(LinuxEngineEvent.Syscalls)
++    probe.arm(LinuxProbe.BeforeClaim)
++    let expiry = spawnScoped {
++        expectIO(IOErrorKind.TimedOut, 0, { =>
++            a.async.readAt(0, Array<Byte>(1, repeat: 0x58),
++                options: IOOptions(deadline: Some(clock.now() + Duration.second))).await(); ()
++        })
++    }
++    try {
++        probe.waitHit()
++        clock.advance()
++    } finally { probe.release() }
++    expiry.await()
++    require(engine.counter(LinuxEngineEvent.Syscalls) == calls, "NE10 due clock reached native I/O")
++    qualificationLogLine("[file-extra] NE10 manual-due TimedOut(0) data-syscalls=0")
++}

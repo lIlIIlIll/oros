@@ -29,17 +29,22 @@ mkdir -- "$work/source"
     cd "$root"
     mapfile -d '' -t files < <(find core linux consumer examples/pipe -type f ! -path '*/target/*' \
         \( -name '*.cj' -o -name '*.c' -o -name '*.h' -o -name cjpm.toml \) -print0 | sort -z)
-    files=(validate.sh matrix.py release_inputs.py verify_delivery.py linux/src/cfg.toml "${files[@]}")
+    files=(validate.sh release_gate.sh daily_scenarios.tsv matrix.py release_inputs.py verify_delivery.py linux/src/cfg.toml "${files[@]}")
     sha256sum "${files[@]}" > "$work/sources.sha256"
     cp --parents -- "${files[@]}" "$work/source"
     cd "$work/source"
     sha256sum -c "$work/sources.sha256"
 ) > "$work/source-check.log"
 root="$work/source"
+source "$root/release_gate.sh"
 (
     cd "$root/core"
-    cjpm test --target-dir "$work/core-test-target" --timeout-each=15s --no-progress
+    cjpm test --target-dir "$work/core-test-target" --timeout-each=15s --no-progress --no-color
 ) > "$work/core-tests.log" 2>&1 || { grep -E -A7 '^error:|^Error:|\[ FAILED \]' "$work/core-tests.log" >&2; exit 1; }
+if ! grep -Eq '\[ PASSED \] CASE: scriptedAdapterFailureDoesNotCommitAnAttachment([[:space:]]|$)' "$work/core-tests.log"; then
+    printf 'Missing passing scripted retirement adapter rollback test\n' >&2
+    exit 1
+fi
 
 # Syscall and completion-delivery faults are injected only in the consumer archive.
 cc -std=c17 -O2 -g -Wall -Wextra -Werror -pthread -fdebug-prefix-map="$root"=. -DOL_TEST_PROBES \
@@ -96,6 +101,10 @@ for fixture in network_qualification_surface network_registry_surface; do
         >> "$work/network-qualification-positive.log" 2>&1
 done
 printf 'PASS network qualification calls\n' >> "$work/network-qualification-positive.log"
+cjc --output-type=staticlib --import-path="$work/target/release" \
+    "$root/consumer/negative/resolver_qualification_surface.cj" -o "$work/resolver_qualification_surface.a" \
+    > "$work/resolver-qualification-positive.log" 2>&1
+printf 'PASS resolver qualification calls\n' >> "$work/resolver-qualification-positive.log"
 
 cc -std=c17 -O2 -g -Wall -Wextra -Werror -fdebug-prefix-map="$root"=. \
     "$root/consumer/native/process_child.c" -o "$work/process-child"
@@ -105,45 +114,15 @@ cc -std=c17 -O2 -g -Wall -Wextra -Werror -fdebug-prefix-map="$root"=. \
 printf 'scenario\tstatus\tlog\n' > "$work/scenarios.tsv"
 printf 'core-lifecycle-tests\tpass\tcore-tests.log\n' >> "$work/scenarios.tsv"
 failed=0
-for name in async-memory async-composition async-buffers async-tools async-text \
-    net-loopback net-public-clock net-public-close net-public-delivery net-close-staged net-settlement net-retiring-credit net-cleanup \
-    net-shutdown-fence net-completion-fault net-decided-errno net-delivery-witness \
-    net-registry-witness net-registry-staging-refusal net-hint-read-error net-final-hint \
-    process-argument-boundaries process-capture-progress process-six-lanes process-single-session \
-    process-literal process-backpressure process-late-eof process-admission process-attach-rollback process-capture-fault \
-    process-commit-stop process-capture-budget process-close-ownership process-inherited-shutdown process-stream-fault \
-    process-fault-sigpipe process-observers process-exit-windows process-wait-fence \
-    resolver-notify-fault \
-    smoke stop-order unscoped credit-before-copy upstream scope-exit late-success failure-progress \
-    foreign-unscoped three-observers delegated-seek timer-quiet \
-    stop-seek close-results close-upgrade shared-slot shutdown-full credit-after-ack invalid-retired invalid-count \
-    unsubscribe observer-isolation merged-wake disconnect bad-auth capabilities shutdown-final initial-position \
-    escaped-invoke escaped-invoke-withheld \
-    hm-m13-stale hm-m14-attach hm-m14-engine hm-attach-inflight hm-close-stop hm-call-context hm-suspendability hm-m20-dispatch hm-m6-admission ne12-init m18 m26 m33 \
-    nm-m1-stop-order nm-m2-credit-control nm-m5-wake-merge nm-m6-notify nm-m7-final-join nm-m8-seek \
-    nm-m19-close-credit nm-m23-alloc-fail nm-m24-wake-failure nm-m28-stale-record nm-m31-zero-syscall nm-m36-byte-peak \
-    p1-eintr p1-close-eio p1-authority stop-kind-order m11-seal m36-reissue \
-    stream-bind stream-mixed-bytes stream-mixed-credit stream-mixed-slack stream-mixed-bind stream-mixed-exit \
-    stream-native-budget stream-mixed-isolation stream-mixed-init stream-exit-standalone stream-mixed-file-wake \
-    stream-mixed-stream-wake stream-mixed-bind-rollback \
-    stream-admission stream-allocation stream-unknown-progress stream-notify-disconnect \
-    stream-cause-partial stream-cause-reset stream-cause-stop-wake \
-    stream-permit-tcp stream-permit-pipe stream-read-interrupt stream-write-retries \
-    stream-exhausted-shutdown \
-    stream-read-eof stream-read-eof-pipe stream-read-stop stream-copy-records stream-write-progress stream-write-stop-partial \
-    stream-clock-tcp stream-clock-pipe \
-    stream-write-zero stream-write-backpressure-error stream-half-close stream-half-stop stream-close-join \
-    stream-close-errors stream-half-failure stream-half-compete \
-    stream-close-reserve stream-pipe-reserved-close stream-terminal-registration-failure stream-terminal-worker-rollback \
-    stream-terminal-scope-registration-failure stream-re-admit stream-successors \
-    stream-dropped-tcp stream-dropped-pipe stream-observers stream-independent-reads \
-    fs-open fs-share fs-progress fs-close p2-async-refusal p2-await-context p2-seek-range p2-write-progress \
-    sync-buffered-reader sync-buffered-writer sync-reader-combinators sync-memory-zero-capacity; do
+planned=$(python3 "$root/release_inputs.py" consumer-scenarios "$root/daily_scenarios.tsv")
+mapfile -t scenarios <<< "$planned"
+for name in "${scenarios[@]}"; do
     printf 'AAAAAAA' > "$work/fixtures/a"
     printf 'BBBBBBB' > "$work/fixtures/b"
     if [[ "$name" == initial-position ]]; then printf '0123456abcD' > "$work/fixtures/a"; fi
     if [[ "$name" == delegated-seek ]]; then printf '0123456' > "$work/fixtures/a"; fi
     if [[ "$name" == nm-m28-stale-record ]]; then printf 'abcdZZZ' > "$work/fixtures/a"; fi
+    if [[ "$name" == m36-reissue ]]; then printf 'abcdefghij' > "$work/fixtures/a"; fi
     status=pass
     if [[ "$name" == escaped-invoke-withheld ]]; then
         code=0
@@ -174,6 +153,19 @@ for name in async-memory async-composition async-buffers async-tools async-text 
     else
         status="fail:$?"
     fi
+    if [[ $status == pass && $name != escaped-invoke-withheld && $name != stream-unknown-progress ]] &&
+        ! require_scenario_pass "$name" "$work/$name.log"; then
+        status=fail:terminal-pass
+    fi
+    if [[ $name == m36-reissue && $status == pass ]]; then
+        # Independent of the file provider's read path; preserve the untouched tail.
+        if cmp -s -- "$work/fixtures/a" <(printf '%s' ABCDEFGHij); then
+            printf '[runner] M36 file=ABCDEFGHij\n' >> "$work/$name.log"
+        else
+            printf '[runner] M36 on-disk payload mismatch\n' >> "$work/$name.log"
+            status=fail:fixture
+        fi
+    fi
     [[ $status == pass ]] || failed=1
     printf '%s\t%s\t%s.log\n' "$name" "$status" "$name" >> "$work/scenarios.tsv"
 done
@@ -189,7 +181,12 @@ timeout -k 2s 15s "$work/file-probe-surface" "$work/fixtures/file-probe-surface"
 for event in 'request gate: real bytes were read' 'inject: the real transferred count is preserved' \
     'synthesise: the phantom record reaches the dispatcher' 'alloc: the following request allocates normally' \
     'command wake: the record is still delivered' 'engine gate: the empty-check window was hit' \
-    'wake: the break is fatal' 'engine is released'; do
+    'wake: the break is fatal' 'file exit: queued result precedes quiescence' \
+    'file exit: a taken but unacked record prevents quiescence' \
+    'file exit: ack does not yet retire request authority' \
+    'file exit: native quiescence observed independently' \
+    'file exit: join alone cannot free the engine' 'file exit: confirmed native transport errno' \
+    'file exit: manager retires acknowledged confirmation' 'file exit: engine storage is released'; do
     grep -Fxq "ok   $event" "$work/file-probe-surface.log" || status=fail
 done
 [[ $status == pass ]] || failed=1
@@ -237,7 +234,8 @@ done
 printf 'process-inheritance\t%s\tprocess-inheritance.log\n' "$status" >> "$work/scenarios.tsv"
 
 cc -std=c17 -O2 -g -Wall -Wextra -Werror -pthread -DOL_TEST_PROBES -I"$root/linux/native" -fdebug-prefix-map="$root"=. \
-    "$root/consumer/native/network_probe.c" -L "$work/native" -loros_linux_native -o "$work/network-probe"
+    "$root/consumer/native/network_probe.c" -L "$work/native" -loros_linux_native \
+    -Wl,--wrap=malloc -Wl,--wrap=recv -Wl,--wrap=fcntl -o "$work/network-probe"
 status=pass
 timeout -k 2s 35s "$work/network-probe" > "$work/network-kernel.log" 2>&1 || status="fail:$?"
 if [[ $status == pass ]] && ! grep -Eq '^NETWORK PROBE PASS checks=[1-9][0-9]* failures=0$' "$work/network-kernel.log"; then status=fail; fi
@@ -326,7 +324,7 @@ if grep -q $'^foreign-unscoped\tfail:139\t' "$work/scenarios.tsv"; then
     printf '%s\n' "$foreign_status" > "$work/foreign-min.status"
 fi
 modules="$work/target/release"
-if cjc --error-count-limit all --output-type=staticlib --import-path="$modules" \
+if ! expect_compile_rejection cjc --error-count-limit all --output-type=staticlib --import-path="$modules" \
     "$root/consumer/negative/pipe_factory_clock.cj" -o "$work/pipe-factory-clock.a" \
     > "$work/pipe-factory-clock.log" 2>&1; then
     status=fail
@@ -341,7 +339,7 @@ fi
 [[ $status == pass ]] || failed=1
 printf 'pipe-factory-clock-negative\t%s\tpipe-factory-clock.log\n' "$status" >> "$work/scenarios.tsv"
 
-if cjc --output-type=staticlib --import-path="$modules" \
+if ! expect_compile_rejection cjc --output-type=staticlib --import-path="$modules" \
     "$root/consumer/negative/budget.cj" -o "$work/budget-negative.a" > "$work/budget-negative.log" 2>&1; then
     status=fail
 elif grep -q 'cannot assign to immutable value' "$work/budget-negative.log" &&
@@ -354,7 +352,7 @@ else
 fi
 [[ $status == pass ]] || failed=1
 printf 'budget-negative\t%s\tbudget-negative.log\n' "$status" >> "$work/scenarios.tsv"
-if cjc --error-count-limit all --output-type=staticlib --import-path="$modules" \
+if ! expect_compile_rejection cjc --error-count-limit all --output-type=staticlib --import-path="$modules" \
     "$root/consumer/negative/stream_surface.cj" -o "$work/stream-surface-negative.a" \
     > "$work/stream-surface-negative.log" 2>&1; then
     status=fail
@@ -371,7 +369,7 @@ fi
 printf 'stream-surface-negative\t%s\tstream-surface-negative.log\n' "$status" >> "$work/scenarios.tsv"
 # The public API exposes neither probe hooks nor result-storage injection;
 # refusal behavior is exercised through a core-only test constructor.
-if cjc --output-type=staticlib --import-path="$modules" \
+if ! expect_compile_rejection cjc --output-type=staticlib --import-path="$modules" \
     "$root/consumer/negative/probe_surface.cj" -o "$work/probe-surface.a" > "$work/probe-surface.log" 2>&1; then
     status=fail
 elif [[ $(grep -c "undeclared type name 'EngineProbes'" "$work/probe-surface.log") == 1 ]] &&
@@ -393,7 +391,10 @@ if ((matrix_status == 0)); then
     (
         cd "$work"
         python3 "$root/release_inputs.py" log-manifest daily "$work"
-        sha256sum sources.sha256 scenarios.tsv matrix.tsv events.sha256 sdk.txt platform.txt cjpm.txt cc.txt > daily-pass.sha256
+        python3 "$root/release_inputs.py" replay-inputs daily > replay-inputs.paths
+        mapfile -t replay_inputs < replay-inputs.paths
+        sha256sum sources.sha256 scenarios.tsv matrix.tsv events.sha256 sdk.txt platform.txt cjpm.txt cc.txt \
+            "${replay_inputs[@]}" > daily-pass.sha256
     )
 fi
 exit "$matrix_status"

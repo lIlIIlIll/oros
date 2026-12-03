@@ -12,6 +12,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 from pathlib import Path
 
@@ -33,7 +34,7 @@ with (root / 'scenarios.tsv').open() as source:
 with (root / 'matrix.tsv').open('w') as destination:
     out = csv.writer(destination, delimiter='\\t', lineterminator='\\n')
     out.writerow(('id', 'status', 'runtime_logs', 'evidence_or_gap'))
-    for number, run in enumerate(runs, 1):
+    for number, run in enumerate((row for row in runs if row['scenario'] != 'gamma'), 1):
         out.writerow((f'F{number}', run['status'], run['log'], 'fixture'))
 sys.exit(0 if runs and all(run['status'] == 'pass' for run in runs) else 1)
 '''
@@ -101,6 +102,10 @@ def build_fixture(base):
     write(root / 'release_inputs.py', (HERE / 'release_inputs.py').read_text())
     write(root / 'release_runner.py', (HERE / 'release_runner.py').read_text())
     write(root / 'matrix.py', STUB_MATRIX)
+    write(root / 'release_gate.sh', (HERE / 'release_gate.sh').read_text())
+    write(root / inputs.DAILY_SCENARIO_PLAN,
+          'mode\tscenario\tlog\nconsumer\tbeta\tbeta.log\nconsumer\tgamma\tgamma.log\n'
+          'gate\tcore-lifecycle-tests\tcore-tests.log\n')
     for kind, name in (('daily', 'validate.sh'), ('packaging', 'validate_packaging.sh')):
         write(root / name, GATE_STUB.format(kind=kind))
     write(root / 'release_selftest.py', (HERE / 'release_selftest.py').read_text())
@@ -120,7 +125,7 @@ def build_daily(root, destination, extra=()):
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(root / name, target)
     # As in the real gate, a matrix scenario can cite a required build log.
-    logs = {'beta.log': 'beta pass\n'}
+    logs = {'beta.log': 'PASS beta\n', 'gamma.log': 'PASS gamma\n'}
     for name in inputs.DAILY_FIXED_LOGS:
         write(destination / name, f'{name} fixture output\n')
     for name, data in logs.items():
@@ -142,7 +147,22 @@ def build_daily(root, destination, extra=()):
         target_path = qualification / target
         target_path.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(destination / 'source' / source, target_path)
+    for name in inputs.replay_inputs('daily'):
+        write(destination / name, f'qualification fixture: {name}\n')
     write_receipt(destination, 'daily-pass.sha256', sorted(DAILY_RECEIPT))
+
+
+def write_specification(run, changed=None, leaked=None):
+    with tarfile.open(run / 'oros-specification.tar', 'w', format=tarfile.USTAR_FORMAT) as tar:
+        for name in inputs.SPECIFICATION_MEMBERS:
+            with (run / 'inputs' / name).open('rb') as source:
+                member = tarfile.TarInfo(name)
+                member.size = os.fstat(source.fileno()).st_size
+                if name == changed:
+                    member.size -= 1
+                if name == leaked:
+                    member.uname = 'example-user'
+                tar.addfile(member, source)
 
 
 def build_packaging(root, destination):
@@ -156,6 +176,8 @@ def build_packaging(root, destination):
         target = destination / 'inputs' / name
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(root / name, target)
+    write_specification(destination)
+    write(destination / 'native/LICENSE', (destination / 'inputs/LICENSE').read_text())
     shutil.copytree(destination / 'inputs', destination / 'source')
     patched = inputs.apply_trimpath(destination / 'source')
     option = f'--trimpath={destination.resolve()}/source'
@@ -185,7 +207,9 @@ def build_packaging(root, destination):
         consumer = delivery / example
         for name, path in inputs.selected_example_sources(destination, example).items():
             write(consumer / 'src' / name, path.read_text())
-        write(consumer / 'cjpm.toml', inputs.combined_manifest(example, option))
+        write(consumer / 'cjpm.toml', inputs.combined_manifest(example))
+        write(destination / 'combined-compile-manifests' / f'{example}.toml',
+              inputs.combined_manifest(example, option))
         write(consumer / 'cjpm.lock', 'lock\n')
 
     for name in inputs.required_logs('production'):
@@ -199,20 +223,27 @@ def build_packaging(root, destination):
     (destination / 'cjpm.txt').write_text('cjpm fixture\n')
     (destination / 'cc.txt').write_text('C compiler fixture\n')
 
-    for name in required_artifacts():
+    names = required_artifacts(destination)
+    for name in names:
         # Artifacts the gate really produces stay byte-identical to what built
         # them; only stand-ins for binaries that were never built are stubbed.
         if not (destination / name).exists():
             write(destination / name, f'{name}\n')
-    manifest(destination, required_artifacts(), destination / 'artifacts.sha256')
+    manifest(destination, names, destination / 'artifacts.sha256')
+    for name in inputs.replay_inputs('packaging'):
+        write(destination / name, f'packaging observer fixture: {name}\n')
     write_receipt(destination, 'packaging-pass.sha256', sorted(PACKAGING_RECEIPT))
 
 
-def required_artifacts():
+def required_artifacts(run):
     from verify_delivery import REQUIRED_ARTIFACTS, REQUIRED_LOCKS
     names = set(REQUIRED_ARTIFACTS) | set(REQUIRED_LOCKS)
     names.update(('source/combined-delivery/oros/oros.cjo',
                   'source/combined-delivery/oros/oros.bytes.cjo'))
+    for example in inputs.COMBINED_EXAMPLES:
+        base = f'source/combined-delivery/{example}'
+        names.add(f'{base}/cjpm.toml')
+        names.update(f'{base}/src/{name}' for name in inputs.selected_example_sources(run, example))
     return sorted(names)
 
 
@@ -329,6 +360,12 @@ def selftest(tmp):
                        (work / 'daily/daily-pass.sha256').read_text() + '\n'),
                    'not the anchored one')
     restore()
+    for member in ('daily/target/release/bin/main', 'daily/native/liboros_linux_native.a',
+                   'packaging-a/fs-target/release/oros/oros.fs.cjo',
+                   'packaging-b/sync-target/release/oros/liboros.io.a'):
+        expect_failure(work, f'substituted external replay input {member}',
+                       lambda: (work / member).write_bytes(b'not the signed input'))
+        restore()
     expect_failure(work, 'changed toolchain version',
                    lambda: (work / 'packaging-b/cc.txt').write_text('unrecorded compiler\n'),
                    'cc.txt')
@@ -342,8 +379,31 @@ def selftest(tmp):
                    lambda: (work / 'packaging-a/qualification-surface.log').unlink(),
                    'required log missing')
     restore()
+    expect_failure(work, 'retained archive symbol report removed',
+                   lambda: (work / 'packaging-a/archive.undefined').unlink(),
+                   'required log missing: archive.undefined')
+    restore()
+    expect_failure(work, 'retained combined ELF dependency report removed',
+                   lambda: (work / 'packaging-b/combined-http_core.dynamic').unlink(),
+                   'required log missing: combined-http_core.dynamic')
+    restore()
     expect_failure(work, 'scenario log removal', lambda: (work / 'daily/beta.log').unlink(),
                    'required log missing')
+    restore()
+    def omit_unmapped_scenario():
+        daily = work / 'daily'
+        events = inputs.verify_manifest(daily, daily / 'events.sha256')
+        rows = (daily / 'scenarios.tsv').read_text().splitlines()
+        if not any(row.startswith('gamma\t') for row in rows):
+            raise AssertionError('missing unmapped scenario from the fixture')
+        write(daily / 'scenarios.tsv', '\n'.join(row for row in rows if not row.startswith('gamma\t')) + '\n')
+        del events['gamma.log']
+        (daily / 'gamma.log').unlink()
+        manifest(daily, events, daily / 'events.sha256')
+        write_receipt(daily, 'daily-pass.sha256', sorted(DAILY_RECEIPT))
+        reanchor(work, 'daily')
+    expect_failure(work, 'same matrix but an omitted planned scenario', omit_unmapped_scenario,
+                   'scenario log inventory: gamma')
     restore()
     expect_failure(work, 'matrix row removal',
                    lambda: drop_row(work / 'daily/matrix.tsv'), 'matrix.tsv')
@@ -538,7 +598,62 @@ def selftest(tmp):
             write_receipt(run, 'packaging-pass.sha256', sorted(PACKAGING_RECEIPT))
             reanchor(work, gate)
 
-    for name in ('source/examples/process/cjpm.lock', 'source/combined-delivery/oros/oros.bytes.cjo'):
+    def replace_shipping_artifact(make):
+        # Model a producer error common to both runs: matching receipts/digests
+        # alone do not establish actual tar-to-source or license-to-source equality.
+        for gate in ('packaging-a', 'packaging-b'):
+            run = work / gate
+            inventory = list(inputs.verify_manifest(run, run / 'artifacts.sha256'))
+            make(run)
+            manifest(run, inventory, run / 'artifacts.sha256')
+            write_receipt(run, 'packaging-pass.sha256', sorted(PACKAGING_RECEIPT))
+            reanchor(work, gate)
+    expect_failure(work, 'same wrong proposal in both archived specifications',
+                   lambda: replace_shipping_artifact(
+                       lambda run: write_specification(run, changed='docs/oros/design.md')),
+                   'specification archive: payload differs from input: docs/oros/design.md')
+    restore()
+    expect_failure(work, 'same unredacted owner in both specification archives',
+                   lambda: replace_shipping_artifact(
+                       lambda run: write_specification(run, leaked='docs/oros/design.md')),
+                   'specification archive: wrong member metadata: docs/oros/design.md')
+    restore()
+    def append_specification_data(run):
+        with (run / 'oros-specification.tar').open('ab') as archive:
+            archive.write(b'example trailing bytes'.ljust(tarfile.BLOCKSIZE, b'\0'))
+    expect_failure(work, 'nonzero data follows a complete specification archive',
+                   lambda: replace_shipping_artifact(append_specification_data),
+                   'specification archive: invalid post-archive padding')
+    restore()
+    def prepend_specification_extension(run):
+        path = run / 'oros-specification.tar'
+        content = path.read_bytes()
+        member = tarfile.TarInfo(inputs.SPECIFICATION_MEMBERS[0])
+        member.type = tarfile.XGLTYPE
+        path.write_bytes(member.tobuf(format=tarfile.USTAR_FORMAT) + content)
+    expect_failure(work, 'extension header precedes the correct specification members',
+                   lambda: replace_shipping_artifact(prepend_specification_extension),
+                   'specification archive: wrong member metadata')
+    restore()
+    expect_failure(work, 'both native licenses differ from frozen input',
+                   lambda: replace_shipping_artifact(
+                       lambda run: write(run / 'native/LICENSE', 'different license\n')),
+                   'native/LICENSE differs from the retained license')
+    restore()
+    def leak_combined_manifest():
+        run = work / 'packaging-a'
+        original = list(inputs.verify_manifest(run, run / 'artifacts.sha256'))
+        shutil.copyfile(run / 'combined-compile-manifests/bytes.toml',
+                        run / 'source/combined-delivery/bytes/cjpm.toml')
+        manifest(run, original, run / 'artifacts.sha256')
+        write_receipt(run, 'packaging-pass.sha256', sorted(PACKAGING_RECEIPT))
+        reanchor(work, 'packaging-a')
+    expect_failure(work, 'private build manifest in the public combined delivery',
+                   leak_combined_manifest, 'manifest is not the portable template')
+    restore()
+
+    for name in ('source/examples/process/cjpm.lock', 'source/combined-delivery/oros/oros.bytes.cjo',
+                 'source/combined-delivery/bytes/cjpm.toml', 'source/combined-delivery/bytes/src/main.cj'):
         expect_failure(work, f'one shared omitted artifact: {name}',
                        lambda: omit_from_both(name), 'omits required artifacts')
         restore()
@@ -548,6 +663,15 @@ def selftest(tmp):
 
 def runner_test(tmp):
     root = build_fixture(tmp / 'runner')
+    unchanged = tmp / 'unapplied-overlay'
+    completed = subprocess.run(
+        [sys.executable, str(root / 'release_runner.py'), '--work', str(unchanged),
+         '--overlay', 'consumer/qualification/m23_completion_storage.cj:core/src/unapplied.cj'],
+        cwd=tmp, capture_output=True, text=True)
+    if (completed.returncode != 2 or unchanged.exists()
+            or 'unrecognized arguments: --overlay' not in completed.stderr):
+        raise AssertionError('runner started release work for a substitution the gate does not apply')
+
     failed = tmp / 'runner-failed'
     environment = dict(os.environ, FIXTURE_FAIL='packaging-b')
     completed = subprocess.run(
@@ -591,6 +715,31 @@ def runner_test(tmp):
     print('rejected mid-run inventory drift without anchoring it')
 
 
+def gate_witness_test(tmp):
+    helpers = str(HERE / 'release_gate.sh')
+    log = tmp / 'witness.log'
+    driver = 'set -euo pipefail; ulimit -c 0; source "$1"; shift; "$@"'
+    for output, expected in (('started beta\n', 1), ('PASS beta\n', 0),
+                             ('PASS beta\nPASS beta\n', 1)):
+        # All three executions have normal exit 0; terminal evidence distinguishes them.
+        child = subprocess.run(['bash', '-c', 'printf %s "$1"', 'consumer', output],
+                               check=True, capture_output=True, text=True)
+        log.write_text(child.stdout)
+        completed = subprocess.run(['bash', '-c', driver, 'gate', helpers,
+                                    'require_scenario_pass', 'beta', str(log)], capture_output=True)
+        if completed.returncode != expected:
+            raise AssertionError(f'wrong consumer terminal verdict for {output!r}')
+    diagnostic = "undeclared identifier 'probe'"
+    for action, expected, code in (('exit 1', 0, 1), ('kill -SEGV "$$"', 1, 139), ('exit 0', 1, 0)):
+        compiled = subprocess.run(
+            ['bash', '-c', driver, 'gate', helpers, 'expect_compile_rejection', 'bash', '-c',
+             'printf "%s\\n" "$1" >&2; ' + action, 'compiler', diagnostic],
+            capture_output=True, text=True)
+        if (compiled.returncode != expected or diagnostic not in compiled.stderr or
+                (expected and f'got exit {code}' not in compiled.stderr)):
+            raise AssertionError(f'wrong negative compiler verdict for {action}: {compiled.stderr}')
+
+
 def main():
     base = Path.home() / '.cache/agent-tmp'
     if not base.is_dir():
@@ -599,6 +748,7 @@ def main():
         tmp = Path(tmp)
         tmp.chmod(0o700)
         selftest(tmp)
+        gate_witness_test(tmp)
         runner_test(tmp)
     print('PASS release self-test')
 

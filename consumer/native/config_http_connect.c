@@ -1,20 +1,25 @@
 /* Qualification only. Pass through the original connect, and count attempts
  * to the two real listeners. In preflight, also watch off-route TCP attempts.
- * An exit gate keeps the app's fd table alive while the driver sees FIN. */
+ * An exit gate keeps the app's fd table alive while the driver sees FIN.
+ * An opt-in late close error first performs the real close on the routed fd. */
 #define _GNU_SOURCE
 #include <arpa/inet.h>
 #include <dlfcn.h>
 #include <errno.h>
 #include <limits.h>
 #include <netinet/in.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
 static int (*real_connect)(int, const struct sockaddr *, socklen_t);
+static int (*real_close)(int);
 static int control;
 static unsigned short port_a, port_b;
 static int preflight;
+static int inject_close;
+static atomic_int routed_fd = -1;
 
 static int setting(const char *name, int min, int max) {
     const char *value = getenv(name);
@@ -38,8 +43,10 @@ __attribute__((constructor)) static void load(void) {
     port_a = htons((unsigned short)setting("CONFIG_HTTP_PORT_A", 1, USHRT_MAX));
     port_b = htons((unsigned short)setting("CONFIG_HTTP_PORT_B", 1, USHRT_MAX));
     preflight = setting("CONFIG_HTTP_NO_ROUTE", 0, 1);
+    inject_close = setting("CONFIG_HTTP_CLOSE_FAULT", 0, 1);
     real_connect = (int (*)(int, const struct sockaddr *, socklen_t))dlsym(RTLD_NEXT, "connect");
-    if (real_connect == NULL || port_a == port_b) _exit(125);
+    real_close = (int (*)(int))dlsym(RTLD_NEXT, "close");
+    if (real_connect == NULL || real_close == NULL || port_a == port_b) _exit(125);
     event('L');
 }
 
@@ -58,12 +65,30 @@ int connect(int fd, const struct sockaddr *address, socklen_t size) {
             int type;
             socklen_t len = sizeof(type);
             if (getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &len) == 0 && type == SOCK_STREAM) {
+                if (inject_close && code != '\0') atomic_store(&routed_fd, fd);
                 event(code != '\0' ? code : 'X');
             }
         }
     }
     errno = saved;
     return real_connect(fd, address, size);
+}
+
+int close(int fd) {
+    int saved = errno;
+    int (*next_close)(int) = real_close;
+    if (next_close == NULL) next_close = (int (*)(int))dlsym(RTLD_NEXT, "close");
+    if (next_close == NULL) _exit(125);
+    int expected = fd;
+    int fault = fd >= 0 && atomic_compare_exchange_strong(&routed_fd, &expected, -1);
+    errno = saved;
+    int result = next_close(fd);
+    if (fault && result == 0) {
+        event('E');
+        errno = EIO;
+        return -1;
+    }
+    return result;
 }
 
 __attribute__((destructor)) static void hold_exit(void) {

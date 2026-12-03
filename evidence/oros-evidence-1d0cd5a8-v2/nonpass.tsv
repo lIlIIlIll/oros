@@ -1,0 +1,21 @@
+id	group	original_verdict	candidate_verdict	assertion	scope	validated_evidence	proposed_evidence	review_note	diagnostics
+PR11	file	n/a	n/a	examples/pipe/src/main.cj:publishedPeekContent：已发布 peek，经 peer abort 后第一次观察仍 abcd，正 consume 报 BrokenPipe，旧 view 仍 abcd	无 peek 的叶子文件不是此义务主体；这里记录独立托管 pipe 证据入口，不把它算入文件。	—	n/a	无 peek 的叶子文件不是此义务主体；这里记录独立托管 pipe 证据入口，不把它算入文件。	
+NE05	file	n/a	n/a	matrix.py:Stream 写进度/首因各判据，移交独立 SR 表，不用 file pwrite 补此项	native 文档 §12.4 M4 明确 NE05 留给 stream。	—	n/a	native 文档 §12.4 M4 明确 NE05 留给 stream。	
+NE11	file	n/a	n/a	matrix.py:PROC-EXIT/PROC-STOP 各独立 witness，由进程复审；本表不据 Linux 文件判	进程资格，不计入文件；链接是交接索引而非此 agent 签收。	—	n/a	进程资格，不计入文件；链接是交接索引而非此 agent 签收。	
+NE13	file	n/a	n/a	matrix.py:PROC-REAP/PROC-STOP/PROC-SHUTDOWN 分别验证独立进程观察、真实退出、waitpid 与 teardown	进程资格，不计入文件；链接为交接。	—	n/a	进程资格，不计入文件；链接为交接。	
+NE14	file	n/a	n/a	matrix.py:PROC-REAP/PROC-REAP-FAULT/PROC-EXIT 区分唯一回收者、真实 EOF、exit 与收尾	进程资格，不计入文件；链接为交接。	—	n/a	进程资格，不计入文件；链接为交接。	
+COLLECTION-OPTIONAL	data	n/a	n/a	现有工具链使用标准 Array/ArrayList/HashMap，无被选取的额外容器类型。	按工具链有明确收益时选取，本发布未选。	—	n/a	现有工具链使用标准 Array/ArrayList/HashMap，无被选取的额外容器类型。 按工具链有明确收益时选取，本发布未选。	
+SER-DERIVING-OPTIONAL	data	n/a	n/a	未交付可选 serialization.deriving；手写 ValueMapping/Field 不能代证。	本发布未选择，主包不反向依赖宏。	—	n/a	未交付可选 serialization.deriving；手写 ValueMapping/Field 不能代证。 本发布未选择，主包不反向依赖宏。	
+JSON-TOTAL-OUTPUT-BYTES	data	n/a	n/a	现接口只有限结构和单键/字符串预算，不能以 render 前置形状检查当作文档总编码字节预算。	API 手册明确排除总量；不把 TOML/encoding 的 maxOutputBytes 套入 JSON。	—	n/a	现接口只有限结构和单键/字符串预算，不能以 render 前置形状检查当作文档总编码字节预算。 API 手册明确排除总量；不把 TOML/encoding 的 maxOutputBytes 套入 JSON。	
+CLI-DERIVING-OPTIONAL	data	n/a	n/a	未交付可选 cli.deriving；runtime usage/subcommand 不代证。	本发布未选宏。	—	n/a	未交付可选 cli.deriving；runtime usage/subcommand 不代证。 本发布未选宏。	
+DATA-CSV-TOML-READER-WRITER	data	n/a	n/a	整段 String 的当前剖面独立通过相应断言；不存在 CSV 或 TOML 的公开 Reader/Writer 格式适配入口。	TRACEABILITY.md:109 明定这两种格式为整段文本；包依赖表不能代作流 API 实现。	—	n/a	整段 String 的当前剖面独立通过相应断言；不存在 CSV 或 TOML 的公开 Reader/Writer 格式适配入口。 TRACEABILITY.md:109 明定这两种格式为整段文本；包依赖表不能代作流 API 实现。	
+CONFIG-DERIVING-OPTIONAL	data	n/a	n/a	未交付 config.deriving；静态显式 Source+getter 可成立，不能代证宏。	未选派生宏。	—	n/a	未交付 config.deriving；静态显式 Source+getter 可成立，不能代证宏。 未选派生宏。	
+CONFIG-NON-TOML-ADAPTERS-OPTIONAL	data	n/a	n/a	环境命名示例传的是内存 Source，不是自动读取进程环境；联动应用只选两段显式 TOML。	未选内建 fs/env/cli/json 集成，不反向强绑依赖。	—	n/a	环境命名示例传的是内存 Source，不是自动读取进程环境；联动应用只选两段显式 TOML。 未选内建 fs/env/cli/json 集成，不反向强绑依赖。	
+LOG-FILE-SINK-OPTIONAL	data	n/a	n/a	纯 logger/sink 不自动装配文件 sink，未取得文件输出资格。	文件／I/O sink 未选。	—	n/a	纯 logger/sink 不自动装配文件 sink，未取得文件输出资格。 文件／I/O sink 未选。	
+LOG-ASYNC-SINK-OPTIONAL	data	n/a	n/a	不存在此发布配置的异步/后台 sink 验收，不以 MemorySink 代证。	异步 sink 未选。	—	n/a	不存在此发布配置的异步/后台 sink 验收，不以 MemorySink 代证。 异步 sink 未选。	
+MAN-CONC-COMPLETION	managed	n/a	n/a	examples/concurrent/src/main.cj:scopes 只证已有 task result，不是用户可控 Promise；标准 Future 从 spawn 得到，没有可外部手动结算的设施	planned：① design 与 foundations 明称规划职责；② P1-02 和 ROADMAP 出口列作用域/退役但未列 Promise；③ 冻结历史发布范围只列已验并发能力，SUPPORT.md:27 也未宣称 Promise。非实现、非扩大范围，D-001 不复制标准 Future	—		n/a：规划项；design/foundations 均称规划，P1-02/ROADMAP 出口与冻结并发支持范围未许诺独立 Promise，复用 std Future 不计实现。	
+MAN-FS-NONGOALS	managed	n/a	n/a	不适用：watch/mmap/文件锁与目录/真路径/元数据/临时文件沿 std.fs 的各独立能力不在 fs 资格	不扩大其他模式、后端、SDK 或平台	—		n/a：fs §7 不提供 watch、mmap、文件锁；目录、真路径、符号链接、FileInfo 和临时资源按 std.fs 的直接调用，不单独签。	
+P3-HTTP-NAMED-ATTEMPT-SCOPE	network	n/a	n/a	consumer/http_interop.py:oros_as_client — 对端为数字 IP，不能证明显式名字 / 多地址尝试	首批 HTTP 外部组合是数值直连；源码路径可见不等于对名字多候选 HTTP 组合授予发布资格。	—	—		
+P3-NET-MULTI-ATTEMPT-SCOPE	network	n/a	n/a	core/src/net/endpoint_test.cj:numericEndpointsNeverInvokeTheSelectedResolver — 精确证明没有隐式查询/单次显式查询，不证明通用多地址回退库	预先选定的是数值 TCP 与独立显式系统解析。设计所述 connector/resolver 通用尝试策略不在已选源码/资格，不把 HTTP 内循环认作该能力。	—	—		
+SR-FILE-REGRESSION-BOUNDARY	stream-proc	n/a	n/a	consumer/src/main.cj:capabilities/shared-slot 和 native 文件矩阵按文件 M1–M36 取证；不借流日志代证	文件切片独立账；本流账不推扩 M1–M36	—	—	文件切片独立账；本流账不推扩 M1–M36	
+TOOLS-TERM-OPTIONAL-TERM	stream-proc	n/a	n/a	examples/process_tool/src/main.cj:main 处理文字 CLI、文件、JSON、进程，不构成 tty/term 控制资格	normative 明确 term 未选，P4/TTY 不扩	—	—	normative 明确 term 未选，P4/TTY 不扩	

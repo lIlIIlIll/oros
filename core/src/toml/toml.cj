@@ -1,6 +1,6 @@
 package oros.toml
 
-import oros.serialization.{LimitError, Limits, Map, Value}
+import oros.serialization.{LimitError, Limits, Map, Value, arrayOf}
 import oros.text.parse.{ParseError, integer}
 import std.collection.{ArrayList, HashSet}
 
@@ -34,6 +34,9 @@ class Reader {
     private var column: Int64 = 1
     private var items: Int64 = 0
     private let explicitTables = HashSet<String>()
+    private let dottedTables = HashSet<String>()
+    private var tableKey = ""
+    private var tableDepth: Int64 = 0
 
     init(text: String, limits: Limits) {
         this.text = text
@@ -91,8 +94,10 @@ class Reader {
         advance()
         if (atEnd) { fail("unterminated table header") }
         if (text[offset] == 0x5B) { fail("array-of-tables is not supported") }
-        let path = dottedName()
+        let path = dottedName(limits.maxDepth - 1)
         expect(0x5D, "expected ']'")
+        let identity = tableIdentity(path)
+        if (explicitTables.contains(identity) || dottedTables.contains(identity)) { fail("table already declared") }
         var current = root
         for (i in 0..path.size) {
             let name = path[i]
@@ -111,20 +116,23 @@ class Reader {
             }
         }
         expectLineEnd()
-        let identity = tableIdentity(path)
-        if (explicitTables.contains(identity)) { fail("table already declared") }
+        tableKey = identity
+        tableDepth = path.size
         explicitTables.add(identity)
         current
     }
 
     func statement(table: Map): Unit {
-        let path = dottedName()
+        let path = dottedName(limits.maxDepth - tableDepth)
         expect(0x3D, "expected '='")
-        let value = valueOf(0)
+        let value = valueOf(tableDepth + (path.size - 1))
         countItem()
         var target = table
+        var identity = tableKey
         for (i in 0..path.size - 1) {
             let name = path[i]
+            identity += "${name.size}:${name}"
+            if (explicitTables.contains(identity)) { fail("table already declared") }
             target = match (target.get(name)) {
                 case Some(existing) =>
                     match (existing) {
@@ -133,6 +141,7 @@ class Reader {
                     }
                 case None =>
                     countItem()
+                    dottedTables.add(identity)
                     let created = Map()
                     target.put(name, Value.Record(created))
                     created
@@ -150,16 +159,18 @@ class Reader {
     }
 
     /* Dotted key: `a.b.c`, each segment bare or quoted. */
-    func dottedName(): Array<String> {
+    func dottedName(maxDots: Int64): Array<String> {
         let parts = ArrayList<String>()
         parts.add(name())
         while (true) {
             skipSpaces()
             if (atEnd || text[offset] != 0x2E) { break }
+            if (parts.size > maxDots) {
+                throw LimitError("depth", "key nesting exceeds ${limits.maxDepth}")
+            }
             advance()
             skipSpaces()
             parts.add(name())
-            if (parts.size > limits.maxDepth) { fail("key nests too deeply") }
         }
         parts.toArray()
     }
@@ -235,34 +246,54 @@ class Reader {
     }
 
     func arrayValue(depth: Int64): Value {
-        if (depth >= limits.maxDepth) {
+        let frames = ArrayList<ArrayList<Value>>()
+        openArray(frames, depth)
+        while (!frames.isEmpty()) {
+            let current = frames[frames.size - 1]
+            skipBlank()
+            if (atEnd) { fail("unterminated array") }
+            let byte = text[offset]
+            if (byte == 0x5D) {
+                advance()
+                let completed = arrayOf(current.toArray())
+                frames.remove(at: frames.size - 1)
+                if (frames.isEmpty()) { return completed }
+                frames[frames.size - 1].add(completed)
+                arraySeparator()
+            } else {
+                countItem()
+                if (byte == 0x5B) {
+                    openArray(frames, depth)
+                } else {
+                    current.add(valueOf(depth))
+                    arraySeparator()
+                }
+            }
+        }
+        fail("unterminated array")
+    }
+
+    private func openArray(frames: ArrayList<ArrayList<Value>>, depth: Int64): Unit {
+        if (frames.size >= limits.maxDepth - depth) {
             throw LimitError("depth", "array nesting exceeds ${limits.maxDepth}")
         }
         advance()
-        let out = ArrayList<Value>()
-        while (true) {
-            skipBlank()
-            if (atEnd) { fail("unterminated array") }
-            if (peek().getOrThrow() == 0x5D) {
-                advance()
-                return Value.ArrayValue(out.toArray())
-            }
-            countItem()
-            out.add(valueOf(depth + 1))
-            skipBlank()
-            if (atEnd) { fail("unterminated array") }
-            let next = peek().getOrThrow()
-            if (next == 0x2C) {
-                advance()
-                continue
-            }
-            if (next == 0x5D) {
-                advance()
-                return Value.ArrayValue(out.toArray())
-            }
+        frames.add(ArrayList<Value>())
+    }
+
+    private func arraySeparator(): Unit {
+        skipBlank()
+        if (atEnd) { fail("unterminated array") }
+        let byte = text[offset]
+        if (byte == 0x2C) {
+            advance()
+        } else if (byte != 0x5D) {
             fail("expected ',' or ']'")
         }
-        Value.Null
+    }
+
+    private func prohibitedControl(byte: Byte): Bool {
+        (byte < 0x20 && byte != 0x09) || byte == 0x7F
     }
 
     /* Basic string with the TOML escapes that matter for configuration. */
@@ -271,9 +302,9 @@ class Reader {
         let out = ArrayList<Byte>()
         while (true) {
             if (atEnd) { fail("unterminated string") }
+            if (prohibitedControl(text[offset])) { fail("unescaped control character in a string") }
             let byte = advance()
             if (byte == 0x22) { return String.fromUtf8(out.toArray()) }
-            if (byte == 0x0A || byte == 0x0D) { fail("newline inside a string") }
             if (byte != 0x5C) {
                 out.add(byte)
                 checkLength(out)
@@ -283,6 +314,10 @@ class Reader {
             let escaped = advance()
             if (escaped == 0x6E) {
                 out.add(0x0A)
+            } else if (escaped == 0x62) {
+                out.add(0x08)
+            } else if (escaped == 0x66) {
+                out.add(0x0C)
             } else if (escaped == 0x74) {
                 out.add(0x09)
             } else if (escaped == 0x72) {
@@ -291,6 +326,8 @@ class Reader {
                 out.add(0x22)
             } else if (escaped == 0x5C) {
                 out.add(0x5C)
+            } else if (escaped == 0x75 || escaped == 0x55) {
+                unicodeEscape(out, if (escaped == 0x75) { 4 } else { 8 })
             } else {
                 fail("unsupported escape")
             }
@@ -299,15 +336,45 @@ class Reader {
         ""
     }
 
+    private func unicodeEscape(out: ArrayList<Byte>, digits: Int64): Unit {
+        var code: UInt32 = 0
+        for (_ in 0..digits) {
+            if (atEnd) { fail("truncated Unicode escape") }
+            let byte = text[offset]
+            let hex = if (byte >= 0x30 && byte <= 0x39) { UInt32(byte - 0x30) }
+                else if (byte >= 0x41 && byte <= 0x46) { UInt32(byte - 0x41) + 10 }
+                else if (byte >= 0x61 && byte <= 0x66) { UInt32(byte - 0x61) + 10 }
+                else { fail("invalid digit in Unicode escape") }
+            code = (code << 4) | hex
+            advance()
+        }
+        if (code > 0x10FFFF || (code >= 0xD800 && code <= 0xDFFF)) { fail("not a Unicode scalar value") }
+        if (code < 0x80) {
+            out.add(UInt8(code))
+        } else if (code < 0x800) {
+            out.add(UInt8(0xC0 | (code >> 6)))
+            out.add(UInt8(0x80 | (code & 0x3F)))
+        } else if (code < 0x10000) {
+            out.add(UInt8(0xE0 | (code >> 12)))
+            out.add(UInt8(0x80 | ((code >> 6) & 0x3F)))
+            out.add(UInt8(0x80 | (code & 0x3F)))
+        } else {
+            out.add(UInt8(0xF0 | (code >> 18)))
+            out.add(UInt8(0x80 | ((code >> 12) & 0x3F)))
+            out.add(UInt8(0x80 | ((code >> 6) & 0x3F)))
+            out.add(UInt8(0x80 | (code & 0x3F)))
+        }
+    }
+
     /* Literal string: no escapes at all, so a Windows path stays as written. */
     func literalString(): String {
         advance()
         let out = ArrayList<Byte>()
         while (true) {
             if (atEnd) { fail("unterminated literal string") }
+            if (prohibitedControl(text[offset])) { fail("unescaped control character in a literal string") }
             let byte = advance()
             if (byte == 0x27) { return String.fromUtf8(out.toArray()) }
-            if (byte == 0x0A || byte == 0x0D) { fail("newline inside a string") }
             out.add(byte)
             checkLength(out)
         }
@@ -335,8 +402,15 @@ class Reader {
                 offset++
                 column++
             } else if (byte == 0x23) {
-                while (!atEnd && text[offset] != 0x0A) { offset++ }
-            } else if (byte == 0x0A || byte == 0x0D) {
+                while (!atEnd && text[offset] != 0x0A && text[offset] != 0x0D) {
+                    if (prohibitedControl(text[offset])) { fail("control character in a comment") }
+                    advance()
+                }
+            } else if (byte == 0x0D) {
+                if (text.size - offset < 2 || text[offset + 1] != 0x0A) { fail("expected LF after CR") }
+                advance()
+                advance()
+            } else if (byte == 0x0A) {
                 advance()
             } else {
                 return

@@ -178,7 +178,7 @@ private func exitHeldWindow(helper: String, control: String, lane: String): Unit
             let targetFd = laneField(ends, lane)
             readMarker(target, lane)
             pending = Some(spawnScoped { awaitLaneEnd(target, ended) })
-            require(unsafe { ol_test_stream_wait_read_eagain(targetFd, 5000) } == 1,
+            require(waitStreamReadEagain(targetFd) == 1,
                 "${lane}: the held lane never reached a real kernel EAGAIN")
             require(!ended.isOpen(), "${lane}: the held lane ended before its descendant was released")
             writeStdin(pipeline, 0x47) /* 'G' */
@@ -239,7 +239,7 @@ private func holdWindow(helper: String, control: String, lane: String): Unit {
             let targetFd = laneField(ends, lane)
             readMarker(target, lane)
             pending = Some(spawnScoped { awaitLaneEnd(target, ended) })
-            require(unsafe { ol_test_stream_wait_read_eagain(targetFd, 5000) } == 1,
+            require(waitStreamReadEagain(targetFd) == 1,
                 "${lane}: the held lane never reached a real kernel EAGAIN")
             /* The other lane's EOF is the direct child's own copies closing. */
             readExactEnd(other, ByteView.empty, lane)

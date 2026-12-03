@@ -130,7 +130,7 @@ class StreamProbeAdapter <: AttachedProvider {
                         spawn {
                             try {
                                 host.publish(admitted.admission,
-                                    Completion(IOErrorKind.Cancelled, transferred: 0), true)
+                                    Completion(IOErrorKind.Cancelled.statusCode, transferred: 0), true)
                             } finally {
                                 owner.unregisterStop()
                                 owner.publishFinished()
@@ -510,13 +510,13 @@ func streamAdmissionContext(clock: Clock): Unit {
             expectIO(IOErrorKind.Closed, 0, { => directWriter.write(ByteView.empty, options: IOOptions()); () })
         }.await()
         let late = StreamAdmissionBinding()
-        var bindKind: Int32 = 0
+        var bindKind: ?IOErrorKind = None
         try {
             engine.bindStream(late, streamCapabilities(CapabilitySet.StreamReadOperations))
         } catch (e: IOException) {
             bindKind = e.kind
         }
-        require(bindKind == IOErrorKind.Closed,
+        require(bindKind == Some(IOErrorKind.Closed),
             "SR-CONTEXT: a stopped engine refused a new binding for the wrong reason")
         require(late.attachCount == 0 && late.shutdownCount == 0,
             "SR-CONTEXT: a refused binding was attached or cleaned up as if admitted")

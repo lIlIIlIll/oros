@@ -12,13 +12,24 @@ func requireBytes(actual: Array<Byte>, expected: Array<Byte>, message: String): 
     for (i in 0..actual.size) { require(actual[i] == expected[i], message) }
 }
 
-func expectIO(kind: Int32, transferred: Int64, body: () -> Unit): Unit {
+func expectIO(kind: IOErrorKind, transferred: Int64, body: () -> Unit): Unit {
     try { body() } catch (e: IOException) {
         require(e.kind == kind && e.transferred == transferred,
             "expected kind ${kind}/${transferred}, got ${e.kind}/${e.transferred}")
         return
     }
     throw IllegalStateException("Expected I/O failure ${kind}")
+}
+
+private func rejectNegativeExceptionProgress(): Unit {
+    try {
+        IOException(IOErrorKind.Other, -1, nativeStatus: 5)
+        throw IllegalStateException("Native-status IOException accepted negative progress")
+    } catch (_: IllegalArgumentException) {}
+    try {
+        IOException(IOErrorKind.Other, "sentinel", transferred: -1)
+        throw IllegalStateException("Descriptive IOException accepted negative progress")
+    } catch (_: IllegalArgumentException) {}
 }
 
 /* Reading and writing, cursor independence, and zero-fill holes. */
@@ -111,7 +122,7 @@ class PrefixFailReader <: Reader {
     let size: Int64
     init(size: Int64) { this.size = size }
     public func read(destination: Array<Byte>): Int64 {
-        for (i in 0..size) { destination[i] = 0x41 }
+        for (i in 0..size) { destination[i] = Byte(0x41 + i) }
         throw IOException(IOErrorKind.Other, "injected", transferred: size)
     }
 }
@@ -121,12 +132,15 @@ class StuckWriter <: Writer {
 }
 
 class PrefixFailWriter <: Writer {
-    let accept: Int64
+    private let accept: Int64
+    private let sink = MemoryStream()
     init(accept: Int64) { this.accept = accept }
     public func write(source: ByteView): Int64 {
-        if (source.size <= accept) { return source.size }
-        throw IOException(IOErrorKind.Other, "injected", transferred: accept)
+        if (source.size <= accept) { return sink.write(source) }
+        let actual = sink.write(source.slice(0, accept))
+        throw IOException(IOErrorKind.Other, "injected", transferred: actual)
     }
+    func contents(): Array<Byte> { sink.toArray() }
 }
 class OneByteWriter <: Writer {
     private let stream = MemoryStream()
@@ -190,22 +204,27 @@ func tools(): Unit {
     requireBytes(backpressured.contents(), [0x61, 0x62, 0x63, 0x64, 0x65],
         "multi-block short writes changed the copied sequence")
 
-
+    let scratch = Array<Byte>(4, repeat: 0x58)
+    let accepting = PrefixFailWriter(1)
     try {
-        copy(buffer: Array<Byte>(4, repeat: 0), from: ShortReader(4), to: PrefixFailWriter(1))
-        throw IllegalStateException("copy should fail")
+        copy(buffer: scratch, from: BytesReader(ByteView("abcd")), to: accepting)
+        throw IllegalStateException("copy should fail after the accepted prefix")
     } catch (e: CopyException) {
-        require(e.readBytes == 4 && e.writtenBytes == 1 && e.pending.size == 3,
-            "copy must report unaccepted suffix: read=${e.readBytes} written=${e.writtenBytes} pending=${e.pending.size}")
+        require(e.readBytes == 4 && e.writtenBytes == 1 && e.transferred == 1, "copy write-failure progress")
+        requireBytes(accepting.contents(), [0x61], "the sink receives only the accepted prefix")
+        for (i in 0..scratch.size) { scratch[i] = 0x58 }
+        requireBytes(e.pending.toArray(), [0x62, 0x63, 0x64], "pending is an independent snapshot of bcd")
     }
 
-    /* A failing source that already produced a prefix keeps it in `pending`. */
+    let neverWritten = MemoryStream()
     try {
-        copy(buffer: Array<Byte>(4, repeat: 0), from: PrefixFailReader(3), to: MemoryStream())
-        throw IllegalStateException("copy should fail")
+        copy(buffer: scratch, from: PrefixFailReader(3), to: neverWritten)
+        throw IllegalStateException("copy should fail after the source prefix")
     } catch (e: CopyException) {
-        require(e.readBytes == 3 && e.writtenBytes == 0 && e.pending.size == 3,
-            "source prefix must be preserved: read=${e.readBytes} written=${e.writtenBytes} pending=${e.pending.size}")
+        require(e.readBytes == 3 && e.writtenBytes == 0 && e.transferred == 0 && neverWritten.length == 0,
+            "the failed read must not write its prefix")
+        for (i in 0..scratch.size) { scratch[i] = 0x58 }
+        requireBytes(e.pending.toArray(), [0x41, 0x42, 0x43], "pending preserves the exact source prefix")
     }
 }
 
@@ -268,6 +287,59 @@ func streamExtras(): Unit {
     require(taken.size == 5 && stream.length == 0 && stream.position == 0, "takeBytes resets the stream")
 }
 
+private class OneByteTextSource <: Reader {
+    private let source: BytesReader
+    var reads: Int64 = 0
+
+    init(bytes: ByteView) { source = BytesReader(bytes) }
+
+    public func read(destination: Array<Byte>): Int64 {
+        if (destination.size == 0) { return 0 }
+        reads++
+        source.read(destination.slice(0, 1))
+    }
+}
+
+private func textBoundaries(): Unit {
+    let oneByte = OneByteTextSource(ByteView([0xf0, 0x9f, 0x98, 0x80, 0x61, 0x00, 0x62]))
+    let split = Utf8Reader(BufferedReader(oneByte, capacity: 4))
+    require(split.readRune() == Some(Rune(0x1f600)) && oneByte.reads == 4,
+        "A four-byte rune did not survive four short source reads")
+    require(split.readRune() == Some(Rune(0x61)) && split.readRune() == Some(Rune(0x00)) &&
+        split.readRune() == Some(Rune(0x62)) && split.readRune() == None,
+        "An embedded NUL was not preserved as a rune between a and b")
+
+    for (limit in [Int64(0), Int64(1)]) {
+        let source = BytesReader(ByteView(",x"))
+        let reader = Utf8Reader(source)
+        require(reader.readUntil(Rune(0x2c), maxBytes: limit, includeDelimiter: false) == Some("") &&
+            source.position == 1 && reader.readRune() == Some(Rune(0x78)),
+            "An excluded leading delimiter must be consumed without using the result limit")
+    }
+    let keptSource = BytesReader(ByteView(",x"))
+    let kept = Utf8Reader(keptSource)
+    require(kept.readUntil(Rune(0x2c), maxBytes: 1) == Some(",") && keptSource.position == 1,
+        "An included leading delimiter must count toward the result limit")
+    let overSource = BytesReader(ByteView(",x"))
+    let over = Utf8Reader(overSource)
+    expectIO(IOErrorKind.LimitExceeded, 1, { => over.readUntil(Rune(0x2c), maxBytes: 0); () })
+    require(overSource.position == 1, "The zero-limit failure must consume only the included delimiter")
+
+    let empty = Utf8Reader(BytesReader(ByteView.empty))
+    require(empty.readUntil(Rune(0x2c), maxBytes: 0) == None && empty.readToEnd(maxBytes: 0) == "",
+        "Immediate EOF must not invent a delimiter result or raise a zero-limit failure")
+    let newline = Utf8Reader(BufferedReader(OneByteTextSource(ByteView("\r\n")), capacity: 4))
+    require(newline.readLine(maxBytes: 0) == Some("") && newline.readLine(maxBytes: 0) == None,
+        "Split CRLF at zero limit must yield one empty line rather than EOF or two lines")
+
+    let oneRune = Utf8Reader(BytesReader(ByteView([0xf0, 0x9f, 0x98, 0x80])))
+    expectIO(IOErrorKind.LimitExceeded, 4, { => oneRune.readToEnd(maxBytes: 0); () })
+    let partial = ByteQueue()
+    partial.write(ByteView([0xe4, 0xbd]))
+    let truncated = Utf8Reader(partial)
+    expectIO(IOErrorKind.InvalidData, 2, { => truncated.readToEnd(maxBytes: 0); () })
+}
+
 /* Strict UTF-8 decoding, line endings, limits, fault state and iterators. */
 func textLayer(): Unit {
     let bytes = BytesReader(ByteView("héllo\n你好\r\nlast"))
@@ -283,6 +355,32 @@ func textLayer(): Unit {
     let lone = Utf8Reader(BytesReader(ByteView("a\rb")))
     require(lone.readLine(maxBytes: 8) == Some("a"), "lone CR line")
     require(lone.readRune() == Some(Rune(0x62)), "character after lone CR")
+
+    let brokenAfterCr = BytesReader(ByteView([0x61, 0x0d, 0xff]))
+    let split = Utf8Reader(brokenAfterCr)
+    require(split.readLine(maxBytes: 8) == Some("a") && brokenAfterCr.position == 2,
+        "bare CR consumed or decoded a non-LF byte")
+    expectIO(IOErrorKind.InvalidData, 1, { => split.readRune(); () })
+
+    let damaged = Utf8Reader(BytesReader(ByteView([0x61, 0xff])))
+    var first: Option<IOException> = None
+    try { damaged.readLine(maxBytes: 8); () } catch (error: IOException) {
+        require(error.kind == IOErrorKind.InvalidData && error.transferred == 2, "text loss hid prior progress")
+        first = Some(error)
+    }
+    require(first.isSome(), "invalid UTF-8 was accepted")
+    try { damaged.readRune(); throw IllegalStateException("Faulted text reader resumed") }
+    catch (error: IOException) {
+        require(error.kind == IOErrorKind.Faulted && error.transferred == 0 && error.causes.size == 1 &&
+            refEq(error.causes[0], first.getOrThrow()), "Faulted discarded the first cause")
+    }
+
+    let limitedSource = BytesReader(ByteView("a"))
+    let boundedText = Utf8Reader(BufferedReader(limitedSource))
+    try { boundedText.readToEnd(maxBytes: Int64(UInt32.Max) + 1); throw IllegalStateException("oversized text limit accepted") }
+    catch (_: IllegalArgumentException) {}
+    require(limitedSource.position == 0 && boundedText.readRune() == Some(Rune(0x61)),
+        "string limit failure consumed input or faulted the reader")
 
     let delimited = Utf8Reader(BytesReader(ByteView("k=v;rest")))
     require(delimited.readUntil(Rune(0x3b), maxBytes: 8) == Some("k=v;"), "delimiter kept")
@@ -313,6 +411,26 @@ func textLayer(): Unit {
     require(count == 2, "lines iterator must not invent a trailing empty line")
 }
 
+private class TextFailureSink <: Writer & Flusher & Resource {
+    let newlineFailure = IOException(IOErrorKind.Other, 0)
+    let flushFailure = IOException(IOErrorKind.Other, 5)
+    let programFailure = IllegalStateException("flush sentinel")
+    var failFlush = false
+    var failProgram = false
+    var closes: Int64 = 0
+
+    public func write(source: ByteView): Int64 {
+        if (source.size == 1 && source[0] == 0x0a) { throw newlineFailure }
+        source.size
+    }
+    public func flush(): Unit {
+        if (failProgram) { throw programFailure }
+        if (failFlush) { throw flushFailure }
+    }
+    public func isClosed(): Bool { closes != 0 }
+    public func close(): Unit { closes++ }
+}
+
 /* UTF-8 writing keeps no buffer and reports progress. */
 func textWriter(): Unit {
     let sink = MemoryStream()
@@ -326,6 +444,29 @@ func textWriter(): Unit {
     sink.readAt(0, all)
     requireBytes(all, [0x68, 0xc3, 0xa9, 0xe4, 0xbd, 0xa0, 0x21, 0x0a], "UTF-8 writer bytes")
     writer.close()
+
+    let sinkWithFailure = TextFailureSink()
+    let lineWriter = Utf8Writer(sinkWithFailure)
+    expectIO(IOErrorKind.Other, 2, { => lineWriter.writeLine("é") })
+    expectIO(IOErrorKind.Faulted, 0, { => lineWriter.write("x") })
+
+    sinkWithFailure.failFlush = true
+    let flushWriter = Utf8Writer(sinkWithFailure)
+    try { flushWriter.flush(); throw IllegalStateException("flush sentinel was lost") }
+    catch (error: IOException) {
+        require(error.kind == IOErrorKind.Other && error.transferred == 0 && error.causes.size == 1 &&
+            refEq(error.causes[0], sinkWithFailure.flushFailure), "flush confused layer progress")
+    }
+    expectIO(IOErrorKind.Faulted, 0, { => flushWriter.write("x") })
+
+    sinkWithFailure.failProgram = true
+    let ownedWriter = Utf8Writer(sinkWithFailure, leaveOpen: false)
+    try { ownedWriter.close(); throw IllegalArgumentException("close sentinel was lost") }
+    catch (error: IllegalStateException) {
+        require(refEq(error, sinkWithFailure.programFailure), "close rewrote its first program error")
+    }
+    ownedWriter.close()
+    require(ownedWriter.isClosed() && sinkWithFailure.closes == 1, "throwing flush skipped or repeated release")
 }
 
 main(args: Array<String>): Int64 {
@@ -337,6 +478,8 @@ main(args: Array<String>): Int64 {
         return 2
     }
 
+    checkTypedErrors()
+    rejectNegativeExceptionProgress()
     storagePeekLifetime()
     memoryStream()
     holes()
@@ -345,6 +488,7 @@ main(args: Array<String>): Int64 {
     streamExtras()
     tools()
     textLayer()
+    textBoundaries()
     textWriter()
     println("PASS sync")
     0

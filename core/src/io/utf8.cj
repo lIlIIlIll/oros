@@ -2,35 +2,17 @@ package oros.io
 
 import oros.bytes.{ByteBuffer, ByteView}
 
-/* Anything that can be read by a text layer. */
-public interface ByteSource <: BufferedRead {}
-
-/* Narrow views used by the iterators so they need no reified type argument. */
-public interface RuneTaker {
-    func readRune(): Option<Rune>
-}
-
-public interface LineTaker {
-    func line(maxBytes: Int64): Option<String>
-}
-
-/*
- * Strict UTF-8 decoding over a `ByteSource`. It adds no second buffer: the
- * source provides `peek`/`consume`, and at most four bytes of one code point are
- * held here while decoding. `BytesReader`, `MemoryStream` and `ByteQueue`
- * satisfy the source interface, so they can be wrapped directly.
- *
- * Malformed or truncated input is InvalidData, never U+FFFD. NUL is an ordinary
- * character, and a BOM is preserved as U+FEFF.
- */
-public class Utf8Reader <: Resource & RuneTaker & LineTaker {
-    private let input: ByteSource
+/* Strict UTF-8 over BufferedRead; keep at most one rune in scratch. */
+public class Utf8Reader <: Resource {
+    private let input: BufferedRead
     private let leaveOpen: Bool
     private var closed = false
-    private var faulted = false
-    private var pending: Option<Array<Byte>> = None
+    private var failure: Option<IOException> = None
+    private let scratch = Array<Byte>(4, repeat: 0)
+    private var width: Int64 = 0
+    private var taken: Int64 = 0
 
-    public init(input: ByteSource, leaveOpen!: Bool = true) {
+    public init(input: BufferedRead, leaveOpen!: Bool = true) {
         this.input = input
         this.leaveOpen = leaveOpen
     }
@@ -50,183 +32,150 @@ public class Utf8Reader <: Resource & RuneTaker & LineTaker {
         }
     }
 
-    /* One code point and the exact bytes it came from; None only at EOF. */
-    private func readUnit(): Option<(Rune, Array<Byte>)> {
+    private func readText<T>(body: () -> T): T {
         if (closed) { throw IOException(IOErrorKind.Closed, "Text reader is closed") }
-        if (faulted) { throw IOException(IOErrorKind.Faulted, "Text reader already failed") }
+        if (let Some(error) <- failure) {
+            throw IOException(IOErrorKind.Faulted, 0, causes: [error])
+        }
+        taken = 0
+        try { body() }
+        catch (error: IOException) {
+            failure = Some(error)
+            throw error
+        }
+    }
+
+    private func take(): Option<Byte> {
+        let byte = try { input.readByte() } catch (error: IOException) {
+            throw IOException(error.kind, taken + error.transferred, nativeStatus: error.nativeStatus, causes: [error])
+        }
+        if (byte.isSome()) { taken++ }
+        byte
+    }
+
+    private func readUnit(): Option<Rune> {
         let first = match (take()) {
             case Some(byte) => byte
             case None => return None
         }
-        let bytes = ByteBuffer()
-        bytes.append(first)
-        let width = if (first < 0x80) { 1 } else if (first >= 0xc2 && first <= 0xdf) { 2 } else
-            if (first >= 0xe0 && first <= 0xef) { 3 } else if (first >= 0xf0 && first <= 0xf4) { 4 } else { 0 }
+        width = utf8LeadWidth(first)
         if (width == 0) {
-            faulted = true
-            throw IOException(IOErrorKind.InvalidData, "Invalid UTF-8 lead byte", transferred: 1)
+            throw IOException(IOErrorKind.InvalidData, "Invalid UTF-8 lead byte", transferred: taken)
         }
-        var second: Byte = 0
+        scratch[0] = first
         for (index in 1..width) {
             let next = match (take()) {
                 case Some(byte) => byte
-                case None =>
-                    faulted = true
-                    throw IOException(IOErrorKind.InvalidData, "Truncated UTF-8 sequence", transferred: index)
+                case None => throw IOException(IOErrorKind.InvalidData, "Truncated UTF-8 sequence", transferred: taken)
             }
-            if (!validContinuation(first, index, next)) {
-                faulted = true
-                throw IOException(IOErrorKind.InvalidData, "Invalid UTF-8 continuation", transferred: index + 1)
+            if (!isValidContinuation(first, index, next)) {
+                throw IOException(IOErrorKind.InvalidData, "Invalid UTF-8 continuation", transferred: taken)
             }
-            if (index == 1) { second = next }
-            bytes.append(next)
+            scratch[index] = next
         }
         let code: UInt32 = match (width) {
             case 1 => UInt32(first)
-            case 2 => (UInt32(first & 0x1f) << 6) | UInt32(second & 0x3f)
-            case 3 =>
-                let b = bytes.view()
-                (UInt32(first & 0x0f) << 12) | (UInt32(b[1] & 0x3f) << 6) | UInt32(b[2] & 0x3f)
-            case _ =>
-                let b = bytes.view()
-                (UInt32(first & 0x07) << 18) | (UInt32(b[1] & 0x3f) << 12) | (UInt32(b[2] & 0x3f) << 6) |
-                    UInt32(b[3] & 0x3f)
+            case 2 => (UInt32(first & 0x1f) << 6) | UInt32(scratch[1] & 0x3f)
+            case 3 => (UInt32(first & 0x0f) << 12) | (UInt32(scratch[1] & 0x3f) << 6) | UInt32(scratch[2] & 0x3f)
+            case _ => (UInt32(first & 0x07) << 18) | (UInt32(scratch[1] & 0x3f) << 12) |
+                (UInt32(scratch[2] & 0x3f) << 6) | UInt32(scratch[3] & 0x3f)
         }
-        Some((Rune(code), bytes.toArray()))
+        Some(Rune(code))
     }
 
-    /* Strict continuation ranges also exclude overlongs, surrogates and >U+10FFFF. */
-    private func validContinuation(lead: Byte, index: Int64, byte: Byte): Bool {
-        if (index == 1) {
-            if (lead == 0xe0) { return byte >= 0xa0 && byte <= 0xbf }
-            if (lead == 0xed) { return byte >= 0x80 && byte <= 0x9f }
-            if (lead == 0xf0) { return byte >= 0x90 && byte <= 0xbf }
-            if (lead == 0xf4) { return byte >= 0x80 && byte <= 0x8f }
-        }
-        byte >= 0x80 && byte <= 0xbf
-    }
-
-    /* Consumes one byte, honouring a unit held back by the line reader. */
-    private func take(): Option<Byte> {
-        if (let Some(held) <- pending) {
-            let remaining = if (held.size > 1) { held[1..] } else { Array<Byte>() }
-            pending = if (remaining.size > 0) { Some(remaining) } else { None }
-            return Some(held[0])
-        }
-        input.readByte()
-    }
-
-    private func unread(bytes: Array<Byte>): Unit { pending = Some(bytes) }
-
-    public func readRune(): Option<Rune> {
-        match (readUnit()) {
-            case Some((rune, _)) => Some(rune)
-            case None => None
+    private func skipOptionalLineFeed(): Unit {
+        try {
+            let following = input.peek()
+            if (following.size > 0 && following[0] == 0x0a) {
+                input.consume(1)
+                taken++
+            }
+        } catch (error: IOException) {
+            throw IOException(error.kind, taken, nativeStatus: error.nativeStatus, causes: [error])
         }
     }
+
+    public func readRune(): Option<Rune> { readText({ => readUnit() }) }
 
     /* LF, CRLF and a lone CR all end one line; the terminator is removed once. */
-    public func readLine(maxBytes!: Int64): Option<String> { line(maxBytes) }
+    public func readLine(maxBytes!: Int64): Option<String> {
+        requireTextLimit(maxBytes)
+        readText({ => lineBody(maxBytes) })
+    }
 
-    public func line(maxBytes: Int64): Option<String> {
-        checkLimit(maxBytes)
+    private func lineBody(maxBytes: Int64): Option<String> {
         let out = ByteBuffer()
-        var any = false
         while (true) {
-            let unit = match (readUnit()) {
+            let rune = match (readUnit()) {
                 case Some(value) => value
-                case None => return if (any) { Some(textOf(out)) } else { None }
+                case None => return if (out.length != 0) { Some(textOf(out)) } else { None }
             }
-            let (rune, bytes) = unit
-            any = true
             if (rune == Rune(0x0a)) { return Some(textOf(out)) }
             if (rune == Rune(0x0d)) {
-                /* Only a following LF is consumed; anything else stays readable. */
-                if (let Some(next) <- readUnit()) {
-                    let (following, followingBytes) = next
-                    if (UInt32(following) == 0x0a) {
-                        return Some(textOf(out))
-                    }
-                    unread(followingBytes)
-                }
+                skipOptionalLineFeed()
                 return Some(textOf(out))
             }
-            if (out.length + bytes.size > maxBytes) {
-                faulted = true
-                throw IOException(IOErrorKind.LimitExceeded, "Line exceeds the requested limit",
-                    transferred: out.length + bytes.size)
-            }
-            out.append(ByteView(bytes))
+            appendWithin(out, maxBytes, "Line exceeds the requested limit")
         }
         None
     }
 
     public func readUntil(delimiter: Rune, maxBytes!: Int64, includeDelimiter!: Bool = true): Option<String> {
-        checkLimit(maxBytes)
+        requireTextLimit(maxBytes)
+        readText({ => untilBody(delimiter, maxBytes, includeDelimiter) })
+    }
+
+    private func untilBody(delimiter: Rune, maxBytes: Int64, includeDelimiter: Bool): Option<String> {
         let out = ByteBuffer()
-        var any = false
         while (true) {
-            let unit = match (readUnit()) {
+            let rune = match (readUnit()) {
                 case Some(value) => value
-                case None => return if (any) { Some(textOf(out)) } else { None }
+                case None => return if (out.length != 0) { Some(textOf(out)) } else { None }
             }
-            let (rune, bytes) = unit
-            any = true
-            if (rune == delimiter) {
-                if (includeDelimiter && out.length + bytes.size > maxBytes) {
-                    faulted = true
-                    throw IOException(IOErrorKind.LimitExceeded, "Delimited text exceeds the requested limit",
-                        transferred: out.length + bytes.size)
-                }
-                if (includeDelimiter) { out.append(ByteView(bytes)) }
-                return Some(textOf(out))
+            if (rune != delimiter || includeDelimiter) {
+                appendWithin(out, maxBytes, "Delimited text exceeds the requested limit")
             }
-            if (out.length + bytes.size > maxBytes) {
-                faulted = true
-                throw IOException(IOErrorKind.LimitExceeded, "Delimited text exceeds the requested limit",
-                    transferred: out.length + bytes.size)
-            }
-            out.append(ByteView(bytes))
+            if (rune == delimiter) { return Some(textOf(out)) }
         }
         None
     }
 
     /* Invalid data is reported before the limit, so corruption is not masked. */
     public func readToEnd(maxBytes!: Int64): String {
-        checkLimit(maxBytes)
+        requireTextLimit(maxBytes)
+        readText({ => endBody(maxBytes) })
+    }
+
+    private func endBody(maxBytes: Int64): String {
         let out = ByteBuffer()
-        while (true) {
-            let unit = match (readUnit()) {
-                case Some(value) => value
-                case None => break
-            }
-            let (_, bytes) = unit
-            if (out.length + bytes.size > maxBytes) {
-                faulted = true
-                throw IOException(IOErrorKind.LimitExceeded, "Text exceeds the requested limit",
-                    transferred: out.length + bytes.size)
-            }
-            out.append(ByteView(bytes))
+        while (readUnit().isSome()) {
+            appendWithin(out, maxBytes, "Text exceeds the requested limit")
         }
         textOf(out)
     }
 
-        public func runes(): Iterator<Rune> { RuneIterator(this) }
-
-    public func lines(maxBytes!: Int64): Iterator<String> { LineIterator(this, maxBytes) }
-    /* Negative limits are argument errors and must not fault the reader. */
-    private func checkLimit(maxBytes: Int64): Unit {
-        if (maxBytes < 0) { throw IllegalArgumentException("Negative text limit") }
+    private func appendWithin(out: ByteBuffer, maxBytes: Int64, message: String): Unit {
+        if (width > maxBytes - out.length) {
+            throw IOException(IOErrorKind.LimitExceeded, message, transferred: taken)
+        }
+        out.append(ByteView(scratch).slice(0, width))
     }
 
-    private func textOf(bytes: ByteBuffer): String { String.fromUtf8(bytes.toArray()) }
+    public func runes(): Iterator<Rune> { RuneIterator(this) }
+
+    public func lines(maxBytes!: Int64): Iterator<String> {
+        requireTextLimit(maxBytes)
+        LineIterator(this, maxBytes)
+    }
+
+    private func textOf(bytes: ByteBuffer): String { String.fromUtf8(bytes.takeArray()) }
 }
 
 class RuneIterator <: Iterator<Rune> {
-    private let reader: RuneTaker
+    private let reader: Utf8Reader
     private var finished = false
 
-    init(reader: RuneTaker) { this.reader = reader }
+    init(reader: Utf8Reader) { this.reader = reader }
 
     public func next(): Option<Rune> {
         if (finished) { return None }
@@ -238,18 +187,18 @@ class RuneIterator <: Iterator<Rune> {
 }
 
 class LineIterator <: Iterator<String> {
-    private let owner: LineTaker
+    private let owner: Utf8Reader
     private let maxBytes: Int64
     private var finished = false
 
-    init(owner: LineTaker, maxBytes: Int64) {
+    init(owner: Utf8Reader, maxBytes: Int64) {
         this.owner = owner
         this.maxBytes = maxBytes
     }
 
     public func next(): Option<String> {
         if (finished) { return None }
-        match (owner.line(maxBytes)) {
+        match (owner.readLine(maxBytes: maxBytes)) {
             case Some(text) => Some(text)
             case None => finished = true; None
         }

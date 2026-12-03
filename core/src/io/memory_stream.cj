@@ -11,7 +11,7 @@ import oros.bytes.ByteView
  * hole, and truncating never re-exposes bytes that were dropped.
  */
 public class MemoryStream <: Reader & Writer & ByteWriter & Seekable & Sized & Resizable & Flusher
-    & ReaderAt & WriterAt & BufferedRead & ByteSource {
+    & ReaderAt & WriterAt & BufferedRead {
     private var bytes: Array<Byte>
     private var used: Int64 = 0
     private var cursor: Int64 = 0
@@ -48,12 +48,22 @@ public class MemoryStream <: Reader & Writer & ByteWriter & Seekable & Sized & R
 
     /* Transfers content and resets the stream, keeping no reference to it. */
     public func takeBytes(): Array<Byte> {
-        let content = if (used == bytes.size) { bytes } else { toArray() }
-        bytes = Array<Byte>(0, repeat: 0)
+        let empty = Array<Byte>()
+        let content = if (used == 0) {
+            empty
+        } else if (used == bytes.size) {
+            bytes
+        } else {
+            bytes.slice(0, used)
+        }
+        bytes = empty
         used = 0
         cursor = 0
         content
     }
+
+    @When[test]
+    func takeBytesBackingForTest(): Array<Byte> { bytes }
 
     public func clone(): MemoryStream {
         let copy = MemoryStream(capacity: used)
@@ -99,9 +109,9 @@ public class MemoryStream <: Reader & Writer & ByteWriter & Seekable & Sized & R
 
     public func readByte(): Option<Byte> {
         if (cursor >= used) { return None }
-        let value = bytes[cursor]
+        let value = ByteView(bytes).byteAt(cursor)
         cursor++
-        Some(value)
+        value
     }
 
     public func read(destination: Array<Byte>): Int64 {

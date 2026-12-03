@@ -1,0 +1,2 @@
+id	assertion	evidence	verdict	scope
+P3-LINK-PURE-COMBINED	迁移后实际 loader 选择归档 liboros.so，HTTP 消费端返回 status=200，核对逐字节正文、长度、EOF 和剩余 NEXT；另核同门 ELF DT_NEEDED	—	not-run	明确是纯包 combined 的同一重定位实体，不计作 TCP 栈或 TLS。

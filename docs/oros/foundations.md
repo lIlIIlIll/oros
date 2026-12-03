@@ -29,6 +29,7 @@ public init(data: Array<Byte>)
 public init(text: String)
 public prop size: Int64
 public operator func [](index: Int64): Byte
+public func byteAt(index: Int64): Option<Byte>
 public func slice(start: Int64, length: Int64): ByteView
 public func copyTo(destination: Array<Byte>, destinationOffset!: Int64 = 0): Unit
 public func toArray(): Array<Byte>
@@ -116,6 +117,10 @@ let view = ByteView("你好")
 **异常与副作用** 越界或负值抛 `IndexOutOfBoundsException`。允许区间判定使用减法形式，避免“起点加长度”溢出后放行。
 
 **成本** O(1)，一次内存读。
+
+#### `byteAt(index: Int64): Option<Byte>`
+
+按同样的视图相对坐标读取；合法下标返回 `Some(byte)`（包括 `Some(0)`），负值或越界返回 `None`，不抛下标异常。它不推进位置、不复制视图；O(1)，不分配。
 
 ### 2.6 `slice(start: Int64, length: Int64): ByteView`
 

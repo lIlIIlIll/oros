@@ -73,17 +73,17 @@ public class ScriptedRetirementException <: Exception {
  */
 class ScriptedRetirementAuthority <: RequestAuthority {
     private let gate = Monitor()
-    private var latched: Int32 = 0
+    private var latched: ?IOErrorKind = None
 
-    public func install(initialStop: Int32): Unit {
+    public func install(initialStop: Option<IOErrorKind>): Unit {
         synchronized(gate) {
-            if (latched == 0) { latched = initialStop }
+            if (latched.isNone()) { latched = initialStop }
         }
     }
 
-    public func offerStop(kind: Int32): Bool {
+    public func offerStop(kind: IOErrorKind): Bool {
         synchronized(gate) {
-            if (latched != 0) { return false }
+            if (latched.isSome()) { return false }
             latched = kind
             true
         }
@@ -117,6 +117,8 @@ public class ScriptedRetirementBinding <: ProviderBinding {
     private let gate = Monitor()
     private let prefix: Array<Byte>
     private var authorityValue: Option<ScriptedRetirementAuthority> = None
+    @When[test]
+    private var nextAttachFailure: Option<Error> = None
     private var stageValue = RetirementStage.Ready
     private var observedStopValue: Option<StopState> = None
     private var stopNotificationsValue: Int64 = 0
@@ -245,16 +247,33 @@ public class ScriptedRetirementBinding <: ProviderBinding {
         if (let Some(action) <- barrier) { action() }
     }
 
+    @When[test]
+    func failNextAdapterAllocationForTest(failure: Error): Unit {
+        synchronized(gate) { nextAttachFailure = Some(failure) }
+    }
+
+    @When[test]
+    private func createAdapter(host: ProviderHost): ScriptedRetirementAdapter {
+        if (let Some(error) <- nextAttachFailure) { nextAttachFailure = None; throw error }
+        ScriptedRetirementAdapter(host, this)
+    }
+
+    @When[!test]
+    private func createAdapter(host: ProviderHost): ScriptedRetirementAdapter {
+        ScriptedRetirementAdapter(host, this)
+    }
+
     public func attach(host: ProviderHost): AttachedProvider {
         synchronized(gate) {
             if (stageValue != RetirementStage.Ready || hostValue.isSome()) {
                 throw ScriptedRetirementException("A scripted binding attaches once")
             }
+            let adapter = createAdapter(host)
             hostValue = Some(host)
             stageValue = RetirementStage.Attached
             gate.notifyAll()
+            adapter
         }
-        ScriptedRetirementAdapter(host, this)
     }
 
     /*
@@ -269,8 +288,8 @@ public class ScriptedRetirementBinding <: ProviderBinding {
             if (observedStopValue.isNone()) {
                 observedStopValue = Some(state)
                 stopKindValue = match (state.kind) {
-                    case Some(kind) => kind
-                    case None => IOErrorKind.Cancelled
+                    case Some(kind) => kind.statusCode
+                    case None => IOErrorKind.Cancelled.statusCode
                 }
             }
             /*
@@ -304,6 +323,7 @@ public class ScriptedRetirementBinding <: ProviderBinding {
                 destinationValue = Some(destination)
                 capacityValue = capacity
                 stageValue = RetirementStage.Delegating
+                gate.notifyAll()
             }
         }
         if (!claimed) {
@@ -557,7 +577,7 @@ public class ScriptedRetirementBinding <: ProviderBinding {
      * stop that already won remains the published result.
      */
     private func settleExhausted(host: ProviderHost, admission: Admission): Unit {
-        var candidate = Completion(IOErrorKind.Other, transferred: 0)
+        var candidate = Completion(IOErrorKind.Other.statusCode, transferred: 0)
         /* A seam failure becomes the candidate; it never escapes `invoke`. */
         var seamFailure: Option<Exception> = None
         var seamProgramFailure: Option<Error> = None
@@ -592,7 +612,7 @@ public class ScriptedRetirementBinding <: ProviderBinding {
      */
     func refuseUnscripted(host: ProviderHost, admission: Admission): Unit {
         let chosen = host.decideBeforeDelegation(admission,
-            Completion(IOErrorKind.Other, transferred: 0))
+            Completion(IOErrorKind.Other.statusCode, transferred: 0))
         host.publish(admission, chosen, true)
     }
 

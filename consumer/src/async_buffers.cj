@@ -34,11 +34,11 @@ func asyncBuffers(): Unit {
  */
 class FakeDirectSource <: DirectReader {
     private let prefix: Array<Byte>
-    private let kind: Int32
+    private let kind: ?IOErrorKind
     private let transferred: Int64
     private var calls: Int64 = 0
 
-    init(prefix: Array<Byte>, kind!: Int32 = 0, transferred!: Int64 = 0) {
+    init(prefix: Array<Byte>, kind!: ?IOErrorKind = None, transferred!: Int64 = 0) {
         this.prefix = prefix
         this.kind = kind
         this.transferred = transferred
@@ -52,7 +52,7 @@ class FakeDirectSource <: DirectReader {
         if (calls > 1 || destination.size == 0) { return 0 }
         let count = if (destination.size < prefix.size) { destination.size } else { prefix.size }
         ByteView(prefix).slice(0, count).copyTo(destination)
-        if (kind != 0) { throw IOException(kind, transferred) }
+        if (let Some(failure) <- kind) { throw IOException(failure, transferred) }
         count
     }
 }

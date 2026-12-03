@@ -1,6 +1,6 @@
 # 独立消费原型
 
-这些项目演示当前工程的公开接入面，不是正式 `oros.*` 发布包。已验证配置为 Linux x86_64、Cangjie Daily `1.3.0-alpha.20261126001016`（cjnative）；清单里的 `cjc-version` 不是最低 SDK 承诺。先加载这套 SDK 环境，再从仓库根目录执行命令。验证另需 Bash、C17 编译器、GNU binutils、GNU `timeout` 和 Python 3。
+这些项目演示当前工程的公开接入面，不是正式 `oros.*` 发布包。历史已验证配置为 Linux x86_64、Cangjie Daily `1.3.0-alpha.20261126001016`（cjnative）；整改候选状态见[独立交付审查](../docs/oros/delivery-audit.md)。清单里的 `cjc-version` 不是最低 SDK 承诺。先加载这套 SDK 环境，再从仓库根目录执行命令。验证另需 Bash、C17 编译器、GNU binutils、GNU `timeout` 和 Python 3。
 
 ```bash
 mkdir -p -m 700 "$HOME/.cache/agent-tmp"
@@ -10,11 +10,15 @@ bash validate_packaging.sh "$work/evidence"
 
 脚本逐个运行消费程序，并保存源码清单、构建日志、符号、动态依赖和制品摘要。Linux 消费项目另验证漏装原生归档会以预期原因拒绝构建。故障注入与 Native I/O 资格见 [`validate.sh`](../validate.sh)。
 
+公开 API 和源码／combined 选配见[交付使用手册](../docs/oros/api.md)。[流式编码](encoding_stream/src/main.cj)与[流式 JSON](json_stream/src/main.cj)分别以短读、短写和失败前缀验证；JSON 的 `Reader`／`Writer` 入口处理一份完整文档，使用 `Value` 树及结构限额。两个示例是静态独立消费入口；纯库 combined 的具名验证范围见[支持表](../SUPPORT.md#5-制品资格记录p0-03)。
+
 ## 只使用 `oros.bytes.ByteView`
 
 [字节视图示例](bytes/src/main.cj)只依赖 `core/` 中的 `oros` 模块。用 `import oros.bytes.ByteView` 导入；原型的 `oros_io.ByteView` 已迁移到 `oros.bytes`，不保留别名；`oros_io` 包本身也已迁为 `oros.io`。
 
 `ByteView(data)` 保留数组的共享只读区间；修改原数组会反映到视图。`ByteView(text)` 查看字符串已有的 UTF-8 字节。`size`、索引和 `slice(start, length)` 均以字节为单位，范围超出抛 `IndexOutOfBoundsException`。`copyTo(destination, destinationOffset: n)` 允许重叠；`toArray()` 创建独立快照。视图本身不保护底层数组免受并发写入。精确定义见 [Foundation §2](../docs/oros/foundations.md#2-byteview)。
+
+`ByteBuffer.toArray()` 创建独立快照；不再需要缓冲内容时，`takeArray()` 返回当前有效区间，不复制底层字节，并将缓冲置空。返回值可能保留大于区间的底层数组；以前的视图不提供隔离快照。
 
 ```bash
 (cd examples/bytes && cjpm build --target-dir "$work/bytes")
@@ -24,6 +28,8 @@ bash validate_packaging.sh "$work/evidence"
 ## 只使用 `oros.time`
 
 [时钟示例](time/src/main.cj)用 `ClockDomain` 建立独立单调域，验证跨域比较、相减与 `SystemClock` 调度都按参数错误拒绝，同域 Duration 运算保持域，手动 `Clock` 同时驱动 `now()` 与到期唤醒。精确定义见 [Foundation §5](../docs/oros/foundations.md#5-monotonicinstant)，接口取舍见 [D-009](../DECISIONS.md#d-009时钟域身份用引用令牌取消挂在唤醒凭据上)。
+
+向 `ProviderEngine(limits, clock)` 注入时钟时，构造函数会读取一次 `clock.now().domain`，此时尚未接管任何绑定。`FileViews`／`StreamViews` 的 `close(options:)` 使用这个域校验 deadline：外域是同步参数错误，资源保持原状。同域 deadline 的读钟或登记失败不撤销关闭；Async 在原操作上报告原异常，Direct 在释放后抛出它。用 `abort()` 放弃排空不需要读取当前时间。
 
 ```bash
 (cd examples/time && cjpm build --target-dir "$work/time")
@@ -54,6 +60,8 @@ bash validate_packaging.sh "$work/evidence"
 
 [工具示例](tools/src/main.cj)只依赖纯库。`oros.binary` 提供显式字节序的定宽读写、规范 LEB128 varint、位域和有界游标；`oros.text.fmt` 的宽度按码点计、溢出报错而不截断；`oros.text.parse` 返回值与精确偏移，并区分空输入、非法数字、溢出与精度不足；`oros.iter` 的 `take` 不抽取超出需求的元素；`oros.algorithm` 的排序稳定且不改写输入；`oros.env` 的 `Environment` 是值而不是进程全局。
 
+[`oros.cli` 子命令示例](tools/src/cli_extension.cj)：分支用 `Command.subcommand` 组织，选项与位置参数声明在叶节点。`parse(root, argv)` 返回 `commandPath()` 和带类型的取值；`complete(root, completeTokens, prefix: "...", maxCandidates: n)` 返回原始参数候选，不执行 shell，也不把补全建议作为有效值白名单。`usage(program, command)` 从显式 `Command` 声明生成用法文本，不使用派生宏。
+
 ```bash
 (cd examples/tools && cjpm build --target-dir "$work/tools")
 "$work/tools/release/bin/main"
@@ -61,7 +69,7 @@ bash validate_packaging.sh "$work/evidence"
 
 ## 固定容量内存管道
 
-[管道示例](pipe/src/main.cj)只用 `oros.io` 与 `oros.testing`。`pipeAsync(capacity)`／`pipeDirect(capacity)` 返回共享同一状态的一对端点；容量精确，写满后必须等读者腾出空间，同方向第二个在途请求同步 `Busy(0)`。读用 `read`／`peek`／`readByte`，消费用 `consume`；`shutdownWrite` 让读者排空后得到 EOF，`abort` 让待决与后续读得到 `BrokenPipe`。断言覆盖部分空闲只接受空闲量、环尾回绕不短读、已发布 `peek` 在异常终结后仍保有内容、读端放弃令等待写 `BrokenPipe`、作用域取消令阻塞读退役。语义见 [异步接口 §7](../docs/oros-io/async/interfaces.md#7-固定容量管道)。
+[管道示例](pipe/src/main.cj)只用 `oros.io` 与 `oros.testing`。`pipeAsync(capacity)`／`pipeDirect(capacity)` 返回共享同一状态的一对端点；容量精确，写满后必须等读者腾出空间，同方向已有请求时，Async 返回已完成的操作，由 `await()` 报 `Busy(0)`；Direct 在调用内抛出同一错误。读用 `read`／`peek`／`readByte`，消费用 `consume`；`shutdownWrite` 让读者排空后得到 EOF，`abort` 让待决与后续读得到 `BrokenPipe`。断言覆盖部分空闲只接受空闲量、环尾回绕不短读、已发布 `peek` 在异常终结后仍保有内容、读端放弃令等待写 `BrokenPipe`、所有者正常返回或抛出时，作用域取消并退役已接纳的阻塞读，保留原返回值或异常。语义见 [异步接口 §7](../docs/oros-io/async/interfaces.md#7-固定容量管道)。
 
 ```bash
 (cd examples/pipe && cjpm build --target-dir "$work/pipe")
@@ -81,6 +89,8 @@ bash validate_packaging.sh "$work/evidence"
 
 [纯 I/O 示例](pure_io/src/main.cj)把 `ByteView` 的区间交给 `BufferedWriter`，用闭包实现内存 sink，检查实际输出和关闭次数。它只依赖纯库，不编译或链接 Linux provider。
 
+`Utf8Reader` 接受任何同步 `BufferedRead`，包括 `BufferedReader`。使用 `readLine(maxBytes:)`，无需声明额外的 `ByteSource`、`RuneTaker` 或 `LineTaker`。单独的 CR 不消费其后的非 LF 字节。`copy(from, to)` 使用 8192 字节工作区；已有缓冲用 `copy(buffer:, from:, to:)`。`remaining(reader)` 查询可定位且有长度的读者，不移动游标。
+
 ```bash
 (cd examples/pure_io && cjpm build --target-dir "$work/pure")
 "$work/pure/release/bin/main"
@@ -98,6 +108,8 @@ printf 'AAAAAAA' > "$work/file"
 ```
 
 成功时输出 `PASS linux-mixed` 和 `PASS linux-file`。
+
+`LinuxEngine.openExisting` 拒绝含 NUL 的路径；系统打开失败为 `IOException(Other, transferred: 0)`，`nativeStatus` 保留 Linux errno。`LinuxEngine.shutdown()` 先关闭绑定再停止驱动，不接受 `owner:` 参数。归档与该版本的 `ol_native.h`、托管库应配套重建。
 
 `OROS_NATIVE_DIR` 必须指向包含 `liboros_linux_native.a` 的目录。`linux/build_native.sh` 构建生产对象，不定义 `OL_TEST_PROBES`，也不链接消费夹具或 syscall 替换。`validate_packaging.sh` 核对归档成员、最终 ELF 和外部不可见的测试接口。测试专用归档由 `validate.sh` 单独构建；二者不可互换。
 

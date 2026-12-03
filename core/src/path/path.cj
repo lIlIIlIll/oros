@@ -111,22 +111,14 @@ public struct Path <: Equatable<Path> & Hashable & ToString {
             }
             start = stop + 1
         }
-        if (absolute) {
-            if (parts.isEmpty()) { return Path("/") }
-            var out = "/"
-            for (i in 0..parts.size) {
-                if (i > 0) { out += "/" }
-                out += parts[i]
-            }
-            return Path(out)
-        }
-        if (parts.isEmpty()) { return Path(".") }
-        var out = ""
+        if (parts.isEmpty()) { return Path(if (absolute) { "/" } else { "." }) }
+        let out = StringBuilder()
+        if (absolute) { out.append("/") }
         for (i in 0..parts.size) {
-            if (i > 0) { out += "/" }
-            out += parts[i]
+            if (i > 0) { out.append("/") }
+            out.append(parts[i])
         }
-        Path(out)
+        Path(out.toString())
     }
 
     private static func isAllSeparators(value: String): Bool {

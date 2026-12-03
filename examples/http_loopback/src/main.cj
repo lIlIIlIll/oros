@@ -119,7 +119,7 @@ func readAll(reader: DirectReader, options: IOOptions, limit!: Int64 = 65536): A
  * A refused message must report its own exact class with no payload progress,
  * not merely "some IOException".
  */
-func expectRefused(what: String, kind: Int32, action: () -> Unit): Unit {
+func expectRefused(what: String, kind: IOErrorKind, action: () -> Unit): Unit {
     var matched = false
     try {
         action()

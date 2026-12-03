@@ -50,7 +50,7 @@ func p1InterruptedIO(file: FileViews, engine: LinuxEngine): Unit {
     }
 }
 
-private func p1ExpectRelease(kind: Int32, body: () -> Unit): Unit {
+private func p1ExpectRelease(kind: IOErrorKind, body: () -> Unit): Unit {
     let eio = unsafe { ol_p1_eio() }
     let stopped = kind != IOErrorKind.Other
     try { body() } catch (e: IOException) {
@@ -92,7 +92,7 @@ func p1CloseErrors(path: String, p: LinuxProbe, clock: ManualClock): Unit {
             p1ExpectRelease(kind, { => old.await() })
         } finally { engine.shutdown() }
         require(unsafe { ol_p1_close_attempts() } == 1, "failing descriptor release was not called exactly once")
-        println("[p1] close case=${name} kind=${kind} release-eio=preserved attempts=1")
+        qualificationLogLine("[p1] close case=${name} kind=${kind.statusCode} release-eio=preserved attempts=1")
     }
 }
 

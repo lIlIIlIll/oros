@@ -15,10 +15,14 @@ foreign {
     func ol_engine_token(engine: CPointer<Unit>, index: Int32): Int32
     func ol_engine_ready(engine: CPointer<Unit>): Int32
     func ol_engine_take(engine: CPointer<Unit>): CPointer<Unit>
-    func ol_engine_stop(engine: CPointer<Unit>): Unit
-    func ol_engine_joined(engine: CPointer<Unit>): Int32
+    func ol_engine_stop(engine: CPointer<Unit>): CPointer<Unit>
+    func ol_engine_note_peer_lost(engine: CPointer<Unit>): Int32
+    func ol_file_exit_outcome(control: CPointer<Unit>): Int32
+    func ol_file_exit_cause(control: CPointer<Unit>): Int32
+    func ol_engine_ack_exit(engine: CPointer<Unit>): Int32
+    func ol_engine_exit_stage(engine: CPointer<Unit>): Int32
     func ol_engine_free(engine: CPointer<Unit>): Int32
-    func ol_file_open(path: CString, initialPosition: Int64): CPointer<Unit>
+    func ol_file_open_status(path: CString, initialPosition: Int64, error: CPointer<Int32>): CPointer<Unit>
     func ol_file_dispose(file: CPointer<Unit>): Unit
     func ol_request_new(file: CPointer<Unit>, op: Int32, arg: Int64, size: Int64, key: Int64): CPointer<Unit>
     func ol_request_buffer(request: CPointer<Unit>): CPointer<UInt8>
@@ -52,9 +56,9 @@ class NativeAuthority <: RequestAuthority {
         }
     }
 
-    public func install(initialStop: Int32): Unit { unsafe { ol_request_install(request, initialStop); () } }
+    public func install(initialStop: Option<IOErrorKind>): Unit { unsafe { ol_request_install(request, if (let Some(kind) <- initialStop) { kind.statusCode } else { 0 }); () } }
 
-    public func offerStop(kind: Int32): Bool { unsafe { ol_request_stop(request, kind) != 0 } }
+    public func offerStop(kind: IOErrorKind): Bool { unsafe { ol_request_stop(request, kind.statusCode) != 0 } }
 }
 
 struct Submission {
@@ -120,7 +124,7 @@ class Pending {
 
     func publish(completion: Completion, probe: Option<Instrumentation>): Unit {
         if (submission.opcode == 11) {
-            unsafe { ol_request_free(handle) }
+            engine.freeRequest(handle)
             engine.disposeFile(file)
             host.publish(admission, completion, true)
         } else {
@@ -146,10 +150,11 @@ class Pending {
             }
             host.publish(admission, completion, true)
             if (let Some(p) <- probe) {
-                println("[host] publish key=${admission.sequence}")
+                p.recordFileTrace("[host] publish key=${admission.sequence}")
                 p.pause(ProbePoint.AfterPublish)
             }
-            unsafe { ol_request_free(handle) }
+            engine.freeRequest(handle)
+            if (let Some(p) <- probe) { p.recordFileTrace("[adapter] authority-returned key=${admission.sequence}") }
             host.authorityRetired(admission)
             if (probe.isSome()) { println("[host] authority-retired key=${admission.sequence}") }
         }
@@ -162,14 +167,22 @@ public class LinuxEngine {
 
     let gate = Monitor()
     private let pending = HashMap<Int64, Pending>()
-    let handle: CPointer<Unit>
+    private let handle: CPointer<Unit>
     let socket: TcpSocket
     private var end: Option<Future<Unit>> = None
     private let host: ProviderEngine
-    private let sharedTeardown: Option<LinuxTeardown>
+    private let teardown: LinuxTeardown
+    private let ownsTeardown: Bool
     private var closing = false
-    private var nativeStopping = false
+    private var nativeExit: Option<CPointer<Unit>> = None
+    private var transportExitCause: Option<Int32> = None
     private var closed = false
+    private var stopSettled = false
+    private var shutdownException: Option<Exception> = None
+    private var shutdownError: Option<Error> = None
+    // Retain final counters after the native engine and its mutex are gone.
+    private let finalMetrics = Array<Int64>(Int64(LinuxEngineMetric.BlockBytes) + 1, repeat: 0)
+    private let finalCounters = Array<Int64>(Int64(LinuxEngineEvent.RejectedTestRecords) + 1, repeat: 0)
     private var disconnected = false
     private let bin: CapabilitySet
     /* Package-private instrument attachment; the shipping package never sets it. */
@@ -194,7 +207,8 @@ public class LinuxEngine {
         probe: Option<Instrumentation>, host: ProviderEngine, teardown: Option<LinuxTeardown>) {
         LinuxEngine.checkFileLimits(limits, maxPayloadBytes, nativeBytes)
         this.host = host
-        this.sharedTeardown = teardown
+        this.ownsTeardown = teardown.isNone()
+        this.teardown = if (let Some(shared) <- teardown) { shared } else { LinuxTeardown() }
         this.bin = CapabilitySet(CapabilitySet.FileOperations, maxPayloadBytes, nativeBytes)
         this.probe = probe
         let slots = if (probe.isSome()) { LinuxEngine.RegistrySlots } else { 0 }
@@ -203,7 +217,30 @@ public class LinuxEngine {
         this.openedReserved = Array<Bool>(slots, repeat: false)
         this.allocationFailure = IllegalStateException("Native request allocation failed")
         (this.handle, this.socket) = LinuxEngine.startNative(probe)
-        this.end = Some(spawn { dispatchLoop() })
+        try {
+            if (ObserveLinuxExit) { checkFileDispatcherStart() }
+            this.end = Some(spawn { dispatchLoop() })
+        } catch (failure: Exception) {
+            rollbackDispatcherStart()
+            throw failure
+        } catch (failure: Error) {
+            rollbackDispatcherStart()
+            throw failure
+        }
+        if (ownsTeardown) {
+            try { this.teardown.start({ => retireStandalone() }) }
+            catch (failure: Exception) {
+                try { stopDriver() } finally { throw failure }
+            } catch (failure: Error) {
+                try { stopDriver() } finally { throw failure }
+            }
+        }
+    }
+
+    private func rollbackDispatcherStart(): Unit {
+        try { socket.close() }
+        finally { LinuxEngine.stopNative(handle) }
+        if (ObserveLinuxExit) { noteFileStartupRolledBack() }
     }
 
     private static func checkFileLimits(limits: EngineLimits, maxPayloadBytes: Int64, nativeBytes: Int64): Unit {
@@ -240,22 +277,46 @@ public class LinuxEngine {
     }
 
     private static func stopNative(native: CPointer<Unit>): Unit {
-        unsafe { ol_engine_stop(native) }
-        while (unsafe { ol_engine_joined(native) } == 0) { sleep(Duration.millisecond) }
+        let confirmation = unsafe { ol_engine_stop(native) }
+        observeNativeExit(native, confirmation)
         if (unsafe { ol_engine_free(native) } != 0) { throw IllegalStateException("Native engine still owns requests") }
     }
 
+    private static func observeNativeExit(engine: CPointer<Unit>, confirmation: CPointer<Unit>): Int32 {
+        var outcome = unsafe { ol_file_exit_outcome(confirmation) }
+        while (outcome == 0) {
+            sleep(Duration.millisecond)
+            outcome = unsafe { ol_file_exit_outcome(confirmation) }
+        }
+        if (outcome != 1) { throw IllegalStateException("Native file join failed errno=${-outcome}") }
+        let cause = unsafe { ol_file_exit_cause(confirmation) }
+        if (unsafe { ol_engine_ack_exit(engine) } != 0) {
+            throw IllegalStateException("Native file exit confirmation was not acknowledged")
+        }
+        // The confirmation is owned by the native manager after the ack.
+        while (unsafe { ol_engine_exit_stage(engine) } != 3) { sleep(Duration.millisecond) }
+        cause
+    }
+
     private static func openNative(path: String, initialPosition: Int64): CPointer<Unit> {
-        let c = unsafe { LibC.mallocCString(path) }
-        try { return unsafe { ol_file_open(c, initialPosition) } }
-        finally { unsafe { LibC.free(c.getChars()) } }
+        if (path.contains("\u{0}")) { throw IllegalArgumentException("File path must not contain a NUL character") }
+        let error = Array<Int32>(1, repeat: 0)
+        let native = unsafe {
+            let c = LibC.mallocCString(path)
+            try {
+                let pin = acquireArrayRawData(error)
+                try { ol_file_open_status(c, initialPosition, CPointer<Int32>(pin.pointer)) }
+                finally { releaseArrayRawData(pin) }
+            } finally { LibC.free(c.getChars()) }
+        }
+        if (unsafe { native.isNull() }) { throw IOException(IOErrorKind.Other, 0, nativeStatus: error[0]) }
+        native
     }
 
     public func openExisting(path: String): FileViews {
         /* Positional argument is the test fixture's import position, not policy. */
         let initial = if (let Some(p) <- probe) { p.initialPosition } else { 0 }
         let native = openNative(path, initial)
-        if (unsafe { native.isNull() }) { throw IOException(IOErrorKind.Other, 0) }
         var reservation: Int64 = -1
         var committed = false
         try {
@@ -417,10 +478,15 @@ public class LinuxEngine {
         }
     }
 
+    func freeRequest(request: CPointer<Unit>): Unit {
+        if (let Some(instrument) <- probe) { instrument.retire(request) }
+        unsafe { ol_request_free(request) }
+    }
+
     private func failPreparation(port: ProviderHost, admission: Admission, submission: Submission, file: CPointer<Unit>,
         req: CPointer<Unit>, candidate: Completion): Unit {
         synchronized(gate) { pending.remove(admission.sequence) }
-        unsafe { ol_request_free(req) }
+        freeRequest(req)
         if (submission.opcode == 11) { disposeFile(file) }
         let result = if (submission.opcode == 11) { candidate } else { port.decideBeforeDelegation(admission, candidate) }
         port.publish(admission, result, true)
@@ -487,7 +553,9 @@ public class LinuxEngine {
                 let ptr = ol_request_buffer(req)
                 for (i in 0..count) { dst[i] = ptr.read(i) }
             }
-            if (count > 0 && probe.isSome()) { println("[adapter] read-copy key=${key} bytes=${count}") }
+            if (let Some(p) <- probe && count > 0) {
+                p.recordFileTrace("[adapter] read-copy key=${key} bytes=${count}")
+            }
         }
         let status = unsafe { ol_request_status(req) }
         let result = if (status == nativeSeekRangeStatus) {
@@ -513,15 +581,25 @@ public class LinuxEngine {
         let wake = Array<Byte>(1, repeat: 0)
         while (true) {
             drain()
-            if (synchronized(gate) { nativeStopping && pending.size == 0 }) { return }
+            if (let Some(p) <- probe) { p.pause(ProbePoint.AfterEmptyDrain) }
+            let confirmation = synchronized(gate) {
+                // Synthetic records do not enter pending; native stop fences their submission.
+                if (nativeExit.isSome() && pending.size == 0 &&
+                    unsafe { ol_engine_metric(handle, LinuxEngineMetric.PendingDone) } == 0) { nativeExit }
+                else { Option<CPointer<Unit>>.None }
+            }
+            if (let Some(control) <- confirmation) {
+                let cause = LinuxEngine.observeNativeExit(handle, control)
+                synchronized(gate) { transportExitCause = Some(cause) }
+                return
+            }
             if (!disconnected) {
                 try { disconnected = socket.read(wake) == 0 }
                 catch (_: Exception) { disconnected = true }
-                if (disconnected && !synchronized(gate) { closing }) {
+                if (disconnected && unsafe { ol_engine_note_peer_lost(handle) } != 0) {
                     host.stopAdmission()
                     if (let Some(p) <- probe) { p.markAdmissionStopped() }
-                    if (let Some(teardown) <- sharedTeardown) { teardown.request(); () }
-                    else { spawn { host.shutdown() }; () }
+                    teardown.request()
                 }
             } else {
                 sleep(Duration.millisecond * 5)
@@ -529,34 +607,128 @@ public class LinuxEngine {
         }
     }
 
+    /* Only the qualification overlay calls this. The action must not suspend. */
+    func withLiveFileProbe<T>(action: (CPointer<Unit>) -> T): Option<T> {
+        synchronized(gate) {
+            if (probe.isNone() || nativeExit.isSome()) { return None }
+            Some(action(handle))
+        }
+    }
+
     /* Reads one retained-byte or queue metric of this engine. */
-    public func metric(which: Int32): Int64 { unsafe { ol_engine_metric(handle, which) } }
+    public func metric(which: Int32): Int64 {
+        synchronized(gate) {
+            if (closed) { return finalValue(finalMetrics, which) }
+            unsafe { ol_engine_metric(handle, which) }
+        }
+    }
 
     /* Reads one bounded event counter of this engine. */
-    public func counter(which: Int32): Int64 { unsafe { ol_engine_counter(handle, which) } }
+    public func counter(which: Int32): Int64 {
+        synchronized(gate) {
+            if (closed) { return finalValue(finalCounters, which) }
+            unsafe { ol_engine_counter(handle, which) }
+        }
+    }
 
-    /*
-     * `owner=false` leaves the host alone: a combined entry owns it and shuts
-     * it down once for both drivers.
-     */
-    public func shutdown(owner!: Bool = true): Unit {
+    private func finalValue(values: Array<Int64>, which: Int32): Int64 {
+        let index = Int64(which)
+        if (index <= 0 || index >= values.size) { return -22 } // EINVAL, same as the native ABI.
+        values[index]
+    }
+
+    public func shutdown(): Unit {
+        host.stopAdmission()
+        if (!teardown.request()) {
+            synchronized(gate) {
+                if (!stopSettled) {
+                    if (let Some(instrument) <- probe) { instrument.markFileShutdownFollower() }
+                }
+            }
+        }
+        teardown.awaitExit()
+    }
+
+    private func retireStandalone(): Unit {
+        host.shutdown()
+        stopDriver()
+    }
+
+    func nativeFreed(): Bool { synchronized(gate) { closed } }
+
+    func nativeExitCause(): Option<Int32> { synchronized(gate) { transportExitCause } }
+
+    /* Mixed assembly owns the host; it retires bindings before stopping the driver. */
+    func stopDriver(): Unit {
         synchronized(gate) {
             if (closing) {
-                while (!closed) { gate.wait() }
+                while (!stopSettled) { gate.wait() }
+                if (let Some(failure) <- shutdownException) { throw failure }
+                if (let Some(failure) <- shutdownError) { throw failure }
                 return
             }
             closing = true
         }
-        if (owner) { host.shutdown() }
-        if (let Some(p) <- probe) { p.pause(ProbePoint.BeforeNativeStop) }
-        synchronized(gate) { nativeStopping = true }
-        unsafe { ol_engine_stop(handle) }
+        try {
+            stopNativeDriver()
+        } catch (failure: Exception) {
+            synchronized(gate) { shutdownException = Some(failure) }
+            throw failure
+        } catch (failure: Error) {
+            synchronized(gate) { shutdownError = Some(failure) }
+            throw failure
+        } finally {
+            synchronized(gate) { stopSettled = true; gate.notifyAll() }
+        }
+    }
+
+    private func stopNativeDriver(): Unit {
+        try { checkShutdownProbe(ProbePoint.BeforeNativeStop) }
+        catch (failure: Exception) {
+            try { retireNativeDriver() } finally { throw failure }
+        } catch (failure: Error) {
+            try { retireNativeDriver() } finally { throw failure }
+        }
+        retireNativeDriver()
+    }
+
+    private func checkShutdownProbe(point: Int32): Unit {
+        if (let Some(p) <- probe) {
+            p.pause(point)
+            if (let Some(failure) <- p.takeFileShutdownFailure(point)) { throw failure }
+        }
+    }
+
+    private func retireNativeDriver(): Unit {
+        synchronized(gate) {
+            // Fence both submission paths; authenticated wakes remain live until quiescence.
+            nativeExit = Some(unsafe { ol_engine_stop(handle) })
+        }
+        if (let Some(p) <- probe) { p.markFileNativeStopRequested() }
         end.getOrThrow().get()
         socket.close()
-        while (unsafe { ol_engine_joined(handle) } == 0) { sleep(Duration.millisecond) }
-        if (let Some(p) <- probe) { p.pause(ProbePoint.BeforeNativeFree) }
-        if (unsafe { ol_engine_free(handle) } != 0) { throw IllegalStateException("Native engine still owns requests") }
-        synchronized(gate) { closed = true; gate.notifyAll() }
+        try { checkShutdownProbe(ProbePoint.BeforeNativeFree) }
+        catch (failure: Exception) {
+            try { releaseNativeDriver() } finally { throw failure }
+        } catch (failure: Error) {
+            try { releaseNativeDriver() } finally { throw failure }
+        }
+        releaseNativeDriver()
+    }
+
+    private func releaseNativeDriver(): Unit {
+        synchronized(gate) {
+            // No wait or join holds this gate; it only fences readers from free.
+            for (which in 1..finalMetrics.size) {
+                finalMetrics[which] = unsafe { ol_engine_metric(handle, Int32(which)) }
+            }
+            for (which in 1..finalCounters.size) {
+                finalCounters[which] = unsafe { ol_engine_counter(handle, Int32(which)) }
+            }
+            if (unsafe { ol_engine_free(handle) } != 0) { throw IllegalStateException("Native engine still owns requests") }
+            closed = true
+        }
+        if (let Some(p) <- probe) { p.markFileNativeFreed() }
     }
 }
 

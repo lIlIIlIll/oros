@@ -220,7 +220,7 @@ private func streamReadEof(clock: Clock, fd: Int32, kernelKind: Int32, capabilit
             op.await()
         }
         issued.wait()
-        require(unsafe { ol_test_stream_wait_read_eagain(fd, 5000) } == 1,
+        require(waitStreamReadEagain(fd) == 1,
             "SR-EOF: the empty endpoint did not report a real EAGAIN")
         require(!exposed[0].getOrThrow().isCompleted &&
             destination[0] == 0x58 && destination[1] == 0x58 && destination[2] == 0x58,
@@ -306,7 +306,7 @@ func streamReadStopTcp(clock: Clock): Unit {
     let ackArmed = unsafe { ol_test_stream_ack_barrier_arm() }
     source.cancel()
     let readResumed = unsafe { ol_test_stream_read_barrier_resume() }
-    let ackReached = unsafe { ol_test_stream_ack_barrier_wait(5000) }
+    let ackReached = waitStreamAckBarrier()
     let ackPending = !exposed[0].getOrThrow().isCompleted
     let ackCopied = destination[0] == 0x61 && destination[1] == 0x62 && destination[2] == 0x58
     let ackResumed = unsafe { ol_test_stream_ack_barrier_resume() }
@@ -401,7 +401,7 @@ func streamReadStopPipe(clock: Clock): Unit {
     let ackArmed = unsafe { ol_test_stream_ack_barrier_arm() }
     source.cancel()
     let readResumed = unsafe { ol_test_stream_read_barrier_resume() }
-    let ackReached = unsafe { ol_test_stream_ack_barrier_wait(5000) }
+    let ackReached = waitStreamAckBarrier()
     let ackPending = !exposed[0].getOrThrow().isCompleted
     let ackCopied = destination[0] == 0x61 && destination[1] == 0x62 && destination[2] == 0x58
     let ackResumed = unsafe { ol_test_stream_ack_barrier_resume() }
@@ -529,7 +529,7 @@ func streamCopyRecords(clock: Clock): Unit {
         operation.await()
     }
     issued.wait()
-    let liveReadReached = unsafe { ol_test_stream_wait_live_read(pair.local, 5000) }
+    let liveReadReached = waitStreamLiveRead(pair.local)
     let ackBaseline = unsafe { ol_test_stream_injected_ack_count() }
     let freeBaseline = unsafe { ol_test_stream_injected_free_count() }
     let bufferBaseline = unsafe { ol_test_stream_injected_buffer_get_count() }
@@ -568,7 +568,7 @@ func streamCopyRecords(clock: Clock): Unit {
         operation.await()
     }
     thirdIssued.wait()
-    let thirdLiveReadReached = unsafe { ol_test_stream_wait_live_read(pair.local, 5000) }
+    let thirdLiveReadReached = waitStreamLiveRead(pair.local)
     let thirdPendingDuringReplay = !thirdExposed[0].getOrThrow().isCompleted
     let thirdHeldDuringReplay = thirdDestination[0] == 0x58 && thirdDestination[1] == 0x58 &&
         thirdDestination[2] == 0x58
@@ -704,7 +704,7 @@ func streamWriteStopPartial(clock: Clock): Unit {
         }
     }
 
-    let reached = unsafe { ol_test_write_barrier_wait(5000) }
+    let reached = waitStreamWriteBarrier()
     let accepted = unsafe { ol_test_write_barrier_bytes() }
     source.cancel()
     let resumed = unsafe { ol_test_write_barrier_resume() }
@@ -772,13 +772,11 @@ func streamWriteZero(clock: Clock): Unit {
     engine.shutdown()
     pair.closePeer()
 
-    let kind = if (let Some(e) <- failure) { e.kind } else { Int32(0) }
-    let transferred = if (let Some(e) <- failure) { e.transferred } else { -1 }
-    let native = if (let Some(e) <- failure) { e.nativeStatus } else { Int32(-1) }
-    require(arm == 0 && kind == IOErrorKind.WriteZero && transferred == 0 && native == 0 &&
+    let error = failure.getOrThrow()
+    require(arm == 0 && error.kind == IOErrorKind.WriteZero && error.transferred == 0 && error.nativeStatus == 0 &&
         nextCount == 1 && peer == "z",
         "SR-WRITE: a non-empty native zero result was not WriteZero(0) or changed the next write")
-    println("[stream] write-zero injected=true kind=write-zero transferred=${transferred} native=${native} recovered=true peer=${peer}")
+    println("[stream] write-zero injected=true kind=write-zero transferred=${error.transferred} native=${error.nativeStatus} recovered=true peer=${peer}")
 }
 
 /*
@@ -814,7 +812,7 @@ func streamWriteBackpressureError(clock: Clock): Unit {
         }
     }
 
-    let reached = unsafe { ol_test_write_barrier_wait(5000) }
+    let reached = waitStreamWriteBarrier()
     let eagain = unsafe { ol_test_write_barrier_bytes() } == -LinuxEagain
     issued.wait()
     let published = operationSlot[0].isSome()
@@ -937,7 +935,7 @@ func streamHalfStop(clock: Clock): Unit {
             operation.await()
         }
         issued.wait()
-        let reached = unsafe { ol_test_write_barrier_wait(5000) }
+        let reached = waitStreamWriteBarrier()
         let accepted = unsafe { ol_test_write_barrier_bytes() }
         require(reached == 1 && accepted > 0 && accepted < requestBytes &&
             !exposed[0].getOrThrow().isCompleted,
@@ -1119,9 +1117,7 @@ func streamReAdmit(clock: Clock): Unit {
     /* The predecessor is observably complete; its slot must already be free. */
     let second: Array<Byte> = [0x63, 0x64]
     let again = spawnScoped {
-        try {
-            writer.write(ByteView(second), options: IOOptions()).await()
-        } catch (e: IOException) { Int64(-e.kind) }
+        writer.write(ByteView(second), options: IOOptions()).await()
     }.await()
     require(again == 2, "SR-COMPLETE-ADMIT: the successor was refused by the finished request's slot")
     require(pair.peerRead(4) == "abcd", "SR-COMPLETE-ADMIT: the peer did not receive both writes in order")
@@ -1203,7 +1199,9 @@ func runStreamScenarios(scenario: String, clock: ManualClock): Bool {
             streamLateCause(clock, true, breakAfterSubmit: true)
             true
         case "stream-cause-reset" =>
+            typedStreamFailure(clock)
             streamLateCause(clock, false)
+            streamLateCauseRead(clock)
             true
         case "stream-permit-tcp" =>
             let pair = TcpStreamPair()

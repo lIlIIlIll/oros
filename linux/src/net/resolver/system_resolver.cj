@@ -166,9 +166,9 @@ class ResolveStopSources {
 
     func install(token: CancellationToken, at: ?MonotonicInstant, clock: Clock,
         onStop: (Int32) -> Unit): Unit {
-        subscription = Some(token.subscribe({ => onStop(IOErrorKind.Cancelled) }))
+        subscription = Some(token.subscribe({ => onStop(IOErrorKind.Cancelled.statusCode) }))
         match (at) {
-            case Some(due) => wake = Some(clock.scheduleWake(due, { => onStop(IOErrorKind.TimedOut) }))
+            case Some(due) => wake = Some(clock.scheduleWake(due, { => onStop(IOErrorKind.TimedOut.statusCode) }))
             case None => ()
         }
     }
@@ -319,6 +319,7 @@ public class LinuxSystemResolver <: Resolver {
     private static let DrainBatch: Int64 = 32
 
     private let gate = Monitor()
+    private let hint = Array<Byte>(1, repeat: 0)
     private var jobs = HashMap<UIntNative, ResolveObservation>()
     private let requestCapacity: Int64
     private let maxAddresses: Int32
@@ -337,6 +338,7 @@ public class LinuxSystemResolver <: Resolver {
     private var shutdownFatal: ?Error = None
     private var dispatchFailure: ?Exception = None
     private var dispatchFatal: ?Error = None
+    private var dispatchErrno: Int32 = 0
 
     public init(requestCapacity!: Int64 = 64, workerCount!: Int32 = 2,
         maxAddresses!: Int32 = 16, clock!: Clock = SystemClock()) {
@@ -512,7 +514,7 @@ public class LinuxSystemResolver <: Resolver {
             /* The caller's sources belong to this call and are released by its
              * single owner after the original record has been retired. */
             retirement = Some(scope.registerRetirement({ =>
-                observation.latchStop(IOErrorKind.Closed)
+                observation.latchStop(IOErrorKind.Closed.statusCode)
             }))
             sources.install(options.token, options.deadline, clockValue,
                 { code => observation.latchStop(code) })
@@ -525,7 +527,7 @@ public class LinuxSystemResolver <: Resolver {
                 // A scheduled wake may still be waiting to run. Offer an
                 // already-due stop to the same latch the native claim uses.
                 if (let Some(at) <- options.deadline) {
-                    if (clockValue.now() - at >= Duration.Zero) { observation.latchStop(IOErrorKind.TimedOut) }
+                    if (clockValue.now() - at >= Duration.Zero) { observation.latchStop(IOErrorKind.TimedOut.statusCode) }
                 }
                 let status = unsafe { ol_resolver_submit(native, request) }
                 if (status < 0) {
@@ -573,7 +575,6 @@ public class LinuxSystemResolver <: Resolver {
      * receives its real decision; the fault is reported after the joins.
      */
     private func dispatchLoop(): Unit {
-        let hint = Array<Byte>(1, repeat: 0)
         var broken = false
         while (true) {
             let fault = unsafe { ol_resolver_take_fault(native) }
@@ -614,17 +615,17 @@ public class LinuxSystemResolver <: Resolver {
 
     /* Fences admission on the first hard fault; later faults add nothing. */
     private func recordHardFault(code: Int32) {
-        fenceDispatcher(Some(IOException(IOErrorKind.Faulted, 0, nativeStatus: -code,
-            causes: [IOException(IOErrorKind.Faulted, "Resolver completion channel faulted")])), None)
+        fenceDispatcher(None, None, status: -code)
     }
 
-    private func fenceDispatcher(error: ?Exception, fatal: ?Error): Unit {
+    private func fenceDispatcher(error: ?Exception, fatal: ?Error, status!: Int32 = 0): Unit {
         synchronized(gate) {
-            if (dispatchFailure.isNone() && dispatchFatal.isNone()) {
+            if (dispatchFailure.isNone() && dispatchFatal.isNone() && dispatchErrno == 0) {
                 dispatchFailure = error
                 dispatchFatal = fatal
+                dispatchErrno = status
             }
-            if (error.isNone() && fatal.isNone()) { lostHint = true }
+            if (error.isNone() && fatal.isNone() && status == 0) { lostHint = true }
             stopping = true
             gate.notifyAll()
         }
@@ -652,19 +653,23 @@ public class LinuxSystemResolver <: Resolver {
                 let status = unsafe { ol_resolver_result_status(record) }
                 let nativeStatus = unsafe { ol_resolver_result_native(record) }
                 let count = unsafe { ol_resolver_result_count(record) }
-                if (status == ResolverStatus.NotDecided) { recordHardFault(-5) }
                 var decided: ?IOException = None
-                var returned: Array<IPSocketAddress> = []
+                var returned: ?Array<IPSocketAddress> = None
                 try {
-                    if (count < 0 || count > Int64(maxAddresses)) {
-                        throw IllegalStateException("Native resolver count is outside the admitted bound")
+                    try {
+                        if (status == ResolverStatus.NotDecided) { recordHardFault(-5) }
+                        if (count < 0 || count > Int64(maxAddresses)) {
+                            throw IllegalStateException("Native resolver count is outside the admitted bound")
+                        }
+                        if (status == 0) {
+                            returned = Some(Array<IPSocketAddress>(count, { index => readResolverAddress(record, Int32(index)) }))
+                        } else {
+                            if (ObserveResolverStorage) { checkResolverDecisionStorage() }
+                            decided = Some(resolverFailure(status, nativeStatus))
+                        }
+                    } catch (cause: Exception) {
+                        decided = Some(IOException(IOErrorKind.Faulted, 0, causes: [cause]))
                     }
-                    if (status == 0) {
-                        returned = Array<IPSocketAddress>(count, { index => readResolverAddress(record, Int32(index)) })
-                    }
-                } catch (error: Exception) {
-                    decided = Some(IOException(IOErrorKind.Faulted, 0,
-                        causes: [error]))
                 } catch (error: Error) {
                     retireRecord(observation, record)
                     observation.failFatal(error)
@@ -674,10 +679,8 @@ public class LinuxSystemResolver <: Resolver {
                 retireRecord(observation, record)
                 if (let Some(error) <- decided) {
                     observation.fail(error)
-                } else if (status == 0) {
-                    observation.succeed(returned)
                 } else {
-                    observation.fail(resolverFailure(status, nativeStatus))
+                    observation.succeed(returned.getOrThrow())
                 }
         }
     }
@@ -736,8 +739,14 @@ public class LinuxSystemResolver <: Resolver {
             synchronized(gate) {
                 failure = dispatchFailure
                 fatal = dispatchFatal
-                if (lostHint && failure.isNone() && fatal.isNone()) {
-                    failure = Some(IOException(IOErrorKind.Faulted, "Resolver completion channel closed"))
+                if ((dispatchErrno != 0 || lostHint) && failure.isNone() && fatal.isNone()) {
+                    try {
+                        if (ObserveResolverStorage) { checkResolverDecisionStorage() }
+                        failure = if (dispatchErrno != 0) {
+                            Some(IOException(IOErrorKind.Faulted, 0, nativeStatus: dispatchErrno,
+                                causes: [IOException(IOErrorKind.Faulted, "Resolver completion channel faulted")]))
+                        } else { Some(IOException(IOErrorKind.Faulted, "Resolver completion channel closed")) }
+                    } catch (error: Error) { fatal = Some(error) }
                 }
             }
         }

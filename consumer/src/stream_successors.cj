@@ -117,7 +117,7 @@ private func successorWrites(clock: Clock, direct: Bool, facade: String): Unit {
         }
         phaseReady.wait()
         try {
-            require(unsafe { ol_test_write_barrier_wait(5000) } == 1 &&
+            require(waitStreamWriteBarrier() == 1 &&
                 unsafe { ol_test_write_barrier_bytes() } == block, "The kernel did not accept one block")
             cancel.cancel()
         } finally {
@@ -170,7 +170,7 @@ func streamWriteRetries(clock: Clock): Unit {
                 expectIO(IOErrorKind.Cancelled, expected, { => op.await(); () })
             }
             ready.wait()
-            require(unsafe { ol_test_write_barrier_wait(5000) } == 1 &&
+            require(waitStreamWriteBarrier() == 1 &&
                 unsafe { ol_test_write_barrier_bytes() } == -LinuxEagain &&
                 !exposed[0].getOrThrow().isCompleted, "Full pipe write did not remain pending at real EAGAIN")
             if (!retry) { token.cancel() }
@@ -180,7 +180,7 @@ func streamWriteRetries(clock: Clock): Unit {
                 require(unsafe { ol_test_write_barrier_arm() } == 0, "Could not hold successful retry")
                 held = true
                 verifyPipePrefix(pipe.local, block, 0x66)
-                require(unsafe { ol_test_write_barrier_wait(5000) } == 1 &&
+                require(waitStreamWriteBarrier() == 1 &&
                     unsafe { ol_test_write_barrier_bytes() } == 1, "Reclaimed permit did not accept the real byte")
                 token.cancel()
                 require(unsafe { ol_test_write_barrier_resume() } == 0, "Could not release successful retry")
@@ -230,7 +230,7 @@ func streamExhaustedShutdown(clock: Clock): Unit {
             let op = writer.write(ByteView("x"), options: IOOptions(token: stop.token))
             expectIO(IOErrorKind.Cancelled, 0, { => op.await(); () })
         }
-        require(unsafe { ol_test_write_barrier_wait(5000) == 1 && ol_test_write_barrier_bytes() == 1 },
+        require(waitStreamWriteBarrier() == 1 && unsafe { ol_test_write_barrier_bytes() } == 1,
             "Did not reach the second poll with one backpressured write")
         stop.cancel()
         require(unsafe { ol_test_write_barrier_resume() } == 0, "Could not start the parked poll")
@@ -250,7 +250,7 @@ func streamExhaustedShutdown(clock: Clock): Unit {
             expectIO(IOErrorKind.Cancelled, 0, { => op.await(); () })
         }
         writeReady.wait()
-        require(unsafe { ol_test_write_barrier_wait(5000) } == 1 && unsafe { ol_test_write_barrier_bytes() } == -LinuxEagain,
+        require(waitStreamWriteBarrier() == 1 && unsafe { ol_test_write_barrier_bytes() } == -LinuxEagain,
             "The only ordinary credit did not encounter kernel EAGAIN")
         token.cancel()
         let closeReady = Latch()

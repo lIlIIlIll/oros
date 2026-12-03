@@ -61,7 +61,7 @@ class CompositeCall <: StopContext {
 
     private func parentState(): StopState {
         var forbidden = false
-        var kind: Option<Int32> = None
+        var kind: Option<IOErrorKind> = None
         var mode: Option<TerminationMode> = None
         if (let Some(context) <- original.inheritedStop()) {
             let source = context.state()
@@ -97,8 +97,8 @@ class CompositeCall <: StopContext {
 
     private func parentKind(ignoreNoDrain: Bool): Int32 {
         let state = parentState()
-        if (let Some(kind) <- state.kind) { return kind }
-        if (!ignoreNoDrain && state.forbidsDrain) { return IOErrorKind.Closed }
+        if (let Some(kind) <- state.kind) { return kind.statusCode }
+        if (!ignoreNoDrain && state.forbidsDrain) { return IOErrorKind.Closed.statusCode }
         0
     }
     public func register(onStop: () -> Unit): RegistrationToken { notifier.register(onStop) }
@@ -109,8 +109,8 @@ class CompositeCall <: StopContext {
             if (sealed) { return }
             let kind = parentKind(false)
             let local = notifier.snapshot()
-            if (let Some(stopped) <- local.kind) { offer.offer(stopped); return }
-            if (local.forbidsDrain) { offer.offer(IOErrorKind.Closed); return }
+            if (let Some(stopped) <- local.kind) { offer.offer(stopped.statusCode); return }
+            if (local.forbidsDrain) { offer.offer(IOErrorKind.Closed.statusCode); return }
             if (kind != 0) { offer.offer(kind); return }
             if (offers.isNone()) { offers = Some(ArrayList<InheritedStopOffer>()) }
             offers.getOrThrow().add(offer)
@@ -158,7 +158,7 @@ class CompositeCall <: StopContext {
     private func prohibitDrain(): Option<StopDelivery> {
         if (!notifier.snapshot().forbidsDrain) {
             if (let Some(list) <- offers) {
-                for (offer in list) { offer.offer(IOErrorKind.Closed) }
+                for (offer in list) { offer.offer(IOErrorKind.Closed.statusCode) }
             }
         }
         notifier.prohibitDrain()
@@ -166,34 +166,51 @@ class CompositeCall <: StopContext {
 
     func attach(scope: TaskScope, unstoppable!: Bool = false): Unit {
         try {
+            owner = Some(scope.registerIORetirement({ => if (!unstoppable) { stop(IOErrorKind.Cancelled.statusCode) } }))
             if (!unstoppable) {
                 if (let Some(context) <- original.inheritedStop()) {
                     parent = Some((context, context.register({ => inherit(context) })))
                 }
             }
-            owner = Some(scope.registerIORetirement({ => if (!unstoppable) { stop(IOErrorKind.Cancelled) } }))
             if (!unstoppable) {
-                token = Some(original.token.subscribe({ => stop(IOErrorKind.Cancelled) }))
+                token = Some(original.token.subscribe({ => stop(IOErrorKind.Cancelled.statusCode) }))
                 if (let Some(deadline) <- original.deadline) {
-                    if (deadline - clock.now() <= Duration.Zero) { stop(IOErrorKind.TimedOut) }
-                    else { wake = Some(clock.scheduleWake(deadline, { => stop(IOErrorKind.TimedOut) })) }
+                    if (deadline - clock.now() <= Duration.Zero) { stop(IOErrorKind.TimedOut.statusCode) }
+                    else { wake = Some(clock.scheduleWake(deadline, { => stop(IOErrorKind.TimedOut.statusCode) })) }
                 }
             }
         } catch (error: Exception) {
-            detachSignals()
-            retire()
+            if (!closing) { try { detachAfterFailure() } finally { retire() } }
             throw error
         } catch (error: Error) {
-            detachSignals()
-            retire()
+            if (!closing) { try { detachAfterFailure() } finally { retire() } }
             throw error
         }
     }
 
+    /* Only the first terminal's entry reads this, before dispatch. */
+    func hasOwner(): Bool { owner.isSome() }
+
     func detachSignals(): Unit {
         if (let Some((context, registration)) <- parent) { context.unregister(registration); parent = None }
         if (let Some(registration) <- token) { registration.unsubscribe(); token = None }
-        if (let Some(registration) <- wake) { registration.cancelWake(); wake = None }
+        if (let Some(registration) <- wake) {
+            wake = None
+            registration.cancelWake()
+        }
+    }
+
+    /* A cleanup error is primary only if the operation itself succeeded. */
+    func detachAfterFailure(): Unit {
+        try { detachSignals() } catch (_: Exception) {} catch (_: Error) {}
+    }
+
+    func withSignals<T>(body: () -> T): T {
+        let value = try { body() }
+            catch (error: Exception) { detachAfterFailure(); throw error }
+            catch (error: Error) { detachAfterFailure(); throw error }
+        detachSignals()
+        value
     }
 
     func retire(): Unit {
@@ -227,7 +244,7 @@ class CompositeCall <: StopContext {
 
     func check(transferred!: Int64 = 0): Unit {
         let kind = stopKind()
-        if (kind != 0) { throw IOException(kind, transferred) }
+        if (kind != 0) { throw IOException(IOErrorKind.fromStatusCode(kind), transferred) }
     }
 
     func step<T>(body: () -> T): T {
@@ -252,7 +269,7 @@ class CompositeCall <: StopContext {
         let kind = synchronized(gate) {
             let first = stopKind()
             sealed = true
-            if (first == 0) { error.kind } else { first }
+            if (first == 0) { error.kind } else { IOErrorKind.fromStatusCode(first) }
         }
         if (kind == error.kind && transferred == error.transferred) { return error }
         IOException(kind, transferred, nativeStatus: if (kind == error.kind) { error.nativeStatus } else { 0 },
@@ -267,9 +284,9 @@ class CompositeCall <: StopContext {
 
     func inherit(context: StopContext): Unit {
         let state = context.state()
-        if (let Some(kind) <- state.kind) { stop(kind) }
+        if (let Some(kind) <- state.kind) { stop(kind.statusCode) }
         else if (state.forbidsDrain) {
-            if (closing) { forbidDrain() } else { stop(IOErrorKind.Closed) }
+            if (closing) { forbidDrain() } else { stop(IOErrorKind.Closed.statusCode) }
         }
     }
 
@@ -291,7 +308,7 @@ class CompositeCall <: StopContext {
             while (abortPending) { gate.wait() }
             let reason = stopKind()
             let kind = if (drainWon) { Int32(0) } else if (reason != 0) { reason }
-                else if (isAborting()) { IOErrorKind.Cancelled } else { Int32(0) }
+                else if (isAborting()) { IOErrorKind.Cancelled.statusCode } else { Int32(0) }
             sealed = true
             kind
         }
@@ -302,7 +319,7 @@ class CompositeCall <: StopContext {
             if (sealed || aborting) { return }
             aborting = true
             let inherited = parentKind(true)
-            let first = if (inherited == 0) { IOErrorKind.Cancelled } else { inherited }
+            let first = if (inherited == 0) { IOErrorKind.Cancelled.statusCode } else { inherited }
             abortPending = true
             upgradedChild = upgradeChild.isSome()
             let delivery = if (drainWon) { notifier.escalate() } else { commitStop(first, abort: true) }
@@ -418,9 +435,9 @@ func dispatchComposite<T>(scope: TaskScope, call: CompositeCall, body: (Composit
     let op = Operation<T>.reserveCarried(Some({ kind => call.stop(kind) }), None, None, None)
     scope.continueIO({ =>
         try {
-            let value = try { runComposite(call, body, checkEntry: checkEntry) } finally {
-                try { call.detachSignals() } finally { after() }
-            }
+            let value = try {
+                call.withSignals({ => runComposite(call, body, checkEntry: checkEntry) })
+            } finally { after() }
             op.finishValue(value)
         } catch (error: Exception) { op.finishFailure(error) }
           catch (error: Error) { op.finishError(error) }
@@ -436,8 +453,8 @@ func composeAsync<T>(clock: Clock, options: IOOptions, body: (CompositeCall) -> 
     let call = CompositeCall(clock, options)
     call.attach(scope)
     try { dispatchComposite(scope, call, body, { => () }, checkEntry: checkEntry) }
-    catch (error: Exception) { call.detachSignals(); call.retire(); throw error }
-    catch (error: Error) { call.detachSignals(); call.retire(); throw error }
+    catch (error: Exception) { try { call.detachAfterFailure() } finally { call.retire() }; throw error }
+    catch (error: Error) { try { call.detachAfterFailure() } finally { call.retire() }; throw error }
 }
 
 func composeDirect<T>(clock: Clock, options: IOOptions, body: (CompositeCall) -> T, checkEntry!: Bool = true): T {
@@ -445,6 +462,6 @@ func composeDirect<T>(clock: Clock, options: IOOptions, body: (CompositeCall) ->
     let scope = requireIOScope()
     let call = CompositeCall(clock, options)
     call.attach(scope)
-    try { runComposite(call, body, checkEntry: checkEntry) }
-    finally { call.detachSignals(); call.retire() }
+    try { call.withSignals({ => runComposite(call, body, checkEntry: checkEntry) }) }
+    finally { call.retire() }
 }

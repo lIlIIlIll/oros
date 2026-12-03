@@ -2,6 +2,7 @@ package oros.io
 
 import oros.bytes.ByteView
 import oros.time.Clock
+import std.sync.{AtomicBool, Monitor}
 
 /*
  * Text-layer failure state shared by the reader and writer (§6.10).
@@ -15,11 +16,12 @@ import oros.time.Clock
 class TextFault {
     var taken: Int64 = 0
     /* The first real failure; later Faulted calls carry it as a cause. */
+    private let gate = Monitor()
     private var original: Option<IOException> = None
 
     /* Checked after the resource's own lifecycle, before any slot is taken. */
     func admit(): Unit {
-        if (let Some(error) <- original) {
+        if (let Some(error) <- synchronized(gate) { original }) {
             throw IOException(IOErrorKind.Faulted, "Text layer already failed", causes: [error])
         }
     }
@@ -31,7 +33,9 @@ class TextFault {
         /* Classify the winner, not a later lower failure carried as a cause. */
         let retryable = result.transferred == 0 && (result.kind == IOErrorKind.Cancelled ||
             result.kind == IOErrorKind.TimedOut || result.kind == IOErrorKind.Busy)
-        if (!retryable && original.isNone()) { original = Some(result) }
+        if (!retryable) {
+            synchronized(gate) { if (original.isNone()) { original = Some(result) } }
+        }
         result
     }
 }
@@ -79,7 +83,7 @@ public class AsyncUtf8Writer<W> <: AsyncFlusher & AsyncResource where W <: Async
     let fault = TextFault()
     let scratch = Array<Byte>(4, repeat: 0)
     /* Set once the write direction ends; later writes are Closed(0). */
-    var finished = false
+    let finished = AtomicBool(false)
     /* Set by accepted output, cleared by a successful lower flush. */
     var dirty = false
 
@@ -115,7 +119,7 @@ public class AsyncUtf8Writer<W> <: AsyncFlusher & AsyncResource where W <: Async
 
     public func flush(options!: IOOptions = IOOptions()): Operation<Unit> {
         slot.start(options, Option<Unit>.None, { call =>
-            if (finished) {
+            if (finished.load()) {
                 call.commit({ => () })
                 return
             }
@@ -142,7 +146,7 @@ public class AsyncUtf8Writer<W> <: AsyncFlusher & AsyncResource where W <: Async
     public func abort(): Operation<Unit> { slot.abortAsync({ call, aborting => release(call, aborting) }) }
 
     private func admitWrite(): Unit {
-        if (finished) { throw IOException(IOErrorKind.Closed, 0) }
+        if (finished.load()) { throw IOException(IOErrorKind.Closed, 0) }
         fault.admit()
     }
 
@@ -234,7 +238,7 @@ public class DirectUtf8Writer<W> <: DirectFlusher & DirectResource where W <: Di
     let slot: CompositeResource
     let fault = TextFault()
     let scratch = Array<Byte>(4, repeat: 0)
-    var finished = false
+    let finished = AtomicBool(false)
     /* Set by accepted output, cleared by a successful lower flush. */
     var dirty = false
 
@@ -268,7 +272,7 @@ public class DirectUtf8Writer<W> <: DirectFlusher & DirectResource where W <: Di
 
     public func flush(options!: IOOptions = IOOptions()): Unit {
         slot.run(options, Option<Unit>.None, { call =>
-            if (finished) {
+            if (finished.load()) {
                 call.commit({ => () })
                 return
             }
@@ -293,7 +297,7 @@ public class DirectUtf8Writer<W> <: DirectFlusher & DirectResource where W <: Di
     public func abort(): Unit { slot.abortDirect({ call, aborting => release(call, aborting) }) }
 
     private func admitWrite(): Unit {
-        if (finished) { throw IOException(IOErrorKind.Closed, 0) }
+        if (finished.load()) { throw IOException(IOErrorKind.Closed, 0) }
         fault.admit()
     }
 
@@ -379,7 +383,7 @@ public class DirectUtf8Writer<W> <: DirectFlusher & DirectResource where W <: Di
 extend<W> AsyncUtf8Writer<W> <: AsyncWriteShutdown where W <: AsyncWriteShutdown {
     public func shutdownWrite(options!: IOOptions = IOOptions()): Operation<Unit> {
         slot.start(options, Option<Unit>.None, { call =>
-            if (finished) {
+            if (finished.load()) {
                 call.commit({ => () })
                 return
             }
@@ -391,16 +395,16 @@ extend<W> AsyncUtf8Writer<W> <: AsyncWriteShutdown where W <: AsyncWriteShutdown
                 }
             } catch (error: IOException) {
                 /* A stop or child failure still ends this direction, at 0 progress. */
-                finished = true
+                finished.store(true)
                 throw call.failure(error, 0)
             } catch (error: Exception) {
-                finished = true
+                finished.store(true)
                 throw error
             } catch (error: Error) {
-                finished = true
+                finished.store(true)
                 throw error
             }
-            finished = true
+            finished.store(true)
             call.commit({ => () })
         }, admit: { => () })
     }
@@ -409,7 +413,7 @@ extend<W> AsyncUtf8Writer<W> <: AsyncWriteShutdown where W <: AsyncWriteShutdown
 extend<W> DirectUtf8Writer<W> <: DirectWriteShutdown where W <: DirectWriteShutdown {
     public func shutdownWrite(options!: IOOptions = IOOptions()): Unit {
         slot.run(options, Option<Unit>.None, { call =>
-            if (finished) {
+            if (finished.load()) {
                 call.commit({ => () })
                 return
             }
@@ -419,16 +423,16 @@ extend<W> DirectUtf8Writer<W> <: DirectWriteShutdown where W <: DirectWriteShutd
                     lower.shutdownWrite(options: call.options)
                 }
             } catch (error: IOException) {
-                finished = true
+                finished.store(true)
                 throw call.failure(error, 0)
             } catch (error: Exception) {
-                finished = true
+                finished.store(true)
                 throw error
             } catch (error: Error) {
-                finished = true
+                finished.store(true)
                 throw error
             }
-            finished = true
+            finished.store(true)
             call.commit({ => () })
         }, admit: { => () })
     }

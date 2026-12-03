@@ -18,6 +18,12 @@ interface Instrumentation {
 
     func pause(point: Int32): Unit
     func stage(request: CPointer<Unit>): Unit
+    func retire(request: CPointer<Unit>): Unit
+    func markFileShutdownFollower(): Unit
+    func markFileNativeStopRequested(): Unit
+    func markFileNativeFreed(): Unit
+    func takeFileShutdownFailure(point: Int32): Option<Exception>
+    func recordFileTrace(message: String): Unit
     func recordStreamEvent(key: Int64, stage: String, bytes: Int64, iterations: Int64): Unit
     func submitStream(key: Int64, size: Int64, native: CPointer<Unit>, request: CPointer<Unit>): Int32
     func markAdmissionStopped(): Unit
@@ -39,4 +45,5 @@ class ProbePoint {
     static let BeforeBindCommit: Int32 = 256
     static let BeforeStopNotification: Int32 = 512
     static let BeforeNativeFree: Int32 = 1024
+    static let AfterEmptyDrain: Int32 = 2048
 }

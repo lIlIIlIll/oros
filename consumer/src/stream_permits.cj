@@ -34,7 +34,7 @@ private func stoppedReadAt(views: StreamViews, fd: Int32, point: Int32, held: In
     }
     try {
         if (point == RetryClaimed) {
-            require(unsafe { ol_test_stream_wait_read_eagain(fd, 5000) } == 1 && send(source) == 1,
+            require(waitStreamReadEagain(fd) == 1 && send(source) == 1,
                 "The first call did not defer until the endpoint became readable")
         }
         let reached = unsafe { ol_test_stream_read_barrier_wait(5000) }
@@ -71,7 +71,7 @@ private func lateSuccess(views: StreamViews, send: (Array<Byte>) -> Int64): Unit
     let pending = spawnScoped { reader.read(data, options: IOOptions(token: token.token)) }
     try {
         require(send(marker) == 1, "Could not feed late success record")
-        require(unsafe { ol_test_stream_ack_barrier_wait(5000) } == 1,
+        require(waitStreamAckBarrier() == 1,
             "The settled read did not reach native ack")
         require(data[0] == 0x6D && data[1] == 0x58, "Native ack preceded validated copy")
         token.cancel()

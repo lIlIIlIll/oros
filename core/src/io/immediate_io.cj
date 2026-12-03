@@ -33,7 +33,7 @@ class ImmediateSlot {
 
     private func admitAndRun<T>(options: IOOptions, action: () -> T): T {
         let inherited = options.inheritedKind()
-        if (inherited != 0) { throw IOException(inherited, 0) }
+        if (inherited != 0) { throw IOException(IOErrorKind.fromStatusCode(inherited), 0) }
         if (options.token.isCancellationRequested) { throw IOException(IOErrorKind.Cancelled, 0) }
         if (let Some(scope) <- TaskScope.current()) {
             if (scope.isCancellationRequested) { throw IOException(IOErrorKind.Cancelled, 0) }

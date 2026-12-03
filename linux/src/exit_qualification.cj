@@ -5,6 +5,8 @@ const ObserveLinuxExit: Bool = false
 func noteCombinedShutdownFollower(): Unit {}
 func holdStreamDestroy(_: Int32): Unit {}
 func checkStreamDispatcherStart(_: CPointer<Unit>): Unit {}
+func checkFileDispatcherStart(): Unit {}
+func noteFileStartupRolledBack(): Unit {}
 func checkStreamAuthorityPreparation(): Unit {}
 func noteFileDriverReady(_: LinuxEngine): Unit {}
 func noteCombinedStopped(): Unit {}

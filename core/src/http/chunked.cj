@@ -199,6 +199,7 @@ public class Http1ChunkedDecoder {
 
     private func processTrailerLine(): Unit {
         let bytes = takeLine()
+        if (!bytes.isEmpty() && bytes.size > limits.maxHeaderLineBytes - 2) { trailerTooLarge() }
         if (bytes.size > limits.maxTrailerBytes - trailerBytes - 2) { trailerTooLarge() }
         trailerBytes += bytes.size + 2
         if (bytes.isEmpty()) {
@@ -297,7 +298,7 @@ public func encodeHttp1FinalChunk(
     if (trailer.headers.size > limits.maxTrailerCount) { trailerTooLarge() }
     for (entry in trailer.headers.entries) {
         let lineBytes = entry.name.size + entry.value.size + 4
-        if (lineBytes - 2 > limits.maxHeaderLineBytes || lineBytes > limits.maxTrailerBytes - total) {
+        if (lineBytes > limits.maxHeaderLineBytes || lineBytes > limits.maxTrailerBytes - total) {
             trailerTooLarge()
         }
         total += lineBytes
@@ -339,7 +340,9 @@ private func validateChunkExtensions(bytes: Array<Byte>, start: Int64, end: Int6
                     if (value == b'"') { closed = true; index += 1; break }
                     if (value == b'\\') {
                         index += 1
-                        if (index >= end || bytes[index] == 10u8 || bytes[index] == 13u8) { invalidChunkExtension() }
+                        if (index >= end) { invalidChunkExtension() }
+                        let escaped = bytes[index]
+                        if ((escaped < 32u8 && escaped != 9u8) || escaped == 127u8) { invalidChunkExtension() }
                     } else if ((value < 32u8 && value != 9u8) || value == 127u8) {
                         invalidChunkExtension()
                     }

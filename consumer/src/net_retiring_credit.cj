@@ -36,7 +36,7 @@ private class NetHeldWake <: WakeToken {
     }
 }
 
-private func requireManagedRefusal(kind: Int32, action: () -> Unit): Unit {
+private func requireManagedRefusal(kind: IOErrorKind, action: () -> Unit): Unit {
     try { action() } catch (e: IOException) {
         require(e.kind == kind && e.transferred == 0 && e.nativeStatus == 0,
             "managed admission refusal fabricated native status or progress")

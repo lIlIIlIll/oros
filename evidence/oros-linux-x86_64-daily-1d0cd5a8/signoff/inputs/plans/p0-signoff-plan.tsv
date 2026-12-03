@@ -1,0 +1,2 @@
+id	assertion	evidence	verdict	scope
+PKG-PURE	在白名单根用归档 bytes 消费者分别通过 cjpm、直接 cjc 构建并运行；确认 -lm 可链接且八个列明的可选库不可链接；交叉核两门 ELF	—	not-run	纯消费者可用依赖；明确排除官方 cjpm 自身的私有 zlib，不外推至任意构建环境。

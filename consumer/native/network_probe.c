@@ -30,6 +30,7 @@
 #include <netinet/in.h>
 #include <poll.h>
 #include <stdarg.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -42,6 +43,76 @@
 
 static int checks;
 static int failures;
+
+/* Only this standalone qualification binary wraps these calls. */
+static _Thread_local size_t refuse_payload;
+static _Atomic int command_calls_left;
+static _Atomic int command_read;
+static _Atomic int interrupt_final_call;
+static _Atomic int final_call_interrupted;
+static _Thread_local int deny_setfl;
+
+/* The standalone probe and its network archive use only flag queries,
+ * integer flag setters, and F_DUPFD_CLOEXEC. The getters take no operand. */
+int __real_fcntl(int fd, int op, ...);
+int __wrap_fcntl(int fd, int op, ...)
+{
+    if (op == F_GETFL || op == F_GETFD) { return __real_fcntl(fd, op); }
+    if (op == F_SETFL && deny_setfl) { errno = EPERM; return -1; }
+    va_list ap;
+    va_start(ap, op);
+    int value = va_arg(ap, int);
+    va_end(ap);
+    return __real_fcntl(fd, op, value);
+}
+
+void *__real_malloc(size_t size);
+void *__wrap_malloc(size_t size)
+{
+    if (refuse_payload != 0 && size == refuse_payload) {
+        refuse_payload = 0;
+        errno = ENOMEM;
+        return NULL;
+    }
+    return __real_malloc(size);
+}
+
+ssize_t __real_recv(int fd, void *buf, size_t size, int flags);
+ssize_t __wrap_recv(int fd, void *buf, size_t size, int flags)
+{
+    if (size == 32 && flags == MSG_DONTWAIT && atomic_load(&command_calls_left) > 0) {
+        if (atomic_fetch_sub(&command_calls_left, 1) > 1) {
+            errno = EINTR;
+            return -1;
+        }
+        if (atomic_exchange(&interrupt_final_call, 0)) {
+            atomic_store(&final_call_interrupted, 1);
+            errno = EINTR;
+            return -1;
+        }
+        /* The final read consumes a real control byte. Successful POSIX calls
+         * need not clear a previous error; make that permitted state explicit. */
+        ssize_t got = __real_recv(fd, buf, size, flags);
+        if (got > 0) {
+            atomic_store(&command_read, 1);
+            errno = EINTR;
+        }
+        return got;
+    }
+    return __real_recv(fd, buf, size, flags);
+}
+
+static int saw_command_read(void *unused)
+{
+    (void)unused;
+    return atomic_load(&command_read);
+}
+
+static int saw_final_interruption(void *unused)
+{
+    (void)unused;
+    return atomic_load(&final_call_interrupted);
+}
 
 static void check(int ok, const char *fmt, ...)
 {
@@ -305,13 +376,18 @@ static void tcp_pair(void)
     int connected_fd = -1;
     int listen_port;
 
+    deny_setfl = 1;
     engine = ol_net_new(8, 64 * 1024, &error);
+    deny_setfl = 0;
     check(engine != NULL, "tcp: engine created (error=%d)", error);
     if (engine == NULL) {
         return;
     }
     wake_fd = ol_net_take_wake_fd(engine);
     check(wake_fd >= 0, "tcp: completion read end adopted (fd=%d)", wake_fd);
+    const int fl = fcntl(wake_fd, F_GETFL), fdfl = fcntl(wake_fd, F_GETFD);
+    check(fl >= 0 && (fl & O_NONBLOCK) && fdfl >= 0 && (fdfl & FD_CLOEXEC),
+          "tcp: control channel is atomically nonblocking and close-on-exec without flag setters");
     check(ol_net_take_wake_fd(engine) == -EBADF, "tcp: the read end transfers exactly once");
 
     octets_v4(addr, "127.0.0.1");
@@ -552,11 +628,25 @@ static void udp_datagrams(void)
     rport = local.port;
     check(local.count == 4 && rport > 0, "udp: receiver reports a real bound port (port=%d)", rport);
 
+    /* A refused payload must leave no handle, reference, slot or byte charge:
+     * the ordinary traffic below still succeeds and teardown must ack/join. */
+    refuse_payload = 6;
+    stage_refused(engine, OL_NET_RECVFROM, receiver, 6, 300, -ENOMEM,
+                  "udp: six-byte staging reports the original allocation refusal");
+    check(refuse_payload == 0, "udp: the refusal reached the payload allocation");
+    refuse_payload = 0;
+    atomic_store(&command_calls_left, 16);
+
     /* Two datagrams, back to back, must never be joined into one receive. */
     check(udp_send(engine, sender, addr, rport, "abcdef", 6, 301, wake_fd),
           "udp: the first 6-byte datagram was sent");
+    check(wait_until(saw_command_read, NULL), "udp: the final drain-budget call consumed a real hint");
+    atomic_store(&interrupt_final_call, 1);
+    atomic_store(&command_calls_left, 16);
     check(udp_send(engine, sender, addr, rport, "XYZ", 3, 302, wake_fd),
           "udp: the second 3-byte datagram was sent");
+    check(wait_until(saw_final_interruption, NULL), "udp: the sixteenth control read returned EINTR");
+    check(ol_net_take_fault(engine) == 0, "udp: a successful budget-limited drain did not fence the engine");
 
     record = udp_receive(engine, receiver, 64, 303, wake_fd);
     check(record != NULL && ol_net_result_status(record) == 0 &&
@@ -1449,7 +1539,7 @@ static void ipv6_loopback(void)
     }
     close(probe_fd);
     if (inet_pton(AF_INET6, "::1", addr) != 1) {
-        printf("LIMIT ipv6: ::1 did not parse locally\n");
+        check(0, "ipv6: the literal did not parse after the kernel bound ::1");
         return;
     }
 
@@ -1461,7 +1551,7 @@ static void ipv6_loopback(void)
     wake_fd = ol_net_take_wake_fd(engine);
     listener = ol_net_listener(engine, addr, OL_NET_FAMILY_INET6, 0, 0, 8, &error);
     if (listener == NULL) {
-        printf("LIMIT ipv6: the lane could not bind ::1 (error=%d %s)\n", error, strerror(-error));
+        check(0, "ipv6: the provider failed to bind ::1 after the kernel proved support (error=%d)", error);
         teardown(engine, wake_fd);
         return;
     }

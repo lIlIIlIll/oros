@@ -23,7 +23,8 @@ FIRST_ERR = b"first-err:"
 RELAY_ERR = b"relay-err"
 FLOOD = 131072
 TIMEOUT = 10
-QUAL = re.compile(rb"qual (spawn|hold|waitpid|exit-hold) caller=(\d+) pid=(\d+) detail=(\d+)")
+QUAL = re.compile(rb"qual (spawn|hold|waitpid|exit-hold|competing-waitpid|waitpid-error) "
+                  rb"caller=(\d+) pid=(\d+) detail=(\d+)")
 PIPE_WRITE = re.compile(rb"qual write caller=(\d+) dev=(\d+) ino=(\d+) count=(-?\d+)")
 
 
@@ -108,25 +109,32 @@ def check_closed(case, pid, checkpoint, objects, negative_fd=None):
         print(f"case {case.name} fd-check checkpoint={checkpoint} objects={','.join(objects)} closed=true")
 
 
-def run(binary, qualifier, case, args, *, cancelled=False, count_writes=False, retain_file=False):
+def run(binary, qualifier, case, args, *, cancelled=False, count_writes=False, retain_file=False,
+        reap_loss_path=None):
     """Use one ordered stdout stream for publications and native wait events."""
     env = {**os.environ, "LD_PRELOAD": str(qualifier)}
     env.pop("PROCESS_TOOL_REAP_GATE_FD", None)
+    env.pop("PROCESS_TOOL_REAP_LOSS_PATH", None)
     env["PROCESS_TOOL_COUNT_PIPE_WRITES"] = str(int(count_writes))
+    reap_loss = reap_loss_path is not None
+    gated = cancelled or reap_loss
+    if reap_loss:
+        env["PROCESS_TOOL_REAP_LOSS_PATH"] = str(reap_loss_path)
     with ExitStack() as cleanup, selectors.DefaultSelector() as reader:
         pass_fds = ()
         negative_fd = None
-        if cancelled:
-            ready = fifo(case, "child-ready", cleanup)
-            child_gate = fifo(case, "child-gate", cleanup)
+        if gated:
             reap_read, reap_gate = os.pipe2(os.O_CLOEXEC)
             cleanup.callback(os.close, reap_read)
             cleanup.callback(os.close, reap_gate)
             pass_fds = (reap_read,)
             env["PROCESS_TOOL_REAP_GATE_FD"] = str(reap_read)
-            reader.register(ready, selectors.EVENT_READ, "ready")
             input_path = case / "input.json"
             file_object = {"file": identity(input_path.stat())}
+        if cancelled:
+            ready = fifo(case, "child-ready", cleanup)
+            child_gate = fifo(case, "child-gate", cleanup)
+            reader.register(ready, selectors.EVENT_READ, "ready")
             if retain_file:
                 # Same object, independent test fd; do not touch the app's fd.
                 negative_fd = os.open(input_path, os.O_RDONLY | os.O_CLOEXEC)
@@ -139,6 +147,7 @@ def run(binary, qualifier, case, args, *, cancelled=False, count_writes=False, r
                 reader.register(pipe, selectors.EVENT_READ, name)
             stops = monotonic() + TIMEOUT
             stdout, stderr, spawns, reaps = [], [], [], []
+            competing, wait_errors = [], []
             pipe_writes = {}
             pending = {"stdout": bytearray(), "stderr": bytearray()}
             held = set()
@@ -185,18 +194,31 @@ def run(binary, qualifier, case, args, *, cancelled=False, count_writes=False, r
                                 if kind == b"spawn":
                                     spawns.append((pid, detail))
                                 elif kind == b"hold":
-                                    require(cancelled and released and pid not in held and detail == 0,
+                                    require(gated and (not cancelled or released) and pid not in held and detail == 0,
                                             "unexpected or repeated waitpid gate entry")
                                     held.add(pid)
                                 elif kind == b"exit-hold":
-                                    require(cancelled and shutdown_seen and not exit_held and pid == child.pid and detail == 0,
-                                            "application exit gate reached before successful shutdown")
+                                    require(gated and shutdown_seen == (not reap_loss) and not exit_held
+                                            and pid == child.pid and detail == 0,
+                                            "application exit gate has the wrong shutdown result")
+                                    require(len(reaps) + len(wait_errors) == 2,
+                                            "application exited before both original waits settled")
                                     check_closed(case, child.pid, "shutdown", file_object | capture_pipes(case), negative_fd)
                                     require(os.write(reap_gate, b"Q") == 1, "short exit release")
                                     exit_held = True
+                                elif kind == b"competing-waitpid":
+                                    require(reap_loss and published and permits > 0 and pid in held and not competing,
+                                            "unexpected competing wait before the captured result")
+                                    competing.append((pid, detail))
+                                elif kind == b"waitpid-error":
+                                    require(reap_loss and published and pid in held and competing
+                                            and competing[0][0] == pid and not wait_errors
+                                            and len(reaps) < permits and detail == errno.ECHILD,
+                                            "the original wait did not return ECHILD for the consumed PID")
+                                    wait_errors.append((pid, detail))
                                 else:
-                                    if cancelled:
-                                        require(pid in held and len(reaps) < permits,
+                                    if gated:
+                                        require(pid in held and len(reaps) + len(wait_errors) < permits,
                                                 "original waitpid returned before its release")
                                     reaps.append((pid, detail))
                                     started = [pid for pid, rc in spawns if rc == 0]
@@ -212,12 +234,14 @@ def run(binary, qualifier, case, args, *, cancelled=False, count_writes=False, r
                                 require(cancelled and not cancel_seen and not published, "unexpected cancellation")
                                 cancel_seen = True
                             if line == b"result published":
-                                require(not published and (not cancelled or (released and not reaps)),
+                                require(not published and (not cancelled or released)
+                                        and (not gated or not (reaps or competing or wait_errors)),
                                         "result lost its publication/retirement boundary")
                                 published = True
                                 if cancelled:
                                     print(f"case {case.name} result published before either original waitpid consumed")
                             if line == b"shutdown complete":
+                                require(not reap_loss, "app claimed shutdown success after the original wait failed")
                                 started = {pid for pid, rc in spawns if rc == 0}
                                 require({pid for pid, _ in reaps} == started,
                                         "shutdown returned before every original waitpid succeeded")
@@ -228,10 +252,13 @@ def run(binary, qualifier, case, args, *, cancelled=False, count_writes=False, r
                         require(os.write(child_gate, MARKER) == len(MARKER), "short child release")
                         released = True
                         print(f"case {case.name} child released after observer cancelled=0")
-                    if cancelled and published and len(held) == 2 and len(reaps) == permits < 2:
+                    if gated and published and len(held) == 2 and len(reaps) + len(wait_errors) == permits < 2:
                         require(held == {pid for pid, rc in spawns if rc == 0}, "waitpid gates do not match the children")
                         if permits == 0:
-                            print(f"case {case.name} original waitpid gates entered=2 before release")
+                            if reap_loss:
+                                print(f"case {case.name} both original waits held after capture publication before release")
+                            else:
+                                print(f"case {case.name} original waitpid gates entered=2 before release")
                         require(os.write(reap_gate, b"R") == 1, "short waitpid release")
                         permits += 1
                 status = child.wait(timeout=max(0, stops - monotonic()))
@@ -242,9 +269,10 @@ def run(binary, qualifier, case, args, *, cancelled=False, count_writes=False, r
                     except ProcessLookupError:
                         pass
                     child.wait(timeout=TIMEOUT)
-            if cancelled:
-                require(released and published and permits == 2 and exit_held, "did not exercise every gate")
-            return status, stdout, stderr, spawns, reaps, pipe_writes
+            if gated:
+                require((not cancelled or released) and published and permits == 2 and exit_held,
+                        "did not exercise every gate")
+            return status, stdout, stderr, spawns, reaps, pipe_writes, competing, wait_errors
 
 
 def line_for_output(name, contents, limit):
@@ -253,15 +281,24 @@ def line_for_output(name, contents, limit):
     return f"{name} kept={len(prefix)} seen={len(contents)} overflow={overflow} hex={prefix.hex()}".encode()
 
 
-def verify_children(case, stages, spawns, reaps):
+def verify_children(case, stages, spawns, reaps, *, reap_loss, competing, wait_errors):
     require([rc for _, rc in spawns] == [0] * len(stages) + ([errno.ENOENT] if len(stages) == 1 else []),
             f"unexpected actual spawn results: {spawns!r}")
     pids = [int((case / f"stage{i}.pid").read_bytes()) for i in range(len(stages))]
     require([pid for pid, rc in spawns if rc == 0] == pids and len(set(pids)) == len(pids),
             "started PIDs differ from the real children")
     actual = {pid: os.waitstatus_to_exitcode(raw) for pid, raw in reaps}
-    require(len(reaps) == len(pids) and actual == dict(zip(pids, stages)),
-            f"wrong original wait statuses: {reaps!r}")
+    if reap_loss:
+        require(len(reaps) == 1 and actual == {pids[1]: stages[1]},
+                f"healthy PID did not reap exactly once with its own status: {reaps!r}")
+        require(len(competing) == 1 and competing[0][0] == pids[0]
+                and os.waitstatus_to_exitcode(competing[0][1]) == stages[0]
+                and wait_errors == [(pids[0], errno.ECHILD)],
+                f"missing exact kernel ownership loss for stage 0: {competing!r}, {wait_errors!r}")
+        print(f"case {case.name} waitpid-loss stage=0 consumed-status={stages[0]} original-errno={errno.ECHILD}")
+    else:
+        require(len(reaps) == len(pids) and actual == dict(zip(pids, stages)) and not competing and not wait_errors,
+                f"wrong original wait statuses: {reaps!r}")
     for i in range(len(stages)):
         argv = (case / f"stage{i}.argv").read_bytes().split(b"\x00")
         tail = [b"-F", b"--", FILTER.encode("utf-8"), b""] if i == 0 else [b""]
@@ -271,7 +308,7 @@ def verify_children(case, stages, spawns, reaps):
         print(f"case {case.name} child argv-counts=4,1 filter-hex={FILTER.encode('utf-8').hex()}")
 
 
-def verify_capture(case, stdout, stderr, raw, payload, limits, mode, stages, pipe_writes):
+def verify_capture(case, stdout, stderr, raw, payload, limits, mode, stages, pipe_writes, *, reap_loss):
     accepted = one(stdout, b"stdin accepted=")
     if mode == "io-failure":
         prefix = (case / "stage0.stdin").read_bytes()
@@ -291,7 +328,18 @@ def verify_capture(case, stdout, stderr, raw, payload, limits, mode, stages, pip
     else:
         require(accepted == f"stdin accepted={len(payload)} end=finished".encode(), "wrong stdin progress")
         require((case / "stage0.stdin").read_bytes() == payload, "stage 0 received different stdin bytes")
-        require(not stderr, f"unexpected runtime diagnostics: {stderr!r}")
+        if reap_loss:
+            failure = f"Provider could not confirm the child's original wait status (native status {errno.ECHILD})".encode()
+            detail = b"shutdown: " + failure
+            require(stderr.count(detail) == 1, f"missing the app's original ECHILD diagnostic: {stderr!r}")
+            supplemental = [line for line in stderr if line != detail]
+            if supplemental:
+                # Daily can also print the originating task's same exception and stack.
+                require(len(supplemental) > 2 and supplemental[:2] == [b"An exception has occurred:",
+                        b"Exception: " + failure] and all(frame.startswith(b"\t at ") for frame in supplemental[2:]),
+                        f"unexpected additional shutdown diagnostics: {supplemental!r}")
+        else:
+            require(not stderr, f"unexpected runtime diagnostics: {stderr!r}")
         stage0_output, first_error = payload, FIRST_ERR
         if mode in ("overflow", "nonzero", "signal"):
             stage0_output += b"O" * FLOOD
@@ -307,14 +355,18 @@ def verify_capture(case, stdout, stderr, raw, payload, limits, mode, stages, pip
                  line_for_output("stderr", first_error + RELAY_ERR, limits[1])]
     expected += [f"stage {i} {'signal' if status < 0 else 'exit'}={abs(status)}".encode()
                  for i, status in enumerate(stages)]
-    expected += [b"result published", b"shutdown complete"]
+    expected.append(b"result published")
+    if not reap_loss:
+        expected.append(b"shutdown complete")
     prefixes = (b"input bytes=", b"observer ", b"stdin ", b"stdout ", b"stderr ", b"stage ",
                 b"result published", b"shutdown complete")
     facts = [line for line in stdout if line.startswith(prefixes)]
     require(facts == expected, f"incorrect or out-of-order capture facts: {facts!r}; expected {expected!r}")
+    if reap_loss:
+        print(f"case {case.name} shutdown error=ECHILD complete=false")
 
 
-def main(binary, work):
+def main(binary, work, *, reap_loss_only=False):
     work.mkdir(mode=0o700)
     temporary = work / "tmp"
     temporary.mkdir(mode=0o700)
@@ -330,7 +382,7 @@ def main(binary, work):
                    env=compiler_env, check=True, timeout=TIMEOUT)
 
     def case_run(name, mode, raw, status, *, file_max=None, depth=4, limits=(64, 64),
-                 payload=PAYLOAD, stages=(), diagnosis=None):
+                 payload=PAYLOAD, stages=(), diagnosis=None, reap_loss=False):
         case = work / name
         case.mkdir()
         (case / "mode").write_text(mode, encoding="ascii")
@@ -341,9 +393,9 @@ def main(binary, work):
                 str(limits[0]), str(limits[1]), FILTER, children[0], stage2]
         if mode == "cancel":
             args.append("--cancel-observer")
-        actual, stdout, stderr, spawns, reaps, writes = run(
+        actual, stdout, stderr, spawns, reaps, writes, competing, wait_errors = run(
             binary, qualifier, case, args, cancelled=mode == "cancel", count_writes=mode == "io-failure",
-            retain_file=name == "fd-negative")
+            retain_file=name == "fd-negative", reap_loss_path=children[0] if reap_loss else None)
         require(actual == status, f"{name}: OS status {actual}, expected {status}; {stderr!r}")
         if diagnosis is not None:
             category = diagnosis.split(b":", 1)[0] + b":"
@@ -366,14 +418,19 @@ def main(binary, work):
                     "input refusal reported wrong file or capture facts")
             print(f"case {name} zero child starts")
         else:
-            verify_children(case, stages, spawns, reaps)
+            verify_children(case, stages, spawns, reaps, reap_loss=reap_loss,
+                            competing=competing, wait_errors=wait_errors)
             if mode == "launch":
                 require(stdout == [f"input bytes={len(raw)}".encode(), b"shutdown complete"],
                         "failed launch published a result or skipped cleanup")
                 require(not (case / "stage1.argv").exists(), "nonexistent stage actually ran")
             else:
-                verify_capture(case, stdout, stderr, raw, payload, limits, mode, stages, writes)
+                verify_capture(case, stdout, stderr, raw, payload, limits, mode, stages, writes, reap_loss=reap_loss)
         print(f"case {name} os exit={actual}")
+
+    case_run("reap-loss", "nonzero", DOCUMENT, 3, stages=(37, 0), limits=(13, 13), reap_loss=True)
+    if reap_loss_only:
+        return
 
     out_size, err_size = len(b"relay:" + PAYLOAD), len(FIRST_ERR + RELAY_ERR)
     case_run("file-exact", "exact", DOCUMENT, 0, stages=(0, 0), limits=(out_size, err_size))
@@ -405,6 +462,6 @@ def main(binary, work):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3:
-        raise SystemExit("usage: process_tool_interop.py BIN NEW_WORKDIR")
-    main(Path(sys.argv[1]).resolve(strict=True), Path(sys.argv[2]).resolve())
+    if len(sys.argv) not in (3, 4) or (len(sys.argv) == 4 and sys.argv[3] != "--reap-loss-only"):
+        raise SystemExit("usage: process_tool_interop.py BIN NEW_WORKDIR [--reap-loss-only]")
+    main(Path(sys.argv[1]).resolve(strict=True), Path(sys.argv[2]).resolve(), reap_loss_only=len(sys.argv) == 4)

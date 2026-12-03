@@ -31,6 +31,7 @@ private let StorageContainers: Array<String> = ["bytebuffer", "memorystream"]
 
 private func storageSeed(value: Byte): Array<Byte> {
     let bytes = Array<Byte>(StorageSeedBytes, repeat: value)
+    bytes[StorageSeedBytes / 3] = 0x4a
     bytes[0] = 0x61
     bytes[StorageSeedBytes - 1] = 0x7a
     bytes
@@ -64,6 +65,14 @@ private func storageGrew(api: String, body: () -> Unit): Bool {
     grew
 }
 
+/* Compare the existing storage in place, including the middle of the payload. */
+private func requireStorageBytes(actual: ByteView, at: Int64, expected: Array<Byte>, api: String): Unit {
+    require(at <= actual.size && expected.size <= actual.size - at, "${api}: stored range missing")
+    for (i in 0..expected.size) {
+        if (actual[at + i] != expected[i]) { throw IllegalStateException("${api}: stored byte ${at + i} changed") }
+    }
+}
+
 /*
  * `ByteBuffer.append`. The source is built before the call and its ends are
  * marked, so a caught failure can only come from the growth allocation, not
@@ -83,24 +92,18 @@ private func byteBufferAppend(mode: String, seed: Array<Byte>): Bool {
     buffer.append(ByteView(seed))
     let lengthBefore = buffer.length
     let capacityBefore = buffer.capacity
-    let headBefore = buffer.view()[0]
-    let tailBefore = buffer.view()[lengthBefore - 1]
     let grew = storageGrew("bytebuffer append", { => buffer.append(sourceView); () })
     if (grew) {
         require(!capped, "storage: capped bytebuffer append unexpectedly succeeded")
         require(buffer.length == lengthBefore + StorageSourceBytes,
             "storage: successful append length")
-        require(buffer.view()[lengthBefore] == 0x62 &&
-            buffer.view()[buffer.length - 1] == 0x79,
-            "storage: successful append content")
+        requireStorageBytes(buffer.view(), lengthBefore, source, "bytebuffer append source")
     } else {
         require(capped, "storage: control bytebuffer append was refused")
         require(buffer.length == lengthBefore && buffer.capacity == capacityBefore,
             "storage: failed append changed length or capacity")
-        require(buffer.view()[0] == headBefore &&
-            buffer.view()[lengthBefore - 1] == tailBefore,
-            "storage: failed append lost stored bytes")
     }
+    requireStorageBytes(buffer.view(), 0, seed, "bytebuffer append retained prefix")
 
     /* Recovery on the instance that just failed (or just grew). */
     let accepted = buffer.length
@@ -127,8 +130,6 @@ private func byteBufferReserve(mode: String, seed: Array<Byte>): Bool {
     buffer.append(ByteView(seed))
     let lengthBefore = buffer.length
     let capacityBefore = buffer.capacity
-    let headBefore = buffer.view()[0]
-    let tailBefore = buffer.view()[lengthBefore - 1]
     let grew = storageGrew("bytebuffer reserve", { => buffer.reserve(StorageRequest); () })
     if (grew) {
         require(!capped, "storage: capped bytebuffer reserve unexpectedly succeeded")
@@ -138,10 +139,8 @@ private func byteBufferReserve(mode: String, seed: Array<Byte>): Bool {
         require(capped, "storage: control bytebuffer reserve was refused")
         require(buffer.length == lengthBefore && buffer.capacity == capacityBefore,
             "storage: failed reserve changed length or capacity")
-        require(buffer.view()[0] == headBefore &&
-            buffer.view()[lengthBefore - 1] == tailBefore,
-            "storage: failed reserve lost stored bytes")
     }
+    requireStorageBytes(buffer.view(), 0, seed, "bytebuffer reserve retained prefix")
 
     let accepted = buffer.length
     let acceptedTail = buffer.view()[accepted - 1]
@@ -152,14 +151,6 @@ private func byteBufferReserve(mode: String, seed: Array<Byte>): Bool {
         buffer.view()[accepted - 1] == 0x21,
         "storage: bytebuffer unusable after the reserve outcome")
     grew
-}
-
-/* Reads the first and last stored byte through one-byte destinations. */
-private func storageEnds(stream: MemoryStream, length: Int64, probe: Array<Byte>): Unit {
-    require(stream.readAt(0, probe) == 1 && probe[0] == 0x61,
-        "storage: memorystream lost its first byte")
-    require(stream.readAt(length - 1, probe) == 1 && probe[0] == 0x7a,
-        "storage: memorystream lost its last byte")
 }
 
 /*
@@ -186,8 +177,8 @@ private func memoryStreamEnsure(mode: String, seed: Array<Byte>): Bool {
         require(stream.length == lengthBefore && stream.position == positionBefore &&
             stream.capacity == capacityBefore,
             "storage: failed ensureCapacity changed length, position or capacity")
-        storageEnds(stream, lengthBefore, probe)
     }
+    requireStorageBytes(stream.peek(), 0, seed, "memorystream ensureCapacity retained prefix")
 
     /* Recovery on the same stream: overwrite byte 0 without growing. */
     require(stream.write(marker) == 1 && stream.length == lengthBefore &&
@@ -224,12 +215,12 @@ private func memoryStreamWrite(mode: String, seed: Array<Byte>): Bool {
         require(stream.length == lengthBefore && stream.position == positionBefore &&
             stream.capacity == capacityBefore,
             "storage: failed write changed length, position or capacity")
-        storageEnds(stream, lengthBefore, probe)
     }
 
     /* Recovery on the same stream: write at offset 0, no growth needed. */
     let accepted = stream.length
     stream.seek(SeekFrom.Begin(0))
+    requireStorageBytes(stream.peek(), 0, seed, "memorystream write retained prefix")
     require(stream.write(marker) == 1 && stream.length == accepted,
         "storage: memorystream unusable after the write outcome")
     require(stream.readAt(0, probe) == 1 && probe[0] == 0x21,

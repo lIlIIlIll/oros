@@ -104,7 +104,9 @@ class LinuxProcessCapture <: ProcessCapture {
     init(clock: Clock) { this.clock = clock }
 
     public func waitResult(): ProcessCaptureResult { result.awaitOwner() }
-    public func waitResult(options!: IOOptions): ProcessCaptureResult { result.awaitObserver(options, clock) }
+    public func waitResult(options!: IOOptions): ProcessCaptureResult {
+        result.awaitObserver(options, clock, { observed => observed })
+    }
 }
 
 /* Construction starts streams before their owner can accept fault callbacks. */

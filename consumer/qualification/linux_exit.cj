@@ -20,6 +20,8 @@ private var followerReached = false
 private var destroyStage: Int32 = 0
 private var released = false
 private var startupFailure: Option<Exception> = None
+private var fileStartupFailure: Option<Error> = None
+private var fileStartupRolledBack = false
 private var authorityFailure: Option<Error> = None
 private var observedAllocationFailure: Option<Exception> = None
 private var streamFaultKey: Int64 = 0
@@ -240,6 +242,31 @@ public func waitCombinedStopForQualification(): Bool {
         }
         true
     }
+}
+
+public func armFileStartupForQualification(failure: Error): Unit {
+    synchronized(exitGate) {
+        if (fileStartupFailure.isSome()) { throw IllegalStateException("File startup failure is already armed") }
+        fileStartupFailure = Some(failure)
+        fileStartupRolledBack = false
+    }
+}
+
+func checkFileDispatcherStart(): Unit {
+    let failure = synchronized(exitGate) {
+        let stored = fileStartupFailure
+        fileStartupFailure = None
+        stored
+    }
+    if (let Some(error) <- failure) { throw error }
+}
+
+func noteFileStartupRolledBack(): Unit {
+    synchronized(exitGate) { fileStartupRolledBack = true }
+}
+
+public func fileStartupRolledBackForQualification(): Bool {
+    synchronized(exitGate) { fileStartupRolledBack }
 }
 
 func checkStreamDispatcherStart(engine: CPointer<Unit>): Unit {

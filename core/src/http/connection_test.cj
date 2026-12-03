@@ -21,9 +21,9 @@ import oros.bytes.{ByteBuffer, ByteView}
 @When[test]
 import oros.concurrent.CancellationSource
 @When[test]
-import oros.io.{AdmittedRequest, AttachedProvider, CapabilitySet, Completion, DirectBytesReader, DirectReader,
+import oros.io.{AdmittedRequest, AttachedProvider, CapabilitySet, Completion, DirectBufferedReader, DirectBytesReader, DirectReader,
     DirectResource, DirectWriteShutdown, DirectWriter, EngineLimits, IOErrorKind, IOException, IOOptions,
-    ProviderBinding, ProviderEngine, ProviderHost}
+    ProviderBinding, ProviderEngine, ProviderHost, pipeDirect}
 @When[test]
 import oros.concurrent.spawnScoped
 @When[test]
@@ -36,6 +36,8 @@ import std.core.Duration
 import std.net.IPSocketAddress
 @When[test]
 import std.time.MonoTime
+@When[test]
+import std.sync.Monitor
 @When[test]
 import std.unittest.*
 @When[test]
@@ -59,7 +61,7 @@ private func expectConnCount(what: String, actual: Int64, expected: Int64): Unit
 }
 
 @When[test]
-private func expectConnFailure(kind: Int32, what: String, action: () -> Unit): IOException {
+private func expectConnFailure(kind: IOErrorKind, what: String, action: () -> Unit): IOException {
     try {
         action()
     } catch (error: IOException) {
@@ -146,12 +148,12 @@ private class ConnScriptedReader <: DirectReader {
 private class ConnRecordingWriter <: DirectWriter {
     private let storage = ByteBuffer()
     private let perCallLimit: Int64
-    private let stall: Bool
+    private let stallAfter: Int64
     var writeCalls: Int64 = 0
 
-    init(perCallLimit!: Int64 = 0, stall!: Bool = false) {
+    init(perCallLimit!: Int64 = 0, stall!: Bool = false, stallAfter!: Int64 = Int64.Max) {
         this.perCallLimit = perCallLimit
-        this.stall = stall
+        this.stallAfter = if (stall) { 0 } else { stallAfter }
     }
 
     public prop clock: Clock {
@@ -162,7 +164,7 @@ private class ConnRecordingWriter <: DirectWriter {
         fixtureChecks(options)
         if (source.size == 0) { return 0 }
         writeCalls++
-        if (stall) { return 0 }
+        if (writeCalls > stallAfter) { return 0 }
         let accepted = if (perCallLimit > 0 && source.size > perCallLimit) { perCallLimit } else { source.size }
         storage.append(source.slice(0, accepted))
         accepted
@@ -181,6 +183,9 @@ private class ConnRecordingTerminal <: DirectResource {
     var closeCalls: Int64 = 0
     var abortCalls: Int64 = 0
     private var closed = false
+    private let terminalFailure: Option<IOException>
+
+    init(failure!: Option<IOException> = None) { this.terminalFailure = failure }
 
     public prop clock: Clock {
         get() { SystemClock() }
@@ -190,11 +195,13 @@ private class ConnRecordingTerminal <: DirectResource {
         fixtureChecks(options)
         closeCalls++
         closed = true
+        if (let Some(error) <- terminalFailure) { throw error }
     }
 
     public func abort(): Unit {
         abortCalls++
         closed = true
+        if (let Some(error) <- terminalFailure) { throw error }
     }
 
     public func isClosed(): Bool { closed }
@@ -325,6 +332,9 @@ class HttpOriginTest {
         expectConnTrue("different port", !base.sameOrigin(otherPort))
         expectConnTrue("different scheme", !base.sameOrigin(otherScheme))
         expectConnText("retarget", base.withTarget("/next?q=1").requestTarget, "/next?q=1")
+        expectConnText("// is still a path", base.withTarget("//p/a%5Bb?x/y?z").requestTarget, "//p/a%5Bb?x/y?z")
+        let _ = expectConnAssembly(HttpAssemblyErrorCode.InvalidOrigin, "bad path character", { => base.withTarget("/a["); () })
+        let _ = expectConnAssembly(HttpAssemblyErrorCode.InvalidOrigin, "bad numeric host", { => HttpOrigin.parse("http://999.0.0.1/"); () })
     }
 }
 
@@ -1021,6 +1031,12 @@ class HttpConnectionBudgetAndOrderTest {
             let _ = server.sendResponse(Http1ServerResponse(UInt16(200), reason: "OK", headers: reserved))
             ()
         })
+        expectConnThrows("a final response cannot consume this request with 103", { =>
+            server.sendResponse(Http1ServerResponse(103)); ()
+        })
+        let _ = expectConnAssembly(HttpAssemblyErrorCode.UnsupportedUpgrade, "101 cannot change protocols", { =>
+            server.sendResponse(Http1ServerResponse(101)); ()
+        })
         expectConnCount("nothing written by the rejected response", fixture.writer.length, 0)
         var nextRefused = false
         try {
@@ -1182,6 +1198,144 @@ class HttpDuplexStreamTest {
 /* ---- P3-01 review regressions: origin diagnostics, pure preflight, dead release ---- */
 
 @When[test]
+private class ConnScratchFailure <: DirectReader {
+    let lower = IOException(IOErrorKind.BrokenPipe, 2, nativeStatus: 54)
+    private var prefix: Bool
+    init(prefix!: Bool = false) { this.prefix = prefix }
+    public prop clock: Clock { get() { SystemClock() } }
+    public func read(destination: Array<Byte>, options!: IOOptions = IOOptions()): Int64 {
+        fixtureChecks(options)
+        if (prefix) { prefix = false; destination[0] = b'a'; return 1 }
+        destination[0] = b'x'
+        destination[1] = b'y'
+        throw lower
+    }
+}
+
+/* The transport has settled, but its Direct caller still holds the buffer.
+ * Holding that return boundary makes premature HTTP close observable. */
+@When[test]
+private open class ConnReturnGate {
+    private let gate = Monitor()
+    private var armed = false
+    private var released = false
+    private var stage: Int64 = 0
+    func arm(): Unit { synchronized(gate) { armed = true } }
+    func resume(): Unit { synchronized(gate) { released = true; gate.notifyAll() } }
+    prop quiet: Bool { get() { synchronized(gate) { stage == 3 } } }
+    func awaitBoundary(at: Int64): Unit {
+        synchronized(gate) {
+            while (stage < at) {
+                if (!gate.wait(timeout: Duration.second * 5)) { throw IllegalStateException("Missing borrowed read boundary ${at}") }
+            }
+        }
+    }
+    func hold(action: () -> Int64): Int64 {
+        let watched = synchronized(gate) {
+            let observing = armed
+            if (observing) { armed = false; stage = 1; gate.notifyAll() }
+            observing
+        }
+        if (!watched) { return action() }
+        try { action() }
+        finally {
+            synchronized(gate) {
+                stage = 2
+                gate.notifyAll()
+                while (!released) { gate.wait() }
+                stage = 3
+                gate.notifyAll()
+            }
+        }
+    }
+}
+
+@When[test]
+private class ConnHeldPipeReturn <: ConnReturnGate & DirectReader {
+    private let source: DirectReader
+    init(source: DirectReader) { this.source = source }
+    public prop clock: Clock { get() { source.clock } }
+    public func read(destination: Array<Byte>, options!: IOOptions = IOOptions()): Int64 {
+        hold({ => source.read(destination, options: options) })
+    }
+}
+
+@When[test]
+private class ConnHeldPayloadWrite <: ConnReturnGate & DirectWriter {
+    private let target: DirectWriter
+    private let head = ConnRecordingWriter()
+    init(target: DirectWriter) { this.target = target }
+    public prop clock: Clock { get() { target.clock } }
+    public func write(source: ByteView, options!: IOOptions = IOOptions()): Int64 {
+        if (head.length == 0) { return head.write(source, options: options) }
+        hold({ => target.write(source, options: options) })
+    }
+}
+
+@When[test]
+private func checkBorrowedStop(at: ConnReturnGate, use: () -> Unit, stop: () -> Unit): Unit {
+    at.arm()
+    let worker = spawnScoped { expectConnFailure(IOErrorKind.Cancelled, "only HTTP's admitted child stopped", use) }
+    try {
+        at.awaitBoundary(1)
+        let closer = spawnScoped { stop(); expectConnTrue("HTTP must wait for the held Direct return", at.quiet) }
+        at.awaitBoundary(2)
+        at.resume()
+        closer.await()
+        expectConnCount("stopped call delivered no content", worker.await().transferred, 0)
+    } finally { at.resume() }
+}
+
+@When[test]
+private class ConnScopedForward <: DirectReader {
+    private let gate = Monitor()
+    private var captured: Option<IOOptions> = None
+    private var ready = false
+    private let forward: (Array<Byte>, IOOptions) -> Int64
+    init(forward: (Array<Byte>, IOOptions) -> Int64) { this.forward = forward }
+    public prop clock: Clock { get() { SystemClock() } }
+    func resume(): Unit { synchronized(gate) { ready = true; gate.notifyAll() } }
+    func optionsSeen(): IOOptions {
+        synchronized(gate) {
+            while (captured.isNone()) {
+                if (!gate.wait(timeout: Duration.second * 5)) { throw IllegalStateException("Wrapper never passed its child context") }
+            }
+            captured.getOrThrow()
+        }
+    }
+    public func read(destination: Array<Byte>, options!: IOOptions = IOOptions()): Int64 {
+        synchronized(gate) {
+            captured = Some(options)
+            gate.notifyAll()
+            while (!ready) { gate.wait() }
+        }
+        forward(destination, options)
+    }
+}
+
+@When[test]
+private class ConnThrowingClock <: Clock {
+    private let onFailure: () -> Unit
+    private var count: Int64 = 0
+    init(onFailure: () -> Unit) { this.onFailure = onFailure }
+    func arm(): Unit { count = 2 }
+    public func now(): MonotonicInstant {
+        if (count > 0) { count--; if (count == 0) { onFailure() } }
+        SystemClock().now()
+    }
+    public func scheduleWake(at: MonotonicInstant, onDue: () -> Unit): WakeToken { SystemClock().scheduleWake(at, onDue) }
+}
+
+@When[test]
+private class ConnReadClock <: DirectReader {
+    private let source: DirectReader
+    private let chosen: Clock
+    init(source: DirectReader, chosen: Clock) { this.source = source; this.chosen = chosen }
+    public prop clock: Clock { get() { chosen } }
+    public func read(destination: Array<Byte>, options!: IOOptions = IOOptions()): Int64 { source.read(destination, options: options) }
+}
+
+@When[test]
 @Test
 class HttpReviewRegressionTest {
     /* A malformed URL is an invalid origin, and the URL's own diagnostic is kept. */
@@ -1317,6 +1471,7 @@ class HttpReviewRegressionTest {
             closedFixture.duplex(), ownership: Http1ConnectionOwnership.Owned)
         let closedResponse = closedConnection.sendRequest(Http1ClientRequest(HttpMethod("GET")))
         closedConnection.close()
+        expectConnTrue("closed response never advertises reuse", !closedResponse.isReusable)
         expectConnTrue("close then release discards", closedResponse.release() == Http1Release.Discarded)
         expectConnCount("closed once", closedFixture.terminal.closeCalls, 1)
         expectConnTrue("released connection is not reusable", !closedConnection.isReusable)
@@ -1326,6 +1481,7 @@ class HttpReviewRegressionTest {
             abortedFixture.duplex(), ownership: Http1ConnectionOwnership.Owned)
         let abortedResponse = abortedConnection.sendRequest(Http1ClientRequest(HttpMethod("GET")))
         abortedConnection.discard()
+        expectConnTrue("discarded response never advertises reuse", !abortedResponse.isReusable)
         expectConnTrue("discard then release discards", abortedResponse.release() == Http1Release.Discarded)
         expectConnCount("aborted once", abortedFixture.terminal.abortCalls, 1)
     }
@@ -1347,5 +1503,339 @@ class HttpReviewRegressionTest {
         expectConnTrue("a repeated release is still refused", repeated)
         expectConnCount("the live connection was not terminated",
             fixture.terminal.abortCalls + fixture.terminal.closeCalls, 0)
+    }
+
+    @TestCase
+    func readSizeValidationAndAllocationCannotLeakAnAssembledDuplex(): Unit {
+        let fixture = ConnFixture("")
+        let assembly = ConnQueuedAssembly([fixture.duplex()])
+        let get = Http1ClientRequest(HttpMethod("GET"))
+        expectConnThrows("nonpositive size", { => HttpClient(HttpRoute(assembly), readSize: 0).request("http://example.test/", get); () })
+        expectConnCount("rejected before acquisition", assembly.assembleCalls, 0)
+        let refused = try {
+            HttpClient(HttpRoute(assembly), readSize: Int64.Max).request("http://example.test/", get)
+            false
+        } catch (_: OutOfMemoryError) { true }
+        expectConnTrue("scratch allocation error propagated", refused)
+        expectConnCount("legal size reached assembly", assembly.assembleCalls, 1)
+        expectConnCount("orphaned connection aborted once", fixture.terminal.abortCalls, 1)
+        expectConnCount("no request byte written", fixture.writer.length, 0)
+    }
+
+    @TestCase
+    func foreignCloseLeavesTheLiveBodyAnswerableOnBothFacadesAndOwnershipModes(): Unit {
+        let wrong = IOOptions(deadline: Some(ConnForeignClock().now()))
+        for (owned in [false, true]) {
+            let mode = if (owned) { Http1ConnectionOwnership.Owned } else { Http1ConnectionOwnership.Borrowed }
+            let want: Int64 = if (owned) { 1 } else { 0 }
+            let left = ConnFixture("HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\na")
+            let client = HttpClientConnection(HttpOrigin.parse("http://example.test/"), left.duplex(), ownership: mode)
+            let response = client.sendRequest(Http1ClientRequest(HttpMethod("GET")))
+            expectConnThrows("foreign client close", { => client.close(options: wrong) })
+            expectConnThrows("foreign response release", { => response.release(options: wrong); () })
+            expectConnCount("rejected close/release performed no terminal action", left.terminal.closeCalls + left.terminal.abortCalls, 0)
+            expectConnText("both rejected operations left the same readable response", readConnBody(response.body), "a")
+            expectConnTrue("still eligible for normal release", response.release() == Http1Release.Reusable)
+            client.close()
+            expectConnTrue("only the actual client owner closed", left.terminal.closeCalls == want && left.terminal.abortCalls == 0)
+            let right = ConnFixture("POST / HTTP/1.1\r\nHost: example.test\r\nContent-Length: 1\r\n\r\nb")
+            let server = Http1ServerConnection(right.duplex(), ownership: mode)
+            let request = server.nextRequest().getOrThrow()
+            expectConnThrows("foreign server close", { => server.close(options: wrong) })
+            expectConnCount("server kept its original terminal capability", right.terminal.closeCalls + right.terminal.abortCalls, 0)
+            expectConnText("same pending request still reads", readConnBody(request.body), "b")
+            expectConnTrue("same pending request can be answered", server.sendResponse(Http1ServerResponse(204)) == Http1Release.Reusable)
+            server.close()
+            expectConnTrue("only the actual server owner closed", right.terminal.closeCalls == want && right.terminal.abortCalls == 0)
+        }
+    }
+
+    @TestCase
+    func anOwnedTerminalErrorIsNotSwallowedOrReplaced(): Unit {
+        let original = IOException(IOErrorKind.BrokenPipe, 0, nativeStatus: 51)
+        let second = IOException(IOErrorKind.Other, 0, nativeStatus: 52)
+        let outgoing = ConnRecordingWriter()
+        let terminal = ConnRecordingTerminal(failure: Some(original))
+        let server = Http1ServerConnection(HttpDuplex(ConnScriptedReader("GET / HTTP/1.1\r\nHost: example.test\r\nConnection: close\r\n\r\n"), outgoing, terminal), ownership: Http1ConnectionOwnership.Owned)
+        let _ = server.nextRequest().getOrThrow()
+        let closeError = expectConnFailure(IOErrorKind.BrokenPipe, "normal post-response close", { => server.sendResponse(Http1ServerResponse(204)); () })
+        expectConnTrue("original terminal failure", refEq(closeError, original) && outgoing.length != 0)
+        server.close()
+        expectConnCount("terminal decision was made once", terminal.closeCalls, 1)
+
+        let first = ConnRecordingTerminal(failure: Some(original))
+        let replacement = ConnRecordingTerminal(failure: Some(second))
+        let assembly = ConnQueuedAssembly([
+            HttpDuplex(ConnScriptedReader("HTTP/1.1 204 No Content\r\n\r\n"), ConnRecordingWriter(), first),
+            HttpDuplex(ConnScriptedReader(""), ConnRecordingWriter(), replacement)])
+        let pool = HttpClient(HttpRoute(assembly))
+        let get = Http1ClientRequest(HttpMethod("GET"))
+        let _ = pool.request("http://example.test/a", get).release()
+        let failed = expectConnFailure(IOErrorKind.BrokenPipe, "replace failed old connection", { => pool.request("http://other.example.test/b", get); () })
+        expectConnTrue("cleanup cannot mask first failure", refEq(failed, original))
+        expectConnTrue("both resources accounted exactly once", first.abortCalls == 1 && replacement.abortCalls == 1)
+    }
+
+    @TestCase
+    func framingAndUndeliveredScratchNeverIncreaseOutboundPayloadProgress(): Unit {
+        let origin = HttpOrigin.parse("http://example.test/")
+        let get = Http1ClientRequest(HttpMethod("GET"))
+        let headReader = ConnScratchFailure()
+        let head = HttpClientConnection(origin, HttpDuplex(headReader, ConnRecordingWriter(), ConnRecordingTerminal()))
+        let fromHead = expectConnFailure(IOErrorKind.BrokenPipe, "head read", { => head.sendRequest(get); () })
+        expectConnTrue("header scratch is not payload", fromHead.transferred == 0 && fromHead.nativeStatus == 54 &&
+            fromHead.causes.size == 1 && refEq(fromHead.causes[0], headReader.lower))
+        let stalled = ConnRecordingWriter(perCallLimit: 2, stallAfter: 1)
+        let writing = HttpClientConnection(origin, HttpDuplex(ConnScriptedReader(""), stalled, ConnRecordingTerminal()))
+        let zero = expectConnFailure(IOErrorKind.WriteZero, "short head then zero", { => writing.sendRequest(get); () })
+        expectConnTrue("two real wire bytes but no body", stalled.length == 2 && zero.transferred == 0)
+        for (chunked in [false, true]) {
+            let source = ConnScratchFailure(prefix: true)
+            let recording = ConnRecordingWriter()
+            let sending = HttpClientConnection(origin, HttpDuplex(ConnScriptedReader(""), recording, ConnRecordingTerminal()))
+            let length = if (chunked) { None<Int64> } else { Some(3i64) }
+            let body = Http1MessageBody(length, { => source })
+            let error = expectConnFailure(IOErrorKind.BrokenPipe, "request-body source", { =>
+                sending.sendRequest(Http1ClientRequest(HttpMethod("POST"), body: Some(body))); ()
+            })
+            expectConnTrue("only a reached the transport", recording.text().endsWith(if (chunked) { "\r\n\r\n1\r\na\r\n" } else { "\r\n\r\na" }))
+            expectConnTrue("two unsuccessful staging bytes stay in the cause", error.transferred == 1 && error.nativeStatus == 54 &&
+                error.causes.size == 1 && refEq(error.causes[0], source.lower) && source.lower.transferred == 2)
+        }
+    }
+
+    @TestCase
+    func partiallyDeliveredChunkRequiresDiscardEvenAfterDecoderSawTheTerminator(): Unit {
+        let fixture = ConnFixture("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\n")
+        let client = HttpClientConnection(HttpOrigin.parse("http://example.test/"), fixture.duplex())
+        let response = client.sendRequest(Http1ClientRequest(HttpMethod("GET")))
+        let one = Array<Byte>(1, repeat: 0)
+        expectConnTrue("only the first byte was delivered", response.body.read(one) == 1 && one[0] == b'a')
+        expectConnTrue("neither facade promises reuse", !response.body.isComplete && !response.isReusable)
+        expectConnTrue("early release discards", response.release() == Http1Release.Discarded && fixture.terminal.abortCalls == 1)
+        let stale = expectConnFailure(IOErrorKind.Closed, "stale decoded bytes", { => response.body.read(one); () })
+        expectConnTrue("no post-release payload", stale.transferred == 0 && one[0] == b'a' && response.body.bodyBytesRead == 1)
+    }
+
+    @TestCase
+    func ordinaryBodyOpenersCannotStartASecondExchangeOnTheirConnection(): Unit {
+        let get = Http1ClientRequest(HttpMethod("GET"))
+        let fixture = ConnFixture("HTTP/1.1 204 No Content\r\n\r\n")
+        let client = HttpClientConnection(HttpOrigin.parse("http://example.test/"), fixture.duplex())
+        let clientBody = Http1MessageBody(Some(0), { =>
+            let _ = expectConnAssembly(HttpAssemblyErrorCode.MessageFailed, "client opener reentry", { => client.sendRequest(get); () })
+            expectConnRunFailure("client opener cannot join itself", { => client.close() })
+            ConnScriptedReader("")
+        })
+        let answer = client.sendRequest(Http1ClientRequest(HttpMethod("POST"), body: Some(clientBody)))
+        expectConnTrue("outer request completed", answer.release() == Http1Release.Reusable)
+        expectConnTrue("one request only", fixture.writer.text().startsWith("POST / HTTP/1.1\r\n") && !fixture.writer.text().contains("GET /"))
+        client.close()
+        let other = ConnFixture("GET / HTTP/1.1\r\nHost: example.test\r\n\r\n")
+        let server = Http1ServerConnection(other.duplex())
+        let _ = server.nextRequest().getOrThrow()
+        let serverBody = Http1MessageBody(Some(1), { =>
+            expectConnRunFailure("server opener reentry", { => server.sendResponse(Http1ServerResponse(204)); () })
+            expectConnRunFailure("server opener cannot join itself", { => server.abort() })
+            ConnScriptedReader("x")
+        })
+        let release = server.sendResponse(Http1ServerResponse(200, reason: "OK", body: Some(serverBody)))
+        expectConnTrue("one valid final reply", release == Http1Release.Reusable)
+        expectConnText("exact response", other.writer.text(), "HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\nx")
+    }
+
+    @TestCase
+    func closingABorrowedRequestWaitsForOnlyItsOwnDirectRead(): Unit {
+        spawnScoped {
+            let (input, feeder) = pipeDirect(512)
+            let transport = ConnHeldPipeReturn(input)
+            let terminal = ConnRecordingTerminal()
+            let server = Http1ServerConnection(HttpDuplex(transport, ConnRecordingWriter(), terminal))
+            let bytes = Array<Byte>(1, repeat: 0x58)
+            try {
+                let head = ByteView("POST / HTTP/1.1\r\nHost: example.test\r\nContent-Length: 1\r\n\r\n")
+                expectConnCount("real request head", feeder.write(head), head.size)
+                let request = server.nextRequest().getOrThrow()
+                transport.arm()
+                let worker = spawnScoped { expectConnFailure(IOErrorKind.Cancelled, "lease cancelled the pending pipe read", { => request.body.read(bytes); () }) }
+                transport.awaitBoundary(1)
+                expectConnCount("live empty read consumes no slot", request.body.read([]), 0)
+                let closer = spawnScoped { server.close(); expectConnTrue("returned before the Direct read was quiet", transport.quiet) }
+                transport.awaitBoundary(2)
+                transport.resume()
+                closer.await()
+                let stopped = worker.await()
+                expectConnTrue("no caller byte moved", stopped.transferred == 0 && bytes[0] == 0x58 && request.body.bodyBytesRead == 0)
+                let _ = expectConnFailure(IOErrorKind.Closed, "old request cannot use the returned borrow", { => request.body.read(bytes); () })
+                let staleEmpty = expectConnFailure(IOErrorKind.Closed, "empty read still sees revoked lease", { => request.body.read([]); () })
+                expectConnCount("revoked empty read does no work", staleEmpty.transferred, 0)
+                expectConnTrue("HTTP never terminated the owner's transport", !input.isClosed() && terminal.closeCalls == 0 && terminal.abortCalls == 0)
+                expectConnCount("owner can still write", feeder.write(ByteView("Z")), 1)
+                expectConnTrue("owner got its actual byte", input.read(bytes) == 1 && bytes[0] == b'Z')
+            } finally { transport.resume(); feeder.abort(); input.abort() }
+        }.await()
+    }
+
+    @TestCase
+    func outerHeadersAndPayloadWritesCannotOutliveBorrowedClose(): Unit {
+        spawnScoped {
+            for (mode in 0..4) {
+                let (input, output) = pipeDirect(1)
+                let terminal = ConnRecordingTerminal()
+                let origin = HttpOrigin.parse("http://example.test/")
+                let get = Http1ClientRequest(HttpMethod("GET"))
+                let one = Array<Byte>(1, repeat: 0)
+                try {
+                    if (mode < 2) {
+                        let gate = ConnHeldPipeReturn(input)
+                        let duplex = HttpDuplex(gate, ConnRecordingWriter(), terminal)
+                        if (mode == 0) {
+                            let server = Http1ServerConnection(duplex)
+                            checkBorrowedStop(gate, { => server.nextRequest(); () }, { => server.close() })
+                        } else {
+                            let client = HttpClientConnection(origin, duplex, ownership: Http1ConnectionOwnership.Borrowed)
+                            checkBorrowedStop(gate, { => client.sendRequest(get); () }, { => client.discard() })
+                        }
+                    } else {
+                        expectConnCount("backpressure consumes the single pipe slot", output.write(ByteView("!")), 1)
+                        let gate = ConnHeldPayloadWrite(output)
+                        let reader = ConnScriptedReader("GET / HTTP/1.1\r\nHost: example.test\r\n\r\n")
+                        let duplex = HttpDuplex(reader, gate, terminal)
+                        let payload = Http1MessageBody(Some(1), { => ConnScriptedReader("x") })
+                        if (mode == 2) {
+                            let client = HttpClientConnection(origin, duplex, ownership: Http1ConnectionOwnership.Borrowed)
+                            checkBorrowedStop(gate, { => client.sendRequest(Http1ClientRequest(HttpMethod("POST"), body: Some(payload))); () }, { => client.close() })
+                        } else {
+                            let server = Http1ServerConnection(duplex)
+                            let _ = server.nextRequest().getOrThrow()
+                            checkBorrowedStop(gate, { => server.sendResponse(Http1ServerResponse(200, body: Some(payload))); () }, { => server.abort() })
+                        }
+                        expectConnTrue("cancelled HTTP writer did not replace queue content", input.read(one) == 1 && one[0] == b'!')
+                    }
+                    expectConnTrue("HTTP never terminated either borrowed endpoint", terminal.abortCalls + terminal.closeCalls == 0 && !input.isClosed() && !output.isClosed())
+                    expectConnTrue("original owner can write and read a new byte", output.write(ByteView("Z")) == 1 && input.read(one) == 1 && one[0] == b'Z')
+                } finally { output.abort(); input.abort() }
+            }
+        }.await()
+    }
+
+    @TestCase
+    func aResponseOpenerReadingTheRequestMustReceiveBothStopsBeforeJoin(): Unit {
+        spawnScoped {
+            let (input, output) = pipeDirect(512)
+            let gate = ConnHeldPipeReturn(input)
+            let terminal = ConnRecordingTerminal()
+            let replies = ConnRecordingWriter()
+            let server = Http1ServerConnection(HttpDuplex(gate, replies, terminal))
+            let one = Array<Byte>(1, repeat: b'?')
+            try {
+                let head = ByteView("POST / HTTP/1.1\r\nHost: example.test\r\nContent-Length: 1\r\n\r\n")
+                expectConnCount("real request header", output.write(head), head.size)
+                let request = server.nextRequest().getOrThrow()
+                let descriptor = Http1MessageBody(Some(1), { =>
+                    request.body.read(one)
+                    ConnScriptedReader("x")
+                })
+                checkBorrowedStop(gate, { => server.sendResponse(Http1ServerResponse(200, body: Some(descriptor))); () }, { => server.close() })
+                expectConnTrue("nested default-token read delivered nothing", request.body.bodyBytesRead == 0 && one[0] == b'?' && replies.length == 0)
+                expectConnTrue("neither borrowed endpoint terminated", terminal.abortCalls + terminal.closeCalls == 0 && !input.isClosed() && !output.isClosed())
+                expectConnTrue("owner uses the same pipe", output.write(ByteView("Z")) == 1 && input.read(one) == 1 && one[0] == b'Z')
+            } finally { gate.resume(); output.abort(); input.abort() }
+        }.await()
+    }
+
+    @TestCase
+    func inheritedClosedPrecedesPrefetchDialAndReuseWithoutCancellingPublicToken(): Unit {
+        spawnScoped {
+            let b = Http1BodyReader(Http1BodyFraming.ContentLength(1), ConnScriptedReader(""), prefetched: ByteView("A"))
+            let fixture = ConnFixture("HTTP/1.1 204 No Content\r\n\r\n")
+            let reusable = HttpClientConnection(HttpOrigin.parse("http://example.test/"), fixture.duplex()).sendRequest(Http1ClientRequest(HttpMethod("GET")))
+            let assembly = ConnQueuedAssembly([])
+            let client = HttpClient(HttpRoute(assembly))
+            let forward = ConnScopedForward({ destination, child =>
+                let refusal = expectConnFailure(IOErrorKind.Closed, "original parent before dial", { =>
+                    client.request("http://example.test/", Http1ClientRequest(HttpMethod("GET")), options: child); ()
+                })
+                expectConnCount("no payload on preflight stop", refusal.transferred, 0)
+                expectConnTrue("latched parent forbids pooling", reusable.release(options: child) == Http1Release.Discarded)
+                b.read(destination, options: child)
+            })
+            let wrapper = DirectBufferedReader(forward, capacity: 1, leaveOpen: true)
+            let buffer = Array<Byte>(1, repeat: b'?')
+            let worker = spawnScoped { expectConnFailure(IOErrorKind.Closed, "latched parent at the buffered HTTP body", { => wrapper.read(buffer); () }) }
+            let child = forward.optionsSeen()
+            let close = spawnScoped { wrapper.close() }
+            try {
+                var observed = false
+                for (_ in 0..2000) { if (child.inheritedKind() == IOErrorKind.Closed.statusCode) { observed = true; break }; sleep(Duration.millisecond) }
+                expectConnTrue("real wrapper stopped independently of the caller token", observed && !child.token.isCancellationRequested)
+            } finally { forward.resume() }
+            expectConnCount("wrapper reported zero progress", worker.await().transferred, 0)
+            close.await()
+            expectConnTrue("no dial and no payload consumed", assembly.assembleCalls == 0 && b.bodyBytesRead == 0 && buffer[0] == b'?')
+            expectConnTrue("live later call can still consume the same byte", b.read(buffer) == 1 && buffer[0] == b'A')
+            expectConnCount("completed stopped response closed its owned handle", fixture.terminal.closeCalls, 1)
+        }.await()
+    }
+
+    @TestCase
+    func aSecondClockSampleFailureSettlesTheReleasedMessageForEitherOwnership(): Unit {
+        let exception = IllegalStateException("clock stopped producing observations")
+        let fatal = try {
+            let size = Array<Byte>(Int64.Max, repeat: 0).size
+            throw IllegalStateException("Expected allocator failure, got ${size}")
+        } catch (error: OutOfMemoryError) { error }
+        for (owned in [false, true]) {
+            for (asError in [false, true]) {
+                let clock = ConnThrowingClock({ => if (asError) { throw fatal } else { throw exception } })
+                let terminal = ConnRecordingTerminal(failure: Some(IOException(IOErrorKind.Other, 0)))
+                let origin = HttpOrigin.parse("http://example.test/")
+                let reader = ConnReadClock(ConnScriptedReader("HTTP/1.1 204 No Content\r\n\r\n"), clock)
+                let mode = if (owned) { Http1ConnectionOwnership.Owned } else { Http1ConnectionOwnership.Borrowed }
+                let client = HttpClientConnection(origin, HttpDuplex(reader, ConnRecordingWriter(), terminal), ownership: mode)
+                let response = client.sendRequest(Http1ClientRequest(HttpMethod("GET")))
+                let opts = IOOptions(deadline: Some(SystemClock().now() + Duration.second * 5))
+                clock.arm()
+                let preserved = try { response.release(options: opts); false }
+                    catch (error: Exception) { !asError && refEq(error, exception) }
+                    catch (error: Error) { asError && refEq(error, fatal) }
+                expectConnTrue("preserved clock failure identity despite failing abort", preserved)
+                expectConnTrue("released connection is neither busy nor reusable", client.isUnusable && !client.isBusy && !response.isReusable)
+                expectConnCount("ownership determines exactly one abort or none", terminal.abortCalls, if (owned) { 1 } else { 0 })
+                client.close()
+                expectConnCount("no duplicate terminal call", terminal.closeCalls, 0)
+            }
+        }
+    }
+
+    @TestCase
+    func informationalMessagesDoNotTakeOrFinishTheRequest(): Unit {
+        spawnScoped {
+            let (input, peer) = pipeDirect(512)
+            let output = ConnRecordingWriter()
+            let terminal = ConnRecordingTerminal()
+            let server = Http1ServerConnection(HttpDuplex(input, output, terminal))
+            try {
+                let head = ByteView("POST / HTTP/1.1\r\nHost: example.test\r\nExpect: 100-continue\r\nContent-Length: 1\r\n\r\n")
+                let _ = peer.write(head)
+                let request = server.nextRequest().getOrThrow()
+                let _ = expectConnAssembly(HttpAssemblyErrorCode.UnsupportedUpgrade, "no 101 handoff", { => server.sendInformational(Http1ServerResponse(101)) })
+                expectConnThrows("a final status is not provisional", { => server.sendInformational(Http1ServerResponse(204)) })
+                let _ = expectConnAssembly(HttpAssemblyErrorCode.BodyNotAllowed, "interim cannot carry an entity", { =>
+                    server.sendInformational(Http1ServerResponse(103, body: Some(Http1MessageBody.bytes(ByteView("x")))))
+                })
+                expectConnCount("rejections wrote nothing", output.length, 0)
+                server.sendInformational(Http1ServerResponse(100, reason: "Continue"))
+                expectConnText("peer may send the body now", output.text(), "HTTP/1.1 100 Continue\r\n\r\n")
+                expectConnCount("peer held its request body until Continue", peer.write(ByteView("a")), 1)
+                server.sendInformational(Http1ServerResponse(103, reason: "Early Hints"))
+                expectConnRunFailure("interim retained current request", { => server.nextRequest(); () })
+                expectConnText("request body lease remained usable", readConnBody(request.body), "a")
+                expectConnTrue("only final status releases", server.sendResponse(Http1ServerResponse(200, reason: "OK")) == Http1Release.Reusable)
+                expectConnText("two non-final heads and one final head", output.text(),
+                    "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+                expectConnTrue("borrowed transport remains open", terminal.closeCalls + terminal.abortCalls == 0 && !input.isClosed())
+            } finally { peer.abort(); input.abort() }
+        }.await()
     }
 }

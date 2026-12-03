@@ -1,9 +1,8 @@
 /*
  * RFC 3986 URI references.
  *
- * The parser is deliberately total and explicit: every component is optional
- * except the scheme in a hierarchical reference, and `parse` reports the first
- * byte position where the text cannot be a URI reference. Nothing is
+ * `parse` checks generic URI-reference syntax with decimal ports restricted to
+ * 0..65535 and reports malformed input as a byte position. Nothing is
  * normalized implicitly — decoding, resolving against a base, and rendering
  * are separate calls, because a URL's spelling is observable (servers route on
  * it, caches key on it).
@@ -17,6 +16,7 @@
 package oros.url
 
 import std.collection.ArrayList
+import std.net.{IPAddress, IPv6Address}
 
 /* Raised for malformed references; `position` is the byte offset. */
 public class UrlError <: Exception {
@@ -39,17 +39,19 @@ public struct Url {
     public let userInfo: Option<String>
     public let host: Option<String>
     public let port: Option<Int64>
+    internal let writtenPort: Option<String>
     private let authority: Bool
     public let path: String
     public let query: Option<String>
     public let fragment: Option<String>
 
     init(scheme: Option<String>, userInfo: Option<String>, host: Option<String>, port: Option<Int64>,
-        authority: Bool, path: String, query: Option<String>, fragment: Option<String>) {
+        writtenPort: Option<String>, authority: Bool, path: String, query: Option<String>, fragment: Option<String>) {
         this.scheme = scheme
         this.userInfo = userInfo
         this.host = host
         this.port = port
+        this.writtenPort = writtenPort
         this.authority = authority
         this.path = path
         this.query = query
@@ -75,6 +77,46 @@ func isSchemeChar(byte: Byte): Bool {
 /* RFC 3986 §2.3: ALPHA / DIGIT / "-" / "." / "_" / "~". */
 func isUnreserved(byte: Byte): Bool {
     isAlpha(byte) || isDigit(byte) || byte == 0x2D || byte == 0x2E || byte == 0x5F || byte == 0x7E
+}
+
+private func isSubDelimiter(byte: Byte): Bool {
+    byte == 0x21 || byte == 0x24 || byte == 0x26 || byte == 0x27 || byte == 0x28 ||
+        byte == 0x29 || byte == 0x2A || byte == 0x2B || byte == 0x2C || byte == 0x3B || byte == 0x3D
+}
+
+private func pathDelimiter(byte: Byte): Bool { byte == 0x2F || byte == 0x3A || byte == 0x40 }
+
+private func queryDelimiter(byte: Byte): Bool { pathDelimiter(byte) || byte == 0x3F }
+
+private func validateComponent(text: String, start: Int64, end: Int64, base: Int64,
+    delimiter: (Byte) -> Bool, noColonInFirst!: Bool = false): Unit {
+    var index = start
+    var noColon = noColonInFirst
+    while (index < end) {
+        let byte = text[index]
+        if (byte == 0x25) {
+            if (end - index < 3) { fail("truncated percent escape", base + index) }
+            if (hexValue(text[index + 1]) < 0) { fail("invalid percent escape", base + index + 1) }
+            if (hexValue(text[index + 2]) < 0) { fail("invalid percent escape", base + index + 2) }
+            index += 3
+            continue
+        }
+        if (byte == 0x2F) { noColon = false }
+        if (byte == 0x3A && noColon) { fail("colon in the first relative-path segment", base + index) }
+        if (!isUnreserved(byte) && !isSubDelimiter(byte) && !delimiter(byte)) {
+            fail("invalid URI component byte", base + index)
+        }
+        index++
+    }
+}
+
+/* Validates a path and optional query without interpreting a scheme, authority,
+ * or fragment. In particular, an initial `//` stays part of the path. */
+public func validatePathAndQuery(text: String): Unit {
+    var cut: Int64 = 0
+    while (cut < text.size && text[cut] != 0x3F) { cut++ }
+    validateComponent(text, 0, cut, 0, pathDelimiter)
+    if (cut < text.size) { validateComponent(text, cut + 1, text.size, 0, queryDelimiter) }
 }
 
 func fail(message: String, position: Int64): Nothing {
@@ -104,9 +146,11 @@ public func parse(text: String): Url {
     /* Fragment is stripped first: it may contain any of the earlier delimiters. */
     var fragment: Option<String> = None
     var end = size
+    var fragmentStart = size
     var scan: Int64 = offset
     while (scan < size) {
         if (text[scan] == 0x23) {
+            fragmentStart = scan + 1
             fragment = Some(text[scan + 1..size])
             end = scan
             break
@@ -116,9 +160,12 @@ public func parse(text: String): Url {
 
     /* Query: everything after the first '?' in the remaining span. */
     var query: Option<String> = None
+    let queryEnd = end
+    var queryStart = end
     scan = offset
     while (scan < end) {
         if (text[scan] == 0x3F) {
+            queryStart = scan + 1
             query = Some(text[scan + 1..end])
             end = scan
             break
@@ -131,6 +178,7 @@ public func parse(text: String): Url {
     var userInfo: Option<String> = None
     var host: Option<String> = None
     var port: Option<Int64> = None
+    var writtenPort: Option<String> = None
     var pathStart = offset
     if (offset + 1 < end && text[offset] == 0x2F && text[offset + 1] == 0x2F) {
         var authorityEnd = offset + 2
@@ -141,35 +189,36 @@ public func parse(text: String): Url {
         }
         authority = true
         let written = text[offset + 2..authorityEnd]
-        (userInfo, host, port) = authorityOf(written, offset + 2)
+        (userInfo, host, port, writtenPort) = authorityOf(written, offset + 2)
         pathStart = authorityEnd
     }
-    let path = text[pathStart..end]
-    if (scheme.isSome() && path.size > 0 && path[0] != 0x2F && host.isSome()) {
-        fail("a path after an authority must be empty or absolute", pathStart)
-    }
-    Url(scheme, userInfo, host, port, authority, path, query, fragment)
+    validateComponent(text, pathStart, end, 0, pathDelimiter,
+        noColonInFirst: scheme.isNone() && !authority && pathStart < end && text[pathStart] != 0x2F)
+    if (query.isSome()) { validateComponent(text, queryStart, queryEnd, 0, queryDelimiter) }
+    if (fragment.isSome()) { validateComponent(text, fragmentStart, size, 0, queryDelimiter) }
+    Url(scheme, userInfo, host, port, writtenPort, authority, text[pathStart..end], query, fragment)
 }
 
 /*
  * Splits `[userinfo@]host[:port]`. A bracketed IPv6 literal keeps its
  * brackets so the value round-trips, and the port is taken from after `]`.
  */
-func authorityOf(authority: String, base: Int64): (Option<String>, Option<String>, Option<Int64>) {
+func authorityOf(authority: String, base: Int64): (Option<String>, Option<String>, Option<Int64>, Option<String>) {
     var userInfo: Option<String> = None
     var rest = authority
     var restBase = base
     var at: Int64 = -1
     for (i in 0..authority.size) {
-        if (authority[i] == 0x40) { at = i }
+        if (authority[i] == 0x40) { at = i; break }
     }
     if (at >= 0) {
+        validateComponent(authority, 0, at, base, { byte: Byte => byte == 0x3A })
         userInfo = Some(authority[0..at])
         rest = authority[at + 1..authority.size]
         restBase = base + at + 1
     }
     var hostText = rest
-    var port: Option<Int64> = None
+    var portStart: Int64 = -1
     if (rest.size > 0 && rest[0] == 0x5B) {
         /* IPv6 literal: the close bracket is mandatory. */
         var close: Int64 = -1
@@ -177,26 +226,57 @@ func authorityOf(authority: String, base: Int64): (Option<String>, Option<String
             if (rest[i] == 0x5D) { close = i; break }
         }
         if (close < 0) { fail("unterminated IPv6 literal", restBase) }
+        validateIpLiteral(rest, close, restBase)
         hostText = rest[0..close + 1]
         if (close + 1 < rest.size) {
             if (rest[close + 1] != 0x3A) { fail("characters after an IPv6 literal", restBase + close + 1) }
-            port = portOf(rest[close + 2..rest.size], restBase + close + 2)
+            portStart = close + 2
         }
     } else {
         var colon: Int64 = -1
         for (i in 0..rest.size) {
-            if (rest[i] == 0x3A) { colon = i }
+            if (rest[i] == 0x3A) { colon = i; break }
         }
         if (colon >= 0) {
             hostText = rest[0..colon]
-            port = portOf(rest[colon + 1..rest.size], restBase + colon + 1)
+            portStart = colon + 1
         }
+        validateComponent(rest, 0, hostText.size, restBase, { _: Byte => false })
     }
     let host = if (hostText.size == 0) { Option<String>.None } else { Some(hostText) }
-    (userInfo, host, port)
+    if (portStart < 0) { return (userInfo, host, None, None) }
+    let spelled = rest[portStart..rest.size]
+    (userInfo, host, portOf(spelled, restBase + portStart), Some(spelled))
 }
 
-/* Ports are decimal only; an empty port is "no port", a bare ':' is an error. */
+private func validateIpLiteral(text: String, close: Int64, base: Int64): Unit {
+    if (close == 1) { fail("empty IP literal", base + 1) }
+    if (text[1] == 0x76 || text[1] == 0x56) {
+        var dot: Int64 = 2
+        while (dot < close && hexValue(text[dot]) >= 0) { dot++ }
+        if (dot == 2 || dot == close || text[dot] != 0x2E || dot + 1 == close) {
+            fail("invalid IPvFuture literal", base + dot)
+        }
+        for (index in dot + 1..close) {
+            let byte = text[index]
+            if (!isUnreserved(byte) && !isSubDelimiter(byte) && byte != 0x3A) {
+                fail("invalid IPvFuture literal", base + index)
+            }
+        }
+        return
+    }
+    for (index in 1..close) {
+        let byte = text[index]
+        if (hexValue(byte) < 0 && byte != 0x3A && byte != 0x2E) { fail("invalid IPv6 literal", base + index) }
+    }
+    if (let Some(address) <- IPAddress.tryParse(text[1..close])) {
+        if (address is IPv6Address) { return }
+    }
+    fail("invalid IPv6 literal", base + 1)
+}
+
+/* Ports are decimal only. The numeric model treats an empty port as absent,
+ * while the written form retains the colon and any leading zeroes. */
 func portOf(text: String, base: Int64): Option<Int64> {
     if (text.size == 0) { return None }
     var value: Int64 = 0
@@ -229,9 +309,9 @@ public func render(url: Url): String {
             out.add(0x40)
         }
         if (let Some(value) <- url.host) { for (byte in value.toArray()) { out.add(byte) } }
-        if (let Some(value) <- url.port) {
+        if (let Some(value) <- url.writtenPort) {
             out.add(0x3A)
-            for (byte in value.toString().toArray()) { out.add(byte) }
+            for (byte in value.toArray()) { out.add(byte) }
         }
     }
     for (byte in url.path.toArray()) { out.add(byte) }
@@ -261,6 +341,7 @@ public func resolve(base: Url, reference: Url): Url {
     var userInfo = reference.userInfo
     var host = reference.host
     var port = reference.port
+    var writtenPort = reference.writtenPort
     var authority = reference.hasAuthority
     var path = reference.path
     var query = reference.query
@@ -272,6 +353,7 @@ public func resolve(base: Url, reference: Url): Url {
         userInfo = base.userInfo
         host = base.host
         port = base.port
+        writtenPort = base.writtenPort
         authority = base.hasAuthority
         if (reference.path.size == 0) {
             path = base.path
@@ -285,7 +367,7 @@ public func resolve(base: Url, reference: Url): Url {
         }
     }
     let scheme = if (reference.scheme.isSome()) { reference.scheme } else { base.scheme }
-    Url(scheme, userInfo, host, port, authority, pathWithoutAuthority(path, authority),
+    Url(scheme, userInfo, host, port, writtenPort, authority, pathWithoutAuthority(path, authority),
         query, reference.fragment)
 }
 
@@ -387,12 +469,11 @@ func hasDotSegment(path: String): Bool {
 /*
  * Syntax-based normalization, RFC 3986 §6.2.2: scheme and registered-name
  * host lowercase, percent-encoding case and unreserved decoding, and removal
- * of dot segments from a rooted path. Scheme-based normalization (§6.2.3) is
+ * of dot segments in absolute URLs and rooted references. Scheme-based normalization (§6.2.3) is
  * deliberately absent: default ports and empty paths are protocol policy.
  *
- * Dot segments are removed only when the path is rooted by an authority or a
- * leading "/". In a relative reference they are meaningful only against a
- * base, and `resolve` is where they are consumed.
+ * For unrooted relative references without a scheme or authority the segments
+ * are meaningful only against a base, and `resolve` is where they are consumed.
  */
 public func normalize(url: Url): Url {
     let scheme = match (url.scheme) {
@@ -403,13 +484,13 @@ public func normalize(url: Url): Url {
     let host = match (url.host) {
         case Some(value) =>
             let normalized = normalizePercent(value)
-            /* An IP-literal (and its zone identifier) is not case-folded. */
+            /* Do not case-fold the contents of bracketed IP literals. */
             Some(if (normalized.startsWith("[")) { normalized } else { lowerHost(normalized) })
         case None => Option<String>.None
     }
     let path = normalizePercent(url.path)
-    let rooted = url.hasAuthority || (path.size > 0 && path[0] == 0x2F)
-    Url(scheme, userInfo, host, url.port, url.hasAuthority,
+    let rooted = url.isAbsolute || url.hasAuthority || (path.size > 0 && path[0] == 0x2F)
+    Url(scheme, userInfo, host, url.port, url.writtenPort, url.hasAuthority,
         pathWithoutAuthority(if (rooted) { removeDotSegments(path) } else { path }, url.hasAuthority),
         normalizePart(url.query), normalizePart(url.fragment))
 }
@@ -435,8 +516,6 @@ func upperHexDigit(value: Byte): Byte {
  * RFC 3986 §6.2.2.1–2 for one component: the two hex digits become uppercase
  * and escapes for unreserved characters are decoded. Escapes for reserved
  * characters are never decoded, so `%2F` cannot turn into a path delimiter.
- * A '%' that is not followed by two hex digits is copied unchanged: the parser
- * accepts raw bytes, and normalization does not invent escapes.
  *
  * A component that is already canonical is returned as the same `String`; the
  * common case allocates nothing beyond the scan.
@@ -515,6 +594,7 @@ func lowerHost(text: String): String {
     var index: Int64 = 0
     while (index < text.size) {
         let byte = text[index]
+        if (byte == 0x25) { index += 3; continue }
         if (byte >= 0x41 && byte <= 0x5A) { break }
         index++
     }

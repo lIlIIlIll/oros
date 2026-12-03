@@ -60,17 +60,39 @@ private func literalProcess(helper: String): Unit {
     } finally { engine.shutdown() }
 }
 
+private class ProcessFailingWake <: WakeToken {
+    ProcessFailingWake(let alarm: WakeToken, let onRetire: () -> Unit) {}
+    public func cancelWake(): Unit {
+        alarm.cancelWake()
+        onRetire()
+        throw IllegalStateException("observer deadline cleanup failed after retirement")
+    }
+}
+
 class ProcessTestClock <: Clock {
     private let base: ManualClock
     private let gate = Monitor()
     private var installed: Int64 = 0
+    private var badDeadline: Option<MonotonicInstant> = None
+    private var failures: Int64 = 0
+
+    func failRetirementAt(at: MonotonicInstant): Unit { synchronized(gate) { badDeadline = Some(at) } }
+    func retirementFailures(): Int64 { synchronized(gate) { failures } }
 
     init(base: ManualClock) { this.base = base }
     public func now(): MonotonicInstant { base.now() }
     public func scheduleWake(at: MonotonicInstant, onDue: () -> Unit): WakeToken {
         let alarm = base.scheduleWake(at, onDue)
-        synchronized(gate) { installed++; gate.notifyAll() }
-        alarm
+        let fail = synchronized(gate) {
+            installed++
+            gate.notifyAll()
+            match (badDeadline) {
+                case Some(due) => at - due <= Duration.Zero && due - at <= Duration.Zero
+                case None => false
+            }
+        }
+        if (fail) { ProcessFailingWake(alarm, { => synchronized(gate) { failures++; () } }) }
+        else { alarm }
     }
 
     func awaitInstalled(count: Int64): Unit {

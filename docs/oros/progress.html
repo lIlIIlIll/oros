@@ -73,7 +73,7 @@
   <header>
     <p class="eyebrow">OROS / PROJECT STATUS</p>
     <h1>进度与依赖</h1>
-    <p class="intro">箭头从前置指向后续；不同分支可以并行。状态按实际验收范围标记，不用测试通过数估算总体完成率。</p>
+    <p class="intro">箭头从前置指向后续；不同分支可以并行。图中状态是历史验收快照；P0-03 对应 E-P0-015 的冻结输入，不为当前整改候选签收。查看<a href="delivery-audit.md">当前候选的独立审查与验证</a>。</p>
     <nav aria-label="图表目录">
       <a href="#p0">P0 工程化</a><a href="#p1">P1 基础与文件</a><a href="#p2-p3">P2–P3 工具与应用</a><a href="#wirestack">P3–P4 Wirestack</a><a href="#legend">图例</a>
     </nav>
@@ -85,7 +85,7 @@
       <div class="diagram" role="region" aria-label="P0 依赖图，可横向滚动" tabindex="0">
         <svg viewBox="0 0 944 256" role="img" aria-labelledby="engineering-title engineering-desc">
           <title id="engineering-title">P0 工程化与制品依赖</title>
-          <desc id="engineering-desc">原型与 Daily 支撑 P0-01；共享类型与 Provider 审阅支撑 P0-02。所选静态后端分别取得资格后，P0-03 通过一次 Daily 与两次独立生产构建，包含纯库 combined。</desc>
+          <desc id="engineering-desc">原型与 Daily 支撑 P0-01；共享类型与 Provider 审阅支撑 P0-02。P0-03 的 E-P0-015 历史记录为一次 Daily 与两次独立生产构建，包含纯库 combined；该记录只适用于当时冻结输入。</desc>
           <defs>
             <marker id="p0-ready" viewBox="0 0 8 8" refX="8" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0 8 4 0 8Z"/></marker>
           </defs>

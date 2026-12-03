@@ -22,9 +22,94 @@
 package oros.http
 
 import oros.bytes.ByteView
-import oros.concurrent.TaskScope
+import oros.concurrent.{CancellationSource, TaskScope}
 import oros.io.{DirectReader, IOErrorKind, IOException, IOOptions}
 import oros.time.Clock
+import std.sync.Monitor
+
+func httpPayloadFailure(error: IOException, delivered: Int64): IOException {
+    if (error.transferred == delivered) { return error }
+    IOException(error.kind, delivered, nativeStatus: error.nativeStatus, causes: [error])
+}
+
+/* A single HTTP-owned admission. Stop the child, not the borrowed transport;
+ * the parent may return its borrow only after the outer admission leaves. */
+class HttpMessageLease {
+    private let gate = Monitor()
+    private var ended = false
+    private var task: Option<Thread> = None
+    private var active: Option<CancellationSource> = None
+
+    func enter(): Unit {
+        synchronized(gate) {
+            if (ended) { throw IOException(IOErrorKind.Closed, 0) }
+            if (task.isSome()) { throw IOException(IOErrorKind.Busy, 0) }
+            task = Some(Thread.currentThread)
+        }
+    }
+
+    func leave(): Unit {
+        synchronized(gate) { task = None; gate.notifyAll() }
+    }
+
+    func withOptions<T>(options: IOOptions, action: (IOOptions) -> T): T {
+        let stop = CancellationSource()
+        let registration = options.token.subscribe({ => stop.cancel() })
+        try {
+            synchronized(gate) {
+                if (ended) { throw IOException(IOErrorKind.Closed, 0) }
+                active = Some(stop)
+            }
+            action(options.withToken(stop.token))
+        } finally {
+            try { registration.unsubscribe() }
+            finally { synchronized(gate) { active = None } }
+        }
+    }
+
+    func checkOpen(): Unit {
+        synchronized(gate) { if (ended) { throw IOException(IOErrorKind.Closed, 0) } }
+    }
+
+    func checkEndAllowed(): Unit {
+        synchronized(gate) {
+            if (let Some(owner) <- task) {
+                if (owner.id == Thread.currentThread.id) {
+                    throw IllegalStateException("HTTP cannot await its own active operation")
+                }
+            }
+        }
+    }
+
+    private func seal(): Option<CancellationSource> {
+        synchronized(gate) { ended = true; active }
+    }
+
+    private func waitQuiet(): Unit {
+        synchronized(gate) { while (task.isSome()) { gate.wait() } }
+    }
+
+    /* An exchange's user opener can synchronously read the outstanding body
+     * under a different token. Seal both admissions and stop both children
+     * before joining either one. Never mutate either lease on self-join. */
+    func end(other!: Option<HttpMessageLease> = None): Unit {
+        checkEndAllowed()
+        if (let Some(body) <- other) { body.checkEndAllowed() }
+        let outer = seal()
+        let inner = match (other) {
+            case Some(body) => body.seal()
+            case None => None<CancellationSource>
+        }
+        try { if (let Some(signal) <- outer) { signal.cancel() } }
+        finally {
+            try { if (let Some(signal) <- inner) { signal.cancel() } }
+            finally {
+                waitQuiet()
+                if (let Some(body) <- other) { body.waitQuiet() }
+            }
+        }
+    }
+}
 
 /* Which framing rule this reader applies; decided once at construction. */
 private enum Http1BodyMode {
@@ -78,6 +163,20 @@ public class Http1BodyReader <: DirectReader {
     private var reusableFlag = false
     private var failedFlag = false
     private var firstFailure: Option<Exception> = None<Exception>
+    private var lease: Option<HttpMessageLease> = None
+
+    func startLease(): Unit { lease = Some(HttpMessageLease()) }
+
+    func endLease(): Unit { if (let Some(owner) <- lease) { owner.end() } }
+
+    func endWithExchange(exchange: HttpMessageLease): Unit { exchange.end(other: lease) }
+
+    private func pull(destination: Array<Byte>, options: IOOptions): Int64 {
+        if (let Some(owner) <- lease) {
+            return owner.withOptions(options, { child => source.read(destination, options: child) })
+        }
+        source.read(destination, options: options)
+    }
 
     /*
      * `prefetched` is the head parser's remainder: body bytes already read from
@@ -146,14 +245,14 @@ public class Http1BodyReader <: DirectReader {
         get() { bodyBytes }
     }
 
-    /* True once the framing was consumed exactly; a failure leaves it false. */
+    /* The wire boundary is known and all payload has reached the caller. */
     public prop isComplete: Bool {
-        get() { completeFlag }
+        get() { completeFlag && pendingOffset == pending.size }
     }
 
     /* True only when the message ended at a boundary another message may follow. */
     public prop isReusable: Bool {
-        get() { reusableFlag && completeFlag && !failedFlag }
+        get() { reusableFlag && isComplete && !failedFlag }
     }
 
     /* Chunked trailers, available once the final chunk was decoded. */
@@ -172,7 +271,7 @@ public class Http1BodyReader <: DirectReader {
     public prop messageRemainder: ByteView {
         get() {
             match (mode) {
-                case Http1BodyMode.ChunkedBody => if (completeFlag) { remainderView } else { ByteView.empty }
+                case Http1BodyMode.ChunkedBody => if (isComplete) { remainderView } else { ByteView.empty }
                 case Http1BodyMode.UntilClose => ByteView.empty
                 case _ =>
                     if (completeFlag) {
@@ -190,10 +289,19 @@ public class Http1BodyReader <: DirectReader {
      * return, to learn that the message body ended.
      */
     public func read(destination: Array<Byte>, options!: IOOptions = IOOptions()): Int64 {
+        checkDomain(options)
         if (destination.size == 0) {
-            checkDomain(options)
+            if (let Some(owner) <- lease) { owner.checkOpen() }
             return 0
         }
+        if (let Some(owner) <- lease) {
+            owner.enter()
+            try { return readAdmitted(destination, options) } finally { owner.leave() }
+        }
+        readAdmitted(destination, options)
+    }
+
+    private func readAdmitted(destination: Array<Byte>, options: IOOptions): Int64 {
         /* Stops are decided before any buffered byte is handed over. */
         checkEntry(options)
         if (failedFlag) { throw failedState() }
@@ -211,7 +319,7 @@ public class Http1BodyReader <: DirectReader {
      */
     public func validateComplete(): Unit {
         if (failedFlag) { throw failedState() }
-        if (completeFlag) { return }
+        if (isComplete) { return }
         let failure = IOException(IOErrorKind.UnexpectedEof, "HTTP/1 body framing was not fully consumed",
             transferred: 0)
         recordFailure(failure)
@@ -228,20 +336,8 @@ public class Http1BodyReader <: DirectReader {
     }
 
     private func checkEntry(options: IOOptions): Unit {
-        checkDomain(options)
-        if (options.token.isCancellationRequested) {
-            throw IOException(IOErrorKind.Cancelled, "HTTP/1 body read was cancelled")
-        }
-        if (let Some(scope) <- TaskScope.current()) {
-            if (scope.isCancellationRequested) {
-                throw IOException(IOErrorKind.Cancelled, "HTTP/1 body read was cancelled")
-            }
-        }
-        if (let Some(due) <- options.deadline) {
-            if (due - clockValue.now() <= Duration.Zero) {
-                throw IOException(IOErrorKind.TimedOut, "HTTP/1 body read deadline elapsed")
-            }
-        }
+        let stopped = httpStopKind(options, clockValue)
+        if (stopped != 0) { throw IOException(IOErrorKind.fromStatusCode(stopped), 0) }
     }
 
     private func recordFailure(error: Exception): Unit {
@@ -273,7 +369,7 @@ public class Http1BodyReader <: DirectReader {
             return acceptFixed(count)
         }
         let count = try {
-            source.read(target, options: options)
+            pull(target, options)
         } catch (error: IOException) {
             if (error.transferred < 0 || error.transferred > want) {
                 throw IllegalStateException("Reader reported an invalid transferred count")
@@ -325,7 +421,7 @@ public class Http1BodyReader <: DirectReader {
         }
         let target = if (destination.size <= allowed) { destination } else { destination.slice(0, allowed) }
         let count = try {
-            source.read(target, options: options)
+            pull(target, options)
         } catch (error: IOException) {
             if (error.transferred < 0 || error.transferred > target.size) {
                 throw IllegalStateException("Reader reported an invalid transferred count")
@@ -334,7 +430,7 @@ public class Http1BodyReader <: DirectReader {
             recordFailure(error)
             throw error
         }
-        if (count < 0 || count > allowed) { throw IllegalStateException("Reader returned an invalid byte count") }
+        if (count < 0 || count > target.size) { throw IllegalStateException("Reader returned an invalid byte count") }
         if (count == 0) {
             /* A real EOF is the body end, but the connection itself is gone. */
             completeFlag = true
@@ -352,11 +448,16 @@ public class Http1BodyReader <: DirectReader {
      */
     private func probeCloseDelimitedEnd(options: IOOptions): Int64 {
         let count = try {
-            source.read(scratch.slice(0, 1), options: options)
+            pull(scratch.slice(0, 1), options)
         } catch (error: IOException) {
-            recordFailure(error)
-            throw error
+            if (error.transferred < 0 || error.transferred > 1) {
+                throw IllegalStateException("Reader reported invalid probe progress")
+            }
+            let failure = httpPayloadFailure(error, 0)
+            recordFailure(failure)
+            throw failure
         }
+        if (count < 0 || count > 1) { throw IllegalStateException("Reader returned an invalid probe count") }
         if (count == 0) {
             completeFlag = true
             reusableFlag = false
@@ -388,7 +489,7 @@ public class Http1BodyReader <: DirectReader {
                 continue
             }
             let count = try {
-                source.read(scratch, options: options)
+                pull(scratch, options)
             } catch (error: IOException) {
                 chunkedFailure(error, destination)
             }
@@ -479,8 +580,6 @@ public class Http1BodyReader <: DirectReader {
         } else {
             recordFailure(error)
         }
-        /* The lower error already reported exactly the payload it delivered. */
-        if (delivered == carried) { throw error }
-        throw IOException(error.kind, error.message, transferred: delivered, causes: [error])
+        throw httpPayloadFailure(error, delivered)
     }
 }

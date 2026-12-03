@@ -583,7 +583,7 @@ try {
 | 类型与能力 | 语义 |
 |---|---|
 | `BytesReader <: BufferedRead & ReaderAt & Seekable & Sized` | 只读，共享外部视图，独立游标 |
-| `MemoryStream <: BufferedRead & ByteWriter & ReaderAt & WriterAt & Seekable & Resizable` | 可读可写可扩，独占存储，随机访问 |
+| `MemoryStream <: BufferedRead & ByteWriter & ReaderAt & WriterAt & Seekable & Resizable & Flusher` | 可读可写可扩，独占存储，随机访问 |
 | `ByteQueue <: BufferedRead & ByteWriter` | 单线程消费式 FIFO，不可定位，不查总长度 |
 
 ### 5.1 `BytesReader`
@@ -627,7 +627,7 @@ data[0] = 0x62
 ### 5.2 `MemoryStream`
 
 ```cangjie
-public class MemoryStream <: BufferedRead & ByteWriter & ReaderAt & WriterAt & Seekable & Resizable
+public class MemoryStream <: BufferedRead & ByteWriter & ReaderAt & WriterAt & Seekable & Resizable & Flusher
 public init(capacity!: Int64 = 0)
 public static func fromBytes(source: ByteView): MemoryStream
 public prop capacity: Int64
@@ -648,6 +648,7 @@ public func clone(): MemoryStream
 - `seek`：O(1)，不分配；越过 `length` 允许，不补零。负目标抛 `IllegalArgumentException`，与 3.7 的接口级规定一致。
 - `setLength`：扩大补零，缩小不动 `position`，重新扩大不暴露旧数据。
 - `peek`/`consume`/`readByte`：行为同 `BufferedRead`，与 `position` 共用同一游标。
+- `flush`：数据已写入内存，无待提交内容；不改变位置或内容。
 
 #### 5.2.1 `init(capacity!: Int64 = 0)`
 
@@ -1493,7 +1494,7 @@ let line = text.readLine(maxBytes: 256)
 |---|:-:|:-:|:-:|:-:|:-:|:-:|:-:|:-:|:-:|:-:|:-:|
 | `ByteView` | | | | | | | | | | | |
 | `BytesReader` | ✓ | | | | ✓ | ✓ | | ✓ | | ✓ | |
-| `MemoryStream` | ✓ | ✓ | ✓ | | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | |
+| `MemoryStream` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | |
 | `ByteQueue` | ✓ | ✓ | ✓ | | | | | | | ✓ | |
 | `BufferedReader<R>` | ✓ | | | | 条件 | 条件 | | | | ✓ | ✓ |
 | `BufferedWriter<W>` | | ✓ | ✓ | ✓ | 条件 | 条件 | | | | | ✓ |

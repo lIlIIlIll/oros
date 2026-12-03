@@ -1,0 +1,90 @@
+--- a/core/src/io/bytes_reader.cj
++++ b/core/src/io/bytes_reader.cj
+@@ -36,9 +36,10 @@
+     }
+ 
+     public func readByte(): Option<Byte> {
+-        let value = source.byteAt(cursor)
+-        if (let Some(_) <- value) { cursor++ }
+-        value
++        if (cursor >= source.size) { return None }
++        let value = source[cursor]
++        cursor++
++        Some(value)
+     }
+ 
+     public func read(destination: Array<Byte>): Int64 {
+--- a/core/src/io/memory_stream.cj
++++ b/core/src/io/memory_stream.cj
+@@ -109,9 +109,9 @@
+ 
+     public func readByte(): Option<Byte> {
+         if (cursor >= used) { return None }
+-        let value = ByteView(bytes).byteAt(cursor)
++        let value = bytes[cursor]
+         cursor++
+-        value
++        Some(value)
+     }
+ 
+     public func read(destination: Array<Byte>): Int64 {
+--- a/core/src/io/byte_queue.cj
++++ b/core/src/io/byte_queue.cj
+@@ -94,9 +94,9 @@
+ 
+     public func readByte(): Option<Byte> {
+         if (count == 0) { return None }
+-        let value = ByteView(storage).byteAt(head)
++        let value = storage[head]
+         advance(1)
+-        value
++        Some(value)
+     }
+ 
+     public func read(destination: Array<Byte>): Int64 {
+--- a/core/src/io/buffered_reader.cj
++++ b/core/src/io/buffered_reader.cj
+@@ -79,10 +79,10 @@
+             fillBuffer()
+             if (begin >= end) { return None }
+         }
+-        let value = ByteView(currentBuffer()).byteAt(begin)
++        let value = currentBuffer()[begin]
+         begin++
+         resetWhenEmpty()
+-        value
++        Some(value)
+     }
+ 
+     func ensureOpen(): Unit {
+--- a/core/src/testing/scripted.cj
++++ b/core/src/testing/scripted.cj
+@@ -97,21 +97,17 @@
+ 
+     public func readByte(): Option<Byte> {
+         synchronized (gate) {
+-            if (let Some(bytes) <- current) { return readCurrentByte(bytes) }
+-            if (!advance()) { takeDeferred(); return None }
+-            readCurrentByte(current.getOrThrow())
++            if (current.isNone() && !advance()) { takeDeferred(); return None }
++            let pending = current.getOrThrow()
++            let value = pending[offset]
++            offset++
++            consumed++
++            if (offset == pending.size) { current = None; offset = 0 }
++            Some(value)
+         }
+         /* `advance` inside the lock does not call out, so no user code runs here. */
+     }
+ 
+-    private func readCurrentByte(pending: Array<Byte>): Option<Byte> {
+-        let value = ByteView(pending).byteAt(offset)
+-        offset++
+-        consumed++
+-        if (offset == pending.size) { current = None; offset = 0 }
+-        value
+-    }
+-
+     public func read(destination: Array<Byte>): Int64 {
+         synchronized(gate) {
+             if (destination.size == 0) { return 0 }

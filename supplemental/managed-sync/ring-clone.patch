@@ -1,0 +1,10 @@
+--- a/core/src/io/byte_queue.cj
++++ b/core/src/io/byte_queue.cj
+@@ -35,6 +35,7 @@
+         if (additional > Int64.Max - count) {
+             throw IOException(IOErrorKind.LimitExceeded, "Reservation beyond the representable range")
+         }
++        if (additional > 0 && count + additional <= storage.size) { storage = storage.clone() }
+         ensure(count + additional)
+     }
+ 

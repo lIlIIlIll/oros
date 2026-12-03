@@ -31,11 +31,11 @@ private func requireThat(condition: Bool, message: String): Unit {
 private class PlannedReads {
     private var index: Int64 = 0
     private let amounts: Array<Int64>
-    private let failureKind: Int32
+    private let failureKind: ?IOErrorKind
     private let failureNative: Int32
     var terminal: Option<IOException> = None
 
-    init(amounts: Array<Int64>, failureKind!: Int32 = 0, failureNative!: Int32 = 0) {
+    init(amounts: Array<Int64>, failureKind!: ?IOErrorKind = None, failureNative!: Int32 = 0) {
         this.amounts = amounts
         this.failureKind = failureKind
         this.failureNative = failureNative
@@ -49,8 +49,8 @@ private class PlannedReads {
         let amount = amounts[index]
         index++
         for (i in 0..amount) { scratch[i] = UInt8(0x60 + index) }
-        if (failureKind != 0 && exhausted) {
-            let error = IOException(failureKind, amount, nativeStatus: failureNative)
+        if (let Some(failure) <- failureKind && exhausted) {
+            let error = IOException(failure, amount, nativeStatus: failureNative)
             terminal = Some(error)
             throw error
         }

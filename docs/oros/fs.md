@@ -1,6 +1,6 @@
 # oros.fs 设计规范
 
-> 设计提案，`P1-11`。本页定义 `oros.fs` 的公开契约、与 `std.fs` 的边界、后端选择方式和验收范围。当前**无实现**：仓库里没有任何 `oros.fs` 源文件，[release-ledger](release-ledger.md) 与 [SUPPORT](../../SUPPORT.md) 都不得把它列为可用。
+> `P1-11` 的公开契约、与 `std.fs` 的边界以及后端选择。现有实现见 [`oros.fs`](../../core/src/fs/fs.cj)；本页约束实现，具体版本与平台的资格见 [SUPPORT](../../SUPPORT.md)。
 
 ## 1. 为什么这个包不能重新包装 std.fs
 
@@ -99,7 +99,7 @@ public struct FileResource {
 
 ### 4.2 失败与进度
 
-`oros.fs` 不定义新的错误类型。所有失败都是 `oros.io.IOException`，`kind`、`transferred`、`nativeStatus` 逐字沿用 provider 的结算结果（[D-004](../../DECISIONS.md#d-004从后端取得精确失败量不在包装层推算)）。本包不得：
+`oros.fs` 不定义新的错误类型。参数或模式校验可抛 `IllegalArgumentException`；后端的 I/O 失败沿用 `oros.io.IOException`，`kind`、`transferred`、`nativeStatus` 逐字沿用 provider 的结算结果（[D-004](../../DECISIONS.md#d-004从后端取得精确失败量不在包装层推算)）。本包不得：
 
 - 把 provider 的真实 `transferred` 改写为 0 或请求长度；
 - 把 `Busy` 改报为其他种类；
@@ -118,7 +118,7 @@ public func openWith(backend: Option<FileBackend>, path: Path, mode: OpenMode): 
 
 规则：
 
-1. 纯库消费（只 `import oros.fs`）**不启动线程、不加载 native**。这与 [SUPPORT §2](../../SUPPORT.md) 记录的纯库消费方要求一致（`validate_packaging.sh` 当前 13 项独立消费全部 `PASS`）。
+1. 纯库消费（只 `import oros.fs`）**不启动线程、不加载 native**。[`validate_packaging.sh`](../../validate_packaging.sh) 单独构建 [`examples/fs`](../../examples/fs/src/main.cj) 并检查最终链接，无须安装 native 归档。
 2. 已获资格的后端只有一个：`oros_linux` 的叶子文件 provider，且仅以“实验形态”记录（[release-ledger §1](release-ledger.md#1-可声明的范围)）。
 3. 后端缺失（`None`）时抛 `IOException(IOErrorKind.Other)` 并在消息里指明缺失的是后端而非文件，避免把“没有 provider”伪装成“文件不存在”。参数取 `Option<FileBackend>` 而不是让调用方自己判空，是因为“缺失”必须是一个可断言的公开结果，不能靠调用方约定。
 
@@ -128,7 +128,7 @@ public func openWith(backend: Option<FileBackend>, path: Path, mode: OpenMode): 
 
 `oros_linux` 的叶子文件 provider 只用 `open(path, O_RDWR | O_CLOEXEC)` 打开**已存在的**文件，不创建、不截断、不区分只读。这与 `OpenMode` 的六种值不对应。
 
-因此该后端声明 `supportedModes = [OpenMode.ReadWrite]`，其余五种由 `openWith` 在打开前拒绝。不静默降级成读写打开——降级会让 `CreateNew` 覆盖已有文件，是数据损坏级别的错误。
+因此该后端声明 `supportedModes = [OpenMode.ReadWrite]`，其余五种由 `openWith` 在打开前拒绝。不静默降级成读写打开：例如把 `CreateNew` 替换为 `ReadWrite` 会让调用方误以为独占了新文件，实际却可能写入已有文件。
 
 该限制属于后端的声明，不写在 `oros.fs` 里：本包不硬编码任何具体后端的能力上限。
 

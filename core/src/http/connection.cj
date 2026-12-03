@@ -35,9 +35,9 @@ import oros.io.{ClockedIO, DirectBytesReader, DirectReader, DirectResource, Dire
     DirectWriter, IOErrorKind, IOException, IOOptions}
 import oros.net.{Resolver, TcpDialer, resolveEndpoints}
 import oros.time.Clock
-import oros.url.{parse as parseUrl, UrlError}
+import oros.url.{parse as parseUrl, validatePathAndQuery, UrlError}
 import std.collection.ArrayList
-import std.net.IPAddress
+import std.sync.Monitor
 
 /* ---- assembly errors ---- */
 
@@ -173,7 +173,6 @@ public class HttpOrigin {
             case Some(query) => "${path}?${query}"
             case None => path
         }
-        validateHttpTarget(target)
         HttpOrigin(scheme, host, port, url.port.isSome(), target)
     }
 
@@ -242,44 +241,11 @@ private func sameScheme(left: HttpScheme, right: HttpScheme): Bool {
 
 /* A bracketed IPv6 literal or a DNS name; numeric hosts must be real addresses. */
 private func validateOriginHost(host: String): Unit {
-    if (host.startsWith("[")) {
-        if (host.size < 3 || !host.endsWith("]")) {
-            throw HttpAssemblyException(HttpAssemblyErrorCode.InvalidOrigin, "An IPv6 literal must be bracketed and nonempty")
-        }
-        if (IPAddress.tryParse(host[1..host.size - 1]).isNone()) {
-            throw HttpAssemblyException(HttpAssemblyErrorCode.InvalidOrigin, "An IPv6 literal must be a valid address")
-        }
-        return
-    }
-    if (host.size > 253) {
-        throw HttpAssemblyException(HttpAssemblyErrorCode.InvalidOrigin, "An HTTP origin host is at most 253 bytes")
-    }
-    if (IPAddress.tryParse(host).isSome()) { return }
-    var labelStart: Int64 = 0
-    while (labelStart <= host.size) {
-        var labelEnd = labelStart
-        while (labelEnd < host.size && host[labelEnd] != 0x2E) { labelEnd++ }
-        let length = labelEnd - labelStart
-        if (length == 0 || length > 63) {
-            throw HttpAssemblyException(HttpAssemblyErrorCode.InvalidOrigin, "An HTTP origin host has an empty or oversized label")
-        }
-        if (!isHostLabelByte(host[labelStart]) || !isHostLabelByte(host[labelEnd - 1])) {
-            throw HttpAssemblyException(HttpAssemblyErrorCode.InvalidOrigin, "An HTTP origin host label must start and end alphanumerically")
-        }
-        for (index in labelStart..labelEnd) {
-            let value = host[index]
-            if (!isHostLabelByte(value) && value != 0x2D) {
-                throw HttpAssemblyException(HttpAssemblyErrorCode.InvalidOrigin, "An HTTP origin host label contains an invalid byte")
-            }
-        }
-        if (labelEnd >= host.size) { return }
-        labelStart = labelEnd + 1
+    try { validateHostTextOr(host, false) } catch (error: Http1ParseException) {
+        throw HttpAssemblyException(HttpAssemblyErrorCode.InvalidOrigin, error.message)
     }
 }
 
-private func isHostLabelByte(value: Byte): Bool {
-    (value >= 0x30 && value <= 0x39) || (value >= 0x41 && value <= 0x5A) || (value >= 0x61 && value <= 0x7A)
-}
 
 /*
  * True when the authority ends with ':' and no port digits, which `oros.url`
@@ -294,30 +260,16 @@ private func hasEmptyAuthorityPort(text: String): Bool {
     index > 0 && text[index - 1] == 0x3A
 }
 
-/* Origin-form only: an absolute path, optional query, no control, '#', '\' or broken escape. */
+/* HTTP selects origin-form. RFC 3986 component bytes belong to oros.url. */
 private func validateHttpTarget(target: String): Unit {
     if (target.size == 0 || target[0] != 0x2F) {
         throw HttpAssemblyException(HttpAssemblyErrorCode.InvalidOrigin, "An HTTP request target must be an absolute path")
     }
-    var index: Int64 = 0
-    while (index < target.size) {
-        let value = target[index]
-        if (value <= 0x20 || value >= 0x7F || value == 0x23 || value == 0x5C) {
-            throw HttpAssemblyException(HttpAssemblyErrorCode.InvalidOrigin, "An HTTP request target contains an invalid byte")
-        }
-        if (value == 0x25) {
-            if (index + 2 >= target.size || !isHexByte(target[index + 1]) || !isHexByte(target[index + 2])) {
-                throw HttpAssemblyException(HttpAssemblyErrorCode.InvalidOrigin, "An HTTP request target has a broken percent escape")
-            }
-            index += 2
-        }
-        index++
+    try { validatePathAndQuery(target) } catch (error: UrlError) {
+        throw HttpAssemblyException(HttpAssemblyErrorCode.InvalidOrigin, error.message)
     }
 }
 
-private func isHexByte(value: Byte): Bool {
-    (value >= 0x30 && value <= 0x39) || (value >= 0x61 && value <= 0x66) || (value >= 0x41 && value <= 0x46)
-}
 
 /* ---- owned duplex and assembly ---- */
 
@@ -480,7 +432,7 @@ private func dialCauses(last: IOException, earlier: ArrayList<Exception>): Array
     causes.toArray()
 }
 
-private func terminateUnused(direct: DirectStream): Unit {
+private func terminateUnused(direct: DirectResource): Unit {
     try {
         direct.abort()
     } catch (_: Exception) {
@@ -551,6 +503,7 @@ public class Http1MessageBody {
 
     private let replayable: Bool
     private let opener: () -> DirectReader
+    private let gate = Monitor()
     private var opened = false
 
     public init(length: Option<Int64>, open: () -> DirectReader,
@@ -579,7 +532,7 @@ public class Http1MessageBody {
      * can refuse a spent body before it dials.
      */
     prop isSpent: Bool {
-        get() { opened }
+        get() { synchronized(gate) { opened } }
     }
 
     /*
@@ -587,12 +540,13 @@ public class Http1MessageBody {
      * borrowed from this body and never closed here.
      */
     public func open(): DirectReader {
-        if (!replayable && opened) {
-            throw HttpAssemblyException(
-                HttpAssemblyErrorCode.OneShotBodyReused,
-                "A one-shot HTTP/1 body was already handed to a connection")
+        synchronized(gate) {
+            if (!replayable && opened) {
+                throw HttpAssemblyException(HttpAssemblyErrorCode.OneShotBodyReused,
+                    "A one-shot HTTP/1 body was already handed to a connection")
+            }
+            opened = true
         }
-        opened = true
         opener()
     }
 }
@@ -804,7 +758,10 @@ private class Http1MessageChannel {
             reader.read(scratch, options: options)
         } catch (error: IOException) {
             markFailed()
-            throw error
+            if (error.transferred < 0 || error.transferred > readSize) {
+                throw IllegalStateException("HTTP/1 head reader reported invalid progress")
+            }
+            throw httpPayloadFailure(error, 0)
         }
         if (count < 0 || count > readSize) {
             markFailed()
@@ -836,7 +793,7 @@ private class Http1MessageChannel {
                  * zero payload progress and keeps the lower error as its cause,
                  * so a transport byte count is never mistaken for body progress.
                  */
-                throw progressFailure(error, 0)
+                throw httpPayloadFailure(error, 0)
             }
             if (accepted < 0 || accepted > piece.size) {
                 markFailed()
@@ -844,7 +801,7 @@ private class Http1MessageChannel {
             }
             if (accepted == 0) {
                 markFailed()
-                throw IOException(IOErrorKind.WriteZero, "HTTP/1 writer accepted no bytes", transferred: done)
+                throw IOException(IOErrorKind.WriteZero, "HTTP/1 writer accepted no bytes")
             }
             done += accepted
         }
@@ -917,7 +874,7 @@ private class Http1MessageChannel {
                 throw IllegalStateException("HTTP/1 body reader reported an invalid transferred count")
             }
             markFailed()
-            throw progressFailure(error, written + error.transferred)
+            throw httpPayloadFailure(error, written)
         }
         if (count < 0 || count > target.size) {
             markFailed()
@@ -939,7 +896,7 @@ private class Http1MessageChannel {
                     throw IllegalStateException("HTTP/1 writer reported an invalid transferred count")
                 }
                 markFailed()
-                throw progressFailure(error, written + done + error.transferred)
+                throw httpPayloadFailure(error, written + done + error.transferred)
             }
             if (accepted < 0 || accepted > view.size) {
                 markFailed()
@@ -967,7 +924,7 @@ private class Http1MessageChannel {
                     throw IllegalStateException("HTTP/1 writer reported an invalid transferred count")
                 }
                 markFailed()
-                throw progressFailure(error, written + chunkPayloadAccepted(done + error.transferred,
+                throw httpPayloadFailure(error, written + chunkPayloadAccepted(done + error.transferred,
                     dataOffset, payloadSize))
             }
             if (accepted < 0 || accepted > view.size) {
@@ -995,7 +952,7 @@ private class Http1MessageChannel {
                     throw IllegalStateException("HTTP/1 writer reported an invalid transferred count")
                 }
                 markFailed()
-                throw progressFailure(error, written)
+                throw httpPayloadFailure(error, written)
             }
             if (accepted < 0 || accepted > view.size) {
                 markFailed()
@@ -1018,15 +975,6 @@ private func chunkPayloadAccepted(accepted: Int64, dataOffset: Int64, payloadSiz
     inside
 }
 
-/*
- * Keeps the lower failure exactly as it was when this layer adds nothing, and
- * otherwise adjusts only the count while retaining the native status and the
- * original failure as the cause.
- */
-private func progressFailure(error: IOException, transferred: Int64): IOException {
-    if (error.transferred == transferred) { return error }
-    IOException(error.kind, transferred, nativeStatus: error.nativeStatus, causes: [error])
-}
 
 /*
  * One invocation's stop sources. A deadline in another clock domain is an
@@ -1035,23 +983,20 @@ private func progressFailure(error: IOException, transferred: Int64): IOExceptio
  */
 private func checkEntry(options: IOOptions, clock: Clock): Unit {
     checkDomain(options, clock)
-    let stop = stopKind(options, clock)
-    if (stop == IOErrorKind.Cancelled) {
-        throw IOException(IOErrorKind.Cancelled, "HTTP/1 message was cancelled")
-    }
-    if (stop != 0) {
-        throw IOException(IOErrorKind.TimedOut, "HTTP/1 message deadline elapsed")
-    }
+    let stop = httpStopKind(options, clock)
+    if (stop != 0) { throw IOException(IOErrorKind.fromStatusCode(stop), 0) }
 }
 
-/* The stop already present at this call, or 0; never throws and never reads I/O. */
-private func stopKind(options: IOOptions, clock: Clock): Int32 {
-    if (options.token.isCancellationRequested) { return IOErrorKind.Cancelled }
+/* Preserve an ancestor's authoritative class before considering local intent. */
+func httpStopKind(options: IOOptions, clock: Clock): Int32 {
+    let inherited = options.inheritedKind()
+    if (inherited != 0) { return inherited }
+    if (options.token.isCancellationRequested) { return IOErrorKind.Cancelled.statusCode }
     if (let Some(scope) <- TaskScope.current()) {
-        if (scope.isCancellationRequested) { return IOErrorKind.Cancelled }
+        if (scope.isCancellationRequested) { return IOErrorKind.Cancelled.statusCode }
     }
     if (let Some(due) <- options.deadline) {
-        if (due - clock.now() <= Duration.Zero) { return IOErrorKind.TimedOut }
+        if (due - clock.now() <= Duration.Zero) { return IOErrorKind.TimedOut.statusCode }
     }
     0
 }
@@ -1119,7 +1064,7 @@ private func responseWire(status: UInt16, method: HttpMethod, body: Option<Http1
         throw HttpAssemblyException(
             HttpAssemblyErrorCode.TunnelNotSupported, "A successful CONNECT response is a tunnel")
     }
-    if (status < 200 || status == 204 || status == 304) {
+    if (status == 204 || status == 304) {
         if (body.isSome()) {
             throw HttpAssemblyException(
                 HttpAssemblyErrorCode.BodyNotAllowed, "This HTTP/1 status cannot carry a response body")
@@ -1299,6 +1244,9 @@ public class HttpClientConnection {
     private let limits: HttpLimits
     private let readSize: Int64
 
+    private let gate = Monitor()
+    private let exchangeLease = HttpMessageLease()
+    private var activeBody: Option<Http1BodyReader> = None
     private var reusable = true
     private var inFlight = false
     private var closed = false
@@ -1316,17 +1264,17 @@ public class HttpClientConnection {
 
     /* True only between a successful release and the next request. */
     public prop isReusable: Bool {
-        get() { reusable && !inFlight && !closed && !channel.isFailed }
+        get() { synchronized(gate) { reusable && !inFlight && !closed && !channel.isFailed } }
     }
 
     /* A response is still outstanding on this connection. */
     prop isBusy: Bool {
-        get() { inFlight }
+        get() { synchronized(gate) { inFlight } }
     }
 
     /* Terminal for pooling: either it failed or it was closed. */
     prop isUnusable: Bool {
-        get() { closed || channel.isFailed }
+        get() { synchronized(gate) { closed || channel.isFailed } }
     }
 
     prop clock: Clock {
@@ -1341,28 +1289,36 @@ public class HttpClientConnection {
     /* A pooled transport keeps its origin; the request target belongs to the
      * current message. Only HttpClient chooses reuse across request URLs. */
     func exchange(target: HttpOrigin, request: Http1ClientRequest, options: IOOptions): Http1Response {
-        if (closed) {
-            throw HttpAssemblyException(HttpAssemblyErrorCode.MessageFailed, "HTTP/1 client connection is closed")
+        synchronized(gate) {
+            if (closed || channel.isFailed || inFlight) {
+                throw HttpAssemblyException(HttpAssemblyErrorCode.MessageFailed,
+                    "HTTP/1 client connection is closed, failed or already in flight")
+            }
+            exchangeLease.enter()
+            inFlight = true
         }
-        if (channel.isFailed) {
-            throw HttpAssemblyException(HttpAssemblyErrorCode.MessageFailed, "HTTP/1 client connection already failed")
+        var delivered = false
+        try {
+            let response = exchangeLease.withOptions(options, { child => runExchange(target, request, child) })
+            delivered = true
+            response
+        } finally {
+            if (!delivered) { synchronized(gate) { inFlight = false } }
+            exchangeLease.leave()
         }
-        if (inFlight) {
-            throw HttpAssemblyException(HttpAssemblyErrorCode.MessageFailed,
-                "HTTP/1 client connection already has a response in flight")
-        }
+    }
+
+    private func runExchange(target: HttpOrigin, request: Http1ClientRequest, options: IOOptions): Http1Response {
         checkEntry(options, channel.clock)
         let wire = preflightClientRequest(request)
         let entries = request.headers.entries
-        /* Opening the body first means a spent one-shot body writes nothing. */
-        let payload = if (let Some(descriptor) <- request.body) {
-            Some(descriptor.open())
-        } else {
-            None<DirectReader>
-        }
         let requestKeepAlive = !connectionHasClose(entries)
-        inFlight = true
+        let payload = match (request.body) {
+            case Some(descriptor) => Some(descriptor.open())
+            case None => None<DirectReader>
+        }
         try {
+            if (isUnusable) { throw HttpAssemblyException(HttpAssemblyErrorCode.MessageFailed, "HTTP/1 connection closed while opening body") }
             channel.writeHead(buildRequestHead(target, request.method, entries, wire), options)
             if (let Some(source) <- payload) { channel.writeBody(source, wire.framing, options) }
             var head = channel.readResponseHead(request.method, options)
@@ -1378,7 +1334,13 @@ public class HttpClientConnection {
                 prefetched: channel.takePending(), limits: limits, readSize: readSize,
                 streamingResponse: true)
             let keepAlive = requestKeepAlive && !connectionHasClose(head.headers.entries)
-            Http1Response(head, body, this, keepAlive)
+            body.startLease()
+            let response = Http1Response(head, body, this, keepAlive)
+            synchronized(gate) {
+                if (closed) { throw HttpAssemblyException(HttpAssemblyErrorCode.MessageFailed, "HTTP/1 connection closed before response delivery") }
+                activeBody = Some(body)
+            }
+            response
         } catch (error: Exception) {
             abandon(options)
             throw error
@@ -1393,46 +1355,78 @@ public class HttpClientConnection {
      * The original failure is authoritative: cleanup cannot replace it, and the
      * owned duplex is terminated once here rather than again by the terminator.
      */
-    private func abandon(options: IOOptions): Unit {
-        if (closed) { return }
-        closed = true
-        inFlight = false
-        reusable = false
-        channel.markFailed()
-        terminateBestEffort(options, true)
+    func abandon(options: IOOptions): Unit {
+        if (claimTerminal()) { terminateBestEffort(options, true) }
     }
 
     /* The release point: validate the message, then keep or finish the connection. */
-    func completeMessage(remainder: ByteView, reusableNow: Bool, complete: Bool, options: IOOptions): Unit {
-        inFlight = false
-        if (reusableNow) {
-            this.reusable = true
-            channel.appendPending(remainder)
-            return
-        }
-        if (closed) { return }
-        closed = true
-        this.reusable = false
-        channel.markFailed()
+    func completeMessage(remainder: ByteView, reusableNow: Bool, complete: Bool, options: IOOptions): Bool {
+        try {
+            synchronized(gate) {
+                activeBody = None
+                if (closed) { return false }
+                if (reusableNow) {
+                    channel.appendPending(remainder)
+                    reusable = true
+                    inFlight = false
+                    return true
+                }
+                closed = true
+                reusable = false
+                inFlight = false
+                channel.markFailed()
+            }
+        } catch (error: Exception) { abandon(options); throw error }
+          catch (error: Error) { abandon(options); throw error }
         terminate(options, !complete)
+        false
+    }
+
+    func checkTerminalDomain(options: IOOptions): Unit {
+        checkDomain(options, channel.clock)
+        if (isOwned(ownership)) { checkDomain(options, duplex.resource.clock) }
+    }
+
+    /* Do not hold the connection lock while a read returns its borrow. A
+     * self-reentrant source is refused before the terminal latch is changed. */
+    private func claimTerminal(): Bool {
+        while (true) {
+            let body = synchronized(gate) {
+                if (closed) { return false }
+                if (activeBody.isNone()) {
+                    closed = true
+                    inFlight = false
+                    reusable = false
+                    channel.markFailed()
+                    return true
+                }
+                activeBody.getOrThrow()
+            }
+            body.endLease()
+            synchronized(gate) {
+                if (let Some(current) <- activeBody) {
+                    if (refEq(current, body)) { activeBody = None }
+                }
+            }
+        }
+        throw IllegalStateException("Unreachable HTTP/1 close state")
+    }
+
+    private func retireExchange(): Unit {
+        let pending = synchronized(gate) { activeBody }
+        if (let Some(body) <- pending) { body.endWithExchange(exchangeLease) } else { exchangeLease.end() }
     }
 
     /* Stops using the duplex; an owned one is terminated exactly once. */
     public func discard(options!: IOOptions = IOOptions()): Unit {
-        if (closed) { return }
-        closed = true
-        inFlight = false
-        reusable = false
-        channel.markFailed()
-        terminate(options, true)
+        retireExchange()
+        if (claimTerminal()) { terminate(options, true) }
     }
 
     public func close(options!: IOOptions = IOOptions()): Unit {
-        if (closed) { return }
-        closed = true
-        inFlight = false
-        reusable = false
-        terminate(options, false)
+        checkTerminalDomain(options)
+        retireExchange()
+        if (claimTerminal()) { terminate(options, false) }
     }
 
     private func terminate(options: IOOptions, aborting: Bool): Unit {
@@ -1480,25 +1474,32 @@ public class Http1Response {
         this.keepAlive = keepAlive
     }
 
+    private let gate = Monitor()
+    private var releasing = false
+
     /* What a release would decide right now, without consuming anything. */
     public prop isReusable: Bool {
-        get() { !released && keepAlive && body.isReusable }
+        get() { synchronized(gate) { !released && !releasing } && keepAlive && body.isReusable &&
+            !connection.isUnusable && httpStopKind(IOOptions(), connection.clock) == 0 }
     }
 
     public func release(options!: IOOptions = IOOptions()): Http1Release {
-        if (released) { throw IllegalStateException("HTTP/1 response was already released") }
-        /*
-         * Release performs no I/O, so only a foreign clock domain is an
-         * argument error here. A stopped exchange cannot hand the message back
-         * to the pool: the connection is finished and the decision says so.
-         */
-        checkDomain(options, connection.clock)
-        released = true
-        let complete = body.isComplete
-        let reusableNow = keepAlive && body.isReusable && !connection.isUnusable &&
-            stopKind(options, connection.clock) == 0
-        connection.completeMessage(body.messageRemainder, reusableNow, complete, options)
-        if (reusableNow) { Http1Release.Reusable } else { Http1Release.Discarded }
+        synchronized(gate) {
+            if (released || releasing) { throw IllegalStateException("HTTP/1 response was already released") }
+            releasing = true
+        }
+        try {
+            connection.checkTerminalDomain(options)
+            body.endLease()
+            synchronized(gate) { released = true }
+            try {
+                let reusableNow = keepAlive && body.isReusable && !connection.isUnusable &&
+                    httpStopKind(options, connection.clock) == 0
+                let kept = connection.completeMessage(body.messageRemainder, reusableNow, body.isComplete, options)
+                if (kept) { Http1Release.Reusable } else { Http1Release.Discarded }
+            } catch (error: Exception) { connection.abandon(options); throw error }
+              catch (error: Error) { connection.abandon(options); throw error }
+        } finally { synchronized(gate) { releasing = false } }
     }
 }
 
@@ -1518,6 +1519,7 @@ public class HttpClient {
     private var origin: Option<HttpOrigin> = None
 
     public init(route: HttpRoute, limits!: HttpLimits = HttpLimits(), readSize!: Int64 = 8192) {
+        if (readSize <= 0) { throw IllegalArgumentException("HTTP/1 message read size must be positive") }
         this.route = route
         this.limits = limits
         this.readSize = readSize
@@ -1590,16 +1592,19 @@ public class HttpClient {
         if (reuse) {
             if (let Some(live) <- connection) { return live }
         }
-        let replacement = HttpClientConnection(target, route.assemble(target, options: options),
-            ownership: Http1ConnectionOwnership.Owned, limits: limits, readSize: readSize)
+        let acquired = route.assemble(target, options: options)
+        let replacement = try {
+            HttpClientConnection(target, acquired, ownership: Http1ConnectionOwnership.Owned, limits: limits, readSize: readSize)
+        } catch (error: Exception) { terminateUnused(acquired.resource); throw error }
+          catch (error: Error) { terminateUnused(acquired.resource); throw error }
         if (let Some(existing) <- connection) {
             try {
                 existing.discard(options: options)
             } catch (error: Exception) {
-                replacement.discard(options: IOOptions())
+                terminateUnused(acquired.resource)
                 throw error
             } catch (error: Error) {
-                replacement.discard(options: IOOptions())
+                terminateUnused(acquired.resource)
                 throw error
             }
         }
@@ -1680,6 +1685,10 @@ public class Http1ServerConnection {
     private var reusable = true
     private var closed = false
     private var current: Option<(Http1RequestHead, Http1BodyReader)> = None
+    private let gate = Monitor()
+    private let exchangeLease = HttpMessageLease()
+    private var answering = false
+    private var receiving = false
 
     public init(duplex: HttpDuplex,
         ownership!: Http1ConnectionOwnership = Http1ConnectionOwnership.Borrowed,
@@ -1692,7 +1701,7 @@ public class Http1ServerConnection {
     }
 
     public prop isReusable: Bool {
-        get() { reusable && !closed && !channel.isFailed && current.isNone() }
+        get() { synchronized(gate) { reusable && !closed && !channel.isFailed && !answering && !receiving && current.isNone() } }
     }
 
     /*
@@ -1701,42 +1710,78 @@ public class Http1ServerConnection {
      * and leaves the connection unusable.
      */
     public func nextRequest(options!: IOOptions = IOOptions()): Option<Http1ServerRequest> {
-        if (closed || !reusable || channel.isFailed) { return None<Http1ServerRequest> }
-        if (current.isSome()) {
-            throw IllegalStateException("HTTP/1 request must be answered before the next one is read")
+        synchronized(gate) {
+            if (closed || !reusable || channel.isFailed) { return None<Http1ServerRequest> }
+            if (current.isSome() || receiving || answering) {
+                throw IllegalStateException("HTTP/1 request must be answered before the next one is read")
+            }
+            exchangeLease.enter()
+            receiving = true
         }
+        try { return exchangeLease.withOptions(options, { child => receiveAdmitted(child) }) }
+        finally { synchronized(gate) { receiving = false; exchangeLease.leave() } }
+    }
+
+    private func receiveAdmitted(options: IOOptions): Option<Http1ServerRequest> {
         let head = channel.readRequestHead(options)
         if (let Some(value) <- head) {
-            let body = try {
-                Http1BodyReader(value.framing, channel.reader, prefetched: channel.takePending(),
+            var prepared = false
+            try {
+                let body = Http1BodyReader(value.framing, channel.reader, prefetched: channel.takePending(),
                     limits: limits, readSize: readSize)
-            } catch (error: Exception) {
-                channel.markFailed()
-                reusable = false
-                throw error
-            }
-            current = Some((value, body))
-            return Some(Http1ServerRequest(value, body))
+                body.startLease()
+                let result = Http1ServerRequest(value, body)
+                synchronized(gate) {
+                    if (closed) { throw HttpAssemblyException(HttpAssemblyErrorCode.MessageFailed, "HTTP/1 server connection closed before request delivery") }
+                    current = Some((value, body))
+                }
+                prepared = true
+                return Some(result)
+            } finally { if (!prepared) { channel.markFailed() } }
         }
-        reusable = false
+        synchronized(gate) { reusable = false }
         None<Http1ServerRequest>
     }
 
-    /*
-     * Writes the response after the request body's framing is known to be
-     * complete, then decides reuse. The returned value is the same decision the
-     * connection made, so a call site cannot believe a partial message was kept.
-     */
+    /* A final response decides reuse. Informational responses never consume
+     * the request or its body lease and have their own non-final entry. */
     public func sendResponse(response: Http1ServerResponse,
         options!: IOOptions = IOOptions()): Http1Release {
-        if (closed) {
-            throw HttpAssemblyException(HttpAssemblyErrorCode.MessageFailed, "HTTP/1 server connection is closed")
+        withPending(options, { head, body, child => sendFinal(response, head, body, child) })
+    }
+
+    public func sendInformational(response: Http1ServerResponse, options!: IOOptions = IOOptions()): Unit {
+        withPending(options, { _, _, child =>
+            checkEntry(child, channel.clock)
+            validateStatusAndReason(response.status, response.reason)
+            if (response.status == 101) { throw HttpAssemblyException(HttpAssemblyErrorCode.UnsupportedUpgrade, "HTTP/1 protocol upgrade is not supported") }
+            if (response.status >= 200) { throw IllegalArgumentException("sendInformational requires a 1xx status") }
+            if (response.body.isSome()) { throw HttpAssemblyException(HttpAssemblyErrorCode.BodyNotAllowed, "An informational response has no body") }
+            let entries = response.headers.entries
+            validateReservedHeaders(entries, false)
+            if (response.headers.contains("connection")) { throw HttpAssemblyException(HttpAssemblyErrorCode.ReservedHeader, "An interim response does not decide connection reuse") }
+            let wire = ResponseWire(Http1BodyFraming.Empty, None, false, false)
+            let text = buildResponseHead(response.status, response.reason, entries, wire, false)
+            try { channel.writeHead(text, child) }
+            catch (error: Exception) { failResponse(child, true); throw error }
+            catch (error: Error) { failResponse(child, true); throw error }
+        })
+    }
+
+    private func withPending<T>(options: IOOptions, action: (Http1RequestHead, Http1BodyReader, IOOptions) -> T): T {
+        let (requestHead, requestBody) = synchronized(gate) {
+            if (closed) { throw HttpAssemblyException(HttpAssemblyErrorCode.MessageFailed, "HTTP/1 server connection is closed") }
+            if (current.isNone() || answering) { throw IllegalStateException("HTTP/1 response requires an unanswered request") }
+            exchangeLease.enter()
+            answering = true
+            current.getOrThrow()
         }
-        let pending = current
-        if (pending.isNone()) {
-            throw IllegalStateException("HTTP/1 response requires a request to answer")
-        }
-        let (requestHead, requestBody) = pending.getOrThrow()
+        try { return exchangeLease.withOptions(options, { child => action(requestHead, requestBody, child) }) }
+        finally { synchronized(gate) { answering = false; exchangeLease.leave() } }
+    }
+
+    private func sendFinal(response: Http1ServerResponse, requestHead: Http1RequestHead,
+        requestBody: Http1BodyReader, options: IOOptions): Http1Release {
         /*
          * Every refusal that happens before the first response byte leaves the
          * request unanswered but still answerable: the request is only consumed
@@ -1744,7 +1789,10 @@ public class Http1ServerConnection {
          * would desynchronize the connection against the peer's request order.
          */
         checkEntry(options, channel.clock)
+        if (isOwned(ownership)) { checkDomain(options, duplex.resource.clock) }
         validateStatusAndReason(response.status, response.reason)
+        if (response.status == 101) { throw HttpAssemblyException(HttpAssemblyErrorCode.UnsupportedUpgrade, "HTTP/1 protocol upgrade is not supported") }
+        if (response.status < 200) { throw IllegalArgumentException("sendResponse requires a final HTTP status") }
         let entries = response.headers.entries
         validateReservedHeaders(entries, false)
         let wire = responseWire(response.status, requestHead.method, response.body)
@@ -1753,13 +1801,15 @@ public class Http1ServerConnection {
             case Some(descriptor) => if (wire.sendBody) { Some(descriptor.open()) } else { None<DirectReader> }
             case None => None<DirectReader>
         }
+        if (synchronized(gate) { closed }) { throw HttpAssemblyException(HttpAssemblyErrorCode.MessageFailed, "HTTP/1 server connection closed while opening body") }
+        requestBody.endLease()
         let requestEntries = requestHead.headers.entries
         let requestUsable = requestBody.isComplete && requestBody.isReusable &&
             !connectionHasClose(requestEntries)
         let callerClose = connectionHasClose(entries)
         let reusableNow = reusable && requestUsable && !callerClose && !channel.isFailed
         let addClose = !reusableNow && !callerClose
-        current = None
+        synchronized(gate) { current = None }
         try {
             channel.writeHead(buildResponseHead(response.status, response.reason, entries, wire, addClose),
                 options)
@@ -1773,7 +1823,7 @@ public class Http1ServerConnection {
             throw error
         }
         /* The head already announced the truth, so only the terminal action is left. */
-        if (!reusableNow) { failResponse(options, false) }
+        if (!reusableNow && claimTerminal()) { terminate(options, false) }
         if (reusableNow) { Http1Release.Reusable } else { Http1Release.Discarded }
     }
 
@@ -1784,26 +1834,52 @@ public class Http1ServerConnection {
          * messages and its owner-level close becomes a no-op instead of a
          * second termination of the same duplex.
          */
-        closed = true
-        reusable = false
-        current = None
-        channel.markFailed()
-        terminateBestEffort(options, aborting)
+        if (claimTerminal()) { terminateBestEffort(options, aborting) }
+    }
+
+    private func claimTerminal(): Bool {
+        while (true) {
+            let body = synchronized(gate) {
+                if (closed) { return false }
+                if (current.isNone()) {
+                    closed = true
+                    reusable = false
+                    channel.markFailed()
+                    return true
+                }
+                let (_, pendingBody) = current.getOrThrow()
+                pendingBody
+            }
+            body.endLease()
+            synchronized(gate) {
+                if (let Some(pending) <- current) {
+                    let (_, live) = pending
+                    if (refEq(live, body)) { current = None }
+                }
+            }
+        }
+        throw IllegalStateException("Unreachable HTTP/1 close state")
+    }
+
+    private func retireExchange(): Unit {
+        let pending = synchronized(gate) { current }
+        if (let Some(message) <- pending) {
+            let (_, body) = message
+            body.endWithExchange(exchangeLease)
+        } else { exchangeLease.end() }
     }
 
     /* Stops using the duplex; a borrowed one is left for its owner. */
     public func close(options!: IOOptions = IOOptions()): Unit {
-        if (closed) { return }
-        closed = true
-        reusable = false
-        terminate(options, false)
+        checkDomain(options, channel.clock)
+        if (isOwned(ownership)) { checkDomain(options, duplex.resource.clock) }
+        retireExchange()
+        if (claimTerminal()) { terminate(options, false) }
     }
 
     public func abort(): Unit {
-        if (closed) { return }
-        closed = true
-        reusable = false
-        terminateBestEffort(IOOptions(), true)
+        retireExchange()
+        if (claimTerminal()) { terminate(IOOptions(), true) }
     }
 
     private func terminate(options: IOOptions, aborting: Bool): Unit {

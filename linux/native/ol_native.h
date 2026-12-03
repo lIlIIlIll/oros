@@ -159,13 +159,28 @@ int ol_engine_handshake_bytes(void *engine);
  */
 void *ol_engine_take(void *engine);
 
+enum {
+    OL_FILE_EXIT_RUNNING,
+    OL_FILE_EXIT_QUIESCENT,
+    OL_FILE_EXIT_JOINED,
+    OL_FILE_EXIT_DESTROYABLE
+};
+
 /*
- * Requests shutdown and returns immediately: new submissions are refused, the
- * notification thread closes its client socket so a blocked managed reader sees
- * EOF, a handshake still waiting for token bytes is abandoned, and workers
- * finish every command already in the command queue. Idempotent.
+ * Seals both lanes immediately; authenticated notification stops after
+ * quiescence. The single exit consumer gets the independent confirmation
+ * pointer here. It must not dereference it after acknowledging it.
  */
-void ol_engine_stop(void *engine);
+void *ol_engine_stop(void *engine);
+/* Observes a read failure; 1 for unsolicited transport loss, 0 for planned EOF. */
+int ol_engine_note_peer_lost(void *engine);
+/* 0 pending, 1 all threads joined, or negative pthread error. */
+int ol_file_exit_outcome(void *control);
+/* Positive transport errno, 0 for planned stop, or negative if not joined. */
+int ol_file_exit_cause(void *control);
+/* A single consumer observes outcome and cause, then acknowledges once. */
+int ol_engine_ack_exit(void *engine);
+int ol_engine_exit_stage(void *engine);
 
 void ol_engine_nudge_stop(void *engine);
 int ol_request_wake_error(void *request);
@@ -178,12 +193,11 @@ int ol_request_wake_error(void *request);
  * not by the shipped provider.
  */
 void ol_engine_fail_command_wake(void *engine);
+/* Holds the native manager at QUIESCENT; releases it when hold=0. */
+void ol_test_file_hold_exit(void *engine, int hold);
 #endif
 
-/* 1 after the native reaper has joined the workers and notification thread. */
-int ol_engine_joined(void *engine);
-
-/* Releases engine storage; returns EBUSY if joins or completion acks are outstanding. */
+/* Releases engine storage only after the acknowledged control was retired. */
 int ol_engine_free(void *engine);
 
 /* Effective worker capacity after clamping. */
@@ -299,9 +313,10 @@ int ol_file_fail_next_request(void *file, int times);
  * and enqueues it as a completed record with no system call. The dispatcher
  * must reject such a record (its key is a duplicate of a live request or an
  * identity it no longer holds) before touching a destination buffer or
- * releasing a live buffer. Refused with EBUSY unless the request is freshly
- * created and untouched. Returns 0, or an errno value. Compiled only into the
- * instrumented archive.
+ * releasing a live buffer. After the stop fence returns OL_STOP_CLOSED. An
+ * already used request returns EBUSY. Returns 0 when the done path takes
+ * ownership, or an error with caller ownership unchanged. Compiled only into
+ * the instrumented archive.
  */
 int ol_request_synthesise(void *engine, void *request, int status, int64_t count);
 #endif /* OL_TEST_PROBES */
@@ -356,9 +371,10 @@ int ol_engine_break_notify(void *engine);
  * Opens an existing file read-write, without creating or truncating it.
  * A nonzero initial_position positions the descriptor before binding (test
  * fixture only). Later operations use pread/pwrite and the logical cursor.
- * Returns NULL with errno set on failure.
+ * Returns NULL with the positive error code in `*error` (if non-NULL) and
+ * in errno; successful calls report 0 through `error`.
  */
-void *ol_file_open(const char *path, int64_t initial_position);
+void *ol_file_open_status(const char *path, int64_t initial_position, int32_t *error);
 
 /*
  * Closes the descriptor if it is still open and frees the file object. Use for
@@ -425,7 +441,7 @@ int ol_request_stop(void *request, int stop);
 
 /*
  * Enqueues one command. Returns 0 on success, OL_STOP_CLOSED when the native
- * engine is stopping or the wake channel is broken (data lane only), or errno:
+ * engine is stopping (both lanes) or the wake channel is broken (data only), or errno:
  *   EAGAIN    bounded quota or queue is full (no effect)
  *   ECANCELED the request had already settled before submission
  *   EBUSY     request was already submitted
@@ -433,9 +449,8 @@ int ol_request_stop(void *request, int stop);
  * On any non-zero return the caller still owns the request and must free it.
  *
  * Control requests (seek/position/length/flush/close) use a separate bounded
- * lane with its own slots and are not gated by the data quota, by a latched
- * engine stop, or by a broken wake channel; only that lane's own capacity can
- * defer them. Data requests are refused once the engine stops.
+ * lane with its own slots. They are not gated by the data quota or a broken
+ * wake channel, but must be submitted before the final engine stop fence.
  */
 int ol_request_submit(void *engine, void *request);
 
@@ -460,7 +475,7 @@ int ol_request_status(void *request);
  */
 int ol_request_decide(void *request, int candidate);
 
-/* Bytes actually transferred by this request; 0 for control requests and failures. */
+/* Actual transferred prefix, including partial progress on failure; 0 for controls. */
 int64_t ol_request_count(void *request);
 
 /* Metadata result: the new/current position, or the length, for those opcodes. */

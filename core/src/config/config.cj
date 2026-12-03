@@ -1,7 +1,8 @@
 package oros.config
 
-import oros.serialization.{Map, TypeError, Value}
-import std.collection.{ArrayList, HashMap}
+import oros.serialization.{Map, TypeError, Value, ValueContainer}
+import std.collection.{ArrayList, HashMap, HashSet}
+import std.sort.sort
 
 /*
  * Configuration is a value with provenance. Every resolved entry remembers the
@@ -45,7 +46,7 @@ public class Entry {
     }
 }
 
-/* Raised for a missing required key or a value that fails a typed read. */
+/* Raised for a cyclic record, an ambiguous or missing key, or a bad typed read. */
 public class ConfigError <: Exception {
     public let key: String
 
@@ -55,56 +56,108 @@ public class ConfigError <: Exception {
     }
 }
 
+private struct ConfigFrame {
+    ConfigFrame(let fields: Map, let segment: String, var next: Int64) {}
+}
+
+/* Keep only the winning value. A later source contributes provenance. */
+private class Resolution {
+    private let value: Value
+    private let origin: Origin
+    private var shadowed: Option<ArrayList<Origin>> = None
+
+    init(value: Value, origin: Origin) {
+        this.value = value
+        this.origin = origin
+    }
+
+    func addOrigin(key: String, next: Origin): Unit {
+        let previous = shadowed
+        let latest = if (let Some(list) <- previous) { list[list.size - 1] } else { origin }
+        if (latest.index == next.index) {
+            throw ConfigError(key, "ambiguous configuration key ${key} in source ${next.name}")
+        }
+        if (let Some(list) <- previous) {
+            list.add(next)
+        } else {
+            let list = ArrayList<Origin>()
+            list.add(next)
+            shadowed = Some(list)
+        }
+    }
+
+    func finish(): Entry {
+        let losers = if (let Some(list) <- shadowed) { list.toArray() } else { Array<Origin>() }
+        Entry(value, origin, losers)
+    }
+}
+
 /*
  * Flattens every source into dotted keys and resolves first-wins. A record
- * nests with `.`; an array is a leaf, because an array of records would make
- * the dotted path ambiguous.
+ * nests with `.`; arrays are leaves. Distinct leaf paths in the same source
+ * must not flatten to the same key. Across sources, the key identifies the
+ * setting whose precedence follows the supplied order. Records on an active
+ * path cannot refer back to themselves.
  */
 public class Resolved {
     private let entries = HashMap<String, Entry>()
 
     public init(sources: Array<Source>) {
-        let seen = HashMap<String, ArrayList<(Origin, Value)>>()
+        let seen = HashMap<String, Resolution>()
         for (i in 0..sources.size) {
             let origin = Origin(sources[i].name, i)
-            collect(sources[i].value, "", origin, seen)
+            if (let Value.Record(root) <- sources[i].value) { collect(root, origin, seen) }
         }
-        for ((key, found) in seen) {
-            /* The first source that mentioned the key wins, with its own value. */
-            let shadowed = ArrayList<Origin>()
-            for (j in 1..found.size) { shadowed.add(found[j][0]) }
-            entries[key] = Entry(found[0][1], found[0][0], shadowed.toArray())
-        }
+        for ((key, found) in seen) { entries[key] = found.finish() }
     }
 
-    /*
-     * Flattening records the leaf value it actually visited. Re-deriving the
-     * value from the key later would lose anything whose path segment itself
-     * contains a dot.
-     */
-    private func collect(value: Value, prefix: String, origin: Origin,
-        seen: HashMap<String, ArrayList<(Origin, Value)>>): Unit {
-        match (value) {
-            case Value.Record(fields) =>
-                for (name in fields.keys) {
-                    let next = if (prefix.size == 0) { name } else { "${prefix}.${name}" }
-                    collect(fields.get(name).getOrThrow(), next, origin, seen)
+    /* Preserve each segment and the exact leaf value, including quoted dots
+     * and empty names. Reaching a shared record via a new path is valid. */
+    private func collect(root: Map, origin: Origin, seen: HashMap<String, Resolution>): Unit {
+        if (root.size == 0) { return }
+        let path = ArrayList<ConfigFrame>()
+        let active = HashSet<ValueContainer>()
+        path.add(ConfigFrame(root, "", 0))
+        active.add(root)
+        while (!path.isEmpty()) {
+            let top = path.size - 1
+            var frame = path[top]
+            if (frame.next == frame.fields.size) {
+                path.remove(at: top)
+                active.remove(frame.fields)
+                continue
+            }
+            let name = frame.fields.keyAt(frame.next)
+            frame.next++
+            path[top] = frame
+            let value = frame.fields.get(name).getOrThrow()
+            if (let Value.Record(nested) <- value) {
+                if (nested.size == 0) { continue }
+                if (!active.add(nested)) {
+                    let key = flattenKey(path, name)
+                    throw ConfigError(key, "cyclic configuration record at ${key} in source ${origin.name}")
                 }
-            case _ =>
-                if (prefix.size > 0) { record(prefix, origin, value, seen) }
+                path.add(ConfigFrame(nested, name, 0))
+            } else {
+                let key = flattenKey(path, name)
+                if (let Some(found) <- seen.get(key)) {
+                    found.addOrigin(key, origin)
+                } else {
+                    seen[key] = Resolution(value, origin)
+                }
+            }
         }
     }
 
-    private func record(key: String, origin: Origin, value: Value,
-        seen: HashMap<String, ArrayList<(Origin, Value)>>): Unit {
-        let found = (origin, value)
-        match (seen.get(key)) {
-            case Some(list) => list.add(found)
-            case None =>
-                let list = ArrayList<(Origin, Value)>()
-                list.add(found)
-                seen[key] = list
+    private func flattenKey(path: ArrayList<ConfigFrame>, name: String): String {
+        if (path.size == 1) { return name }
+        let key = StringBuilder()
+        for (i in 1..path.size) {
+            key.append(path[i].segment)
+            key.append(".")
         }
+        key.append(name)
+        key.toString()
     }
 
     public func has(key: String): Bool { entries.contains(key) }
@@ -129,19 +182,8 @@ public class Resolved {
     }
 
     public func keys(): Array<String> {
-        let out = ArrayList<String>()
-        for ((key, _) in entries) { out.add(key) }
-        let items = out.toArray()
-        /* Insertion sort: this package has no algorithm dependency by design. */
-        for (i in 1..items.size) {
-            var j = i
-            while (j > 0 && compare(items[j - 1], items[j]) > 0) {
-                let held = items[j]
-                items[j] = items[j - 1]
-                items[j - 1] = held
-                j--
-            }
-        }
+        let items = entries.keys().toArray()
+        sort(items)
         items
     }
 
@@ -194,14 +236,6 @@ public class Resolved {
             case Some(value) => value
             case None => fallback
         }
-    }
-}
-
-func compare(left: String, right: String): Int64 {
-    match (left.compare(right)) {
-        case Ordering.LT => -1
-        case Ordering.GT => 1
-        case Ordering.EQ => 0
     }
 }
 

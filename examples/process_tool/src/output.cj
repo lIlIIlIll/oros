@@ -31,7 +31,7 @@ func reportException(label: String, error: Exception): Unit {
 }
 
 func reportIo(label: String, error: IOException): Unit {
-    eprintln("${label}: kind=${error.kind} transferred=${error.transferred} native=${error.nativeStatus}")
+    eprintln("${label}: kind=${error.kind.statusCode} transferred=${error.transferred} native=${error.nativeStatus}")
     for (cause in error.causes) { reportException("${label} cause", cause) }
 }
 

@@ -144,11 +144,17 @@ struct ol_file {
 #endif
 };
 
+struct ol_file_exit {
+    _Atomic int join_outcome;
+    int cause;
+};
+
 struct ol_engine {
     /* Admission and queue protocol. Held only for bounded state operations. */
     pthread_mutex_t mu;
     pthread_cond_t cv_work;
     pthread_cond_t cv_notify;
+    pthread_cond_t cv_exit;
 
     int capacity;
     int nworkers;
@@ -162,6 +168,7 @@ struct ol_engine {
     struct ol_request *done_head;
     struct ol_request *done_tail;
     int done_count;
+    int unacked;
     int outstanding;
 
     /* Separate control lane so cancel/close never compete for business credit. */
@@ -172,6 +179,8 @@ struct ol_engine {
 
     int stopping;
     int fatal; /* wake channel unusable: no completion can be delivered */
+    int notify_errno;
+    int peer_lost;
     int auth;  /* 0 pending, 1 authenticated, negative errno */
     /* Accepted candidates and token bytes consumed; 0 until the handshake runs. */
     int handshake_accepted;
@@ -232,7 +241,9 @@ struct ol_engine {
     pthread_t *workers;
     int workers_started;
     int notify_started;
-    int joined;
+    struct ol_file_exit *exit;
+    int stage;
+    int exit_acked;
 
     /*
      * Engine-level test gates. They fix interleavings that no single request
@@ -245,6 +256,7 @@ struct ol_engine {
     int gate_hit;
     int gate_released;
     uint64_t gate_generation;
+    int hold_exit;
 #endif
     uint64_t gate_wait_hits;
     uint64_t gate_wait_timeouts;
@@ -261,7 +273,7 @@ static int ol_engine_gate_locked(struct ol_engine *e, int point);
 #endif
 static void ol_account_admit(struct ol_engine *e, struct ol_request *r, int control);
 static void ol_account_retire_buffer(struct ol_engine *e, struct ol_request *r);
-static void ol_account_retire_block(struct ol_engine *e, struct ol_request *r);
+static void ol_account_retire_block(struct ol_engine *e);
 static int ol_req_is_control(const struct ol_request *r);
 
 static void ol_deadline(struct timespec *ts, int ms)
@@ -490,49 +502,52 @@ static void ol_file_unref(struct ol_file *f)
     ol_file_destroy_locked(f);
 }
 
-void *ol_file_open(const char *path, int64_t initial_position)
+void *ol_file_open_status(const char *path, int64_t initial_position, int32_t *error)
 {
     struct ol_file *f;
     off_t pos;
     int fd;
+    int cause;
 
     if (path == NULL) {
-        errno = EINVAL;
-        return NULL;
+        cause = EINVAL;
+        goto fail;
     }
     /* Existing file, read-write, never created and never truncated. */
     fd = open(path, O_RDWR | O_CLOEXEC);
     if (fd < 0) {
-        return NULL;
+        cause = errno;
+        goto fail;
     }
     pos = initial_position == 0 ? lseek(fd, 0, SEEK_CUR) : lseek(fd, (off_t)initial_position, SEEK_SET);
     if (pos < 0) {
-        int err = errno;
-
-        close(fd);
-        errno = err;
-        return NULL;
+        cause = errno;
+        goto close_fd;
     }
     f = calloc(1, sizeof(*f));
     if (f == NULL) {
-        int err = errno;
-
-        close(fd);
-        errno = err;
-        return NULL;
+        cause = errno;
+        goto close_fd;
     }
-    if (pthread_mutex_init(&f->mu, NULL) != 0) {
-        close(fd);
+    cause = pthread_mutex_init(&f->mu, NULL);
+    if (cause != 0) {
         free(f);
-        errno = ENOMEM;
-        return NULL;
+        goto close_fd;
     }
     f->fd = fd;
     /* The real cursor at open time is the initial shared logical cursor. */
     f->pos = (int64_t)pos;
     f->refs = 1;
+    if (error != NULL) { *error = 0; }
     ol_trace(2, "file open fd=%d pos=%lld", fd, (long long)f->pos);
     return f;
+
+close_fd:
+    close(fd);
+fail:
+    if (error != NULL) { *error = cause; }
+    errno = cause;
+    return NULL;
 }
 
 void ol_file_dispose(void *file)
@@ -607,15 +622,13 @@ static void ol_request_destroy(struct ol_request *r)
 {
     struct ol_file *f = r->file;
     struct ol_engine *e = r->account_engine;
+    const int accounted = r->accounted_block;
 #ifdef OL_TEST_PROBES
     const int trace_preparation = !r->submitted && r->buf != NULL;
     const int64_t key = r->key;
     const int64_t size = r->size;
 #endif
 
-    if (e != NULL) {
-        ol_account_retire_block(e, r);
-    }
     if (r->buf != NULL) {
         free(r->buf);
     }
@@ -635,6 +648,9 @@ static void ol_request_destroy(struct ol_request *r)
         ol_trace(2, "unsubmitted request destroyed key=%lld bytes=%lld", (long long)key, (long long)size);
     }
 #endif
+    if (accounted) {
+        ol_account_retire_block(e);
+    }
 }
 
 static int ol_op_is_data(int op)
@@ -1122,9 +1138,8 @@ static void ol_execute(struct ol_engine *e, struct ol_request *r)
 /* Queues                                                                     */
 /* ------------------------------------------------------------------------- */
 
-static void ol_publish_done(struct ol_engine *e, struct ol_request *r)
+static void ol_publish_done_locked(struct ol_engine *e, struct ol_request *r)
 {
-    pthread_mutex_lock(&e->mu);
     r->q_next = NULL;
     if (e->done_tail == NULL) {
         e->done_head = r;
@@ -1146,6 +1161,12 @@ static void ol_publish_done(struct ol_engine *e, struct ol_request *r)
             pthread_cond_signal(&e->cv_notify);
         }
     }
+}
+
+static void ol_publish_done(struct ol_engine *e, struct ol_request *r)
+{
+    pthread_mutex_lock(&e->mu);
+    ol_publish_done_locked(e, r);
     pthread_mutex_unlock(&e->mu);
 }
 
@@ -1187,6 +1208,12 @@ static void *ol_worker_main(void *arg)
         pthread_mutex_unlock(&e->mu);
 
         ol_execute(e, r);
+#ifdef OL_TEST_PROBES
+        /* No further worker access to this request's read payload. */
+        if (r->op == OL_OP_READ_SEQ || r->op == OL_OP_READ_AT) {
+            ol_trace(3, "worker-retired key=%lld", (long long)r->key);
+        }
+#endif
         ol_publish_done(e, r);
     }
 
@@ -1222,6 +1249,9 @@ static void ol_publish_auth(struct ol_engine *e, int state)
     e->auth = state;
     if (state != 1) {
         e->fatal = 1;
+        if (state < 0 && !(state == -ECANCELED && e->notify_stop)) {
+            e->notify_errno = -state;
+        }
     }
     pthread_cond_broadcast(&e->cv_notify);
     pthread_mutex_unlock(&e->mu);
@@ -1370,7 +1400,7 @@ static int ol_handshake(struct ol_engine *e)
 }
 
 /*
- * One wake write. Returns 0 on success, -ECANCELED when the engine is stopping,
+ * One wake write. Returns 0 on success, -ECANCELED when notification stops,
  * or a negative errno when the channel is unusable.
  */
 static int ol_wake_write(struct ol_engine *e, int fd)
@@ -1467,10 +1497,10 @@ static void *ol_notify_main(void *arg)
         uint64_t wake_epoch;
 
         pthread_mutex_lock(&e->mu);
-        while (!e->stopping && !e->notify_stop && !(e->armed && !e->wake_delivered)) {
+        while (!e->notify_stop && !(e->armed && !e->wake_delivered)) {
             pthread_cond_wait(&e->cv_notify, &e->mu);
         }
-        if (e->stopping || e->notify_stop) {
+        if (e->notify_stop) {
             pthread_mutex_unlock(&e->mu);
             break;
         }
@@ -1492,7 +1522,10 @@ static void *ol_notify_main(void *arg)
             e->wake_deferred++;
             pthread_cond_broadcast(&e->cv_gate);
             ol_deadline(&retry_at, OL_DEFER_RETRY_MS);
-            (void)pthread_cond_timedwait(&e->cv_notify, &e->mu, &retry_at);
+            while (!e->stopping && !e->notify_stop &&
+                   pthread_cond_timedwait(&e->cv_notify, &e->mu, &retry_at) == 0) {
+                /* Spurious wakeups do not shorten this qualification window. */
+            }
             pthread_mutex_unlock(&e->mu);
             continue;
         }
@@ -1519,11 +1552,12 @@ static void *ol_notify_main(void *arg)
             if (e->wake_epoch == wake_epoch) {
                 e->wake_delivered = e->armed;
             }
-        } else if (rc == -ECANCELED) {
-            /* Stopping: leave the loop and release the managed reader. */
+        } else if (rc == -ECANCELED && e->notify_stop) {
+            /* Planned notification stop interrupted the wake poll. */
         } else {
             e->notify_errors++;
             e->fatal = 1;
+            e->notify_errno = -rc;
             e->notify_stop = 1;
             broken = 1;
         }
@@ -1545,15 +1579,34 @@ static void *ol_notify_main(void *arg)
 /* Engine                                                                     */
 /* ------------------------------------------------------------------------- */
 
-/* Stops accepting and wakes every native thread; idempotent. */
+/* Called under e->mu. The pipe interrupts both auth reads and wake writes. */
+static void ol_stop_notifier_locked(struct ol_engine *e)
+{
+    if (e->notify_stop) { return; }
+    e->notify_stop = 1;
+    pthread_cond_broadcast(&e->cv_notify);
+    if (e->stop_pipe[1] >= 0) {
+        const uint8_t byte = 1;
+        ssize_t written;
+        do { written = write(e->stop_pipe[1], &byte, 1); }
+        while (written < 0 && errno == EINTR);
+    }
+}
+
+/* Seals commands but keeps the authenticated wake path alive for final records. */
 static void ol_engine_request_stop(struct ol_engine *e)
 {
-    int first;
-
     pthread_mutex_lock(&e->mu);
-    first = !e->stopping;
+    if (e->stopping) {
+        pthread_mutex_unlock(&e->mu);
+        return;
+    }
     e->stopping = 1;
-    e->notify_stop = 1;
+    // The full-token progress callback precedes the acknowledgement byte.
+    // Only an incomplete startup can still be parked in accept/auth poll.
+    if (e->auth == 0 && e->handshake_bytes < OL_TOKEN_BYTES) {
+        ol_stop_notifier_locked(e);
+    }
     /*
      * Release any armed test gate as well: a thread parked in the dispatcher's
      * empty-check window would otherwise sit out its full bound before shutdown
@@ -1567,47 +1620,68 @@ static void ol_engine_request_stop(struct ol_engine *e)
 #endif
     pthread_cond_broadcast(&e->cv_work);
     pthread_cond_broadcast(&e->cv_notify);
+    pthread_cond_broadcast(&e->cv_exit);
 #ifdef OL_TEST_PROBES
     pthread_cond_broadcast(&e->cv_gate);
 #endif
     pthread_mutex_unlock(&e->mu);
 
-    if (first && e->stop_pipe[1] >= 0) {
-        uint8_t byte = 1;
-
-        /*
-         * Releases the notification thread from the accept poll and from the
-         * authentication read (both watch this pipe), so a stop during
-         * initialisation retires immediately instead of waiting for the auth
-         * timeout. It does not release a thread blocked in a wake write.
-         */
-        (void)write(e->stop_pipe[1], &byte, 1);
-        ol_trace(1, "engine stop");
-    }
+    ol_trace(1, "engine stop");
 }
 
-/* Joins every native thread this engine created. */
-static void ol_engine_join(struct ol_engine *e)
+/* Returns the first real join failure, even if another join succeeds. */
+static int ol_engine_join(struct ol_engine *e)
 {
-    int i;
-
+    int first = 0;
     if (e->notify_started) {
-        pthread_join(e->notify_thread, NULL);
+        first = pthread_join(e->notify_thread, NULL);
         e->notify_started = 0;
     }
-    for (i = 0; i < e->workers_started; i++) {
-        pthread_join(e->workers[i], NULL);
+    for (int i = 0; i < e->workers_started; i++) {
+        int error = pthread_join(e->workers[i], NULL);
+        if (first == 0) { first = error; }
     }
     e->workers_started = 0;
+    return first;
+}
+
+static int ol_file_records_retired(const struct ol_engine *e)
+{
+    return e->cmd_count == 0 && e->ctrl_count == 0 && e->done_count == 0 && e->unacked == 0 &&
+           e->outstanding == 0 && e->ctrl_outstanding == 0 && e->request_bytes == 0;
 }
 
 static void *ol_reap_main(void *arg)
 {
     struct ol_engine *e = arg;
 
-    ol_engine_join(e);
     pthread_mutex_lock(&e->mu);
-    e->joined = 1;
+    while (!e->stopping || !ol_file_records_retired(e)) {
+        pthread_cond_wait(&e->cv_exit, &e->mu);
+    }
+    e->stage = OL_FILE_EXIT_QUIESCENT;
+    ol_trace(3, "file engine quiescent");
+    ol_stop_notifier_locked(e);
+#ifdef OL_TEST_PROBES
+    while (e->hold_exit) { pthread_cond_wait(&e->cv_exit, &e->mu); }
+#endif
+    pthread_mutex_unlock(&e->mu);
+
+    int error = ol_engine_join(e);
+    pthread_mutex_lock(&e->mu);
+    e->exit->cause = e->notify_errno != 0 ? e->notify_errno : (e->peer_lost ? EPIPE : 0);
+    if (error == 0) {
+        e->stage = OL_FILE_EXIT_JOINED;
+        ol_trace(3, "file engine joined cause=%d", e->exit->cause);
+    }
+    atomic_store_explicit(&e->exit->join_outcome, error == 0 ? 1 : -error, memory_order_release);
+    if (error == 0) {
+        while (!e->exit_acked) { pthread_cond_wait(&e->cv_exit, &e->mu); }
+        free(e->exit);
+        e->exit = NULL;
+        e->stage = OL_FILE_EXIT_DESTROYABLE;
+        ol_trace(3, "file exit control retired");
+    }
     pthread_mutex_unlock(&e->mu);
     return NULL;
 }
@@ -1623,6 +1697,7 @@ void *ol_engine_new(int capacity)
     int mu_ok = 0;
     int cv_work_ok = 0;
     int cv_notify_ok = 0;
+    int cv_exit_ok = 0;
 #ifdef OL_TEST_PROBES
     int cv_gate_ok = 0;
 #endif
@@ -1657,21 +1732,32 @@ void *ol_engine_new(int capacity)
         goto fail;
     }
     cv_work_ok = 1;
-    if (pthread_cond_init(&e->cv_notify, NULL) != 0) {
-        errno = ENOMEM;
+    rc = pthread_cond_init(&e->cv_exit, NULL);
+    if (rc != 0) {
+        errno = rc;
         goto fail;
     }
-    cv_notify_ok = 1;
+    cv_exit_ok = 1;
+    e->exit = calloc(1, sizeof(*e->exit));
+    if (e->exit == NULL) { goto fail; }
+    atomic_init(&e->exit->join_outcome, 0);
 #ifdef OL_TEST_PROBES
     {
         pthread_condattr_t ca;
 
-        if (pthread_condattr_init(&ca) != 0) {
-            errno = ENOMEM;
+        rc = pthread_condattr_init(&ca);
+        if (rc != 0) {
+            errno = rc;
             goto fail;
         }
-        pthread_condattr_setclock(&ca, CLOCK_MONOTONIC);
-        rc = pthread_cond_init(&e->cv_gate, &ca);
+        rc = pthread_condattr_setclock(&ca, CLOCK_MONOTONIC);
+        if (rc == 0) {
+            rc = pthread_cond_init(&e->cv_notify, &ca);
+        }
+        if (rc == 0) {
+            cv_notify_ok = 1;
+            rc = pthread_cond_init(&e->cv_gate, &ca);
+        }
         pthread_condattr_destroy(&ca);
         if (rc != 0) {
             errno = rc;
@@ -1679,6 +1765,13 @@ void *ol_engine_new(int capacity)
         }
         cv_gate_ok = 1;
     }
+#else
+    rc = pthread_cond_init(&e->cv_notify, NULL);
+    if (rc != 0) {
+        errno = rc;
+        goto fail;
+    }
+    cv_notify_ok = 1;
 #endif
     if (pipe2(e->stop_pipe, O_NONBLOCK | O_CLOEXEC) < 0) {
         goto fail;
@@ -1736,6 +1829,10 @@ fail:
 
         if (e->workers_started != 0 || e->notify_started) {
             ol_engine_request_stop(e);
+            /* No reaper was started for this unpublished engine. */
+            pthread_mutex_lock(&e->mu);
+            ol_stop_notifier_locked(e);
+            pthread_mutex_unlock(&e->mu);
             ol_engine_join(e);
         }
         if (e->stop_pipe[0] >= 0) {
@@ -1751,6 +1848,8 @@ fail:
             close(e->client_fd);
         }
         free(e->workers);
+        free(e->exit);
+        if (cv_exit_ok) { pthread_cond_destroy(&e->cv_exit); }
 #ifdef OL_TEST_PROBES
         if (cv_gate_ok) {
             pthread_cond_destroy(&e->cv_gate);
@@ -1901,6 +2000,7 @@ void *ol_engine_take(void *engine)
         }
         r->q_next = NULL;
         e->done_count--;
+        e->unacked++;
         r->taken = 1;
     }
     pthread_mutex_unlock(&e->mu);
@@ -2070,15 +2170,11 @@ static void ol_account_retire_buffer(struct ol_engine *e, struct ol_request *r)
 }
 
 /* Retires the arbitration-block bytes when the request object is destroyed. */
-static void ol_account_retire_block(struct ol_engine *e, struct ol_request *r)
+static void ol_account_retire_block(struct ol_engine *e)
 {
     pthread_mutex_lock(&e->mu);
-    if (!r->accounted_block) {
-        pthread_mutex_unlock(&e->mu);
-        return;
-    }
-    r->accounted_block = 0;
-    e->request_bytes -= (int64_t)sizeof(*r);
+    e->request_bytes -= (int64_t)sizeof(struct ol_request);
+    if (e->stopping) { pthread_cond_signal(&e->cv_exit); }
     pthread_mutex_unlock(&e->mu);
 }
 
@@ -2119,12 +2215,10 @@ int ol_request_submit(void *engine, void *request)
     pthread_mutex_unlock(&r->file->mu);
 
     pthread_mutex_lock(&e->mu);
-    if (control) {
-        /*
-         * The control lane has its own bounded slots and no business gate: a
-         * full data quota, a latched stop or a broken wake channel must not keep
-         * cancel/close from entering. A stop only refuses new data commands.
-         */
+    if (e->stopping) {
+        rc = OL_STOP_CLOSED;
+    } else if (control) {
+        /* Host retirement still uses these slots after a hard wake error. */
         if (e->ctrl_outstanding >= e->ctrl_quota) {
             rc = EAGAIN;
         } else {
@@ -2142,7 +2236,7 @@ int ol_request_submit(void *engine, void *request)
             ol_trace(3, "submit key=%lld op=%d control=1", (long long)r->key, r->op);
             pthread_cond_signal(&e->cv_work);
         }
-    } else if (e->stopping || e->fatal) {
+    } else if (e->fatal) {
         /* Do not wait for the managed dispatcher to consume notification EOF. */
         rc = OL_STOP_CLOSED;
     } else if (e->outstanding >= e->quota || e->cmd_count >= e->quota) {
@@ -2283,29 +2377,83 @@ void ol_request_ack(void *engine, void *request)
     if (destroy) {
         ol_request_destroy(r);
     }
+    pthread_mutex_lock(&e->mu);
+    e->unacked--;
+    if (e->stopping) { pthread_cond_signal(&e->cv_exit); }
+    pthread_mutex_unlock(&e->mu);
 }
 
-void ol_engine_stop(void *engine)
-{
-    if (engine == NULL) {
-        return;
-    }
-    ol_engine_request_stop(engine);
-}
-
-int ol_engine_joined(void *engine)
+void *ol_engine_stop(void *engine)
 {
     struct ol_engine *e = engine;
-    int joined;
-
-    if (e == NULL) {
-        return 1;
-    }
+    if (e == NULL) { return NULL; }
+    ol_engine_request_stop(e);
     pthread_mutex_lock(&e->mu);
-    joined = e->joined;
+    struct ol_file_exit *result = e->exit;
     pthread_mutex_unlock(&e->mu);
-    return joined;
+    return result;
 }
+
+int ol_engine_note_peer_lost(void *engine)
+{
+    struct ol_engine *e = engine;
+    pthread_mutex_lock(&e->mu);
+    if (!e->notify_stop) {
+        e->peer_lost = 1;
+        e->fatal = 1;
+    }
+    int failed = e->peer_lost || e->notify_errno != 0;
+    pthread_mutex_unlock(&e->mu);
+    return failed;
+}
+
+int ol_file_exit_outcome(void *control)
+{
+    struct ol_file_exit *exit = control;
+    return exit == NULL ? -EINVAL : atomic_load_explicit(&exit->join_outcome, memory_order_acquire);
+}
+
+int ol_file_exit_cause(void *control)
+{
+    int outcome = ol_file_exit_outcome(control);
+    if (outcome != 1) { return outcome < 0 ? outcome : -EBUSY; }
+    return ((struct ol_file_exit *)control)->cause;
+}
+
+int ol_engine_ack_exit(void *engine)
+{
+    struct ol_engine *e = engine;
+    pthread_mutex_lock(&e->mu);
+    int result = EBUSY;
+    if (e->stage == OL_FILE_EXIT_JOINED && !e->exit_acked) {
+        e->exit_acked = 1;
+        pthread_cond_signal(&e->cv_exit);
+        ol_trace(3, "file exit acknowledged");
+        result = 0;
+    }
+    pthread_mutex_unlock(&e->mu);
+    return result;
+}
+
+int ol_engine_exit_stage(void *engine)
+{
+    struct ol_engine *e = engine;
+    pthread_mutex_lock(&e->mu);
+    int stage = e->stage;
+    pthread_mutex_unlock(&e->mu);
+    return stage;
+}
+
+#ifdef OL_TEST_PROBES
+void ol_test_file_hold_exit(void *engine, int hold)
+{
+    struct ol_engine *e = engine;
+    pthread_mutex_lock(&e->mu);
+    e->hold_exit = hold;
+    if (!hold) { pthread_cond_signal(&e->cv_exit); }
+    pthread_mutex_unlock(&e->mu);
+}
+#endif
 
 int ol_engine_free(void *engine)
 {
@@ -2315,14 +2463,7 @@ int ol_engine_free(void *engine)
         return 0;
     }
     pthread_mutex_lock(&e->mu);
-    /*
-     * Freeing requires the threads to be joined, every record consumed, both
-     * lanes to have returned their admission quota, and every per-request block
-     * to have been retired -- a request whose authority the dispatcher still
-     * holds keeps the engine un-freeable.
-     */
-    int ready = e->joined && e->done_count == 0 && e->outstanding == 0 && e->ctrl_outstanding == 0 &&
-                e->request_bytes == 0;
+    int ready = e->stage == OL_FILE_EXIT_DESTROYABLE;
     pthread_mutex_unlock(&e->mu);
     if (!ready) {
         return EBUSY;
@@ -2344,11 +2485,12 @@ int ol_engine_free(void *engine)
     pthread_mutex_destroy(&e->mu);
     pthread_cond_destroy(&e->cv_work);
     pthread_cond_destroy(&e->cv_notify);
+    pthread_cond_destroy(&e->cv_exit);
 #ifdef OL_TEST_PROBES
     pthread_cond_destroy(&e->cv_gate);
 #endif
-    ol_trace(1, "engine freed");
     free(e);
+    ol_trace(1, "engine freed");
     return 0;
 }
 
@@ -2410,7 +2552,7 @@ int64_t ol_engine_metric(void *engine, int metric)
     case OL_METRIC_OUTSTANDING: value = e->outstanding; break;
     case OL_METRIC_OUTSTANDING_CONTROL: value = e->ctrl_outstanding; break;
     case OL_METRIC_FATAL: value = e->fatal; break;
-    case OL_METRIC_JOINED: value = e->joined; break;
+    case OL_METRIC_JOINED: value = e->stage >= OL_FILE_EXIT_JOINED; break;
     case OL_METRIC_STOPPING: value = e->stopping; break;
     case OL_METRIC_BUFFER_BYTES: value = e->buffer_bytes; break;
     case OL_METRIC_BUFFER_BYTES_PEAK: value = e->buffer_bytes_peak; break;
@@ -2454,9 +2596,15 @@ int ol_request_synthesise(void *engine, void *request, int status, int64_t count
     if (e == NULL || r == NULL || count < 0) {
         return EINVAL;
     }
+    pthread_mutex_lock(&e->mu);
+    if (e->stopping) {
+        pthread_mutex_unlock(&e->mu);
+        return OL_STOP_CLOSED;
+    }
     pthread_mutex_lock(&r->mu);
     if (r->submitted || r->decided || r->claimed || r->acked || r->taken) {
         pthread_mutex_unlock(&r->mu);
+        pthread_mutex_unlock(&e->mu);
         return EBUSY;
     }
     r->engine = e;
@@ -2474,12 +2622,11 @@ int ol_request_synthesise(void *engine, void *request, int status, int64_t count
     key = r->key;
     pthread_mutex_unlock(&r->mu);
 
-    pthread_mutex_lock(&e->mu);
     e->phantom_pushed++;
+    ol_publish_done_locked(e, r);
     pthread_mutex_unlock(&e->mu);
     ol_trace(2, "synthesised record key=%lld status=%d count=%lld", (long long)key, status,
              (long long)count);
-    ol_publish_done(e, r);
     return 0;
 }
 

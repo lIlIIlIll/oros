@@ -13,7 +13,7 @@ foreign {
 
 private const ReleaseEio: Int32 = 5
 
-private func checkCloseFailure(kind: Int32, body: () -> Unit): IOException {
+private func checkCloseFailure(kind: IOErrorKind, body: () -> Unit): IOException {
     try { body() } catch (e: IOException) {
         let stopped = kind != IOErrorKind.Other
         require(e.kind == kind && e.transferred == 0 && e.nativeStatus == (if (stopped) { 0 } else { ReleaseEio }),
@@ -54,7 +54,7 @@ func streamCloseErrors(clock: Clock): Unit {
             if (name == "terminal-wake") {
                 require(failStreamCommandForQualification(), "Could not fail the live command sender on terminal submit")
             }
-            eprintln("[stream] close-error begin case=${name} fd=${pair.local}")
+            qualificationLogLine("[stream] close-error begin case=${name} fd=${pair.local}")
             let (first, original) = spawnScoped {
                 let closeOp = views.async.close(options: options)
                 (closeOp, checkCloseFailure(kind, { => closeOp.await() }))
@@ -76,7 +76,7 @@ func streamCloseErrors(clock: Clock): Unit {
                 unsafe { ol_test_fd_is_open(pair.local) } == 1, "Full close repeated release, flushed or half-closed")
             require(refEq(original, checkCloseFailure(kind, { => first.await() })),
                 "one physical close materialized two failure objects")
-            eprintln("[stream] close-error end case=${name} top=${kind} progress=0 release=5 half-close=${half} repeats=0 reused=open")
+            qualificationLogLine("[stream] close-error end case=${name} top=${kind.statusCode} progress=0 release=5 half-close=${half} repeats=0 reused=open")
             if (name == "terminal-wake") {
                 require(waitStreamDestroyDoneForQualification(5000), "Terminal failure prevented automatic destruction")
             }

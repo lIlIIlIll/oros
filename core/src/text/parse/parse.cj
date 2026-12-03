@@ -56,7 +56,8 @@ func requireStart(text: String, from: Int64): Unit {
 }
 
 /* Magnitude-only digits, with no sign of its own. */
-func digits(text: String, from: Int64, radix: Int64, operation: String): Parsed<UInt64> {
+func digits(text: String, from: Int64, radix: Int64, operation: String,
+    limit!: UInt64 = UInt64.Max): Parsed<UInt64> {
     var index = from
     var value: UInt64 = 0
     let base = UInt64(radix)
@@ -66,7 +67,7 @@ func digits(text: String, from: Int64, radix: Int64, operation: String): Parsed<
         if (digit < 0 || digit >= radix) { break }
         let wide = UInt64(digit)
         /* Overflow is decided before the multiply, so it reports, not traps. */
-        if (value > (UInt64.Max - wide) / base) {
+        if (value > (limit - wide) / base) {
             throw ParseError(ParseProblem.Overflow, index, "${operation} overflow")
         }
         value = value * base + wide
@@ -115,11 +116,8 @@ public func integer(text: String, from!: Int64 = 0, radix!: Int64 = 10): Parsed<
         }
     }
     /* Magnitude only: a second sign such as `++1` must not parse. */
-    let magnitude = digits(text, index, radix, "signed integer")
     let limit = if (negative) { UInt64(Int64.Max) + 1 } else { UInt64(Int64.Max) }
-    if (magnitude.value > limit) {
-        throw ParseError(ParseProblem.Overflow, index, "signed integer overflow")
-    }
+    let magnitude = digits(text, index, radix, "signed integer", limit: limit)
     let value = if (!negative) { Int64(magnitude.value) } else if (magnitude.value == UInt64(Int64.Max) + 1) {
         Int64.Min
     } else { -Int64(magnitude.value) }
@@ -261,10 +259,23 @@ public class TextCursor {
         offset += token.size
     }
 
+    /* Scans bytes but returns a String, so both ends must be rune boundaries.
+     * A bad boundary or predicate failure leaves the cursor unchanged. */
     public func takeWhile(predicate: (Byte) -> Bool): String {
         let start = offset
-        while (!atEnd && predicate(text[offset])) { offset++ }
-        text[start..offset]
+        requireRuneBoundary(start)
+        var stop = start
+        while (stop < text.size && predicate(text[stop])) { stop++ }
+        requireRuneBoundary(stop)
+        let selected = text[start..stop]
+        offset = stop
+        selected
+    }
+
+    private func requireRuneBoundary(index: Int64): Unit {
+        if (index < text.size && (text[index] & 0xC0) == 0x80) {
+            throw ParseError(ParseProblem.OutOfRange, index, "position splits a UTF-8 code point")
+        }
     }
 
     public func skipWhile(predicate: (Byte) -> Bool): Unit {

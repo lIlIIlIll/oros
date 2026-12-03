@@ -5,17 +5,21 @@ import oros.io.*
 
 class CombinatorCountingReader <: Reader {
     private let stream: MemoryStream
+    private let maxChunk: Int64
     var reads: Int64 = 0
     var lastDestination: Option<Array<Byte>> = None
 
-    init(source: ByteView) {
+    init(source: ByteView, maxChunk!: Int64 = Int64.Max) {
         this.stream = MemoryStream.fromBytes(source)
+        this.maxChunk = maxChunk
     }
+
+    prop position: Int64 { get() { stream.position } }
 
     public func read(destination: Array<Byte>): Int64 {
         reads++
         lastDestination = Some(destination)
-        stream.read(destination)
+        stream.read(if (destination.size <= maxChunk) { destination } else { destination.slice(0, maxChunk) })
     }
 
     func append(source: ByteView): Unit {
@@ -152,4 +156,50 @@ func syncReaderCombinators(): Unit {
         "bounded-view failure did not preserve its exact prefix or consume the allowance")
     require(boundedFaultLimit.read(boundedFaultTarget) == 0 && boundedFaultSource.reads == 1,
         "exhausted bounded-view limit called the source again")
+
+    syncLimitedBufferOrder()
+}
+
+private func syncLimitedBufferOrder(): Unit {
+    // One source for all three paths: ASCII, a three-byte rune, another ASCII byte.
+    let payload = ByteView([0x61, 0xe4, 0xbd, 0xa0, 0x7a])
+
+    let boundedRaw = CombinatorCountingReader(payload)
+    let bounded = LimitedReader(boundedRaw, 3)
+    let boundedText = Utf8Reader(BufferedReader(bounded, capacity: 5))
+    require(boundedText.readRune() == Some(Rune(0x61)) && boundedRaw.position == 3 &&
+        boundedRaw.reads == 1 && boundedRaw.lastDestination.getOrThrow().size == 3,
+        "an inner limit did not bound the raw prefetch request")
+    expectIO(IOErrorKind.InvalidData, 2, { => boundedText.readRune(); () })
+    require(bounded.remainingLimit == 0 && boundedRaw.position == 3 && boundedRaw.reads == 1,
+        "a truncated fragment probed or consumed the raw source past its limit")
+    let rawTail = Array<Byte>(2, repeat: 0)
+    require(boundedRaw.read(rawTail) == 2 && rawTail[0] == 0xa0 && rawTail[1] == 0x7a,
+        "the inner limit did not leave the rest of the underlying source untouched")
+
+    let prefetchedRaw = CombinatorCountingReader(payload)
+    let prefetched = BufferedReader(prefetchedRaw, capacity: 5)
+    let outerLimit = LimitedReader(prefetched, 3)
+    // LimitedReader is only a Reader, so text needs an outer BufferedRead adapter.
+    let outerText = Utf8Reader(BufferedReader(outerLimit, capacity: 5))
+    require(outerText.readRune() == Some(Rune(0x61)) && prefetchedRaw.position == 5 &&
+        prefetchedRaw.reads == 1 && prefetchedRaw.lastDestination.getOrThrow().size == 5,
+        "an outer limit incorrectly bounded the inner reader's raw prefetch")
+    expectIO(IOErrorKind.InvalidData, 2, { => outerText.readRune(); () })
+    require(outerLimit.remainingLimit == 0 && prefetchedRaw.position == 5 && prefetchedRaw.reads == 1 &&
+        prefetched.bufferedBytes == 2 && prefetched.readByte() == Some(0xa0) &&
+        prefetched.readByte() == Some(0x7a) && prefetchedRaw.reads == 1,
+        "the outer limit did not preserve the bytes already prefetched past the fragment")
+
+    let shortRaw = CombinatorCountingReader(payload, maxChunk: 2)
+    let shortLimit = LimitedReader(shortRaw, 4)
+    let shortText = Utf8Reader(BufferedReader(shortLimit, capacity: 5))
+    require(shortText.readRune() == Some(Rune(0x61)) && shortRaw.position == 2 && shortRaw.reads == 1 &&
+        shortRaw.lastDestination.getOrThrow().size == 4 && shortLimit.remainingLimit == 2,
+        "a legal short read was mistaken for the end of the fragment")
+    require(shortText.readRune() == Some(Rune(0x4f60)) && shortRaw.position == 4 && shortRaw.reads == 2 &&
+        shortRaw.lastDestination.getOrThrow().size == 2 && shortLimit.remainingLimit == 0,
+        "the intact rune did not survive a short raw refill inside the limit")
+    require(shortText.readRune() == None && shortRaw.position == 4 && shortRaw.reads == 2,
+        "the complete fragment probed the raw source after exhausting its limit")
 }

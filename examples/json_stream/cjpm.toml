@@ -1,0 +1,9 @@
+[package]
+  cjc-version = "1.3.0"
+  name = "oros_json_stream_example"
+  description = "Independent consumer of streaming JSON and typed serialization"
+  version = "0.1.0"
+  output-type = "executable"
+
+[dependencies]
+  oros = { path = "../../core" }

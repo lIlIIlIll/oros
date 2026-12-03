@@ -78,15 +78,18 @@ public class LinuxCombined {
             this.streamDriver = Some(LinuxStreamEngine(host, clock, limits, probe, Some(teardown)))
             teardown.start({ => retireDrivers() })
         } catch (e: Exception) {
-            if (let Some(streams) <- streamDriver) { streams.stopDriver() }
-            files.shutdown(owner: false)
-            host.shutdown()
-            throw e
+            try { rollbackDrivers(files) } finally { throw e }
         } catch (e: Error) {
+            try { rollbackDrivers(files) } finally { throw e }
+        }
+    }
+
+    private func rollbackDrivers(files: LinuxEngine): Unit {
+        try {
             if (let Some(streams) <- streamDriver) { streams.stopDriver() }
-            files.shutdown(owner: false)
-            host.shutdown()
-            throw e
+        } finally {
+            try { files.stopDriver() }
+            finally { host.shutdown() }
         }
     }
 
@@ -121,8 +124,19 @@ public class LinuxCombined {
     private func retireDrivers(): Unit {
         /* The host retires bindings first; native sides are joined after it. */
         host.shutdown()
-        if (let Some(driver) <- fileDriver) { driver.shutdown(owner: false) }
-        if (let Some(driver) <- streamDriver) { driver.stopDriver() }
+        let files = fileDriver.getOrThrow()
+        try { files.stopDriver() }
+        catch (failure: Exception) {
+            try { finishRetiringDrivers(files) } finally { throw failure }
+        } catch (failure: Error) {
+            try { finishRetiringDrivers(files) } finally { throw failure }
+        }
+        finishRetiringDrivers(files)
+    }
+
+    private func finishRetiringDrivers(files: LinuxEngine): Unit {
+        streamDriver.getOrThrow().stopDriver()
+        if (!files.nativeFreed()) { return }
         synchronized(gate) {
             stopped = true
             gate.notifyAll()

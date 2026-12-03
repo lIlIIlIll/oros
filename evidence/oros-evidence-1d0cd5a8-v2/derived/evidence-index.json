@@ -1,0 +1,8 @@
+{
+  "anchor_sha256": "ce72b4adbd7805af264e259dd7f35b42cf1fe17b280587ab093fa2fd104d1528",
+  "archive_sha256": "1d0cd5a854b603744cdb5e7a37c8701893394595b79fdba1d7e00e1e58c6599b",
+  "files": {
+    "derived/p1-exit.log": "770c5f71f845f7368bb56a409db637f95967b82893be2d4332a4a3ef0dfbae30",
+    "derived/p1-prerequisites.tsv": "b18f51310d0d736bb2de7dbe2186d524ecee203853b799650709df1c7a71b981"
+  }
+}

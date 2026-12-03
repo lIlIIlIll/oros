@@ -99,8 +99,14 @@ public class TakeCursor<T> <: Cursor<T> {
 
     public func next(): Option<T> {
         if (left == 0) { return None }
-        left--
-        source.next()
+        match (source.next()) {
+            case Some(value) =>
+                left--
+                Some(value)
+            case None =>
+                left = 0
+                None
+        }
     }
 }
 

@@ -1,0 +1,11 @@
+PASS delivery common=115 daily=97 packaging=103 scenarios=184 matrix=95 artifacts=95 overlays=6 logs=188
+archive sha256=2b14dc1d93bd3e8fc97566c990793c88927075d460061a950fa73873d54a6fb4 members=214 payloads=213 bytes=35665920
+anchor sha256=25f56680b56631d13dc57a6c9fb42a93ba32af78ab8e1adbd3bb0e69ccf12009 receipt sha256=5ca1d0b93c064c0a950cbfae8a6da80807cb7acd62a5f09044a3184eef38e340 core_tests=188 scenarios=184 matrix=95 production_artifacts=95
+receipt relocation labels are not execution evidence; use an independently pinned extra index
+PASS delivery common=116 daily=99 packaging=107 scenarios=184 matrix=95 artifacts=95 overlays=6 logs=188
+archive sha256=1d0cd5a854b603744cdb5e7a37c8701893394595b79fdba1d7e00e1e58c6599b members=217 payloads=216 bytes=35778560
+anchor sha256=ce72b4adbd7805af264e259dd7f35b42cf1fe17b280587ab093fa2fd104d1528 receipt sha256=464ee9c2cbfc994ffc8a5cf88880025018d2d60cb23dd1b37e14a5718c2cb263 core_tests=189 scenarios=184 matrix=95 production_artifacts=95
+receipt relocation labels are not execution evidence; use an independently pinned extra index
+952eac0114cba01ae312632dcaeabda48eaf896a452ed68783fb46befeb60a08  attestation.json
+1099 current rows: {'n/a': 20, 'pass': 1079}; verdict=evidence-replayed
+independent replay exit=0

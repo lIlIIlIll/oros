@@ -91,9 +91,9 @@ private func requireSharedDomain(clock: ManualClock, other: Clock, label: String
 
 /* The measured stop kind, named for the log line rather than the assertion. */
 private func stopKindName(kind: Int64): String {
-    if (kind == Int64(IOErrorKind.Closed)) { return "Closed" }
-    if (kind == Int64(IOErrorKind.Cancelled)) { return "Cancelled" }
-    if (kind == Int64(IOErrorKind.TimedOut)) { return "TimedOut" }
+    if (kind == Int64(IOErrorKind.Closed.statusCode)) { return "Closed" }
+    if (kind == Int64(IOErrorKind.Cancelled.statusCode)) { return "Cancelled" }
+    if (kind == Int64(IOErrorKind.TimedOut.statusCode)) { return "TimedOut" }
     if (kind == 2) { return "Delivered" }
     "Measured(${kind})"
 }
@@ -235,7 +235,7 @@ func linuxNetworkCloseContended(): Unit {
                         outcome[0] = 2
                     } catch (failure: IOException) {
                         require(failure.transferred == 0, "a stopped accept reported transferred bytes")
-                        outcome[0] = Int64(failure.kind)
+                        outcome[0] = Int64(failure.kind.statusCode)
                     } finally { decided.open() }
                     ()
                 }
@@ -258,7 +258,7 @@ func linuxNetworkCloseContended(): Unit {
                 second.await()
                 decided.wait()
                 accepting.await()
-                require(outcome[0] == Int64(IOErrorKind.Closed),
+                require(outcome[0] == Int64(IOErrorKind.Closed.statusCode),
                     "the accept was not decided as Closed (measured kind ${outcome[0]})")
                 /* Close remains idempotent after both callers have returned. */
                 listener.close()

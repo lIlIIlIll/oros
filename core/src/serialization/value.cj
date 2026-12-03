@@ -1,19 +1,19 @@
 package oros.serialization
 
 import std.collection.{ArrayList, HashMap}
+import std.sync.AtomicUInt64
 
 /*
  * A format-independent value tree. `json`, `toml` and `csv` all decode into it,
  * so a config layer has one shape to walk and never re-implements a parser's
- * node types. Numbers keep their original text: a float round trip must not
- * silently change `1.10` into `1.1`.
+ * node types. The numeric representation is a signed 64-bit integer.
  */
 public enum Value {
     | Null
     | Boolean(Bool)
     | Integer(Int64)
     | Text(String)
-    | ArrayValue(Array<Value>)
+    | ArrayValue(ValueArray)
     | Record(Map)
 
     public prop isNull: Bool {
@@ -49,7 +49,7 @@ public enum Value {
 
     public func asArray(): Array<Value> {
         match (this) {
-            case ArrayValue(items) => items
+            case ArrayValue(array) => array.items
             case _ => throw TypeError("expected an array")
         }
     }
@@ -62,11 +62,29 @@ public enum Value {
     }
 }
 
+/* A stable reference identity for container path sets. The hash is assigned
+ * without exposing a storage or GC address; equality still checks identity. */
+public abstract class ValueContainer <: Equatable<ValueContainer> & Hashable {
+    private static let NextHash = AtomicUInt64(0)
+    private let hash = Int64(NextHash.fetchAdd(1) & UInt64(Int64.Max))
+
+    public operator func ==(other: ValueContainer): Bool { refEq(this, other) }
+    public func hashCode(): Int64 { hash }
+}
+
+/* Identity of one array node in a value graph. It holds the supplied array
+ * without a copy; use asArray() when only the elements are needed. */
+public class ValueArray <: ValueContainer {
+    public let items: Array<Value>
+
+    public init(items: Array<Value>) { this.items = items }
+}
+
 /*
  * An insertion-ordered object. Order is preserved because a renderer that sorts
  * arbitrarily makes two equal documents compare unequal.
  */
-public class Map {
+public class Map <: ValueContainer {
     private let names = ArrayList<String>()
     private let values = HashMap<String, Value>()
 
@@ -75,6 +93,9 @@ public class Map {
     public prop size: Int64 { get() { names.size } }
 
     public prop keys: Array<String> { get() { names.toArray() } }
+
+    /* Access one insertion-order key without copying all names. */
+    public func keyAt(index: Int64): String { names[index] }
 
     public func get(name: String): Option<Value> { values.get(name) }
 
@@ -135,8 +156,7 @@ public class LimitError <: Exception {
 }
 
 /*
- * A decoder produces a `Value` or a structured error carrying the byte offset.
- * Implementations keep their own syntax; this only fixes the output shape.
+ * A bound decoder produces a `Value`; each format defines its syntax errors.
  */
 public interface Decoder {
     func decode(): Value
@@ -158,4 +178,4 @@ public func textOf(value: String): Value { Text(value) }
 
 public func integerOf(value: Int64): Value { Integer(value) }
 
-public func arrayOf(items: Array<Value>): Value { ArrayValue(items) }
+public func arrayOf(items: Array<Value>): Value { ArrayValue(ValueArray(items)) }

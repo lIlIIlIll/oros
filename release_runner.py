@@ -89,7 +89,7 @@ def run_gate(root, gate, entrypoint, receipt, destination):
         raise SystemExit(f'gate {gate}: cannot start {entrypoint}: {error}') from error
     if completed.returncode != 0:
         raise SystemExit(f'gate {gate}: {entrypoint} exited {completed.returncode}; '
-                         'no anchor was written')
+                         'this gate was not anchored')
     receipt_path = destination / receipt
     if receipt_path.is_symlink() or not receipt_path.is_file():
         raise SystemExit(f'gate {gate}: {entrypoint} exited successfully without {receipt}')
@@ -110,23 +110,9 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--work', required=True, type=Path,
                         help='new directory receiving the three runs and the anchor')
-    parser.add_argument('--overlay', action='append', default=[], metavar='SOURCE:TARGET',
-                        help='additional qualification substitution the gate applies')
     args = parser.parse_args(argv)
     root = Path(__file__).resolve().parent
-    # Overlays are part of what a release authorises, so the anchor records the
-    # exact set.  The gate applies `release_inputs.py overlays`; a substitution
-    # the caller names but that list lacks is anchored and never applied, so
-    # verify_daily rejects it.  Warn early instead of failing after three gates.
-    defaults = inputs.declared_overlays()
-    requested = inputs.declared_overlays(args.overlay)
-    unapplied = sorted(target for target, source in requested.items()
-                       if defaults.get(target) != source)
-    if unapplied:
-        print('warning: the gate does not apply these substitutions; add them to '
-              'release_inputs.DAILY_OVERLAYS: ' + ', '.join(unapplied[:8]),
-              file=sys.stderr)
-    overlays = [(source, target) for target, source in sorted(requested.items())]
+    overlays = [(source, target) for target, source in sorted(inputs.declared_overlays().items())]
     # The gates run with cwd=root, so a relative --work would create evidence
     # under the checkout instead of where the caller asked.
     work = args.work

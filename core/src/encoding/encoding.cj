@@ -128,7 +128,9 @@ public func base64Decode(text: String): Array<Byte> {
         let cIsPad = text[index + 2] == 0x3D
         let dIsPad = text[index + 3] == 0x3D
         if (cIsPad && !dIsPad) { throw EncodingError("padding must be trailing", index + 2) }
-        if ((cIsPad || dIsPad) && !last) { throw EncodingError("padding before the end", index + 2) }
+        if ((cIsPad || dIsPad) && !last) {
+            throw EncodingError("padding before the end", if (cIsPad) { index + 2 } else { index + 3 })
+        }
         if (cIsPad && (b & 0x0F) != 0) { throw EncodingError("non-canonical trailing bits", index + 1) }
         let c = if (cIsPad) { 0u8 } else { readBase64(text, index + 2) }
         let d = if (dIsPad) { 0u8 } else { readBase64(text, index + 3) }

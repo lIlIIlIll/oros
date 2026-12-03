@@ -1,6 +1,6 @@
 package oros.io
 
-import oros.time.Clock
+import oros.time.{Clock, ClockDomain}
 import std.collection.ArrayList
 import std.sync.Monitor
 
@@ -24,7 +24,30 @@ private enum CompositeOutcome {
             case Raised(error) => op.finishError(error)
         }
     }
+
+    func isProgramFailure(): Bool {
+        match (this) {
+            case Success => false
+            case Failed(error) => !(error is IOException)
+            case Raised(_) => true
+        }
+    }
 }
+
+/* A rejected dispatch leaves the caller responsible for finishing the terminal. */
+@When[test]
+let terminalDispatchFailureForTest = ThreadLocal<Exception>()
+
+@When[test]
+private func checkTerminalDispatch(): Unit {
+    if (let Some(error) <- terminalDispatchFailureForTest.get()) {
+        terminalDispatchFailureForTest.set(None)
+        throw error
+    }
+}
+
+@When[!test]
+private func checkTerminalDispatch(): Unit { () }
 
 private class CompositeTerminal {
     let call: CompositeCall
@@ -106,15 +129,45 @@ private class CompositeTerminal {
     }
 }
 
+/* A deadline is valid only if every clock in the composition shares one domain. */
+private func captureTerminalDomain(clock: Clock): Option<ClockDomain> {
+    if (let Some(chain) <- (clock as ChainClock)) {
+        let domain = captureTerminalDomain(chain.memberAt(0))
+        if (let Some(first) <- domain) {
+            for (i in 1..chain.size) {
+                match (captureTerminalDomain(chain.memberAt(i))) {
+                    case Some(next) => if (!refEq(first, next)) { return None }
+                    case None => return None
+                }
+            }
+        }
+        return domain
+    }
+    Some(clock.now().domain)
+}
+
 /* Independent of the buffer or text algorithms. No operation queue exists. */
 class CompositeResource {
     private let gate = Monitor()
     private let clock: Clock
+    private let terminalDomain: Option<ClockDomain>
     private var active: Option<CompositeCall> = None
     private var terminal: Option<CompositeTerminal> = None
     private var closed = false
 
-    init(clock: Clock) { this.clock = clock }
+    init(clock: Clock, ownsTerminal!: Bool = true) {
+        this.clock = clock
+        this.terminalDomain = if (ownsTerminal) { captureTerminalDomain(clock) } else { None }
+    }
+
+    private func checkTerminalClock(options: IOOptions): Unit {
+        if (let Some(due) <- options.deadline) {
+            if (let Some(domain) <- terminalDomain) {
+                if (refEq(due.domain, domain)) { return }
+            }
+            throw IllegalArgumentException("Deadline belongs to another clock domain")
+        }
+    }
 
     func isClosed(): Bool { synchronized(gate) { closed } }
 
@@ -162,10 +215,10 @@ class CompositeResource {
             call.attach(scope)
             dispatchComposite(scope, call, body, { => retireSlot() })
         } catch (error: Exception) {
-            call.detachSignals(); retireSlot(); call.retire()
+            try { call.detachAfterFailure() } finally { retireSlot(); call.retire() }
             throw error
         } catch (error: Error) {
-            call.detachSignals(); retireSlot(); call.retire()
+            try { call.detachAfterFailure() } finally { retireSlot(); call.retire() }
             throw error
         }
     }
@@ -181,8 +234,8 @@ class CompositeResource {
         }
         try {
             call.attach(scope)
-            runComposite(call, body)
-        } finally { call.detachSignals(); retireSlot(); call.retire() }
+            call.withSignals({ => runComposite(call, body) })
+        } finally { retireSlot(); call.retire() }
     }
 
     func closeAsync(options: IOOptions, drain: (CompositeCall) -> Unit,
@@ -216,26 +269,34 @@ class CompositeResource {
 
     private func asyncTerminal(options: IOOptions, aborting: Bool, drain: (CompositeCall) -> Unit,
         release: (CompositeCall, Bool) -> Unit): Operation<Unit> {
-        options.checkClock(clock)
+        checkTerminalClock(options)
         let scope = requireIOScope()
         let (current, first) = beginTerminal(options, aborting)
         if (let Some(term) <- current) {
             if (first) {
-                /* The async result is reserved before dispatch. If registration or
-                 * dispatch fails, finish necessary cleanup in the caller. */
                 var reserved: Option<Operation<Unit>> = None
-                try {
+                let entry = try {
                     stopActive()
-                    let op = term.operation(aborting)
-                    reserved = Some(op)
+                    reserved = Some(term.operation(aborting))
                     term.call.attach(scope, unstoppable: term.initialAbort)
-                    scope.continueIO({ => finishTerminal(term, drain, release, CompositeOutcome.Success) })
-                    return op
-                } catch (error: Exception) {
-                    finishTerminal(term, drain, release, CompositeOutcome.Failed(error))
-                } catch (error: Error) {
-                    finishTerminal(term, drain, release, CompositeOutcome.Raised(error))
-                }
+                    CompositeOutcome.Success
+                } catch (error: Exception) { CompositeOutcome.Failed(error) }
+                  catch (error: Error) { CompositeOutcome.Raised(error) }
+
+                /* An install failure after registration still has an owner to
+                 * dispatch cleanup. Inline only if registration or dispatch failed. */
+                let fallback = if (let Some(op) <- reserved) {
+                    if (term.call.hasOwner()) {
+                        let dispatch = try {
+                            checkTerminalDispatch()
+                            scope.continueIO({ => finishTerminal(term, drain, release, entry) })
+                            return op
+                        } catch (error: Exception) { CompositeOutcome.Failed(error) }
+                          catch (error: Error) { CompositeOutcome.Raised(error) }
+                        checkedCloseOutcome(0, entry, dispatch)
+                    } else { entry }
+                } else { entry }
+                finishTerminal(term, drain, release, fallback)
                 if (let Some(op) <- reserved) { return op }
                 term.await(aborting)
             } else {
@@ -248,7 +309,7 @@ class CompositeResource {
 
     private func directTerminal(options: IOOptions, aborting: Bool, drain: (CompositeCall) -> Unit,
         release: (CompositeCall, Bool) -> Unit): Unit {
-        options.checkClock(clock)
+        checkTerminalClock(options)
         let scope = requireIOScope()
         let (current, first) = beginTerminal(options, aborting)
         if (let Some(term) <- current) {
@@ -281,7 +342,7 @@ class CompositeResource {
 
     private func stopActive(): Unit {
         let prior = synchronized(gate) { active }
-        if (let Some(call) <- prior) { call.stop(IOErrorKind.Closed) }
+        if (let Some(call) <- prior) { call.stop(IOErrorKind.Closed.statusCode) }
     }
 
     private func finishTerminal(term: CompositeTerminal, drain: (CompositeCall) -> Unit,
@@ -308,15 +369,19 @@ class CompositeResource {
         } catch (error: Exception) { CompositeOutcome.Failed(error) }
           catch (error: Error) { CompositeOutcome.Raised(error) }
         try {
-            call.detachSignals()
+            let signals = try {
+                call.detachSignals()
+                CompositeOutcome.Success
+            } catch (error: Exception) { CompositeOutcome.Failed(error) }
+              catch (error: Error) { CompositeOutcome.Raised(error) }
             let abort = checkedCloseOutcome(0,
-                if (term.initialAbort) { drained } else { CompositeOutcome.Success }, abortRelease)
+                if (term.initialAbort) { drained } else { CompositeOutcome.Success }, abortRelease, signals: signals)
             let close = if (term.initialAbort) {
                 abort
             } else {
                 let extra = if (call.upgradedOwnedChild()) { abortRelease } else { CompositeOutcome.Success }
                 let ordered = if (call.abortFailureWasFirst()) { (extra, released) } else { (released, extra) }
-                checkedCloseOutcome(stop, drained, ordered[0], later: ordered[1])
+                checkedCloseOutcome(stop, drained, ordered[0], later: ordered[1], signals: signals)
             }
             synchronized(gate) { closed = true; terminal = None }
             term.finish(close, abort)
@@ -326,41 +391,36 @@ class CompositeResource {
 
 /* Cleanup already ran. Even allocation failure must publish and retire. */
 private func checkedCloseOutcome(stop: Int32, drain: CompositeOutcome, release: CompositeOutcome,
-    later!: CompositeOutcome = CompositeOutcome.Success): CompositeOutcome {
-    try { compositeCloseOutcome(stop, drain, release, later: later) }
+    later!: CompositeOutcome = CompositeOutcome.Success, signals!: CompositeOutcome = CompositeOutcome.Success): CompositeOutcome {
+    try { compositeCloseOutcome(stop, drain, release, later, signals) }
     catch (failure: Exception) { CompositeOutcome.Failed(failure) }
     catch (failure: Error) { CompositeOutcome.Raised(failure) }
 }
 
 private func compositeCloseOutcome(stop: Int32, drain: CompositeOutcome, release: CompositeOutcome,
-    later!: CompositeOutcome = CompositeOutcome.Success): CompositeOutcome {
-    if (let CompositeOutcome.Raised(_) <- drain) { return drain }
-    if (let CompositeOutcome.Failed(error) <- drain) {
-        if (!(error is IOException)) { return drain }
-    }
-    if (let CompositeOutcome.Raised(_) <- release) { return release }
-    if (let CompositeOutcome.Failed(error) <- release) {
-        if (!(error is IOException)) { return release }
-    }
-    if (let CompositeOutcome.Raised(_) <- later) { return later }
-    if (let CompositeOutcome.Failed(error) <- later) {
-        if (!(error is IOException)) { return later }
-    }
+    later: CompositeOutcome, signals: CompositeOutcome): CompositeOutcome {
+    if (drain.isProgramFailure()) { return drain }
+    if (release.isProgramFailure()) { return release }
+    if (later.isProgramFailure()) { return later }
+    if (signals.isProgramFailure()) { return signals }
     if (stop == 0) {
         if (let CompositeOutcome.Success <- drain) {
             if (let CompositeOutcome.Success <- release) {
-                if (let CompositeOutcome.Success <- later) { return CompositeOutcome.Success }
+                if (let CompositeOutcome.Success <- later) {
+                    if (let CompositeOutcome.Success <- signals) { return CompositeOutcome.Success }
+                }
             }
         }
     }
     let causes = ArrayList<Exception>()
-    if (stop != 0) { causes.add(IOException(stop, 0)) }
+    if (stop != 0) { causes.add(IOException(IOErrorKind.fromStatusCode(stop), 0)) }
     if (let CompositeOutcome.Failed(error) <- drain) { causes.add(error) }
     if (let CompositeOutcome.Failed(error) <- release) { causes.add(error) }
     if (let CompositeOutcome.Failed(error) <- later) {
         let duplicate = if (let CompositeOutcome.Failed(previous) <- release) { refEq(previous, error) } else { false }
         if (!duplicate) { causes.add(error) }
     }
+    if (let CompositeOutcome.Failed(error) <- signals) { causes.add(error) }
     let first = (causes[0] as IOException).getOrThrow()
     CompositeOutcome.Failed(IOException(first.kind, 0, nativeStatus: first.nativeStatus, causes: causes.toArray()))
 }

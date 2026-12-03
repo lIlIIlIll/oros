@@ -21,7 +21,7 @@ cases = {
     8: ('pass', 'nm-m8-seek delegated-seek p2-seek-range', 'Both facades exercise seek arbitration and preserve the cursor on range errors; an external wrapper retains and commits the lower result.'),
     9: ('pass', 'unsubscribe timer-quiet nm-m1-stop-order nm-m28-stale-record', 'Unclaimed delivery is suppressed, entered callbacks hold result and credit until quiet, and old-generation records do not affect the current request.'),
     10: ('pass', 'unscoped foreign-unscoped p2-await-context', 'Plain spawn and real pthread callbacks are rejected at file entry and pending await; completed results remain observable without a scope.'),
-    11: ('pass', 'three-observers', 'Three observers are Pending in the held await; all obtain the shared result, only B is cancelled at its next I/O.'),
+    11: ('pass', 'm11-seal', 'One file read: three pre-seal observers including cancelled B, a fourth inside the seal window, all four resume after authority return; only B sees cancellation at its next I/O.'),
     12: ('pass', 'smoke capabilities', 'Independent package binds actual files; a missing capability set is rejected before attach.'),
     13: ('pass', 'invalid-retired hm-m13-stale hm-call-context hm-suspendability', 'Host rejects a stale sequence and retired=false, then accepts the current truthful result without changing the old one.'),
     14: ('pass', 'budget-negative hm-m14-attach hm-m14-engine hm-attach-inflight hm-close-stop', 'Independent consumer cannot fabricate/admit before attach; duplicate attach is rejected and original host remains usable.'),
@@ -35,7 +35,7 @@ cases = {
     22: ('pass', 'credit-before-copy', 'A held result prevents a second binding from dispatching; B succeeds after release.'),
     23: ('pass', 'nm-m23-alloc-fail p1-authority core-lifecycle-tests', 'Each native ENOMEM arms result-reservation refusal before that same request publishes. A new empty read is refused while both facades observe the original allocation failure through the reserved result.'),
     24: ('pass', 'nm-m24-wake-failure', 'Failed command wake after enqueue leaves the queue responsible; exactly one Cancelled(2) retains the wake diagnostic and real write.'),
-    25: ('pass', 'escaped-invoke escaped-invoke-withheld', 'Host credit and bytes remain charged while a trusted record is delayed or withheld. Late retirement returns both exactly once; without a record there is no completion or teardown in the watchdog window.'),
+    25: ('pass', 'escaped-invoke escaped-invoke-withheld', 'A taken record is settled once after release. With delivery withheld, the owner scope, host/native quota and shutdown stay pending through the observed watchdog window.'),
     26: ('pass', 'm26', 'The public buffered wrapper releases once and rethrows the original program exception after drain I/O; drain program error also releases.'),
     27: ('pass', 'smoke', 'Nonzero write slice has one two-byte copy and peer file shows expected prefix.'),
     28: ('pass', 'stop-order nm-m28-stale-record', 'Cancelled valid prefix is copied once; stale and replayed native records do not touch the new destination.'),
@@ -46,7 +46,7 @@ cases = {
     33: ('pass', 'm33 p1-close-eio', 'Both facades preserve close/abort results. Normal, pre-cancelled and expired close preserve release EIO in cause order; each resource is released once.'),
     34: ('pass', 'scope-exit observer-isolation', 'CJThread identity and scope survive recorded TID changes; both exit paths wait for the valid read prefix; B-only cancellation leaves A alone.'),
     35: ('pass', 'late-success', 'Late cancellation after native success does not change values; copy/syscall count verified.'),
-    36: ('pass', 'nm-m36-byte-peak', 'The after-ack and after-publish windows hold the authority bytes; both token/deadline paths preserve the budget and result.'),
+    36: ('pass', 'nm-m36-byte-peak m36-reissue', 'The original await is still pending at ack and seal with the bytes held. Both facades immediately reuse one credit for consecutive short file reads and writes.'),
 }
 assert set(cases) == set(range(1, 37))
 
@@ -72,7 +72,11 @@ def p1_authority_ok():
 
 
 def exact_order(run, patterns):
-    text = ANSI_ESCAPE.sub('', (root / runs[run]['log']).read_text())
+    return exact_event_order((root / runs[run]['log']).read_text(), patterns)
+
+
+def exact_event_order(text, patterns):
+    text = ANSI_ESCAPE.sub('', text)
     cursor = 0
     for pattern in patterns:
         matches = list(re.finditer(pattern, text, re.MULTILINE))
@@ -166,6 +170,27 @@ def mixed_budget_trace_ok(run):
     return True
 
 
+FILE_ENGINE_NEW = r'^\[ol\] engine new capacity=\d+ quota=\d+ port=\d+$'
+FILE_ENGINE_STOP = r'^\[ol\] engine stop$'
+FILE_ENGINE_FREED = r'^\[ol\] engine freed$'
+STREAM_ENGINE_JOINED = r'^\[olstream\] engine joined$'
+STREAM_ENGINE_DESTROYED = r'^\[olstream\] engine destroyed$'
+STREAM_EXIT_CONFIRMATION = (
+    STREAM_ENGINE_JOINED,
+    r'^\[olstream\] exit confirmation acknowledged$',
+    r'^\[olstream\] exit control retired$',
+)
+
+
+def file_exit_confirmation(cause):
+    return (
+        r'^\[ol\] file engine quiescent$',
+        rf'^\[ol\] file engine joined cause={cause}$',
+        r'^\[ol\] file exit acknowledged$',
+        r'^\[ol\] file exit control retired$',
+    )
+
+
 def mixed_exit_trace_ok(run):
     text = (root / runs[run]['log']).read_text()
     cursor = 0
@@ -174,15 +199,32 @@ def mixed_exit_trace_ok(run):
         end = text.find(f'\n[stream] mixed-exit {resource} combined-stopped=true returned=2\n', cursor)
         if not cursor <= start < end:
             return False
-        events = re.findall(rf'^(?:\[stream\] mixed-exit {resource} |\[ol\] |\[olstream\] )'
-                            r'(host-stopped=.*|file-joined=.*|engine freed|engine joined|stream-stage=.*'
-                            r'|engine destroyed|returned=(?:first|second))$', text[start:end], re.MULTILINE)
-        if (events[:6] != ['host-stopped=true entered=2 returned=0 reads=Closed(0),Closed(0)',
-                           'file-joined=true returned=0', 'engine freed', 'engine joined',
-                           'stream-stage=3 returned=0', 'engine destroyed']
-                or sorted(events[6:]) != ['returned=first', 'returned=second']):
+        window = text[start:end]
+        host_stopped = (rf'^\[stream\] mixed-exit {resource} '
+                        r'host-stopped=true entered=2 returned=0 reads=Closed\(0\),Closed\(0\)$')
+        if not exact_event_order(window, [
+                host_stopped, *file_exit_confirmation(0),
+                rf'^\[stream\] mixed-exit {resource} file-joined=true returned=0$',
+                FILE_ENGINE_FREED, *STREAM_EXIT_CONFIRMATION,
+                rf'^\[stream\] mixed-exit {resource} stream-stage=3 returned=0$',
+                STREAM_ENGINE_DESTROYED,
+        ]) or not exact_event_order(window, [host_stopped, FILE_ENGINE_STOP, FILE_ENGINE_FREED]):
             return False
-        cursor = end + 1
+        for caller in ('first', 'second'):
+            if not exact_event_order(window, [STREAM_ENGINE_DESTROYED,
+                    rf'^\[stream\] mixed-exit {resource} returned={caller}$']):
+                return False
+
+        # A separate real pair exercised failure after file join. Do not let
+        # the earlier successful pair or the next resource supply its events.
+        fault_end = text.find(f'\n[stream] mixed-exit-error {resource} kernel={kernel} '
+                              'returned=2 original=same file-freed=1 stream-destroyed=1\n', end)
+        if fault_end <= end or not exact_event_order(text[end:fault_end], [
+                *file_exit_confirmation(0), FILE_ENGINE_FREED,
+                *STREAM_EXIT_CONFIRMATION, STREAM_ENGINE_DESTROYED,
+        ]):
+            return False
+        cursor = fault_end + 1
     return True
 
 
@@ -197,12 +239,39 @@ def mixed_startup_trace_ok(run):
     retired = re.findall(r'^\[olstream\] wake retired read=(\d+) open=0 write=(\d+) open=0$', interval, re.MULTILINE)
     if len(wake) != 1 or retired != wake or wake[0][0] == wake[0][1]:
         return False
-    stages = re.findall(r'^\[(ol|olstream|qualification)\] (engine new|file driver authenticated|engine poll started'
-                        r'|engine joined|wake retired|engine destroyed|engine stop|engine freed)\b', interval, re.MULTILINE)
-    return stages == [('ol', 'engine new'), ('qualification', 'file driver authenticated'),
-                      ('olstream', 'engine poll started'), ('olstream', 'engine joined'), ('olstream', 'wake retired'),
-                      ('olstream', 'engine destroyed'),
-                      ('ol', 'engine stop'), ('ol', 'engine freed')]
+    if not exact_event_order(interval, [
+            FILE_ENGINE_NEW, r'^\[qualification\] file driver authenticated$',
+            r'^\[olstream\] engine poll started wake-read=\d+ wake-write=\d+$',
+            *STREAM_EXIT_CONFIRMATION, r'^\[olstream\] wake retired read=\d+ open=0 write=\d+ open=0$',
+            STREAM_ENGINE_DESTROYED, *file_exit_confirmation(0), FILE_ENGINE_FREED,
+    ]) or not exact_event_order(interval, [STREAM_ENGINE_DESTROYED, FILE_ENGINE_STOP, FILE_ENGINE_FREED]):
+        return False
+
+    begin = text.find('[stream] mixed-init file rollback begin\n', end)
+    end = text.find('[stream] mixed-init file rollback end original=true\n', begin)
+    if not 0 <= begin < end:
+        return False
+    interval = text[begin:end]
+    return (exact_event_order(interval, [FILE_ENGINE_NEW, *file_exit_confirmation(0), FILE_ENGINE_FREED])
+            and exact_event_order(interval, [FILE_ENGINE_NEW, FILE_ENGINE_STOP, FILE_ENGINE_FREED])
+            and not re.search(r'^\[olstream\] ', interval, re.MULTILINE))
+
+
+def mixed_wake_exit_trace_ok(run):
+    text = (root / runs[run]['log']).read_text()
+    lane = 'file' if run == 'stream-mixed-file-wake' else 'stream'
+    cursor = 0
+    for resource, kernel in MIXED_KINDS:
+        start = text.find(f'\n[stream] mixed-{lane}-wake {resource} kernel={kernel} pending=file,stream\n', cursor)
+        end = text.find(f'\n[stream] mixed-{lane}-wake {resource} no-public-shutdown=1 stopped=1 '
+                        'reads=Closed(0),Closed(0)\n', cursor)
+        if not cursor <= start < end or not exact_event_order(text[start:end], [
+                *file_exit_confirmation(r'[1-9]\d*' if lane == 'file' else 0), FILE_ENGINE_FREED,
+                *STREAM_EXIT_CONFIRMATION, STREAM_ENGINE_DESTROYED,
+        ]):
+            return False
+        cursor = end + 1
+    return True
 
 
 def native_budget_trace_ok(run):
@@ -234,10 +303,7 @@ def standalone_exit_trace_ok(run):
         r'^\[stream\] standalone-exit tcp active-read=1$',
         r'^\[olstream\] endpoint close fd=\d+ status=0$',
         r'^\[stream\] standalone-exit native-quiescent=1 join=pending managed=responsive$',
-        r'^\[olstream\] engine joined$',
-        r'^\[olstream\] exit confirmation acknowledged$',
-        r'^\[olstream\] exit control retired$',
-        r'^\[olstream\] engine destroyed$',
+        *STREAM_EXIT_CONFIRMATION, STREAM_ENGINE_DESTROYED,
         r'^\[stream\] standalone-exit tcp result=Closed\(0\) local-open=0 peer-open=1$',
     ])
 
@@ -432,6 +498,18 @@ def m29_file_releases():
             and set(events[6:]) == {('bound file released', live), ('unbound file released', candidate)})
 
 
+def m36_reissue_ok():
+    run = 'm36-reissue'
+    events = []
+    for facade, offset, prefixes in (('async', 0, 'abX,cdX'), ('direct', 4, 'efX,ghX')):
+        events.extend(rf'^\[ol\] syscall key=\d+ op={op} offset={at} bytes=2$'
+                      for op in ('pread', 'pwrite') for at in (offset, offset + 2))
+        events.append(rf'^\[scope\] m36 reissue facade={facade} reads=2,2 prefixes={prefixes} writes=2,2$')
+    events.extend([r'^PASS m36-reissue$', r'^\[runner\] M36 file=ABCDEFGHij$'])
+    return (exact_order(run, events)
+            and count(run, r'^\[ol\] syscall key=\d+ op=(pread|pwrite) ') == 8)
+
+
 def trace_ok(n):
     if n == 1:
         return (count('nm-m1-stop-order', r'^\[nm\] M1 facade=(async|direct) refused-while-stop-notification-held$') == 2
@@ -460,14 +538,28 @@ def trace_ok(n):
                 and count('nm-m6-notify', r'^\[host\] publish key=3$') == 1
                 and count('disconnect', r'^\[nm\] M6 phase=wake-unavailable deferred=(?:[2-9]|[1-9]\d+) completions=2 settled-once$') == 1
                 and count('disconnect', r'^\[nm\] M6 phase=peer-disconnect admission-stopped bindings-retired joined=1$') == 1
+                and exact_order('nm-m6-notify', [
+                    *file_exit_confirmation(32), FILE_ENGINE_FREED,
+                    r'^\[nm\] M6 standalone-hard-notify automatic=freed explicit-shutdown=0$',
+                ])
+                and exact_order('disconnect', [
+                    *file_exit_confirmation(32), FILE_ENGINE_FREED,
+                    r'^\[file\] standalone notification fault automatic=freed explicit-shutdown=0$',
+                ])
+                and exact_order('bad-auth', [
+                    FILE_ENGINE_NEW, r'^\[ol\] auth failed rc=-13$',
+                    *file_exit_confirmation(13), FILE_ENGINE_FREED, r'^PASS bad-auth$',
+                ])
                 and count('ne12-init', r'^\[ne12\] handshake-pending consumed=(?:[1-9]|1[0-5]) joined=0$') == 1
                 and count('ne12-init', r'^\[ne12\] retirement-ms=([0-9]|[1-9][0-9]{1,2})$') == 1
                 and count('ne12-init', r'^\[nm\] M6 NE12 stopped-mid-handshake joined=1 '
                                           r'candidate-retired listener-retired native-freed$') == 1)
     if n == 7:
-        return (count('nm-m7-final-join', r'^\[nm\] M7 bindings-settled joined=0 not-destroyable$') == 1
-                and count('nm-m7-final-join', r'^\[nm\] M7 join-ready still-not-destroyed$') == 1
-                and count('nm-m7-final-join', r'^\[nm\] M7 final-confirmation-consumed joined=1 destroyable$') == 1)
+        return exact_order('nm-m7-final-join', [
+            r'^\[nm\] M7 bindings-settled joined=0 not-destroyable$',
+            *file_exit_confirmation(0), r'^\[nm\] M7 join-ready still-not-destroyed$',
+            FILE_ENGINE_FREED, r'^\[nm\] M7 final-confirmation-consumed joined=1 destroyable$',
+        ])
     if n == 23:
         return (exact_order('nm-m23-alloc-fail', [
                     pattern
@@ -505,14 +597,34 @@ def trace_ok(n):
                 and count('p2-async-refusal', r'^\[p2\] refusal kinds=Busy,Cancelled,TimedOut,Closed '
                                              r'async=returned direct=threw submit-delta=0$') == 1)
     if n == 36:
-        return (count('nm-m36-byte-peak', r'^\[nm\] M36 window=after-(ack|publish) retained=[1-9]\d* ') == 2
-                and count('nm-m36-byte-peak', r'^\[nm\] M36 peak=[1-9]\d* per-request=buffer\+[1-9]\d*-byte-block returned-to-baseline=0$') == 1
-                and count('nm-m36-byte-peak', r'^\[ol\] stop offer key=1 status=-1 won=0$') == 1
-                and count('nm-m36-byte-peak', r'^\[clock\] scheduled id=1$') == 1
-                and count('nm-m36-byte-peak', r'^\[clock\] quiet id=1$') == 1
-                and count('nm-m36-byte-peak', r'^\[clock\] due id=1$') == 0
-                and count('nm-m36-byte-peak', r'^\[nm\] M36 window=after-publish old-deadline-crossed$') == 1
-                and count('nm-m36-byte-peak', r'^\[nm\] M36 second-binding-recovered ') == 1)
+        run = 'nm-m36-byte-peak'
+        return (exact_order(run, [
+                    r'^\[ol\] syscall key=1 op=pread offset=0 bytes=2$',
+                    r'^\[ol\] worker-retired key=1$',
+                    r'^\[nm\] M36 before-copy destination=XXX$',
+                    r'^\[adapter\] read-copy key=1 bytes=2$',
+                    r'^\[ol\] ack key=1 status=0 count=2$',
+                    r'^\[nm\] M36 after-copy destination=AAX$',
+                    r'^\[nm\] M36 window=after-ack retained=[1-9]\d* buffer-released block-retained$',
+                    r'^\[nm\] M36 observed window=after-ack completed=false await-exited=false ledger=1,2048$',
+                    r'^\[host\] publish key=1$',
+                    r'^\[nm\] M36 window=after-publish retained=[1-9]\d* authority-not-yet-retired$',
+                    r'^\[nm\] M36 window=after-publish old-deadline-crossed$',
+                    r'^\[nm\] M36 observed window=after-publish completed=false await-exited=false ledger=1,2048$',
+                    r'^\[adapter\] authority-returned key=1$',
+                    r'^\[nm\] M36 public completed=true await-exited=true transferred=2 ledger=0,0$',
+                    r'^\[nm\] M36 second-binding-recovered independent-of-old-notification$',
+                    r'^PASS nm-m36-byte-peak$',
+                ])
+                and count(run, r'^\[adapter\] read-copy key=1 bytes=') == 1
+                and count(run, r'^\[ol\] ack key=1 ') == 1
+                and count(run, r'^\[qualification\] host refusal=bytes free-credits=1 free-bytes=0 needed=2048$') == 2
+                and count(run, r'^\[nm\] M36 peak=[1-9]\d* per-request=buffer\+[1-9]\d*-byte-block returned-to-baseline=0$') == 1
+                and count(run, r'^\[ol\] stop offer key=1 status=-1 won=0$') == 1
+                and count(run, r'^\[clock\] scheduled id=1$') == 1
+                and count(run, r'^\[clock\] quiet id=1$') == 1
+                and count(run, r'^\[clock\] due id=1$') == 0
+                and m36_reissue_ok())
     if n in (3, 35):
         return (count('late-success', r'^\[adapter\] read-copy .* bytes=2$') == 1
                 and count('late-success', r'^\[ol\] syscall .* op=pwrite ') == 1)
@@ -569,18 +681,35 @@ def trace_ok(n):
             and count('core-lifecycle-tests',
                 r'^\s+\[ PASSED \] CASE: admittedFileRequestStoppedBeforeProviderInvokeSettlesBeforeClose \(') == 1)
     if n == 25:
-        return (count('escaped-invoke', r'^\[host-matrix\] withheld trusted-record operation=not-completed shutdown=waiting '
-                                       r'host-credits=1 host-bytes=2048$') == 1
-                and count('escaped-invoke', r'^\[host-matrix\] trusted-record completion=closed:0 close-finished=1 '
-                                           r'host-credits=0 host-bytes=0$') == 1
-                and count('escaped-invoke', r'^\[host\] authority-retired key=1$') == 1
-                and count('escaped-invoke-withheld', r'^\[fault\] M25 original record withheld at native-to-managed boundary$') == 1
-                and count('escaped-invoke-withheld', r'^\[host-matrix\] M25 watchdog-ready peer-closed=true '
-                                                     r'operation=pending shutdown=waiting native-acks=1 '
-                                                     r'retained-native-bytes=[1-9]\d* host-credits=1 host-bytes=2048 not-destroyable$') == 1
-                and count('escaped-invoke-withheld', r'^\[host-matrix\] M25 remained-pending-after-ready$') == 1
-                and count('escaped-invoke-withheld', r'^\[runner\] M25 watchdog exit=124$') == 1
-                and count('escaped-invoke-withheld', r'^\[(host|ol)\] (ack|publish|authority-retired) key=1(?: |$)') == 0)
+        scope_draining = (r'^\[host-matrix\] M25 scope-draining witness-retired=true operation=pending shutdown=waiting '
+                          r'host-credits=1 host-bytes=2048$')
+        delayed = 'escaped-invoke'
+        withheld = 'escaped-invoke-withheld'
+        return (exact_order(delayed, [
+                    scope_draining,
+                    r'^\[host-matrix\] M25 record-taken native-ack=0 operation=pending scope=waiting shutdown=waiting$',
+                    r'^\[ol\] ack key=1 status=-3 count=0$',
+                    r'^\[host\] publish key=1$',
+                    r'^\[adapter\] authority-returned key=1$',
+                    FILE_ENGINE_FREED,
+                    r'^\[host-matrix\] M25 trusted-record completion=closed:0 scope-return=7 shutdown=returned '
+                    r'host-credits=0 host-bytes=0$',
+                ])
+                and count(delayed, r'^\[ol\] ack key=1(?: |$)') == 1
+                and count(delayed, r'^\[host\] authority-retired key=1$') == 1
+                and exact_order(withheld, [
+                    scope_draining,
+                    r'^\[fault\] M25 original record withheld at native-to-managed boundary$',
+                    r'^\[ol\] ack key=[23] status=0 count=0$',
+                    r'^\[host-matrix\] M25 watchdog-ready peer-closed=true operation=pending scope=waiting shutdown=waiting '
+                    r'native-acks=1 retained-native-bytes=[1-9]\d* host-credits=1 host-bytes=2048 not-destroyable$',
+                    r'^\[host-matrix\] M25 remained-pending-after-ready$',
+                    r'^\[runner\] M25 watchdog exit=124$',
+                ])
+                and count(withheld, r'^\[(adapter|host|ol)\] '
+                          r'(ack|read-copy|publish|authority-returned|authority-retired) key=1(?: |$)') == 0
+                and count(withheld, r'^\[ol\] (engine (stop|freed)|file engine quiescent|'
+                          r'file engine joined cause=\d+|file exit (acknowledged|control retired))$') == 0)
     if n == 18:
         return (count('m18', r'^\[public\] m18 case=incompatible .*executed=sequential cursor=0->2 .*'
                              r'defect=declared-positioned-read-executed-sequentially .*maskedByBusy=false admissions=2$') == 1
@@ -607,8 +736,19 @@ def trace_ok(n):
                 and count('p2-await-context', r'^\[p2\] await pending plain=rejected pthread=rejected$') == 1
                 and count('p2-await-context', r'^\[p2\] await completed owner=2 plain=2 repeated=2$') == 1)
     if n == 11:
-        return (count('three-observers', r'^\[scope\] pending-observers=3 cancelled-observers=1$') == 1
-                and count('three-observers', r'^\[scope\] observer-own-checkpoint cancelled=1$') == 1)
+        run = 'm11-seal'
+        held = [
+            r'^\[scope\] m11 before-seal waiting=3 cancelled-observer=2$',
+            r'^\[host\] publish key=1$',
+            r'^\[scope\] m11 sealed-not-observable early=3 late=1$',
+            r'^\[adapter\] authority-returned key=1$',
+        ]
+        complete = r'^\[scope\] m11 all-observers-same-result early=3 late=1$'
+        observed = r'^\[scope\] m11 observed={ordinal} completed=true count=2$'
+        checkpoint = r'^\[scope\] m11 own-checkpoint observer=2 result=Cancelled\(0\)$'
+        return (all(exact_order(run, [*held, observed.format(ordinal=ordinal), complete])
+                    for ordinal in range(1, 5))
+                and exact_order(run, [observed.format(ordinal=2), checkpoint, complete]))
     if n == 34:
         return count('scope-exit', r'^\[ol\] ack .* status=-1 count=2$') == 2
     return True
@@ -741,6 +881,8 @@ stream_cases = {
           r'(?s:.*?)^\[stream\] late-cause command-broken-after-send=1$\n'
           r'(?s:.*?)^\[olstream\] command wake failed key=\1 errno=9$\n'
           r'(?s:.*?)^\[stream\] late-cause TCP async native=([1-9]\d*) Cancelled\(\2\) native-first=0 causes=9:0 awaits=2 peer=exact$'),
+         ('stream-cause-reset', r'^\[stream\] typed-errors raw=-77 native=71 transferred=2 causes=-88:5:1,-7:0:0 awaits=2$'),
+         ('stream-cause-reset', r'^\[stream\] typed-boundary rejected=zero:primary,later1,later2,later3;negative-progress raw=Int32.Min:Other native=72$'),
          ('stream-cause-reset', r'^\[stream\] late-cause TCP direct native=-104 Cancelled\(0\) native-first=0 causes=9:0,104:0$'),
          ('notify-lane', r'^ok   failed write status=32 first-native=32 later=1$'),
          ('notify-lane', r'^ok   later cause native=9 bytes=0$')] +
@@ -851,7 +993,7 @@ stream_cases = {
         ['stream-mixed-exit'],
         [('stream-mixed-exit', rf'^\[stream\] mixed-exit {resource} kernel={kernel} live=2,12288$')
          for resource, kernel in MIXED_KINDS],
-        'File and real TCP or OS pipe each hold an in-flight read, both retire Closed(0), and two entered shutdown callers remain pending after host stop, after file join and at stream DESTROYABLE. Both return only after both control blocks were actually destroyed.'),
+        'A real file and TCP or OS pipe hold in-flight reads and retire Closed(0). Both shutdown callers stay pending until each lane separately confirms join, acknowledges and retires its control, and destroys its engine. A separate active-driver pair preserves the original file shutdown error after both sides are destroyed.'),
     'SR-MIXED-ISOLATION': (
         ['stream-mixed-isolation'],
         [('stream-mixed-isolation', rf'^\[stream\] mixed-isolation {resource} kernel={kernel} closed={side} '
@@ -863,7 +1005,7 @@ stream_cases = {
         [('stream-mixed-init', r'^\[stream\] mixed-init rollback begin$'),
          ('stream-mixed-init', r'^\[stream\] mixed-init rollback end original=true$'),
          ('stream-mixed-init', r'^\[stream\] mixed-init restart confirmed$')],
-        'Failure before starting the stream dispatcher, after both native lanes started, joins and destroys the stream first, then stops and frees the file engine. Construction propagates the original exception and a fresh engine can start.'),
+        'If stream construction fails, its native side joins and destroys before the file side starts its own confirmed retirement. If file construction fails first, it retires its own native state without starting a stream. Construction preserves the original error and a fresh engine can start.'),
     'SR-NOPREFETCH': (
         ['stream-lane'],
         [('stream-lane', r'^\[stream\] no-prefetch idle-rounds=[1-9]\d*,[1-9]\d* no-request-polls=0 no-request-reads=0 read-1=100:2:2 poll-1=100:2:[1-9]\d* read-2=101:2:2 poll-2=101:2:[1-9]\d*$')],
@@ -928,6 +1070,17 @@ stream_cases = {
          ('core-lifecycle-tests', r'^\s+\[ PASSED \] CASE: mixedFileStreamShutdownUsesReservedResults \('),
          ('core-lifecycle-tests', r'^\s+\[ PASSED \] CASE: terminalSequenceReservationAtInt64Boundary \('),
          ('core-lifecycle-tests', r'^\s+\[ PASSED \] CASE: terminalCloseSettlesAfterScopeRegistrationError \('),
+         ('core-lifecycle-tests', r'^\s+\[ PASSED \] CASE: terminalClockFailureRetiresBeforeObservation \('),
+         ('core-lifecycle-tests', r'^\s+\[ PASSED \] CASE: fileViewRefusalLeavesBindingInCallerOwnership \('),
+         ('core-lifecycle-tests', r'^\s+\[ PASSED \] CASE: nestedCloseObservesStopBeforeDeliveryReachesParent \('),
+         ('core-lifecycle-tests', r'^\s+\[ PASSED \] CASE: terminalWakeFailureSealsOnlyAfterRealRelease \('),
+         ('core-lifecycle-tests', r'^\s+\[ PASSED \] CASE: delegatedWakeFailureWaitsForAuthorityAndReturnsScope \('),
+         ('core-lifecycle-tests', r'^\s+\[ PASSED \] CASE: registeredTerminalClockRejectsSelfWaitButAllowsIndependentJoin \('),
+         ('core-lifecycle-tests', r'^\s+\[ PASSED \] CASE: terminalCancelWakeRejectsSavedWaitAndReportsProgramOverIO \('),
+         ('core-lifecycle-tests', r'^\s+\[ PASSED \] CASE: terminalWakeIOKeepsStopReleaseAndChildProgressInOrder \('),
+         ('core-lifecycle-tests', r'^\s+\[ PASSED \] CASE: terminalClockRejectsItsStopDependentReadButWaitsForSiblingRead \('),
+         ('core-lifecycle-tests', r'^\s+\[ PASSED \] CASE: terminalClockMayWaitForSameFileAlreadySealedOnAnotherExecution \('),
+         ('core-lifecycle-tests', r'^\s+\[ PASSED \] CASE: terminalClockRefusesUndecidedReadThatLaterSucceedsOnSameFile \('),
          ('core-lifecycle-tests', r'^\s+\[ PASSED \] CASE: closeContextReportsItsRequesterNotTheAssembly \('),
          ('core-lifecycle-tests', r'^\s+\[ PASSED \] CASE: preCancelledCloseStillCarriesItsLatchedStop \('),
          ('core-lifecycle-tests', r'^\s+\[ PASSED \] CASE: retirementRegistrationErrorUnregistersScope \('),
@@ -1032,6 +1185,10 @@ stream_cases = {
         [('network-kernel', r'^ok\s+udp: MSG_TRUNC reported the copied prefix and the full length \(count=8 value=64\)$'),
          ('network-kernel', r'^ok\s+udp: a zero-byte datagram is a success with count 0 and length 0 \(count=0 value=0\)$'),
          ('network-kernel', r'^ok\s+udp: a zero-capacity receive copies nothing but reports length 5 \(count=0 value=5\)$'),
+         ('network-kernel', r'^ok\s+udp: the sixteenth control read returned EINTR$'),
+         ('net-hint-read-error', r'^\[net\] storage-fault pin=retired sealed=original datagrams=ab destroy=1 replay=same$'),
+         ('net-final-hint', r'^\[net\] final-hint-report peer-EOF=0 shutdown=Error observers=2 same=true destroy=1 rebind=3$'),
+         ('net-hint-read-error', r'^\[net\] hint-read-error native-first-report=Error read=EOF observers=2 receive=Closed\(0\) sentinel=5859 rebind=ok$'),
          ('network-kernel', r'^ok\s+cancel: the datagram body is intact after the cancelled generations$'),
          ('network-kernel', r'^ok\s+cap: permanent oversize is E2BIG even with no free slot \(handle=NULL error=-7\)$'),
          ('network-kernel', r"^ok\s+foreign: owner received exactly the peer's three bytes and source$"),
@@ -1066,6 +1223,8 @@ stream_cases = {
             'disconnected notification preserves original 127.0.0.1:754',
             'manager waits for the original acknowledgement before quiescence', 'disconnected: engine destroyed')]
         + [('resolver-notify-fault', r'^\[resolver\] hint=EPIPE original=127\.0\.0\.1:754 next=Closed repeated=same$'),
+           ('resolver-notify-fault', r'^\[resolver\] storage-fault worker=1 lookup=original destroy=1 replay=same$'),
+           ('resolver-notify-fault', r'^\[resolver\] hint-report lookup=127\.0\.0\.1:756 next=Closed shutdown=Error destroy=1 replay=same$'),
            ('resolver-notify-fault', r'^\[resolver\] staging-expiry=TimedOut\(0\) callback=held lookup=0 successor=86$')],
         'Stops before claim and after getaddrinfo are distinct. A broken hint fences admission, preserves the real lookup, and reports the same fault after retirement. Managed selection and link isolation use the packaging gate.'),
     'PROC-ADMIT-IO': (
@@ -1295,6 +1454,8 @@ with (root / 'matrix.tsv').open('w') as destination:
             rows.append('fail')
             continue
         mixed_check = {
+            'SR-MIXED-NOTIFY-FILE': mixed_wake_exit_trace_ok,
+            'SR-MIXED-NOTIFY-STREAM': mixed_wake_exit_trace_ok,
             'SR-MIXED-BYTES': mixed_budget_trace_ok,
             'SR-MIXED-CREDIT': mixed_budget_trace_ok,
             'SR-MIXED-BIND': mixed_binding_trace_ok,

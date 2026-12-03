@@ -464,7 +464,24 @@ private func checkDelegationFailure(expected: Object, fail: () -> Unit): Unit {
     let reader = views.async.reader.getOrThrow()
     let destination = Array<Byte>(4, repeat: 0x58)
     let source = CancellationSource()
+    let announced = Arrivals()
+    let observed = Arrivals()
+    let task = Array<Option<Thread>>(1, repeat: None)
+    let observer = spawn {
+        task[0] = Some(Thread.currentThread)
+        announced.arrive()
+        binding.awaitStage(RetirementStage.Delegating)
+        observed.arrive()
+    }
+    announced.awaitAll(1)
+    var parked = false
+    for (_ in 0..2000) {
+        if (let ThreadState.Pending <- task[0].getOrThrow().state) { parked = true; break }
+        sleep(Duration.millisecond)
+    }
+    require(parked, "observer never suspended while waiting for Delegating")
     binding.armBeforeDelegate({ =>
+        observed.awaitAll(1)
         /* The synchronous notification proves registration predates this hook. */
         source.cancel()
         fail()
@@ -482,6 +499,7 @@ private func checkDelegationFailure(expected: Object, fail: () -> Unit): Unit {
             refEq(e, expected)
         }
     }.await()
+    observer.get()
     require(preserved, "the caller observes the original fault even when stop was already latched")
     require(binding.stopNotifications == 1 && binding.observedStop.getOrThrow().kind == Some(IOErrorKind.Cancelled),
         "the installed registration saw cancellation before delegation")
@@ -669,12 +687,12 @@ func edgeExhaustedStop(): Unit {
     let observed = spawnScoped {
         try {
             reader.read(destination, options: IOOptions(token: source.token)).await()
-            -1
+            None<IOErrorKind>
         } catch (e: IOException) {
-            Int64(e.kind)
+            Some(e.kind)
         }
     }
-    require(Int32(observed.await()) == IOErrorKind.Cancelled,
+    require(observed.await() == Some(IOErrorKind.Cancelled),
         "the stop wins over the exhausted candidate")
     require(binding.ordinaryRequests == 2, "the exhausted read was dispatched, not refused")
     engine.shutdown()

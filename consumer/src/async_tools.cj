@@ -153,9 +153,9 @@ private class BlockedDirectWriter <: DirectWriter {
 
 private class ToolReadStep {
     let deliver: Int64
-    let kind: Int32
+    let kind: ?IOErrorKind
 
-    init(deliver: Int64, kind!: Int32 = 0) {
+    init(deliver: Int64, kind!: ?IOErrorKind = None) {
         this.deliver = deliver
         this.kind = kind
     }
@@ -163,9 +163,9 @@ private class ToolReadStep {
 
 private class ToolWriteStep {
     let accept: Int64
-    let kind: Int32
+    let kind: ?IOErrorKind
 
-    init(accept: Int64, kind!: Int32 = 0) {
+    init(accept: Int64, kind!: ?IOErrorKind = None) {
         this.accept = accept
         this.kind = kind
     }
@@ -199,7 +199,7 @@ private class ScriptedDirectReader <: DirectReader {
         if (count > left) { count = left }
         for (offset in 0..count) { destination[offset] = data[cursor + offset] }
         cursor += count
-        if (step.kind != 0) { throw IOException(step.kind, "scripted read failure", transferred: count) }
+        if (let Some(failure) <- step.kind) { throw IOException(failure, "scripted read failure", transferred: count) }
         return count
     }
 }
@@ -221,7 +221,7 @@ private class ScriptedDirectSink <: DirectWriter {
     public func write(source: ByteView, options!: IOOptions = IOOptions()): Int64 {
         calls++
         var accept = source.size
-        var kind: Int32 = 0
+        var kind: ?IOErrorKind = None
         if (index < steps.size) {
             accept = steps[index].accept
             kind = steps[index].kind
@@ -229,7 +229,7 @@ private class ScriptedDirectSink <: DirectWriter {
         }
         let count = if (accept < source.size) { accept } else { source.size }
         stored.append(source.slice(0, count))
-        if (kind != 0) { throw IOException(kind, "scripted write failure", transferred: count) }
+        if (let Some(failure) <- kind) { throw IOException(failure, "scripted write failure", transferred: count) }
         return count
     }
 }
@@ -252,7 +252,7 @@ private class OverreportingDirectWriter <: DirectWriter {
 
 private func pendingText(view: ByteView): String { String.fromUtf8(view.toArray()) }
 
-private func expectCopy(kind: Int32, readBytes: Int64, writtenBytes: Int64, pending: String,
+private func expectCopy(kind: IOErrorKind, readBytes: Int64, writtenBytes: Int64, pending: String,
     body: () -> Unit): Unit {
     try {
         body()

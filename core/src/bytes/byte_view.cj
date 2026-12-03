@@ -52,6 +52,17 @@ public struct ByteView {
         bytes[start + index]
     }
 
+    /// Returns None outside this view; a present zero byte is Some(0).
+    public func byteAt(index: Int64): Option<Byte> {
+        if (index < 0 || index >= length) { return None }
+        // Array's generic subscript boxes UInt8 on the supported Daily.
+        unsafe {
+            let pin = acquireArrayRawData(bytes)
+            try { Some(pin.pointer.read(start + index)) }
+            finally { releaseArrayRawData(pin) }
+        }
+    }
+
     public func slice(start: Int64, length: Int64): ByteView {
         if (start < 0 || start > this.length || length < 0 || length > this.length - start) {
             throw IndexOutOfBoundsException("ByteView slice out of bounds")

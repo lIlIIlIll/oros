@@ -36,14 +36,15 @@ class CancellationState {
 
     func requested(): Bool { synchronized(gate) { entries.isNone() } }
 
-    func subscribe(callback: () -> Unit): CancellationRegistration {
-        let entry = CancellationEntry(callback)
-        let registration = CancellationRegistration(Some(this), Some(entry))
+    func prepare(callback: () -> Unit): CancellationRegistration {
+        CancellationRegistration(Some(this), Some(CancellationEntry(callback)))
+    }
+
+    func activate(entry: CancellationEntry): Unit {
         let immediately = synchronized(gate) {
             if (let Some(list) <- entries) { list.add(entry); false } else { true }
         }
         if (immediately) { entry.deliver() }
-        registration
     }
 
     func unlink(entry: CancellationEntry): Unit {
@@ -79,6 +80,10 @@ public class CancellationRegistration {
         this.entry = entry
     }
 
+    func activate(): Unit {
+        if (let Some(e) <- entry) { state.getOrThrow().activate(e) }
+    }
+
     public func unsubscribe(): Unit {
         if (let Some(e) <- entry) {
             state.getOrThrow().unlink(e)
@@ -101,8 +106,14 @@ public struct CancellationToken {
         }
     }
 
+    func prepare(onCancel: () -> Unit): CancellationRegistration {
+        if (let Some(active) <- state) { active.prepare(onCancel) } else { emptyRegistration }
+    }
+
     public func subscribe(onCancel: () -> Unit): CancellationRegistration {
-        if (let Some(active) <- state) { active.subscribe(onCancel) } else { emptyRegistration }
+        let registration = prepare(onCancel)
+        registration.activate()
+        registration
     }
 }
 
@@ -154,11 +165,15 @@ public class TaskScope {
         var result: Option<RetirementRegistration> = None
         var stop: Option<CancellationRegistration> = None
         try {
-            checkRetirementRegistration()
-            let subscriber = cancellation.token.subscribe(onStop)
+            let subscriber = cancellation.token.prepare(onStop)
             stop = Some(subscriber)
-            result = Some(RetirementRegistration(this, subscriber))
-            result.getOrThrow()
+            checkRetirementRegistration()
+            let registration = RetirementRegistration(this, subscriber)
+            /* Already-stopped activation can synchronously call user code.
+             * Everything needed for the successful return now exists. */
+            subscriber.activate()
+            result = Some(registration)
+            registration
         } finally {
             if (result.isNone()) {
                 if (let Some(subscriber) <- stop) { subscriber.unsubscribe() }
@@ -295,6 +310,8 @@ public class Limiter {
     private let gate = Monitor()
     private let capacity: Int64
     private var inUse: Int64 = 0
+    @When[test]
+    private var nextPermitError: Option<Error> = None
 
     public init(capacity: Int64) {
         if (capacity <= 0) { throw IllegalArgumentException("Limiter capacity must be positive") }
@@ -308,9 +325,8 @@ public class Limiter {
     public func acquire(): Permit {
         synchronized(gate) {
             while (inUse >= capacity) { gate.wait() }
-            inUse++
+            reservePermit()
         }
-        Permit(this)
     }
 
     /*
@@ -321,9 +337,29 @@ public class Limiter {
     public func tryAcquire(): Option<Permit> {
         synchronized(gate) {
             if (inUse >= capacity) { return None }
-            inUse++
+            Some(reservePermit())
         }
-        Some(Permit(this))
+    }
+
+    /* The monitor is held. Do not charge a permit until allocation succeeds. */
+    private func reservePermit(): Permit {
+        let permit = allocatePermit()
+        inUse++
+        permit
+    }
+
+    @When[!test]
+    private func allocatePermit(): Permit { Permit(this) }
+
+    @When[test]
+    private func allocatePermit(): Permit {
+        if (let Some(error) <- nextPermitError) { nextPermitError = None; throw error }
+        Permit(this)
+    }
+
+    @When[test]
+    func failNextPermitForTest(error: Error): Unit {
+        synchronized(gate) { nextPermitError = Some(error) }
     }
 
     func release(): Unit {

@@ -69,11 +69,11 @@ GATE_ENTRYPOINTS = {
 }
 GATE_INVENTORY = {'daily': 'daily', 'packaging-a': 'packaging', 'packaging-b': 'packaging'}
 DAILY_RECEIPT = {'sources.sha256', 'scenarios.tsv', 'matrix.tsv', 'events.sha256',
-                 'sdk.txt', 'platform.txt', 'cjpm.txt', 'cc.txt'}
+                 'sdk.txt', 'platform.txt', 'cjpm.txt', 'cc.txt', *inputs.replay_inputs('daily')}
 # The packaging receipt must also cover the log manifest: without it a shipping
 # log can vanish while the receipt still verifies.
 PACKAGING_RECEIPT = {'sources.sha256', 'artifacts.sha256', 'sdk.txt', 'platform.txt',
-                     'cjpm.txt', 'cc.txt', 'trimpath.log', 'events.sha256'}
+                     'cjpm.txt', 'cc.txt', 'trimpath.log', 'events.sha256', *inputs.replay_inputs('packaging')}
 # Artifacts the production gate claims to ship.  Names come from the declared
 # selections, so a new example cannot drop out of the digest silently.
 REQUIRED_ARTIFACTS = (
@@ -303,6 +303,10 @@ def check_artifacts(first, second):
         if not names:
             raise ValueError('combined target has no class files')
         required.update(names)
+        for example in inputs.COMBINED_EXAMPLES:
+            base = f'source/combined-delivery/{example}'
+            required.add(f'{base}/cjpm.toml')
+            required.update(f'{base}/src/{name}' for name in inputs.selected_example_sources(run, example))
     missing = sorted(required - a.keys())
     if missing:
         raise ValueError('artifacts.sha256 omits required artifacts: ' + ', '.join(missing[:8]))

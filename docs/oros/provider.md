@@ -199,6 +199,8 @@ interface ProviderHost
 流 adapter 在提交前另备独立控制命令槽、完成存储及句柄释放和回调状态；控制操作不借普通额度。
 终结任务等首次登记安装结束，再停止并等待本绑定全部普通槽、权威引用和分发帧退役，然后派送 `Close` 并收拢绑定；不能阻塞其他绑定的收尾。
 
+首次终结的时钟登记回调不得同步等待本终结、本宿主退出，或本绑定仍可能接收该次 `Closed` 的普通请求；等待入口按[异步接口 §2.4](../oros-io/async/interfaces.md#24-operation)抛 `IllegalStateException`。查询时，请求须仍占本绑定的普通槽、宿主尚未记录决定或进入结算，并且尚未锁存停止，或仅预锁存了尚未提交给本请求 notifier 的继承停止。已向 notifier 提交停止、只等回调执行的请求不在此集合。宿主不预测 provider 的独立完成；同绑定已封存的请求仍可等待权威真正归还。登记失败和拒绝自等均不授权提前派送、归还额度或跳过释放。
+
 首次显式终结通过参数／上下文校验后锁存意图，再安装调用者的作用域登记并处理 token／时钟。
 读时钟或安装登记抛出可捕获的 `Exception`／`Error` 时，保留首个原对象、禁止排空并清理已装登记，必要释放照常进行。
 若没有取得作用域登记，首次调用用预留等待状态协作等终结退役；Async 返回已完成的操作，Direct 抛同一原异常。
@@ -427,6 +429,8 @@ public static func forIOFailure(
     later3!: Option<(Int32, Int32, Int64)> = None
 ): Completion
 ```
+
+`Completion` 的数字 `kind` 是 provider 状态码，不是 `IOException.kind` 的类型。用 `IOErrorKind.statusCode` 编码；`IOErrorKind.fromStatusCode` 将非零失败码分类（未识别的码为 `Other`，0 表示成功，不可作为错误分类）。观察时保留原始状态诊断与独立的 `nativeStatus`。
 
 `kind`、`nativeStatus` 属于锁存的首因；宿主停止没有原生码时为 0。`transferred` 是退役时的最终实际量。
 每个 `later` 元组为 `(kind, nativeStatus, transferred)`，按记录顺序填写，不留空洞；子原因进度不得为负或超过总量。

@@ -25,7 +25,7 @@ func requireBytes(actual: Array<Byte>, expected: Array<Byte>, message: String): 
     for (i in 0..actual.size) { require(actual[i] == expected[i], message) }
 }
 
-func expectIO(kind: Int32, transferred: Int64, body: () -> Unit): Unit {
+func expectIO(kind: IOErrorKind, transferred: Int64, body: () -> Unit): Unit {
     try { body() } catch (e: IOException) {
         require(e.kind == kind && e.transferred == transferred,
             "expected ${kind}/${transferred}, got ${e.kind}/${e.transferred}")
@@ -52,6 +52,30 @@ func exactFailure(): Unit {
     require(reader.read(buffer) == 1 && buffer[0] == 0x61, "prefix before failure")
     expectIO(IOErrorKind.Interrupted, 0, { => reader.read(buffer); () })
     require(reader.read(buffer) == 0, "failed script stays ended")
+
+    let byView = ScriptedReader([Step.Emit([]), Step.Emit([0x41, 0x42]), Step.Fail(IOErrorKind.Other, 0)])
+    requireBytes(byView.peek().toArray(), [0x41, 0x42], "peek must fill without consuming")
+    require(byView.position == 0, "peek advanced the consumer")
+    byView.consume(1)
+    require(byView.readByte() == Some(0x42u8), "consume/byte changed the exposed tail")
+    expectIO(IOErrorKind.Other, 0, { => byView.peek(); () })
+    require(byView.peek().size == 0, "a consumed failure must not replay")
+
+    let mixed = ScriptedReader([Step.Emit([0x41]), Step.Emit([0x42]), Step.Fail(IOErrorKind.Interrupted, 0)])
+    require(mixed.read(buffer) == 2, "both steps fit in the first call")
+    expectIO(IOErrorKind.Interrupted, 0, { => mixed.readByte(); () })
+
+    let partial = ScriptedReader([Step.Fail(IOErrorKind.Interrupted, 3)])
+    let one = Array<Byte>(2, repeat: 0x58)
+    require(partial.read(one) == 2, "failed fill did not deliver its first interval")
+    requireBytes(one, [0, 0], "failed fill reported bytes it did not store")
+    require(partial.readByte() == Some(0u8) && partial.bytesConsumed == 3, "lost final failed-fill byte")
+    let fault = try { partial.read(one); None<IOException> } catch (error: IOException) { Some(error) }
+    let seen = fault.getOrThrow()
+    require(seen.kind == IOErrorKind.Interrupted && seen.transferred == 0 && seen.causes.size == 1,
+        "deferred buffered failure must count no new bytes")
+    require((seen.causes[0] as IOException).getOrThrow().transferred == 3, "lost raw fill progress")
+    require(partial.readByte().isNone(), "scripted failure must be observed once")
 }
 
 /* The writer logs exactly what it accepted and can stop mid-call. */
@@ -87,6 +111,23 @@ func manualClock(): Unit {
     token.cancelWake()
     require(fired.value == 1, "repeated cancellation changed delivery")
 
+    let anchored = ManualClock(start)
+    require(!refEq(start.domain, anchored.now().domain) && anchored.now().toMonoTime() == start.toMonoTime(),
+        "an explicit start keeps its coordinate in a fresh clock domain")
+    let cancelled = anchored.scheduleWake(anchored.now() + Duration.second * 4, { => fired.bump() })
+    cancelled.cancelWake()
+    require(anchored.pending == 0, "a cancelled future deadline still owns a queue entry")
+    let order = Array<Int64>(3, repeat: 0)
+    let index = Array<Int64>(1, repeat: 0)
+    let record = { n: Int64 => order[index[0]] = n; index[0]++ }
+    let firstDue = anchored.now() + Duration.second
+    let _ = anchored.scheduleWake(firstDue + Duration.second, { => record(3) })
+    let _ = anchored.scheduleWake(firstDue, { => record(1) })
+    let _ = anchored.scheduleWake(firstDue, { => record(2) })
+    anchored.advance(Duration.second * 4)
+    require(order[0] == 1 && order[1] == 2 && order[2] == 3 && fired.value == 1 && anchored.pending == 0,
+        "manual deadlines did not settle in deadline/FIFO order or cancellation called back")
+
     /* A foreign domain must not be schedulable or comparable. */
     let foreignInstant = MonotonicInstant(MonoTime.now(), domain: ClockDomain())
         try {
@@ -110,12 +151,16 @@ main(args: Array<String>) {
             exactFailure()
             scriptedWriter()
             manualClock()
+            managedLifetimes()
             scriptedLateRetirement()
             scriptedRetirementContention()
             edgeDelegationFailure()
             edgeBarrierRecovery()
             edgeTerminalStates()
             edgeExhaustedStop()
+        case "managed-lifetimes" => managedLifetimes()
+        case "subscribe-control" => subscriptionPressure(false)
+        case "subscribe-capped" => subscriptionPressure(true)
         case "late-retirement" => scriptedLateRetirement()
         case "contention" => scriptedRetirementContention()
         case "delegation-failure" => edgeDelegationFailure()

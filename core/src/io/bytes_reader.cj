@@ -7,7 +7,7 @@ import oros.bytes.ByteView
  * mutates the original array changes what this reader returns. Its own cursor
  * may pass the end; reading then observes EOF.
  */
-public class BytesReader <: BufferedRead & ByteSource & ReaderAt & Seekable & Sized {
+public class BytesReader <: BufferedRead & ReaderAt & Seekable & Sized {
     private let source: ByteView
     private var cursor: Int64 = 0
 
@@ -36,10 +36,9 @@ public class BytesReader <: BufferedRead & ByteSource & ReaderAt & Seekable & Si
     }
 
     public func readByte(): Option<Byte> {
-        if (cursor >= source.size) { return None }
-        let value = source[cursor]
-        cursor++
-        Some(value)
+        let value = source.byteAt(cursor)
+        if (let Some(_) <- value) { cursor++ }
+        value
     }
 
     public func read(destination: Array<Byte>): Int64 {

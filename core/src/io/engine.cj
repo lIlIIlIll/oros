@@ -1,7 +1,7 @@
 package oros.io
 
 import oros.bytes.ByteView
-import oros.time.Clock
+import oros.time.{Clock, ClockDomain, MonotonicInstant, WakeToken}
 import oros.concurrent.*
 import std.collection.ArrayList
 import std.sync.Monitor
@@ -24,7 +24,42 @@ enum StreamWriteState {
     | FinishedWrite
 }
 
-class FileState {
+/* The clock may retain its callback or throw from cancellation. Sever its
+ * route to the admission and join any delivery independently of that token. */
+private class AdmissionDeadline <: WakeToken {
+    private let gate = Monitor()
+    private var action: ?() -> Unit
+    private var running = false
+    private var timer: ?WakeToken = None
+
+    init(action: () -> Unit) { this.action = Some(action) }
+
+    func install(clock: Clock, due: MonotonicInstant): Unit {
+        timer = Some(clock.scheduleWake(due, { => fire() }))
+    }
+
+    private func fire(): Unit {
+        let claimed = synchronized(gate) {
+            let pending = action
+            if (pending.isSome()) { action = None; running = true }
+            pending
+        }
+        if (let Some(notify) <- claimed) {
+            try { notify() } finally { synchronized(gate) { running = false; gate.notifyAll() } }
+        }
+    }
+
+    public func cancelWake(): Unit {
+        synchronized(gate) {
+            action = None
+            while (running) { gate.wait() }
+        }
+        if (let Some(installed) <- timer) { timer = None; installed.cancelWake() }
+    }
+}
+
+
+class FileState <: CallbackWaitSet {
     let engine: ProviderEngine
     /* Host-owned identity of this resource: the slot key must not be the caller. */
     let identity: Int64
@@ -126,6 +161,8 @@ class FileState {
         }
         false
     }
+
+    public func blocks(key: Object): Bool { engine.awaitingTerminalStop(this, key) }
 }
 
 /*
@@ -199,6 +236,7 @@ public class ProviderEngine {
     private let gate = Monitor()
     private let limits: EngineLimits
     private let clock: Clock
+    private let clockDomain: ClockDomain
     private let storage: CompletionStorage
     private let settledSuccess: Operation<Unit>
     private let bindings = ArrayList<FileState>()
@@ -224,7 +262,7 @@ public class ProviderEngine {
     @When[test]
     private var beforeProviderInvokeForTest: Option<(CallContext) -> Unit> = None
     @When[test]
-    private var streamViewFailureForTest: Option<Exception> = None
+    private var viewFailureForTest: Option<Exception> = None
     /* Precharge context preparation is where the next allocation failure lands. */
     @When[test]
     private var prechargeFailureForTest: Option<Exception> = None
@@ -235,6 +273,7 @@ public class ProviderEngine {
         }
         this.limits = limits
         this.clock = clock
+        this.clockDomain = clock.now().domain
         let storage = OnDemandStorage()
         this.storage = storage
         let ready = Operation<Unit>.reserve({ _ => () }, None, Some({ => storage.prepare() }))
@@ -252,6 +291,7 @@ public class ProviderEngine {
         }
         this.limits = limits
         this.clock = clock
+        this.clockDomain = clock.now().domain
         this.storage = storage
         let ready = Operation<Unit>.reserve({ _ => () }, None, Some({ => storage.prepare() }))
         ready.finish(Completion(0))
@@ -263,8 +303,7 @@ public class ProviderEngine {
             capabilities.maxPayloadBytes <= 0 || capabilities.maxNativeBytes < 0) {
             throw IllegalArgumentException("Incomplete file capability set")
         }
-        let (state, _) = assemble(binding, capabilities, ResourceKind.File)
-        FileViews(state)
+        assemble(binding, capabilities, ResourceKind.File, { state => FileViews(state) })
     }
 
     func clockSource(): Clock { clock }
@@ -291,8 +330,7 @@ public class ProviderEngine {
             /* Exact match only: neither a superset nor a subset is a stream. */
             throw IllegalArgumentException("A stream must declare one complete stream profile")
         }
-        let (_, views) = assemble(binding, capabilities, kind)
-        views.getOrThrow()
+        assemble(binding, capabilities, kind, { state => StreamViews(state) })
     }
 
     /* The binding transaction shared by both entry points. */
@@ -304,7 +342,7 @@ public class ProviderEngine {
     private func prepareTerminal(s: FileState): Unit {
         let cell = s.terminalCell.getOrThrow()
         let closeOp = Operation<Unit>.reserve({ _ => () }, Some({ =>
-            if (let Some(a) <- synchronized(gate) { cell[0] }) { requestStop(a, IOErrorKind.Cancelled) }
+            if (let Some(a) <- synchronized(gate) { cell[0] }) { requestStop(a, IOErrorKind.Cancelled.statusCode) }
         }), Some({ => storage.prepare() }))
         let abortOp = Operation<Unit>.reserve({ _ => () }, None, Some({ => storage.prepare() }))
         // Called only by finishTerminal, under the engine gate.
@@ -319,6 +357,8 @@ public class ProviderEngine {
             }
             cell[0] = None
         }, terminal: true)
+        closeOp.bindWaitKey(s)
+        abortOp.bindWaitKey(s)
         cell[0] = Some(admission)
         s.reservedTerminal = Some(admission)
         s.closeOp = Some(closeOp)
@@ -332,8 +372,8 @@ public class ProviderEngine {
         s.terminalStopView = Some(prepareStopView(admission))
     }
 
-    private func assemble(binding: ProviderBinding, capabilities: CapabilitySet, kind: ResourceKind):
-        (FileState, Option<StreamViews>) {
+    private func assemble<T>(binding: ProviderBinding, capabilities: CapabilitySet, kind: ResourceKind,
+        makeViews: (FileState) -> T): T {
         let state = FileState(this, newResourceIdentity(), capabilities, binding, kind)
         synchronized(gate) {
             if (stopping || admissionStopped || faulted) { throw IOException(IOErrorKind.Closed, 0) }
@@ -366,10 +406,8 @@ public class ProviderEngine {
             prepareTerminal(state)
             /* Returning successfully is the caller's descriptor transfer point.
              * Do not allocate its public façade after committing the binding. */
-            let views: Option<StreamViews> = match (kind) {
-                case File => None
-                case _ => Some(prepareStreamViews(state))
-            }
+            checkViewPreparation()
+            let views = makeViews(state)
             let started = spawn { terminalWorkerMain(state) }
             worker = Some(started)
             synchronized(gate) {
@@ -387,7 +425,7 @@ public class ProviderEngine {
                 state.bindingPhase = 1
                 gate.notifyAll()
             }
-            (state, views)
+            views
         } catch (e: Exception) {
             if (!committed) {
                 rollbackTerminalWorker(state, worker)
@@ -419,22 +457,21 @@ public class ProviderEngine {
     }
 
     @When[!test]
-    private func prepareStreamViews(state: FileState): StreamViews { StreamViews(state) }
+    private func checkViewPreparation(): Unit {}
 
     @When[test]
-    private func prepareStreamViews(state: FileState): StreamViews {
+    private func checkViewPreparation(): Unit {
         let failure = synchronized(gate) {
-            let error = streamViewFailureForTest
-            streamViewFailureForTest = None
+            let error = viewFailureForTest
+            viewFailureForTest = None
             error
         }
         if (let Some(error) <- failure) { throw error }
-        StreamViews(state)
     }
 
     @When[test]
-    internal func failNextStreamViewForTest(error: Exception): Unit {
-        synchronized(gate) { streamViewFailureForTest = Some(error) }
+    internal func failNextViewForTest(error: Exception): Unit {
+        synchronized(gate) { viewFailureForTest = Some(error) }
     }
 
     /*
@@ -544,8 +581,8 @@ public class ProviderEngine {
                  * requested before shutdown must still report its requester.
                  */
                 let prepared = terminalCallContext(admission)
-                if (let Some(request) <- first) { requestStop(request, IOErrorKind.Closed) }
-                if (let Some(request) <- second) { requestStop(request, IOErrorKind.Closed) }
+                if (let Some(request) <- first) { requestStop(request, IOErrorKind.Closed.statusCode) }
+                if (let Some(request) <- second) { requestStop(request, IOErrorKind.Closed.statusCode) }
                 synchronized(gate) { while (!idle(s) || s.invoking != 0) { gate.wait() } }
                 dispatch(admission, prepared, OperationRequest.Close, 0)
                 let release = synchronized(gate) {
@@ -675,8 +712,8 @@ public class ProviderEngine {
             if (a.earlyStop) {
                 a.earlyStop = false
             } else if (let Some(authority) <- a.authority) {
-                if (!authority.offerStop(why)) { return }
-            } else if (a.stops != 0 && !(a.admitting && why == IOErrorKind.Cancelled)) {
+                if (!authority.offerStop(IOErrorKind.fromStatusCode(why))) { return }
+            } else if (a.stops != 0 && !(a.admitting && why == IOErrorKind.Cancelled.statusCode)) {
                 return
             }
             if (a.stops == 0) { a.stops = why }
@@ -697,7 +734,7 @@ public class ProviderEngine {
         synchronized(gate) {
             if (a.settling || a.published || a.decided.isSome() || a.stops != 0) { return }
             if (let Some(authority) <- a.authority) {
-                if (!authority.offerStop(why)) { return }
+                if (!authority.offerStop(IOErrorKind.fromStatusCode(why))) { return }
             }
             a.stops = why
             a.earlyStop = true
@@ -705,7 +742,7 @@ public class ProviderEngine {
     }
 
     private func register(a: Admission, current: TaskScope, options: IOOptions, aborting!: Bool = false): Unit {
-        a.scopeRegistration = Some(registerScopeRetirement(current, { => if (!aborting) { requestStop(a, IOErrorKind.Cancelled) } }))
+        a.scopeRegistration = Some(registerScopeRetirement(current, { => if (!aborting) { requestStop(a, IOErrorKind.Cancelled.statusCode) } }))
         if (aborting) { return }
         if (let Some(parent) <- options.inheritedStop()) {
             a.parentStop = Some(parent)
@@ -719,22 +756,58 @@ public class ProviderEngine {
             a.parentRegistration = Some(parent.register({ =>
                 carryParentStop(a, parent)
             }))
+            // A grandparent may have committed a stop whose delivery to the
+            // immediate parent is still pending. Registration alone sees only
+            // that parent's local notifier; sample the full chain after it.
+            if (a.terminal) { carryParentStop(a, parent) }
         }
-        a.tokenRegistration = Some(options.token.subscribe({ => requestStop(a, IOErrorKind.Cancelled) }))
-        if (let Some(deadline) <- options.deadline) {
-            if (deadline - clock.now() <= Duration.Zero) { requestStop(a, IOErrorKind.TimedOut) }
-            else { a.wake = Some(clock.scheduleWake(deadline, { => requestStop(a, IOErrorKind.TimedOut) })) }
+        a.tokenRegistration = Some(options.token.subscribe({ => requestStop(a, IOErrorKind.Cancelled.statusCode) }))
+        if (!a.terminal) {
+            if (let Some(due) <- options.deadline) { installDeadline(a, due) }
         }
+    }
+
+    // Only this binding's live ordinary admissions can need the Closed signal
+    // withheld until terminalReady. A published/decided operation, including a
+    // sealed request awaiting its authority's independent return, does not.
+    func awaitingTerminalStop(s: FileState, key: Object): Bool {
+        synchronized(gate) {
+            for (slot in s.slots) {
+                if (let Some(active) <- slot) {
+                    if (refEq(active, key) && !active.settling && !active.published &&
+                        active.decided.isNone() && (active.stops == 0 || active.earlyStop)) { return true }
+                }
+            }
+            false
+        }
+    }
+
+    private func enterClock(a: Admission, frame: CallbackWaitFrame): Unit {
+        if (a.terminal && a.admitting) { frame.enter(a.resource, host: Some(this), pending: Some(a.resource)) }
+        else if (a.terminal) { frame.enter(a.resource, host: Some(this)) }
+        else if (a.admitting) { frame.enter(a) }
+        else { frame.enter(a, related: Some(a.resource), host: Some(this)) }
+    }
+
+    private func installDeadline(a: Admission, due: MonotonicInstant): Unit {
+        let frame = CallbackWaitFrame()
+        a.clockFrame = Some(frame)
+        enterClock(a, frame)
+        try {
+            if (due - clock.now() <= Duration.Zero) { requestStop(a, IOErrorKind.TimedOut.statusCode); return }
+            let route = AdmissionDeadline({ => requestStop(a, IOErrorKind.TimedOut.statusCode) })
+            a.wake = Some(route)
+            route.install(clock, due)
+        } finally { frame.leave() }
     }
 
     private func carryParentStop(a: Admission, parent: StopContext): Unit {
         let state = parent.state()
-        if (let Some(kind) <- state.kind) { requestStop(a, kind); return }
+        if (let Some(kind) <- state.kind) { requestStop(a, kind.statusCode); return }
         if (!state.forbidsDrain) { return }
-        if (!a.terminal) { requestStop(a, IOErrorKind.Closed); return }
+        if (!a.terminal) { requestStop(a, IOErrorKind.Closed.statusCode); return }
         let delivery = synchronized(gate) {
             if (a.settling || a.published || a.resource.aborting) { return }
-            a.forbidsDrain = true
             a.stopNotifier.prohibitDrain()
         }
         if (let Some(entries) <- delivery) { a.stopNotifier.deliver(entries) }
@@ -764,7 +837,7 @@ public class ProviderEngine {
         }
     }
 
-    private func cancelSources(a: Admission): Unit {
+    private func cancelSources(a: Admission, prior: Completion): Completion {
         if (let Some(parent) <- a.parentStop) {
             if (let Some(registration) <- a.parentRegistration) { parent.unregister(registration) }
             a.parentRegistration = None
@@ -778,17 +851,25 @@ public class ProviderEngine {
             a.closingParents = None
         }
         if (let Some(token) <- a.tokenRegistration) { token.unsubscribe(); a.tokenRegistration = None }
-        if (let Some(wake) <- a.wake) { wake.cancelWake(); a.wake = None }
+        if (let Some(wake) <- a.wake) {
+            a.wake = None
+            let frame = a.clockFrame.getOrThrow()
+            enterClock(a, frame)
+            try { wake.cancelWake() }
+            catch (error: Exception) { return prior.withCleanupFailure(error, closing: a.terminal) }
+            catch (error: Error) { return prior.withCleanupFailure(error) }
+            finally { frame.leave() }
+        }
+        prior
     }
 
     private func retireScope(a: Admission): Unit {
         if (let Some(registration) <- a.scopeRegistration) { registration.retired(); a.scopeRegistration = None }
     }
 
-    private func abandon(a: Admission): Unit {
+    private func abandon(a: Admission, prior: Completion): Completion {
         synchronized(gate) { a.settling = true }
-        cancelSources(a)
-        retireScope(a)
+        try { cancelSources(a, prior) } finally { retireScope(a) }
     }
 
     private func idle(s: FileState): Bool { !s.anySlotLive() }
@@ -803,10 +884,10 @@ public class ProviderEngine {
      * but different reservations.
      */
     private func ordinaryRefusal(s: FileState, slot: Int64, empty: Bool, halfClose: Bool): Int32 {
-        if (s.closing || stopping || admissionStopped || faulted) { return IOErrorKind.Closed }
+        if (s.closing || stopping || admissionStopped || faulted) { return IOErrorKind.Closed.statusCode }
         if (let FinishedWrite <- s.streamWrite) {
             if (slot == s.streamWriteSlot()) {
-                return if (halfClose) { 0 } else { IOErrorKind.Closed }
+                return if (halfClose) { 0 } else { IOErrorKind.Closed.statusCode }
             }
         }
         if (!empty) {
@@ -815,21 +896,21 @@ public class ProviderEngine {
                     recordQualificationSlotRefusal(active.sequence, limits.ordinaryCompletions - ordinaryCount,
                         limits.ordinaryNativeBytes - ordinaryBytes)
                 }
-                return IOErrorKind.Busy
+                return IOErrorKind.Busy.statusCode
             }
             let freeBytes = limits.ordinaryNativeBytes - ordinaryBytes
             if (ordinaryCount == limits.ordinaryCompletions) {
                 if (ObserveQualificationLedger) {
                     recordQualificationBudgetRefusal("credit", 0, freeBytes, s.reservedBytes(slot))
                 }
-                return IOErrorKind.Busy
+                return IOErrorKind.Busy.statusCode
             }
             let needed = s.reservedBytes(slot)
             if (needed > freeBytes) {
                 if (ObserveQualificationLedger) {
                     recordQualificationBudgetRefusal("bytes", limits.ordinaryCompletions - ordinaryCount, freeBytes, needed)
                 }
-                return IOErrorKind.Busy
+                return IOErrorKind.Busy.statusCode
             }
         }
         0
@@ -842,7 +923,7 @@ public class ProviderEngine {
      */
     private func checkDeadline(options: IOOptions): Unit {
         if (let Some(deadline) <- options.deadline) {
-            if (!refEq(deadline.domain, clock.now().domain)) {
+            if (!refEq(deadline.domain, clockDomain)) {
                 throw IllegalArgumentException("Deadline belongs to another clock domain")
             }
         }
@@ -890,6 +971,7 @@ public class ProviderEngine {
         let a = Admission(sequence, current.identity, s, { completion => op.finish(completion) },
             payloadLimit: limit, isWrite: isWrite)
         op.bindReservedStop({ kind => requestStop(a, kind) })
+        op.bindWaitKey(a)
         /* The verdict belongs to the calling task, not to whoever dispatches. */
         a.suspendable = suspendsHere()
         /* Fallible, and deliberately before any accounting or binding. */
@@ -912,15 +994,14 @@ public class ProviderEngine {
                 (rejection, accepted)
             }
         } catch (e: Exception) {
-            abandon(a)
+            abandon(a, Completion(0, raised: Some(e)))
             throw e
         } catch (e: Error) {
-            abandon(a)
+            abandon(a, Completion(0, raisedError: Some(e)))
             throw e
         }
         if (!admitted) {
-            abandon(a)
-            op.finish(Completion(reason))
+            op.finish(abandon(a, Completion(reason)))
             return op
         }
         dispatch(a, prepared, request, s.reservedBytes(slot))
@@ -1017,10 +1098,10 @@ public class ProviderEngine {
     }
 
     private func faultDispatch(a: Admission): Unit {
-        faulted = true
-        stopAdmission()
-        requestStop(a, IOErrorKind.Closed)
         let schedule = synchronized(gate) {
+            faulted = true
+            admissionStopped = true
+            gate.notifyAll()
             if (faultShutdownScheduled) {
                 false
             } else {
@@ -1028,6 +1109,7 @@ public class ProviderEngine {
                 true
             }
         }
+        requestStop(a, IOErrorKind.Closed.statusCode)
         if (schedule) { spawn { shutdown() } }
     }
 
@@ -1038,7 +1120,7 @@ public class ProviderEngine {
                 faulted = true
                 throw IllegalStateException("Invalid authority delegation")
             }
-            authority.install(a.stops)
+            authority.install(if (a.stops == 0) { None } else { Some(IOErrorKind.fromStatusCode(a.stops)) })
             a.delegated = true
             a.authority = Some(authority)
         }
@@ -1099,14 +1181,14 @@ public class ProviderEngine {
              * result the host can pass on.
              */
             var causesValid = true
-            if (completion.hasLaterCauses) {
+            if (completion.laterCauseCount != 0) {
                 if (completion.status == 0) {
                     causesValid = false
                 }
                 var index: Int64 = 0
-                while (index < 3) {
+                while (index < completion.laterCauseCount) {
                     let (_, _, childBytes) = completion.laterCause(index)
-                    if (index < 3 && childBytes > completion.transferred) {
+                    if (childBytes > completion.transferred) {
                         causesValid = false
                     }
                     index++
@@ -1122,7 +1204,7 @@ public class ProviderEngine {
             a.settling = true
             a.authority = None
         }
-        cancelSources(a)
+        let result = cancelSources(a, completion)
         /*
          * §3.9: for a delegated request this seals the result; the public
          * completion is committed later, in the same step that returns its
@@ -1133,7 +1215,7 @@ public class ProviderEngine {
          */
         synchronized(gate) {
             if (a.delegated || a.terminal) {
-                a.sealed = Some(completion)
+                a.sealed = Some(result)
                 gate.notifyAll()
                 return
             }
@@ -1141,7 +1223,7 @@ public class ProviderEngine {
             returnBudget(a)
             gate.notifyAll()
         }
-        a.deliver(completion)
+        a.deliver(result)
         retireScope(a)
     }
 
@@ -1194,14 +1276,13 @@ public class ProviderEngine {
      */
     private func finishTerminal(a: Admission, release: Completion): Unit {
         let s = a.resource
-        let earlierProgramFailure = release.raised.isSome() || release.raisedError.isSome()
         let (detached, outcome) = try {
             s.adapter.getOrThrow().shutdown()
             (true, release)
         } catch (failure: Exception) {
-            (false, if (earlierProgramFailure) { release } else { Completion(0, raised: Some(failure)) })
+            (false, release.withCleanupFailure(failure, closing: true))
         } catch (failure: Error) {
-            (false, if (earlierProgramFailure) { release } else { Completion(0, raisedError: Some(failure)) })
+            (false, release.withCleanupFailure(failure))
         }
         synchronized(gate) {
             if (detached) {
@@ -1231,16 +1312,34 @@ public class ProviderEngine {
         retireScope(a)
     }
 
+    private func readyTerminal(a: Admission, failure: ?Completion): Unit {
+        synchronized(gate) {
+            if (failure.isSome()) {
+                a.stopNotifier.configure(a.termination.getOrThrow(), true)
+                a.decided = failure
+            }
+            a.admitting = false
+            a.resource.terminalReady = true
+            gate.notifyAll()
+        }
+    }
+
+    private func installTerminalDeadline(a: Admission, due: MonotonicInstant): Unit {
+        let failure = try {
+            installDeadline(a, due)
+            None<Completion>
+        } catch (e: Exception) { Some(Completion(0, raised: Some(e))) }
+          catch (e: Error) { Some(Completion(0, raisedError: Some(e))) }
+        readyTerminal(a, failure)
+    }
+
     func terminal(s: FileState, options: IOOptions, aborting: Bool, internalClose!: Bool = false): Operation<Unit> {
         checkDeadline(options)
         let owner: Option<TaskScope> = if (internalClose) { None } else { Some(requireIOScope()) }
         var created: Option<Admission> = None
-        /* Decided before admission so the provider sees one final intent. */
         /* Verdict taken on the caller: Close is dispatched on a worker.
          * An engine-driven close has no caller context to inherit. */
         let callerSuspendable = if (internalClose) { false } else { suspendsHere() }
-        let entryStop = admissionStopOf(options)
-        let noDrain = aborting || entryStop != 0 || options.inheritedNoDrain()
         var pendingUpgrade: Option<Admission> = None
         var pendingParent: Option<Admission> = None
         let op = synchronized(gate) {
@@ -1265,12 +1364,8 @@ public class ProviderEngine {
                  */
                 a.suspendable = callerSuspendable
                 a.termination = Some(if (aborting) { TerminationMode.Abort } else { TerminationMode.Close })
-                /*
-                 * A canonical abort never drains, and a close whose own options are
-                 * already stopped must not drain either — but it still releases.
-                 */
-                a.forbidsDrain = noDrain
-                a.stopNotifier.configure(if (aborting) { TerminationMode.Abort } else { TerminationMode.Close }, noDrain)
+                // register() delivers existing stops before the worker can dispatch.
+                a.stopNotifier.configure(a.termination.getOrThrow(), aborting)
                 cell[0] = Some(a)
                 s.closing = true
                 s.aborting = aborting
@@ -1294,31 +1389,23 @@ public class ProviderEngine {
          * only escalates the existing close, which is already registered.
          */
         if (let Some(a) <- created) {
-            var waitForRetirement = false
+            var failure: ?Completion = None
             if (let Some(current) <- owner) {
-                try { register(a, current, options, aborting: aborting) }
-                catch (e: Exception) {
-                    waitForRetirement = synchronized(gate) {
-                        a.forbidsDrain = true
-                        a.stopNotifier.configure(a.termination.getOrThrow(), true)
-                        a.decided = Some(Completion(0, raised: Some(e)))
-                        a.scopeRegistration.isNone()
+                try {
+                    register(a, current, options, aborting: aborting)
+                    if (!aborting) {
+                        if (let Some(due) <- options.deadline) {
+                            // The scope already owns retirement. Do not make the Async entry
+                            // wait on application clock code or on the mandatory release.
+                            current.continueIO({ => installTerminalDeadline(a, due) })
+                            return op
+                        }
                     }
-                }
-                catch (e: Error) {
-                    waitForRetirement = synchronized(gate) {
-                        a.forbidsDrain = true
-                        a.stopNotifier.configure(a.termination.getOrThrow(), true)
-                        a.decided = Some(Completion(0, raisedError: Some(e)))
-                        a.scopeRegistration.isNone()
-                    }
-                }
+                } catch (e: Exception) { failure = Some(Completion(0, raised: Some(e))) }
+                  catch (e: Error) { failure = Some(Completion(0, raisedError: Some(e))) }
             }
-            synchronized(gate) {
-                a.admitting = false
-                s.terminalReady = true
-                gate.notifyAll()
-            }
+            let waitForRetirement = failure.isSome() && a.scopeRegistration.isNone()
+            readyTerminal(a, failure)
             if (waitForRetirement) {
                 /*
                  * Without scope ownership, returning an unsettled Async close
@@ -1331,16 +1418,6 @@ public class ProviderEngine {
         op
     }
 
-    /* Stop class implied by the caller's own options at entry, else 0. */
-    private func admissionStopOf(options: IOOptions): Int32 {
-        let inherited = options.inheritedKind(ignoreNoDrain: true)
-        if (inherited != 0) { return inherited }
-        if (options.token.isCancellationRequested) { return IOErrorKind.Cancelled }
-        if (let Some(deadline) <- options.deadline) {
-            if (deadline - clock.now() <= Duration.Zero) { return IOErrorKind.TimedOut }
-        }
-        0
-    }
 
     /* Upgrading Close to Abort flips both the intent and drain permission. */
     /*
@@ -1360,11 +1437,10 @@ public class ProviderEngine {
             }
             /* Capture the stop before marking the resource aborting: the
              * arbiter ignores further stops once it is aborting. */
-            if (a.stops == 0) { a.stops = IOErrorKind.Cancelled }
+            if (a.stops == 0) { a.stops = IOErrorKind.Cancelled.statusCode }
             stopped = Some(a.stopNotifier.commit(a.stops))
             a.resource.aborting = true
             a.termination = Some(TerminationMode.Abort)
-            a.forbidsDrain = true
             escalated = Some(a.stopNotifier.escalate())
         }
         if (let Some(entries) <- stopped) { a.stopNotifier.deliver(entries) }
@@ -1372,6 +1448,7 @@ public class ProviderEngine {
     }
 
     public func shutdown(): Unit {
+        rejectCallbackWait(this)
         let shouldStart = synchronized(gate) {
             if (stopping) {
                 while (!stopped) { gate.wait() }
@@ -1414,7 +1491,7 @@ public class ProviderEngine {
                 }
                 next
             }
-            if (let Some(current) <- active) { requestStop(current, IOErrorKind.Closed) } else { break }
+            if (let Some(current) <- active) { requestStop(current, IOErrorKind.Closed.statusCode) } else { break }
         }
 
         while (true) {

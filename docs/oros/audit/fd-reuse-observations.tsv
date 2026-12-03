@@ -1,0 +1,54 @@
+raw_evidence	raw_sha256	line	observation
+supplemental/fd-reuse/double-close.log	9d48cb170ab15524f25a2b460c070e81957c63c071ff96a5491f25564773c9ad	5	[fd-reuse] release=1 syscall=ok same-number=yes source=a p1-fault-branch=1
+supplemental/fd-reuse/double-close.log	9d48cb170ab15524f25a2b460c070e81957c63c071ff96a5491f25564773c9ad	6	[fd-reuse] negative-control closed original sentinel=1
+supplemental/fd-reuse/double-close.log	9d48cb170ab15524f25a2b460c070e81957c63c071ff96a5491f25564773c9ad	16	[p1] close case=healthy kind=-5 release-eio=preserved attempts=1
+supplemental/fd-reuse/double-close.log	9d48cb170ab15524f25a2b460c070e81957c63c071ff96a5491f25564773c9ad	21	[fd-reuse] release=2 syscall=ok same-number=yes source=a p1-fault-branch=1
+supplemental/fd-reuse/double-close.log	9d48cb170ab15524f25a2b460c070e81957c63c071ff96a5491f25564773c9ad	31	[p1] close case=pre-cancel kind=-1 release-eio=preserved attempts=1
+supplemental/fd-reuse/double-close.log	9d48cb170ab15524f25a2b460c070e81957c63c071ff96a5491f25564773c9ad	36	[fd-reuse] release=3 syscall=ok same-number=yes source=a p1-fault-branch=1
+supplemental/fd-reuse/double-close.log	9d48cb170ab15524f25a2b460c070e81957c63c071ff96a5491f25564773c9ad	46	[p1] close case=pre-timeout kind=-2 release-eio=preserved attempts=1
+supplemental/fd-reuse/double-close.log	9d48cb170ab15524f25a2b460c070e81957c63c071ff96a5491f25564773c9ad	47	[fd-reuse] final=1 original-sentinel-inode=0 original-sentinel-data=0 repeated-close=2
+supplemental/fd-reuse/double-close.log	9d48cb170ab15524f25a2b460c070e81957c63c071ff96a5491f25564773c9ad	48	[fd-reuse] final=2 original-sentinel-inode=1 original-sentinel-data=1 repeated-close=0
+supplemental/fd-reuse/double-close.log	9d48cb170ab15524f25a2b460c070e81957c63c071ff96a5491f25564773c9ad	49	[fd-reuse] final=3 original-sentinel-inode=1 original-sentinel-data=1 repeated-close=0
+supplemental/fd-reuse/double-close.log	9d48cb170ab15524f25a2b460c070e81957c63c071ff96a5491f25564773c9ad	50	FAIL fd-reuse expected=3 physical=3 failures=1
+supplemental/fd-reuse/double-close.log	9d48cb170ab15524f25a2b460c070e81957c63c071ff96a5491f25564773c9ad	51	PASS p1-close-eio
+supplemental/fd-reuse/m33.log	abed9c87746f73bd690125743cd3cfbb3ed5d6807ba9d8bd495ef446a1f8e69b	6	[fd-reuse] release=1 syscall=ok same-number=yes source=a p1-fault-branch=0
+supplemental/fd-reuse/m33.log	abed9c87746f73bd690125743cd3cfbb3ed5d6807ba9d8bd495ef446a1f8e69b	11	[fd-reuse] release=2 syscall=ok same-number=yes source=b p1-fault-branch=0
+supplemental/fd-reuse/m33.log	abed9c87746f73bd690125743cd3cfbb3ed5d6807ba9d8bd495ef446a1f8e69b	26	[fd-reuse] release=3 syscall=ok same-number=yes source=a p1-fault-branch=0
+supplemental/fd-reuse/m33.log	abed9c87746f73bd690125743cd3cfbb3ed5d6807ba9d8bd495ef446a1f8e69b	31	[fd-reuse] release=4 syscall=ok same-number=yes source=b p1-fault-branch=0
+supplemental/fd-reuse/m33.log	abed9c87746f73bd690125743cd3cfbb3ed5d6807ba9d8bd495ef446a1f8e69b	46	[fd-reuse] release=5 syscall=ok same-number=yes source=a p1-fault-branch=0
+supplemental/fd-reuse/m33.log	abed9c87746f73bd690125743cd3cfbb3ed5d6807ba9d8bd495ef446a1f8e69b	51	[fd-reuse] release=6 syscall=ok same-number=yes source=b p1-fault-branch=0
+supplemental/fd-reuse/m33.log	abed9c87746f73bd690125743cd3cfbb3ed5d6807ba9d8bd495ef446a1f8e69b	66	[fd-reuse] release=7 syscall=ok same-number=yes source=a p1-fault-branch=0
+supplemental/fd-reuse/m33.log	abed9c87746f73bd690125743cd3cfbb3ed5d6807ba9d8bd495ef446a1f8e69b	71	[fd-reuse] release=8 syscall=ok same-number=yes source=b p1-fault-branch=0
+supplemental/fd-reuse/m33.log	abed9c87746f73bd690125743cd3cfbb3ed5d6807ba9d8bd495ef446a1f8e69b	81	[fd-reuse] final=1 original-sentinel-inode=1 original-sentinel-data=1 repeated-close=0
+supplemental/fd-reuse/m33.log	abed9c87746f73bd690125743cd3cfbb3ed5d6807ba9d8bd495ef446a1f8e69b	82	[fd-reuse] final=2 original-sentinel-inode=1 original-sentinel-data=1 repeated-close=0
+supplemental/fd-reuse/m33.log	abed9c87746f73bd690125743cd3cfbb3ed5d6807ba9d8bd495ef446a1f8e69b	83	[fd-reuse] final=3 original-sentinel-inode=1 original-sentinel-data=1 repeated-close=0
+supplemental/fd-reuse/m33.log	abed9c87746f73bd690125743cd3cfbb3ed5d6807ba9d8bd495ef446a1f8e69b	84	[fd-reuse] final=4 original-sentinel-inode=1 original-sentinel-data=1 repeated-close=0
+supplemental/fd-reuse/m33.log	abed9c87746f73bd690125743cd3cfbb3ed5d6807ba9d8bd495ef446a1f8e69b	85	[fd-reuse] final=5 original-sentinel-inode=1 original-sentinel-data=1 repeated-close=0
+supplemental/fd-reuse/m33.log	abed9c87746f73bd690125743cd3cfbb3ed5d6807ba9d8bd495ef446a1f8e69b	86	[fd-reuse] final=6 original-sentinel-inode=1 original-sentinel-data=1 repeated-close=0
+supplemental/fd-reuse/m33.log	abed9c87746f73bd690125743cd3cfbb3ed5d6807ba9d8bd495ef446a1f8e69b	87	[fd-reuse] final=7 original-sentinel-inode=1 original-sentinel-data=1 repeated-close=0
+supplemental/fd-reuse/m33.log	abed9c87746f73bd690125743cd3cfbb3ed5d6807ba9d8bd495ef446a1f8e69b	88	[fd-reuse] final=8 original-sentinel-inode=1 original-sentinel-data=1 repeated-close=0
+supplemental/fd-reuse/m33.log	abed9c87746f73bd690125743cd3cfbb3ed5d6807ba9d8bd495ef446a1f8e69b	89	PASS fd-reuse expected=8 physical=8 failures=0
+supplemental/fd-reuse/m33.log	abed9c87746f73bd690125743cd3cfbb3ed5d6807ba9d8bd495ef446a1f8e69b	98	PASS m33
+supplemental/fd-reuse/p1-close-eio.log	cceb40fada0413661e458fb5d153c71574f4b9b4e80055af891e51cbd32f0541	5	[fd-reuse] release=1 syscall=ok same-number=yes source=a p1-fault-branch=1
+supplemental/fd-reuse/p1-close-eio.log	cceb40fada0413661e458fb5d153c71574f4b9b4e80055af891e51cbd32f0541	15	[p1] close case=healthy kind=-5 release-eio=preserved attempts=1
+supplemental/fd-reuse/p1-close-eio.log	cceb40fada0413661e458fb5d153c71574f4b9b4e80055af891e51cbd32f0541	20	[fd-reuse] release=2 syscall=ok same-number=yes source=a p1-fault-branch=1
+supplemental/fd-reuse/p1-close-eio.log	cceb40fada0413661e458fb5d153c71574f4b9b4e80055af891e51cbd32f0541	30	[p1] close case=pre-cancel kind=-1 release-eio=preserved attempts=1
+supplemental/fd-reuse/p1-close-eio.log	cceb40fada0413661e458fb5d153c71574f4b9b4e80055af891e51cbd32f0541	35	[fd-reuse] release=3 syscall=ok same-number=yes source=a p1-fault-branch=1
+supplemental/fd-reuse/p1-close-eio.log	cceb40fada0413661e458fb5d153c71574f4b9b4e80055af891e51cbd32f0541	45	[p1] close case=pre-timeout kind=-2 release-eio=preserved attempts=1
+supplemental/fd-reuse/p1-close-eio.log	cceb40fada0413661e458fb5d153c71574f4b9b4e80055af891e51cbd32f0541	46	[fd-reuse] final=1 original-sentinel-inode=1 original-sentinel-data=1 repeated-close=0
+supplemental/fd-reuse/p1-close-eio.log	cceb40fada0413661e458fb5d153c71574f4b9b4e80055af891e51cbd32f0541	47	[fd-reuse] final=2 original-sentinel-inode=1 original-sentinel-data=1 repeated-close=0
+supplemental/fd-reuse/p1-close-eio.log	cceb40fada0413661e458fb5d153c71574f4b9b4e80055af891e51cbd32f0541	48	[fd-reuse] final=3 original-sentinel-inode=1 original-sentinel-data=1 repeated-close=0
+supplemental/fd-reuse/p1-close-eio.log	cceb40fada0413661e458fb5d153c71574f4b9b4e80055af891e51cbd32f0541	49	PASS fd-reuse expected=3 physical=3 failures=0
+supplemental/fd-reuse/p1-close-eio.log	cceb40fada0413661e458fb5d153c71574f4b9b4e80055af891e51cbd32f0541	50	PASS p1-close-eio
+supplemental/fd-reuse/shutdown-final.log	5956c55c4a214dfe42901357c2e631c06abf5cda87154a9fb62f8f11d742e12f	7	[fd-reuse] release=1 syscall=ok same-number=yes source=a p1-fault-branch=0
+supplemental/fd-reuse/shutdown-final.log	5956c55c4a214dfe42901357c2e631c06abf5cda87154a9fb62f8f11d742e12f	9	[fd-reuse] release=2 syscall=ok same-number=yes source=b p1-fault-branch=0
+supplemental/fd-reuse/shutdown-final.log	5956c55c4a214dfe42901357c2e631c06abf5cda87154a9fb62f8f11d742e12f	24	[fd-reuse] release=3 syscall=ok same-number=yes source=a p1-fault-branch=0
+supplemental/fd-reuse/shutdown-final.log	5956c55c4a214dfe42901357c2e631c06abf5cda87154a9fb62f8f11d742e12f	42	[fd-reuse] release=4 syscall=ok same-number=yes source=a p1-fault-branch=0
+supplemental/fd-reuse/shutdown-final.log	5956c55c4a214dfe42901357c2e631c06abf5cda87154a9fb62f8f11d742e12f	68	[fd-reuse] release=5 syscall=ok same-number=yes source=a p1-fault-branch=0
+supplemental/fd-reuse/shutdown-final.log	5956c55c4a214dfe42901357c2e631c06abf5cda87154a9fb62f8f11d742e12f	75	[fd-reuse] final=1 original-sentinel-inode=1 original-sentinel-data=1 repeated-close=0
+supplemental/fd-reuse/shutdown-final.log	5956c55c4a214dfe42901357c2e631c06abf5cda87154a9fb62f8f11d742e12f	76	[fd-reuse] final=2 original-sentinel-inode=1 original-sentinel-data=1 repeated-close=0
+supplemental/fd-reuse/shutdown-final.log	5956c55c4a214dfe42901357c2e631c06abf5cda87154a9fb62f8f11d742e12f	77	[fd-reuse] final=3 original-sentinel-inode=1 original-sentinel-data=1 repeated-close=0
+supplemental/fd-reuse/shutdown-final.log	5956c55c4a214dfe42901357c2e631c06abf5cda87154a9fb62f8f11d742e12f	78	[fd-reuse] final=4 original-sentinel-inode=1 original-sentinel-data=1 repeated-close=0
+supplemental/fd-reuse/shutdown-final.log	5956c55c4a214dfe42901357c2e631c06abf5cda87154a9fb62f8f11d742e12f	79	[fd-reuse] final=5 original-sentinel-inode=1 original-sentinel-data=1 repeated-close=0
+supplemental/fd-reuse/shutdown-final.log	5956c55c4a214dfe42901357c2e631c06abf5cda87154a9fb62f8f11d742e12f	80	PASS fd-reuse expected=5 physical=5 failures=0
+supplemental/fd-reuse/shutdown-final.log	5956c55c4a214dfe42901357c2e631c06abf5cda87154a9fb62f8f11d742e12f	86	PASS shutdown-final

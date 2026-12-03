@@ -38,6 +38,7 @@ class Case:
     decoded: bytes = b"config HTTP\x00\xff"
     error: bytes = b""
     exit: int = 0
+    close_fault: bool = False
 
     def response(self):
         headers = b"HTTP/1.1 207 Multi-Status\r\n"
@@ -66,6 +67,8 @@ def documents(ports, case):
     target_a = None if case.name == "split" else TARGETS["A"]
     if case.name == "invalid-config":
         target_a = "//invalid-target-poison"
+    elif case.name == "invalid-target-grammar":
+        target_a = "/labels[0]/invalid-target-poison"
     return toml("A", origins["A"], target_a), toml("B", origins["B"] + "/", TARGETS["B"])
 
 
@@ -91,6 +94,7 @@ def run(binary, fixture, case, listeners):
         settings = {**os.environ, "LD_PRELOAD": str(fixture), "CONFIG_HTTP_WITNESS_FD": str(witness_fd.fileno()),
                     "CONFIG_HTTP_PORT_A": str(ports["A"]), "CONFIG_HTTP_PORT_B": str(ports["B"]),
                     "CONFIG_HTTP_NO_ROUTE": str(int(case.exit == 2)),
+                    "CONFIG_HTTP_CLOSE_FAULT": str(int(case.close_fault)),
                     "OROS_CONFIG": "environment-poison", "OROS_ORIGIN": "environment-poison",
                     "OROS_TARGET": "/environment-poison"}
         proxy = f"http://environment-poison@{ORIGIN}:{ports['B']}"
@@ -108,6 +112,7 @@ def run(binary, fixture, case, listeners):
             if case.exit == 2:
                 attempts["X"] = 0  # Any preflight TCP connect outside the two peers.
             preload = at_exit = exit_released = sent_fin = False
+            close_faults = 0
             peer_close = None
             peer = None
             request = bytearray()
@@ -149,6 +154,10 @@ def run(binary, fixture, case, listeners):
                                 elif observation == ord("Q"):
                                     require(preload and not at_exit, "invalid ELF exit gate")
                                     at_exit = True
+                                elif observation == ord("E"):
+                                    require(preload and not at_exit and case.close_fault and not close_faults and
+                                            attempts[case.origin] == 1, "unexpected late close fault")
+                                    close_faults += 1
                                 else:
                                     label = chr(observation)
                                     require(preload and not at_exit and label in attempts, "invalid native connect observation")
@@ -206,17 +215,18 @@ def run(binary, fixture, case, listeners):
                     break
                 connection.close()
                 accepts[label] += 1
-        return status, output, accepts, attempts, peer_close, sent_fin
+        return status, output, accepts, attempts, peer_close, sent_fin, close_faults
 
 
 def verify(binary, fixture, case, listeners):
-    status, output, accepts, attempts, peer_close, sent_fin = run(binary, fixture, case, listeners)
+    status, output, accepts, attempts, peer_close, sent_fin, close_faults = run(binary, fixture, case, listeners)
     require(status == case.exit, f"{case.name}: unexpected application OS status {status}")
+    require(close_faults == int(case.close_fault), "late EIO requires exactly one successful real routed close")
     require(not any(secret in lane for secret in POISON for lane in output.values()), "secret reached app output")
     diagnostics = output["stderr"].splitlines()
     sources = f"sources origin={case.origin} target={case.target}".encode()
     if case.exit == 2:
-        expected = ([] if case.name == "invalid-config" else [sources]) + [case.error, b"dials=0"]
+        expected = ([] if case.error == b"error=invalid-config" else [sources]) + [case.error, b"dials=0"]
         require(diagnostics == expected and not output["stdout"], "wrong preflight output or cleanup")
         require(not any(accepts.values()) and not any(attempts.values()), "preflight made a real TCP attempt")
         print(f"case {case.name} {case.error.decode()}")
@@ -225,7 +235,13 @@ def verify(binary, fixture, case, listeners):
         expected = [sources, b"status=207"]
         if case.error:
             expected.append(case.error)
-        expected += [f"bodyBytesRead={len(case.decoded)}".encode(), *CLEANUP, b"dials=1"]
+        # After an exact-length response the transport can return to the client;
+        # a truncated response must discard its own transport during release.
+        cleanup = list(CLEANUP)
+        if case.close_fault:
+            owner = 0 if case.framing == "truncated" else 1
+            cleanup[owner] = b"error=cleanup resource=" + (b"response", b"client")[owner]
+        expected += [f"bodyBytesRead={len(case.decoded)}".encode(), *cleanup, b"dials=1"]
         require(diagnostics == expected, f"{case.name}: wrong status, body progress, or ordered cleanup")
         body = output["stdout"]
         require(body == memoryview(case.decoded)[:CAP], "peer body was not delivered as its exact bounded binary prefix")
@@ -248,12 +264,16 @@ def verify(binary, fixture, case, listeners):
         if case.framing == "large-chunk":
             print(f"case {case.name} peer sent-active-chunk declared={DECLARED_CHUNK} bytes={len(case.decoded)} "
                   "peer-write-open=true")
+        cleanup_name = ",".join(item.split(b"=")[-1].decode() + ("-EIO" if item.startswith(b"error=") else "")
+                                for item in cleanup)
+        if case.close_fault:
+            print(f"case {case.name} native close=1 real=success injected=EIO")
         print(f"case {case.name} response status=207 delivered={len(body)} bodyBytesRead={len(case.decoded)} "
-              f"{terminal} cleanup=response,client,network,streams secrets=redacted")
+              f"{terminal} cleanup={cleanup_name} secrets=redacted")
     print(f"case {case.name} os exit={status}")
 
 
-def main(binary, work):
+def main(binary, work, cleanup_fault_only):
     work.mkdir(mode=0o700)
     tmp = work / "tmp"
     tmp.mkdir(mode=0o700)
@@ -263,24 +283,30 @@ def main(binary, work):
                    env={**os.environ, **dict.fromkeys(("TMPDIR", "TMP", "TEMP"), str(tmp))}, check=True, timeout=TIMEOUT)
     cases = (Case("a-first"), Case("b-first", "B-first", "B", "B"), Case("split", target="B"),
              Case("invalid-config", error=b"error=invalid-config", exit=2),
+             Case("invalid-target-grammar", error=b"error=invalid-config", exit=2),
              Case("https", error=b"error=secure-route-unavailable", exit=2),
              Case("fixed-exact", decoded=BODY[:CAP]), Case("chunked-exact", framing="chunked", decoded=BODY[:CAP]),
              Case("fixed-over", decoded=BODY, error=b"error=body-limit", exit=4),
              Case("chunked-over", framing="chunked", decoded=BODY, error=b"error=body-limit", exit=4),
              Case("chunked-large-declaration", framing="large-chunk", decoded=BODY, error=b"error=body-limit", exit=4),
              Case("truncated", framing="truncated", decoded=PREFIX, error=b"error=UnexpectedEof transferred=0", exit=3))
+    fault_cases = (
+        Case("fixed-over-close-fault", decoded=BODY, error=b"error=body-limit", exit=4, close_fault=True),
+        Case("truncated-close-fault", framing="truncated", decoded=PREFIX,
+             error=b"error=UnexpectedEof transferred=0", exit=3, close_fault=True),
+    )
     # Reuse the same listening origins so only argv's order changes in the
     # paired A-first/B-first runs; both complete TOML documents are identical.
     with ExitStack() as peers:
         listeners = {label: peers.enter_context(socket.create_server((ORIGIN, 0))) for label in ("A", "B")}
         for listener in listeners.values():
             listener.setblocking(False)
-        for case in cases:
+        for case in fault_cases if cleanup_fault_only else cases + fault_cases:
             verify(binary, fixture, case, listeners)
-    print("PASS config-http-interop")
+    print("PASS config-http-cleanup-fault" if cleanup_fault_only else "PASS config-http-interop")
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3:
-        raise SystemExit("usage: config_http_interop.py APP NEW_WORKDIR")
-    main(Path(sys.argv[1]).resolve(strict=True), Path(sys.argv[2]).resolve())
+    if len(sys.argv) not in (3, 4) or (len(sys.argv) == 4 and sys.argv[3] != "--cleanup-fault"):
+        raise SystemExit("usage: config_http_interop.py APP NEW_WORKDIR [--cleanup-fault]")
+    main(Path(sys.argv[1]).resolve(strict=True), Path(sys.argv[2]).resolve(), len(sys.argv) == 4)

@@ -72,6 +72,9 @@ class Http1ChunkedCodecTest {
         expectChunkFailure(Http1ChunkErrorCode.InvalidChunkSize, "8000000000000000\r\n")
         expectChunkFailure(Http1ChunkErrorCode.InvalidChunkExtension, "1;=bad\r\n")
         expectChunkFailure(Http1ChunkErrorCode.InvalidChunkExtension, "1;foo=\"open\r\n")
+        expectChunkFailure(Http1ChunkErrorCode.InvalidChunkExtension, "1;q=\"\\\u{7f}\"\r\n")
+        let escaped = Http1ChunkedDecoder().feed(ByteView("1;q=\"\\\t\"\r\na\r\n0\r\n\r\n"))
+        @Expect(escaped.complete && String.fromUtf8(escaped.data.toArray()) == "a")
         expectChunkFailure(Http1ChunkErrorCode.InvalidChunkTerminator, "1\r\naX")
         expectChunkFailure(Http1ChunkErrorCode.InvalidChunkTerminator, "1\na\r\n")
     }
@@ -182,6 +185,21 @@ class Http1ChunkedCodecTest {
             refused = sameChunkCode(error.code, Http1ChunkErrorCode.TrailerTooLarge)
         }
         @Expect(refused)
+    }
+
+    @TestCase
+    func trailerWireLimitRoundTripsAtTheSameBoundary(): Unit {
+        let trailer = HttpTrailer(headers: HttpHeaders.builder().add("X", "aa").build())
+        let exact = HttpLimits(maxHeaderLineBytes: 7)
+        let encoded = encodeHttp1FinalChunk(trailer: trailer, limits: exact)
+        let decoded = Http1ChunkedDecoder(limits: exact).feed(ByteView(encoded))
+        @Expect(decoded.complete)
+        @Expect(decoded.trailer.getOrThrow().headers.getFirst("x"), Some("aa"))
+        let short = HttpLimits(maxHeaderLineBytes: 6)
+        let refused = try { encodeHttp1FinalChunk(trailer: trailer, limits: short); false }
+            catch (error: Http1ChunkException) { sameChunkCode(error.code, Http1ChunkErrorCode.TrailerTooLarge) }
+        @Expect(refused)
+        expectChunkFailure(Http1ChunkErrorCode.TrailerTooLarge, String.fromUtf8(encoded), limits: short)
     }
 
     @TestCase

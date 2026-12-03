@@ -161,7 +161,7 @@ private func parseTransferEncoding(headers: HttpHeaders): Bool {
             var end = start
             while (end < field.size && field[end] != 0x2C) { end++ }
             let left = trimOwsStart(field, start, end)
-            let right = trimOwsEnd(field, start, end)
+            let right = trimOwsEnd(field, left, end)
             if (left == right) { ambiguousTransferEncoding() }
             codings.add(asciiSliceLower(field, left, right))
             if (end == field.size) { break }

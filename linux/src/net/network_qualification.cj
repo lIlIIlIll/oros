@@ -43,3 +43,4 @@ func noteNetworkHintRead(): Unit {}
 func noteNetworkManagedWait(_: Bool, _: Int64, _: Int64): Unit {}
 func readNetworkHintForQualification(read: () -> Int64): Int64 { read() }
 func noteNetworkShutdownFollower(): Unit {}
+func checkNetworkStorageForQualification(_: String): Unit {}

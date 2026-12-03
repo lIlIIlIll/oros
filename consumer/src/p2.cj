@@ -23,7 +23,7 @@ private func expectNoIOScope(body: () -> Unit): Unit {
     throw IllegalStateException("I/O did not reject an unregistered task")
 }
 
-private func p2ExpectRefusal(op: Operation<Int64>, kind: Int32): Unit {
+private func p2ExpectRefusal(op: Operation<Int64>, kind: IOErrorKind): Unit {
     require(op.isCompleted, "business rejection did not return a completed Operation")
     expectIO(kind, 0, { => op.await(); () })
     expectIO(kind, 0, { => op.await(); () })

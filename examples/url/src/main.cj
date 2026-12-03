@@ -1,7 +1,7 @@
 package oros_url_example
 
 import oros.encoding.percentDecode
-import oros.url.{Url, UrlError, normalize, parse, render, resolve}
+import oros.url.{Url, UrlError, normalize, parse, render, resolve, validatePathAndQuery}
 
 func require(ok: Bool, message: String): Unit {
     if (!ok) { throw IllegalStateException(message) }
@@ -90,10 +90,38 @@ func rejections(): Unit {
     expectUrlError({ => parse("http://example.test:8a/x"); () }, "non-decimal port")
     expectUrlError({ => parse("http://[::1/x"); () }, "unterminated IPv6 literal")
     expectUrlError({ => parse("http://[::1]x/y"); () }, "text after an IPv6 literal")
-    /* A scheme requires a leading ALPHA; '1abc:' is a path, not a scheme. */
-    let numeric = parse("1abc:def")
-    require(numeric.scheme.isNone(), "a digit-leading scheme was accepted")
+    /* A colon in the first path segment needs a scheme or an explicit prefix. */
+    expectUrlError({ => parse("1abc:def"); () }, "digit-leading scheme or path-noscheme colon")
+    require(parse("./1abc:def").scheme.isNone(), "a colon after a slash is allowed in a relative path")
     println("[url] rejections=4 numeric-scheme-refused")
+}
+
+func referenceSyntaxAndSpelling(): Unit {
+    let invalid: Array<(String, Int64)> = [
+        ("/a b", 2), ("/a%", 2), ("/a%Y0", 3), ("/?p=[a]", 4), ("/#f#g", 3),
+        ("//a@b@c/", 5), ("//h]", 3), ("//[garbage]/", 3), ("//[]/", 3),
+        ("//[192.0.2.1]/", 3)
+    ]
+    for ((value, offset) in invalid) {
+        var actual: Int64 = -1
+        try { parse(value) }
+        catch (error: UrlError) { actual = error.position }
+        require(actual == offset, "malformed URI reference must point at byte ${offset}: ${value}")
+    }
+    for (value in ["g:root/a:b", "//name%2Fname:/p?#", "http://example.test:0080/p",
+        "//[2001:db8::1]/a:b?x=/y?z#f", "//[::ffff:192.0.2.1]/", "//[vA.future:part]/"]) {
+        require(render(parse(value)) == value, "validation must not rewrite a legal spelling: ${value}")
+    }
+    require(parse("http://example.test:0080").port == Some(80), "the numeric port is still usable")
+    require(render(resolve(parse("http://example.test:0080/a"), parse("b"))) == "http://example.test:0080/b",
+        "resolution inherits the spelled port")
+    require(render(normalize(parse("HTTP://Example.TEST:0080/a"))) == "http://example.test:0080/a",
+        "syntax normalization does not apply port policy")
+    validatePathAndQuery("//looks-like-authority/path?x=/y?z")
+    var badTarget: Int64 = -1
+    try { validatePathAndQuery("//path?x=[bad]") }
+    catch (error: UrlError) { badTarget = error.position }
+    require(badTarget == 9, "path/query validator must not reroot or accept query brackets")
 }
 
 /*
@@ -203,6 +231,7 @@ func normalizationMatrix(): Unit {
         ("http://[FE80::1]/x", "http://[FE80::1]/x"),
         ("file:///tmp/%2e%2e/x", "file:///x"),
         ("a/./b/../c", "a/./b/../c"),
+        ("scheme:a/./b", "scheme:a/b"),
         ("", ""),
         ("?q=%41", "?q=A"),
         ("#%2f", "#%2F"),
@@ -325,6 +354,9 @@ func canonicalTextIsStable(): Unit {
     require(sameStorage(fixed.fragment.getOrThrow(), stable.fragment.getOrThrow()),
         "a canonical fragment was rebuilt")
     require(sameStorage(fixed.host.getOrThrow(), stable.host.getOrThrow()), "a canonical host was rebuilt")
+    let escapedHost = parse("http://name%2Fname/")
+    require(sameStorage(normalize(escapedHost).host.getOrThrow(), escapedHost.host.getOrThrow()),
+        "upper-case hex in a canonical host does not require rebuilding it")
     require(sameStorage(fixed.scheme.getOrThrow(), stable.scheme.getOrThrow()), "a canonical scheme was rebuilt")
     /* A component that does change must not report the old storage. Both
      * values are alive at once, so the comparison cannot see a reused address. */
@@ -342,6 +374,7 @@ main(): Int64 {
     emptyVersusAbsent()
     emptyAuthorityVersusAbsent()
     rejections()
+    referenceSyntaxAndSpelling()
     decodingIsExplicit()
     resolutionMatrix()
     resolutionEdges()

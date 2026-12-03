@@ -135,11 +135,8 @@ public func writeAllDirect(to: DirectWriter, source: ByteView,
 /* ---- readToEnd ---- */
 
 func readToEndRequestSize(call: CompositeCall, accumulated: Int64, remaining: Int64, chunkSize: Int64): Int64 {
-    if (remaining >= chunkSize) { return chunkSize }
-    let room = Int64.Max - accumulated
-    // The limit probe is permitted only if its byte can be counted.
-    if (remaining < room) { return remaining + 1 }
-    if (room != 0) { return room }
+    let want = boundedReadToEndSize(accumulated, remaining, chunkSize)
+    if (want != 0) { return want }
     throw call.failure(IOException(IOErrorKind.LimitExceeded, "Source exceeds the requested limit",
         transferred: accumulated), accumulated)
 }
@@ -208,7 +205,8 @@ func copyFailureOf(call: CompositeCall, error: IOException, readBytes: Int64, wr
 }
 
 /* A stop seen by the tool itself: nothing is read-and-unwritten at that point. */
-func copyStopOf(call: CompositeCall, kind: Int32, written: Int64): CopyException {
+func copyStopOf(call: CompositeCall, code: Int32, written: Int64): CopyException {
+    let kind = IOErrorKind.fromStatusCode(code)
     call.failure(IOException(kind, written), written)
     CopyException(kind, "Copy stopped", readBytes: written, writtenBytes: written,
         pending: ByteView(Array<Byte>()))
@@ -258,7 +256,7 @@ func runToolCopy(call: CompositeCall, buffer: Array<Byte>, callerOwned: Bool,
         while (offset < count) {
             let stopped = call.stopKind()
             if (stopped != 0) {
-                throw copyFailureOf(call, IOException(stopped, 0), written + count, written + offset,
+                throw copyFailureOf(call, IOException(IOErrorKind.fromStatusCode(stopped), 0), written + count, written + offset,
                     copyPendingView(buffer, offset, count, callerOwned))
             }
             let accepted = try {

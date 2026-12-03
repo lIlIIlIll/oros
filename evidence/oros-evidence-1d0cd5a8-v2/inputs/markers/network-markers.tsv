@@ -1,0 +1,318 @@
+id	evidence	review_note
+P3-HTTP-A-DECLARED-LENGTH-ABOVE-THE-BODY-LIMIT-IS-REJECTED-BEFORE-ANY-READ-1	daily/core-tests.log:case=aDeclaredLengthAboveTheBodyLimitIsRejectedBeforeAnyRead	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-A-DECLARED-LENGTH-ABOVE-THE-BODY-LIMIT-IS-REJECTED-BEFORE-ANY-READ-2	daily/core-tests.log:case=aDeclaredLengthAboveTheBodyLimitIsRejectedBeforeAnyRead	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-CLOSE-DELIMITED-BODY-STOPS-AT-THE-CONFIGURED-LIMIT-WITHOUT-DELIVERING-EXCESS-1	daily/core-tests.log:case=closeDelimitedBodyStopsAtTheConfiguredLimitWithoutDeliveringExcess	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-CLOSE-DELIMITED-BODY-STOPS-AT-THE-CONFIGURED-LIMIT-WITHOUT-DELIVERING-EXCESS-2	daily/core-tests.log:case=closeDelimitedBodyStopsAtTheConfiguredLimitWithoutDeliveringExcess	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-EMPTY-AND-ZERO-LENGTH-BODIES-ARE-COMPLETE-WITHOUT-READING	daily/core-tests.log:case=emptyAndZeroLengthBodiesAreCompleteWithoutReading	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-CONTENT-LENGTH-DELIVERS-PREFETCHED-AND-LEAVES-THE-NEXT-MESSAGE-UNREAD	daily/core-tests.log:case=contentLengthDeliversPrefetchedAndLeavesTheNextMessageUnread	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-CONTENT-LENGTH-CAPS-REQUESTS-AND-KEEPS-PIPELINED-BYTES-OUT-OF-THE-BODY	daily/core-tests.log:case=contentLengthCapsRequestsAndKeepsPipelinedBytesOutOfTheBody	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-ZERO-SIZED-READ-IS-NO-WORK-AND-DOES-NOT-CONSUME-BODY-BYTES	daily/core-tests.log:case=zeroSizedReadIsNoWorkAndDoesNotConsumeBodyBytes	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-A-REAL-EOF-BEFORE-CONTENT-LENGTH-IS-UNEXPECTED-EOF-AND-NOT-REUSABLE	daily/core-tests.log:case=aRealEofBeforeContentLengthIsUnexpectedEofAndNotReusable	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-CLOSE-DELIMITED-BODY-MUST-BE-CONSUMED-TO-EOF-AND-IS-NEVER-REUSABLE	daily/core-tests.log:case=closeDelimitedBodyMustBeConsumedToEofAndIsNeverReusable	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-CHUNKED-BODY-DELIVERS-PAYLOAD-ONLY-AND-PRESERVES-THE-NEXT-MESSAGE	daily/core-tests.log:case=chunkedBodyDeliversPayloadOnlyAndPreservesTheNextMessage	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-CHUNKED-BODY-STREAMS-FROM-THE-SOURCE-WHEN-NOTHING-WAS-PREFETCHED	daily/core-tests.log:case=chunkedBodyStreamsFromTheSourceWhenNothingWasPrefetched	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-A-SMALL-DESTINATION-NEVER-DROPS-PAYLOAD-FROM-ONE-DECODED-BATCH	daily/core-tests.log:case=aSmallDestinationNeverDropsPayloadFromOneDecodedBatch	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-CHUNKED-EOF-BEFORE-THE-FINAL-CHUNK-IS-UNEXPECTED-EOF-AND-NOT-REUSABLE	daily/core-tests.log:case=chunkedEofBeforeTheFinalChunkIsUnexpectedEofAndNotReusable	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-CHUNKED-FRAMING-ERROR-IS-REPORTED-AND-THE-STREAM-STOPS	daily/core-tests.log:case=chunkedFramingErrorIsReportedAndTheStreamStops	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-PIPE-CANCELLATION-WINS-OVER-BUFFERED-BYTES-AND-LOSES-NOTHING	daily/core-tests.log:case=pipeCancellationWinsOverBufferedBytesAndLosesNothing	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-PIPE-EOF-BEFORE-CONTENT-LENGTH-IS-DETECTED-WITHOUT-CLOSING-THE-PIPE	daily/core-tests.log:case=pipeEofBeforeContentLengthIsDetectedWithoutClosingThePipe	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-A-FOREIGN-CLOCK-DEADLINE-IS-AN-ARGUMENT-ERROR-BEFORE-DELIVERY	daily/core-tests.log:case=aForeignClockDeadlineIsAnArgumentErrorBeforeDelivery	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-FAULTY-LOWER-READ-KEEPS-VERIFIED-PROGRESS-AND-THE-ORIGINAL-ERROR	daily/core-tests.log:case=faultyLowerReadKeepsVerifiedProgressAndTheOriginalError	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-FAULTY-CHUNKED-READ-COUNTS-DECODED-PAYLOAD-AND-KEEPS-THE-CAUSE	daily/core-tests.log:case=faultyChunkedReadCountsDecodedPayloadAndKeepsTheCause	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-TUNNEL-FRAMING-IS-REJECTED-WITHOUT-CONSUMING-DATA	daily/core-tests.log:case=tunnelFramingIsRejectedWithoutConsumingData	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-CLOSE-DELIMITED-PROBE-NEVER-REPORTS-ITS-SCRATCH-BYTE-AS-PAYLOAD	daily/core-tests.log:case=closeDelimitedProbeNeverReportsItsScratchByteAsPayload	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-VALIDATE-COMPLETE-REJECTS-AN-UNFINISHED-BODY-AND-STAYS-FAILED	daily/core-tests.log:case=validateCompleteRejectsAnUnfinishedBodyAndStaysFailed	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-DECODER-STREAMS-DATA-EXTENSIONS-TRAILERS-AND-REMAINDER	daily/core-tests.log:case=decoderStreamsDataExtensionsTrailersAndRemainder	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-DECODER-HANDLES-EVERY-BOUNDARY-ONE-BYTE-AT-ATIME	daily/core-tests.log:case=decoderHandlesEveryBoundaryOneByteAtATime	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-ENCODER-PRODUCES-CANONICAL-CHUNKS-AND-BOUNDED-TRAILERS	daily/core-tests.log:case=encoderProducesCanonicalChunksAndBoundedTrailers	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-REJECTS-INVALID-SIZE-EXTENSION-AND-TERMINATORS-1	daily/core-tests.log:case=rejectsInvalidSizeExtensionAndTerminators	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-REJECTS-INVALID-SIZE-EXTENSION-AND-TERMINATORS-2	daily/core-tests.log:case=rejectsInvalidSizeExtensionAndTerminators	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-REJECTS-INVALID-SIZE-EXTENSION-AND-TERMINATORS-3	daily/core-tests.log:case=rejectsInvalidSizeExtensionAndTerminators	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-ENFORCES-BODY-CHUNK-LINE-AND-TRAILER-BOUNDS-1	daily/core-tests.log:case=enforcesBodyChunkLineAndTrailerBounds	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-ENFORCES-BODY-CHUNK-LINE-AND-TRAILER-BOUNDS-2	daily/core-tests.log:case=enforcesBodyChunkLineAndTrailerBounds	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-ENFORCES-BODY-CHUNK-LINE-AND-TRAILER-BOUNDS-3	daily/core-tests.log:case=enforcesBodyChunkLineAndTrailerBounds	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-STREAMING-RESPONSE-KEEPS-EACH-CHUNK-BOUNDED-WITHOUT-ALIFETIME-CEILING	daily/core-tests.log:case=streamingResponseKeepsEachChunkBoundedWithoutALifetimeCeiling	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-REJECTS-FORBIDDEN-OR-FOLDED-TRAILERS	daily/core-tests.log:case=rejectsForbiddenOrFoldedTrailers	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-EOF-AND-POST-COMPLETION-USE-FAIL-CLOSED-STATES	daily/core-tests.log:case=eofAndPostCompletionUseFailClosedStates	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-A-FRAMING-ERROR-CANNOT-BE-FOLLOWED-BY-AREPLACEMENT-MESSAGE	daily/core-tests.log:case=aFramingErrorCannotBeFollowedByAReplacementMessage	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-EMPTY-TRAILERS-STILL-REQUIRE-TWO-FRAMING-BYTES	daily/core-tests.log:case=emptyTrailersStillRequireTwoFramingBytes	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-TRAILER-WIRE-LIMIT-ROUND-TRIPS-AT-THE-SAME-BOUNDARY	daily/core-tests.log:case=trailerWireLimitRoundTripsAtTheSameBoundary	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-DECODE-BATCHES-OWN-DATA-AND-REMAINING-BYTES	daily/core-tests.log:case=decodeBatchesOwnDataAndRemainingBytes	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-REQUEST-PARSES-INCREMENTALLY-AND-RETURNS-BODY-REMAINDER	daily/core-tests.log:case=requestParsesIncrementallyAndReturnsBodyRemainder	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-ONE-FEED-RETAINS-PIPELINED-BYTES-AFTER-THE-HEAD	daily/core-tests.log:case=oneFeedRetainsPipelinedBytesAfterTheHead	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-REMAINDER-OWNS-ITS-BYTES	daily/core-tests.log:case=remainderOwnsItsBytes	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-RESPONSE-PARSES-STATUS-REASON-HEADERS-AND-FRAMING	daily/core-tests.log:case=responseParsesStatusReasonHeadersAndFraming	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-ACCEPTS-ORIGIN-ABSOLUTE-AUTHORITY-AND-ASTERISK-FORMS-ONLY-WHERE-VALID	daily/core-tests.log:case=acceptsOriginAbsoluteAuthorityAndAsteriskFormsOnlyWhereValid	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-REJECTS-BARE-LF-OBS-FOLD-AND-INVALID-HEADER-SYNTAX-1	daily/core-tests.log:case=rejectsBareLfObsFoldAndInvalidHeaderSyntax	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-REJECTS-BARE-LF-OBS-FOLD-AND-INVALID-HEADER-SYNTAX-2	daily/core-tests.log:case=rejectsBareLfObsFoldAndInvalidHeaderSyntax	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-REQUIRES-ONE-VALID-HOST-AND-MATCHING-ABSOLUTE-AUTHORITY-1	daily/core-tests.log:case=requiresOneValidHostAndMatchingAbsoluteAuthority	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-REQUIRES-ONE-VALID-HOST-AND-MATCHING-ABSOLUTE-AUTHORITY-2	daily/core-tests.log:case=requiresOneValidHostAndMatchingAbsoluteAuthority	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-REJECTS-INVALID-TARGET-VERSION-AND-BOUND-VIOLATIONS-1	daily/core-tests.log:case=rejectsInvalidTargetVersionAndBoundViolations	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-REJECTS-INVALID-TARGET-VERSION-AND-BOUND-VIOLATIONS-2	daily/core-tests.log:case=rejectsInvalidTargetVersionAndBoundViolations	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-COMPLETED-PARSER-CANNOT-BE-REUSED	daily/core-tests.log:case=completedParserCannotBeReused	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-REQUEST-USES-ONE-SHARED-EMPTY-LENGTH-OR-CHUNKED-DECISION	daily/core-tests.log:case=requestUsesOneSharedEmptyLengthOrChunkedDecision	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-IDENTICAL-CONTENT-LENGTHS-ARE-ACCEPTED-ACROSS-FIELDS-AND-LISTS	daily/core-tests.log:case=identicalContentLengthsAreAcceptedAcrossFieldsAndLists	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-CONFLICTING-OR-INVALID-CONTENT-LENGTHS-ARE-REJECTED	daily/core-tests.log:case=conflictingOrInvalidContentLengthsAreRejected	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-CONTENT-LENGTH-AND-TRANSFER-ENCODING-NEVER-COEXIST	daily/core-tests.log:case=contentLengthAndTransferEncodingNeverCoexist	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-AMBIGUOUS-TRANSFER-ENCODING-IS-REJECTED	daily/core-tests.log:case=ambiguousTransferEncodingIsRejected	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-RESPONSE-HANDLES-HEAD-STATUSES-CONNECT-AND-CLOSE-DELIMITING	daily/core-tests.log:case=responseHandlesHeadStatusesConnectAndCloseDelimiting	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-BODYLESS-AND-SUCCESSFUL-CONNECT-RESPONSES-REJECT-FRAMING-FIELDS	daily/core-tests.log:case=bodylessAndSuccessfulConnectResponsesRejectFramingFields	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-BUILDER-ENFORCES-CONFIGURED-HEADER-BOUNDS-WITHOUT-LOSING-ACCEPTED-FIELDS	daily/core-tests.log:case=builderEnforcesConfiguredHeaderBoundsWithoutLosingAcceptedFields	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-TRAILERS-EXCLUDE-FRAMING-AND-HEADERS-OWN-THEIR-ENTRIES	daily/core-tests.log:case=trailersExcludeFramingAndHeadersOwnTheirEntries	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-URL-COMPONENTS-BECOME-AN-EXPLICIT-ORIGIN-ROUTE	daily/core-tests.log:case=urlComponentsBecomeAnExplicitOriginRoute	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-AMBIGUOUS-ORIGINS-ARE-REJECTED	daily/core-tests.log:case=ambiguousOriginsAreRejected	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-ORIGIN-COMPARISON-AND-RETARGETING-STAY-ON-THE-SAME-ORIGIN	daily/core-tests.log:case=originComparisonAndRetargetingStayOnTheSameOrigin	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-TWO-SEQUENTIAL-RESPONSES-REUSE-ONE-CONNECTION-AND-PIPELINED-BYTES-SURVIVE	daily/core-tests.log:case=twoSequentialResponsesReuseOneConnectionAndPipelinedBytesSurvive	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-CHUNKED-RESPONSE-DELIVERS-PAYLOAD-ONLY-AND-KEEPS-THE-NEXT-RESPONSE	daily/core-tests.log:case=chunkedResponseDeliversPayloadOnlyAndKeepsTheNextResponse	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-TRUNCATED-CONTENT-LENGTH-DISCARDS-AND-NEVER-REUSES-THE-CONNECTION	daily/core-tests.log:case=truncatedContentLengthDiscardsAndNeverReusesTheConnection	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-A-SECOND-REQUEST-CANNOT-START-BEFORE-THE-RESPONSE-IS-RELEASED	daily/core-tests.log:case=aSecondRequestCannotStartBeforeTheResponseIsReleased	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-PARTIAL-WRITES-ARE-COMPLETED-WITHOUT-LOSING-OR-REORDERING-BYTES	daily/core-tests.log:case=partialWritesAreCompletedWithoutLosingOrReorderingBytes	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-A-WRITER-THAT-ACCEPTS-NOTHING-IS-WRITE-ZERO-AND-ENDS-THE-CONNECTION	daily/core-tests.log:case=aWriterThatAcceptsNothingIsWriteZeroAndEndsTheConnection	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-ABSOLUTE-BUDGET-STOPS-EVERY-MESSAGE-BEFORE-ANY-WRITE	daily/core-tests.log:case=absoluteBudgetStopsEveryMessageBeforeAnyWrite	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-ASSEMBLY-OWNED-FIELDS-AND-SPENT-BODIES-ARE-REFUSED-BEFORE-ANY-WRITE-1	daily/core-tests.log:case=assemblyOwnedFieldsAndSpentBodiesAreRefusedBeforeAnyWrite	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-ASSEMBLY-OWNED-FIELDS-AND-SPENT-BODIES-ARE-REFUSED-BEFORE-ANY-WRITE-2	daily/core-tests.log:case=assemblyOwnedFieldsAndSpentBodiesAreRefusedBeforeAnyWrite	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-CLIENT-REREADS-THE-SCHEME-AND-REFUSES-HTTPS-BEFORE-ANY-DIAL	daily/core-tests.log:case=clientRereadsTheSchemeAndRefusesHttpsBeforeAnyDial	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-TWO-PIPELINED-REQUESTS-ARE-ANSWERED-ON-ONE-CONNECTION	daily/core-tests.log:case=twoPipelinedRequestsAreAnsweredOnOneConnection	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-AN-UNCONSUMED-REQUEST-BODY-FORCES-CLOSE-AND-NEVER-REUSE	daily/core-tests.log:case=anUnconsumedRequestBodyForcesCloseAndNeverReuse	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-A-RESPONSE-BODY-SHORTER-THAN-ITS-DECLARED-LENGTH-IS-TRUNCATED-AND-ABORTS	daily/core-tests.log:case=aResponseBodyShorterThanItsDeclaredLengthIsTruncatedAndAborts	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-A-BORROWED-DUPLEX-IS-NEVER-TERMINATED-BY-HTTP	daily/core-tests.log:case=aBorrowedDuplexIsNeverTerminatedByHttp	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-A-TRUNCATED-REQUEST-HEAD-LEAVES-THE-CONNECTION-UNUSABLE	daily/core-tests.log:case=aTruncatedRequestHeadLeavesTheConnectionUnusable	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-HALF-CLOSE-IS-OFFERED-ONLY-BY-AWRITER-THAT-IMPLEMENTS-IT	daily/core-tests.log:case=halfCloseIsOfferedOnlyByAWriterThatImplementsIt	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-REUSE-SENDS-EACH-MESSAGE-OWN-TARGET-AND-KEEPS-ONE-ASSEMBLY	daily/core-tests.log:case=reuseSendsEachMessageOwnTargetAndKeepsOneAssembly	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-STOPPED-FOREIGN-AND-REFUSED-REQUESTS-ADD-NO-DIAL-AND-LEAVE-THE-POOL-ALONE	daily/core-tests.log:case=stoppedForeignAndRefusedRequestsAddNoDialAndLeaveThePoolAlone	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-A-REFUSED-REQUEST-WITH-ASPENT-BODY-KEEPS-THE-POOLED-CONNECTION	daily/core-tests.log:case=aRefusedRequestWithASpentBodyKeepsThePooledConnection	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-AN-OVERLAPPING-REQUEST-KEEPS-THE-UNRELEASED-RESPONSE-USABLE	daily/core-tests.log:case=anOverlappingRequestKeepsTheUnreleasedResponseUsable	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-AN-OVERLAP-FOR-ANOTHER-ORIGIN-DIALS-NOTHING	daily/core-tests.log:case=anOverlapForAnotherOriginDialsNothing	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-A-FAILED-REPLACEMENT-KEEPS-THE-HEALTHY-POOLED-CONNECTION	daily/core-tests.log:case=aFailedReplacementKeepsTheHealthyPooledConnection	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-RELEASE-REJECTS-AFOREIGN-DEADLINE-AND-KEEPS-THE-MESSAGE-UNDECIDED	daily/core-tests.log:case=releaseRejectsAForeignDeadlineAndKeepsTheMessageUndecided	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-A-STOPPED-RELEASE-DISCARDS-THE-CONNECTION-INSTEAD-OF-POOLING-IT	daily/core-tests.log:case=aStoppedReleaseDiscardsTheConnectionInsteadOfPoolingIt	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-A-HEAD-WRITE-FAILURE-REPORTS-ZERO-PAYLOAD-AND-KEEPS-THE-CAUSE	daily/core-tests.log:case=aHeadWriteFailureReportsZeroPayloadAndKeepsTheCause	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-A-REJECTED-RESPONSE-DOES-NOT-CONSUME-THE-PENDING-REQUEST	daily/core-tests.log:case=aRejectedResponseDoesNotConsumeThePendingRequest	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-A-FAILED-RESPONSE-TERMINATES-THE-OWNED-DUPLEX-EXACTLY-ONCE	daily/core-tests.log:case=aFailedResponseTerminatesTheOwnedDuplexExactlyOnce	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-THE-MESSAGE-DEADLINE-IS-ENFORCED-ON-THE-STREAMING-BODY	daily/core-tests.log:case=theMessageDeadlineIsEnforcedOnTheStreamingBody	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-A-REAL-DUPLEX-STREAM-BECOMES-AN-HTTP-DUPLEX-WITHOUT-ADOWNCAST	daily/core-tests.log:case=aRealDuplexStreamBecomesAnHttpDuplexWithoutADowncast	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-A-ONE-WAY-STREAM-IS-REFUSED-AND-TERMINATED	daily/core-tests.log:case=aOneWayStreamIsRefusedAndTerminated	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-URL-REJECTIONS-BECOME-INVALID-ORIGIN-WITH-THE-ORIGINAL-DIAGNOSTIC	daily/core-tests.log:case=urlRejectionsBecomeInvalidOriginWithTheOriginalDiagnostic	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-PURE-INVALID-REQUESTS-ARE-REFUSED-BEFORE-THE-POOL-IS-TOUCHED	daily/core-tests.log:case=pureInvalidRequestsAreRefusedBeforeThePoolIsTouched	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-A-SPENT-BODY-IS-REFUSED-BEFORE-ANY-DIAL-COULD-MASK-IT	daily/core-tests.log:case=aSpentBodyIsRefusedBeforeAnyDialCouldMaskIt	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-A-FAILED-DIAL-DOES-NOT-CONSUME-AVALID-ONE-SHOT-BODY	daily/core-tests.log:case=aFailedDialDoesNotConsumeAValidOneShotBody	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-RELEASING-ACOMPLETE-RESPONSE-AFTER-CLOSE-IS-DISCARDED	daily/core-tests.log:case=releasingACompleteResponseAfterCloseIsDiscarded	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-A-REPEATED-RELEASE-STILL-REPORTS-ITS-OWN-STATE	daily/core-tests.log:case=aRepeatedReleaseStillReportsItsOwnState	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-READ-SIZE-VALIDATION-AND-ALLOCATION-CANNOT-LEAK-AN-ASSEMBLED-DUPLEX	daily/core-tests.log:case=readSizeValidationAndAllocationCannotLeakAnAssembledDuplex	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-FOREIGN-CLOSE-CLIENT	daily/core-tests.log:case=foreignCloseLeavesTheLiveBodyAnswerableOnBothFacadesAndOwnershipModes	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-FOREIGN-CLOSE-SERVER	daily/core-tests.log:case=foreignCloseLeavesTheLiveBodyAnswerableOnBothFacadesAndOwnershipModes	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-AN-OWNED-TERMINAL-ERROR-IS-NOT-SWALLOWED-OR-REPLACED	daily/core-tests.log:case=anOwnedTerminalErrorIsNotSwallowedOrReplaced	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-FRAMING-AND-UNDELIVERED-SCRATCH-NEVER-INCREASE-OUTBOUND-PAYLOAD-PROGRESS	daily/core-tests.log:case=framingAndUndeliveredScratchNeverIncreaseOutboundPayloadProgress	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-PARTIALLY-DELIVERED-CHUNK-REQUIRES-DISCARD-EVEN-AFTER-DECODER-SAW-THE-TERMINATOR	daily/core-tests.log:case=partiallyDeliveredChunkRequiresDiscardEvenAfterDecoderSawTheTerminator	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-ORDINARY-BODY-OPENERS-CANNOT-START-ASECOND-EXCHANGE-ON-THEIR-CONNECTION	daily/core-tests.log:case=ordinaryBodyOpenersCannotStartASecondExchangeOnTheirConnection	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-CLOSING-ABORROWED-REQUEST-WAITS-FOR-ONLY-ITS-OWN-DIRECT-READ	daily/core-tests.log:case=closingABorrowedRequestWaitsForOnlyItsOwnDirectRead	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-OUTER-HEADERS-AND-PAYLOAD-WRITES-CANNOT-OUTLIVE-BORROWED-CLOSE	daily/core-tests.log:case=outerHeadersAndPayloadWritesCannotOutliveBorrowedClose	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-A-RESPONSE-OPENER-READING-THE-REQUEST-MUST-RECEIVE-BOTH-STOPS-BEFORE-JOIN	daily/core-tests.log:case=aResponseOpenerReadingTheRequestMustReceiveBothStopsBeforeJoin	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-INHERITED-CLOSED-PRECEDES-PREFETCH-DIAL-AND-REUSE-WITHOUT-CANCELLING-PUBLIC-TOKEN	daily/core-tests.log:case=inheritedClosedPrecedesPrefetchDialAndReuseWithoutCancellingPublicToken	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-A-SECOND-CLOCK-SAMPLE-FAILURE-SETTLES-THE-RELEASED-MESSAGE-FOR-EITHER-OWNERSHIP	daily/core-tests.log:case=aSecondClockSampleFailureSettlesTheReleasedMessageForEitherOwnership	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-INFORMATIONAL-MESSAGES-DO-NOT-TAKE-OR-FINISH-THE-REQUEST-1	daily/core-tests.log:case=informationalMessagesDoNotTakeOrFinishTheRequest	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-INFORMATIONAL-MESSAGES-DO-NOT-TAKE-OR-FINISH-THE-REQUEST-2	daily/core-tests.log:case=informationalMessagesDoNotTakeOrFinishTheRequest	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-DECODES-COMPRESSED-TARGETS-BINARY-TXT-SOA-AND-UNKNOWN-DATA-1	daily/core-tests.log:case=decodesCompressedTargetsBinaryTxtSoaAndUnknownData	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-DECODES-COMPRESSED-TARGETS-BINARY-TXT-SOA-AND-UNKNOWN-DATA-2	daily/core-tests.log:case=decodesCompressedTargetsBinaryTxtSoaAndUnknownData	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-RECORD-ORDER-MAKES-ANSWER-AUTHORITY-AND-ADDITIONAL-BOUNDARIES-EXPLICIT	daily/core-tests.log:case=recordOrderMakesAnswerAuthorityAndAdditionalBoundariesExplicit	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-SUMMARIES-AND-RECORDS-OWN-PARSER-AND-CONSTRUCTOR-INPUTS	daily/core-tests.log:case=summariesAndRecordsOwnParserAndConstructorInputs	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-PUBLIC-SUMMARY-REJECTS-COUNTS-BEYOND-WIRE-AND-COMBINED-RECORD-BOUNDS	daily/core-tests.log:case=publicSummaryRejectsCountsBeyondWireAndCombinedRecordBounds	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-PARSER-PRESERVES-QUESTION-IDENTITY-AND-REJECTS-INCOMPLETE-RECORDS	daily/core-tests.log:case=parserPreservesQuestionIdentityAndRejectsIncompleteRecords	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-ASCII-NAME-PROFILE-REJECTS-AMBIGUOUS-LABELS	daily/core-tests.log:case=asciiNameProfileRejectsAmbiguousLabels	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-COMPRESSION-LOOPS-FORWARD-POINTERS-AND-OUT-OF-RANGE-POINTERS-ARE-REJECTED	daily/core-tests.log:case=compressionLoopsForwardPointersAndOutOfRangePointersAreRejected	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-EXPANDED-NAME-AND-SECTION-COUNTS-RESPECT-CONFIGURED-BOUNDS	daily/core-tests.log:case=expandedNameAndSectionCountsRespectConfiguredBounds	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-COMPLETE-PARSER-REJECTS-TRAILING-AND-TRUNCATED-SECTION-BYTES	daily/core-tests.log:case=completeParserRejectsTrailingAndTruncatedSectionBytes	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-TYPED-RDATA-LENGTHS-AND-TXT-SEGMENTS-ARE-EXACT	daily/core-tests.log:case=typedRdataLengthsAndTxtSegmentsAreExact	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-COMPRESSED-RDATA-NAMES-CANNOT-CONSUME-NEIGHBORING-RECORD-BYTES	daily/core-tests.log:case=compressedRdataNamesCannotConsumeNeighboringRecordBytes	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-SRV-TARGET-COMPRESSION-IS-REJECTED-EVEN-WHEN-POINTER-IS-IN-BOUNDS	daily/core-tests.log:case=srvTargetCompressionIsRejectedEvenWhenPointerIsInBounds	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-SUMMARY-CONSTRUCTOR-REJECTS-SECTION-METADATA-THAT-COULD-BLUR-BOUNDARIES	daily/core-tests.log:case=summaryConstructorRejectsSectionMetadataThatCouldBlurBoundaries	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-ADDITIONAL-OWNER-MAY-REFERENCE-AUTHORITY-NAMESERVER-TARGET	daily/core-tests.log:case=additionalOwnerMayReferenceAuthorityNameserverTarget	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-ADDITIONAL-OWNER-MAY-REFERENCE-SECOND-LEGACY-MAILBOX-NAME	daily/core-tests.log:case=additionalOwnerMayReferenceSecondLegacyMailboxName	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-ENCODED-QUERIES-ROUND-TRIP-THROUGH-THE-PARSER	daily/core-tests.log:case=encodedQueriesRoundTripThroughTheParser	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-ENVELOPE-PARSER-ACCEPTS-TRUNCATED-RESPONSES-AND-REQUIRES-QR	daily/core-tests.log:case=envelopeParserAcceptsTruncatedResponsesAndRequiresQr	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-WIRE-MUTATIONS-REJECT-MALFORMED-MESSAGES-OR-RETAIN-OWNED-SECTIONS	daily/core-tests.log:case=wireMutationsRejectMalformedMessagesOrRetainOwnedSections	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-URL-COMPONENTS	packaging-a/url.log:contains=components rows=11;packaging-a/combined-url.log:contains=components rows=11	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-URL-RENDER	packaging-a/url.log:contains=components rows=11;packaging-a/combined-url.log:contains=components rows=11	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-URL-QUERY-FRAGMENT	packaging-a/url.log:contains=empty-vs-absent distinguished;packaging-a/combined-url.log:contains=empty-vs-absent distinguished	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-URL-EMPTY-AUTHORITY	packaging-a/url.log:contains=empty-authority rows=2;packaging-a/combined-url.log:contains=empty-authority rows=2	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-URL-PORT-RANGE	packaging-a/url.log:contains=rejections=4;packaging-a/combined-url.log:contains=rejections=4	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-URL-LITERAL	packaging-a/url.log:contains=rejections=4;packaging-a/combined-url.log:contains=rejections=4	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-URL-SCHEME	packaging-a/url.log:contains=numeric-scheme-refused;packaging-a/combined-url.log:contains=numeric-scheme-refused	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-URL-COMPONENT-GRAMMAR	packaging-a/url.log:contains=decode explicit path=;packaging-a/combined-url.log:contains=decode explicit path=	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-URL-IP-LITERAL-GRAMMAR	packaging-a/url.log:contains=decode explicit path=;packaging-a/combined-url.log:contains=decode explicit path=	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-URL-PORT-SPELLING	packaging-a/url.log:contains=decode explicit path=;packaging-a/combined-url.log:contains=decode explicit path=	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-URL-PATH-QUERY-GRAMMAR	packaging-a/url.log:contains=decode explicit path=;packaging-a/combined-url.log:contains=decode explicit path=	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-URL-DECODE	packaging-a/url.log:contains=decode explicit path=;packaging-a/combined-url.log:contains=decode explicit path=	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-URL-RESOLVE-AUTHORITY	packaging-a/url.log:contains=resolve rows=42;packaging-a/combined-url.log:contains=resolve rows=42	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-URL-RESOLVE-PATH	packaging-a/url.log:contains=resolve rows=42;packaging-a/combined-url.log:contains=resolve rows=42	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-URL-RESOLVE-QUERY-FRAGMENT	packaging-a/url.log:contains=resolve rows=42;packaging-a/combined-url.log:contains=resolve rows=42	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-URL-RESOLVE-ESCAPE	packaging-a/url.log:contains=resolve edges=6;packaging-a/combined-url.log:contains=resolve edges=6	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-URL-RESOLVE-BASE	packaging-a/url.log:contains=resolve edges=6;packaging-a/combined-url.log:contains=resolve edges=6	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-URL-NORMALIZE-CASE	packaging-a/url.log:contains=normalize rows=13;packaging-a/combined-url.log:contains=normalize rows=13	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-URL-NORMALIZE-PERCENT	packaging-a/url.log:contains=normalize rows=13;packaging-a/combined-url.log:contains=normalize rows=13	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-URL-NORMALIZE-DOTS	packaging-a/url.log:contains=normalize rows=13;packaging-a/combined-url.log:contains=normalize rows=13	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-URL-NORMALIZE-NO-POLICY	packaging-a/url.log:contains=normalize rows=13;packaging-a/combined-url.log:contains=normalize rows=13	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-URL-NORMALIZE-RESOLVE-ORDER	packaging-a/url.log:contains=normalize-then-resolve=2;packaging-a/combined-url.log:contains=normalize-then-resolve=2	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-URL-NO-AUTHORITY	packaging-a/url.log:contains=no-authority-path rows=6;packaging-a/combined-url.log:contains=no-authority-path rows=6	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-URL-HAS-AUTHORITY	packaging-a/url.log:contains=authority-keeps-double-slash=2;packaging-a/combined-url.log:contains=authority-keeps-double-slash=2	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-URL-CANONICAL-STORAGE	packaging-a/url.log:contains=canonical-stable rows=5;packaging-a/combined-url.log:contains=canonical-stable rows=5	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-NUMERIC-V4	daily/core-tests.log:case=numericEndpointsNeverInvokeTheSelectedResolver	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-NUMERIC-V6	daily/core-tests.log:case=numericEndpointsNeverInvokeTheSelectedResolver	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-NAMED-OPT-IN	daily/core-tests.log:case=numericEndpointsNeverInvokeTheSelectedResolver	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-NAMED-NO-FALLBACK	daily/core-tests.log:case=numericEndpointsNeverInvokeTheSelectedResolver	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-RES-LOCAL	packaging-a/resolver.log:contains=localhost addresses=	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-RES-UNRESOLVED	packaging-a/resolver.log:contains=refused=native	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-RES-PRECANCEL	packaging-a/resolver.log:contains=cancelled=0	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-RES-CLOCK-DOMAIN	packaging-a/resolver.log:contains=foreign-deadline=rejected	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-RES-PAST-DEADLINE	packaging-a/resolver.log:contains=expired=TimedOut(0)	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-RES-BUSY	packaging-a/resolver.log:contains=single-slot=Busy(0)	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-RES-HOST-LIMIT	packaging-a/resolver.log:contains=host-256=LimitExceeded(0)	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-RES-CLEANUP-PRIMARY	packaging-a/resolver.log:contains=primary=original	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-RES-CLEANUP-SECONDARY	packaging-a/resolver.log:contains=secondary=lookup-preserved	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-RES-WORKER-CAP	daily/resolver-kernel.log:contains=33 workers is refused	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-RES-REQUEST-CAP	daily/resolver-kernel.log:contains=zero request capacity is refused	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-RES-ADDRESS-CAP	daily/resolver-kernel.log:contains=33 addresses is refused	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-RES-FD-TRANSFER	daily/resolver-kernel.log:contains=second transfer is refused	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-RES-NUMERIC-LITERALS	daily/resolver-kernel.log:contains=127.0.0.1 resolves to exactly itself with port 0	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-RES-RAW-EAI	daily/resolver-kernel.log:contains=an unresolvable name reports UNRESOLVED with its raw EAI code	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-RES-CAPACITY	daily/resolver-kernel.log:contains=third request is refused as Busy while two are live	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-RES-ADDRESS-ALLOWANCE	daily/resolver-kernel.log:contains=address allowance above the engine limit is refused	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-RES-HOST-INVALID	daily/resolver-kernel.log:contains=host with an embedded NUL is refused	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-RES-PORT-INVALID	daily/resolver-kernel.log:contains=port above 65535 is refused	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-RES-SUBMIT-ONCE	daily/resolver-kernel.log:contains=double submission is refused	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-RES-ROLLBACK	daily/resolver-kernel.log:contains=freed reservation is reusable	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-RES-DISTINCT-JOBS	daily/resolver-kernel.log:contains=each concurrent record belongs to its own request	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-RES-PRECLAIM-NO-CALL	daily/resolver-kernel.log:contains=no getaddrinfo call was made for the stopped request	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-RES-PRECLAIM-CLASS	daily/resolver-kernel.log:contains=stop class wins before the claim	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-RES-POSTCALL	daily/resolver-kernel.log:contains=latched stop overrides the real result	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-RES-STOP-REUSE	daily/resolver-kernel.log:contains=only the reused lookup reached getaddrinfo	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-RES-DRAIN	daily/resolver-kernel.log:contains=engine stop decides queued work as Closed	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-RES-BAD-HANDLE	daily/resolver-kernel.log:contains=undecided request has no address	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-RES-HINT-ONCE	daily/resolver-kernel.log:contains=send reports EPIPE exactly once	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-RES-HINT-FENCE	daily/resolver-kernel.log:contains=hard notification failure fences admission	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-RES-HINT-PRESERVE	daily/resolver-kernel.log:contains=disconnected notification preserves original 127.0.0.1:754	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-RES-ACK-BEFORE-JOIN	daily/resolver-kernel.log:contains=manager waits for the original acknowledgement before quiescence	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-RES-JOIN-THEN-DESTROY	daily/resolver-kernel.log:contains=disconnected: exit acknowledged after every record retired	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-TCP-ENDS	daily/net-loopback.log:contains=endpoints=reciprocal	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-TCP-LISTENER-INDEPENDENT	daily/net-loopback.log:contains=listener=Closed admitted=live	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-TCP-HALFCLOSE	daily/net-loopback.log:contains=fin=a,EOF reverse=b	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-TCP-PRESTOP	daily/net-loopback.log:contains=endpoints=reciprocal	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-UDP-CANCEL-STORAGE	daily/net-loopback.log:contains=stopped=unchanged	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-UDP-TRUNC	daily/net-loopback.log:contains=trunc=2/6	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-UDP-EMPTY	daily/net-loopback.log:contains=empty=0/0	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-UDP-SEPARATE	daily/net-loopback.log:contains=successor=z	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-UDP-ZEROCAP	daily/net-loopback.log:contains=zero-capacity=0/2	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-UDP-CLOSE	daily/net-loopback.log:contains=source=exact	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-CLOCK-SHARED	daily/net-public-clock.log:contains=clock shared=streams	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-CLOCK-FOREIGN	daily/net-public-clock.log:contains=foreign=refused	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-CLOCK-EXACT	daily/net-public-clock.log:contains=registered=exact	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-CLOCK-EXPIRY	daily/net-public-clock.log:contains=expired=TimedOut(0)	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-CLOSE-RACE	daily/net-public-close.log:contains=closers=2 live=Busy	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-CLOSE-STAGED	daily/net-close-staged.log:contains=submit=Closed(0) errno=125	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-CLOSE-FOLLOWER	daily/net-close-staged.log:contains=follower=waiting	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-SHUTDOWN-FENCE	daily/net-public-delivery.log:contains=admission=Closed	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-SHUTDOWN-DOMAIN	daily/net-public-delivery.log:contains=shared-after	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-ADOPT-FAIL	daily/net-settlement.log:contains=refusals=3	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-ADMISSION-STOP	daily/net-settlement.log:contains=shutdown=fenced	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-CREDIT-RETIRING	daily/net-retiring-credit.log:contains=contender=Busy(0)	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-CLEANUP-SUCCESS	daily/net-cleanup.log:contains=success-fault=not-delivered	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-CLEANUP-PRIMARY	daily/net-cleanup.log:contains=failure-fault=Closed(0)-kept	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-CLEANUP-REENTRANT	daily/net-cleanup.log:contains=lease=held-in-callback	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-SHUTDOWN-STAGING	daily/net-shutdown-fence.log:contains=staging>0 hint-reads=1->1	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-NOTIFY-HARD	daily/net-completion-fault.log:contains=shutdown=Faulted native=32	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-DECIDED-ERRNO	daily/net-decided-errno.log:contains=ECANCELED result=Other(0) native=125	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-REGISTRY-PARK	daily/net-registry-witness.log:contains=observed-delta=1 registered-delta=1	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-REGISTRY-ROLLBACK	daily/net-registry-staging-refusal.log:contains=registered-delta=0	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-FAULT-ENDPOINT	daily/net-hint-read-error.log:contains=storage-fault pin=retired	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-FAULT-STAGE	daily/net-hint-read-error.log:contains=pin=retired	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-FAULT-SEALED	daily/net-hint-read-error.log:contains=sealed=original datagrams=ab	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-FAULT-REPLAY	daily/net-hint-read-error.log:contains=destroy=1 replay=same	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-HINT-IO	daily/net-hint-read-error.log:contains=IOException=original,-8,74,7,cause	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-HINT-EXCEPTION	daily/net-hint-read-error.log:contains=Exception=original read=byte	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-HINT-FATAL	daily/net-hint-read-error.log:contains=Error=original read=byte	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-HINT-FIRST-NATIVE	daily/net-hint-read-error.log:contains=native-first=Faulted,32,0	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-HINT-FIRST-STORAGE	daily/net-hint-read-error.log:contains=native-first-report=Error	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-HINT-FINAL	daily/net-final-hint.log:contains=peer-EOF=0 shutdown=Faulted(0) errno=32	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-HINT-FINAL-STORAGE	daily/net-final-hint.log:contains=shutdown=Error observers=2 same=true destroy=1	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-ENDPOINT-REINDEX	daily/net-final-hint.log:contains=rebind=3	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-HANDOFF-PRE-ADOPT-CONNECT-CANCELLED	daily/net-delivery-witness.log:contains=pre-adopt side=connect stop=Cancelled raw=1 binding=0 peer-eof=1	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-HANDOFF-PRE-ADOPT-CONNECT-TIMEDOUT	daily/net-delivery-witness.log:contains=pre-adopt side=connect stop=TimedOut raw=1 binding=0 peer-eof=1	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-HANDOFF-ADOPTED-BEFORE-COMMIT-CONNECT-TIMEDOUT	daily/net-delivery-witness.log:contains=adopted-before-commit side=connect stop=TimedOut raw=0 binding=1 peer-eof=1	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-HANDOFF-PRE-ADOPT-ACCEPT-CANCELLED	daily/net-delivery-witness.log:contains=pre-adopt side=accept stop=Cancelled raw=1 binding=0 peer-eof=1	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-HANDOFF-ADOPTED-BEFORE-COMMIT-ACCEPT-TIMEDOUT	daily/net-delivery-witness.log:contains=adopted-before-commit side=accept stop=TimedOut raw=0 binding=1 peer-eof=1	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-HANDOFF-ADOPTED-BEFORE-COMMIT-ACCEPT-CANCELLED	daily/net-delivery-witness.log:contains=adopted-before-commit side=accept stop=Cancelled raw=0 binding=1 peer-eof=1	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-HANDOFF-COMMITTED-CONNECT-IGNORED	daily/net-delivery-witness.log:contains=committed side=connect stop=ignored duplex=ab/ba fin=1	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-HANDOFF-COMMITTED-ACCEPT-IGNORED	daily/net-delivery-witness.log:contains=committed side=accept stop=ignored duplex=ab/ba fin=1	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-HANDOFF-SEALED-BEFORE-DETACH-CONNECT-CANCELLED	daily/net-delivery-witness.log:contains=sealed-before-detach side=connect stop=Cancelled raw=1 binding=0 peer-eof=1	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-HANDOFF-SEALED-BEFORE-DETACH-ACCEPT-CANCELLED	daily/net-delivery-witness.log:contains=sealed-before-detach side=accept stop=Cancelled raw=1 binding=0 peer-eof=1	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-HANDOFF-DETACHED-BEFORE-DECISION-CONNECT-TIMEDOUT	daily/net-delivery-witness.log:contains=detached-before-decision side=connect stop=TimedOut raw=1 binding=0 peer-eof=1	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-HANDOFF-DETACHED-BEFORE-DECISION-ACCEPT-TIMEDOUT	daily/net-delivery-witness.log:contains=detached-before-decision side=accept stop=TimedOut raw=1 binding=0 peer-eof=1	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-HANDOFF-SEALED-BEFORE-DETACH-CONNECT-IGNORED	daily/net-delivery-witness.log:contains=sealed-before-detach side=connect stop=ignored failure=Other(0) native=111 raw=0 binding=0	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-HANDOFF-DETACHED-BEFORE-DECISION-CONNECT-IGNORED	daily/net-delivery-witness.log:contains=detached-before-decision side=connect stop=ignored failure=Other(0) native=111 raw=0 binding=0	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-CHANNEL-FLAGS	daily/network-kernel.log:contains=control channel is atomically nonblocking and close-on-exec	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-ACCEPT-READINESS	daily/network-kernel.log:contains=accept produced no record while no peer exists	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-FD-TRANSFER-ACCEPT	daily/network-kernel.log:contains=accept descriptor transfers exactly once	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-FD-TRANSFER-CONNECT	daily/network-kernel.log:contains=connect descriptor transfers exactly once	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-FD-CLOEXEC	daily/network-kernel.log:contains=the accepted descriptor is close-on-exec	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-IPV6	daily/network-kernel.log:contains=::1 delivered the real bytes end to end	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-CLOSE-ACCEPT	daily/network-kernel.log:contains=no descriptor leaked out of the cancelled accept	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-NATIVE-ALLOC	daily/network-kernel.log:contains=six-byte staging reports the original allocation refusal	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-CONTROL-DRAIN	daily/network-kernel.log:contains=final drain-budget call consumed a real hint	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-CONTROL-EINTR	daily/network-kernel.log:contains=sixteenth control read returned EINTR	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-UDP-NATIVE-SOURCE	daily/network-kernel.log:contains=reported source is the sender's real port	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-UDP-NATIVE-MSGTRUNC	daily/network-kernel.log:contains=MSG_TRUNC reported the copied prefix and the full length	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-UDP-NATIVE-PENDING	daily/network-kernel.log:contains=original request produced the record	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-MAX-ADMISSION	daily/network-kernel.log:contains=permanent oversize is E2BIG even with no free slot	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-BAD-OP	daily/network-kernel.log:contains=unknown opcode is invalid	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-CROSS-ENGINE	daily/network-kernel.log:contains=submission to the wrong engine was refused	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-PINNED-ENDPOINT	daily/network-kernel.log:contains=kernel still holds the original listening port before request rollback	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-JOIN-ACK	daily/network-kernel.log:contains=manager does not join while a taken record is unacknowledged	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-DESTROY-HANDLE	daily/network-kernel.log:contains=destroy is refused while an acknowledged handle is still allocated	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-SLOT-ACK	daily/network-kernel.log:contains=taking a record does not free its slot	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-SATURATED-CONTROL	daily/network-kernel.log:contains=send completed despite the busy command queue	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-CREDIT-ROLLBACK	daily/network-kernel.log:contains=rolling back returned exactly its payload budget	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-RES-OVERLAP-DECISION	supplemental/resolver-overlap.log:contains=PASS overlap mode=decision	需单独保留补证：冻结过的 probe 源/驱动和资格输入、原始事件及外部可信摘要；新候选不继承，须重新绑定。
+P3-RES-DESTROY-DECISION	supplemental/resolver-overlap.log:contains=PASS overlap mode=decision	需单独保留补证：冻结过的 probe 源/驱动和资格输入、原始事件及外部可信摘要；新候选不继承，须重新绑定。
+P3-RES-OVERLAP-REPORT	supplemental/resolver-overlap.log:contains=PASS overlap mode=report	需单独保留补证：冻结过的 probe 源/驱动和资格输入、原始事件及外部可信摘要；新候选不继承，须重新绑定。
+P3-RES-DESTROY-REPORT	supplemental/resolver-overlap.log:contains=PASS overlap mode=report	需单独保留补证：冻结过的 probe 源/驱动和资格输入、原始事件及外部可信摘要；新候选不继承，须重新绑定。
+P3-RES-OVERLAP-EPIPE	supplemental/resolver-overlap.log:contains=PASS overlap mode=epipe	需单独保留补证：冻结过的 probe 源/驱动和资格输入、原始事件及外部可信摘要；新候选不继承，须重新绑定。
+P3-RES-DESTROY-EPIPE	supplemental/resolver-overlap.log:contains=PASS overlap mode=epipe	需单独保留补证：冻结过的 probe 源/驱动和资格输入、原始事件及外部可信摘要；新候选不继承，须重新绑定。
+P3-RES-STAGING-EXPIRY	daily/resolver-notify-fault.log:contains=staging-expiry=TimedOut(0)	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-RES-FAULT-SEALED	daily/resolver-notify-fault.log:contains=storage-fault worker=1	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-RES-FAULT-ADMISSION	daily/resolver-notify-fault.log:contains=hint-report lookup=	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-RES-FAULT-REPLAY	daily/resolver-notify-fault.log:contains=hint=EPIPE original=	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-PEER-REQUEST	packaging-a/http-interop.log:contains=client=207/9	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-PEER-BINARY	packaging-a/http-interop.log:contains=binary=exact	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-PEER-BAD-FIXED	packaging-a/http-interop.log:contains=rejected=5	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-PEER-BAD-TE	packaging-a/http-interop.log:contains=rejected=5	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-PEER-PARTIAL-HEAD	packaging-a/http-interop.log:contains=rejected=5	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-PEER-BAD-CHUNK	packaging-a/http-interop.log:contains=rejected=5	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-PEER-SHORT-BODY	packaging-a/http-interop.log:contains=rejected=5	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-PEER-BAD-PAYLOAD	packaging-a/http-interop.log:contains=bad-payload=400	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-PEER-SERVER-FIXED	packaging-a/http-interop.log:contains=server=fixed,chunked	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-PEER-SERVER-CHUNK	packaging-a/http-interop.log:contains=server=fixed,chunked	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-PEER-REQUEST-BOUND	packaging-a/http-interop.log:contains=requests=3 accepts=6	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-LOOP-REUSE	packaging-a/http-loopback.log:line=PASS http-loopback accepts=2 dials=2 requests=5 truncated=1;packaging-a/inputs/examples/http_loopback/src/main.cj:source=    requireFixture(%22first release%22, isReusableRelease(first.release(options: boundedOptions(clock))));packaging-a/inputs/examples/http_loopback/src/main.cj:source=    requireFixture(%22chunked release%22, isReusableRelease(second.release(options: boundedOptions(clock))));packaging-a/inputs/examples/http_loopback/src/main.cj:source=    requireFixture(%22both messages reused one connection%22, counters.connects.load() == 1 &&	计数是同批公共终态，精确义务使用到达打印前不可绕过的同门源码断言。
+P3-HTTP-LOOP-DISCARD	packaging-a/http-loopback.log:line=PASS http-loopback accepts=2 dials=2 requests=5 truncated=1;packaging-a/inputs/examples/http_loopback/src/main.cj:source=    requireFixture(%22wrong discarded prefix%22, String.fromUtf8(prefix) == largeBody[0..4]);packaging-a/inputs/examples/http_loopback/src/main.cj:source=    requireFixture(%22discarded release%22, !isReusableRelease(third.release(options: boundedOptions(clock))));packaging-a/inputs/examples/http_loopback/src/main.cj:source=    requireFixture(%22post-discard redial%22, counters.connects.load() == 2);packaging-a/inputs/examples/http_loopback/src/main.cj:source=    requireFixture(%22post-discard accept%22, counters.accepts.load() == 2)	计数是同批公共终态，精确义务使用到达打印前不可绕过的同门源码断言。
+P3-HTTP-LOOP-TRUNCATE	packaging-a/http-loopback.log:line=PASS http-loopback accepts=2 dials=2 requests=5 truncated=1;packaging-a/inputs/examples/http_loopback/src/main.cj:source=        tornCode = error.kind == IOErrorKind.UnexpectedEof && error.transferred == 0;packaging-a/inputs/examples/http_loopback/src/main.cj:source=    requireFixture(%22truncation prefix%22, tornPrefix == Int64(truncatedBody.size) &&;packaging-a/inputs/examples/http_loopback/src/main.cj:source=    requireFixture(%22truncated body reports progress%22, fifth.body.bodyBytesRead == Int64(truncatedBody.size));packaging-a/inputs/examples/http_loopback/src/main.cj:source=    requireFixture(%22truncated body is not reusable%22, !fifth.isReusable)	计数是同批公共终态，精确义务使用到达打印前不可绕过的同门源码断言。
+P3-HTTP-LOOP-BUDGET	packaging-a/http-loopback.log:line=PASS http-loopback accepts=2 dials=2 requests=5 truncated=1;packaging-a/inputs/examples/http_loopback/src/main.cj:source=    expectRefused(%22cancelled request%22, IOErrorKind.Cancelled, { =>;packaging-a/inputs/examples/http_loopback/src/main.cj:source=    expectRefused(%22elapsed deadline%22, IOErrorKind.TimedOut, { =>;packaging-a/inputs/examples/http_loopback/src/main.cj:source=    requireFixture(%22foreign clock domain reported as a timeout instead of an argument error%22, foreignCode)	计数是同批公共终态，精确义务使用到达打印前不可绕过的同门源码断言。
+P3-HTTP-LOOP-HTTPS	packaging-a/http-loopback.log:line=PASS http-loopback accepts=2 dials=2 requests=5 truncated=1;packaging-a/inputs/examples/http_loopback/src/main.cj:source=    requireFixture(%22https was not refused by route selection%22, secureRefused);packaging-a/inputs/examples/http_loopback/src/main.cj:source=    requireFixture(%22https did not report a missing secure route%22, secureCode)	计数是同批公共终态，精确义务使用到达打印前不可绕过的同门源码断言。
+P3-LINK-PURE-STATIC	packaging-a/http-core.log:line=PASS http-core;packaging-a/http-core.symbols;packaging-a/http-core.dynamic;packaging-a/inputs/examples/http_core/src/main.cj:source=            if (body.read(one) != 1 || one[0] != b) { return -1 };packaging-a/inputs/examples/http_core/src/main.cj:source=    if (response.head.status != 200 || count != 0 || !body.isReusable || body.bodyBytesRead != 3 ||;packaging-a/inputs/examples/http_core/src/main.cj:source=        compare(body.messageRemainder, ByteView(%22NEXT%22)) != EQ) { return 1 };packaging-a/http-core.symbols:absent=ol_net_;packaging-a/http-core.symbols:absent=ol_resolver_;packaging-a/http-core.symbols:absent=ol_tls_;packaging-a/http-core.symbols:absent=SSL_connect;packaging-a/http-core.symbols:absent=SSL_new	PASS 前读取 abc、末读、状态和 NEXT 的不绕过断言由同门冻结源锚定；链接报告单独验证。
+P3-LINK-PURE-COMBINED	packaging-a/combined-http_core.log:line=PASS http-core;packaging-a/combined-http_core.dynamic:contains=Shared library: [liboros.so];packaging-a/combined-provider.symbols;packaging-a/inputs/examples/http_core/src/main.cj:source=            if (body.read(one) != 1 || one[0] != b) { return -1 };packaging-a/inputs/examples/http_core/src/main.cj:source=    if (response.head.status != 200 || count != 0 || !body.isReusable || body.bodyBytesRead != 3 ||;packaging-a/inputs/examples/http_core/src/main.cj:source=        compare(body.messageRemainder, ByteView(%22NEXT%22)) != EQ) { return 1 };packaging-a/combined-provider.symbols:absent=ol_net_;packaging-a/combined-provider.symbols:absent=ol_resolver_;packaging-a/combined-provider.symbols:absent=ol_tls_;packaging-a/combined-provider.symbols:absent=SSL_connect;packaging-a/combined-provider.symbols:absent=SSL_new;supplemental/relocated/http_core.loaded:load=supplemental/relocated/install/combined/oros/liboros.so;supplemental/relocated/http_core.log:line=PASS http-core;supplemental/relocated/http_core.dynamic:contains=Shared library: [liboros.so]	PASS 前读取 abc、末读、状态和 NEXT 的不绕过断言由同门冻结源锚定；链接报告单独验证。
+P3-LINK-URL-COMBINED	packaging-a/combined-url.log:contains=resolve rows=42;packaging-a/combined-url.dynamic:contains=Shared library: [liboros.so]	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-LINK-NUMERIC-LINK	packaging-a/http-loopback.symbols:defined=ol_net_submit;packaging-a/http-loopback.dynamic;packaging-a/network-symbol-negative.log:contains=undefined reference to `ol_net_submit';packaging-a/http-loopback.symbols:absent=ol_proc_;packaging-a/http-loopback.symbols:absent=ol_resolver_;packaging-a/http-loopback.symbols:absent=ol_tls_;packaging-a/http-loopback.symbols:absent=SSL_connect;packaging-a/http-loopback.symbols:absent=SSL_new	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-LINK-OPTIN-LINK	packaging-a/resolver.symbols:defined=ol_resolver_submit;packaging-a/resolver-symbol-negative.log:contains=undefined reference to `ol_resolver_submit';packaging-a/resolver.log:line=PASS resolver;packaging-a/resolver.symbols:absent=ol_net_;packaging-a/resolver.symbols:absent=ol_proc_	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-LINK-RES-PRIVATE	daily/resolver-qualification-positive.log:line=PASS resolver qualification calls;packaging-a/resolver-qualification-surface.log:contains=undeclared identifier 'refuseResolverDecisionForQualification'	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-LINK-NET-PRIVATE	daily/network-qualification-positive.log:line=PASS network qualification calls;packaging-a/network-qualification-surface.log:contains=undeclared identifier 'armAcceptHandOffForQualification';packaging-a/network-qualification-surface.log:contains=undeclared identifier 'armConnectHandOffForQualification';packaging-a/network-qualification-surface.log:contains=undeclared identifier 'armNetworkFinalHintFaultForQualification';packaging-a/network-qualification-surface.log:contains=undeclared identifier 'armStagedShutdownForQualification';packaging-a/network-qualification-surface.log:contains=undeclared identifier 'armSubmittedReturnParkForQualification';packaging-a/network-qualification-surface.log:contains=undeclared identifier 'awaitAcceptHandOffForQualification';packaging-a/network-qualification-surface.log:contains=undeclared identifier 'awaitConnectHandOffForQualification';packaging-a/network-qualification-surface.log:contains=undeclared identifier 'awaitManagedWaitForQualification';packaging-a/network-qualification-surface.log:contains=undeclared identifier 'awaitNetworkHintEofForQualification';packaging-a/network-qualification-surface.log:contains=undeclared identifier 'awaitNetworkIdleParkForQualification';packaging-a/network-qualification-surface.log:contains=undeclared identifier 'awaitNetworkLiveParkForQualification';packaging-a/network-qualification-surface.log:contains=undeclared identifier 'awaitNetworkRecordsObservedForQualification';packaging-a/network-qualification-surface.log:contains=undeclared identifier 'awaitShutdownFencedForQualification';packaging-a/network-qualification-surface.log:contains=undeclared identifier 'awaitStagedShutdownForQualification';packaging-a/network-qualification-surface.log:contains=undeclared identifier 'awaitSubmittedReturnParkForQualification';packaging-a/network-qualification-surface.log:contains=undeclared identifier 'breakNextCommandChannelForQualification';packaging-a/network-qualification-surface.log:contains=undeclared identifier 'disarmHandOffStagesForQualification';packaging-a/network-qualification-surface.log:contains=undeclared identifier 'handOffAbandonsForQualification';packaging-a/network-qualification-surface.log:contains=undeclared identifier 'handOffAdoptedBeforeCommitForQualification';packaging-a/network-qualification-surface.log:contains=undeclared identifier 'handOffBeforeAdoptForQualification';packaging-a/network-qualification-surface.log:contains=undeclared identifier 'handOffCommittedForQualification';packaging-a/network-qualification-surface.log:contains=undeclared identifier 'handOffDetachedBeforeDecisionForQualification';packaging-a/network-qualification-surface.log:contains=undeclared identifier 'handOffSealedBeforeDetachForQualification';packaging-a/network-qualification-surface.log:contains=undeclared identifier 'networkFinalHintPeerReadForQualification';packaging-a/network-qualification-surface.log:contains=undeclared identifier 'networkHintReadsForQualification';packaging-a/network-qualification-surface.log:contains=undeclared identifier 'onNextEndpointCloseFollowerForQualification';packaging-a/network-qualification-surface.log:contains=undeclared identifier 'onNextEndpointFenceForQualification';packaging-a/network-qualification-surface.log:contains=undeclared identifier 'refusalRegistryForQualification';packaging-a/network-qualification-surface.log:contains=undeclared identifier 'refuseNetworkStorageForQualification';packaging-a/network-qualification-surface.log:contains=undeclared identifier 'registryCountsForQualification';packaging-a/network-qualification-surface.log:contains=undeclared identifier 'releaseAcceptHandOffForQualification';packaging-a/network-qualification-surface.log:contains=undeclared identifier 'releaseConnectHandOffForQualification';packaging-a/network-qualification-surface.log:contains=undeclared identifier 'releaseStagedShutdownForQualification';packaging-a/network-qualification-surface.log:contains=undeclared identifier 'releaseSubmittedReturnParkForQualification';packaging-a/network-qualification-surface.log:contains=undeclared identifier 'wrapNextNetworkHintReadForQualification'	旧 .calls 未锚，不单独代证；列出所有 35 个绑定诊断；覆盖集合由同门 cmp/grep 审查。
+P3-RES-EMPTY-HOST	supplemental/resolver-overlap.log:contains=public-empty=argument	需单独保留补证：冻结过的 probe 源/驱动和资格输入、原始事件及外部可信摘要；新候选不继承，须重新绑定。
+P3-RES-NUL-HOST	supplemental/resolver-overlap.log:contains=public-nul=argument	需单独保留补证：冻结过的 probe 源/驱动和资格输入、原始事件及外部可信摘要；新候选不继承，须重新绑定。
+P3-RES-EMPTY-ENDPOINT	supplemental/resolver-overlap.log:contains=public-empty=argument	需单独保留补证：冻结过的 probe 源/驱动和资格输入、原始事件及外部可信摘要；新候选不继承，须重新绑定。
+P3-RES-NUL-ENDPOINT	supplemental/resolver-overlap.log:contains=public-nul=argument	需单独保留补证：冻结过的 probe 源/驱动和资格输入、原始事件及外部可信摘要；新候选不继承，须重新绑定。
+P3-RES-NO-SCOPE	supplemental/resolver-overlap.log:contains=unscoped=state lookup=0	需单独保留补证：冻结过的 probe 源/驱动和资格输入、原始事件及外部可信摘要；新候选不继承，须重新绑定。
+P3-RES-SCOPE-STOP	supplemental/resolver-overlap.log:contains=scope-stop=Closed(0) staged-lookup=0	需单独保留补证：冻结过的 probe 源/驱动和资格输入、原始事件及外部可信摘要；新候选不继承，须重新绑定。
+P3-RES-OUTPUT-CAP	supplemental/resolver-overlap.log:contains=cap=1 wide>1 real-lookups=2	需单独保留补证：冻结过的 probe 源/驱动和资格输入、原始事件及外部可信摘要；新候选不继承，须重新绑定。
+P3-HTTP-NUMERIC-NO-RESOLVER	packaging-a/http-loopback.log:line=PASS http-loopback accepts=2 dials=2 requests=5 truncated=1;packaging-a/http-loopback.symbols:defined=ol_net_submit;packaging-a/inputs/examples/http_loopback/src/main.cj:source=    requireFixture(%22first body prefix%22, String.fromUtf8(firstBytes) == fixedBody);packaging-a/inputs/examples/http_loopback/src/main.cj:source=    requireFixture(%22chunked response prefix%22, String.fromUtf8(secondBytes) == chunkedResponseBody);packaging-a/inputs/examples/http_loopback/src/main.cj:source=    requireFixture(%22both messages reused one connection%22, counters.connects.load() == 1 &&;packaging-a/http-loopback.symbols:absent=ol_proc_;packaging-a/http-loopback.symbols:absent=ol_resolver_;packaging-a/http-loopback.symbols:absent=ol_tls_;packaging-a/http-loopback.symbols:absent=SSL_connect;packaging-a/http-loopback.symbols:absent=SSL_new	计数是同批公共终态，精确义务使用到达打印前不可绕过的同门源码断言。
+P3-NET-TCP-EAGAIN	daily/stream-read-eof.log:contains=empty=pending destination=XXX;daily/stream-read-eof.log:contains=result=abX eof=0	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-NET-TCP-RST	daily/tcp-lane.log:contains=RST-after-write queued prefix status=0 count=2;daily/tcp-lane.log:contains=RST-after-write later read status=104 count=0	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-BOUNDARY-EOF	daily/core-tests.log:case=twoPipelinedRequestsAreAnsweredOnOneConnection;daily/core-tests.log:case=aTruncatedRequestHeadLeavesTheConnectionUnusable	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。
+P3-HTTP-STALE-BODY-EMPTY	daily/core-tests.log:case=closingABorrowedRequestWaitsForOnlyItsOwnDirectRead	同版本地锚仅已验证；迁移到新候选须复核同一选择器及断言。

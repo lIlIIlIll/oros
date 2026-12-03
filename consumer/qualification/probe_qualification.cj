@@ -1,6 +1,6 @@
 package oros_linux
 
-import oros.io.{EngineLimits, FileViews, ProviderEngine}
+import oros.io.{EngineLimits, FileViews, ProviderEngine, qualificationLogLine}
 import oros.time.{Clock, SystemClock}
 import std.collection.ArrayList
 import std.sync.Monitor
@@ -57,6 +57,7 @@ public class LinuxProbe <: Instrumentation {
     public static let BeforeBindCommit: Int32 = 256
     public static let BeforeStopNotification: Int32 = 512
     public static let BeforeNativeFree: Int32 = 1024
+    public static let AfterEmptyDrain: Int32 = 2048
 
     private let badAuthentication: Bool
     private let importPosition: Int64
@@ -73,6 +74,8 @@ public class LinuxProbe <: Instrumentation {
     /* Native gate round. */
     private var phase: Int32 = 0
     private var target: Option<CPointer<Unit>> = None
+    private var targetRetired = false
+    private var nativeRound: UInt64 = 0
 
     /* Managed windows of this round. */
     private var points: Array<Int32> = []
@@ -82,6 +85,11 @@ public class LinuxProbe <: Instrumentation {
     private var corrupt: Int32 = 0
     private var authorityFailure: Option<Error> = None
     private var admissionStopped = false
+    private var shutdownFailure: Option<Exception> = None
+    private var shutdownFailurePoint: Int32 = 0
+    private var shutdownFollower = false
+    private var fileNativeStopRequested = false
+    private var fileNativeFreed = false
     private var streamTraceLevel: Int32 = 0
     private let streamEvents = ArrayList<String>()
 
@@ -92,6 +100,8 @@ public class LinuxProbe <: Instrumentation {
         this.escapeOnInvoke = escapeInvoke
         this.workerCount = workers
     }
+
+    public func recordFileTrace(message: String): Unit { qualificationLogLine(message) }
 
     public func recordStreamEvent(key: Int64, stage: String, bytes: Int64, iterations: Int64): Unit {
         synchronized(gate) {
@@ -160,6 +170,65 @@ public class LinuxProbe <: Instrumentation {
         }
     }
 
+    public func failFileShutdown(failure: Exception, point: Int32): Unit {
+        synchronized(gate) {
+            if (shutdownFailure.isSome()) { throw IllegalStateException("File shutdown failure is already armed") }
+            shutdownFailure = Some(failure)
+            shutdownFailurePoint = point
+            shutdownFollower = false
+        }
+    }
+
+    public func takeFileShutdownFailure(point: Int32): Option<Exception> {
+        synchronized(gate) {
+            if (point != shutdownFailurePoint) { return None }
+            let original = shutdownFailure
+            shutdownFailure = None
+            original
+        }
+    }
+
+    public func markFileShutdownFollower(): Unit {
+        synchronized(gate) { shutdownFollower = true; gate.notifyAll() }
+    }
+
+    public func waitFileShutdownFollower(): Bool {
+        synchronized(gate) {
+            while (!shutdownFollower) {
+                if (!gate.wait(timeout: Duration.second * 5)) { return false }
+            }
+            true
+        }
+    }
+
+    public func markFileNativeStopRequested(): Unit {
+        synchronized(gate) { fileNativeStopRequested = true; gate.notifyAll() }
+    }
+
+    public func waitFileNativeStopRequested(): Bool {
+        synchronized(gate) {
+            while (!fileNativeStopRequested) {
+                if (!gate.wait(timeout: Duration.second * 5)) { return false }
+            }
+            true
+        }
+    }
+
+    public func markFileNativeFreed(): Unit {
+        synchronized(gate) { fileNativeFreed = true; gate.notifyAll() }
+    }
+
+    public func wasFileNativeFreed(): Bool { synchronized(gate) { fileNativeFreed } }
+
+    public func waitFileNativeFreed(): Bool {
+        synchronized(gate) {
+            while (!fileNativeFreed) {
+                if (!gate.wait(timeout: Duration.second * 5)) { return false }
+            }
+            true
+        }
+    }
+
     public func trace(level: Int32): Unit {
         synchronized(gate) { streamTraceLevel = level }
         unsafe { ol_trace_set(level) }
@@ -199,6 +268,8 @@ public class LinuxProbe <: Instrumentation {
             for (point in managed) { windows.add(point) }
             phase = if (workerPoint) { nativePoint } else { 0 }
             target = None
+            targetRetired = false
+            nativeRound++
             points = windows.toArray()
             hits = Array<Bool>(points.size, repeat: false)
             releases = Array<Bool>(points.size, repeat: false)
@@ -209,12 +280,24 @@ public class LinuxProbe <: Instrumentation {
     /* Arms the native gate on the first staged request of this round. */
     public func stage(request: CPointer<Unit>): Unit {
         synchronized(gate) {
-            if (phase > 0 && phase <= AfterIO && target.isNone()) {
+            if (phase > 0 && phase <= AfterIO && target.isNone() && !targetRetired) {
                 if (unsafe { ol_request_gate_arm(request, phase) } != 0) {
                     throw IllegalStateException("Gate arm failed")
                 }
                 target = Some(request)
                 gate.notifyAll()
+            }
+        }
+    }
+
+    public func retire(request: CPointer<Unit>): Unit {
+        synchronized(gate) {
+            if (let Some(current) <- target) {
+                if (unsafe { ol_pointer_equal(request, current) } == 1) {
+                    target = None
+                    targetRetired = true
+                    gate.notifyAll()
+                }
             }
         }
     }
@@ -237,7 +320,7 @@ public class LinuxProbe <: Instrumentation {
 
     /* Waits for the native gate point of this round to be reached. */
     public func waitHit(): Unit {
-        let point = synchronized(gate) { phase }
+        let (point, round) = synchronized(gate) { (phase, nativeRound) }
         if (point <= 0) {
             /* A managed-only round: wait for its single window. */
             let first = synchronized(gate) {
@@ -248,16 +331,21 @@ public class LinuxProbe <: Instrumentation {
             return
         }
         if (point <= AfterIO) {
-            let request = synchronized(gate) {
-                while (target.isNone()) {
+            synchronized(gate) {
+                while (target.isNone() && !targetRetired && nativeRound == round && phase == point) {
                     if (!gate.wait(timeout: Duration.second * 5)) {
                         throw IllegalStateException("No request reached the native gate")
                     }
                 }
-                target.getOrThrow()
             }
             for (_ in 0..5000) {
-                if (unsafe { ol_request_gate_wait(request, point, 0) } == 1) { return }
+                let hit = synchronized(gate) {
+                    if (targetRetired || nativeRound != round || phase != point || target.isNone()) {
+                        throw IllegalStateException("The native gate target retired or its round ended")
+                    }
+                    unsafe { ol_request_gate_wait(target.getOrThrow(), point, 0) } == 1
+                }
+                if (hit) { return }
                 sleep(Duration.millisecond)
             }
             throw IllegalStateException("Native gate timed out")
@@ -320,9 +408,11 @@ public class LinuxProbe <: Instrumentation {
     }
 
     public func injectFailure(status: Int32): Unit {
-        let request = synchronized(gate) { target.getOrThrow() }
-        if (unsafe { ol_request_inject_failure(request, status) } != 1) {
-            throw IllegalStateException("Failure injection did not win")
+        synchronized(gate) {
+            if (let Some(request) <- target) {
+                if (unsafe { ol_request_inject_failure(request, status) } == 1) { return }
+            }
+            throw IllegalStateException("Failure injection did not win on a live request")
         }
     }
 }
@@ -360,6 +450,16 @@ public func linuxCombinedWithProbe(limits: EngineLimits, maxPayloadBytes: Int64,
  * the shipping package has no equivalent member.
  */
 extend LinuxEngine {
+    private func onLiveFileProbe<T>(action: (CPointer<Unit>) -> T): T {
+        if (let Some(result) <- withLiveFileProbe(action)) { return result }
+        throw IllegalStateException("No live Linux file probe")
+    }
+
+    public func exitCauseForProbe(): Int32 {
+        if (probe.isNone()) { throw IllegalStateException("No Linux probe attached") }
+        nativeExitCause().getOrThrow()
+    }
+
     public func waitQueuedForProbe(count: Int32): Unit {
         if (probe.isNone()) { throw IllegalStateException("No Linux probe attached") }
         for (_ in 0..5000) {
@@ -371,6 +471,7 @@ extend LinuxEngine {
 
     public func disconnectForProbe(): Unit {
         if (let Some(p) <- probe) {
+            onLiveFileProbe({ _ => () })
             socket.close()
             p.waitAdmissionStopped()
         } else {
@@ -384,29 +485,25 @@ extend LinuxEngine {
      * hard-error path instead of dropping work.
      */
     public func breakNotificationForProbe(): Unit {
-        if (probe.isNone()) { throw IllegalStateException("No Linux probe attached") }
-        if (unsafe { ol_engine_break_notify(handle) } != 0) {
+        if (onLiveFileProbe({ native => unsafe { ol_engine_break_notify(native) } }) != 0) {
             throw IllegalStateException("Could not break wake channel")
         }
     }
 
     /* Makes the next `times` wake rounds behave as if the channel were not writable. */
     public func deferWakeForProbe(times: Int32): Unit {
-        if (probe.isNone()) { throw IllegalStateException("No Linux probe attached") }
-        if (unsafe { ol_engine_hold_wake(handle, times) } != 0) {
+        if (onLiveFileProbe({ native => unsafe { ol_engine_hold_wake(native, times) } }) != 0) {
             throw IllegalStateException("Could not defer wake")
         }
     }
 
     public func failCommandWakeForProbe(): Unit {
-        if (probe.isNone()) { throw IllegalStateException("No Linux probe attached") }
-        unsafe { ol_engine_fail_command_wake(handle) }
+        onLiveFileProbe({ native => unsafe { ol_engine_fail_command_wake(native) } })
     }
 
     /* Refuses the next `times` native request allocations on this engine's file binding. */
     public func failRequestAllocationForProbe(views: FileViews, times: Int32): Unit {
-        if (probe.isNone()) { throw IllegalStateException("No Linux probe attached") }
-        let status = synchronized(gate) { unsafe { ol_file_fail_next_request(fileFor(views), times) } }
+        let status = onLiveFileProbe({ _ => unsafe { ol_file_fail_next_request(fileFor(views), times) } })
         if (status != 0) {
             throw IllegalStateException("Could not arm request allocation failure")
         }
@@ -419,18 +516,16 @@ extend LinuxEngine {
      * any count, payload or destination buffer.
      */
     public func synthesiseRecordForProbe(views: FileViews, key: Int64, status: Int32, count: Int64): Unit {
-        if (probe.isNone()) { throw IllegalStateException("No Linux probe attached") }
         let size: Int64 = if (count > 0) { count } else { 1 }
-        let request = synchronized(gate) { unsafe { ol_request_new(fileFor(views), 1, 0, size, key) } }
-        if (unsafe { request.isNull() }) { throw IllegalStateException("Could not create synthetic request") }
-        /*
-         * On success the completion path owns the record: its ack destroys it.
-         * Freeing here as well would create a second owner for the same object.
-         */
-        if (unsafe { ol_request_synthesise(handle, request, status, count) } != 0) {
-            unsafe { ol_request_free(request) }
-            throw IllegalStateException("Could not synthesise record")
-        }
+        onLiveFileProbe({ native =>
+            let request = unsafe { ol_request_new(fileFor(views), 1, 0, size, key) }
+            if (unsafe { request.isNull() }) { throw IllegalStateException("Could not create synthetic request") }
+            /* On success the completion path owns and destroys the record. */
+            if (unsafe { ol_request_synthesise(native, request, status, count) } != 0) {
+                unsafe { ol_request_free(request) }
+                throw IllegalStateException("Could not synthesise record")
+            }
+        })
     }
 
     /*
@@ -439,8 +534,7 @@ extend LinuxEngine {
      * so producers keep running while the scenario drives its own state.
      */
     public func armEngineGate(point: Int32): Unit {
-        if (probe.isNone()) { throw IllegalStateException("No Linux probe attached") }
-        if (unsafe { ol_engine_gate_arm(handle, point) } != 0) {
+        if (onLiveFileProbe({ native => unsafe { ol_engine_gate_arm(native, point) } }) != 0) {
             throw IllegalStateException("Engine gate already armed")
         }
     }
@@ -448,11 +542,16 @@ extend LinuxEngine {
     /* Waits until the armed engine gate is hit; false when the bound expired. */
     public func awaitEngineGate(): Bool {
         for (_ in 0..5000) {
-            if (unsafe { ol_engine_gate_wait(handle) } == 1) { return true }
+            let hit = withLiveFileProbe({ native => unsafe { ol_engine_gate_wait(native) } })
+            if (hit.isNone()) { return false }
+            if (hit.getOrThrow() == 1) { return true }
             sleep(Duration.millisecond)
         }
         false
     }
 
-    public func releaseEngineGate(): Unit { unsafe { ol_engine_gate_release(handle) } }
+    public func releaseEngineGate(): Unit {
+        withLiveFileProbe({ native => unsafe { ol_engine_gate_release(native) } })
+        ()
+    }
 }

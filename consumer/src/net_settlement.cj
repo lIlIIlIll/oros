@@ -71,9 +71,12 @@ private func settlementDelivery(net: LinuxNetworkEngine, loop: IPSocketAddress,
     streams: LinuxStreamEngine): Unit {
     let listener = net.listen(loop)
     let accepting = spawnScoped { listener.accept(options: IOOptions()) }
-    let outgoing = net.connect(listener.localAddress, options: IOOptions())
+    let target = IPSocketAddress("0.0.0.0", listener.localAddress.port)
+    let outgoing = net.connect(target, options: IOOptions())
     let incoming = accepting.await()
     try {
+        require(outgoing.remoteAddress == incoming.localAddress && outgoing.remoteAddress != target &&
+            incoming.remoteAddress == outgoing.localAddress, "TCP metadata reported the requested address instead of the kernel peer")
         require(settlementSameClock(net.clock, streams.clock) &&
             settlementSameClock(outgoing.views.direct.clock, streams.clock) &&
             settlementSameClock(incoming.views.direct.clock, streams.clock),
