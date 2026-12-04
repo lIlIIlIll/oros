@@ -36,7 +36,7 @@
 
 默认每进程 48 次、11 对的正式队列亦已保留：[Value](evidence/yjson-cursor-regression/formal48-value-summary.tsv)、[Typed／DOM](evidence/yjson-cursor-regression/formal48-typed-dom-summary.tsv)、[Native](evidence/yjson-cursor-regression/formal48-native-summary.tsv)、[候选方精确数字](evidence/yjson-cursor-regression/formal48-value-exact-summary.tsv)。所有行仍超出 5% CV；Typed 解析中位数是基线的 1.27–1.35×，DOM 解析是 1.30–1.53×，不能判为无回退。
 
-**Y08，当前 Daily。** [本轮锚定收据](evidence/yjson-cursor-regression/daily.log)绑定去装箱版源码：1,204 项核心单测、184 个场景和 95 项矩阵通过。[596 个核心断言输入](evidence/yjson-cursor-regression/core-assertions.tsv)逐项匹配本轮执行事件。两条收据程序从同批 Oros 源码重新构建，旧归档仅作固定数据输入；[可执行文件与四项结果](evidence/yjson-cursor-regression/receipt-current.log)分别绑定。剩余开销的 [CPU 叶采样](evidence/yjson-cursor-regression/typed-dom-hotspots.tsv)集中在整数窗口、结构遍历和空白扫描；采样不替代签收计时。
+**Y08 历史批次：去装箱版 Daily（早于最终 DOM 游标优化）。** [当时的摘要](evidence/yjson-cursor-regression/daily.log)记录 1,204 项核心单测、184 个场景和 95 项矩阵通过。[596 条核心断言记录](evidence/yjson-cursor-regression/core-assertions.tsv)绑定[该版游标源码清单](evidence/yjson-cursor-regression/sources.sha256)，不作最终游标的验证记录。该批两条收据程序和四项结果见[接收回执](evidence/yjson-cursor-regression/receipt-current.log)；[CPU 叶采样](evidence/yjson-cursor-regression/typed-dom-hotspots.tsv)只归因整数窗口、结构遍历和空白扫描，不替代签收计时。
 
 **Y08，打包和选配复核。** [分次结果](evidence/yjson-cursor-regression/qualification-followups.tsv)：第一轮打包已锚定 142 项制品，其中 29 项为 JSON 选配；第二轮在 `oros_linux` 编译阶段报找不到 `oros.process`，两轮源码清单相同，第二轮未签发回执，未执行导出消费回放。新目标目录串行编译 `examples/process` 并运行成功，只作编译顺序诊断，不替代第二轮打包。[选配原队列](evidence/yjson-cursor-regression/optional-cases.tsv)保留 294 条通过和 1 条超时；该项用同一二进制、夹具和 30 秒时限在无构建作业时单跑通过（12.26 秒）。
 
@@ -68,7 +68,7 @@ DOM 同时合并字节前瞻和 EOF 检查、移除遍历中的重复空白检�
 
 **Y08 已独立签收，仅限冻结归档 `3ab24bc8…`。** Linux x86_64 GNU、Cangjie Daily `1.3.0-alpha.20261126001016`。[义务清单](TRACEABILITY.md#yjson-并入义务)与[发布锚点](evidence/yjson-cursor-regression/native-dom-release.tsv)对应同一源码。在授权的运行机上绑定单 CPU 和本地 NUMA 内存后，[完整 11 对 × 48 次计时](evidence/yjson-cursor-regression/runner-numa-local-timing.tsv)的 20 项对照全部达标：最高未舍入比值 **1.04951×**、最高 CV **3.63%**；2 项精确数字仅候选，单列。独立复核重算 462 个样本并核对归档绑定。[`pyperf --rigorous`](evidence/yjson-cursor-regression/runner-numa-local-pyperf.tsv)只测外层命令耗时，不用于签收。证据仅覆盖该归档，不签收工作区内其它变更，也不改变历史首版或 Wirestack 的范围。
 
-此处记录的是归档的签收，不能作为从 JSON 独立分支重新发包的依据。分支不含冻结工作区中与 JSON 无关的变更，故 `validate_packaging.sh` 等输入与归档不同；给分支制品签收前须重新冻结输入并运行 Daily、两轮打包和独立消费。
+此处记录的是归档的签收，不能作为从 JSON 独立分支重新发包的依据。分支不含冻结工作区中与 JSON 无关的变更。`JSON-STREAM-COMBINED-RELOCATED` 另用[分支回执](evidence/yjson-branch-combined/results.tsv)绑定本分支的打包门和搬迁消费；它只证明这条义务。给分支制品签收前须重新冻结输入并运行 Daily、两轮打包和独立消费。
 
 ## P1-04 验收记录
 

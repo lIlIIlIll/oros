@@ -41,6 +41,11 @@ RETAINED = {
     ('R', 'THIRD_PARTY_NOTICES.md'): 'third_party/yjson/THIRD_PARTY_NOTICES.md',
     ('M', 'LICENSE'): 'third_party/yjson_macros/LICENSE',
 }
+YYJSON_VENDOR = 'native/vendor/yyjson/'
+YYJSON_C_SHA = 'ac2e9bbb2e2d9149d90878d40506a1d624fa0b33c979a11b61075c54782c6d6a'
+UPSTREAM_TEST = '@upstream'
+TEST_INPUT_KINDS = frozenset(('regression', 'compile-negative', 'consumer', 'external-consumer',
+                             'native-test', 'fuzz', 'benchmark', 'benchmark-input'))
 EXCEPTION_BENCHMARKS = frozenset('packages/benchmarks/src/bench_' + name + '.cj' for name in (
     'fastjson2_compare', 'json_comprehensive', 'stdx_compare', 'stream_protocol',
 ))
@@ -84,6 +89,10 @@ OROS_NEW = frozenset((
     'Y03-MAP-PEEK', 'Y04-LIMIT-PRECEDENCE', 'Y04-TYPED-NO-FLUSH', 'Y04-INPUT-BOUND',
 ))
 SUPERSEDED = frozenset(('JSON-INTEGER-OVERFLOW', 'JSON-NONINTEGER-REJECTION'))
+COMBINED_OBLIGATION = 'JSON-STREAM-COMBINED-RELOCATED'
+COMBINED_EVENT = 'PASS combined-json-stream'
+COMBINED_TARGET = f'validate_packaging.sh#{COMBINED_EVENT}'
+COMBINED_RECEIPT = 'evidence/yjson-branch-combined/results.tsv'
 
 
 def require(condition, message):
@@ -184,21 +193,32 @@ def verify_sources(entries):
                     (f'Apache-2.0:{key}', 'retain', RETAINED[key, name]), f'{key}:{name}: retained notice is mandatory')
         if key == 'R' and name in EXCEPTION_BENCHMARKS:
             require(row['license'] == EXCEPTION_LICENSE, f'{key}:{name}: benchmark exception notice changed')
-        if key == 'R' and name.startswith('native/vendor/yyjson/'):
-            require(row['license'] == 'MIT:yyjson', f'{key}:{name}: wrong vendor license')
+        vendor = key == 'R' and name.startswith(YYJSON_VENDOR)
+        if vendor:
+            member = name.removeprefix(YYJSON_VENDOR)
+            policy = 'replace-official' if member == 'yyjson.c' else 'retain'
+            require((row['license'], row['disposition'], row['target']) ==
+                    ('MIT:yyjson', policy, f'third_party/yyjson/{member}'),
+                    f'{key}:{name}: wrong vendor mapping')
         require(PHASE.fullmatch(row['phase']) and row['license'] in LICENSES and row['kind'] in KINDS
                 and row['disposition'] in DISPOSITIONS, f'{key}:{name}: unknown source mapping')
-        compact = row['disposition'] == 'no-distribution'
-        require((row['target'] == '-') == compact, f'{key}:{name}: missing or contradictory source target')
-        if not compact:
-            checked_path(ROOT, row['target'])
-        if row['disposition'] == 'retain':
-            require(digest((ROOT / row['target']).read_bytes()) == sha, f'{key}:{name}: retained bytes differ')
-        if row['disposition'] == 'replace-official':
-            require(name == 'native/vendor/yyjson/yyjson.c' and row['license'] == 'MIT:yyjson', f'{key}:{name}: unexpected replacement')
+        disposition, target = row['disposition'], row['target']
+        require((target == '-') == (disposition == 'no-distribution'),
+                f'{key}:{name}: missing or contradictory source target')
+        if target == UPSTREAM_TEST:
+            require(disposition == 'test-only' and row['kind'] in TEST_INPUT_KINDS,
+                    f'{key}:{name}: upstream target must be a test input')
+        elif target != '-':
+            destination = checked_path(ROOT, target)
+            require(destination.is_file(), f'{key}:{name}: source target does not exist: {target}')
+            if disposition == 'retain':
+                require(digest(destination.read_bytes()) == sha, f'{key}:{name}: retained bytes differ')
+            elif disposition == 'replace-official':
+                require(vendor and member == 'yyjson.c', f'{key}:{name}: unexpected replacement')
+                require(digest(destination.read_bytes()) == YYJSON_C_SHA,
+                        f'{key}:{name}: official replacement bytes differ')
         if row['license'] in ('review-before-use', EXCEPTION_LICENSE):
             require(row['disposition'] in ('no-distribution', 'test-only'), f'{key}:{name}: unresolved distribution license')
-    require(rows[('R', 'native/vendor/yyjson/yyjson.c')]['disposition'] == 'replace-official', 'wrong yyjson source policy')
     return rows
 
 
@@ -397,9 +417,46 @@ def verify_oros():
             'retain' if historical or name == 'TERM-JSON' else 'new')
         require(row['disposition'] == disposition and PHASE.fullmatch(row['phase']), f'{name}: wrong obligation mapping')
         require(not historical or row['contract'] == f'{OROS_AUDIT}#{name}', f'{name}: lost historical reference')
-        evidence_rows['Oros', row['contract'], name] = row
+        if name == COMBINED_OBLIGATION:
+            verify_combined_result(row)
+        else:
+            evidence_rows['Oros', row['contract'], name] = row
     verify_results(evidence_rows)
     return rows
+
+
+def verify_combined_result(row):
+    name = COMBINED_OBLIGATION
+    require((row['status'], row['oros_target'], row['log']) == ('pass', COMBINED_TARGET, COMBINED_RECEIPT),
+            f'{name}: expected the branch combined gate event and receipt')
+    receipt = checked_path(ROOT, COMBINED_RECEIPT)
+    require(digest(receipt.read_bytes()) == row['sha256'], f'{name}: receipt digest differs')
+    lines = receipt.read_text().splitlines()
+    require(lines and lines[0] == 'scope\tvalue', f'{name}: invalid receipt header')
+    fields = dict(line.split('\t', 1) for line in lines[1:])
+    expected = {'sources-sha256', 'events-sha256', 'packaged-liboros-sha256',
+                'loaded-liboros-sha256', 'consumer-sha256', 'sdk', 'platform'}
+    require(len(lines) == len(expected) + 1 and fields.keys() == expected, f'{name}: invalid receipt fields')
+    require(all(SHA256.fullmatch(fields[k]) for k in expected - {'sdk', 'platform'}),
+            f'{name}: invalid artifact or evidence digest')
+    require((fields['sdk'], fields['platform']) == ('1.3.0-alpha.20261126001016', 'Linux x86_64 GNU'),
+            f'{name}: wrong SDK or platform')
+    require(fields['loaded-liboros-sha256'] == fields['packaged-liboros-sha256'],
+            f'{name}: relocated consumer did not load the packaged library')
+    sources = checked_path(receipt.parent, 'sources.sha256').read_bytes()
+    events = checked_path(receipt.parent, 'events.log').read_bytes()
+    require(digest(sources) == fields['sources-sha256'] and digest(events) == fields['events-sha256'],
+            f'{name}: source or event evidence digest differs')
+    require(events.splitlines() == [COMBINED_EVENT.encode(), b'PASS json-stream'],
+            f'{name}: missing exact packaging or relocated consumer event')
+    inputs = {'validate_packaging.sh', 'release_inputs.py', 'release_gate.sh', 'core/cjpm.toml',
+              'examples/json_stream/cjpm.toml'}
+    inputs.update(path.relative_to(ROOT).as_posix() for path in (ROOT / 'core/src').rglob('*.cj')
+                  if not path.is_relative_to(ROOT / 'core/src/testing'))
+    inputs.update(path.relative_to(ROOT).as_posix()
+                  for path in (ROOT / 'examples/json_stream/src').glob('*.cj'))
+    manifest = [f'{digest(checked_path(ROOT, path).read_bytes())}  {path}' for path in sorted(inputs)]
+    require(sources.decode().splitlines() == manifest, f'{name}: wrong run source snapshot')
 
 
 def verify_results(rows):

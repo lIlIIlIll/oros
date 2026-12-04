@@ -55,11 +55,11 @@
 
 | 组合 | 已验证 |
 | --- | --- |
-| Pure `oros.json`／`Value` | 文本、单字节 Reader、DOM view；短写、预算、异常身份、精确窄化；[数值与流证据](evidence/yjson-number-and-stream/events.tsv) |
-| `ExactNumber` 浮点转换 | [Float32 直接舍入](evidence/yjson-float-width/events.log)的中点、次正规数和溢出；Float64 的 4,594 个独立数值向量 |
+| Pure `oros.json`／`Value` | [归档搬迁后的 `json-stream`](evidence/yjson-cursor-regression/native-dom-exported-replays.tsv#L3)验证深树、分片、预算、精确数字和短写行为；[收据接收复验](evidence/yjson-cursor-regression/receipt-native-dom.tsv)分别覆盖 Pure 与 Linux 文件后端 |
+| `ExactNumber` 浮点转换 | [早期直接舍入批次](evidence/yjson-float-width/events.log)记录 Float32 的中点、次正规数和溢出，以及 Float64 的独立数值向量；该明细不作为最终归档整体验收记录 |
 | 编译期宏 | 搬迁后的 `@JsonCodec`／`@Json` V1 与格式中立 `@DeriveValue` 分别实跑；运行时不需要宏动态库 |
-| `oros_json_algorithms`／IDN | [Pure](evidence/yjson-standards/pure.tsv) 2,741 项、[显式 IDN](evidence/yjson-standards/formats.tsv) 333 项标准向量；两种依赖闭包分别验证 |
-| Custom Native／yyjson／加速 | 单独搬迁消费与实际组合均实跑；[C 检查](evidence/yjson-native-audit/results.log) 区分标量、SIMD、双版本 co-link 与差分 |
+| `oros_json_algorithms`／IDN | [归档回放](evidence/yjson-cursor-regression/native-dom-exported-replays.tsv#L4)通过 3,074 项标准向量；Pure 与显式 IDN 分开运行 |
+| Custom Native／yyjson／加速 | [归档安装消费与双版本同链接](evidence/yjson-cursor-regression/native-dom-exported-replays.tsv#L5-L6)是发布证据。[yyjson 验证遍历修订批次](evidence/yjson-native-array-validation/sources.sha256)另绑定同字节适配器和[定向检查](evidence/yjson-native-array-validation/witnesses.tsv)；[早期 C 审计](evidence/yjson-native-audit/results.log)的全量差分和 sanitizer 结果只覆盖其原清单 |
 
 该签收不追溯修改首版，也不扩展 Wirestack 或其他平台。发布与复测证据见 [Y08 记录](PROGRESS.md#yjson-独立恢复点)。
 

@@ -13,7 +13,7 @@ R 的 `packages/yjson_macros` 是指向 M 的 `160000` gitlink。`.gitmodules` �
 
 | 清单 | 用途 |
 | --- | --- |
-| [yjson-sources.tsv](yjson-sources.tsv) | 2,171 个文件与 1 个 gitlink 的模式、摘要、许可及目标。`port` 改包名或适配，`equivalent` 用 Oros 实现相同义务，`retain` 保留原件，`replace-official` 专用于下述 yyjson 文件，`test-only` 不进入发行库，`no-distribution` 只审计。 |
+| [yjson-sources.tsv](yjson-sources.tsv) | 2,171 个文件与 1 个 gitlink 的模式、摘要、许可及目标。`port` 改包名或适配，`equivalent` 用 Oros 实现相同义务，`retain` 保留原件，`replace-official` 专用于下述 yyjson 文件，`test-only` 不进入发行库，`no-distribution` 只审计。除 `no-distribution` 的 `-` 和 `test-only` 的 `@upstream` 外，目标必须是仓库中的普通文件。`@upstream` 表示从固定 Git 树获取原测试输入，没有本地副本；实际执行与否以断言账本为准。 |
 | [yjson-api.tsv](yjson-api.tsv) | 1,128 行固定公开快照，包括 64 条 C 声明和 4 个宏声明。按上游声明与目标路径／符号对照；变更按各自阶段和理由验收，不以名称相似视为 ABI 兼容。 |
 | [yjson-assertions.tsv](yjson-assertions.tsv) | 890 个 `@TestCase`、1 个独立 `@Test func`，另有负例、C 用例、fuzz、基准和消费入口。需要宏展开的测试进 Y05 独立消费工程；混合文件逐测试分配，不能给 Pure 增加宏依赖。标准语料按文件／零基 case（Schema 还按 group）逐项列出；须加载国际化格式插件的向量由 Y07 执行。 |
 | [yjson-oros-obligations.tsv](yjson-oros-obligations.tsv) | Oros 保留及替换的 JSON／序列化断言、Terminal 零启动回归及新精确数值、格式和收据断言。首版审计表只用来核对义务 ID，不把其历史通过复制到此表。 |
@@ -26,7 +26,9 @@ python3 verify_yjson_intake.py "$runtime" "$macros" --corpora "$suites"
 
 `runtime` 和 `macros` 是上表两个 checkout。`suites` 包含下表中经 SHA-256 校验的压缩包，文件名为 `<仓库名>-<提交>.tar.gz`。不提供 `--corpora` 时用固定索引摘要校验向量身份；提供时逐条与语料原件核对。成功输出 `PASS yjson intake`，表示账本与输入一致，不表示运行时功能通过。公开声明另按固定 `generate_public_api_snapshot.py` 对真实 CJ 声明、独立宏及 C 头生成并核对；生成器运行时将配对宏源码放入 gitlink 对应路径，不同步分支。生成协议须在 Y05 用真实展开、已编译 V1 消费者和错误版本拒绝验证。
 
-`not-run` 行不填执行结果或摘要。实测行引用 `evidence/yjson-…/` 内的 Oros 结果日志；每条 JSONL 记录绑定判定、原断言 ID（仓库、源路径、case）、Oros 入口和同轮 `sources.sha256` 摘要。验证器同时核对该源清单中的 Oros 入口文件字节和日志摘要；上游日志或历史同名事件不能作为通过证据。
+`not-run` 行不填执行结果或摘要。常规实测行引用 `evidence/yjson-…/` 内的 JSONL 记录，绑定判定、原断言 ID（仓库、源路径、case）、Oros 入口和同轮 `sources.sha256` 摘要。验证器同时核对 Oros 入口文件字节和日志摘要；上游日志或历史同名事件不能作为当前通过证据。
+
+搬迁后的 combined JSON 消费单独核对[分支回执](../../evidence/yjson-branch-combined/results.tsv)：打包门实际输出 `PASS combined-json-stream`，在无原源码的搬迁目录用交付件重链后输出 `PASS json-stream`，并核对装载的 `liboros.so`。回执绑定这次消费的源码清单和两个输出，不替代冻结归档的资格记录。
 
 ## 许可与分发
 
