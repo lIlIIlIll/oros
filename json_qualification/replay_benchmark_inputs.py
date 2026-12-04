@@ -16,7 +16,6 @@ from installed_probe import InstalledProbe, build, invoke, migrate
 
 CASES = {
     'bench_algorithms.cj': 'AlgorithmOptimizationBenchmarks.jsonPathViewFirst',
-    'bench_document_lifecycle.cj': 'DocumentLifecycleBenchmarks.parseStringRecords64k',
     'bench_fastjson2_compare.cj': 'Fastjson2CompareBenchmarks.parseAstYjsonReflectPerson',
     'bench_json_comprehensive.cj': 'ComprehensiveJsonCompareBenchmarks.yjsonAstParsePerson',
     'bench_stdx_compare.cj': 'StdxCompareBenchmarks.parseAstYjsonPerson',
@@ -24,6 +23,9 @@ CASES = {
     'bench_t9_throughput.cj': 'T9ThroughputBench.t9_1_1_primitiveSerialize',
     'bench_yjson.cj': 'YJsonBenchmarks.encodeCodecUInt64',
 }
+LIFECYCLE = 'bench_document_lifecycle.cj'
+LIFECYCLE_SUPPORT = ('bench_fixtures.cj', 'bench_fixed_work.cj', 'bench_pure_direct.cj')
+
 
 IO_BRIDGES = '''package qualification_benchmarks
 
@@ -85,9 +87,9 @@ def migrate_io(filename, text):
     return re.sub(r'(encodeStdxToStream<[^\n]+, )(input\.output)\)', r'\1StdxBorrowedOutput(\2))', text)
 
 
-def populated(installed, source, name, modules, *, extra=None, compile_option='-O2'):
+def populated(installed, paths, name, modules, *, extra=None, compile_option='-O2'):
     sources = {f.name: migrate_io(f.name, migrate(f.read_text(), name))
-               for f in sorted((source / 'src').glob('*.cj'))}
+               for f in sorted(paths)}
     if extra:
         sources.update(extra)
     return installed.project(name, sources, modules, compile_option=compile_option)
@@ -191,14 +193,20 @@ def main():
     bench_root = upstream / 'packages/benchmarks'
     # These fixtures qualify observable work using prebuilt Oros libraries.
     # The separately built performance callers retain their release flags.
-    cangjie = populated(installed, bench_root, 'qualification_benchmarks', ('macros', 'algorithms'),
+    main_sources = (p for p in (bench_root / 'src').glob('*.cj') if p.name != LIFECYCLE)
+    cangjie = populated(installed, main_sources, 'qualification_benchmarks', ('macros', 'algorithms'),
                         extra={'io_bridges.cj': IO_BRIDGES}, compile_option='-O1')
+    # Keep the heavy fixed-work benchmark at -O2 without compiling or
+    # initializing unrelated benchmark groups in its process.
+    lifecycle_sources = (bench_root / 'src' / name for name in (LIFECYCLE, *LIFECYCLE_SUPPORT))
+    lifecycle = populated(installed, lifecycle_sources, 'qualification_document_lifecycle', ('macros',))
     manifest = cangjie[0] / 'cjpm.toml'
     manifest.write_text(re.sub(r'(path-option = \[[^\n]+)(\])', r'\1, "${CANGJIE_STDX_PATH}"\2', manifest.read_text()))
-    backend = populated(installed, upstream / 'packages/backend_benchmarks', 'qualification_backend_benchmarks',
+    backend = populated(installed, (upstream / 'packages/backend_benchmarks/src').glob('*.cj'),
+                        'qualification_backend_benchmarks',
                         ('backends', 'native_primitives', 'native_accel', 'native', 'yyjson'))
-    accel = populated(installed, upstream / 'packages/native_accel_benchmarks', 'qualification_accel_benchmarks',
-                      ('native_primitives', 'native_accel'))
+    accel = populated(installed, (upstream / 'packages/native_accel_benchmarks/src').glob('*.cj'),
+                      'qualification_accel_benchmarks', ('native_primitives', 'native_accel'))
     corpus = installed.work / 'corpus'
     corpus.mkdir()
     initial_corpus = prepare_corpus(installed, bench_root, corpus)
@@ -228,50 +236,57 @@ def main():
         bench(backend, 'backend-dom', 'BackendDomBenchmarks.pureAstParseLifecycle')
         return 'all three semantic engines agreed on fixture; real Pure AST benchmark selected'
 
+    def lifecycle_case():
+        compile_bench(lifecycle)
+        selector = 'DocumentLifecycleBenchmarks.parseStringRecords64k'
+        output = bench(lifecycle, 'bench_document_lifecycle', selector, extra_env=common)
+        if 'YJSON_FIXED_WORK_V1 case=parseStringRecords64k batches=200 batch_size=8' not in output.splitlines():
+            raise ValueError('document lifecycle fixed-work witness missing')
+        return {'selector': selector, 'batches': 200, 'batch_size': 8}
+
+    try:
+        compile_bench(cangjie)
+    except (ValueError, subprocess.TimeoutExpired) as error:
+        for name in (*CASES, 'bench_pure_direct.cj', 'bench_fixed_work.cj'):
+            capture(f'packages/benchmarks/src/{name}', lambda: (_ for _ in ()).throw(error))
+    else:
+        def selected(name, method):
+            output = bench(cangjie, name.removesuffix('.cj'), method, extra_env=common)
+            return method + ': ' + ('explicit fixed work' if 'YJSON_FIXED_WORK_V1' in output else 'selected case')
+
+        for name in ('bench_stream_protocol.cj', *(n for n in CASES if n != 'bench_stream_protocol.cj')):
+            capture(f'packages/benchmarks/src/{name}', selected, name, CASES[name])
+
+        def fixed_work():
+            case = 'yjsonStringDecodeDeepNestedProfiles'
+            (control / 'continue').write_text(case + '\n')
+            env = {**common, 'YJSON_PURE_DIRECT_CASE': case, 'YJSON_PURE_DIRECT_CONTROL': str(control)}
+            output = preflight(cangjie, 'fixed-work', 'ComprehensiveJsonCompareBenchmarks.pureFixedComprehensive',
+                               extra_env=env, show_output=True)
+            witness = f'YJSON_PURE_DIRECT_V1 case={case} operations=12800 '
+            if (control / 'ready').read_text() != case + '\n' or witness not in output:
+                raise ValueError('fixed-work operation or ready witness missing')
+            return {'case': case, 'operations': 12800, 'ready': True}
+
+        capture('packages/benchmarks/src/bench_fixed_work.cj', fixed_work)
+        record = results['packages/benchmarks/src/bench_fixed_work.cj']
+        def direct():
+            if record['status'] != 'pass':
+                raise ValueError('fixed-work controlled process did not pass')
+            return record['detail']
+        capture('packages/benchmarks/src/bench_pure_direct.cj', direct)
+        for file, digest in initial_corpus.items():
+            if hashlib.sha256((corpus / file).read_bytes()).hexdigest() != digest:
+                raise ValueError(f'stream benchmark generated different {file}')
+        (installed.work / 'corpus.json').write_text(json.dumps(initial_corpus, indent=2) + '\n')
+
+    capture(f'packages/benchmarks/src/{LIFECYCLE}', lifecycle_case)
     with ThreadPoolExecutor(max_workers=3) as pool:
         async_results = (
             pool.submit(capture, 'benchmarks/borrowed_view_baseline_main.cj', borrowed, installed, upstream),
             pool.submit(capture, 'packages/backend_benchmarks/src/bench_backend_dom.cj', backend_compare),
             pool.submit(capture, 'packages/native_accel_benchmarks/src/bench_native_accel.cj', auxiliary),
         )
-        try:
-            compile_bench(cangjie)
-        except (ValueError, subprocess.TimeoutExpired) as error:
-            for name in (*CASES, 'bench_pure_direct.cj', 'bench_fixed_work.cj'):
-                capture(f'packages/benchmarks/src/{name}', lambda: (_ for _ in ()).throw(error))
-        else:
-            def selected(name, method):
-                output = bench(cangjie, name.removesuffix('.cj'), method, extra_env=common)
-                if method == 'DocumentLifecycleBenchmarks.parseStringRecords64k' and (
-                        'YJSON_FIXED_WORK_V1 case=parseStringRecords64k batches=200 batch_size=8' not in output):
-                    raise ValueError('document lifecycle fixed-work witness missing')
-                return method + ': ' + ('explicit fixed work' if 'YJSON_FIXED_WORK_V1' in output else 'selected case')
-
-            for name in ('bench_stream_protocol.cj', *(n for n in CASES if n != 'bench_stream_protocol.cj')):
-                capture(f'packages/benchmarks/src/{name}', selected, name, CASES[name])
-
-            def fixed_work():
-                case = 'yjsonStringDecodeDeepNestedProfiles'
-                (control / 'continue').write_text(case + '\n')
-                env = {**common, 'YJSON_PURE_DIRECT_CASE': case, 'YJSON_PURE_DIRECT_CONTROL': str(control)}
-                output = preflight(cangjie, 'fixed-work', 'ComprehensiveJsonCompareBenchmarks.pureFixedComprehensive',
-                                   extra_env=env, show_output=True)
-                witness = f'YJSON_PURE_DIRECT_V1 case={case} operations=12800 '
-                if (control / 'ready').read_text() != case + '\n' or witness not in output:
-                    raise ValueError('fixed-work operation or ready witness missing')
-                return {'case': case, 'operations': 12800, 'ready': True}
-
-            capture('packages/benchmarks/src/bench_fixed_work.cj', fixed_work)
-            record = results['packages/benchmarks/src/bench_fixed_work.cj']
-            def direct():
-                if record['status'] != 'pass':
-                    raise ValueError('fixed-work controlled process did not pass')
-                return record['detail']
-            capture('packages/benchmarks/src/bench_pure_direct.cj', direct)
-            for file, digest in initial_corpus.items():
-                if hashlib.sha256((corpus / file).read_bytes()).hexdigest() != digest:
-                    raise ValueError(f'stream and lifecycle generated different {file}')
-            (installed.work / 'corpus.json').write_text(json.dumps(initial_corpus, indent=2) + '\n')
         for item in async_results:
             item.result()
     (installed.work / 'cangjie-benchmarks.json').write_text(json.dumps(results, indent=2) + '\n')

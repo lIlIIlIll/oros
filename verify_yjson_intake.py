@@ -92,7 +92,7 @@ SUPERSEDED = frozenset(('JSON-INTEGER-OVERFLOW', 'JSON-NONINTEGER-REJECTION'))
 COMBINED_OBLIGATION = 'JSON-STREAM-COMBINED-RELOCATED'
 COMBINED_EVENT = 'PASS combined-json-stream'
 COMBINED_TARGET = f'validate_packaging.sh#{COMBINED_EVENT}'
-COMBINED_RECEIPT = 'evidence/yjson-branch-combined/results.tsv'
+COMBINED_RECEIPT = 'evidence/yjson-dom-prefix-combined/results.tsv'
 
 
 def require(condition, message):
