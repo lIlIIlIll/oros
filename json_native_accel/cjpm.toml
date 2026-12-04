@@ -1,0 +1,12 @@
+[package]
+  cjc-version = "1.3.0"
+  name = "oros_json_native_accel"
+  version = "0.1.0"
+  output-type = "static"
+
+[dependencies]
+  oros_json_native_primitives = { path = "../json_native_primitives" }
+
+[test-dependencies]
+  oros = { path = "../core" }
+  oros_json_macros = { path = "../json_macros" }

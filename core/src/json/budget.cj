@@ -1,6 +1,7 @@
 package oros.json
 
 import oros.serialization.{LimitError, Limits, Value, ValueContainer}
+import oros.serialization.number_lexing.int64LiteralBytes
 import std.collection.HashSet
 
 class JsonBudget {
@@ -25,6 +26,12 @@ class JsonBudget {
             throw LimitError("text", "string longer than ${limits.maxTextBytes} bytes")
         }
     }
+
+    func requireNumber(bytes: Int64): Unit {
+        if (bytes > limits.maxNumberBytes) {
+            throw LimitError("number", "JSON number exceeds ${limits.maxNumberBytes} bytes")
+        }
+    }
 }
 
 /* Validate the finite shape and limits before asking the writer for any bytes.
@@ -47,7 +54,12 @@ class RenderCheck <: JsonTreeVisitor {
     }
 
     public func scalar(value: Value): Unit {
-        if (let Value.Text(text) <- value) { budget.requireTextRoom(0, text.size) }
+        match (value) {
+            case Value.Text(text) => budget.requireTextRoom(0, text.size)
+            case Value.Integer(integer) => budget.requireNumber(int64LiteralBytes(integer))
+            case Value.Number(number) => budget.requireNumber(number.numberText.size)
+            case _ => ()
+        }
     }
 
     public func leave(node: JsonContainer, _: Int64, _: Int64): Unit {

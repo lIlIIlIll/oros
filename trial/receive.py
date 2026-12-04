@@ -27,7 +27,7 @@ def reconcile(output, lane, receipt):
         expected[f'release.benchmark.{key}.batches'] = receipt['benchmark_projection']['batches_per_operation']
     for key, value in expected.items():
         observed = facts[key]
-        if (Decimal(observed) != value if isinstance(value, Decimal) else observed != str(value)):
+        if (Decimal(observed) != value if key.endswith('.median_ns') else observed != str(value)):
             raise ValueError(f'{lane}: {key}: observed {observed}, receipt declares {value}')
     return facts
 

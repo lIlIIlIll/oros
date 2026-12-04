@@ -8,6 +8,68 @@
 
 **历史恢复点（不继承）：** R1 归档 `2b14dc1d…` 的 188 项核心测试和迁移消费保留在[独立交付审查](docs/oros/delivery-audit.md)；更早 `E-P0-015` 指定 Daily 与两次生产构建的 81 项制品见[发布账本](docs/oros/release-ledger.md)。两者都不签收当前源码。
 
+## yjson 独立恢复点
+
+**Y01，来源与设计。** [固定双树、三份清单及许可](docs/oros/yjson-intake.md)，规范义务见 [TRACEABILITY](TRACEABILITY.md#yjson-并入义务)。Oros 对照取冻结时的 `9232f16cf401bc8e44b67ded1104345f3ddf8038` 工作树字节（754 项，含当时的非忽略工作树内容），[清单](evidence/yjson-y01/oros-baseline.tsv) SHA-256 `b87dac92c51ad937c84e848389a5c89b1e7a962d8a917281573de77e0ccce75c`，并非首版二进制。指定 Daily `1.3.0-alpha.20261126001016` 已选定；未把源码核对计为产品运行。
+
+**Y01 准入结果。** 两个固定 checkout 的提交、树和宏配对一致；重新生成公开快照得到 1,128 行。带三个逐件校验语料归档及纯离线两种验证均通过，账本含 2,171 个文件、1 个 gitlink、4,055 条上游断言输入、58 条 Oros 义务。独立复审指出的间接宏依赖、许可固定、历史日志误用、分后端向量、数值诊断先后和借用流刷新差异已进清单及契约；准入数据本身不算产品运行。
+
+**Y02–Y04，定向验证。** 指定 Daily 的 `json-stream`、`tools` 和 `TERM-JSON` 消费已实跑；纯库与 Linux 试用程序各对账历史归档三项实际中位数，均接受等值拼写、拒绝重算摘要后被篡改的值。独立复审补测数组分隔符优先级、解码重复策略、EOF 探测异常身份、binary64 单次舍入和极端 Decimal 预算。当前 [数值与流证据](evidence/yjson-number-and-stream/events.tsv) 含 4,594 例独立十进制 oracle 与 48 条逐项 Oros 结果。
+
+**Y05–Y07，分制品验证。** JSON V1／`@Json` 和格式中立 `@DeriveValue` 分别实跑；另有 15 项预期编译拒绝、4 个精确文档输出、[6 个上游发布消费回放](evidence/yjson-external-replay/events.log)。纯算法 75 项；最新预检源码的固定语料 [Pure 2,741 项](evidence/yjson-standards/pure.tsv) 与 [IDN 333 项](evidence/yjson-standards/formats.tsv) 逐条通过。宏、算法、Custom、yyjson、加速和格式插件均已从搬迁后的制品消费；5 个选配仅安装自身与所需依赖。[C 原生检查](evidence/yjson-native-audit/results.log) 有 ASan／UBSan／泄漏及 10,000 例定种差分；[libFuzzer](evidence/yjson-native-audit/libfuzzer-summary.log) 另跑 20,000 例。[生产 archive 与 DSO](evidence/yjson-native-audit/production-colink.log) 分别与 yyjson 0.11.1 同进程实跑。
+
+**Y08，门槛分开记录。** [独立复审版](evidence/yjson-three-gates-reviewed/results.log) 与[无分配数字预检版](evidence/yjson-three-gates-preflight/results.log) 分别通过同源码三门。后者有 1,175 项核心单测、184 个场景、95 项矩阵；两轮打包的 142 项制品逐件一致，含 29 项 JSON 制品。生产快照分别保留根模块的输出，实际搬迁的输入与执行文件会被摘要绑定；替换这两类数据的负例均被拒绝。
+
+**直接舍入版 Daily。** [首轮](evidence/yjson-precision-daily/results.log)的 1,176 项核心单测均通过，但 `process-wait-fence` 报 `ProcessWaitError`（Linux `ECHILD`），两项进程矩阵失败，未签发收据。停止并行构建后用原冻结源码[复跑](evidence/yjson-precision-daily/repeat-results.log)：184 个场景、95 项矩阵均通过，且与两轮打包的源绑定、工具链及日志独立核对通过。进程场景的首轮失败仍保留；重跑不证明该故障已修复。此轮 JSON 浮点另有 [`Float32` 中点、最小次正规数和溢出证据](evidence/yjson-float-width/events.log)。
+
+**直接舍入版独立打包。** 同一源码的[两轮打包](evidence/yjson-precision-packaging/results.log)均通过：142 项制品逐件一致，含 29 项 JSON 制品；使用第一轮安装包的 [6 个上游消费回放](evidence/yjson-precision-packaging/consumers.log)及[双版本 archive／DSO 同进程验证](evidence/yjson-precision-packaging/colink.log)均通过。
+
+**Y08 资格输入补齐。** [七个程序入口和 333 个 Doc IR 契约](evidence/yjson-qualification-inputs/)、[十三个仓颉基准输入](evidence/yjson-qualification-cangjie-benches/)、[四个 Java 对照输入](evidence/yjson-qualified-java/)与[四个外部基准输入](evidence/yjson-qualification-external/)已绑定同批安装制品和各自的验证结果。[断言账本](docs/oros/yjson-assertions.tsv)共 4,055 条通过、0 条未运行。七库当前实跑范围是正确性预检，不是 11 轮正式计时；历史原始报告仅用于验证报告汇总器。
+
+**Y08 性能归因，仍未签收。** [11 对绑核进程与单变量对照](evidence/yjson-perf-attribution/control-summary.tsv)显示：共享语义 reader 用于内存预检后，Typed 的退休指令数为基线 2.49–3.83 倍；仅在诊断副本移除预检后是 0.75–0.86 倍。DOM 移除预检后仍是基线 1.88–2.97 倍；可变树构造从专门的内存 cursor 改走 `JsonDirectReader`，诊断采样中仍可见运行时方法解析与类型检查开销。此对照不允许生产绕过预检。
+
+**整数分配已定位。** [`ScannedNumber.MachineInteger` 的分配调用点](evidence/yjson-perf-attribution/integer-boxing.tsv)实测 1,792 次、每次 24 字节，恰为每个普通整数一个临时枚举对象；最终 `RawArray<Value>` [元素宽度](evidence/yjson-perf-attribution/value-layout.tsv)仍为 8 字节。这个新分配约为每份 4,096 整数文档 96 KiB（毛额，与[无 GC 的净堆增长](evidence/yjson-numeric-perf/allocations-summary.tsv)分开计）；不是数字字符串或大数对象。下一步：消除整数扫描的装箱结果，为同一文法的内存校验和 DOM 路径减少动态派发，再用原始阈值复验。计时 CV 仍超过 5%；Wirestack 和首版历史签收范围不变。
+
+**Y08，去装箱与内存路径复验（未签收）。** 普通整数扫描改为值类型；内存预检与 DOM 共用具体 cursor 和结构遍历，生产仍在构建 DOM 前执行完整语法与预算预检。独立复审核对了输入边界、重复键的路径和位置、分片与原读取异常的身份。指定 Daily 跑过 [600 项 JSON／序列化测试、`json-stream` 和 4,594 个数值 oracle](evidence/yjson-cursor-regression/counts.log)；C 侧 [ASan／UBSan、10,000 例定种差分和 20,000 例 libFuzzer](evidence/yjson-cursor-regression/native-results.log)通过。
+
+**Y08，当前性能门。** 两份 4,096 整数文档的内存／流解析 [无 GC 堆增长](evidence/yjson-cursor-regression/integer-allocation.tsv)均为 **274,432 字节／文档**，与冻结的 Oros 整数基线一致。[Typed／DOM 硬件计数诊断](evidence/yjson-cursor-regression/typed-dom-instructions-summary.tsv)相对固定的 yjson 基线仍分别为 **1.42–1.59×／1.57–1.76×**。[生产和基准输入核对](evidence/yjson-cursor-regression/perf-source-binding.tsv)只发现两个测试文件有差异。11 对、每进程 96 次的诊断样本分别保留 [Value](evidence/yjson-cursor-regression/value-summary.tsv)、[Typed／DOM](evidence/yjson-cursor-regression/typed-dom-summary.tsv)、[Native](evidence/yjson-cursor-regression/native-summary.tsv)和[仅候选方的混合精确数字](evidence/yjson-cursor-regression/value-exact-summary.tsv)；所有行的 CV 超过 5%，不替代默认每进程 48 次的正式队列。正式阈值不变：候选／基线 ≤1.05，双方 CV ≤5%。Wirestack 和首版支持范围不变。
+
+默认每进程 48 次、11 对的正式队列亦已保留：[Value](evidence/yjson-cursor-regression/formal48-value-summary.tsv)、[Typed／DOM](evidence/yjson-cursor-regression/formal48-typed-dom-summary.tsv)、[Native](evidence/yjson-cursor-regression/formal48-native-summary.tsv)、[候选方精确数字](evidence/yjson-cursor-regression/formal48-value-exact-summary.tsv)。所有行仍超出 5% CV；Typed 解析中位数是基线的 1.27–1.35×，DOM 解析是 1.30–1.53×，不能判为无回退。
+
+**Y08，当前 Daily。** [本轮锚定收据](evidence/yjson-cursor-regression/daily.log)绑定去装箱版源码：1,204 项核心单测、184 个场景和 95 项矩阵通过。[596 个核心断言输入](evidence/yjson-cursor-regression/core-assertions.tsv)逐项匹配本轮执行事件。两条收据程序从同批 Oros 源码重新构建，旧归档仅作固定数据输入；[可执行文件与四项结果](evidence/yjson-cursor-regression/receipt-current.log)分别绑定。剩余开销的 [CPU 叶采样](evidence/yjson-cursor-regression/typed-dom-hotspots.tsv)集中在整数窗口、结构遍历和空白扫描；采样不替代签收计时。
+
+**Y08，打包和选配复核。** [分次结果](evidence/yjson-cursor-regression/qualification-followups.tsv)：第一轮打包已锚定 142 项制品，其中 29 项为 JSON 选配；第二轮在 `oros_linux` 编译阶段报找不到 `oros.process`，两轮源码清单相同，第二轮未签发回执，未执行导出消费回放。新目标目录串行编译 `examples/process` 并运行成功，只作编译顺序诊断，不替代第二轮打包。[选配原队列](evidence/yjson-cursor-regression/optional-cases.tsv)保留 294 条通过和 1 条超时；该项用同一二进制、夹具和 30 秒时限在无构建作业时单跑通过（12.26 秒）。
+
+`-j1` 的定向构建通过，但完整打包重跑仍先编译 `oros_linux`，未签发回执。指定 `cjc --scan-dependency` 的默认图和禁用图均无 `oros.process`，显式启用图才有该边。打包脚本现只对启用进程后端的消费构建补齐扫描用 CFG；真实编译仍读取消费清单，默认关闭路径不变。
+
+**Y08，同源码三门与导出回放通过。** [新锚点](evidence/yjson-cursor-regression/scan-cfg-release.tsv)绑定 Daily 184 个场景、95 项矩阵与两次逐件一致的独立打包：142 项制品中含 29 项 JSON 选配。首次导出误判固定 PSL 上游的 IANA 公共 URL；只对通过已审核摘要的两份 PSL 原字节限定例外，原有本机路径拦截与篡改拒绝自测均通过。[归档摘要](evidence/yjson-cursor-regression/export-sha256.tsv)绑定 377 个成员；实际搬迁运行 `json-stream`，核对加载的归档 `liboros.so`。[回放逐项证据](evidence/yjson-cursor-regression/exported-replay-summary.tsv)记录 6 个发布消费、双版本 archive／DSO 同链接、7 个程序、3,074 个标准向量、333 个 Doc IR 例子、13 个固定基准输入、Java 对照及七库正确性预检。[58 条 Oros 义务](evidence/yjson-cursor-regression/current-oros-obligations.tsv)逐项绑定执行记录。七库预检和打包通过均不替代 Y08 性能门。
+
+[39 条资格输入](evidence/yjson-cursor-regression/qualified-inputs-current.tsv)逐条记录上游摘要和证据类型：36 条关联该归档回放；Java 启动器、历史报告汇总器和 cjfast 启动器是各自的工具校验，不表述为归档回放或正式计时。
+
+共享的 process-only 扫描脚本已纳入[下一份同源三门锚点](evidence/yjson-cursor-regression/shared-process-release.tsv)：Daily 184 场景、95 项矩阵，两次独立打包的 142 项制品一致。[从新解包目录](evidence/yjson-cursor-regression/shared-process-export.tsv)按 README 构建并运行 `PASS linux-process`；归档的标准向量和 Doc IR 通过，后续基准输入编译在 120 秒超时，回放不算全绿。该锚点早于整数数组预检优化。
+
+**Y08，整数数组预检优化后仍未签收。** 完整预检及原预算保留：无活动值预算的内存数组可连续验证完整整数项；遇到未证实的项回到原遍历。整数幅度在第 19 位才需要检查溢出。[固定工作量计数](evidence/yjson-cursor-regression/window-instructions.tsv)相对上游：Typed 解析 0.99–1.04×，DOM 1.04–1.29×；小整数 DOM 仍在结构遍历、整数窗口和空白／可用性检查消耗指令。Native `yyjson` 为 1.08–1.10×；相同零标志下 Oros `LastWins` 先走独立验证，上游将验证融合进源字面回放。这是指令诊断，不替代计时。两份文档的 [无 GC 堆增长](evidence/yjson-cursor-regression/window-allocation.tsv)仍与基线一致。
+
+同一版本按原 11 对／每进程 48 次重跑：[Value](evidence/yjson-cursor-regression/window-formal48-value-summary.tsv)、[Typed／DOM](evidence/yjson-cursor-regression/window-formal48-typed-dom-summary.tsv)、[Native](evidence/yjson-cursor-regression/window-formal48-native-summary.tsv)、[候选方精确数字](evidence/yjson-cursor-regression/window-formal48-exact-summary.tsv) 的 22 行均超出 5% CV。中位数只作诊断：Typed 解析 0.85–1.00×，小整数 DOM 1.45×，`yyjson` 1.09–1.10×；不签无回退。发布和 Wirestack 支持范围不变。
+
+[51 条重绑义务](evidence/yjson-window-witnesses/witnesses.tsv)用新版 `json-stream`、`tools` 和搬迁后的动态制品回放；本轮指定 Daily 的 600 项 JSON／序列化测试、4,594 条数字 oracle、两项示例与完整输入账本检查通过。归档的流程示例现携带与打包共用的 process-only 扫描脚本。优化后的[首次 Daily 全门](evidence/yjson-cursor-regression/window-daily-attempt1.tsv)未签发收据：M25 对端 ack 出现在扣留标记之前，NET-UDP 的 `net-final-hint` 等待 Latch 超时；保留两项失败，不修改无关路径与门槛。上面的三门与归档是前一版结果，不用于签收本版。
+
+[同源码重试](evidence/yjson-cursor-regression/window-release-retry.tsv)通过 Daily 184 个场景、95 项矩阵和两次独立打包；142 项制品逐项一致，其中 JSON 选配 29 项。首次失败记录保留。[优化版归档](evidence/yjson-cursor-regression/window-export.tsv)的新解包目录运行了 README 进程示例并加载归档自身的 combined `liboros.so`；[10 类回放](evidence/yjson-cursor-regression/window-exported-replays.tsv)通过。[39 条资格输入](evidence/yjson-cursor-regression/window-qualified-inputs.tsv)中 36 条关联此归档，另 3 条为固定工具输入校验。七库仍只通过正确性预检。
+
+发布构建结束后的原协议复测：[Typed／DOM](evidence/yjson-cursor-regression/window-after-release-typed-dom-summary.tsv)和 [Native](evidence/yjson-cursor-regression/window-after-release-native-summary.tsv)各有一条达标，另有 17 条对照或候选行超出 CV，2 条仅候选精确数字稳定。Native `yyjson` 端点数组确认回退：**1.075×，CV 0.94%／1.47%**。同一发布库、相同无重复数据，关闭额外验证遍历的 [Reject 策略对照](evidence/yjson-cursor-regression/window-yyjson-policy-control.tsv)少用 5.7%–12.0% 指令；对照不替换 LastWins 的验收口径。Y08 仍未签收。
+
+随后只缩减工作量，不改策略：`yyjson` 的原独立验证遍历只递归进入容器，标量仍做同一深度检查与计数；[LastWins 同策略对照](evidence/yjson-cursor-regression/native-array-validation-probe.tsv)少用 8.3%–11.4% 指令，混合节点、深度边界与 `Reject | Separate` 嵌套重复键通过 [ASan／UBSan 和定种 fuzz](evidence/yjson-native-array-validation/witnesses.tsv)。[匹配打包编译器](evidence/yjson-cursor-regression/native-matched-context.tsv)后重链，未动的 custom／primitives 归档与上一版逐字节一致；[原协议 Native 复测](evidence/yjson-cursor-regression/native-matched-formal48-summary.tsv)的端点 `yyjson` 降为 **0.885×**，小整数 `yyjson` 仍超 CV。编译器不一致的样本另存，不作产品判定。
+
+DOM 同时合并字节前瞻和 EOF 检查、移除遍历中的重复空白检查，[固定工作量](evidence/yjson-cursor-regression/dom-dispatch-probe.tsv)较上一版少用 5.8%–8.2% 指令；[计时](evidence/yjson-cursor-regression/dom-dispatch-formal48-summary.tsv)的小整数 DOM 中位数为 1.061×，CV 未达标。[最新版无 GC 堆增长](evidence/yjson-cursor-regression/dom-dispatch-allocation.tsv)仍为 274,432 字节／4,096 整数文档。两处改动经独立代码复核，600 项 JSON／序列化、两项示例和 4,594 条 oracle 通过。
+
+[最新版同源码三门](evidence/yjson-cursor-regression/native-dom-release.tsv)通过：Daily 184 场景、95 项矩阵，两次独立打包的 142 项制品一致。三个 Native 静态库与计时输入逐字节一致，DOM／Value 的游标源码匹配同一锚点。[新归档 `3ab24bc8…`](evidence/yjson-cursor-regression/native-dom-export.tsv)通过从新解包目录的 [10 类回放](evidence/yjson-cursor-regression/native-dom-exported-replays.tsv)。用同源源码和归档原生库重建两条收据接收路径，[4 项等值及篡改拒绝](evidence/yjson-cursor-regression/receipt-native-dom.tsv)均通过，旧归档仅作固定数据。[39 条输入](evidence/yjson-cursor-regression/native-dom-qualified-inputs.tsv)中 36 条绑定归档，另 3 条是固定工具输入；其中 [cjfast 启动器](evidence/yjson-cursor-regression/cjfast-launcher-prepare.tsv)已独立实跑干净的准备步骤，七库预检调用的是另行构建的可执行文件，不是该启动器，不计入正式计时。
+
+**工作站计时未通过。** [同源码工作站样本](evidence/yjson-cursor-regression/native-dom-final-timing-receipt.tsv)的 20 条配对中 10 条达标、10 条 CV 超限；[授权运行机首次完整计时](evidence/yjson-cursor-regression/runner-initial-timing.tsv)为 19 条达标和 1 条 CV 超限。两轮均单独保留，不与后续通过轮次拼接。
+
+**Y08 已独立签收，仅限冻结归档 `3ab24bc8…`。** Linux x86_64 GNU、Cangjie Daily `1.3.0-alpha.20261126001016`。[义务清单](TRACEABILITY.md#yjson-并入义务)与[发布锚点](evidence/yjson-cursor-regression/native-dom-release.tsv)对应同一源码。在授权的运行机上绑定单 CPU 和本地 NUMA 内存后，[完整 11 对 × 48 次计时](evidence/yjson-cursor-regression/runner-numa-local-timing.tsv)的 20 项对照全部达标：最高未舍入比值 **1.04951×**、最高 CV **3.63%**；2 项精确数字仅候选，单列。独立复核重算 462 个样本并核对归档绑定。[`pyperf --rigorous`](evidence/yjson-cursor-regression/runner-numa-local-pyperf.tsv)只测外层命令耗时，不用于签收。证据仅覆盖该归档，不签收工作区内其它变更，也不改变历史首版或 Wirestack 的范围。
+
+此处记录的是归档的签收，不能作为从 JSON 独立分支重新发包的依据。分支不含冻结工作区中与 JSON 无关的变更，故 `validate_packaging.sh` 等输入与归档不同；给分支制品签收前须重新冻结输入并运行 Daily、两轮打包和独立消费。
+
 ## P1-04 验收记录
 
 **对象。** `3c81a711c3`，继承立即内存 I/O `8fdb051e04`、Async／Direct 组合层 `026b778807`、D-012 记录 `904a8a0184` 和工厂修复 `230e37632f`。验收配置为 Linux x86_64、Cangjie Daily `1.3.0-alpha.20261126001016`，静态独立消费。固定容量管道是一个读方向和一个写方向并进的托管单向管道，不是 TCP／OS pipe provider。

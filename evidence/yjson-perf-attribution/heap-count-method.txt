@@ -1,0 +1,3 @@
+Sealed x86-64 candidate. Break on the NewObjectFast call at InputCursor.scanNumber+0x660; read requested bytes from RSI and type name from RDI type info.
+128 in-range signed integers per document, 2 startup verification parses + 8 warmups + 4 timed parses = 1792 allocations.
+The parser control and instruction samples are diagnostic; production validation remains enabled.

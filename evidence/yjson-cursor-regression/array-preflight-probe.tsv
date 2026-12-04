@@ -1,0 +1,5 @@
+fixture	mode	upstream_instructions	previous_oros_instructions	prefix_probe_instructions	prefix_and_digit_probe_instructions	prefix_vs_previous_oros	prefix_and_digit_vs_upstream
+small	typed-parse	120406018	187656168	129237449	124906231	0.689	1.037
+small	dom-parse	154793713	267649223	206416921	197529634	0.771	1.276
+edges	typed-parse	230835811	325796067	243016143	228316673	0.746	0.989
+edges	dom-parse	271346091	422307624	316197552	278626304	0.749	1.027

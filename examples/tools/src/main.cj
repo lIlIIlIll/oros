@@ -569,14 +569,11 @@ func jsonDocuments(): Unit {
         many = true
     }
     require(many, "item limit must be enforced")
-    /* A fractional number is refused rather than rounded. */
-    var fraction = false
-    try {
-        parseJson("1.5")
-    } catch (_: JsonError) {
-        fraction = true
-    }
-    require(fraction, "non-integral numbers are not representable")
+    let fraction = parseJson("1.5")
+    require(fraction.asNumber().numberText == "1.5" && render(fraction) == "1.5", "fractional spelling round trips")
+    var fractionalNarrowing = false
+    try { fraction.toInt64Exact() } catch (_: TypeError) { fractionalNarrowing = true }
+    require(fractionalNarrowing, "non-integral numbers cannot narrow to Int64")
 
     /* A non-ASCII document must render, and rendering is byte-exact. */
     let unicode = parseJson("{\"k\":\"é😀\"}")
@@ -593,14 +590,11 @@ func jsonDocuments(): Unit {
     }
     require(escapedTooLong, "escaped text counts against the limit")
 
-    /* A numeric overflow is a JSON error with document position. */
-    var located = false
-    try {
-        parseJson("{\n  \"n\": 9223372036854775808}")
-    } catch (e: JsonError) {
-        located = e.line == 2 && e.column == 8
-    }
-    require(located, "integer overflow points to the start of its literal")
+    let wide = parseJson("{\n  \"n\": 9223372036854775808}").asObject().get("n").getOrThrow()
+    require(wide.asNumber().numberText == "9223372036854775808", "wide integer spelling is preserved")
+    var narrow = false
+    try { wide.toInt64Exact() } catch (_: OverflowException) { narrow = true }
+    require(narrow, "an explicit Int64 conversion rejects overflow")
 
     /* An invalid escape points at the offending character, not past it. */
     var escapeAt = -1
@@ -748,13 +742,17 @@ func csvDocuments(): Unit {
     require(zeroWidthRefused, "a row without a field cannot be rendered as a row with one empty field")
     let recordWithInteger = Map()
     recordWithInteger.put("id", Value.Integer(1))
+    let recordWithNumber = Map()
+    recordWithNumber.put("id", parseJson("1.00"))
     let textRecord = Map()
     textRecord.put("id", Value.Text("1"))
     let badShapes: Array<(Value, CsvOptions)> = [
         (Value.Integer(1), CsvOptions()),
         (arrayOf([arrayOf([Value.Text("header")])]), CsvOptions()),
         (arrayOf([Value.Record(recordWithInteger)]), CsvOptions()),
+        (arrayOf([Value.Record(recordWithNumber)]), CsvOptions()),
         (arrayOf([Value.Record(textRecord), Value.Boolean(false)]), CsvOptions()),
+        (arrayOf([arrayOf([parseJson("1.00")])]), raw),
         (arrayOf([arrayOf([Value.Integer(1)])]), raw)
     ]
     for ((invalid, options) in badShapes) {
@@ -768,6 +766,11 @@ func csvDocuments(): Unit {
         }
         require(shapeError, "invalid CSV value shape is not invalid UTF-8 or a serialization cast error")
     }
+    let numeric = parseJson("1.00e+02").asNumber()
+    let mapped = arrayOf([arrayOf([Value.Text(numeric.numberText)])])
+    let roundTrip = parseCsv(renderCsv(mapped, options: raw), options: raw)
+    require(roundTrip.asArray()[0].asArray()[0].asText() == "1.00e+02",
+        "explicit CSV mapping keeps the JSON number lexeme, not its normalized value")
     /*
      * Rendering normalises: an empty field needs no quotes, so the bytes may
      * differ from the input. The invariant is semantic — values survive, and a
@@ -1106,6 +1109,44 @@ func configValues(): Unit {
         booleanMismatch = e.key == "enabled"
     }
     require(booleanMismatch, "typed boolean mismatch reports ConfigError with its key")
+
+    let numeric = resolve([Source("measurements", parseJson(
+        "{\"ratio\":1.250,\"huge\":18446744073709551616,\"scientific\":1e6," +
+        "\"tiny\":1e-2147483648,\"quoted\":\"1.25\"}"))])
+    require(numeric.decimal("ratio").getOrThrow().toString() == "1.25", "configuration keeps exact decimals")
+    require(numeric.bigInteger("huge").getOrThrow().toString() == "18446744073709551616",
+        "configuration keeps integers beyond machine width")
+    require(numeric.bigInteger("scientific").getOrThrow().toString() == "1000000" &&
+        numeric.bigInteger("absent").isNone() && numeric.decimal("absent").isNone(), "explicit conversions and absence")
+    var strict = false
+    try { numeric.integer("scientific") } catch (error: ConfigError) {
+        strict = error.key == "scientific" && error.origin.getOrThrow().name == "measurements" &&
+            error.conversionError.getOrThrow() is TypeError
+    }
+    require(strict, "strict accessor does not coerce Number even when mathematically integral")
+    var noFallback = false
+    try { numeric.integerOr("scientific", 7) } catch (error: ConfigError) {
+        noFallback = error.key == "scientific" && error.origin.getOrThrow().name == "measurements" &&
+            error.conversionError.getOrThrow() is TypeError
+    }
+    require(noFallback, "integerOr falls back only for an absent key, not a present Number")
+    var outOfRange = false
+    try { numeric.decimal("tiny") } catch (error: ConfigError) {
+        outOfRange = error.key == "tiny" && error.origin.getOrThrow().name == "measurements" &&
+            error.conversionError.getOrThrow() is OverflowException
+    }
+    require(outOfRange, "decimal scale overflow retains key, origin, and range error")
+    var limited = false
+    try { numeric.bigInteger("scientific", limits: Limits(maxNumericConversionDigits: 6)) } catch (error: ConfigError) {
+        limited = error.key == "scientific" && error.origin.getOrThrow().index == 0 &&
+            error.conversionError.getOrThrow() is LimitError
+    }
+    require(limited, "conversion limit retains key, origin, and error")
+    var quoted = false
+    try { numeric.decimal("quoted") } catch (error: ConfigError) {
+        quoted = error.key == "quoted" && error.conversionError.getOrThrow() is TypeError
+    }
+    require(quoted, "numeric accessor does not coerce text")
 
     /* Nested records flatten to dotted keys. */
     let inner = Map()

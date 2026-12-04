@@ -2,16 +2,19 @@ package oros.serialization
 
 import std.collection.{ArrayList, HashMap}
 import std.sync.AtomicUInt64
+import oros.serialization.number_lexing.int64LiteralBytes
+import std.math.numeric.{BigInt, Decimal}
 
 /*
  * A format-independent value tree. `json`, `toml` and `csv` all decode into it,
  * so a config layer has one shape to walk and never re-implements a parser's
- * node types. The numeric representation is a signed 64-bit integer.
+ * node types. Numbers outside the signed-integer representation retain their token.
  */
 public enum Value {
     | Null
     | Boolean(Bool)
     | Integer(Int64)
+    | Number(ExactNumber)
     | Text(String)
     | ArrayValue(ValueArray)
     | Record(Map)
@@ -40,6 +43,59 @@ public enum Value {
         }
     }
 
+    public func asNumber(): ExactNumber {
+        match (this) {
+            case Number(value) => value
+            case _ => throw TypeError("expected an exact number token")
+        }
+    }
+
+    public func toInt64Exact(): Int64 {
+        match (this) {
+            case Integer(value) => value
+            case Number(value) => value.toInt64Exact()
+            case _ => throw TypeError("expected a number")
+        }
+    }
+
+    public func toUInt64Exact(): UInt64 {
+        match (this) {
+            case Integer(value) =>
+                if (value < 0) { throw OverflowException("negative value does not fit UInt64") }
+                UInt64(value)
+            case Number(value) => value.toUInt64Exact()
+            case _ => throw TypeError("expected a number")
+        }
+    }
+
+    public func toBigIntExact(limits!: Limits = Limits()): BigInt {
+        match (this) {
+            case Integer(value) =>
+                requireNumericDigits(integerDigits(value), 0, limits)
+                BigInt(value)
+            case Number(value) => value.toBigIntExact(limits: limits)
+            case _ => throw TypeError("expected a number")
+        }
+    }
+
+    public func toDecimalExact(limits!: Limits = Limits()): Decimal {
+        match (this) {
+            case Integer(value) =>
+                requireNumericDigits(integerDigits(value), 0, limits)
+                Decimal(value)
+            case Number(value) => value.toDecimalExact(limits: limits)
+            case _ => throw TypeError("expected a number")
+        }
+    }
+
+    public func toFloat64(): Float64 {
+        match (this) {
+            case Integer(value) => Float64(value)
+            case Number(value) => value.toFloat64()
+            case _ => throw TypeError("expected a number")
+        }
+    }
+
     public func asText(): String {
         match (this) {
             case Text(value) => value
@@ -60,6 +116,10 @@ public enum Value {
             case _ => throw TypeError("expected an object")
         }
     }
+}
+
+private func integerDigits(value: Int64): Int64 {
+    int64LiteralBytes(value) - (if (value < 0) { 1 } else { 0 })
 }
 
 /* A stable reference identity for container path sets. The hash is assigned
@@ -135,13 +195,23 @@ public struct Limits {
     public let maxItems: Int64
     public let maxTextBytes: Int64
 
-    public init(maxDepth!: Int64 = 64, maxItems!: Int64 = 100000, maxTextBytes!: Int64 = 1 << 20) {
-        if (maxDepth <= 0 || maxItems <= 0 || maxTextBytes <= 0) {
+    public let maxNumberBytes: Int64
+    public let maxNumericConversionDigits: Int64
+    public let maxInputBytes: Int64
+
+    public init(maxDepth!: Int64 = 64, maxItems!: Int64 = 100000, maxTextBytes!: Int64 = 1 << 20,
+        maxNumberBytes!: Int64 = 1 << 20, maxNumericConversionDigits!: Int64 = 4096,
+        maxInputBytes!: Int64 = Int64.Max) {
+        if (maxDepth <= 0 || maxItems <= 0 || maxTextBytes <= 0 || maxNumberBytes <= 0 ||
+            maxNumericConversionDigits <= 0 || maxInputBytes <= 0) {
             throw IllegalArgumentException("limits must be positive")
         }
         this.maxDepth = maxDepth
         this.maxItems = maxItems
         this.maxTextBytes = maxTextBytes
+        this.maxNumberBytes = maxNumberBytes
+        this.maxNumericConversionDigits = maxNumericConversionDigits
+        this.maxInputBytes = maxInputBytes
     }
 }
 

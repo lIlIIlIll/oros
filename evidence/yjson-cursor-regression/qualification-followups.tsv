@@ -1,0 +1,11 @@
+obligation	attempt	limit_or_stage	status	observation
+optional generated codec buffered value budget	full optional suite	15s	fail	timed out with packaging running
+optional generated codec buffered value budget	isolated test filter, packaging active	30s	fail	timed out with packaging running
+optional generated codec buffered value budget	isolated test filter, no build jobs	30s	pass	12.255244511s, same executable and fixture
+packaging-a	anchored production build	142 artifacts	pass	29 optional JSON artifacts
+packaging-b	production build	linux-process-target	fail	oros_linux could not import oros.process; source manifest identical to packaging-a; no second receipt or export
+process packaging build	fresh target, pinned Daily, -j1	process and process_tool	pass	both built; PASS linux-process and PASS process-tool-interop
+packaging-a serial rerun	complete production gate with -j1	linux-process-target	fail	oros_linux still compiled before oros.process; no receipt
+process dependency scan	pinned SDK compiler default and explicit CFG	oros.process edge	pass	default and disabled omit the edge; enabled includes it
+process dependency scan	fresh process and process_tool targets, scanner CFG enabled	consumer builds	pass	both built with configuration available to dependency scanning
+process dependency scan	actual packaging wrapper and fresh targets	enabled and disabled lanes	pass	linux-process, process-tool-interop, process-not-selected, process-missing-native, and process-symbol-negative

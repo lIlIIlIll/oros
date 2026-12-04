@@ -30,8 +30,8 @@ P1 为首期主线，P2 为工具开发链及纯库支撑，P3 为网络和应�
 | oros.env | 环境变量、启动参数、系统目录及可注入环境视图 | — | P2 |
 | [oros.process](process.md) | 子进程、标准流、管线、捕获限额、退出结果和取消 | oros.path、oros.env、oros.bytes、oros.io、oros.time、oros.concurrent | P2 |
 | oros.encoding | hex／base64／URL 编码，内存和流式转换 | oros.bytes、oros.io | P2 |
-| oros.serialization | 格式无关的类型映射、字段策略和编码／解码协议 | oros.bytes、oros.io | P2 |
-| oros.json | JSON 解析生成、位置、资源限额和流式接入 | oros.text、oros.text.parse、oros.serialization、oros.io | P2 |
+| oros.serialization | 格式无关的精确值、类型映射、字段策略和编码／解码协议 | oros.bytes、oros.io | P2 |
+| oros.json | 共享 Pure JSON 文法、类型化 codec、DOM、位置、限额和流式接入 | oros.serialization、oros.io（以及所用纯文本基础包） | P2 |
 | oros.cli | 子命令、类型化参数、帮助、错误和补全；参数输入可显式提供 | oros.text、oros.text.fmt、oros.text.parse | P2 |
 | oros.term | 终端样式、显示宽度、提示和进度；由应用选择启用 | oros.text、oros.text.fmt、oros.io | P2，可选 |
 | oros.net | 地址、DNS、TCP／UDP、连接策略、socket 选项；UDP 保留报文边界 | oros.io、oros.time、oros.concurrent | P3 |
@@ -78,9 +78,10 @@ P1 为首期主线，P2 为工具开发链及纯库支撑，P3 为网络和应�
 | oros.crypto／oros.tls | 应用显式启用 | 成熟密码／TLS provider，如 OpenSSL；ABI 和许可单独验证 | — | oros.testing，仅测试 |
 | oros.compress／oros.regex／oros.db | 应用显式选择 provider／驱动 | 如 zlib、正则 provider、数据库驱动；不假定 ABI 通用 | — | oros.testing，仅测试 |
 | oros.serialization／oros.cli | 无强制宏依赖 | — | serialization.deriving／cli.deriving，P2 可选 | oros.testing，仅测试 |
+| oros.json | 纯算法、显式 Native 后端、Schema 扩展格式分别选配；见 [准入索引](yjson-intake.md) | 仅所选 Native 后端或系统格式依赖 | 独立 `oros_json_macros` 的 JSON 宏，Y05 | oros.testing，仅测试 |
 | oros.fs／oros.net／oros.process | 按能力选择原生后端；可显式选择 oros.io.native | 系统调用与自有 C FFI，受平台资格约束 | — | oros.testing，仅测试 |
 
-上表宏名均加 `oros.` 前缀。三个宏包职责与阶段如下；依赖是可选构建边，不是主包的生产反向边。
+下表为带 `oros.` 前缀的三个通用派生宏包；依赖是可选构建边，不是主包的生产反向边。JSON 专用 `@JsonCodec`／`@Json` 通过独立宏制品提供，只调用 `oros.json` 公开的版本化生成契约，不代替格式无关的字段映射。
 
 | 宏包 | 职责 | 构建期使用的公共能力 | 阶段 |
 | --- | --- | --- | --- |
@@ -89,6 +90,8 @@ P1 为首期主线，P2 为工具开发链及纯库支撑，P3 为网络和应�
 | oros.config.deriving | 生成类型化配置映射与校验绑定 | std.ast、oros.config 的公共契约 | P3，可选 |
 
 运行时主包不反向依赖宏包；定义宏的包不消费自身宏。普通派生宏可用不代表 stdx.effect 的编译器机制可由纯库替代。
+
+`oros_json_algorithms` 依赖 `oros.json`，在公开视图上提供 Schema、Path、Pointer、Patch 与 Merge Patch。`oros_json_backends` 定义高级后端契约，原生原语、显式加速安装、Custom Native、yyjson 和依赖 `libidn2` 的扩展格式为各自制品。任何选项都不由导入 `oros.json` 自动启用；它们不链接进 `oros_linux` 的文件／流引擎，也不把上游 yjson 包作为运行时依赖。具体支持由 Y05–Y08 独立验收。
 
 ### 2.1 纯值操作的依赖成本
 

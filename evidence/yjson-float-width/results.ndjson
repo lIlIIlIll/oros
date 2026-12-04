@@ -1,0 +1,4 @@
+["pass","Oros","audit/initial-data-obligations.tsv#SER-DERIVING-OPTIONAL","SER-DERIVING-OPTIONAL","examples/value_deriving/src/main.cj#main","14b7c28c2b3df33378d34df327468ea11443415dc3544b1b4b562848f92b4169"]
+["pass","Oros","TRACEABILITY.md#Y03-CONVERT","Y03-NUM-CONVERT","core/src/serialization/exact_number_test.cj#exactConversion","14b7c28c2b3df33378d34df327468ea11443415dc3544b1b4b562848f92b4169"]
+["pass","Oros","TRACEABILITY.md#Y03-CONVERT","Y03-NUM-COMPARE","core/src/serialization/exact_number_test.cj#exactComparison","14b7c28c2b3df33378d34df327468ea11443415dc3544b1b4b562848f92b4169"]
+["pass","Oros","TRACEABILITY.md#Y03-CONVERT","Y03-NUM-BUDGET","core/src/serialization/exact_number_test.cj#numericBudget","14b7c28c2b3df33378d34df327468ea11443415dc3544b1b4b562848f92b4169"]

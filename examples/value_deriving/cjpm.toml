@@ -1,0 +1,9 @@
+[package]
+  name = "oros_value_deriving_consumer"
+  cjc-version = "1.3.0"
+  version = "0.1.0"
+  output-type = "executable"
+
+[dependencies]
+  oros = { path = "../../core" }
+  oros_json_macros = { path = "../../json_macros" }

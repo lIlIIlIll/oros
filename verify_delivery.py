@@ -88,6 +88,8 @@ REQUIRED_ARTIFACTS = (
     'resolver-target/release/bin/main',
     'source/combined-delivery/LICENSE',
     'source/combined-delivery/THIRD_PARTY_NOTICES.md',
+    *(f'source/combined-delivery/{name}' for name in inputs.JSON_LICENSES[:2]),
+    *(f'source/json-delivery/{name}' for name in inputs.json_delivery_members()),
     'source/combined-delivery/oros/liboros.so',
     *[example.replace('_', '-') + '-target/release/bin/main' for example in inputs.EXAMPLES],
     *['combined-' + example.replace('_', '-') + '-target/release/bin/main'
@@ -360,6 +362,9 @@ def verify(daily, first, second, anchor):
         expected = (daily / name).read_bytes()
         if expected != (first / name).read_bytes() or expected != (second / name).read_bytes():
             raise ValueError(f'{name}: different build configurations')
+    json_toolchain = 'json-packaging/toolchain.log'
+    if (first / json_toolchain).read_bytes() != (second / json_toolchain).read_bytes():
+        raise ValueError('JSON native build toolchain differs between runs')
 
     # The log manifest is part of each receipt, so a shipping log cannot vanish
     # while the receipt still verifies.

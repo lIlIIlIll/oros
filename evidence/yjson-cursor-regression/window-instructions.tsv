@@ -1,0 +1,9 @@
+surface	fixture	mode	baseline_instructions	candidate_instructions	candidate_ratio
+typed-dom	small	typed-parse	120406865	125407475	1.042
+typed-dom	small	dom-parse	154794045	198926676	1.285
+typed-dom	edges	typed-parse	230836713	228943647	0.992
+typed-dom	edges	dom-parse	271348708	282202926	1.040
+native	small	custom-parse	41001187	41355093	1.009
+native	small	yyjson-parse	61072446	67000976	1.097
+native	edges	custom-parse	93850168	90102440	0.960
+native	edges	yyjson-parse	132188784	142205877	1.076

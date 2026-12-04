@@ -1,0 +1,2 @@
+affinity	idle_fraction	initial_cpu_pressure
+one preselected CPU	0.9545	avg10=2.69

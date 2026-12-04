@@ -1,0 +1,5 @@
+case	mode	baseline_ns	candidate_ns	candidate_ratio	baseline_cv	candidate_cv	verdict
+small	custom-parse	209480.6	225180.8	1.075	0.4847	0.3039	noisy
+small	yyjson-parse	386305.6	380853.7	0.986	0.2613	0.3177	noisy
+edges	custom-parse	388774.4	323994.0	0.833	0.1471	0.2645	noisy
+edges	yyjson-parse	729349.2	736615.5	1.010	0.1340	0.1165	noisy

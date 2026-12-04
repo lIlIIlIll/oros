@@ -1,0 +1,4 @@
+scope	evidence_sha256	observed	verdict
+daily-matrix	cf0c5dfd9872a4ea5b53c61f55e8606f30ccdac5764b2011be9f63c8b202f07c	93 pass, 2 fail; no Daily receipt	fail
+M25-withheld	5fcd2a53cd3613f6e02954692f849e31ca0d09a53e9bbb555577c2ca3548a379	peer ack observed before withheld marker; watchdog remained pending and exited 124	fail
+NET-UDP-final-hint	ba87602825d98a1dbce8ced8180f84e4e0d4d1d58293fc1e661adbcae4567d16	Qualification latch timed out waiting for the original datagram hint	fail

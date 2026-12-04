@@ -98,6 +98,10 @@ def build_fixture(base):
         # only stubs the ones it does not otherwise need.
         if not (root / name).exists():
             write(root / name, f'fixture {name}\n')
+    for path in (*inputs.JSON_PACKAGE_ROOTS, 'consumer/json_native'):
+        write(root / path / 'fixture.cj', '// inventory fixture\n')
+    for name in inputs.JSON_HEADERS:
+        write(root / name, f'/* installed header fixture {name} */\n')
     write(root / 'verify_delivery.py', (HERE / 'verify_delivery.py').read_text())
     write(root / 'release_inputs.py', (HERE / 'release_inputs.py').read_text())
     write(root / 'release_runner.py', (HERE / 'release_runner.py').read_text())
@@ -203,6 +207,8 @@ def build_packaging(root, destination):
     delivery = destination / 'source/combined-delivery'
     for name in ('LICENSE', 'THIRD_PARTY_NOTICES.md'):
         shutil.copyfile(destination / 'inputs' / name, delivery / name)
+    for name in inputs.JSON_LICENSES[:2]:
+        write(delivery / name, (root / name).read_text())
     for example in inputs.COMBINED_EXAMPLES:
         consumer = delivery / example
         for name, path in inputs.selected_example_sources(destination, example).items():
@@ -211,6 +217,37 @@ def build_packaging(root, destination):
         write(destination / 'combined-compile-manifests' / f'{example}.toml',
               inputs.combined_manifest(example, option))
         write(consumer / 'cjpm.lock', 'lock\n')
+
+    choices = destination / 'source/json-delivery'
+    produced = destination / 'json-packaging'
+    relocation = produced / 'relocated'
+    relocated = {'installed-c', *(f'{name}/target/release/bin/main' for name in inputs.JSON_CONSUMERS),
+                 *(f'standalone-{name}/consumer/target/release/bin/main' for name in inputs.JSON_STANDALONE)}
+    for name in sorted(relocated):
+        write(relocation / name, f'{name} executable fixture\n')
+    headers = {Path(name).name: name for name in inputs.JSON_HEADERS}
+    for name in inputs.json_delivery_members():
+        if name.startswith('include/'):
+            value = (root / headers[Path(name).name]).read_text()
+            write(choices / name, value)
+            write(relocation / name, value)
+            relocated.add(name)
+            continue
+        if not name.startswith('lib/'):
+            write(choices / name, (root / name).read_text())
+            continue
+        basename = Path(name).name
+        if basename.startswith('libol_json_'):
+            producer = produced / 'native'
+        else:
+            package = Path(name).parent.name
+            producer = produced / 'producer' / package
+        write(producer / basename, f'{name}\n')
+        write(choices / name, f'{name}\n')
+        relative = f'choices/{name.removeprefix("lib/")}'
+        write(relocation / relative, f'{name}\n')
+        relocated.add(relative)
+    manifest(relocation, sorted(relocated), produced / 'relocated.sha256')
 
     for name in inputs.required_logs('production'):
         # Logs the gate writes itself (trimpath, source/specification checks)
@@ -433,6 +470,22 @@ def selftest(tmp):
     expect_failure(work, 'mismatched artifact',
                    lambda: (work / 'packaging-b/source/combined-delivery/oros/liboros.so')
                    .write_text('tampered\n'), 'liboros.so')
+    restore()
+
+    def rehash_altered_json_install():
+        run = work / 'packaging-b'
+        names = inputs.verify_manifest(run, run / 'artifacts.sha256')
+        write(run / 'source/json-delivery/lib/oros_json_macros/oros_json_macros.cjo', 'substituted macro CJO\n')
+        manifest(run, names, run / 'artifacts.sha256')
+        write_receipt(run, 'packaging-pass.sha256', sorted(PACKAGING_RECEIPT))
+        reanchor(work, 'packaging-b')
+
+    expect_failure(work, 'rehashed JSON install not from the declared producer',
+                   rehash_altered_json_install, 'does not match the producer output')
+    restore()
+    expect_failure(work, 'changed executed relocated binary',
+                   lambda: (work / 'packaging-b/json-packaging/relocated/smoke/target/release/bin/main')
+                   .write_text('unrecorded installed executable\n'), 'relocated.sha256')
     restore()
     expect_failure(work, 'removed compile input',
                    lambda: (work / 'packaging-b/inputs/core/src/x.cj').unlink(), 'missing file')

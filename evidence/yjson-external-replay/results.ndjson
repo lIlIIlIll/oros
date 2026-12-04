@@ -1,0 +1,6 @@
+["pass","R","scripts/release_consumer_checks.py","core","json_qualification/upstream_consumers/core/src/main.cj#main","b2717582bf172022d1cee0f3b9a15986ef12242fb3293bab582956e7f823710e"]
+["pass","R","scripts/release_consumer_checks.py","macro","json_qualification/upstream_consumers/macro/src/main.cj#main","b2717582bf172022d1cee0f3b9a15986ef12242fb3293bab582956e7f823710e"]
+["pass","R","scripts/release_consumer_checks.py","algorithms","json_qualification/upstream_consumers/algorithms/src/main.cj#main","b2717582bf172022d1cee0f3b9a15986ef12242fb3293bab582956e7f823710e"]
+["pass","R","scripts/release_consumer_checks.py","schema_formats","json_qualification/upstream_consumers/schema_formats/src/main.cj#main","b2717582bf172022d1cee0f3b9a15986ef12242fb3293bab582956e7f823710e"]
+["pass","R","scripts/release_consumer_checks.py","native","json_qualification/upstream_consumers/native/src/main.cj#main","b2717582bf172022d1cee0f3b9a15986ef12242fb3293bab582956e7f823710e"]
+["pass","R","scripts/release_consumer_checks.py","yyjson","json_qualification/upstream_consumers/yyjson/src/main.cj#main","b2717582bf172022d1cee0f3b9a15986ef12242fb3293bab582956e7f823710e"]

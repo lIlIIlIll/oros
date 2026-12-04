@@ -1,0 +1,4 @@
+["pass","R","benchmarks/java_fastjson2/Fastjson2Bench.java","-","json_qualification/compare_java_fixtures.py#fastjson2-person","2c9666a62666054c6534a5cef1301bc5b5225a760aac1f85ea11e01b6a55d8a3"]
+["pass","R","benchmarks/java_fastjson2/run.sh","-","json_qualification/compare_java_fixtures.py#fastjson2-wrapper","2c9666a62666054c6534a5cef1301bc5b5225a760aac1f85ea11e01b6a55d8a3"]
+["pass","R","benchmarks/t9-ports/jackson/JacksonBench.java","-","json_qualification/compare_java_fixtures.py#jackson-direct-primitive","2c9666a62666054c6534a5cef1301bc5b5225a760aac1f85ea11e01b6a55d8a3"]
+["pass","R","benchmarks/t9-ports/jackson/JacksonBenchJMH.java","-","json_qualification/compare_java_fixtures.py#jackson-jmh-primitive","2c9666a62666054c6534a5cef1301bc5b5225a760aac1f85ea11e01b6a55d8a3"]

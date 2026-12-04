@@ -1,0 +1,8 @@
+func validateJsonResourceLimits(data: Array<Byte>, config: JsonReadOptions): Unit {
+    if (data.size > config.maxInputBytes) {
+        throw jsonResourceLimitException(data,
+            "JSON document exceeds ${config.maxInputBytes} bytes", "document_too_large", config.maxInputBytes)
+    }
+    // Diagnostic control only: all benchmark fixtures have already passed the
+    // intact build. Remove this walk to measure its cost; never ship this build.
+}

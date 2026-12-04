@@ -1,0 +1,5 @@
+PASS value-deriving
+PASS exactConversion
+PASS exactComparison
+PASS numericBudget
+PASS json-value-oracle cases=4594

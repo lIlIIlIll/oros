@@ -1,0 +1,27 @@
+# Samples: 94  of event 'cpu-clock:u'
+# Event count (approx.): 94282846
+22.34%	MapleRuntime::MutatorManager::EnsurePhaseTransition(MapleRuntime::GCPhase, std::__cxx11::list<MapleRuntime::Mutator*, std::allocator<MapleRuntime::Mutator*> >&)
+21.28%	_CN5yjson14JsonFastReader17parseInt64LiteralHv
+14.89%	_CN5yjsonU00000001n8diM24JsonResourceLimitScanner10parseValueHv
+11.70%	_CN5yjson19Int64ArrayJsonCodec18readFastWithCursorHCNY_24GeneratedSupportV1ReaderERNY_28GeneratedSupportV1ReadCursorE
+5.32%	_CN5yjson28GeneratedSupportV1ReadCursor18beforeRawArrayItemHb
+3.19%	MapleRuntime::CollectorProxy::IsCurrentPointer(MapleRuntime::RefField<false>&) const
+2.13%	MapleRuntime::TraceBarrier::ReadReference(MapleRuntime::BaseObject*, MapleRuntime::RefField<false>&) const
+1.06%	CJ_MCC_NewArray64
+1.06%	CJ_MCC_ReadRefField@plt
+1.06%	MapleRuntime::CJFileLoader::RegisterTypeInfoCreatedByFE(MapleRuntime::BaseFile*)
+1.06%	MapleRuntime::PostTraceBarrier::ReadReference(MapleRuntime::BaseObject*, MapleRuntime::RefField<false>&) const
+1.06%	MapleRuntime::RegionInfo::InitRegionAt(unsigned long, unsigned long, MapleRuntime::RegionInfo::UnitRole)
+1.06%	MapleRuntime::RegionInfo::PrepareForwardableRegion()
+1.06%	MapleRuntime::RegionManager::GetAllocatedSize() const
+1.06%	MapleRuntime::RegionManager::GetAllocatedSize() const::{lambda(MapleRuntime::AllocBuffer&)#1}::operator()(MapleRuntime::AllocBuffer&) const
+1.06%	_CN5yjson24DirectBufferWriterTarget9writeByteHh
+1.06%	cfree
+1.06%	malloc
+1.06%	std::pair<std::__detail::_Node_iterator<std::pair<unsigned int const, MapleRuntime::InheritFuncTable>, false, false>, bool> std::_Hashtable<unsigned int, std::pair<unsigned int const, MapleRuntime::InheritFuncTable>, std::allocator<std::pair<unsigned int const, MapleRuntime::InheritFuncTable> >, std::__detail::_Select1st, std::equal_to<unsigned int>, std::hash<unsigned int>, std::__detail::_Mod_range_hashing, std::__detail::_Default_ranged_hash, std::__detail::_Prime_rehash_policy, std::__detail::_Hashtable_traits<false, false, true> >::_M_emplace<unsigned int&, MapleRuntime::InheritFuncTable>(std::integral_constant<bool, true>, unsigned int&, MapleRuntime::InheritFuncTable&&)
+1.06%	0x000000000000ba6e
+1.06%	0x0000000000010547
+1.06%	0x00000000000a724d
+1.06%	0x00000000001767a1
+1.06%	0x0000000000176929
+1.06%	0x00000000006a84f0

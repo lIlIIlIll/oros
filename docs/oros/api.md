@@ -42,15 +42,31 @@
 
 ### JSON 与格式中立映射
 
+本节数字扩展是 [D-018](../../DECISIONS.md#d-018json-保留合法十进制数字的原字面) 的目标契约，交付状态见 [Y01–Y08](../../PROGRESS.md#yjson-独立恢复点)。首版归档仍使用原整数剖面。
+
 | `oros.json` 入口 | 用途 |
 |---|---|
-| `parse(text, limits: Limits())`、`parseFrom(reader, limits: Limits())` | 读取一份完整的整数剖面 JSON 文档，返回 `oros.serialization.Value`。流入口从当前位置开始，校验到 EOF。 |
+| `parse(text, limits: Limits())`、`parseFrom(reader, limits: Limits())` | 读取一份完整的 JSON 文档，返回 `oros.serialization.Value`。流入口从当前位置开始，校验到 EOF；可能预读，不保证保留下一文档的起始位置。 |
 | `render(value, limits: Limits(), indent: 0)`、`renderTo(value, to: writer, limits: Limits(), indent: 0)` | 按对象插入顺序生成 JSON。`indent` 为每层空格数，`0` 表示紧凑，负值非法。流入口增量写出 UTF-8，不生成整份输出字符串。 |
 | `JsonFormat(limits: Limits(), indent: 0)` | 实现 `StreamDecoder.decode(from: Reader): Value` 与 `StreamEncoder.encode(value: Value, to!: Writer): Unit`。同一组 `limits` 用于读和写。 |
 
-- **限额**：`Limits()` 默认允许 64 层容器、100,000 个对象成员及数组元素（全树合计，不计根值）、每个键或字符串 1 MiB 的解码后 UTF-8 字节。容器深度上限采用 `limits.maxDepth`。根对象／数组深度为 1，空容器也计入。超限抛 `LimitError`，`limit` 为 `"depth"`、`"items"` 或 `"text"`。限额不等于总输入或总输出字节上限。
-- **解析错误**：拒绝非法 UTF-8、重复键、尾随非空白字符、超出 `Int64` 的整数及小数或指数记法。`JsonError.position` 是从文档起点算的零基字节偏移；`line` 和 `column` 从 1 开始，列按字节计，LF 换行。源可能已预读过错误的位置。
+- **限额**：`Limits()` 默认允许 64 层容器、100,000 个对象成员及数组元素（全树合计，不计根值）、每个键或字符串 1 MiB 的解码后 UTF-8 字节。根对象／数组深度为 1，空容器也计入。`maxNumberBytes` 默认 1 MiB，含符号、点及整个指数，对读取及输出的两种数字分支适用；`maxInputBytes` 默认 `Int64.Max`，限制 Value 文档输入。`maxNumericConversionDigits` 默认 4096，限制一次需要大数的显式转换。新增参数必须为正。超限抛 `LimitError`，`limit` 分别为 `"depth"`、`"items"`、`"text"`、`"number"`、`"input"` 或 `"numeric-conversion"`。
+- **解析错误**：拒绝非法 UTF-8、解码后重复键、尾随非空白字符和非法数字语法，如 `01`、`1.`、`1e+`。`JsonError.position` 是从文档起点算的零基字节偏移；`line` 和 `column` 从 1 开始，列按字节计，LF 换行。源可能已预读过错误的位置。
 - **输入形状与 I/O**：调用期间不要修改传给渲染器的数组或对象。复用不形成环的容器会逐处写出。有环的输入不能写成 JSON 树：遍历遇到同一路径上的同一对象或数组节点抛 `JsonShapeError`。渲染先检查形状与限额，再写任何字节。流入口不关闭端点、不 flush 目标；底层 I/O 异常原样传播，写入失败可能留下已接受的前缀。
+
+**错误先后。** `parse`／`parseFrom` 在第二个已解码的键处立即拒绝重复，不再读它的冒号或后续值。类型化内存与 DOM 内存入口保留各自的预检先后：后续非法语法、UTF-8 或预检限额仍可先于重复键报告。差异是诊断策略；预检、内存和流共享 JSON 文法。
+
+数字扫描先判已经观察到且仍在文档输入预算内的非法字节，再为合法续接字节计数字预算。`maxNumberBytes: 1` 时 `01` 报语法错误，`1.` 因合法的点超出预算而先报 `"number"`。文档输入上限处只探测是否还有字节，不把超额字节交给词法分析；两种字节上限都为 1 时 `12` 报 `"input"`。为判定数字结束或文档 EOF 所需的读若失败，传播原 I/O 异常，不虚构 EOF。
+
+类型化流入口和 `JsonDirectWriter.finish()` 只发送 JSON 自有缓冲中的字节，不调用借用目标的 `flush()`。需刷新或关闭端点时由调用方处理。这取代上游 `OutputStream` 目标的隐式刷新。
+
+`42`、`9007199254740993` 和 `Int64` 两端返回 `Integer(Int64)`；纯整数 `-0` 返回 `Integer(0)`。超出 `Int64` 的整数，以及含小数点或指数的数（如 `1.00`、`-0.0`、`1E+003`），返回 `Number(ExactNumber)`。`ExactNumber(text, limits: ...)` 接受不含空白的完整 ASCII JSON 数字；非法字面抛 `IllegalArgumentException`。`numberText` 与渲染保留 `Number` 的原拼写。
+
+`ExactNumber.isIntegral`、`compare` 按数学值判断，不依赖浮点转换或展开指数；`1`、`1.0`、`1e0` 数值相同。`Value.asInteger()`／`asNumber()` 分别只拆一个分支。两种数值分支均可用 `toInt64Exact()`、`toUInt64Exact()`、`toBigIntExact(limits: ...)`、`toDecimalExact(limits: ...)` 和 `toFloat64()`；其他类型抛 `TypeError`。整数转换遇到非整数抛 `TypeError`，目标无法精确容纳时抛 `OverflowException`；BigInt 与 Decimal 还先检查转换预算。只有显式浮点转换允许舍入，保留有限值和下溢的有符号零，溢出拒绝无穷大。
+
+`ExactNumber.toFloat32()` 与 `toFloat64()` 各自直接舍入到目标宽度，恰在中点时取偶数；`toFloat32()` 不经过 binary64。生成的格式中立浮点字段使用对应宽度。
+
+`oros.config.integer`／`integerOr` 维持严格整数读取；`bigInteger`／`decimal` 接受两种数值分支。缺键与存在但不合法分开，转换诊断带键和来源。TOML 渲染可把 `Number` 写为数学值等同且能装入 `Int64` 的整数（`1.00` → `1`）；分数或超范围抛 `TomlRenderError`。CSV 单元格仍是 `Text`，不会把 `001` 自动转成数字；由显式 `ValueMapping` 决定转换。
 
 构造数组值请使用 `oros.serialization.arrayOf(items)`；`asArray()` 返回标准 `Array<Value>`，不复制元素。直接构造 `Value.ArrayValue` 时参数为 `ValueArray(items)`；模式匹配 `Value.ArrayValue(node)` 后通过 `node.items` 访问同一数组。每个数组节点有独立身份，底层数组切片重叠不等于成环。
 
@@ -59,6 +75,8 @@
 `oros.serialization` 的 `StreamDecoder`／`StreamEncoder` 借用字节端点，格式自行定义文档边界、语法和错误。实现 `ValueMapping<T>.fromValue`／`toValue` 后，可用 `decodeMapped(reader, decoder, mapping)` 和 `encodeMapped(value, to: writer, encoder: encoder, mapping: mapping)` 组合格式与应用映射，无需派生宏。
 
 用 `Field<T>(name, decode, encode, defaultValue: ...)` 声明文档中的字段名。`read(map)` 仅在该名称缺失时调用 `Some({ => ... })` 中的默认值函数；未提供默认值则抛 `MissingFieldError`，其 `name` 为缺失的字段名。显式 `null` 仍交给 `decode`。`write(map, value)` 总是以该名称写出编码结果，包括与默认值相同的显式值。可运行示例见 [`examples/json_stream`](../../examples/json_stream/src/main.cj)。
+
+`JsonReader.peekKind()` 可以跳过并计入值前空白，但不消费值或预扣节点额度。重复查看再读取仍得到同一值。`ValueCodec` 直接读写 `Value`；`toValue(JsonValueView, limits: ...)` 和 `toJsonNode(Value, limits: ...)` 才构造另一种表示。自定义 reader 需实现 `peekKind()` 并重新编译。默认 `JsonDocument` 由 GC 管理；高级后端的关闭契约和支持范围另列。
 
 ### 移交已有描述符 adopt 与 adoptStream
 

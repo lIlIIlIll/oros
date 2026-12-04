@@ -28,6 +28,10 @@ def check_archive(path):
         required.update({'docs/oros/api.md', 'docs/oros/encoding-streams.md',
                          'examples/encoding_stream/cjpm.toml', 'examples/encoding_stream/src/main.cj',
                          'examples/json_stream/cjpm.toml', 'examples/json_stream/src/main.cj'})
+        required.add(exporter.inputs.PROCESS_SCAN_WRAPPER)
+        required.update(f'combined/{name}' for name in exporter.inputs.JSON_LICENSES[:2])
+        assert {name.removeprefix('json-delivery/') for name in names if name.startswith('json-delivery/')} == \
+            set(exporter.inputs.json_delivery_members())
         assert required <= set(names), required - set(names)
         assert not {'combined/oros/oros.testing.cjo', 'core/src/not_publish_test.cj', 'unexpected.log'} & set(names)
         assert not any(name.startswith(('consumer/', 'source/', 'qualification/')) for name in names)
@@ -40,7 +44,9 @@ def check_archive(path):
             checksums[name] = digest
         assert checksums.keys() == set(names) - {'SHA256SUMS'}
         for member in members:
-            expected_mode = 0o755 if member.name.startswith('bin/') or member.name == 'linux/build_native.sh' else 0o644
+            executable = member.name.startswith('bin/') or member.name in (
+                'linux/build_native.sh', exporter.inputs.PROCESS_SCAN_WRAPPER)
+            expected_mode = 0o755 if executable else 0o644
             assert member.mode == expected_mode
             assert (member.type, member.mtime, member.uid, member.gid, member.uname, member.gname) == (
                 tarfile.REGTYPE, 0, 0, 0, '', '')

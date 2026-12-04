@@ -366,7 +366,7 @@ def verify_capture(case, stdout, stderr, raw, payload, limits, mode, stages, pip
         print(f"case {case.name} shutdown error=ECHILD complete=false")
 
 
-def main(binary, work, *, reap_loss_only=False):
+def main(binary, work, *, selection=None):
     work.mkdir(mode=0o700)
     temporary = work / "tmp"
     temporary.mkdir(mode=0o700)
@@ -428,8 +428,9 @@ def main(binary, work, *, reap_loss_only=False):
                 verify_capture(case, stdout, stderr, raw, payload, limits, mode, stages, writes, reap_loss=reap_loss)
         print(f"case {name} os exit={actual}")
 
-    case_run("reap-loss", "nonzero", DOCUMENT, 3, stages=(37, 0), limits=(13, 13), reap_loss=True)
-    if reap_loss_only:
+    if selection != "--json-only":
+        case_run("reap-loss", "nonzero", DOCUMENT, 3, stages=(37, 0), limits=(13, 13), reap_loss=True)
+    if selection == "--reap-loss-only":
         return
 
     out_size, err_size = len(b"relay:" + PAYLOAD), len(FIRST_ERR + RELAY_ERR)
@@ -444,9 +445,13 @@ def main(binary, work, *, reap_loss_only=False):
     nested = b'[["x"]]'
     case_run("json-depth", "exact", nested, 2, file_max=64, depth=1, diagnosis=rb"json: exceeds depth limit")
     case_run("json-root", "exact", nested, 2, file_max=64, depth=2, diagnosis=rb"json: .*string.*")
+    case_run("json-number-root", "exact", b'1.00e1000', 2, file_max=64, diagnosis=rb"json: .*string.*")
     case_run("json-syntax", "exact", b'"unclosed', 2, file_max=64,
              diagnosis=rb"json: .*unterminated string.*")
     case_run("json-utf8", "exact", b'"\xff"', 2, file_max=64, diagnosis=rb"json: invalid UTF-8")
+    if selection == "--json-only":
+        print("PASS process-tool-json")
+        return
     case_run("stdout-over", "exact", DOCUMENT, 5, stages=(0, 0), limits=(out_size - 1, err_size))
     case_run("stderr-over", "exact", DOCUMENT, 5, stages=(0, 0), limits=(out_size, err_size - 1))
     case_run("overflow", "overflow", DOCUMENT, 5, stages=(0, 0), limits=(13, 13))
@@ -462,6 +467,7 @@ def main(binary, work, *, reap_loss_only=False):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) not in (3, 4) or (len(sys.argv) == 4 and sys.argv[3] != "--reap-loss-only"):
-        raise SystemExit("usage: process_tool_interop.py BIN NEW_WORKDIR [--reap-loss-only]")
-    main(Path(sys.argv[1]).resolve(strict=True), Path(sys.argv[2]).resolve(), reap_loss_only=len(sys.argv) == 4)
+    if len(sys.argv) not in (3, 4) or (len(sys.argv) == 4 and sys.argv[3] not in ("--reap-loss-only", "--json-only")):
+        raise SystemExit("usage: process_tool_interop.py BIN NEW_WORKDIR [--reap-loss-only|--json-only]")
+    main(Path(sys.argv[1]).resolve(strict=True), Path(sys.argv[2]).resolve(),
+         selection=sys.argv[3] if len(sys.argv) == 4 else None)

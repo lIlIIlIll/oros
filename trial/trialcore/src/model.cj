@@ -1,9 +1,8 @@
 package trialcore
 
 import oros.json.{parse as parseJson, JsonError}
-import oros.serialization.{LimitError, Limits, Map, TypeError, Value}
+import oros.serialization.{ExactNumber, LimitError, Limits, Map, TypeError, Value}
 import std.collection.{ArrayList, HashMap}
-import std.math.round
 import std.convert.*
 import std.sort.sort
 
@@ -192,21 +191,11 @@ class ArchiveFacts {
     }
 }
 
-/*
- * The receipt is bound by the platform tools in `run.sh` (`sha256sum`, `jq`)
- * rather than by `oros.json`: the receipt carries fractional medians, and the
- * pinned JSON contract is an integer profile and rejects them. That boundary
- * is asserted here so the reason is recorded, not merely avoided.
- */
 func reconcileRelease(source: TextSource, release: String, archivePath: String, facts: FactList): ArchiveFacts {
-    let receiptText = source.readText("${release}/receipt.json", 1 << 20)
-    let rejected = try {
-        parseJson(receiptText, limits: Limits(maxDepth: 32, maxItems: 200000, maxTextBytes: 1 << 20))
-        false
-    } catch (_: JsonError) {
-        true
-    }
-    facts.add("release.receipt.integer_json_contract", if (rejected) { "rejected-fractional-number" } else { "accepted" })
+    let receipt = readJson(source, "${release}/receipt.json", "receipt.json")
+    let medians = objectField(receipt, "median_ns_per_operation", "receipt.json")
+    let projection = objectField(receipt, "benchmark_projection", "receipt.json")
+    let batches = intField(projection, "batches_per_operation", "receipt.json benchmark_projection")
 
     let sums = sumsTable(source.readText("${release}/SHA256SUMS", 1 << 20), "release SHA256SUMS")
     facts.add("release.sums.entries", sums.size)
@@ -229,7 +218,7 @@ func reconcileRelease(source: TextSource, release: String, archivePath: String, 
     expectEqualInt(matrix.distinct("id"), matrix.size, "matrix.tsv distinct IDs")
     facts.add("release.matrix.csv.records", csvRowCount(matrixText, "matrix", 4096))
 
-    reconcileBenchmark(source, release, facts)
+    reconcileBenchmark(source, release, medians, batches, facts)
 
     let delivery = sumsTable(source.readText("${release}/DELIVERY-SHA256SUMS", 4 << 20), "DELIVERY-SHA256SUMS")
     /* The delivered archive is the manifest's one `.tar` entry; no name is assumed. */
@@ -251,11 +240,9 @@ func reconcileRelease(source: TextSource, release: String, archivePath: String, 
 }
 
 /*
- * The benchmark table is sample rows: operation, count, nanoseconds, checksum.
- * The per-operation median is derived here; `run.sh` compares it with the
- * declared projection using the platform's own JSON reader.
+ * Independently derive the release projection from the sample rows.
  */
-func reconcileBenchmark(source: TextSource, release: String, facts: FactList): Unit {
+func reconcileBenchmark(source: TextSource, release: String, medians: Map, batches: Int64, facts: FactList): Unit {
     let rows = parseData(source.readText("${release}/benchmark.tsv", 4 << 20), "benchmark", 4)
     facts.add("release.benchmark.rows", rows.size)
     let perOperation = HashMap<String, ArrayList<Float64>>()
@@ -276,6 +263,7 @@ func reconcileBenchmark(source: TextSource, release: String, facts: FactList): U
         perOperation[operation].add(Float64(nanos) / Float64(count))
     }
     facts.add("release.benchmark.operations", Int64(order.size))
+    expectEqualInt(medians.size, Int64(order.size), "receipt benchmark operation count")
     for (operation in order) {
         let samples = perOperation[operation].toArray()
         sort(samples)
@@ -285,15 +273,34 @@ func reconcileBenchmark(source: TextSource, release: String, facts: FactList): U
         } else {
             samples[middle]
         }
-        facts.add("release.benchmark.${operation}.median_ns", tenths(median))
+        expectEqualInt(Int64(samples.size), batches, "receipt benchmark ${operation} batch count")
+        let projected = tenths(median)
+        let declared = field(medians, operation, "receipt.json median_ns_per_operation")
+        let equivalent = match (declared) {
+            case Value.Integer(integer) => ExactNumber(projected).compare(ExactNumber(integer.toString())) == Ordering.EQ
+            case Value.Number(number) => ExactNumber(projected).compare(number) == Ordering.EQ
+            case _ => false
+        }
+        if (!equivalent) { dataFailure("receipt.json: ${operation} median does not equal ${projected} ns") }
+        facts.add("release.benchmark.${operation}.median_ns", projected)
         facts.add("release.benchmark.${operation}.batches", Int64(samples.size))
     }
 }
 
-/* One decimal place, as the declared projection is written. */
+/* Match publication's round(binary64 median, 1). Multiplying in Float64 first
+ * can round across a half-tenth, e.g. 23/20; scale the exact significand instead. */
 func tenths(value: Float64): String {
-    let scaled = Int64(round(value * 10.0))
-    "${scaled / 10}.${scaled % 10}"
+    let bits = value.toBits()
+    let exponent = Int64(bits >> 52) - 1075
+    if (exponent >= 0) { return "${UInt64(value)}.0" }
+    let shift = -exponent
+    if (shift >= 64) { return "0.0" }
+    let scaled = ((bits & 0x000f_ffff_ffff_ffff) | 0x0010_0000_0000_0000) * 10
+    let whole = scaled >> shift
+    let half = 1u64 << (shift - 1)
+    let remainder = scaled & ((half << 1) - 1)
+    let rounded = if (remainder > half || (remainder == half && (whole & 1) != 0)) { whole + 1 } else { whole }
+    "${rounded / 10}.${rounded % 10}"
 }
 
 func reconcileBundle(source: TextSource, bundle: String, release: String, archive: ArchiveFacts, facts: FactList): Unit {

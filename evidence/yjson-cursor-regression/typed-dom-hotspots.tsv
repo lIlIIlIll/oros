@@ -1,0 +1,28 @@
+mode	event	frequency_hz	repetitions	sample_share_pct	image	symbol
+typed-parse	cpu-clock:u	997	256	18.50	main	_CN9oros.json11InputCursor17readIntegerWindowHlb
+typed-parse	cpu-clock:u	997	256	11.00	main	_CN9oros.json14JsonFastReader17parseInt64LiteralHv
+typed-parse	cpu-clock:u	997	256	10.00	main	_CN9oros.json16JsonDirectReader12walkRawValueHllb
+typed-parse	cpu-clock:u	997	256	9.00	libcangjie-runtime.so	MapleRuntime::MutatorManager::EnsurePhaseTransition(MapleRuntime::GCPhase, std::__cxx11::list<MapleRuntime::Mutator*, std::allocator<MapleRuntime::Mutator*> >&)
+typed-parse	cpu-clock:u	997	256	8.50	main	_CN9oros.json28GeneratedSupportV1ReadCursor18beforeRawArrayItemHb
+typed-parse	cpu-clock:u	997	256	7.50	main	_CN9oros.json19Int64ArrayJsonCodec18readFastWithCursorHCNY_24GeneratedSupportV1ReaderERNY_28GeneratedSupportV1ReadCursorE
+typed-parse	cpu-clock:u	997	256	4.50	main	_CN9oros.json11InputCursor18skipJsonWhitespaceHv
+typed-parse	cpu-clock:u	997	256	4.50	main	_CN9oros.json11InputCursor7hasMoreHv
+typed-parse	cpu-clock:u	997	256	4.00	main	_CN9oros.json11InputCursor21skipJsonNumberLiteralHv
+typed-parse	cpu-clock:u	997	256	3.00	main	_CN9oros.json11InputCursor14expectByteFastHh
+typed-parse	cpu-clock:u	997	256	3.00	main	_CN9oros.json16JsonDirectReader10expectByteHh
+typed-parse	cpu-clock:u	997	256	1.00	main	_CN25oros_json_typed_dom_benchUmain$5typedHRNat6StringE
+typed-parse	cpu-clock:u	997	256	1.00	main	_CN9oros.json5YJson12decodeStringIG_HRNat6StringECN9oros.json9JsonCodecIG_ECN9oros.json15JsonReadOptionsE
+dom-parse	cpu-clock:u	997	256	15.68	main	_CN9oros.json11InputCursor17readIntegerWindowHlb
+dom-parse	cpu-clock:u	997	256	14.86	main	_CN9oros.json16JsonDirectReader12walkRawValueHllb
+dom-parse	cpu-clock:u	997	256	12.43	main	_CN9oros.json11InputCursor18skipJsonWhitespaceHv
+dom-parse	cpu-clock:u	997	256	8.11	libcangjie-runtime.so	MapleRuntime::MutatorManager::EnsurePhaseTransition(MapleRuntime::GCPhase, std::__cxx11::list<MapleRuntime::Mutator*, std::allocator<MapleRuntime::Mutator*> >&)
+dom-parse	cpu-clock:u	997	256	5.68	main	_CN9oros.json11InputCursor7hasMoreHv
+dom-parse	cpu-clock:u	997	256	4.59	main	_CN9oros.json8JsonNodeixHl
+dom-parse	cpu-clock:u	997	256	3.78	main	_CN9oros.json11InputCursor14expectByteFastHh
+dom-parse	cpu-clock:u	997	256	3.78	main	_CN9oros.json16JsonDirectReader10expectByteHh
+dom-parse	cpu-clock:u	997	256	3.51	main	_CN9oros.json8JsonNode7asInt64Hv
+dom-parse	cpu-clock:u	997	256	3.24	main	_CN9oros.json11InputCursor10scanNumberHlb
+dom-parse	cpu-clock:u	997	256	3.24	main	_CN9oros.json11InputCursor21skipJsonNumberLiteralHv
+dom-parse	cpu-clock:u	997	256	2.43	libcangjie-runtime.so	CJ_MCC_IsSubType
+dom-parse	cpu-clock:u	997	256	2.43	main	_CNac9ArrayListICN9oros.json8JsonNodeEE3addHY2_
+dom-parse	cpu-clock:u	997	256	1.89	main	CJ_MCC_NewObjectFast

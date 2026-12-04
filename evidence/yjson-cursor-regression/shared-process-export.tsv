@@ -1,0 +1,5 @@
+scope	sha256	observed	status
+archive	182362aecb6b28cc262cafdb64787455f1c95e84dfcf287005b55006094d3ab7	378 regular USTAR members	pass
+process-scan-wrapper	ad75f4d29f19a3b0fe6b44ba6b4e499f2ca73cf897b015ebbfbda082de2562f1	source-bound and executable	pass
+readme-process-example	818f483e2b58d5d2825c3f2a21dd52ef4e6841f80dc1762ce3734609f1f2dfb8	built in separated target from fresh extraction; PASS linux-process	pass
+embedded-json-replay	657e4a0085158e6fa8dbbb32150731e5e02591f2023948919f559c1c47bfc8c8	standards 3074; doc IR 333; benchmark-input compilation timed out at 120 s	partial

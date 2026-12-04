@@ -1,0 +1,3 @@
+variant	entry	bytes
+baseline	RawArray<Value> element bytes	8
+candidate	RawArray<Value> element bytes	8

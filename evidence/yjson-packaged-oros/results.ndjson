@@ -1,0 +1,8 @@
+["pass","Oros","audit/initial-data-obligations.tsv#SER-VALUE-STRICT","SER-VALUE-STRICT","examples/tools/src/main.cj#jsonDocuments","2c0d5233474cb5ee3e31abdb6d29871a430fb63ae64c97cf1248e8cfcfb4a6fb"]
+["pass","Oros","audit/initial-data-obligations.tsv#JSON-MEM-DOCUMENT","JSON-MEM-DOCUMENT","examples/tools/src/main.cj#jsonDocuments","2c0d5233474cb5ee3e31abdb6d29871a430fb63ae64c97cf1248e8cfcfb4a6fb"]
+["pass","Oros","audit/initial-data-obligations.tsv#JSON-STREAM-STATIC-LINK","JSON-STREAM-STATIC-LINK","examples/json_stream/src/main.cj#main","2c0d5233474cb5ee3e31abdb6d29871a430fb63ae64c97cf1248e8cfcfb4a6fb"]
+["pass","Oros","audit/initial-data-obligations.tsv#JSON-STREAM-COMBINED-RELOCATED","JSON-STREAM-COMBINED-RELOCATED","validate_packaging.sh#json-stream-combined-relocated","2c0d5233474cb5ee3e31abdb6d29871a430fb63ae64c97cf1248e8cfcfb4a6fb"]
+["pass","Oros","TRACEABILITY.md#TERM-JSON","TERM-JSON","consumer/process_tool_interop.py#TERM-JSON","2c0d5233474cb5ee3e31abdb6d29871a430fb63ae64c97cf1248e8cfcfb4a6fb"]
+["pass","Oros","TRACEABILITY.md#Y03-FORMATS","Y03-CONFIG-NUMBER","examples/tools/src/main.cj#configValues","2c0d5233474cb5ee3e31abdb6d29871a430fb63ae64c97cf1248e8cfcfb4a6fb"]
+["pass","Oros","TRACEABILITY.md#Y03-FORMATS","Y03-TOML-NUMBER","examples/tools/src/toml_extension.cj#tomlRenderAndRead","2c0d5233474cb5ee3e31abdb6d29871a430fb63ae64c97cf1248e8cfcfb4a6fb"]
+["pass","Oros","TRACEABILITY.md#Y03-FORMATS","Y03-CSV-TEXT","examples/tools/src/main.cj#csvDocuments","2c0d5233474cb5ee3e31abdb6d29871a430fb63ae64c97cf1248e8cfcfb4a6fb"]

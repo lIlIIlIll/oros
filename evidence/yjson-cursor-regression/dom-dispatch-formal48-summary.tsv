@@ -1,0 +1,9 @@
+case	mode	baseline_ns	candidate_ns	candidate_ratio	baseline_cv	candidate_cv	verdict
+small	typed-parse	238488.0	224287.2	0.940	0.1542	0.1281	noisy
+small	typed-render	47633.6	50106.5	1.052	0.2001	0.0833	noisy
+small	dom-parse	346589.2	367676.4	1.061	0.0415	0.2673	noisy
+small	dom-render	458911.3	476167.1	1.038	0.0581	0.0427	noisy
+edges	typed-parse	464629.8	394631.8	0.849	0.0367	0.0174	within
+edges	typed-render	246270.7	210423.9	0.854	0.0704	0.0194	noisy
+edges	dom-parse	571985.8	472600.7	0.826	0.1033	0.0186	noisy
+edges	dom-render	779807.6	736789.0	0.945	0.0555	0.0244	noisy

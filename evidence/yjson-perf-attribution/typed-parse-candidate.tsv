@@ -1,0 +1,18 @@
+# Samples: 365  of event 'cpu-clock:u'
+# Event count (approx.): 366098285
+34.52%	MapleRuntime::TypeInfo::GetMethodOuterTI(MapleRuntime::TypeInfo*, unsigned long)
+10.96%	MapleRuntime::MutatorManager::EnsurePhaseTransition(MapleRuntime::GCPhase, std::__cxx11::list<MapleRuntime::Mutator*, std::allocator<MapleRuntime::Mutator*> >&)
+7.40%	MapleRuntime::TypeInfo::IsSubType(MapleRuntime::TypeInfo*)
+6.03%	CJ_MCC_GetMethodOuterTI
+4.66%	_CN9oros.json11InputCursor18skipJsonWhitespaceHv
+4.66%	_CN9oros.json16JsonDirectReader23skipRawValuePolicyAwareHll
+4.11%	CJ_MCC_IsSubType
+4.11%	_CN9oros.jsonU00000000EXwUS16tryIntegerWindowHRNat5ArrayIhEllbl
+3.84%	_CN9oros.json14JsonFastReader17parseInt64LiteralHv
+2.74%	CJ_MCC_UpdateVMT
+1.92%	_CN9oros.json10Utf8Cursor4peekHv
+1.64%	_CN9oros.json11InputCursor21skipJsonNumberLiteralHv
+1.64%	_CN9oros.json28GeneratedSupportV1ReadCursor18beforeRawArrayItemHb
+1.10%	CJ_MCC_IsSubType@plt
+1.10%	_CN9oros.json10Utf8Cursor7hasMoreHv
+1.10%	_CN9oros.json16JsonDirectReader10expectByteHh

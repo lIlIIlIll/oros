@@ -49,7 +49,19 @@
 
 **M20：** `E-P2-037` 以 `@When[test]` 栅栏固定已派发／未发布与已接纳／未派发两个窗口；矩阵在文件资源范围内 `pass`，不增加生产公共钩子。
 
-`oros.json` 当前只表示整数：带小数或指数的 JSON 数字会被拒绝，而不是四舍五入到最近的整数。这是一个刻意的范围限制，不是缺陷。
+首版签收的 `oros.json` 采用整数剖面，拒绝小数、指数和超 `Int64` 整数。[D-018](DECISIONS.md#d-018json-保留合法十进制数字的原字面) 的扩展数字契约、宏、算法及原生后端在 [Y08](PROGRESS.md#yjson-独立恢复点) 另行签收。
+
+**Y08 yjson 归档，已签收。** 限[归档 `3ab24bc8…`](evidence/yjson-cursor-regression/native-dom-export.tsv)及其冻结源码，Linux x86_64 GNU、Cangjie Daily `1.3.0-alpha.20261126001016`。原生 JSON 制品与 `oros_linux` I/O provider 单独选择；IDN 仅在选择 `oros_json_schema_formats` 时需要 `libidn2`。
+
+| 组合 | 已验证 |
+| --- | --- |
+| Pure `oros.json`／`Value` | 文本、单字节 Reader、DOM view；短写、预算、异常身份、精确窄化；[数值与流证据](evidence/yjson-number-and-stream/events.tsv) |
+| `ExactNumber` 浮点转换 | [Float32 直接舍入](evidence/yjson-float-width/events.log)的中点、次正规数和溢出；Float64 的 4,594 个独立数值向量 |
+| 编译期宏 | 搬迁后的 `@JsonCodec`／`@Json` V1 与格式中立 `@DeriveValue` 分别实跑；运行时不需要宏动态库 |
+| `oros_json_algorithms`／IDN | [Pure](evidence/yjson-standards/pure.tsv) 2,741 项、[显式 IDN](evidence/yjson-standards/formats.tsv) 333 项标准向量；两种依赖闭包分别验证 |
+| Custom Native／yyjson／加速 | 单独搬迁消费与实际组合均实跑；[C 检查](evidence/yjson-native-audit/results.log) 区分标量、SIMD、双版本 co-link 与差分 |
+
+该签收不追溯修改首版，也不扩展 Wirestack 或其他平台。发布与复测证据见 [Y08 记录](PROGRESS.md#yjson-独立恢复点)。
 
 ## 3. Linux 显式静态后端
 
