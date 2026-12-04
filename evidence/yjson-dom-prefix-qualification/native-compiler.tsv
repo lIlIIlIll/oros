@@ -1,0 +1,4 @@
+input	sha256	observed_compiler_markers
+native-base	f93d27762a955b43d65ceb5f68cf677f51a624f152267415963056bc4cbb0f8b	Clang 23.1.5; GCC startup objects
+native-candidate	9d68dc05447be3d08521102e9a13280b77851d6a380a7104b6f4a4a7c7501680	Clang 15.0.7 and 23.1.5; GCC startup objects
+packaged-native-primitives	a7499ed0ffe34cbf830bb37d8f321fb6190face739f53c1dd65d5246d3e8ee53	Clang 15.0.7

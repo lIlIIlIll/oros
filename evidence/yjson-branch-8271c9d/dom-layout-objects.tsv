@@ -1,0 +1,8 @@
+package	old_exec_sections	branch_exec_sections	changed_exec_sections	changed_exec_relocation_groups
+bytes	3	3	0	0
+concurrent	3	3	1	3
+io	3	3	1	3
+json	3	3	0	0
+serialization	3	3	0	0
+serialization.number_lexing	3	3	0	0
+time	3	3	0	0

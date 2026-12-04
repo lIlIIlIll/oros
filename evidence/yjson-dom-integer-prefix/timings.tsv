@@ -1,0 +1,11 @@
+cohort	binary	samples	median_ns_per_document	sample_cv
+controls-dom	before-fast	12	399357.891	0.0222251
+controls-dom	after-fast	12	285845.688	0.0146753
+controls-dom	before-slow	12	422528.031	0.0085571
+controls-dom	after-slow	12	291624.516	0.0037198
+stock-dom	before-stock	12	423005.188	0.0193830
+stock-dom	after-stock	12	292585.109	0.0124476
+stock-dom	reference	12	377272.359	0.0089236
+stock-typed	before-stock	12	246871.406	0.0275535
+stock-typed	after-stock	12	257269.953	0.0091431
+stock-typed	reference	12	257379.656	0.0026399

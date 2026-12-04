@@ -72,7 +72,15 @@ DOM 同时合并字节前瞻和 EOF 检查、移除遍历中的重复空白检�
 
 **独立分支复验：未签收，未推送。** 冻结提交 `8271c9dea45607ca72b5789f7d7220b79cdb0bc6`，Linux x86_64 GNU、Daily `1.3.0-alpha.20261126001016`。[同源三门](evidence/yjson-branch-8271c9d/release.tsv)通过：184 个场景、95 项矩阵，两轮打包 131 项制品一致，其中 29 项为 JSON 制品；新归档 `9dc1e7dc452d…` 共 279 个成员，解包逐件校验通过。已跑通[搬迁 JSON 流、选配消费、3,074 个标准向量、333 个文档例、Java 对照、准确数值收据和 sanitizer／fuzz](evidence/yjson-branch-8271c9d/checks.tsv)。仓颉 benchmark 消费编译[两次均在原定 120 秒超时](evidence/yjson-branch-8271c9d/replay-attempts.tsv)，其中第二次为串行重试；[39 条输入](evidence/yjson-branch-8271c9d/qualified-inputs.tsv)记录 27 条通过、10 条受阻、2 条七库预检未运行。
 
-[完整正式计时](evidence/yjson-branch-8271c9d/timing.tsv)保留 462 个观测：20 项配对中 17 项达标、2 项 CV 超限、1 项回退；另 2 项仅候选。小整数 DOM 解析 **1.11291×**，超过 **1.05×** 门槛，双方 CV **0.37%／1.53%**。四项整数分配观测仍为 **274,432 字节／4,096 整数文档**。Native 链接参数不匹配的[首轮](evidence/yjson-branch-8271c9d/timing-attempts.tsv)单列为诊断，不并入正式样本。与原签收相比，JSON 游标和 Typed／DOM 驱动源码相同，[链接输入与可执行文件不同](evidence/yjson-branch-8271c9d/dom-linked-context.tsv)，尚未隔离其影响。下一步分别定位 DOM 回退和 benchmark 编译超时，再从新冻结源码复验；原归档签收范围不变。
+[完整正式计时](evidence/yjson-branch-8271c9d/timing.tsv)保留 462 个观测：20 项配对中 17 项达标、2 项 CV 超限、1 项回退；另 2 项仅候选。小整数 DOM 解析 **1.11291×**，超过 **1.05×** 门槛，双方 CV **0.37%／1.53%**。四项整数分配观测仍为 **274,432 字节／4,096 整数文档**。Native 链接参数不匹配的[首轮](evidence/yjson-branch-8271c9d/timing-attempts.tsv)单列为诊断，不并入正式样本。
+
+**小整数 DOM 新增回退已定位到链接布局。** [受控计时](evidence/yjson-branch-8271c9d/dom-layout-summary.tsv)中，分支为 422.0 µs／文档、历史签收候选为 395.3 µs／文档。换回旧 JSON 对象仍为 422.0 µs；只换回旧 `oros.io` 和 `oros.concurrent` 链接输入则为 395.3 µs。用分支的同一组对象精确重链，再把同一段 16 字节未执行的填充放在 JSON 对象前／后，结果分别为 397.3／421.9 µs。[链接映射](evidence/yjson-branch-8271c9d/dom-layout-map.tsv)确认两者只移动了 JSON 对象的输入 `.text` 与填充，调用方地址不变；[对象检查](evidence/yjson-branch-8271c9d/dom-layout-objects.tsv)也确认新旧 JSON 可执行段和对应重定位一致。运行机未开放硬件计数器，尚不能判定具体热循环或 CPU 机制。[360 个诊断样本](evidence/yjson-branch-8271c9d/dom-layout-samples.tsv)不替代正式门槛，实验填充不作为发布修复。下一步验证不依赖偶然链接布局的性能改动，再从新冻结源码复验；原归档签收范围不变。
+
+**优化候选 `8eaadc5296`：未签收，未推送。** `JsonNode.parse` 的内存整数数组直接复用同一整数扫描，将完整元素与紧随的分隔符一起推进；未能确认的 token、活跃预算和流式输入仍由原路径处理。[定向回归](evidence/yjson-dom-integer-prefix/diagnostic.tsv)核对混合值、重复键路径、错误字节和预算边界。[双布局实测](evidence/yjson-dom-integer-prefix/timings.tsv)快、慢分别减少 **28.4%／31.0%** 的延迟，[定量指令检查](evidence/yjson-dom-integer-prefix/instructions.tsv)减少 **32.3%**；正常制品未引入填充。
+
+[同源码三门](evidence/yjson-dom-prefix-qualification/release.tsv)通过：184 个场景、95 项矩阵，两轮打包 131 项一致，归档 `dee0ca29ebe3…` 的 279 个成员校验通过。[39 条资格输入及独立回放](evidence/yjson-dom-prefix-qualification/qualified-inputs.tsv)通过；[完整检查](evidence/yjson-dom-prefix-qualification/checks.tsv)覆盖标准向量、文档例、七库、收据、精确数 oracle 和 sanitizer／fuzz。[编译门槛](evidence/yjson-dom-prefix-qualification/compile-replay.tsv)不变：主正确性调用方冷编译 **62.442／120 秒**；独立 `-O2` 生命周期调用方编译 **17.022／120 秒**，原 1,600 次解析在 **33.370／35 秒**内完成。正式计时调用方保留原优化选项。
+
+[三轮正式计时](evidence/yjson-dom-prefix-qualification/timing-attempts.tsv)每轮各保留 462 个观测，不拼接。小整数 DOM 解析为同轮基线的 **0.772–0.773×**，所有已测配对的中位数比均不超过 **1.05×**；三轮各一项 CV 超过 **5%**（精确流解析 **5.12%**、小整数 Value 流写出 **5.02%**、精确内存解析 **5.30%**）。[Native 编译器标记](evidence/yjson-dom-prefix-qualification/native-compiler.tsv)还显示上游基线与归档原语的编译器来源不同，不能当作完全匹配的对照。下一步先匹配 Native 编译器并定位计时扰动，再跑完整计时；旧归档签收边界不变。
 
 ## P1-04 验收记录
 

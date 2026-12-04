@@ -1,0 +1,9 @@
+case	mode	baseline_ns	candidate_ns	candidate_ratio	baseline_cv	candidate_cv	verdict
+small	typed-parse	262621.3	261412.9	0.995	0.0192	0.0073	within
+small	typed-render	99620.4	103762.3	1.042	0.0182	0.0064	within
+small	dom-parse	381366.9	294475.3	0.772	0.0055	0.0035	within
+small	dom-render	516420.0	535387.8	1.037	0.0011	0.0016	within
+edges	typed-parse	525434.6	461307.5	0.878	0.0037	0.0026	within
+edges	typed-render	314230.0	278999.7	0.888	0.0030	0.0117	within
+edges	dom-parse	644886.4	430722.7	0.668	0.0078	0.0115	within
+edges	dom-render	1244861.8	1216563.7	0.977	0.0324	0.0176	within

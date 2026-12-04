@@ -1,0 +1,14 @@
+scope	value
+starting-commit	3a82084c227552b67a8607d81d3ad90860b1c65d
+sdk	1.3.0-alpha.20261126001016; Linux x86_64 GNU
+sample-protocol	fixed CPU and local memory policy; 12 counterbalanced process runs with 32 timed documents
+link-intervention	same inert 16-byte object before or after liboros.json.a; no padding in stock artifacts
+instruction-method	local Callgrind before/after total-instruction delta: 12 timed documents minus 4, divided by 8; not native PMU
+fixture-sha256	066d93f1ad1eb0fb2a00e06cffd9b3a615dbb034bce5f0effdeaff9605af9a07
+syntax-budget-regressions	JsonArrayComplianceTest (14), JsonResourceLimitsTest (23), JsonIssue9SkipTest (6)
+changed-inputs.sha256-sha256	47ebe1e23be6a29841588609a6664a5322611b61befbba6db9f58eed0ecb9f74
+instructions.tsv-sha256	b53e51661988367d7bc063a1e058c1b4eefe37aad77067c853f9d40654fa97f7
+layout-map.tsv-sha256	e5a1c14e5a3b979ab022ffa8769e00092face5920dbd87ab98fe000ae0f9c23d
+layout.tsv-sha256	b840a037632234862463c517596543f1aa04e9f0ad89511f2a8663a94568de0d
+samples.tsv-sha256	9cdac22488ac3e1db8a403908fe46b6f92257a1469a2af318d2fc1260e3e0a6f
+timings.tsv-sha256	674b1bf2f264491ac7e97324a6dae292ac95a21d9cfd60f9e19e739e4ad4e1ee
