@@ -85,12 +85,12 @@ def migrate_io(filename, text):
     return re.sub(r'(encodeStdxToStream<[^\n]+, )(input\.output)\)', r'\1StdxBorrowedOutput(\2))', text)
 
 
-def populated(installed, source, name, modules, *, extra=None):
+def populated(installed, source, name, modules, *, extra=None, compile_option='-O2'):
     sources = {f.name: migrate_io(f.name, migrate(f.read_text(), name))
                for f in sorted((source / 'src').glob('*.cj'))}
     if extra:
         sources.update(extra)
-    return installed.project(name, sources, modules)
+    return installed.project(name, sources, modules, compile_option=compile_option)
 
 
 def bench(project, label, filter_, *, extra_env=None, deadline=35):
@@ -189,8 +189,10 @@ def main():
     upstream = args.runtime.resolve()
     installed = InstalledProbe(args.combined, args.install, args.work)
     bench_root = upstream / 'packages/benchmarks'
+    # These fixtures qualify observable work using prebuilt Oros libraries.
+    # The separately built performance callers retain their release flags.
     cangjie = populated(installed, bench_root, 'qualification_benchmarks', ('macros', 'algorithms'),
-                        extra={'io_bridges.cj': IO_BRIDGES})
+                        extra={'io_bridges.cj': IO_BRIDGES}, compile_option='-O1')
     manifest = cangjie[0] / 'cjpm.toml'
     manifest.write_text(re.sub(r'(path-option = \[[^\n]+)(\])', r'\1, "${CANGJIE_STDX_PATH}"\2', manifest.read_text()))
     backend = populated(installed, upstream / 'packages/backend_benchmarks', 'qualification_backend_benchmarks',
@@ -234,12 +236,15 @@ def main():
         )
         try:
             compile_bench(cangjie)
-        except ValueError as error:
+        except (ValueError, subprocess.TimeoutExpired) as error:
             for name in (*CASES, 'bench_pure_direct.cj', 'bench_fixed_work.cj'):
                 capture(f'packages/benchmarks/src/{name}', lambda: (_ for _ in ()).throw(error))
         else:
             def selected(name, method):
                 output = bench(cangjie, name.removesuffix('.cj'), method, extra_env=common)
+                if method == 'DocumentLifecycleBenchmarks.parseStringRecords64k' and (
+                        'YJSON_FIXED_WORK_V1 case=parseStringRecords64k batches=200 batch_size=8' not in output):
+                    raise ValueError('document lifecycle fixed-work witness missing')
                 return method + ': ' + ('explicit fixed work' if 'YJSON_FIXED_WORK_V1' in output else 'selected case')
 
             for name in ('bench_stream_protocol.cj', *(n for n in CASES if n != 'bench_stream_protocol.cj')):

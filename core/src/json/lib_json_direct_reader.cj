@@ -552,19 +552,14 @@ class JsonDirectReader <: JsonReader & GeneratedReadStateV1Owner {
         expectByte(b'[')
         let items = if (materialize) { Some(ArrayList<JsonNode>()) } else { None<ArrayList<JsonNode>> }
         skipSpaces()
-        let pathIndexing = materialize && jsonReadOptionsRejectsDuplicateKeys(config)
-        if (!consumeRawClose(b']')) {
-            if (!materialize) {
-                if (source.skipMemoryIntegerArrayPrefix()) { return None }
-                skipSpaces()
-            }
-            var index: Int64 = 0
+        if (!consumeRawClose(b']') && !source.consumeMemoryIntegerArrayPrefix(items)) {
+            let pathIndexing = materialize && jsonReadOptionsRejectsDuplicateKeys(config)
             while (true) {
                 let trackPath = pathIndexing && atContainer()
-                if (trackPath) { generatedState.pushIndex(index) }
+                if (trackPath) { generatedState.pushIndex(items.getOrThrow().size) }
                 let child = walkRawValue(depth + 1, maxDepth, materialize: materialize)
                 if (trackPath) { generatedState.popPath() }
-                if (let Some(array) <- items) { array.add(child.getOrThrow()); index++ }
+                if (let Some(array) <- items) { array.add(child.getOrThrow()) }
                 skipSpaces()
                 if (consumeRawClose(b']')) { break }
                 expectByte(b',')

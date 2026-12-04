@@ -200,6 +200,25 @@ class JsonResourceLimitsTest {
     }
 
     @TestCase
+    func materializedIntegerArrayHonorsInputAndBufferedByteLimits(): Unit {
+        let text = "[1,-2,3]"
+        let bytes = unsafe { text.rawData() }
+        let exact = JsonReadOptions(maxInputBytes: text.size, maxBufferedValueBytes: text.size, maxDepth: 1)
+        @Expect(JsonNode.parse(text, config: exact).toJson(), text)
+        @Expect(JsonNode.parse(bytes, config: exact).toJson(), text)
+        let inputLimit = JsonReadOptions(maxInputBytes: text.size - 1)
+        let bufferedLimit = JsonReadOptions(maxBufferedValueBytes: text.size - 1)
+        for ((options, code) in [(inputLimit, "document_too_large"), (bufferedLimit, "buffered_value_too_large")]) {
+            let fromText = @AssertThrows[JsonException](JsonNode.parse(text, config: options))
+            let fromBytes = @AssertThrows[JsonException](JsonNode.parse(bytes, config: options))
+            @Expect(fromText.code, code)
+            @Expect(fromBytes.code, code)
+            @Expect(fromText.location.getOrThrow().byteOffset, text.size - 1)
+            @Expect(fromBytes.location.getOrThrow().byteOffset, text.size - 1)
+        }
+    }
+
+    @TestCase
     func chunkedStreamEnforcesAllLimitsDuringTypedDecode(): Unit {
         @Expect(YJson.fromJson(FixedChunkInputStream("\"中\"", 1), codec: JsonCodecs.string, options: JsonReadOptions(maxInputBytes: 5, maxStringBytes: 3)), "中")
         @Expect(resourceLimitErrorCode({ =>

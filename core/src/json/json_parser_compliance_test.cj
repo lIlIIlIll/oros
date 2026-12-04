@@ -475,6 +475,38 @@ class JsonArrayComplianceTest {
     func rejectArrayEmptyComma(): Unit {
         @Expect(throwsJsonException("[,]"))
     }
+
+    @TestCase
+    func integerPrefixKeepsMixedValuesAndContainerPaths(): Unit {
+        let text = "[7,-9,0,-9223372036854775808, 1.25,18446744073709551616,[3]]"
+        for (node in [JsonNode.parse(text), JsonNode.parse(unsafe { text.rawData() })]) {
+            let array = node.asArray()
+            @Expect(array.size(), 7)
+            @Expect(array[0].asInt64(), 7)
+            @Expect(array[1].asInt64(), -9)
+            @Expect(array[2].asInt64(), 0)
+            @Expect(array[3].asInt64(), Int64.Min)
+            @Expect(array[4].asFloat64(), 1.25)
+            @Expect(array[5].toJson(), "18446744073709551616")
+            @Expect(array[6].asArray()[0].asInt64(), 3)
+        }
+        let duplicate = @AssertThrows[JsonException](JsonNode.parse("[1,2,{\"x\":3,\"x\":4}]"))
+        @Expect(duplicate.code, "duplicate_key")
+        @Expect(duplicate.path, "/2")
+    }
+
+    @TestCase
+    func integerPrefixLeavesMalformedEntriesAtTheirOriginalByte(): Unit {
+        for ((text, offset) in [("[1,2,01]", 6), ("[1,2,]", 5), ("[1,2,3", 6),
+            ("[1,2,3. ]", 7), ("[1,2,3] 0", 8)]) {
+            let fromText = @AssertThrows[JsonException](JsonNode.parse(text))
+            let fromBytes = @AssertThrows[JsonException](JsonNode.parse(unsafe { text.rawData() }))
+            @Expect(fromText.code, "parse_error")
+            @Expect(fromBytes.code, "parse_error")
+            @Expect(fromText.location.getOrThrow().byteOffset, offset)
+            @Expect(fromBytes.location.getOrThrow().byteOffset, offset)
+        }
+    }
 }
 
 @Test

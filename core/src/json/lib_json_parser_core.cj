@@ -5,6 +5,7 @@ package oros.json
 import oros.io.Reader
 import oros.serialization.LimitError
 import oros.serialization.number_lexing.{NumberStep, NumberSyntax}
+import std.collection.ArrayList
 
 // Empty literal denotes an in-range integer; an empty token cannot parse.
 struct ScannedNumber {
@@ -239,21 +240,27 @@ class InputCursor {
         }
     }
 
-    // Consume only complete integer entries in an unbudgeted memory window.
-    // The first unproven entry, including a trailing comma's missing value,
-    // remains at the cursor for the ordinary array walker.
-    func skipMemoryIntegerArrayPrefix(): Bool {
+    // Only commit entries with a visible array separator. The ordinary
+    // walker handles the first unproven entry at its original byte offset.
+    func consumeMemoryIntegerArrayPrefix(items: Option<ArrayList<JsonNode>>): Bool {
         if (streaming || valueBudgetActive) { return false }
-        while (index < end) {
-            if (let Some(token) <- tryIntegerWindow(data, index, end, reachedEnd, Int64.Max, accumulate: false)) {
-                let after = index + token.width
-                if (after == end) { return false }
-                match (data[after]) {
-                    case b']' => index = after + 1; return true
-                    case b',' => index = after + 1
-                    case _ => return false
-                }
-            } else { return false }
+        let accumulate = items.isSome()
+        var position = index
+        while (position < end) {
+            if (let Some(token) <- tryIntegerWindow(data, position, end, reachedEnd, Int64.Max,
+                accumulate: accumulate)) {
+                let after = position + token.width
+                if (after == end) { break }
+                let separator = data[after]
+                if (separator != b']' && separator != b',') { break }
+                if (let Some(array) <- items) { array.add(JsonIntValue(token.value)) }
+                position = after + 1
+                if (separator == b']') { index = position; return true }
+            } else { break }
+        }
+        if (position != index) {
+            index = position
+            skipJsonWhitespace()
         }
         false
     }
