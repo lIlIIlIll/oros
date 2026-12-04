@@ -62,13 +62,17 @@
 
 DOM 同时合并字节前瞻和 EOF 检查、移除遍历中的重复空白检查，[固定工作量](evidence/yjson-cursor-regression/dom-dispatch-probe.tsv)较上一版少用 5.8%–8.2% 指令；[计时](evidence/yjson-cursor-regression/dom-dispatch-formal48-summary.tsv)的小整数 DOM 中位数为 1.061×，CV 未达标。[最新版无 GC 堆增长](evidence/yjson-cursor-regression/dom-dispatch-allocation.tsv)仍为 274,432 字节／4,096 整数文档。两处改动经独立代码复核，600 项 JSON／序列化、两项示例和 4,594 条 oracle 通过。
 
-[最新版同源码三门](evidence/yjson-cursor-regression/native-dom-release.tsv)通过：Daily 184 场景、95 项矩阵，两次独立打包的 142 项制品一致。三个 Native 静态库与计时输入逐字节一致，DOM／Value 的游标源码匹配同一锚点。[新归档 `3ab24bc8…`](evidence/yjson-cursor-regression/native-dom-export.tsv)通过从新解包目录的 [10 类回放](evidence/yjson-cursor-regression/native-dom-exported-replays.tsv)。用同源源码和归档原生库重建两条收据接收路径，[4 项等值及篡改拒绝](evidence/yjson-cursor-regression/receipt-native-dom.tsv)均通过，旧归档仅作固定数据。[39 条输入](evidence/yjson-cursor-regression/native-dom-qualified-inputs.tsv)中 36 条绑定归档，另 3 条是固定工具输入；其中 [cjfast 启动器](evidence/yjson-cursor-regression/cjfast-launcher-prepare.tsv)已独立实跑干净的准备步骤，七库预检调用的是另行构建的可执行文件，不是该启动器，不计入正式计时。
+[冻结归档 `3ab24bc8…` 的同源码三门](evidence/yjson-cursor-regression/native-dom-release.tsv)通过：Daily 184 场景、95 项矩阵，两次独立打包的 142 项制品一致。三个 Native 静态库与计时输入逐字节一致，DOM／Value 的游标源码匹配同一锚点。[归档](evidence/yjson-cursor-regression/native-dom-export.tsv)通过从新解包目录的 [10 类回放](evidence/yjson-cursor-regression/native-dom-exported-replays.tsv)。用同源源码和归档原生库重建两条收据接收路径，[4 项等值及篡改拒绝](evidence/yjson-cursor-regression/receipt-native-dom.tsv)均通过，旧归档仅作固定数据。[39 条输入](evidence/yjson-cursor-regression/native-dom-qualified-inputs.tsv)中 36 条绑定归档，另 3 条是固定工具输入；其中 [cjfast 启动器](evidence/yjson-cursor-regression/cjfast-launcher-prepare.tsv)已独立实跑干净的准备步骤，七库预检调用的是另行构建的可执行文件，不是该启动器，不计入正式计时。
 
 **工作站计时未通过。** [同源码工作站样本](evidence/yjson-cursor-regression/native-dom-final-timing-receipt.tsv)的 20 条配对中 10 条达标、10 条 CV 超限；[授权运行机首次完整计时](evidence/yjson-cursor-regression/runner-initial-timing.tsv)为 19 条达标和 1 条 CV 超限。两轮均单独保留，不与后续通过轮次拼接。
 
 **Y08 已独立签收，仅限冻结归档 `3ab24bc8…`。** Linux x86_64 GNU、Cangjie Daily `1.3.0-alpha.20261126001016`。[义务清单](TRACEABILITY.md#yjson-并入义务)与[发布锚点](evidence/yjson-cursor-regression/native-dom-release.tsv)对应同一源码。在授权的运行机上绑定单 CPU 和本地 NUMA 内存后，[完整 11 对 × 48 次计时](evidence/yjson-cursor-regression/runner-numa-local-timing.tsv)的 20 项对照全部达标：最高未舍入比值 **1.04951×**、最高 CV **3.63%**；2 项精确数字仅候选，单列。独立复核重算 462 个样本并核对归档绑定。[`pyperf --rigorous`](evidence/yjson-cursor-regression/runner-numa-local-pyperf.tsv)只测外层命令耗时，不用于签收。证据仅覆盖该归档，不签收工作区内其它变更，也不改变历史首版或 Wirestack 的范围。
 
 此处记录的是归档的签收，不能作为从 JSON 独立分支重新发包的依据。分支不含冻结工作区中与 JSON 无关的变更。`JSON-STREAM-COMBINED-RELOCATED` 另用[分支回执](evidence/yjson-branch-combined/results.tsv)绑定本分支的打包门和搬迁消费；它只证明这条义务。给分支制品签收前须重新冻结输入并运行 Daily、两轮打包和独立消费。
+
+**独立分支复验：未签收，未推送。** 冻结提交 `8271c9dea45607ca72b5789f7d7220b79cdb0bc6`，Linux x86_64 GNU、Daily `1.3.0-alpha.20261126001016`。[同源三门](evidence/yjson-branch-8271c9d/release.tsv)通过：184 个场景、95 项矩阵，两轮打包 131 项制品一致，其中 29 项为 JSON 制品；新归档 `9dc1e7dc452d…` 共 279 个成员，解包逐件校验通过。已跑通[搬迁 JSON 流、选配消费、3,074 个标准向量、333 个文档例、Java 对照、准确数值收据和 sanitizer／fuzz](evidence/yjson-branch-8271c9d/checks.tsv)。仓颉 benchmark 消费编译[两次均在原定 120 秒超时](evidence/yjson-branch-8271c9d/replay-attempts.tsv)，其中第二次为串行重试；[39 条输入](evidence/yjson-branch-8271c9d/qualified-inputs.tsv)记录 27 条通过、10 条受阻、2 条七库预检未运行。
+
+[完整正式计时](evidence/yjson-branch-8271c9d/timing.tsv)保留 462 个观测：20 项配对中 17 项达标、2 项 CV 超限、1 项回退；另 2 项仅候选。小整数 DOM 解析 **1.11291×**，超过 **1.05×** 门槛，双方 CV **0.37%／1.53%**。四项整数分配观测仍为 **274,432 字节／4,096 整数文档**。Native 链接参数不匹配的[首轮](evidence/yjson-branch-8271c9d/timing-attempts.tsv)单列为诊断，不并入正式样本。与原签收相比，JSON 游标和 Typed／DOM 驱动源码相同，[链接输入与可执行文件不同](evidence/yjson-branch-8271c9d/dom-linked-context.tsv)，尚未隔离其影响。下一步分别定位 DOM 回退和 benchmark 编译超时，再从新冻结源码复验；原归档签收范围不变。
 
 ## P1-04 验收记录
 
