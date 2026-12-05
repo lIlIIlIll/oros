@@ -548,6 +548,54 @@ static int fy_ensure_literal_source(FySourceReplay *replay) {
     return 1;
 }
 
+static size_t fy_decimal_digits(uint64_t magnitude) {
+    static const uint64_t powers[] = {
+        0, 10, 100, 1000, 10000, 100000, 1000000, 10000000, 100000000,
+        1000000000, UINT64_C(10000000000), UINT64_C(100000000000),
+        UINT64_C(1000000000000), UINT64_C(10000000000000),
+        UINT64_C(100000000000000), UINT64_C(1000000000000000),
+        UINT64_C(10000000000000000), UINT64_C(100000000000000000),
+        UINT64_C(1000000000000000000), UINT64_C(10000000000000000000)
+    };
+    unsigned bits = 64u - (unsigned)__builtin_clzll(magnitude | UINT64_C(1));
+    /* Across each bit-width interval, the decimal width is either estimate
+     * or estimate + 1. Test its only possible power-of-ten boundary. */
+    unsigned estimate = (bits * 1233u) >> 12; /* floor(bits * log10(2)) for 1..64 */
+    return estimate + (magnitude >= powers[estimate]);
+}
+
+static int fy_replay_number(FySourceReplay *replay, yyjson_val *value,
+                            int negative) {
+    size_t start = replay->at;
+    size_t width;
+    int safe_int = 0;
+    if (yyjson_is_int(value)) {
+        /* yyjson already checked the strict grammar: integer tags have no
+         * leading zero, fraction or exponent. Only -0 needs its spelling. */
+        uint64_t bits = yyjson_get_uint(value);
+        uint64_t magnitude = negative ? UINT64_C(0) - bits : bits;
+        width = fy_decimal_digits(magnitude) + (size_t)negative;
+        safe_int = negative ? magnitude != 0 : magnitude <= (uint64_t)INT64_MAX;
+    } else if (yyjson_is_raw(value)) {
+        /* BIGNUM_AS_RAW supplies the length of this exact original token. */
+        width = yyjson_get_len(value);
+    } else {
+        width = fy_number_end(replay->input, replay->length, start) - start;
+    }
+    if (width > replay->length - start) return 0;
+    if (safe_int) replay->document->number_safe_ints++;
+    else replay->document->number_raw_required++;
+    if (replay->preserve_all || !safe_int) {
+        if (!fy_ensure_literal_source(replay)) return 0;
+        yyjson_set_raw(value, (const char *)replay->document->literal_source + start,
+                       width);
+        replay->document->literal_entries++;
+        replay->document->literal_bytes += width;
+    }
+    replay->at += width;
+    return 1;
+}
+
 static int fy_replay_value(FySourceReplay *replay, yyjson_val *value,
                            int64_t depth) {
     fy_replay_space(replay);
@@ -674,24 +722,8 @@ static int fy_replay_value(FySourceReplay *replay, yyjson_val *value,
     if (c == 't') { replay->at += 4u; return yyjson_is_true(value); }
     if (c == 'f') { replay->at += 5u; return yyjson_is_false(value); }
     if (c == 'n') { replay->at += 4u; return yyjson_is_null(value); }
-    if (c == '-' || (c >= '0' && c <= '9')) {
-        size_t start = replay->at;
-        size_t end = fy_number_end(replay->input, replay->length, start);
-        int64_t integer = 0;
-        int safe_int = fy_foldable_int64((const char *)replay->input + start,
-                                    end - start, &integer);
-        if (safe_int) replay->document->number_safe_ints++;
-        else replay->document->number_raw_required++;
-        if (replay->preserve_all || !safe_int) {
-            if (!fy_ensure_literal_source(replay)) return 0;
-            yyjson_set_raw(value, (const char *)replay->document->literal_source + start,
-                           end - start);
-            replay->document->literal_entries++;
-            replay->document->literal_bytes += end - start;
-        }
-        replay->at = end;
-        return 1;
-    }
+    if (c == '-' || (c >= '0' && c <= '9'))
+        return fy_replay_number(replay, value, c == '-');
     return 0;
 }
 

@@ -3,6 +3,7 @@
 #include "ol_json_yyjson.h"
 #include "ol_json_compact.h"
 
+#include <inttypes.h>
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -207,6 +208,51 @@ static void test_number_strategies(void) {
     assert(strcmp(written, "-0") == 0);
     free(written);
     ol_yyjson_free(preserved_negative_zero);
+}
+
+static void test_replay_decimal_width(void) {
+    char text[4096] = "[0";
+    size_t length = 2;
+    /* Exercise both sides of every signed decimal digit-width transition. */
+    for (uint64_t power = 1; power <= UINT64_C(1000000000000000000); power *= 10) {
+        for (uint64_t n = power - 1; n <= power + 1; n++) {
+            int bytes = snprintf(text + length, sizeof(text) - length,
+                                 ",%" PRIu64 ",-%" PRIu64, n, n);
+            assert(bytes > 0 && (size_t)bytes < sizeof(text) - length);
+            length += (size_t)bytes;
+        }
+    }
+    const char tail[] = ",-9223372036854775808,9223372036854775807,"
+        "-9223372036854775809,9223372036854775808,9999999999999999999,"
+        "10000000000000000000,18446744073709551615,18446744073709551616,"
+        "-0.00,0e+20,1E-999,1e999]";
+    assert(sizeof(tail) <= sizeof(text) - length);
+    memcpy(text + length, tail, sizeof(tail));
+    length += sizeof(tail) - 1;
+    for (uint32_t mode = OL_YYJSON_DIRECT; mode <= OL_YYJSON_TRANSCODE; mode++) {
+        const uint32_t flags[] = {0, OL_YYJSON_REJECT_DUPLICATES,
+                                 OL_YYJSON_REJECT_DUPLICATES | OL_YYJSON_PRESERVE_NUMBERS};
+        for (size_t i = 0; i < sizeof(flags) / sizeof(flags[0]); i++) {
+            uint64_t handle = parse_ok(text, flags[i], mode);
+            uint64_t stats[36];
+            stats36(handle, stats);
+            assert(stats[25] == 116 && stats[26] == 11);
+            assert(stats[21] == (i == 2 ? 127 : 11));
+            uint64_t size;
+            char *written = serialize(handle, &size);
+            assert(size == length && memcmp(written, text, length) == 0);
+            free(written);
+            ol_yyjson_free(handle);
+        }
+    }
+    uint64_t handle = parse_ok(" \r[-9223372036854775808\t,\n"
+                               "1.00 ,18446744073709551616,\r-0 ]\n",
+                               OL_YYJSON_REJECT_DUPLICATES, OL_YYJSON_DIRECT);
+    uint64_t size;
+    char *written = serialize(handle, &size);
+    assert(strcmp(written, "[-9223372036854775808,1.00,18446744073709551616,-0]") == 0);
+    free(written);
+    ol_yyjson_free(handle);
 }
 
 static char *make_large_object(size_t fields) {
@@ -419,6 +465,7 @@ static void test_stats_prefix_abi_layout(void) {
 
 int main(void) {
     test_negative_zero_text_and_tape();
+    test_replay_decimal_width();
     test_stats_prefix_abi_layout();
     test_modes_and_numbers();
     test_number_strategies();
