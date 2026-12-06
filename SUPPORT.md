@@ -49,9 +49,9 @@
 
 **M20：** `E-P2-037` 以 `@When[test]` 栅栏固定已派发／未发布与已接纳／未派发两个窗口；矩阵在文件资源范围内 `pass`，不增加生产公共钩子。
 
-首版签收的 `oros.json` 采用整数剖面，拒绝小数、指数和超 `Int64` 整数。[D-018](DECISIONS.md#d-018json-保留合法十进制数字的原字面) 的扩展数字契约、宏、算法及原生后端在 [Y08](PROGRESS.md#yjson-独立恢复点) 另行签收。
+首版签收的 `oros.json` 采用整数剖面，拒绝小数、指数和超 `Int64` 整数。[D-018](DECISIONS.md#d-018json-保留合法十进制数字的原字面) 的扩展数字契约、宏、算法及原生后端按 [Y08](PROGRESS.md#yjson-独立恢复点) 单独核验。
 
-**Y08 yjson 归档，已签收。** 历史[归档 `3ab24bc8…`](evidence/yjson-cursor-regression/native-dom-export.tsv)的签收不变。Native 数字回放优化后的[归档 `9125201d0978…`](evidence/yjson-yyjson-replay-y08/release.tsv)及冻结源码 `61e1bf6289`，已通过同源交付、39 条资格输入和[正常 GC 的完整计时](evidence/yjson-y08-normal-gc-timing/receipt.tsv)。两份归档的支持范围均为 Linux x86_64 GNU、Cangjie Daily `1.3.0-alpha.20261126001016`。原生 JSON 制品与 `oros_linux` I/O provider 单独选择；IDN 仅在选择 `oros_json_schema_formats` 时需要 `libidn2`。
+**Y08 优化归档未签收，待裁定。** 历史[归档 `3ab24bc8…`](evidence/yjson-cursor-regression/native-dom-export.tsv)的签收不变。Native 数字回放优化后的[归档 `9125201d0978…`](evidence/yjson-yyjson-replay-y08/release.tsv)及冻结源码 `61e1bf6289` 通过同源交付和 [39 条资格输入](evidence/yjson-yyjson-replay-y08/qualified-inputs.tsv)。前两轮计时均有 CV 超限；[第三轮](evidence/yjson-y08-normal-gc-timing/receipt.tsv)单批通过，不改变[整体判定](evidence/yjson-y08-normal-gc-timing/review-disposition.tsv)。历史支持与新归档验证均限 Linux x86_64 GNU、Cangjie Daily `1.3.0-alpha.20261126001016`。原生 JSON 制品与 `oros_linux` I/O provider 单独选择；IDN 仅在选择 `oros_json_schema_formats` 时需要 `libidn2`。
 
 | 组合 | 已验证 |
 | --- | --- |
@@ -59,9 +59,9 @@
 | `ExactNumber` 浮点转换 | [早期直接舍入批次](evidence/yjson-float-width/events.log)记录 Float32 的中点、次正规数和溢出，以及 Float64 的独立数值向量；该明细不作为最终归档整体验收记录 |
 | 编译期宏 | 搬迁后的 `@JsonCodec`／`@Json` V1 与格式中立 `@DeriveValue` 分别实跑；运行时不需要宏动态库 |
 | `oros_json_algorithms`／IDN | [归档回放](evidence/yjson-cursor-regression/native-dom-exported-replays.tsv#L4)通过 3,074 项标准向量；Pure 与显式 IDN 分开运行 |
-| Custom Native／yyjson／加速 | [归档安装消费与双版本同链接](evidence/yjson-cursor-regression/native-dom-exported-replays.tsv#L5-L6)是发布证据。[yyjson 验证遍历修订批次](evidence/yjson-native-array-validation/sources.sha256)另绑定同字节适配器和[定向检查](evidence/yjson-native-array-validation/witnesses.tsv)；[早期 C 审计](evidence/yjson-native-audit/results.log)的全量差分和 sanitizer 结果只覆盖其原清单 |
+| Custom Native／yyjson／加速 | 优化归档通过[外部安装消费与 yyjson 静态／动态共链接](evidence/yjson-yyjson-replay-y08/checks.tsv#L6-L8)。[ASan/UBSan 差分与 libFuzzer](evidence/yjson-yyjson-replay-y08/checks.tsv#L16-L17)覆盖同源重编的检测制品，不是交付二进制。[旧适配器遍历验证](evidence/yjson-native-array-validation/sources.sha256)与[早期 C 审计](evidence/yjson-native-audit/results.log)仅作为历史证据。 |
 
-该签收不追溯修改首版，也不扩展 Wirestack 或其他平台。发布与复测证据见 [Y08 记录](PROGRESS.md#yjson-独立恢复点)。
+这里记录的验证不追溯修改首版，也不扩展 Wirestack 或其他平台。交付与复测证据见 [Y08 记录](PROGRESS.md#yjson-独立恢复点)。
 
 ## 3. Linux 显式静态后端
 
