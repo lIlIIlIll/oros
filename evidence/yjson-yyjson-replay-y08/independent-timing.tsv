@@ -1,0 +1,10 @@
+check	value
+source	61e1bf628947ed160dcbb1fabcfb61fad7da3250
+cohort observations recomputed	462; no deletions or pooling
+matched executable binding	Clang 15.0.7; actual Native candidate is identical to normal unpadded link; exported archive members match both packaging runs
+unchanged conditions	pinned three baselines, runtime libraries, harness, fixtures, run order and work checksums
+maximum paired ratio	1.040760103405540943
+Native yyjson edges	0.478665055691786736; earlier matched cohort 1.231022610534248578
+only failed item	Value edges render-memory baseline CV 0.05002279648436139056 > 0.05; summary prints 0.0500 due to rounding
+exact input CV	memory 0.011317897978; stream 0.011975539427; both pass
+verdict	19 within; two candidate-only; one noisy; zero ratio regressions; not qualified

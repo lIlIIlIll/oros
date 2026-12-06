@@ -51,7 +51,7 @@
 
 首版签收的 `oros.json` 采用整数剖面，拒绝小数、指数和超 `Int64` 整数。[D-018](DECISIONS.md#d-018json-保留合法十进制数字的原字面) 的扩展数字契约、宏、算法及原生后端在 [Y08](PROGRESS.md#yjson-独立恢复点) 另行签收。
 
-**Y08 yjson 归档，已签收。** 限[归档 `3ab24bc8…`](evidence/yjson-cursor-regression/native-dom-export.tsv)及其冻结源码，Linux x86_64 GNU、Cangjie Daily `1.3.0-alpha.20261126001016`。原生 JSON 制品与 `oros_linux` I/O provider 单独选择；IDN 仅在选择 `oros_json_schema_formats` 时需要 `libidn2`。
+**Y08 yjson 归档，已签收。** 历史[归档 `3ab24bc8…`](evidence/yjson-cursor-regression/native-dom-export.tsv)的签收不变。Native 数字回放优化后的[归档 `9125201d0978…`](evidence/yjson-yyjson-replay-y08/release.tsv)及冻结源码 `61e1bf6289`，已通过同源交付、39 条资格输入和[正常 GC 的完整计时](evidence/yjson-y08-normal-gc-timing/receipt.tsv)。两份归档的支持范围均为 Linux x86_64 GNU、Cangjie Daily `1.3.0-alpha.20261126001016`。原生 JSON 制品与 `oros_linux` I/O provider 单独选择；IDN 仅在选择 `oros_json_schema_formats` 时需要 `libidn2`。
 
 | 组合 | 已验证 |
 | --- | --- |

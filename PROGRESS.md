@@ -80,7 +80,25 @@ DOM 同时合并字节前瞻和 EOF 检查、移除遍历中的重复空白检�
 
 [同源码三门](evidence/yjson-dom-prefix-qualification/release.tsv)通过：184 个场景、95 项矩阵，两轮打包 131 项一致，归档 `dee0ca29ebe3…` 的 279 个成员校验通过。[39 条资格输入及独立回放](evidence/yjson-dom-prefix-qualification/qualified-inputs.tsv)通过；[完整检查](evidence/yjson-dom-prefix-qualification/checks.tsv)覆盖标准向量、文档例、七库、收据、精确数 oracle 和 sanitizer／fuzz。[编译门槛](evidence/yjson-dom-prefix-qualification/compile-replay.tsv)不变：主正确性调用方冷编译 **62.442／120 秒**；独立 `-O2` 生命周期调用方编译 **17.022／120 秒**，原 1,600 次解析在 **33.370／35 秒**内完成。正式计时调用方保留原优化选项。
 
-[三轮正式计时](evidence/yjson-dom-prefix-qualification/timing-attempts.tsv)每轮各保留 462 个观测，不拼接。小整数 DOM 解析为同轮基线的 **0.772–0.773×**，所有已测配对的中位数比均不超过 **1.05×**；三轮各一项 CV 超过 **5%**（精确流解析 **5.12%**、小整数 Value 流写出 **5.02%**、精确内存解析 **5.30%**）。[Native 编译器标记](evidence/yjson-dom-prefix-qualification/native-compiler.tsv)还显示上游基线与归档原语的编译器来源不同，不能当作完全匹配的对照。下一步先匹配 Native 编译器并定位计时扰动，再跑完整计时；旧归档签收边界不变。
+[三轮正式计时](evidence/yjson-dom-prefix-qualification/timing-attempts.tsv)每轮各保留 462 个观测，不拼接。小整数 DOM 解析为同轮基线的 **0.772–0.773×**，所有已测配对的中位数比均不超过 **1.05×**；三轮各一项 CV 超过 **5%**（精确流解析 **5.12%**、小整数 Value 流写出 **5.02%**、精确内存解析 **5.30%**）。[Native 编译器标记](evidence/yjson-dom-prefix-qualification/native-compiler.tsv)显示上游基线与归档原语的编译器来源不同，不能当作完全匹配的对照。后续同编译器复测单列于下，旧归档签收边界不变。
+
+**Native 同编译器复测：仍未签收。** 冻结源码和归档不变，上游基线、归档原生库与两侧计时调用方统一为 **Clang 15.0.7／C17／`-O2`**；[三个原生库的重建摘要](evidence/yjson-native-compiler-parity/native-inputs.tsv)与两轮打包及导出件逐字节一致。新工作负载只替换两个 Native 可执行文件，原发布三门和 39 条消费结果复核同源，没有重跑或改写。[完整新一轮](evidence/yjson-native-compiler-parity/receipt.tsv)保留 462 个新观测：18 项配对达标、1 项回退、1 项 CV 超限、2 项仅候选。`edges/yyjson-parse` 为 **1.23102×**（双方 CV **1.13%／0.42%**）；`edges/render-memory` 的 Value 基线 CV **6.40%**。[逐项判定](evidence/yjson-native-compiler-parity/cases.tsv)独立于前三轮；不推送。
+
+**`edges/yyjson-parse` 回退已定位到 Native yyjson 适配器的解析路径对链接布局敏感。** [同对象重链](evidence/yjson-yyjson-edges-layout/receipt.tsv)逐字节复现了冻结候选；在相同夹具、CPU 和 NUMA 绑定下，基线／候选中位数为 **360.92／442.19 µs**。候选的适配器和 vendor 一起移动 16 字节后为 **350.20 µs**，只移动 vendor 的七组对照仍为 **442.65–445.98 µs**。[分段计时](evidence/yjson-yyjson-edges-layout/phase-summary.tsv)复现约 **90 µs** 差值，其中约 **89 µs** 在 `ol_yyjson_parse` 内，不在逐元素读取或释放。[定量指令](evidence/yjson-yyjson-edges-layout/instructions.tsv)显示候选每文档执行约 **411.7 万**条指令，反而低于基线 **421.1 万**；`fy_replay_value` 自身占候选约 **269 万**条，是下一个优化靶点，证据尚不定位到单条指令或具体 CPU 机制。未改产品、语法或预算；诊断填充不作为修复，原 Y08 未签收判定不变。
+
+**Native 数字回放优化：定向验证通过。** `fy_replay_value` 复用 yyjson 给出的整数标签和值计算字面长度，不再逐字节定位整数尾部或重新累加数值；超范围 raw 直接使用已知长度，其他字面仍沿用原扫描。负零、保留字面、语法和预算检查不变。[定向对照](evidence/yjson-yyjson-replay-opt/receipt.tsv)的 374 个观测显示，无填充时 `edges` 从 **442.58 降至 171.55 µs**，`small` 从 **169.41 降至 143.98 µs**；[八种布局](evidence/yjson-yyjson-replay-opt/timing-summary.tsv)全有收益，诊断填充未进入制品。[指令计数](evidence/yjson-yyjson-replay-opt/instructions.tsv)显示 `edges` 每文档减少 **49.5%**。[Native 回归](evidence/yjson-yyjson-replay-opt/native-checks.tsv)覆盖直接／转码、整数宽度、负零、超范围和指数的原字面、预算、异版本共链接及 ASan/UBSan 差分与 fuzz。旧失败回执不变。
+
+**`61e1bf6289` 完整 Y08 复测：未签收。** [同源交付](evidence/yjson-yyjson-replay-y08/release.tsv)通过严格准入、Daily（184 场景、95 项矩阵）及双打包（131 项一致）；新归档 `9125201d0978…` 的 279 个成员已核验。[39 条资格输入](evidence/yjson-yyjson-replay-y08/qualified-inputs.tsv)全部通过，其中 36 条绑新归档、3 条为固定工具检查。[恢复记录](evidence/yjson-yyjson-replay-y08/recovery.tsv)保留了首轮冷编译 **120.005 秒**超时；相同源码、选项、链接库及语料的定向冷重试为 **67.175／120 秒**。独立生命周期为 **32.553／35 秒**，原 1,600 次工作未减。
+
+[正式计时](evidence/yjson-yyjson-replay-y08/timing-cases.tsv)单独保留 462 个观测。无填充、同 Clang 15.0.7 的 `edges/yyjson-parse` 为基线的 **0.47867×**（原同编译器轮 **1.23102×**），所有配对中位数比均低于 **1.05×**；仅 Value `edges/render-memory` 的基线 CV **5.00227965%** 超过 **5%**。以未舍入的 CV 判定，19 项配对达标、2 项仅候选达标、1 项噪声超限。[交付复核](evidence/yjson-yyjson-replay-y08/independent-delivery.tsv)与[计时复核](evidence/yjson-yyjson-replay-y08/independent-timing.tsv)分开记录。未推送；下一步定位该 Value 基线扰动，另开完整时序，不删样或混样。
+
+**同制品第二轮计时仍未通过。** [独立回执](evidence/yjson-yyjson-replay-timing-retry/receipt.tsv)保存 462 个新观测；归档、六个 ELF、夹具、顺序及工作校验和与上一轮一致，非计时证据不重建。[逐项判定](evidence/yjson-yyjson-replay-timing-retry/timing-cases.tsv)：所有配对中位数比均达标，Native `edges/yyjson-parse` **0.47480×**，最高配对比 **1.03979×**；Value `edges/render-memory` 基线 CV **5.09128%**、仅候选的 `parse-exact-memory` CV **6.03979%**，均超过 **5%**。两轮失败分列，未删样、未混样、未推送。
+
+**两项 CV 的诊断指向计时窗口中的 GC 工作。** [分段时钟与 CPU 核算](evidence/yjson-y08-cv-diagnosis/witnesses.tsv)在原堆配置复现渲染基线慢档：每 48 次 **90.06 → 96.88 ms**，进程其他线程 CPU 增加 **6.26 ms**，进程整体不占 CPU 的时间基本不变。精确内存解析原轮只有第 8 个窗口出现约 **260.64 ms** 尖峰；同一 ELF 在诊断中复现 **216.13 → 261.33 ms**，约 **42.5 ms** 增量在进程其他线程，一个 GC 的完成用时统计从 **115.93 → 198.47 ms**，不是暂停时长。原样本没有同步遥测，不能回溯认定其具体 GC 相位。[运行时日志](evidence/yjson-y08-cv-diagnosis/logged-gc-phases.tsv)记录 `Smooth Collector heuristic`；诊断中增大堆或配置门槛都未避开这个收集周期。[诊断回执](evidence/yjson-y08-cv-diagnosis/receipt.tsv)与正式样本分开，不改变 Y08 判定。
+
+**`61e1bf6289`／归档 `9125201d0978…` 完成 Y08 签收。** [无 GC 对照](evidence/yjson-y08-nogc-control/receipt.tsv)只在诊断进程使用 `cjEnableGC=0`：关闭组 128 个计时窗口无 GC，另有 8 个进程日志无收集事件。渲染基线 CV **3.92% → 0.57%**；精确内存解析这次默认组没有重现历史尖峰。该对照不计入签收。
+
+[正常 GC 的完整正式轮](evidence/yjson-y08-normal-gc-timing/receipt.tsv)在原协议下记录 462 个观测，20 项配对和 2 项仅候选全部达标。最高比 **1.03791×**、最高 CV **4.26552%**；此前超限的 Value 渲染基线 **3.48486%**、精确内存解析 **1.71006%**。Native `edges/yyjson-parse` 为 **0.48041×**。与同源码、同归档的交付三门及 39 条资格输入合并判定；[两轮失败和本轮通过分开保留](evidence/yjson-y08-normal-gc-timing/attempts.tsv)，无删样或混样。
 
 ## P1-04 验收记录
 

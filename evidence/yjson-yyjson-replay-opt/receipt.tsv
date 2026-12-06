@@ -1,0 +1,19 @@
+scope	value
+previous-source-commit	8eaadc5296ce3b25ee0989f7bfdee7b40ffe6246
+previous-release-sha256	dee0ca29ebe3f2b8a0e578c6716356df0ddcf8aa04387099a9af7f2405dd095c
+optimized-source-sha256	16bcc2fbf0f6c918f5f8845ccc843bd4046106a767bd64ddfe85258afd7de205
+regression-source-sha256	e6c293a3404510874cfb7cc262520e9650773bbf04778361155145802d0c35ce
+reproduction	Clang 15.0.7 C17 -O2; normal archive link identical to new0; upstream and old0 identical to previous formal pair; unchanged harness, vendor, custom and primitive libraries
+same-caller-object-sha256	0ad59e91adb1c7c4882b16bafea1f91a01cc0d0c2f62f9f7fb874aec64ec7b88
+same-vendor-object-sha256	b5a3352062312edabc803b714970c5e15ccc1d3f2a7fc06e845faa7af44606f0
+adapter-previous-sha256	1d88b578b8a826e2c78a59544bf3aeb1765aa7cbce73d0f540de17ac82a9a1eb
+adapter-optimized-sha256	921e102a6948646840f38f1322b8ba4d4cd50f7ac0b5590a1a9592fb481e751f
+archive-optimized-sha256	171fa1697462f615132b8b99aeaba845f35a13b8349489be48994fe5ccaf94d8
+edges-sha256	006ab1f44615308cdfc71dbf53253850b379a788de2005916a96d731b6b02b38
+small-sha256	066d93f1ad1eb0fb2a00e06cffd9b3a615dbb034bce5f0effdeaff9605af9a07
+timing-observations	374
+timing-samples-sha256	8c817edee932552d3f80b006a6fc60f5084f71f4ecea8684d311d60734727b5b
+timing-policy	rotated and reversed 11 rounds, 48 timed documents per process; same fixed CPU and NUMA policy; same input and work checksums; gap 0 unpadded, all other gaps diagnostic only
+instruction-profile	Callgrind Ir (12 timed docs minus 4)/8, with unchanged fixture checksum and vendor reader instruction count
+native-safety	existing sanitizer contract completed from retained native objects after driver deadline during prior-version co-link compile; original case timeouts unchanged; final optimized adapter independently rebuilt for the public test
+disposition	targeted optimization evidence only; complete release and Y08 gates not rerun

@@ -1,0 +1,24 @@
+scope	value
+source-commit	8eaadc5296ce3b25ee0989f7bfdee7b40ffe6246
+upstream-commit	419990fa8978f45ae2537c06b598bccb61e960e0
+release-anchor-sha256	e8593fd75bc712aba4da139a2c4eb3f8b7b0b63e673204c44b407c3948c23f98
+archive-sha256	dee0ca29ebe3f2b8a0e578c6716356df0ddcf8aa04387099a9af7f2405dd095c
+archive-native-binding	all three Clang 15 rebuild archives byte-identical to both packaging runs and export
+compiler	Clang 15.0.7 for both callers and all linked benchmark/archive objects; system startup objects shared
+compiler-binary-sha256	030dae549aa0ad10a67c755e9fcf2d11abf45287158a307a9fa880b50ad0a627
+compile-policy	C17 and -O2; symmetric caller flags and library resolution; frozen upstream comparator flags preserved
+unchanged-inputs	only the two Native benchmark executable digests changed from prior cohort
+scope	full fresh timing on unchanged archive; prior non-timing receipts not rerun
+policy	fixed CPU and local NUMA memory; 11 process pairs x 48 repetitions; ratio <= 1.05 and CV <= 0.05
+timing-result-sha256	1baaae02b22ae00ee5b829e322748f0f6d3187ba372ab04cbe2a0b50b6e483d6
+timing-inputs-sha256	ce75d2d397472f2c8214078d9a42f6b6428bb3e400684c64be7511586367e2ef
+max-ratio	1.231022610534
+max-ratio-case	native/edges/yyjson-parse
+max-cv	0.064000267496
+max-cv-case	value/edges/render-memory
+observations	462
+within	18
+candidate-only	2
+noisy	1
+regression	1
+verdict	fail

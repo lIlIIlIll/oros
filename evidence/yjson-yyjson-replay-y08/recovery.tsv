@@ -1,0 +1,10 @@
+stage	disposition	raw_result_sha256
+initial source freeze	strict intake refused old Native receipt; no release gate executed	d1e9cbc3ba5d2ffcaa5fc8d824a82dc112ef25eeaac7387ec5095d7d1d662b0f
+initial remote-disk compilation	interrupted; no passing gate credited	de4c64a2ab6d04f3c9a4ed43923619ee87d5991ce2a1eb795ee59781ca21c7b0
+release verification	after outer deadline, verified exact sealed receipts and exported without rebuilding	b831a21b2abde6bbbbae51fd60b42c006c3c2de8e9168e8ccfe7508c162e4807
+first Doc IR attempt	197 terminal pass rows before pipeline deadline	dee137898551110b4ba86238a75aa907d4c07008fb76dc649a2c28ef52dfa244
+second Doc IR attempt	285 passed; 48 compile failures under disk pressure; all rows retained	c066de5ed4e7c9ad6f3b1cef36c7c2f01163a83d1c5da8ef8982a8e2b5b96558
+Doc IR recovery	333 pass; kept 285 proven rows exactly and executed the 48 remaining cases again	2c4dc99451aed4506efeb2c087a330cc500b514cb23f96a8a9dd0b4cbfe44a3c
+shared benchmark first attempt	120 s cold build timed out; nine blocked and four independent inputs passed	b8a4d1d77c673cc6d11ded92f12e0e6075d293042d0a26a8a4ae050ba28b0bdd
+shared benchmark retry	identical project, flags, packages, corpus and 120 s cap; cold build 67.175 s; nine passed	0eaedc1aa74f7c552dddb98a176f40acdac23ae0b1a29510e7eaba9e166939cf
+lifecycle benchmark	cold build 29.440 s; worker 32.553 s of 35; original 200 x 8 work	96903d04d0b659fb61cf0d6afa5f9d07ad78c709a4dc904aa55dba537ac46712

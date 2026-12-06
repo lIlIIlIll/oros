@@ -1,0 +1,8 @@
+window	count	wall_ns	process_cpu_ns	timer_thread_cpu_ns	other_process_cpu_ns	wall_minus_process_cpu_ns	gc_time_us
+render-base typical	24	90058235.5	88428451.0	53118682.5	35309239.5	1627510.0	54219.0
+render-base slow band	24	96879696.0	95254002.5	53704819.0	41569178.5	1625450.5	60505.5
+render-base slowest, collection still active	1	104352542	102767276	58573515	44193761	1585266	0
+exact-memory typical, diagnostic larger heap	31	216127755	216126721	150298326	65846864	596	115925
+exact-memory long, diagnostic larger heap	1	261332128	261331499	153015259	108316240	629	198470
+exact-memory original retry median	11	216403106	-	-	-	-	-
+exact-memory original retry pair 8	1	260646821	-	-	-	-	-

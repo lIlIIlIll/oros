@@ -1,0 +1,23 @@
+scope	value
+source-commit	61e1bf628947ed160dcbb1fabcfb61fad7da3250
+release-anchor-sha256	7911f6083b1ff61122280b64928eba52a6500ff3d7223f17c69bf280b9d79c92
+archive-sha256	9125201d0978f8ee2c97f1c376477827b616bc69f3159863f4e5c902c0fdbfae
+passing-qualifications	39/39, 36 archive-bound and three pinned tool checks; same source and archive, not rebuilt or replayed
+prior-disposition	failed; preserved separately, no aggregation
+prior-timing-raw-result-sha256	24d8f523f52efe714c8a84997af3a1add0c59899b6f71d9885a656af9417a94e
+workload-manifest-sha256	82ef4c35e32b1a26d42fc20da0f7e41ab1fdb22c75254225320050179c8865cc
+harness-sha256	73e79a41c7dba744eea8011c0a5f7a082bd30fe86123c878f73a1017c1fd9bba
+raw-result-sha256	12949a5c3e2c95b97f4e76443bd06b390a5e8ccf2e05c7650ea9c449a4a2201c
+workload	same six executables, loader, input hashes, guards, order and fixed work; no changes or sample exclusions
+timing-policy	11 independent process pairs x 48 timed docs; fixed CPU and local NUMA memory; ratio <= 1.05 and CV <= 0.05
+allocation	same four no-GC allocation witnesses
+observations	462
+max-ratio	1.037909211745
+max-ratio-case	typed-dom/small/typed-render
+max-cv	0.042655243554
+max-cv-case	typed-dom/edges/dom-render/candidate
+within	20
+candidate-only	2
+noisy	0
+regression	0
+verdict	pass
