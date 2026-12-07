@@ -110,6 +110,8 @@ DOM 同时合并字节前瞻和 EOF 检查、移除遍历中的重复空白检�
 
 [正式批次](evidence/yjson-y08-timing-v3/results/attempts.tsv)每批 462 窗口。前两批仅 CV 超限，按协议整批重跑；首个合格的第 3 批验完即停，最高候选／基线比 **1.04271×**，最高 CV **4.10751%**。第 3 批小整数 `typed-parse` 为 **0.99418×**；四项[分配见证](evidence/yjson-y08-timing-v3/results/attempt-03/allocation.tsv)双方均为 **274,432 字节／文档**。[独立复核](evidence/yjson-y08-timing-v3/results/independent-review.tsv)核对原始证据、[同源交付](evidence/yjson-yyjson-replay-y08/release.tsv)和 [39 条资格输入](evidence/yjson-yyjson-replay-y08/qualified-inputs.tsv)。签收范围是 Linux x86_64 GNU、Daily `1.3.0-alpha.20261126001016`，不改 v2 第四批的回退结论，也不证明历史回退原因。
 
+**PR #1 后续修复不沿用历史签收。** 产品变更需要对新源码和新归档重新验收。计时失败路径与复算判据在[加固后继方案](evidence/yjson-y08-timing-v3-hardened/protocol.md)中修复；该方案及执行器未获运行批准，尚未执行新的预检或正式计时。v3 已留存的协议、归档和签收结果不变。
+
 ## P1-04 验收记录
 
 **对象。** `3c81a711c3`，继承立即内存 I/O `8fdb051e04`、Async／Direct 组合层 `026b778807`、D-012 记录 `904a8a0184` 和工厂修复 `230e37632f`。验收配置为 Linux x86_64、Cangjie Daily `1.3.0-alpha.20261126001016`，静态独立消费。固定容量管道是一个读方向和一个写方向并进的托管单向管道，不是 TCP／OS pipe provider。

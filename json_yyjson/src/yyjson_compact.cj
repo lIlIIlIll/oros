@@ -33,6 +33,7 @@ private let OL_YYJSON_NUMBER_LEGACY_RAW: UInt32 = 8u32
 private let OL_YYJSON_RETAIN_ROOT_INDEX: UInt32 = 16u32
 private let OL_YYJSON_LAZY_ROOT_INDEX: UInt32 = 32u32
 private let OL_YYJSON_SEPARATE_VALIDATION: UInt32 = 64u32
+private let OL_YYJSON_SPAN_TAPE: UInt32 = 128u32
 private let OL_YYJSON_STATS_ALLOCATOR_CURRENT: Int64 = 0
 private let OL_YYJSON_STATS_ALLOCATOR_PEAK: Int64 = 1
 private let OL_YYJSON_STATS_ALLOCATOR_TOTAL_REQUESTED: Int64 = 2
@@ -100,6 +101,8 @@ foreign func ol_yyjson_serialize_alloc(handle: UInt64, outBufferHandle: CPointer
     outSize: CPointer<UInt64>): Int32
 foreign func ol_yyjson_export_tape_alloc(handle: UInt64, outBufferHandle: CPointer<UInt64>,
     outSize: CPointer<UInt64>): Int32
+foreign func ol_yyjson_export_span_tape_alloc(handle: UInt64,
+    outBufferHandle: CPointer<UInt64>, outSize: CPointer<UInt64>): Int32
 foreign func ol_yyjson_encode_tape_alloc(tape: CPointer<UInt8>, tapeLength: UInt64,
     newline: CPointer<UInt8>, newlineLength: UInt64, indent: CPointer<UInt8>,
     indentLength: UInt64, useSpaceAfterSeparators: UInt32, htmlSafe: UInt32,
@@ -152,8 +155,8 @@ func encodeYyjsonStreamTape(tape: Array<Byte>, config: JsonWriteOptions): Array<
             case _ => throw JsonException("Invalid JSON stream tape", code: "codec_contract")
         }
     }
-    let output = Array<Byte>(Int64(size[0]), repeat: 0)
     try {
+        let output = Array<Byte>(Int64(size[0]), repeat: 0)
         let copyStatus = unsafe {
             let outputHandle = acquireArrayRawData(output)
             try { ol_yyjson_copy_owned_buffer(buffer[0], outputHandle.pointer, UInt64(output.size)) }
@@ -306,7 +309,8 @@ class YyjsonCompactJsonDocument <: Resource {
         mode!: YyjsonCompactMode = YyjsonCompactMode.Direct,
         numberStrategy!: YyjsonNumberStrategy = YyjsonNumberStrategy.SelectiveSource,
         lookupIndexMode!: YyjsonLookupIndexMode = YyjsonLookupIndexMode.Retained,
-        validationStrategy!: YyjsonValidationStrategy = YyjsonValidationStrategy.Separate
+        validationStrategy!: YyjsonValidationStrategy = YyjsonValidationStrategy.Separate,
+        trackSourceSpans!: Bool = false
     ): YyjsonCompactJsonDocument {
         var flags: UInt32 = 0u32
         match (config.duplicateKeyPolicy) {
@@ -326,6 +330,8 @@ class YyjsonCompactJsonDocument <: Resource {
             case YyjsonValidationStrategy.Fused => ()
             case YyjsonValidationStrategy.Separate => flags |= OL_YYJSON_SEPARATE_VALIDATION
         }
+        // Replay input only: ordinary DOM parse does not pay for a sidecar.
+        if (trackSourceSpans) { flags |= OL_YYJSON_SPAN_TAPE }
         let outHandle = Array<UInt64>(1, repeat: 0u64)
         let outError = Array<UInt32>(1, repeat: 0u32)
         let outOffset = Array<Int64>(1, repeat: -1)
@@ -435,7 +441,7 @@ class YyjsonCompactJsonDocument <: Resource {
     }
 
     func arrayAt(node: UInt64, index: Int64): Option<YyjsonJsonValue> {
-        if (index < 0) { return None<YyjsonJsonValue> }
+        if (index < 0) { ensureOpen(); return None<YyjsonJsonValue> }
         synchronized(accessLock.readLock) {
             let out = Array<UInt64>(1, repeat: 0u64)
             let status = unsafe {
@@ -476,7 +482,7 @@ class YyjsonCompactJsonDocument <: Resource {
     }
 
     func objectEntryAt(node: UInt64, index: Int64): Option<YyjsonObjectEntry> {
-        if (index < 0) { return None<YyjsonObjectEntry> }
+        if (index < 0) { ensureOpen(); return None<YyjsonObjectEntry> }
         synchronized(accessLock.readLock) {
             let outNode = Array<UInt64>(1, repeat: 0u64)
             let keySize = Array<UInt64>(1, repeat: 0u64)
@@ -513,7 +519,7 @@ class YyjsonCompactJsonDocument <: Resource {
     }
 
     func objectValueAt(node: UInt64, index: Int64): Option<YyjsonJsonValue> {
-        if (index < 0) { return None<YyjsonJsonValue> }
+        if (index < 0) { ensureOpen(); return None<YyjsonJsonValue> }
         synchronized(accessLock.readLock) {
             let outNode = Array<UInt64>(1, repeat: 0u64)
             let keySize = Array<UInt64>(1, repeat: 0u64)
@@ -620,18 +626,18 @@ class YyjsonCompactJsonDocument <: Resource {
             }
         }
         checkStatus(status)
-        let output = Array<Byte>(Int64(size[0]), repeat: 0)
         try {
+            let output = Array<Byte>(Int64(size[0]), repeat: 0)
             let copyStatus = unsafe {
                 let outputHandle = acquireArrayRawData(output)
                 try { ol_yyjson_copy_owned_buffer(buffer[0], outputHandle.pointer, UInt64(output.size)) }
                 finally { releaseArrayRawData(outputHandle) }
             }
             checkStatus(copyStatus)
+            output
         } finally {
             unsafe { ol_yyjson_free_owned_buffer(buffer[0]) }
         }
-        output
     }
 
     func exportStreamTape(): Array<Byte> {
@@ -651,11 +657,44 @@ class YyjsonCompactJsonDocument <: Resource {
             }
         }
         checkStatus(status)
-        let output = Array<Byte>(Int64(size[0]), repeat: 0)
         try {
+            let output = Array<Byte>(Int64(size[0]), repeat: 0)
             let copyStatus = unsafe {
                 let outputHandle = acquireArrayRawData(output)
                 try { ol_yyjson_copy_owned_buffer(buffer[0], outputHandle.pointer, UInt64(output.size)) }
+                finally { releaseArrayRawData(outputHandle) }
+            }
+            checkStatus(copyStatus)
+            output
+        } finally {
+            unsafe { ol_yyjson_free_owned_buffer(buffer[0]) }
+        }
+    }
+
+    // YJT3 export; requires a direct-mode document that retained source spans.
+    func exportSpanStreamTape(): Array<Byte> {
+        let buffer = Array<UInt64>(1, repeat: 0u64)
+        let size = Array<UInt64>(1, repeat: 0u64)
+        let status = synchronized(accessLock.readLock) {
+            unsafe {
+                let bufferHandle = acquireArrayRawData(buffer)
+                let sizeHandle = acquireArrayRawData(size)
+                try {
+                    ol_yyjson_export_span_tape_alloc(requireOpenLocked(),
+                        bufferHandle.pointer, sizeHandle.pointer)
+                } finally {
+                    releaseArrayRawData(sizeHandle)
+                    releaseArrayRawData(bufferHandle)
+                }
+            }
+        }
+        checkStatus(status)
+        try {
+            let output = Array<Byte>(Int64(size[0]), repeat: 0)
+            let copyStatus = unsafe {
+                let outputHandle = acquireArrayRawData(output)
+                try { ol_yyjson_copy_owned_buffer(buffer[0], outputHandle.pointer,
+                    UInt64(output.size)) }
                 finally { releaseArrayRawData(outputHandle) }
             }
             checkStatus(copyStatus)

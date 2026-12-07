@@ -1067,6 +1067,18 @@ int32_t ol_json_scan_array_elements(
     return finish_status(&parser, fail_at(&parser, parser.len), outError);
 }
 
+static int32_t numeric_array_continuation(YjParser *parser, int64_t *outError)
+{
+    skip_ws(parser);
+    if (parser->pos < parser->len) {
+        uint8_t next = parser->data[parser->pos];
+        if (is_digit(next) || next == '-' || next == '"' || next == '{' ||
+            next == '[' || next == 't' || next == 'f' || next == 'n')
+            return OL_JSON_SCAN_OK;
+    }
+    return finish_status(parser, fail_at(parser, parser->pos), outError);
+}
+
 int32_t ol_json_scan_numeric_array_chunk(
     const uint8_t* input, int64_t len, int64_t start, uint32_t flags,
     uint64_t* tokens, int64_t tokenCap,
@@ -1081,6 +1093,9 @@ int32_t ol_json_scan_numeric_array_chunk(
     skip_ws(&parser);
     int64_t count = 0;
     *outDone = 0;
+    if (parser.pos == parser.len) {
+        return finish_status(&parser, fail_at(&parser, parser.pos), outError);
+    }
     while (parser.pos < parser.len && count < tokenCap) {
         if (parser.data[parser.pos] == ']') {
             parser.pos++;
@@ -1098,16 +1113,14 @@ int32_t ol_json_scan_numeric_array_chunk(
                 *outNext = parser.pos; *outCount = count; *outError = -1;
                 return OL_JSON_SCAN_OK;
             }
-            if (emitted && count >= tokenCap) {
-                *outNext = parser.pos; *outCount = count; *outError = -1;
-                return OL_JSON_SCAN_OK;
-            }
             if (emitted) {
-                skip_ws(&parser);
-                // The SIMD run stops before a scalar-only token or a
-                // non-numeric array value. Re-enter the loop so the common
-                // preflight can distinguish those cases before scalar number
-                // parsing starts at the same byte.
+                int32_t status = numeric_array_continuation(&parser, outError);
+                if (status != OL_JSON_SCAN_OK) return status;
+                if (count >= tokenCap) {
+                    *outNext = parser.pos; *outCount = count; *outError = -1;
+                    return OL_JSON_SCAN_OK;
+                }
+                // Hand the next numeric or non-numeric token to the common path.
                 continue;
             }
         }
@@ -1166,7 +1179,9 @@ int32_t ol_json_scan_numeric_array_chunk(
         if (parser.pos >= parser.len || parser.data[parser.pos] != ',') {
             return finish_status(&parser, fail_at(&parser, parser.pos), outError);
         }
-        parser.pos++; skip_ws(&parser);
+        parser.pos++;
+        int32_t status = numeric_array_continuation(&parser, outError);
+        if (status != OL_JSON_SCAN_OK) return status;
     }
     *outNext = parser.pos; *outCount = count; *outError = -1;
     return OL_JSON_SCAN_OK;

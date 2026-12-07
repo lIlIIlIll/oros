@@ -28,12 +28,139 @@ public interface GeneratedInheritedObjectFieldsV1<T> {
     func writeInheritedObjectFieldsV1(_: GeneratedCodecTokenV1<T>, writer: JsonWriter): Unit
 }
 
+private interface GeneratedInheritedFieldBoxV1 {}
+
+private class GeneratedInheritedTypedFieldV1<T> <: GeneratedInheritedFieldBoxV1 {
+    GeneratedInheritedTypedFieldV1(let value: T) {}
+}
+
+private interface GeneratedInheritedConstructorReaderV1 {
+    func readInto(name: String, reader: JsonReader, fields: GeneratedInheritedFieldValuesV1): Unit
+}
+
+private class GeneratedInheritedTypedConstructorReaderV1<T> <: GeneratedInheritedConstructorReaderV1 {
+    GeneratedInheritedTypedConstructorReaderV1(let read: (JsonReader) -> T) {}
+
+    public func readInto(name: String, reader: JsonReader, fields: GeneratedInheritedFieldValuesV1): Unit {
+        fields.put<T>(name, read(reader))
+    }
+}
+
+/**
+ * 一次子类解码中由祖先字段 codec 产生的类型化值；不构造单独的父类实例。
+ *
+ * @group 20-generated-spi 生成代码 SPI
+ */
+public class GeneratedInheritedFieldValuesV1 {
+    private let values = HashMap<String, GeneratedInheritedFieldBoxV1>()
+    private var constructorReaders: Option<HashMap<String, GeneratedInheritedConstructorReaderV1>> = None
+    private var ancestorCodecs: Option<ArrayList<GeneratedInheritedFieldBoxV1>> = None
+
+    /** 为一个对象创建空的祖先字段状态。 */
+    public init() {}
+
+    /** 查询当前对象是否已读到指定模型字段（包括读到显式 null）。 */
+    public func contains(name: String): Bool { values.contains(name) }
+
+    /** 保存按该模型字段声明类型解码的值。 */
+    public func put<T>(name: String, value: T): Unit { values[name] = GeneratedInheritedTypedFieldV1(value) }
+
+    /** 按原声明类型读取已捕获字段；未出现返回 None，类型不匹配报 codec_contract。 */
+    public func get<T>(name: String): Option<T> { typedField<T>(name, values.get(name)) }
+
+    /** 取得已由子类构造函数接收的字段，并从后续可变字段交接中移除。 */
+    public func take<T>(name: String): Option<T> { typedField<T>(name, values.remove(name)) }
+
+    /** 保存同名子类构造参数的输入类型和解码方法。 */
+    public func registerConstructorReader<T>(name: String, read: (JsonReader) -> T): Unit {
+        let readers = match (constructorReaders) {
+            case Some(items) => items
+            case None =>
+                let items = HashMap<String, GeneratedInheritedConstructorReaderV1>()
+                constructorReaders = Some(items)
+                items
+        }
+        readers[name] = GeneratedInheritedTypedConstructorReaderV1<T>(read)
+    }
+
+    /** 当构造参数类型不同于祖先字段类型时，按构造参数类型读取已匹配的字段。 */
+    public func tryReadConstructorOverride<T>(name: String, reader: JsonReader): Bool {
+        if (let Some(readers) <- constructorReaders) {
+            if (let Some(selected) <- readers.get(name)) {
+                if (selected is GeneratedInheritedTypedConstructorReaderV1<T>) { return false }
+                selected.readInto(name, reader, this)
+                return true
+            }
+        }
+        false
+    }
+
+    /** 在一次对象解码中按具体类型延迟绑定并复用祖先 codec。 */
+    public func resolveAncestorCodec<T>(create: () -> T): T {
+        let codecs = match (ancestorCodecs) {
+            case Some(items) => items
+            case None =>
+                let items = ArrayList<GeneratedInheritedFieldBoxV1>()
+                ancestorCodecs = Some(items)
+                items
+        }
+        for (stored in codecs) {
+            if (let typed: GeneratedInheritedTypedFieldV1<T> <- stored) { return typed.value }
+        }
+        let codec = create()
+        codecs.add(GeneratedInheritedTypedFieldV1<T>(codec))
+        codec
+    }
+
+    private func typedField<T>(name: String, boxed: Option<GeneratedInheritedFieldBoxV1>): Option<T> {
+        if (let Some(stored) <- boxed) {
+            match (stored) {
+                case typed: GeneratedInheritedTypedFieldV1<T> => return Some(typed.value)
+                case _ => throw JsonException("Inherited JSON field '${name}' has an incompatible type",
+                    code: "codec_contract")
+            }
+        }
+        None<T>
+    }
+}
+
+/**
+ * 生成的类用自己的字段 codec 解码外部名称，并向已构造的子类交接可变字段。
+ *
+ * @group 20-generated-spi 生成代码 SPI
+ */
+public interface GeneratedInheritedObjectDecodeV1<T> {
+    /** 识别并消费一个字段的当前值；未识别时不推进 reader。 */
+    static func tryReadInheritedObjectFieldV1(_: GeneratedCodecTokenV1<T>, wireName: String,
+        reader: JsonReader, fields: GeneratedInheritedFieldValuesV1): Bool
+
+    /** 将存在的可变字段写入已构造的实例，不重复运行祖先构造函数。 */
+    static func applyInheritedObjectFieldsV1(_: GeneratedCodecTokenV1<T>, fields: GeneratedInheritedFieldValuesV1,
+        target: T): Unit
+}
+
 // Conditional token conformances distinguish classes from interfaces without reflection.
 private interface GeneratedClassTypeTokenV1 {}
 private interface GeneratedInheritedFieldsTokenV1 {}
 extend<T> GeneratedCodecTokenV1<T> <: GeneratedClassTypeTokenV1 where T <: Object {}
 extend<T> GeneratedCodecTokenV1<T> <: GeneratedInheritedFieldsTokenV1
     where T <: GeneratedInheritedObjectFieldsV1<T> {}
+
+private interface GeneratedInheritedDecodeTokenV1<T> {
+    func tryRead(wireName: String, reader: JsonReader, fields: GeneratedInheritedFieldValuesV1): Bool
+    func applyFields(fields: GeneratedInheritedFieldValuesV1, target: T): Unit
+}
+
+extend<T> GeneratedCodecTokenV1<T> <: GeneratedInheritedDecodeTokenV1<T>
+    where T <: GeneratedInheritedObjectDecodeV1<T> {
+    public func tryRead(wireName: String, reader: JsonReader, fields: GeneratedInheritedFieldValuesV1): Bool {
+        T.tryReadInheritedObjectFieldV1(this, wireName, reader, fields)
+    }
+
+    public func applyFields(fields: GeneratedInheritedFieldValuesV1, target: T): Unit {
+        T.applyInheritedObjectFieldsV1(this, fields, target)
+    }
+}
 
 /**
  * 供生成 codec 延迟发布字段状态的初始化门。
@@ -1863,12 +1990,12 @@ class FastSemanticReaderAdapter <: JsonReader & GeneratedReadStateV1Owner {
         reader.peekRawKind()
     }
 
-    private func beforeValue(): Unit {
+    private func beforeValue(readArrayPrefix!: Bool = true): Bool {
         if (valuePrefixReady) {
             valuePrefixReady = false
-            return
+            return false
         }
-        if (contexts.isEmpty()) { return }
+        if (contexts.isEmpty()) { return false }
         let context = contexts[contexts.size - 1]
         if (context.objectContext) {
             if (!context.expectingValue) {
@@ -1876,9 +2003,12 @@ class FastSemanticReaderAdapter <: JsonReader & GeneratedReadStateV1Owner {
             }
             context.expectingValue = false
         } else {
-            reader.beforeRawArrayItem(context.first)
+            let first = context.first
+            if (readArrayPrefix) { reader.beforeRawArrayItem(first) }
             context.first = false
+            return !first
         }
+        false
     }
 
     public func startObject(): Unit {
@@ -1910,6 +2040,12 @@ class FastSemanticReaderAdapter <: JsonReader & GeneratedReadStateV1Owner {
     }
 
     public func readName(): String {
+        readObjectName(None<Int64>)
+    }
+
+    func readValueName(limit: Int64): String { readObjectName(Some(limit)) }
+
+    private func readObjectName(limit: Option<Int64>): String {
         if (contexts.isEmpty() || !contexts[contexts.size - 1].objectContext) {
             throw error("Not reading an object", "parse_error")
         }
@@ -1917,10 +2053,16 @@ class FastSemanticReaderAdapter <: JsonReader & GeneratedReadStateV1Owner {
         if (context.expectingValue) {
             throw error("Expected object field value", "parse_error")
         }
-        let name = reader.readRawName(context.first)
+        let name = match (limit) {
+            case Some(textLimit) => reader.readBoundedText(textLimit, nameFirst: Some(context.first))
+            case None => reader.readRawName(context.first)
+        }
         if (let Some(names) <- context.seenNames) {
             if (!names.add(name)) {
-                throw error("Duplicate object key '${name}'", "duplicate_key")
+                let state = generatedReadStateV1()
+                state.pushField(name)
+                try { throw error("Duplicate object key '${name}'", "duplicate_key") }
+                finally { state.popPath() }
             }
         }
         context.first = false
@@ -1966,6 +2108,7 @@ class FastSemanticReaderAdapter <: JsonReader & GeneratedReadStateV1Owner {
 
     public func readBool(): Bool { beforeValue(); reader.readRawBool() }
     public func readString(): String { beforeValue(); reader.readRawString() }
+    func readValueString(limit: Int64): String { beforeValue(); reader.readBoundedText(limit) }
     public func readInt64(): Int64 { beforeValue(); reader.readRawInt64() }
     public func readUInt64(): UInt64 { beforeValue(); reader.readRawUInt64() }
     public func readFloat64(): Float64 { beforeValue(); jsonFastReadFloat64(reader) }
@@ -2004,13 +2147,7 @@ class FastSemanticReaderAdapter <: JsonReader & GeneratedReadStateV1Owner {
 
     func readReplayValue(maxBytes: Int64): GeneratedReplayValueV1 {
         if (maxBytes < 0) { throw IllegalArgumentException("maxBytes must not be negative") }
-        let start = reader.position()
-        let value = readNode()
-        if (maxBytes > 0 && reader.position() - start > maxBytes) {
-            throw JsonException("Polymorphic JSON object exceeds ${maxBytes} bytes",
-                code: "buffered_value_too_large", path: path(), location: location())
-        }
-        JsonNodeReplayValue(value, readConfig())
+        reader.captureReplay(maxBytes, beforeValue(readArrayPrefix: false))
     }
 
     func expectEnd(): Unit { reader.expectEnd() }
@@ -2118,6 +2255,51 @@ public class GeneratedSupportV1 {
             throw JsonException("Base class does not provide the generated inherited-field protocol",
                 code: "codec_contract")
         }
+    }
+
+    /**
+     * 校验实际父类具有继承解码协议；声明的接口没有字段且不要求遵守。
+     * @group 20-generated-spi 生成代码 SPI
+     */
+    public static func requireInheritedObjectDecode<T>(): Unit {
+        let token = GeneratedCodecTokenV1<T>()
+        if (token is GeneratedClassTypeTokenV1 && !(token is GeneratedInheritedDecodeTokenV1<T>)) {
+            throw JsonException("Base class does not support the generated inherited decode protocol",
+                code: "codec_contract")
+        }
+    }
+
+    /**
+     * 以实际父类声明的 codec 读取当前字段；接口或未知字段返回 false 且不消费值。
+     * @group 20-generated-spi 生成代码 SPI
+     */
+    public static func tryReadInheritedObjectField<T>(wireName: String, reader: JsonReader,
+        fields: GeneratedInheritedFieldValuesV1): Bool {
+        let token = GeneratedCodecTokenV1<T>()
+        match (token) {
+            case decode: GeneratedInheritedDecodeTokenV1<T> => decode.tryRead(wireName, reader, fields)
+            case _ => requireInheritedObjectDecode<T>(); false
+        }
+    }
+
+    /**
+     * 用父类生成的赋值逻辑把已读取的可变字段写入已构造的子类实例。
+     * @group 20-generated-spi 生成代码 SPI
+     */
+    public static func applyInheritedObjectFields<T>(fields: GeneratedInheritedFieldValuesV1, target: T): Unit {
+        let token = GeneratedCodecTokenV1<T>()
+        match (token) {
+            case decode: GeneratedInheritedDecodeTokenV1<T> => decode.applyFields(fields, target)
+            case _ => requireInheritedObjectDecode<T>()
+        }
+    }
+
+    /**
+     * 在原快速输入上创建语义 reader，不复制输入，也不另起读取上下文。
+     * @group 20-generated-spi 生成代码 SPI
+     */
+    public static func semanticReader(reader: GeneratedSupportV1Reader): JsonReader {
+        yJsonSemanticReaderV1(reader)
     }
 
     /**
@@ -2577,6 +2759,18 @@ public class GeneratedSupportV1 {
      */
     public static func writeValue(value: JsonNode, writer: JsonWriter): Unit {
         writeJsonNodeToCodecWriter(writer, value)
+    }
+
+    /**
+     * 将只读 JSON 视图写入已有的语义 writer，不结束文档或转移所有权。
+     *
+     * @group 20-generated-spi 生成代码 SPI
+     * @param value 要遍历的 JSON 视图；可变节点仅在当前访问路径上检查祖先循环。
+     * @param writer 接收值的语义 writer，负责实施写入深度限制。
+     * @throws JsonException 视图读取失败、存在祖先循环（cyclic_json_node），或写入失败。
+     */
+    public static func writeView(value: JsonValueView, writer: JsonWriter): Unit {
+        writeJsonValueView(writer, value)
     }
 
     /**

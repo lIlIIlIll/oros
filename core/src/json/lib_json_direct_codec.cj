@@ -2655,36 +2655,70 @@ public func __yJsonWriteInt64HashMap(
     JsonCodecs.stringMap(JsonCodecs.int64).write(value, writer)
 }
 
-private func writeJsonValueView(writer: JsonWriter, value: JsonValueView): Unit {
-    // JsonNode is itself a view, but mutable DOM values require the guarded
-    // serializer so direct and indirect cycles fail deterministically.
-    match (value) {
-        case node: JsonNode =>
-            writeJsonNodeToCodecWriter(writer, node)
-            return
-        case _ => ()
-    }
+func writeJsonValueView(writer: JsonWriter, value: JsonValueView): Unit {
+    writeJsonValueViewGuarded(writer, value, None<ArrayList<JsonNode>>)
+}
+
+private func writeJsonValueViewGuarded(
+    writer: JsonWriter, value: JsonValueView, ancestors: Option<ArrayList<JsonNode>>
+): Unit {
     match (value.kind()) {
         case JsonKind.Null => writer.writeNull()
         case JsonKind.Boolean => writer.writeBool(value.asBool())
-        case JsonKind.Number => writer.writeNumberLiteral(value.asNumberText())
+        case JsonKind.Number =>
+            match (value) {
+                case intValue: JsonIntValue => writer.writeInt64(intValue.value)
+                case uintValue: JsonUIntValue => writer.writeUInt64(uintValue.value)
+                case floatValue: JsonFloatValue => writer.writeFloat64(floatValue.value)
+                case _ => writer.writeNumberLiteral(value.asNumberText())
+            }
         case JsonKind.String => writer.writeString(value.asString())
-        case JsonKind.Array =>
-            writer.startArray()
-            for (index in 0..value.size()) {
-                let item = value.element(index).getOrThrow({ =>
-                    JsonException("Array view changed during traversal", code: "view_contract")
-                })
-                writeJsonValueView(writer, item)
-            }
-            writer.endArray()
-        case JsonKind.Object =>
-            writer.startObject()
-            for (index in 0..value.size()) {
-                writer.writeName(value.memberName(index))
-                writeJsonValueView(writer, value.memberValue(index))
-            }
-            writer.endObject()
+        case kind => writeJsonContainerView(writer, value, kind, ancestors)
+    }
+}
+
+private func writeJsonContainerView(
+    writer: JsonWriter, value: JsonValueView, kind: JsonKind, ancestors: Option<ArrayList<JsonNode>>
+): Unit {
+    // Only mutable DOM containers need identity tracking. Continue through the
+    // view interface even when a child is a caller-defined JsonNode subclass.
+    let node = match (value) {
+        case array: JsonArray => Some<JsonNode>(array)
+        case object: JsonObject => Some<JsonNode>(object)
+        case _ => None<JsonNode>
+    }
+    if (let Some(container) <- node) {
+        let active = match (ancestors) {
+            case Some(stack) => stack
+            case None => ArrayList<JsonNode>()
+        }
+        enterJsonNodeAncestor(container, active)
+        try { writeJsonContainerViewItems(writer, value, kind, Some(active)) }
+        finally { active.remove(at: active.size - 1) }
+    } else {
+        writeJsonContainerViewItems(writer, value, kind, ancestors)
+    }
+}
+
+private func writeJsonContainerViewItems(
+    writer: JsonWriter, value: JsonValueView, kind: JsonKind, ancestors: Option<ArrayList<JsonNode>>
+): Unit {
+    if (kind == JsonKind.Array) {
+        writer.startArray()
+        for (index in 0..value.size()) {
+            let item = value.element(index).getOrThrow({ =>
+                JsonException("Array view changed during traversal", code: "view_contract")
+            })
+            writeJsonValueViewGuarded(writer, item, ancestors)
+        }
+        writer.endArray()
+    } else {
+        writer.startObject()
+        for (index in 0..value.size()) {
+            writer.writeName(value.memberName(index))
+            writeJsonValueViewGuarded(writer, value.memberValue(index), ancestors)
+        }
+        writer.endObject()
     }
 }
 

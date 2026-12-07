@@ -370,10 +370,13 @@ static void test_array_validation_counts_scalars_and_preserves_depth(void) {
         int64_t max_depth;
         int32_t result;
     } cases[] = {
+        /* Depth counts containers only: scalars do not consume a level. */
         {"[]", 1, OL_COMPACT_OK},
-        {"[0]", 1, OL_COMPACT_MAX_DEPTH},
+        {"[0]", 1, OL_COMPACT_OK},
+        {"[[0]]", 1, OL_COMPACT_MAX_DEPTH},
         {"[1,[]]", 2, OL_COMPACT_OK},
-        {"[1,[true]]", 2, OL_COMPACT_MAX_DEPTH},
+        {"[1,[true]]", 2, OL_COMPACT_OK},
+        {"[1,[true]]", 1, OL_COMPACT_MAX_DEPTH},
         {"[1,[true]]", 3, OL_COMPACT_OK}
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
@@ -401,6 +404,43 @@ static void test_errors(void) {
     expect_limit("{\"a\":1}", 6, 0, 0, OL_COMPACT_DOCUMENT_TOO_LARGE);
     expect_limit("\"\\u4E2D\"", 0, 2, 0, OL_COMPACT_STRING_TOO_LARGE);
     expect_limit("{\"a\":[1,2]}", 0, 0, 10, OL_COMPACT_VALUE_TOO_LARGE);
+}
+
+static void test_span_source_limit(void) {
+    /* Admission must reject without reading beyond this single byte,
+       even when the configured limits would normally require a scan. */
+    const uint8_t input = ' ';
+    const int64_t too_large = (int64_t)UINT32_MAX + 1;
+    const uint32_t modes[] = {OL_YYJSON_DIRECT, OL_YYJSON_TRANSCODE};
+    const struct {
+        uint32_t flags;
+        int64_t max_bytes, max_string_bytes, offset;
+        uint32_t expected;
+    } cases[] = {
+        {OL_YYJSON_SPAN_TAPE, 0, 0, UINT32_MAX, OL_COMPACT_DOCUMENT_TOO_LARGE},
+        {OL_YYJSON_SPAN_TAPE, 0, 1, UINT32_MAX, OL_COMPACT_DOCUMENT_TOO_LARGE},
+        {OL_YYJSON_SPAN_TAPE, too_large, 1, UINT32_MAX, OL_COMPACT_DOCUMENT_TOO_LARGE},
+        {OL_YYJSON_SPAN_TAPE, 12, 1, 12, OL_COMPACT_DOCUMENT_TOO_LARGE},
+        {OL_YYJSON_SPAN_TAPE, -1, 1, 0, OL_COMPACT_PARSE_ERROR},
+        {0, 12, 1, 12, OL_COMPACT_DOCUMENT_TOO_LARGE}
+    };
+    for (size_t mode = 0; mode < sizeof(modes) / sizeof(modes[0]); mode++) {
+        uint64_t handle = UINT64_MAX;
+        uint32_t error = OL_COMPACT_OK;
+        int64_t offset = -1;
+        assert(ol_yyjson_parse(&input, too_large, OL_YYJSON_SPAN_TAPE, 256, modes[mode],
+                   &handle, &error, &offset) == OL_COMPACT_DOCUMENT_TOO_LARGE);
+        assert(handle == 0 && error == OL_COMPACT_DOCUMENT_TOO_LARGE && offset == UINT32_MAX);
+        for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+            handle = UINT64_MAX;
+            error = OL_COMPACT_OK;
+            offset = -1;
+            assert(ol_yyjson_parse_with_limits(&input, too_large, cases[i].flags, 256,
+                       modes[mode], cases[i].max_bytes, cases[i].max_string_bytes, 0,
+                       &handle, &error, &offset) == (int32_t)cases[i].expected);
+            assert(handle == 0 && error == cases[i].expected && offset == cases[i].offset);
+        }
+    }
 }
 
 static void test_close_loop(void) {
@@ -474,6 +514,7 @@ int main(void) {
     test_duplicates();
     test_array_validation_counts_scalars_and_preserves_depth();
     test_errors();
+    test_span_source_limit();
     test_close_loop();
     puts("yjson yyjson targeted tests passed");
     return 0;

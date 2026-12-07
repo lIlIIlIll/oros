@@ -10,6 +10,8 @@ class JsonBudget {
 
     init(limits: Limits) { this.limits = limits }
 
+    prop maxTextBytes: Int64 { get() { limits.maxTextBytes } }
+
     func requireDepth(parentDepth: Int64): Unit {
         if (parentDepth == limits.maxDepth) {
             throw LimitError("depth", "document nests deeper than ${limits.maxDepth}")

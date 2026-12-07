@@ -4248,13 +4248,9 @@ public class JsonDirectWriter <: GeneratedSupportV1Writer & GeneratedWriteStateV
      * @throws Exception 调用方输出流的写入操作抛出异常时，原样传播该异常。
      */
     public func writeNumberLiteral(value: String): Unit {
-        let pathPushed = beforeValue()
-        try {
-            if (!isValidJsonNumberLiteral(value)) {
-                throw error("Invalid JSON number literal", "invalid_number")
-            }
-            target.writeText(value)
-        } finally { writeState().completeAutoValue(pathPushed) }
+        let pathPushed = beforeValue(invalidNumber: !isValidJsonNumberLiteral(value))
+        try { target.writeText(value) }
+        finally { writeState().completeAutoValue(pathPushed) }
     }
 
     /**
@@ -4272,11 +4268,12 @@ public class JsonDirectWriter <: GeneratedSupportV1Writer & GeneratedWriteStateV
         try { writeStringLiteral(value) } finally { writeState().completeAutoValue(pathPushed) }
     }
 
-    private func beforeValue(): Bool {
+    private func beforeValue(invalidNumber!: Bool = false): Bool {
         if (contextsAreEmpty()) {
             if (rootWritten) {
                 throw JsonException("JSON writer accepts exactly one root value", code: "writer_state")
             }
+            if (invalidNumber) { throw error("Invalid JSON number literal", "invalid_number") }
             rootWritten = true
             return false
         }
@@ -4287,6 +4284,7 @@ public class JsonDirectWriter <: GeneratedSupportV1Writer & GeneratedWriteStateV
             if ((context & EXPECTING_VALUE_MASK) == 0) {
                 throw JsonException("Object values must be preceded by a field name")
             }
+            if (invalidNumber) { throw error("Invalid JSON number literal", "invalid_number") }
             values[index] = OBJECT_NEXT
             let pathContext = semanticPathContextValues()[index]
             let pathPushed = pathContext.pendingObjectPathPushed
@@ -4296,6 +4294,10 @@ public class JsonDirectWriter <: GeneratedSupportV1Writer & GeneratedWriteStateV
         }
         let pathContext = semanticPathContextValues()[index]
         let pathPushed = writeState().pushAutoIndex(pathContext.nextArrayIndex, pathContext.pathDepth)
+        if (invalidNumber) {
+            try { throw error("Invalid JSON number literal", "invalid_number") }
+            finally { if (pathPushed) { writeState().popPath() } }
+        }
         pathContext.nextArrayIndex++
         if ((context & FIRST_MASK) != 0) {
             writeEntryPrefix(values.size)

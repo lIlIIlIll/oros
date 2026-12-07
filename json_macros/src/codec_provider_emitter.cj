@@ -79,8 +79,8 @@ internal func appendObjectProviders(sb: StringBuilder, model: ObjectCodecModel):
                 appendLine(sb, 2, "GeneratedSupportV1.enterGeneratedEntry()")
                 appendLine(sb, 2, "let writer = YJson.acquireGeneratedCompactStringWriter(options)")
                 appendLine(sb, 2, "try {")
-                appendLine(sb, 3, "if (__yJsonConcrete_${name}.supportsCompactRaw() && writer.tryBeginGeneratedCompactRawValue()) {")
-                appendLine(sb, 4, "__yJsonConcrete_${name}.writeCompactRawWithWriter(value, writer)")
+                appendLine(sb, 3, "if (codec.supportsCompactRaw() && writer.tryBeginGeneratedCompactRawValue()) {")
+                appendLine(sb, 4, "codec.writeCompactRawWithWriter(value, writer)")
                 appendLine(sb, 4, "return writer.finishGeneratedCompactString()")
                 appendLine(sb, 3, "}")
                 appendLine(sb, 3, "codec.write(value, writer)")
@@ -91,7 +91,7 @@ internal func appendObjectProviders(sb: StringBuilder, model: ObjectCodecModel):
                 appendLine(sb, 2, "GeneratedSupportV1.enterGeneratedEntry()")
                 appendLine(sb, 2, "if (GeneratedSupportV1.usesDefaultFastReadOptions(options)) {")
                 appendLine(sb, 3, "let reader = GeneratedSupportV1.newValidatedFastReader(text)")
-                appendLine(sb, 3, "let result = __yJsonConcrete_${name}.readFast(reader)")
+                appendLine(sb, 3, "let result = codec.readFast(reader)")
                 appendLine(sb, 3, "reader.expectEnd()")
                 appendLine(sb, 3, "return result")
                 appendLine(sb, 2, "}")
@@ -108,8 +108,8 @@ internal func appendObjectProviders(sb: StringBuilder, model: ObjectCodecModel):
             appendLine(sb, 0, "}")
         }
         if (isClass) {
-            appendInheritedFieldsProvider(
-                sb, declaredSuperTypes, targetType, genericText, constraints)
+            appendInheritedFieldsProvider(sb, model.declaredSuperTypes, model.targetType, model.genericText, model.constraints)
+            appendInheritedDecodeProvider(sb, codecName, targetType, genericText, constraints)
         }
         return
     }
@@ -136,8 +136,8 @@ internal func appendObjectProviders(sb: StringBuilder, model: ObjectCodecModel):
         appendLine(sb, 0, "}")
     }
     if (isClass) {
-        appendInheritedFieldsProvider(
-            sb, declaredSuperTypes, targetType, genericText, constraints)
+        appendInheritedFieldsProvider(sb, model.declaredSuperTypes, model.targetType, model.genericText, model.constraints)
+        appendInheritedDecodeProvider(sb, codecName, targetType, genericText, constraints)
     }
 }
 
@@ -164,4 +164,92 @@ internal func appendInheritedFieldsProvider(
     appendLine(sb, 2, "generatedObjectCodecV1Of<${targetType}>().writeObjectFields(this, writer)")
     appendLine(sb, 1, "}")
     appendLine(sb, 0, "}")
+}
+
+// Emits the decode half of the same typed protocol. Every generated class owns
+// this conformance so a subclass in any source file reaches its base through
+// `GeneratedSupportV1.tryReadInheritedObjectField<Base>`; a declared interface
+// resolves to a token without the conformance and reports "not an inherited
+// field" instead of dropping data or failing the whole document.
+internal func appendInheritedDecodeProvider(
+    sb: StringBuilder,
+    codecName: String,
+    targetType: String,
+    genericText: String,
+    constraints: String
+): Unit {
+    appendLine(sb, 0, "extend${genericText} ${targetType} <: GeneratedInheritedObjectDecodeV1<${targetType}>${constraints} {")
+    appendLine(sb, 1, "public static func tryReadInheritedObjectFieldV1(_: GeneratedCodecTokenV1<${targetType}>, wireName: String, reader: JsonReader, fields: GeneratedInheritedFieldValuesV1): Bool {")
+    let bound = if (genericText.isEmpty()) { ", __yJsonConcrete_${targetType}" } else { "" }
+    appendLine(sb, 2, "${codecName}${genericText}.readInheritedField(wireName, reader, fields${bound})")
+    appendLine(sb, 1, "}")
+    appendLine(sb, 1, "public static func applyInheritedObjectFieldsV1(_: GeneratedCodecTokenV1<${targetType}>, fields: GeneratedInheritedFieldValuesV1, target: ${targetType}): Unit {")
+    appendLine(sb, 2, "${codecName}${genericText}.applyInheritedFields(fields, target)")
+    appendLine(sb, 1, "}")
+    appendLine(sb, 0, "}")
+}
+
+
+// Emits the per-field decode helpers on the generated codec class. They are the
+// only code that knows this class's JSON names, aliases and `@JsonUsing`
+// adapters, so inherited decoding reuses exactly the same decisions as a direct
+// decode of the base type instead of re-deriving names from the subclass.
+internal func appendInheritedDecodeCodecMethods(
+    sb: StringBuilder,
+    fields: ArrayList<CodecField>,
+    targetType: String,
+    baseType: String,
+    codecName: String,
+    genericText: String
+): Unit {
+    let concrete = "${codecName}${genericText}"
+    let bound = if (genericText.isEmpty()) { ", __codec: ${concrete}" } else { "" }
+    // The non-generic provider passes its existing singleton. Resolve the
+    // generic instance lazily inside matching fields which need a codec.
+    let codecPrefix = if (genericText.isEmpty()) { "__codec." }
+        else { "fields.resolveAncestorCodec<${concrete}>({ => ${concrete}() })." }
+    appendLine(sb, 1, "internal static func readInheritedField(wireName: String, reader: JsonReader, fields: GeneratedInheritedFieldValuesV1${bound}): Bool {")
+    for (field in fields) {
+        if (!field.writeField) { continue }
+        let labels = ArrayList<String>()
+        labels.add(field.jsonNameExpr)
+        labels.add(all: field.aliases)
+        let conditions = ArrayList<String>()
+        for (label in labels) { conditions.add("wireName == ${label}") }
+        appendLine(sb, 2, "if (" + joinStrings(conditions, " || ") + ") {")
+        appendLine(sb, 3, "let __ctx = GeneratedSupportV1.readState(reader)")
+        appendLine(sb, 3, "__ctx.pushField(wireName)")
+        appendLine(sb, 3, "try {")
+        let key = "\"${field.name}\""
+        appendLine(sb, 4, "if (fields.contains(${key}) && GeneratedSupportV1.readOptions(reader).rejectsDuplicateKeys()) {")
+        appendLine(sb, 5, "throw JsonException(\"Duplicate JSON field: \" + wireName, code: \"duplicate_key\", path: __ctx.currentPath())")
+        appendLine(sb, 4, "}")
+        let readValue = inheritedFieldReadExpression(field, codecPrefix: codecPrefix)
+        appendLine(sb, 4, "if (!fields.tryReadConstructorOverride<${field.typeText}>(${key}, reader)) {")
+        appendLine(sb, 5, "fields.put<${field.typeText}>(${key}, ${readValue})")
+        appendLine(sb, 4, "}")
+        appendLine(sb, 3, "} finally { __ctx.popPath() }")
+        appendLine(sb, 3, "return true")
+        appendLine(sb, 2, "}")
+    }
+    if (baseType.isEmpty()) {
+        appendLine(sb, 2, "false")
+    } else {
+        appendLine(sb, 2, "GeneratedSupportV1.tryReadInheritedObjectField<${baseType}>(wireName, reader, fields)")
+    }
+    appendLine(sb, 1, "}")
+    appendLine(sb, 1, "internal static func applyInheritedFields(fields: GeneratedInheritedFieldValuesV1, target: ${targetType}): Unit {")
+    // Every mutable field this class declared is restored, including one that
+    // also appears in its own constructor: the subclass decides which values it
+    // consumes, and `take` removed exactly those from the pool. Skipping the
+    // declaring class's parameters here would silently ignore a decoded value
+    // whenever a subclass constructs the parent with a constant.
+    for (field in fields) {
+        if (!field.writeField || !field.mutable) { continue }
+        appendLine(sb, 2, "if (let Some(__value) <- fields.get<${field.typeText}>(\"${field.name}\")) { target.${field.name} = __value }")
+    }
+    if (!baseType.isEmpty()) {
+        appendLine(sb, 2, "GeneratedSupportV1.applyInheritedObjectFields<${baseType}>(fields, target)")
+    }
+    appendLine(sb, 1, "}")
 }

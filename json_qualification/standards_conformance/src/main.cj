@@ -11,10 +11,24 @@ import oros_json_algorithms.*
 private class SuiteStats {
     var passed: Int64 = 0
     var failed: Int64 = 0
+    var refused: Int64 = 0
+    var optionalIgnored: Int64 = 0
 
     func pass(): Unit {
         passed++
         println("PASS\t${suite}\t${source}\t${index}")
+    }
+
+    // Explicit refusal: the implementation declined to process the schema
+    // rather than assert formats it cannot fully support.
+    func refuse(): Unit {
+        refused++
+        println("REFUSED\t${suite}\t${source}\t${index}")
+    }
+
+    func ignoreOptional(): Unit {
+        optionalIgnored++
+        println("OPTIONAL_IGNORED\t${suite}\t${source}\t${index}")
     }
 
     var suite = ""
@@ -61,16 +75,26 @@ private func runSchema(manifest: JsonObject, stats: SuiteStats, plugin: Option<J
         let fileObject = files[fileIndex].asObject()
         let source = required(fileObject, "source").asString()
         stats.source = source
-        let formatMode = if (optionalBool(fileObject, "format_assertion")) {
-            JsonSchemaFormatMode.Assertion
-        } else { JsonSchemaFormatMode.Annotation }
-        let config = JsonSchemaConfig(resolver: Some<UriResolver>(registry),
-            formatMode: formatMode, formats: formats)
+        // `optional/format/` suites exist to exercise registered core format
+        // validators, so that lane selects assertion mode. No file selects a
+        // mode for a schema that declares its own metaschema: those must be
+        // judged by the library's default entry point, which decides from the
+        // declared vocabulary (see manifests()).
+        let config = if (optionalBool(fileObject, "format_assertion")) {
+            JsonSchemaConfig(resolver: Some<UriResolver>(registry),
+                formatMode: JsonSchemaFormatMode.Assertion, formats: formats)
+        } else {
+            JsonSchemaConfig(resolver: Some<UriResolver>(registry), formats: formats)
+        }
         let groups = required(fileObject, "groups").asArray()
         for (groupIndex in 0..groups.size()) {
             let group = groups[groupIndex].asObject()
             let groupDescription = required(group, "description").asString()
             let schemaNode = required(group, "schema")
+            let admission = match (group.get("format_admission")) {
+                case Some(value) => value.asString()
+                case None => ""
+            }
             let tests = required(group, "tests").asArray()
             for (testIndex in 0..tests.size()) {
                 let test = tests[testIndex].asObject()
@@ -83,9 +107,26 @@ private func runSchema(manifest: JsonObject, stats: SuiteStats, plugin: Option<J
                     let errors = JsonSchema.fromValue(schemaNode, config: config).validate(required(test, "data"))
                     actual = errors.isEmpty()
                     if (!actual) { detail = errors[0].message }
-                } catch (error: Exception) {
-                    // A construction/runtime failure is never a normal invalid result.
+                } catch (error: JsonException) {
+                    if (admission == "refused" && error.code == "unsupported_schema_vocabulary") {
+                        stats.refuse()
+                        continue
+                    }
                     stats.fail("json-schema", source, description, "exception: ${error.message}")
+                    continue
+                } catch (error: Exception) {
+                    stats.fail("json-schema", source, description, "exception: ${error.message}")
+                    continue
+                }
+                if (admission == "refused") {
+                    stats.fail("json-schema", source, description, "required format vocabulary was not refused")
+                    continue
+                }
+                if (admission == "optional_ignored") {
+                    // An unsupported optional vocabulary permits processing
+                    // without its assertions. Neither instance is rejected.
+                    if (actual) { stats.ignoreOptional() }
+                    else { stats.fail("json-schema", source, description, "optional vocabulary asserted: ${detail}") }
                     continue
                 }
                 if (actual == expected) { stats.pass() }
@@ -211,6 +252,8 @@ public func runStandards(manifestPath: String, plugin!: Option<JsonSchemaFormatP
     runSchema(required(manifest, "schema").asObject(), stats, plugin)
     runJsonPath(required(manifest, "jsonpath").asArray(), stats)
     runJsonPatch(required(manifest, "jsonpatch").asArray(), stats)
-    println("SUMMARY\tpassed=${stats.passed}\tfailed=${stats.failed}\ttotal=${stats.passed + stats.failed}")
+    let total = stats.passed + stats.failed + stats.refused + stats.optionalIgnored
+    println("SUMMARY\tpassed=${stats.passed}\tfailed=${stats.failed}\trefused=${stats.refused}" +
+        "\toptional_ignored=${stats.optionalIgnored}\ttotal=${total}")
     stats.failed == 0
 }

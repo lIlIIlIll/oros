@@ -71,11 +71,14 @@ class JsonAlgorithmWorkLimitsTest {
 
     @TestCase
     func schemaChargesUniqueComparisonsAndTracksRecursiveDepth(): Unit {
+        // One schema evaluation plus one structural-comparison charge for the
+        // scalar pair; the comparison now charges its root instead of being
+        // free for scalar operands.
         let exact = JsonSchema.parse("{\"uniqueItems\":true}",
-            config: JsonSchemaConfig(limits: JsonSchemaLimits(maxEvaluations: 2)))
+            config: JsonSchemaConfig(limits: JsonSchemaLimits(maxEvaluations: 3)))
         @Expect(exact.validate(JsonNode.parse("[1,2]")).isEmpty())
         let comparisonOverflow = JsonSchema.parse("{\"uniqueItems\":true}",
-            config: JsonSchemaConfig(limits: JsonSchemaLimits(maxEvaluations: 1)))
+            config: JsonSchemaConfig(limits: JsonSchemaLimits(maxEvaluations: 2)))
         @AssertThrows[JsonException](comparisonOverflow.validate(JsonNode.parse("[1,2]")))
 
         let registry = JsonSchemaRegistry()
@@ -89,6 +92,67 @@ class JsonAlgorithmWorkLimitsTest {
         registry.register("https://example.com/nested", "{\"properties\":{\"a\":true}}")
         let nested = JsonSchema.parse("{\"$ref\":\"https://example.com/nested\"}", config: shallow)
         @AssertThrows[JsonException](nested.validate(JsonNode.parse("{\"a\":1}")))
+    }
+
+    @TestCase
+    func schemaChargesEveryEnumCandidateEvenWhenItIsScalar(): Unit {
+        let schema = JsonSchema.parse("{\"enum\":[0,1,2]}",
+            config: JsonSchemaConfig(limits: JsonSchemaLimits(maxEvaluations: 1)))
+        let exceeded = @AssertThrows[JsonException](schema.isValid(JsonNode.int64(3)))
+        @Expect(exceeded.code, "work_limit_exceeded")
+    }
+
+    @TestCase
+    func schemaObjectComparisonBoundsKeyReadsBeforeIndexGrowth(): Unit {
+        let operand = IndexedKeyReadProbe(JsonNode.parse("{\"z\":3,\"m\":2,\"a\":1}"))
+        let text = "{\"const\":{\"a\":1,\"m\":2,\"z\":3}}"
+        let noValueBudget = JsonSchema.parse(text,
+            config: JsonSchemaConfig(limits: JsonSchemaLimits(maxEvaluations: 4)))
+        @Expect(@AssertThrows[JsonException](noValueBudget.isValid(operand)).code, "work_limit_exceeded")
+        @Expect(operand.namedLookups, 0)
+        @Expect(operand.keyReads, 1)
+        @Expect(operand.valueReads, 0)
+
+        let oneValue = IndexedKeyReadProbe(JsonNode.parse("{\"z\":3,\"m\":2,\"a\":1}"))
+        let oneValueBudget = JsonSchema.parse(text,
+            config: JsonSchemaConfig(limits: JsonSchemaLimits(maxEvaluations: 5)))
+        @Expect(@AssertThrows[JsonException](oneValueBudget.isValid(oneValue)).code, "work_limit_exceeded")
+        @Expect(oneValue.keyReads, 1)
+        @Expect(oneValue.valueReads, 1)
+    }
+
+    @TestCase
+    func reorderedObjectEqualityReadsBackendValuesOnlyForward(): Unit {
+        let schema = JsonSchema.parse("{\"const\":{\"a\":1,\"b\":2,\"c\":3,\"d\":4}}")
+        let equal = IndexedKeyReadProbe(JsonNode.parse("{\"a\":1,\"d\":4,\"c\":3,\"b\":2.0}"))
+        let unequal = IndexedKeyReadProbe(JsonNode.parse("{\"a\":1,\"d\":4,\"c\":3,\"b\":4}"))
+        @Expect(schema.isValid(equal))
+        @Expect(!schema.isValid(unequal))
+        @Expect(equal.namedLookups, 0)
+        @Expect(equal.valueReads, equal.size())
+    }
+
+    @TestCase
+    func objectEqualityDoesNotRestartAParentBackendCursor(): Unit {
+        let object = "{\"a\":{\"k\":1},\"b\":{\"k\":2},\"c\":{\"k\":3}}"
+        let schema = JsonSchema.parse("{\"const\":" + object + "}")
+        @Expect(schema.isValid(IndexedKeyReadProbe(JsonNode.parse(object))))
+
+        // Both objects and their descendants now share the same backend cursor.
+        let items = IndexedKeyReadProbe(JsonNode.parse("[" + object + "," + object + "]"))
+        let unique = JsonSchema.parse("{\"uniqueItems\":true}")
+        @Expect(!unique.isValid(items))
+    }
+
+    @TestCase
+    func schemaEqualityMatchesReorderedCompactObjectsAtEveryDepth(): Unit {
+        let schema = JsonSchema.parse("""
+            {"const":{"a":{"x":[{"i":1,"j":2}],"y":true},"b":7}}
+        """, config: JsonSchemaConfig(limits: JsonSchemaLimits(maxEvaluations: 32, maxDepth: 5)))
+        let equal = YJson.parseDocument("{\"b\":7,\"a\":{\"y\":true,\"x\":[{\"j\":2,\"i\":1.00}]}}")
+        let unequal = YJson.parseDocument("{\"b\":7,\"a\":{\"y\":true,\"x\":[{\"j\":1,\"i\":2}]}}")
+        @Expect(schema.isValid(equal))
+        @Expect(!schema.isValid(unequal))
     }
 
     @TestCase
@@ -247,4 +311,74 @@ private class PatchProbeView <: JsonValueView {
         JsonNode.nullValue
     }
     public func materialize(maxNodes: Int64): JsonNode { materialize() }
+}
+
+private class IndexedKeyReadProbe <: JsonValueView {
+    private let inner: JsonValueView
+    var namedLookups: Int64 = 0
+    var keyReads: Int64 = 0
+    var valueReads: Int64 = 0
+    private var lastOrdinal: Int64 = -1
+    private let cursor: ObjectCursorProbe
+
+    init(inner: JsonValueView, cursor!: ObjectCursorProbe = ObjectCursorProbe()) {
+        this.inner = inner
+        this.cursor = cursor
+    }
+
+    public func kind(): JsonKind { inner.kind() }
+    public func size(): Int64 { inner.size() }
+    public func element(index: Int64): Option<JsonValueView> { borrowOptional(inner.element(index)) }
+    public func member(name: String): Option<JsonValueView> {
+        namedLookups++
+        borrowOptional(inner.member(name))
+    }
+    public func memberName(index: Int64): String {
+        advance(index)
+        keyReads++
+        inner.memberName(index)
+    }
+    public func memberValue(index: Int64): JsonValueView {
+        advance(index)
+        valueReads++
+        borrow(inner.memberValue(index))
+    }
+    private func advance(index: Int64): Unit {
+        if (index < lastOrdinal) { throw IllegalStateException("backward object read") }
+        cursor.advance(this, index)
+        lastOrdinal = index
+    }
+    private func borrowOptional(value: Option<JsonValueView>): Option<JsonValueView> {
+        match (value) {
+            case Some(child) => Some(borrow(child))
+            case None => None
+        }
+    }
+
+    private func borrow(value: JsonValueView): JsonValueView {
+        let kind = value.kind()
+        if (kind == JsonKind.Object || kind == JsonKind.Array) { IndexedKeyReadProbe(value, cursor: cursor) }
+        else { value }
+    }
+    public func asBool(): Bool { inner.asBool() }
+    public func asString(): String { inner.asString() }
+    public func asInt64(): Int64 { inner.asInt64() }
+    public func asUInt64(): UInt64 { inner.asUInt64() }
+    public func asFloat64(): Float64 { inner.asFloat64() }
+    public func asNumberText(): String { inner.asNumberText() }
+    public func materialize(): JsonNode { inner.materialize() }
+    public func materialize(maxNodes: Int64): JsonNode { inner.materialize(maxNodes) }
+}
+
+private class ObjectCursorProbe {
+    private var current: Option<IndexedKeyReadProbe> = None
+
+    func advance(object: IndexedKeyReadProbe, index: Int64): Unit {
+        if (let Some(previous) <- current) {
+            if (!refEq(object, previous) && index != 0) {
+                throw IllegalStateException("resumed an object after another object took its cursor")
+            }
+        }
+        current = Some(object)
+    }
 }

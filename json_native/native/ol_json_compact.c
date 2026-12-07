@@ -52,6 +52,8 @@ typedef struct {
     uint8_t reserved[3];
 } YjNode;
 
+_Static_assert(sizeof(YjNode) == 16, "Custom DOM nodes must remain 16 bytes");
+
 typedef struct {
     const uint8_t *data;
     uint32_t length;
@@ -67,6 +69,7 @@ typedef struct {
     uint64_t *keys;
     uint8_t *kinds;
     uint64_t *values;
+    uint64_t *spans;
     uint32_t size;
     uint32_t capacity;
 } YjTempObject;
@@ -95,16 +98,24 @@ typedef struct {
     uint8_t *source;
     uint64_t source_length;
     uint8_t source_owned;
+    /* Only typed replay opts into source spans. */
+    uint8_t track_spans;
     YjArena arena;
     YjNode *nodes;
     uint32_t node_count;
     uint32_t node_capacity;
+    /* Indexed by node ID; only the root and array elements need entries. */
+    uint64_t *node_spans;
+    uint32_t node_span_capacity;
     uint32_t *array_entries;
     uint32_t array_count;
     uint32_t array_capacity;
     uint64_t *object_keys;
     uint8_t *object_kinds;
     uint64_t *object_values;
+    /* Parallel to object_values, including inline scalar fields. Document-owned
+       after promotion from the first temporary object or persistent reserve. */
+    uint64_t *object_spans;
     uint32_t object_count;
     uint32_t object_capacity;
     YjStringRef *strings;
@@ -140,6 +151,8 @@ typedef struct {
     int64_t max_depth;
     uint32_t error_code;
     int64_t error_offset;
+    /* Packed offset/length of the most recently completed value when tracking. */
+    uint64_t latest_span;
 } YjParser;
 
 static int yj_add_overflow_u64(uint64_t a, uint64_t b, uint64_t *out) {
@@ -235,10 +248,12 @@ static void yj_document_free(YjDocument *document) {
     if (document == NULL) return;
     if (document->source_owned) free(document->source);
     free(document->nodes);
+    free(document->node_spans);
     free(document->array_entries);
     free(document->object_keys);
     free(document->object_kinds);
     free(document->object_values);
+    free(document->object_spans);
     free(document->strings);
     yj_arena_destroy(&document->arena);
     free(document);
@@ -262,6 +277,11 @@ static int yj_reserve(void **storage, uint32_t *capacity, uint32_t required,
     return 1;
 }
 
+static uint64_t yj_object_field_width(const YjDocument *document) {
+    return 2u * sizeof(uint64_t) + sizeof(uint8_t) +
+        (document->track_spans ? sizeof(uint64_t) : 0u);
+}
+
 static int yj_reserve_object(YjDocument *document, uint32_t required) {
     if (required <= document->object_capacity) return 1;
     uint32_t old_capacity = document->object_capacity;
@@ -275,16 +295,25 @@ static int yj_reserve_object(YjDocument *document, uint32_t required) {
         yj_mul_overflow_u64(next, sizeof(uint8_t), &kinds_bytes) ||
         yj_mul_overflow_u64(next, sizeof(uint64_t), &values_bytes) ||
         keys_bytes > SIZE_MAX || kinds_bytes > SIZE_MAX || values_bytes > SIZE_MAX) return 0;
+    uint64_t added = next - old_capacity;
     uint64_t *keys = (uint64_t *)realloc(document->object_keys, (size_t)keys_bytes);
     if (keys == NULL) return 0;
     document->object_keys = keys;
+    document->persistent_committed += added * sizeof(*keys);
     uint8_t *kinds = (uint8_t *)realloc(document->object_kinds, (size_t)kinds_bytes);
     if (kinds == NULL) return 0;
     document->object_kinds = kinds;
+    document->persistent_committed += added * sizeof(*kinds);
     uint64_t *values = (uint64_t *)realloc(document->object_values, (size_t)values_bytes);
     if (values == NULL) return 0;
     document->object_values = values;
-    document->persistent_committed += (uint64_t)(next - old_capacity) * 17u;
+    document->persistent_committed += added * sizeof(*values);
+    if (document->track_spans) {
+        uint64_t *spans = (uint64_t *)realloc(document->object_spans, (size_t)keys_bytes);
+        if (spans == NULL) return 0;
+        document->object_spans = spans;
+        document->persistent_committed += added * sizeof(*spans);
+    }
     document->object_capacity = next;
     return 1;
 }
@@ -316,13 +345,23 @@ static int yj_add_node(YjDocument *document, YjValue value, uint32_t aux,
     return 1;
 }
 
-static int yj_store_value(YjDocument *document, YjValue value, uint32_t *out_index) {
-    if ((value.kind == OL_COMPACT_ARRAY || value.kind == OL_COMPACT_OBJECT) &&
-        value.payload <= UINT32_MAX) {
+static int yj_store_value(YjParser *parser, YjValue value, uint32_t *out_index) {
+    YjDocument *document = parser->document;
+    if (value.kind == OL_COMPACT_ARRAY || value.kind == OL_COMPACT_OBJECT) {
         *out_index = (uint32_t)value.payload;
-        return 1;
+    } else if (!yj_add_node(document, value, 0, out_index)) {
+        goto oom;
     }
-    return yj_add_node(document, value, 0, out_index);
+    if (document->track_spans) {
+        if (!yj_reserve((void **)&document->node_spans, &document->node_span_capacity,
+                        *out_index + 1u, sizeof(*document->node_spans), document)) goto oom;
+        document->node_spans[*out_index] = parser->latest_span;
+        document->persistent_used += sizeof(*document->node_spans);
+    }
+    return 1;
+oom:
+    yj_set_error(parser, OL_COMPACT_OUT_OF_MEMORY, (int64_t)parser->position);
+    return 0;
 }
 
 static void yj_skip_ws(YjParser *parser) {
@@ -574,6 +613,14 @@ static int yj_temp_array_push(YjParser *parser, YjTempArray *array, uint32_t val
     return 1;
 }
 
+static void yj_temp_object_free(YjDocument *document, YjTempObject *object, uint64_t bytes) {
+    free(object->keys);
+    free(object->kinds);
+    free(object->values);
+    free(object->spans);
+    yj_scratch_change(document, -(int64_t)bytes);
+}
+
 static int yj_temp_object_reserve(YjParser *parser, YjTempObject *object, uint32_t required) {
     if (required <= object->capacity) return 1;
     uint32_t next = object->capacity == 0 ? 16u : object->capacity * 2u;
@@ -581,21 +628,33 @@ static int yj_temp_object_reserve(YjParser *parser, YjTempObject *object, uint32
         if (next > UINT32_MAX / 2u) { next = required; break; }
         next *= 2u;
     }
+    YjDocument *document = parser->document;
+    uint64_t scratch_before = document->scratch_current;
     uint64_t old_keys = (uint64_t)object->capacity * sizeof(uint64_t);
     uint64_t new_keys = (uint64_t)next * sizeof(uint64_t);
-    void *keys = yj_scratch_realloc(parser->document, object->keys, old_keys, new_keys);
+    void *keys = yj_scratch_realloc(document, object->keys, old_keys, new_keys);
     if (keys == NULL) goto oom;
     object->keys = (uint64_t *)keys;
-    void *kinds = yj_scratch_realloc(parser->document, object->kinds,
-        object->capacity, next);
+    void *kinds = yj_scratch_realloc(document, object->kinds, object->capacity, next);
     if (kinds == NULL) goto oom;
     object->kinds = (uint8_t *)kinds;
-    void *values = yj_scratch_realloc(parser->document, object->values, old_keys, new_keys);
+    void *values = yj_scratch_realloc(document, object->values, old_keys, new_keys);
     if (values == NULL) goto oom;
     object->values = (uint64_t *)values;
+    if (document->track_spans) {
+        void *spans = yj_scratch_realloc(document, object->spans, old_keys, new_keys);
+        if (spans == NULL) goto oom;
+        object->spans = (uint64_t *)spans;
+    }
     object->capacity = next;
     return 1;
 oom:
+    /* Some reallocations may have succeeded. Release their actual scratch
+       footprint, without subtracting scratch still owned by outer objects. */
+    yj_temp_object_free(document, object,
+        (uint64_t)object->capacity * yj_object_field_width(document) +
+        (document->scratch_current - scratch_before));
+    *object = (YjTempObject){0};
     yj_set_error(parser, OL_COMPACT_OUT_OF_MEMORY, (int64_t)parser->position);
     return 0;
 }
@@ -838,6 +897,9 @@ invalid:
 }
 
 static int yj_parse_array(YjParser *parser, int64_t depth, YjValue *out) {
+    if (depth >= parser->max_depth) {
+        yj_set_error(parser, OL_COMPACT_MAX_DEPTH, (int64_t)parser->position); return 0;
+    }
     parser->position++;
     yj_skip_ws(parser);
     YjTempArray local = {0};
@@ -849,7 +911,7 @@ static int yj_parse_array(YjParser *parser, int64_t depth, YjValue *out) {
             YjValue child;
             uint32_t node;
             if (!yj_parse_value(parser, depth + 1, &child) ||
-                !yj_store_value(parser->document, child, &node) ||
+                !yj_store_value(parser, child, &node) ||
                 !yj_temp_array_push(parser, &local, node)) goto fail;
             yj_skip_ws(parser);
             if (parser->position >= parser->document->source_length) {
@@ -899,6 +961,9 @@ fail:
 }
 
 static int yj_parse_object(YjParser *parser, int64_t depth, YjValue *out) {
+    if (depth >= parser->max_depth) {
+        yj_set_error(parser, OL_COMPACT_MAX_DEPTH, (int64_t)parser->position); return 0;
+    }
     parser->position++;
     yj_skip_ws(parser);
     YjTempObject local = {0};
@@ -920,28 +985,24 @@ static int yj_parse_object(YjParser *parser, int64_t depth, YjValue *out) {
                 yj_set_error(parser, OL_COMPACT_PARSE_ERROR, (int64_t)parser->position); goto fail;
             }
             parser->position++;
+            yj_skip_ws(parser);
             YjValue value;
             if (!yj_parse_value(parser, depth + 1, &value)) goto fail;
-            uint32_t existing = 0;
+            uint32_t field = 0;
             int found = 0;
-            if (!yj_duplicate_find(parser, &duplicates, &local, key, &existing, &found)) goto fail;
-            uint64_t stored_payload = value.payload;
-            if (value.kind == OL_COMPACT_ARRAY || value.kind == OL_COMPACT_OBJECT) {
-                stored_payload = value.payload;
-            }
+            if (!yj_duplicate_find(parser, &duplicates, &local, key, &field, &found)) goto fail;
             if (found) {
                 if ((parser->flags & OL_COMPACT_REJECT_DUPLICATES) != 0) {
                     yj_set_error(parser, OL_COMPACT_DUPLICATE_KEY, (int64_t)parser->position); goto fail;
                 }
-                local.kinds[existing] = value.kind;
-                local.values[existing] = stored_payload;
             } else {
                 if (!yj_temp_object_reserve(parser, &local, local.size + 1u)) goto fail;
-                local.keys[local.size] = key;
-                local.kinds[local.size] = value.kind;
-                local.values[local.size] = stored_payload;
-                local.size++;
+                field = local.size++;
+                local.keys[field] = key;
             }
+            local.kinds[field] = value.kind;
+            local.values[field] = value.payload;
+            if (local.spans != NULL) local.spans[field] = parser->latest_span;
             yj_skip_ws(parser);
             if (parser->position >= parser->document->source_length) {
                 yj_set_error(parser, OL_COMPACT_PARSE_ERROR, (int64_t)parser->position); goto fail;
@@ -961,15 +1022,17 @@ static int yj_parse_object(YjParser *parser, int64_t depth, YjValue *out) {
     }
     duplicates.slots = NULL;
     uint32_t start = parser->document->object_count;
+    uint64_t width = yj_object_field_width(parser->document);
     if (parser->document->object_count == 0u && parser->document->object_capacity == 0u &&
         parser->document->object_keys == NULL && local.keys != NULL) {
+        /* Transfer ownership (and committed bytes) of all the local columns. */
         parser->document->object_keys = local.keys;
         parser->document->object_kinds = local.kinds;
         parser->document->object_values = local.values;
+        parser->document->object_spans = local.spans;
         parser->document->object_count = local.size;
         parser->document->object_capacity = local.capacity;
-        yj_promote_scratch(parser->document, (uint64_t)local.capacity * 17u);
-        local.keys = NULL; local.kinds = NULL; local.values = NULL;
+        yj_promote_scratch(parser->document, (uint64_t)local.capacity * width);
     } else {
         if (UINT32_MAX - parser->document->object_count < local.size ||
             !yj_reserve_object(parser->document, parser->document->object_count + local.size)) {
@@ -979,15 +1042,14 @@ static int yj_parse_object(YjParser *parser, int64_t depth, YjValue *out) {
             memcpy(parser->document->object_keys + start, local.keys, (size_t)local.size * sizeof(uint64_t));
             memcpy(parser->document->object_kinds + start, local.kinds, local.size);
             memcpy(parser->document->object_values + start, local.values, (size_t)local.size * sizeof(uint64_t));
+            if (local.spans != NULL)
+                memcpy(parser->document->object_spans + start, local.spans, (size_t)local.size * sizeof(uint64_t));
         }
         parser->document->object_count += local.size;
+        if (local.keys != NULL)
+            yj_temp_object_free(parser->document, &local, (uint64_t)local.capacity * width);
     }
-    parser->document->persistent_used += (uint64_t)local.size * 17u;
-    if (local.keys != NULL) yj_scratch_free(parser->document, local.keys,
-        (uint64_t)local.capacity * sizeof(uint64_t));
-    if (local.kinds != NULL) yj_scratch_free(parser->document, local.kinds, local.capacity);
-    if (local.values != NULL) yj_scratch_free(parser->document, local.values,
-        (uint64_t)local.capacity * sizeof(uint64_t));
+    parser->document->persistent_used += (uint64_t)local.size * width;
     YjValue record = {OL_COMPACT_OBJECT, start};
     uint32_t node;
     if (!yj_add_node(parser->document, record, local.size, &node)) {
@@ -999,19 +1061,12 @@ static int yj_parse_object(YjParser *parser, int64_t depth, YjValue *out) {
 fail:
     if (duplicates.slots != NULL) yj_scratch_free(parser->document, duplicates.slots,
         (uint64_t)duplicates.capacity * sizeof(uint64_t));
-    if (local.keys != NULL) yj_scratch_free(parser->document, local.keys,
-        (uint64_t)local.capacity * sizeof(uint64_t));
-    if (local.kinds != NULL) yj_scratch_free(parser->document, local.kinds, local.capacity);
-    if (local.values != NULL) yj_scratch_free(parser->document, local.values,
-        (uint64_t)local.capacity * sizeof(uint64_t));
+    if (local.keys != NULL) yj_temp_object_free(parser->document, &local,
+        (uint64_t)local.capacity * yj_object_field_width(parser->document));
     return 0;
 }
 
-static int yj_parse_value(YjParser *parser, int64_t depth, YjValue *out) {
-    if (depth >= parser->max_depth) {
-        yj_set_error(parser, OL_COMPACT_MAX_DEPTH, (int64_t)parser->position); return 0;
-    }
-    yj_skip_ws(parser);
+static int yj_parse_value_at(YjParser *parser, int64_t depth, YjValue *out) {
     if (parser->position >= parser->document->source_length) {
         yj_set_error(parser, OL_COMPACT_PARSE_ERROR, (int64_t)parser->position); return 0;
     }
@@ -1040,6 +1095,17 @@ static int yj_parse_value(YjParser *parser, int64_t depth, YjValue *out) {
     return 0;
 }
 
+/* Callers skip whitespace while locating a value. Capture the token itself,
+   including whitespace inside a container, but not its surrounding gap. */
+static int yj_parse_value(YjParser *parser, int64_t depth, YjValue *out) {
+    if (!parser->document->track_spans) return yj_parse_value_at(parser, depth, out);
+    uint64_t start = parser->position;
+    if (!yj_parse_value_at(parser, depth, out)) return 0;
+    /* Opt-in parsing admits at most UINT32_MAX source bytes. */
+    parser->latest_span = (start << 32) | (parser->position - start);
+    return 1;
+}
+
 static YjDocument *yj_from_handle(uint64_t handle) {
     return (YjDocument *)(uintptr_t)handle;
 }
@@ -1061,10 +1127,16 @@ int32_t ol_compact_parse(const uint8_t *input, int64_t length,
     if (input == NULL || length < 0 || max_depth <= 0) {
         *out_error_code = OL_COMPACT_PARSE_ERROR; *out_error_offset = 0; return OL_COMPACT_PARSE_ERROR;
     }
+    if ((flags & OL_COMPACT_SPAN_TAPE) != 0 && (uint64_t)length > UINT32_MAX) {
+        *out_error_code = OL_COMPACT_DOCUMENT_TOO_LARGE;
+        *out_error_offset = UINT32_MAX;
+        return OL_COMPACT_DOCUMENT_TOO_LARGE;
+    }
     YjDocument *document = (YjDocument *)calloc(1, sizeof(YjDocument));
     if (document == NULL) { *out_error_code = OL_COMPACT_OUT_OF_MEMORY; return OL_COMPACT_OUT_OF_MEMORY; }
     atomic_flag_clear(&document->lookup_lock);
     document->hash_seed = yj_random_seed();
+    document->track_spans = (flags & OL_COMPACT_SPAN_TAPE) != 0;
     document->arena.block_size = (uint64_t)length <= UINT64_C(1) * 1024u * 1024u
         ? OL_SMALL_ARENA_BLOCK
         : ((uint64_t)length <= UINT64_C(16) * 1024u * 1024u
@@ -1083,17 +1155,16 @@ int32_t ol_compact_parse(const uint8_t *input, int64_t length,
     }
     document->persistent_used = document->source_owned ? (uint64_t)length : 0u;
     document->persistent_committed = document->source_owned ? (uint64_t)length : 0u;
-    YjParser parser = {document, 0, flags, max_depth, OL_COMPACT_OK, -1};
+    YjParser parser = {document, 0, flags, max_depth, OL_COMPACT_OK, -1, 0};
     YjValue root_value;
     uint32_t root;
+    yj_skip_ws(&parser);
     if (!yj_parse_value(&parser, 0, &root_value)) goto error;
     yj_skip_ws(&parser);
     if (parser.position != document->source_length) {
         yj_set_error(&parser, OL_COMPACT_PARSE_ERROR, (int64_t)parser.position); goto error;
     }
-    if (!yj_store_value(document, root_value, &root)) {
-        yj_set_error(&parser, OL_COMPACT_OUT_OF_MEMORY, (int64_t)parser.position); goto error;
-    }
+    if (!yj_store_value(&parser, root_value, &root)) goto error;
     document->root = root;
     if ((flags & OL_COMPACT_MATERIALIZE_SOURCE) != 0) document->source = NULL;
     *out_handle = (uint64_t)(uintptr_t)document;
@@ -1457,13 +1528,15 @@ static void yj_tape_u64(YjBuffer *buffer, uint64_t value) {
 
 static void yj_tape_value(YjDocument *document, YjValue value, YjBuffer *buffer);
 
-static void yj_tape_node(YjDocument *document, uint32_t node, YjBuffer *buffer) {
-    if (node >= document->node_count) { buffer->failed = 1; return; }
-    YjNode *stored = &document->nodes[node];
-    YjValue value = {stored->kind,
+static YjValue yj_node_value(const YjNode *stored, uint32_t node) {
+    return (YjValue){stored->kind,
         (stored->kind == OL_COMPACT_ARRAY || stored->kind == OL_COMPACT_OBJECT)
             ? node : stored->payload};
-    yj_tape_value(document, value, buffer);
+}
+
+static void yj_tape_node(YjDocument *document, uint32_t node, YjBuffer *buffer) {
+    if (node >= document->node_count) { buffer->failed = 1; return; }
+    yj_tape_value(document, yj_node_value(&document->nodes[node], node), buffer);
 }
 
 static void yj_tape_value(YjDocument *document, YjValue value, YjBuffer *buffer) {
@@ -1507,6 +1580,118 @@ static void yj_tape_value(YjDocument *document, YjValue value, YjBuffer *buffer)
         }
         default: buffer->failed = 1;
     }
+}
+
+typedef struct {
+    uint64_t *packed;
+    uint32_t count;
+    uint32_t capacity;
+} YjSpanList;
+
+static int yj_span_list_add(YjSpanList *list, uint64_t packed) {
+    if (list->count == list->capacity) {
+        if (list->count == UINT32_MAX) return 0;
+        uint32_t next = list->capacity == 0 ? 64u :
+            (list->capacity <= UINT32_MAX / 2u ? list->capacity * 2u : UINT32_MAX);
+        uint64_t bytes = (uint64_t)next * sizeof(*list->packed);
+        if (bytes > SIZE_MAX) return 0;
+        uint64_t *grown = (uint64_t *)realloc(list->packed, (size_t)bytes);
+        if (grown == NULL) return 0;
+        list->packed = grown;
+        list->capacity = next;
+    }
+    list->packed[list->count++] = packed;
+    return 1;
+}
+
+// Emit the YJT1 value stream in preorder while recording each value's original
+// source span, then write the YJT3 header and table ahead of the payload.
+static void yj_tape_value_spanned(YjDocument *document, YjValue value,
+                                  YjBuffer *buffer, YjSpanList *spans, uint64_t packed) {
+    if (buffer->failed) return;
+    if (!yj_span_list_add(spans, packed)) { buffer->failed = 1; return; }
+    yj_buffer_byte(buffer, value.kind);
+    switch (value.kind) {
+        case OL_COMPACT_NULL: break;
+        case OL_COMPACT_BOOL: yj_buffer_byte(buffer, value.payload != 0u); break;
+        case OL_COMPACT_INT: yj_tape_u64(buffer, value.payload); break;
+        case OL_COMPACT_NUMBER:
+        case OL_COMPACT_STRING: {
+            if (value.payload >= document->string_count) { buffer->failed = 1; return; }
+            YjStringRef *text = &document->strings[value.payload];
+            yj_tape_u32(buffer, text->length);
+            yj_buffer_write(buffer, text->data, text->length);
+            break;
+        }
+        case OL_COMPACT_ARRAY: {
+            if (value.payload >= document->node_count) { buffer->failed = 1; return; }
+            YjNode *array = &document->nodes[value.payload];
+            yj_tape_u32(buffer, array->aux);
+            for (uint32_t i = 0; i < array->aux; i++) {
+                uint32_t child = document->array_entries[array->payload + i];
+                if (child >= document->node_count) { buffer->failed = 1; return; }
+                yj_tape_value_spanned(document, yj_node_value(&document->nodes[child], child),
+                    buffer, spans, document->node_spans[child]);
+            }
+            break;
+        }
+        case OL_COMPACT_OBJECT: {
+            if (value.payload >= document->node_count) { buffer->failed = 1; return; }
+            YjNode *object = &document->nodes[value.payload];
+            yj_tape_u32(buffer, object->aux);
+            for (uint32_t i = 0; i < object->aux; i++) {
+                uint64_t position = object->payload + i;
+                const uint8_t *key; uint32_t key_length;
+                if (!yj_key_bytes(document, document->object_keys[position], &key, &key_length)) {
+                    buffer->failed = 1; return;
+                }
+                yj_tape_u32(buffer, key_length);
+                yj_buffer_write(buffer, key, key_length);
+                yj_tape_value_spanned(document,
+                    (YjValue){document->object_kinds[position], document->object_values[position]},
+                    buffer, spans, document->object_spans[position]);
+            }
+            break;
+        }
+        default: buffer->failed = 1;
+    }
+}
+
+int32_t ol_compact_export_span_tape_alloc(uint64_t handle, uint64_t *out_buffer_handle,
+                                      uint64_t *out_size) {
+    YjDocument *document = yj_from_handle(handle);
+    if (document == NULL || out_buffer_handle == NULL || out_size == NULL)
+        return OL_COMPACT_CLOSED;
+    if (document->root >= document->node_count) return OL_COMPACT_BOUNDS_ERROR;
+    if (!document->track_spans) return OL_COMPACT_TYPE_ERROR;
+    YjBuffer payload = {0};
+    YjSpanList spans = {0};
+    uint32_t root = document->root;
+    yj_tape_value_spanned(document, yj_node_value(&document->nodes[root], root),
+        &payload, &spans, document->node_spans[root]);
+    if (payload.failed || spans.count == 0) {
+        free(payload.data); free(spans.packed);
+        return payload.failed == 2 ? OL_COMPACT_VALUE_TOO_LARGE : OL_COMPACT_OUT_OF_MEMORY;
+    }
+    YjBuffer *buffer = (YjBuffer *)calloc(1u, sizeof(YjBuffer));
+    if (buffer == NULL) { free(payload.data); free(spans.packed); return OL_COMPACT_OUT_OF_MEMORY; }
+    yj_buffer_write(buffer, (const uint8_t *)"YJT3", 4u);
+    yj_tape_u32(buffer, spans.count);
+    for (uint32_t i = 0; i < spans.count; i++) {
+        /* YJT3 uses little-endian u32s, independent of host byte order. */
+        yj_tape_u32(buffer, (uint32_t)(spans.packed[i] >> 32));
+        yj_tape_u32(buffer, (uint32_t)spans.packed[i]);
+    }
+    yj_buffer_write(buffer, payload.data, payload.size);
+    free(payload.data);
+    free(spans.packed);
+    if (buffer->failed) {
+        uint32_t error = buffer->failed == 2 ? OL_COMPACT_VALUE_TOO_LARGE : OL_COMPACT_OUT_OF_MEMORY;
+        free(buffer->data); free(buffer); return (int32_t)error;
+    }
+    *out_buffer_handle = (uint64_t)(uintptr_t)buffer;
+    *out_size = buffer->size;
+    return OL_COMPACT_OK;
 }
 
 int32_t ol_compact_export_tape_alloc(uint64_t handle, uint64_t *out_buffer_handle,

@@ -404,6 +404,7 @@ class JsonPathWork {
     var filterSteps: Int64 = 0
     var filterOperations: Int64 = 0
     var emitted: Int64 = 0
+    private var subqueryDepthCount: Int64 = 0
     init(limits: JsonPathLimits) {
         this.limits = limits
         this.regexBudget = LinearRegexBudget(limits.maxRegexSteps, "JSONPath regex steps")
@@ -421,7 +422,15 @@ class JsonPathWork {
         filterOperations++
         enforceWorkLimit(filterOperations, limits.maxFilterOperations, "filter operations")
     }
+    // Nested filter queries (`@...`, `count(@...)`, ...) run inside an
+    // already filter-charged evaluation. Their matches are intermediate
+    // filter work, not results returned to the caller, so they must not spend
+    // the caller's maxMatches slots.
+    func enterSubquery(): Unit { subqueryDepthCount++ }
+    func leaveSubquery(): Unit { subqueryDepthCount-- }
+    prop subqueryDepth: Int64 { get() { subqueryDepthCount } }
     func emit(): Unit {
+        if (subqueryDepthCount > 0) { return }
         emitted++
         enforceWorkLimit(emitted, limits.maxMatches, "matches")
     }
@@ -541,11 +550,36 @@ private class JsonPathTraversalCandidate {
     }
 }
 
+// Descendant traversal keeps one frame per container on the active path and
+// yields children one at a time. Nothing beyond the child about to be visited
+// is read, so a wide container cannot be constructed before the visit budget
+// that would have rejected it has been charged. Kind and child count are read
+// once per frame: view access may cross an FFI boundary.
+private class JsonPathDescendantFrame {
+    let value: JsonValueView
+    let normalizedPath: String
+    let depth: Int64
+    let isObject: Bool
+    let childCount: Int64
+    var nextChild: Int64 = 0
+
+    init(value: JsonValueView, normalizedPath: String, depth: Int64) {
+        this.value = value
+        this.normalizedPath = normalizedPath
+        this.depth = depth
+        this.isObject = value.kind() == JsonKind.Object
+        this.childCount = value.size()
+    }
+}
+
 private class JsonPathSegmentCursor {
     private let segment: JsonPathSegment
     private let root: JsonValueView
     private let work: JsonPathWork
-    private let pending = ArrayList<JsonPathTraversalCandidate>()
+    // A segment walks exactly one candidate at a time; only descendant
+    // segments keep a stack of open containers, allocated on first descent.
+    private var starting: Option<JsonPathTraversalCandidate>
+    private var expansions: Option<ArrayList<JsonPathDescendantFrame>> = None
     private var active: Option<JsonPathTraversalCandidate> = None<JsonPathTraversalCandidate>
     private var selectors: Option<JsonPathSelectorCursor> = None<JsonPathSelectorCursor>
 
@@ -554,7 +588,7 @@ private class JsonPathSegmentCursor {
         this.segment = segment
         this.root = root
         this.work = work
-        pending.add(JsonPathTraversalCandidate(candidate, 0))
+        this.starting = Some(JsonPathTraversalCandidate(candidate, 0))
     }
 
     func next(): Option<JsonPathMatch> {
@@ -566,7 +600,13 @@ private class JsonPathSegmentCursor {
                         selectors = None<JsonPathSelectorCursor>
                         if (segment.descendant) {
                             match (active) {
-                                case Some(candidate) => appendChildren(candidate)
+                                case Some(candidate) =>
+                                    let value = candidate.matched.value
+                                    let kind = value.kind()
+                                    if (kind == JsonKind.Array || kind == JsonKind.Object) {
+                                        openFrame(JsonPathDescendantFrame(value,
+                                            candidate.matched.normalizedPath, candidate.depth))
+                                    }
                                 case None => ()
                             }
                         }
@@ -574,36 +614,61 @@ private class JsonPathSegmentCursor {
                 }
                 case None => ()
             }
-            if (pending.isEmpty()) { return None<JsonPathMatch> }
-            let last = pending.size - 1
-            let candidate = pending[last]
-            pending.remove(at: last)
-            work.visit(candidate.depth)
-            active = Some(candidate)
-            selectors = Some(JsonPathSelectorCursor(segment, candidate.matched, root, work))
+            match (nextCandidate()) {
+                case Some(candidate) =>
+                    active = Some(candidate)
+                    selectors = Some(JsonPathSelectorCursor(segment, candidate.matched, root, work))
+                case None => return None<JsonPathMatch>
+            }
         }
         None<JsonPathMatch>
     }
 
-    private func appendChildren(candidate: JsonPathTraversalCandidate): Unit {
-        let value = candidate.matched.value
-        var index = value.size() - 1
-        match (value.kind()) {
-            case JsonKind.Object => while (index >= 0) {
-                let name = value.memberName(index)
-                pending.add(JsonPathTraversalCandidate(JsonPathMatch(value.memberValue(index),
-                    appendNormalizedJsonPathName(candidate.matched.normalizedPath, name)),
-                    candidate.depth + 1))
-                index--
-            }
-            case JsonKind.Array => while (index >= 0) {
-                pending.add(JsonPathTraversalCandidate(JsonPathMatch(
-                    value.element(index).getOrThrow(),
-                    "${candidate.matched.normalizedPath}[${index}]"), candidate.depth + 1))
-                index--
-            }
-            case _ => ()
+    private func openFrame(frame: JsonPathDescendantFrame): Unit {
+        match (expansions) {
+            case Some(stack) => stack.add(frame)
+            case None =>
+                let stack = ArrayList<JsonPathDescendantFrame>()
+                stack.add(frame)
+                expansions = Some(stack)
         }
+    }
+
+    private func nextCandidate(): Option<JsonPathTraversalCandidate> {
+        match (starting) {
+            case Some(candidate) =>
+                starting = None<JsonPathTraversalCandidate>
+                work.visit(candidate.depth)
+                return Some(candidate)
+            case None => ()
+        }
+        match (expansions) {
+            case Some(stack) => expandFrom(stack)
+            case None => None<JsonPathTraversalCandidate>
+        }
+    }
+
+    private func expandFrom(stack: ArrayList<JsonPathDescendantFrame>): Option<JsonPathTraversalCandidate> {
+        while (!stack.isEmpty()) {
+            let frame = stack[stack.size - 1]
+            if (frame.nextChild < frame.childCount) {
+                // Charge before reading or constructing the child, so the
+                // budget rejects an over-wide container on its prefix.
+                work.visit(frame.depth + 1)
+                let index = frame.nextChild
+                frame.nextChild++
+                let matched = if (frame.isObject) {
+                    JsonPathMatch(frame.value.memberValue(index),
+                        appendNormalizedJsonPathName(frame.normalizedPath, frame.value.memberName(index)))
+                } else {
+                    JsonPathMatch(frame.value.element(index).getOrThrow(),
+                        "${frame.normalizedPath}[${index}]")
+                }
+                return Some(JsonPathTraversalCandidate(matched, frame.depth + 1))
+            }
+            stack.remove(at: stack.size - 1)
+        }
+        None<JsonPathTraversalCandidate>
     }
 }
 
@@ -633,6 +698,11 @@ private class JsonPathSelectorCursor {
                 case Name =>
                     advanceSelector()
                     if (candidate.value.kind() == JsonKind.Object) {
+                        // Inside a filter subquery a named lookup is the only
+                        // per-result charge left, so it must consume the visit
+                        // budget before the read. Outer queries keep their
+                        // established budget (the root candidate is the visit).
+                        if (work.subqueryDepth > 0) { work.visit(0) }
                         match (candidate.value.member(selector.name)) {
                             case Some(value) => return Some(JsonPathMatch(value,
                                 appendNormalizedJsonPathName(candidate.normalizedPath, selector.name)))
@@ -642,8 +712,13 @@ private class JsonPathSelectorCursor {
                 case Index =>
                     advanceSelector()
                     if (candidate.value.kind() == JsonKind.Array) {
-                        let index = normalizeJsonPathIndex(selector.index, candidate.value.size())
-                        if (index >= 0 && index < candidate.value.size()) {
+                        let size = candidate.value.size()
+                        let index = normalizeJsonPathIndex(selector.index, size)
+                        if (index >= 0 && index < size) {
+                            // Charged before the element read, so a union of
+                            // repeated indexes inside a subquery cannot scale
+                            // reads for free.
+                            if (work.subqueryDepth > 0) { work.visit(0) }
                             return Some(JsonPathMatch(candidate.value.element(index).getOrThrow(),
                                 "${candidate.normalizedPath}[${index}]"))
                         }
@@ -932,6 +1007,10 @@ private func appendNormalizedJsonPathName(base: String, name: String): String {
     "${base}[${jsonPathSingleQuotedName(name)}]"
 }
 
+// RFC 9535 section 2.7: member names are single-quoted, and control
+// characters U+0000..U+001F cannot appear literally. They are written with the
+// short escapes where one exists and \u00XX otherwise, so the emitted path
+// parses back to the same member name.
 private func jsonPathSingleQuotedName(name: String): String {
     let builder = StringBuilder("'")
     for (rune in name.toRuneArray()) {
@@ -943,11 +1022,38 @@ private func jsonPathSingleQuotedName(name: String): String {
             case r'\n' => builder.append("\\n")
             case r'\r' => builder.append("\\r")
             case r'\t' => builder.append("\\t")
-            case _ => builder.append(rune)
+            case _ =>
+                let code = UInt32(rune)
+                if (code < 0x20u32) {
+                    builder.append("\\u00")
+                    builder.append(jsonPathHexDigit((code >> 4) & 0xFu32))
+                    builder.append(jsonPathHexDigit(code & 0xFu32))
+                } else { builder.append(rune) }
         }
     }
     builder.append("'")
     builder.toString()
+}
+
+private func jsonPathHexDigit(value: UInt32): String {
+    match (value) {
+        case 0u32 => "0"
+        case 1u32 => "1"
+        case 2u32 => "2"
+        case 3u32 => "3"
+        case 4u32 => "4"
+        case 5u32 => "5"
+        case 6u32 => "6"
+        case 7u32 => "7"
+        case 8u32 => "8"
+        case 9u32 => "9"
+        case 10u32 => "a"
+        case 11u32 => "b"
+        case 12u32 => "c"
+        case 13u32 => "d"
+        case 14u32 => "e"
+        case _ => "f"
+    }
 }
 
 func decodeJsonPathQuoted(raw: String): String {

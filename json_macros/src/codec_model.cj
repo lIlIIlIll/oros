@@ -84,12 +84,14 @@ internal class CodecField {
 internal class CodecConstructorParam {
     let name: String
     let typeText: String
+    let named: Bool
     let hasDefault: Bool
     let defaultExpr: String
 
-    init(name: String, typeText: String, hasDefault: Bool, defaultExpr: String) {
+    init(name: String, typeText: String, named: Bool, hasDefault: Bool, defaultExpr: String) {
         this.name = name
         this.typeText = typeText
+        this.named = named
         this.hasDefault = hasDefault
         this.defaultExpr = defaultExpr
     }
@@ -161,6 +163,9 @@ internal class ObjectCodecModel {
     let declaredSuperTypes: ArrayList<String>
     let isClass: Bool
     let staticCompact: Bool
+    // First declared supertype when this is a class: the only entry std.ast
+    // lets the macro resolve as a possible real base class.
+    let inheritedBaseType: Option<String>
     let readPlans = ArrayList<FieldReadPlan>()
     let fastLabels = ArrayList<(FieldReadPlan, String)>()
     let fastLabelBytes = ArrayList<String>()
@@ -191,6 +196,11 @@ internal class ObjectCodecModel {
         this.declaredSuperTypes = declaredSuperTypes
         this.isClass = isClass
         this.staticCompact = staticCompact
+        inheritedBaseType = if (isClass && !declaredSuperTypes.isEmpty()) {
+            Some(declaredSuperTypes[0])
+        } else {
+            None<String>
+        }
         for (field in fields) {
             let readPlan = FieldReadPlan(field)
             readPlans.add(readPlan)

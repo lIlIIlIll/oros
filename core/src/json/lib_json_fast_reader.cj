@@ -163,6 +163,36 @@ public class JsonFastReader <: GeneratedSupportV1Reader & GeneratedReadStateV1Ow
         index = position
     }
 
+    func captureReplay(maxBytes: Int64, arrayComma: Bool): GeneratedReplayValueV1 {
+        let cursor = InputCursor(data, config: config, preflight: false, start: index)
+        if (maxBytes > 0) { let _ = cursor.setCaptureBudget(Some(JsonCaptureBudget(index, maxBytes))) }
+        let direct = JsonDirectReader(cursor, config)
+        try {
+            cursor.skipJsonWhitespace()
+            if (arrayComma) { cursor.expectJsonByte(b','); cursor.skipJsonWhitespace() }
+            cursor.beginValueBudget(config.maxBufferedValueBytes)
+            direct.readReplayValue(0)
+        }
+        catch (failure: JsonException) {
+            let prefix = generatedState.currentPath()
+            if (prefix.isEmpty()) { throw failure }
+            throw JsonException(failure.message, failure, code: failure.code,
+                path: prefix + failure.path, location: failure.location)
+        }
+        finally { index = cursor.position() }
+    }
+
+    func readBoundedText(limit: Int64, nameFirst!: Option<Bool> = None<Bool>): String {
+        let cursor = InputCursor(data, config: config, preflight: false, start: index)
+        try {
+            cursor.skipJsonWhitespace()
+            if (let Some(false) <- nameFirst) { cursor.expectJsonByte(b','); cursor.skipJsonWhitespace() }
+            let text = cursor.readJsonString(valueTextLimit: limit)
+            if (nameFirst.isSome()) { cursor.skipJsonWhitespace(); cursor.expectJsonByte(b':') }
+            text
+        } finally { index = cursor.position() }
+    }
+
     func tryReadNativeInt64ArrayList(): Option<ArrayList<Int64>> {
         let original = index
         skipSpaces()
@@ -2983,6 +3013,7 @@ public class JsonFastReader <: GeneratedSupportV1Reader & GeneratedReadStateV1Ow
         throw JsonException(
             "${message} at byte ${offset}",
             code: "parse_error",
+            path: generatedState.currentPath(),
             location: Some(JsonLocation(offset, jsonLineFromUtf8Bytes(data, offset),
                 jsonColumnFromUtf8Bytes(data, offset)))
         )

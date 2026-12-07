@@ -3,7 +3,6 @@
 package oros_json_algorithms
 
 import std.collection.*
-import std.convert.Parsable
 
 private func jsonSchemaAsciiNumber(value: String, start: Int64, length: Int64): Option<Int64> {
     if (start < 0 || start + length > value.size) { return None<Int64> }
@@ -203,11 +202,11 @@ private func jsonSchemaIsIpv4(value: String): Bool {
     let parts = splitJsonSchemaAscii(value, b'.')
     if (parts.size != 4) { return false }
     for (part in parts) {
-        if (part.isEmpty() || (part.size > 1 && part.startsWith("0"))) { return false }
-        try {
-            let number = Int64.parse(part)
-            if (number < 0 || number > 255) { return false }
-        } catch (_: Exception) { return false }
+        if (part.isEmpty() || part.size > 3 || (part.size > 1 && part.startsWith("0"))) { return false }
+        match (jsonSchemaAsciiNumber(part, 0, part.size)) {
+            case Some(number) => if (number > 255) { return false }
+            case None => return false
+        }
     }
     true
 }
@@ -218,7 +217,9 @@ private func jsonSchemaIsIpv6(value: String): Bool {
     if (compression.isSome() && value[compression.getOrThrow() + 2..value.size].contains("::")) { return false }
     let left = if (compression.isSome()) { value[0..compression.getOrThrow()] } else { value }
     let right = if (compression.isSome()) { value[compression.getOrThrow() + 2..value.size] } else { "" }
-    let leftCount = jsonSchemaIpv6Units(left, right.isEmpty())
+    // A dotted quad represents the low-order 32 bits; it cannot precede
+    // compression, even when no explicit units follow the double colon.
+    let leftCount = jsonSchemaIpv6Units(left, compression.isNone())
     if (leftCount < 0) { return false }
     let rightCount = if (compression.isSome()) { jsonSchemaIpv6Units(right, true) } else { 0 }
     if (rightCount < 0) { return false }

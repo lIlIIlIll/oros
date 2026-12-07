@@ -39,6 +39,12 @@ class JsonDirectReader <: JsonReader & GeneratedReadStateV1Owner {
     private var valuePrefixReady: Bool = false
     private var valuePrefixPathPushed: Bool = false
 
+    init(cursor: InputCursor, config: JsonReadOptions) {
+        source = cursor
+        this.config = config
+        generatedState = GeneratedReadStateV1(config)
+    }
+
     public init(text: String, config!: JsonReadOptions = JsonReadOptions.defaults, valueDocument!: Bool = false) {
         source = InputCursor(text, config: config, valueDocument: valueDocument)
         this.config = config
@@ -100,7 +106,7 @@ class JsonDirectReader <: JsonReader & GeneratedReadStateV1Owner {
     public func readNode(): JsonNode { readBoundedValue(0) }
 
     public func readReplayValue(maxBytes: Int64): GeneratedReplayValueV1 {
-        JsonNodeReplayValue(readBoundedValue(maxBytes), config)
+        JsonNodeReplayValue(readBoundedNode(maxBytes, preserveNegativeZero: true), config)
     }
 
     // Materializes exactly one value while enforcing the byte budget against
@@ -109,23 +115,19 @@ class JsonDirectReader <: JsonReader & GeneratedReadStateV1Owner {
     // discriminator-based decoding, where the subtype is unknown until part
     // of the object has been read.
     public func readBoundedValue(maxBytes: Int64): JsonNode {
+        readBoundedNode(maxBytes)
+    }
+
+    private func readBoundedNode(maxBytes: Int64, preserveNegativeZero!: Bool = false): JsonNode {
         if (maxBytes < 0) { throw IllegalArgumentException("maxBytes must not be negative") }
-        let start = source.position()
-        readBoundedValueFrom(start, maxBytes)
+        if (maxBytes == 0) { return readNodeValue(preserveNegativeZero) }
+        let previous = source.setCaptureBudget(Some(JsonCaptureBudget(source.position(), maxBytes)))
+        try { readNodeValue(preserveNegativeZero) }
+        finally { let _ = source.setCaptureBudget(previous) }
     }
 
-    private func ensureValueBudget(start: Int64, maxBytes: Int64): Unit {
-        if (maxBytes > 0 && source.position() - start > maxBytes) {
-            throw JsonException(
-                "Polymorphic JSON object exceeds ${maxBytes} bytes",
-                code: "buffered_value_too_large"
-            )
-        }
-    }
-
-    private func readBoundedValueFrom(start: Int64, maxBytes: Int64): JsonNode {
+    private func readNodeValue(preserveNegativeZero: Bool): JsonNode {
         let pathPushed = beforeValue()
-        ensureValueBudget(start, maxBytes)
         if (!source.hasMore()) { fail("Unexpected end of input") }
         valuePrefixReady = true
         valuePrefixPathPushed = pathPushed
@@ -138,8 +140,7 @@ class JsonDirectReader <: JsonReader & GeneratedReadStateV1Owner {
                 let items = ArrayList<JsonNode>()
                 startArray()
                 while (hasArrayItem()) {
-                    items.add(readBoundedValueFrom(start, maxBytes))
-                    ensureValueBudget(start, maxBytes)
+                    items.add(readNodeValue(preserveNegativeZero))
                 }
                 endArray()
                 JsonArray(items)
@@ -148,17 +149,15 @@ class JsonDirectReader <: JsonReader & GeneratedReadStateV1Owner {
                 startObject()
                 while (hasObjectField()) {
                     let name = readName()
-                    fields.put(name, readBoundedValueFrom(start, maxBytes))
-                    ensureValueBudget(start, maxBytes)
+                    fields.put(name, readNodeValue(preserveNegativeZero))
                 }
                 endObject()
                 fields
             case current == b'-' || (current >= b'0' && current <= b'9') =>
-                let number = readScannedNumber(Int64.Max)
+                let number = readScannedNumber(Int64.Max, preserveNegativeZero: preserveNegativeZero)
                 if (number.literal.isEmpty()) { JsonIntValue(number.integer) } else { parsedWideNode(number.literal) }
             case _ => fail("Unexpected token")
         }
-        ensureValueBudget(start, maxBytes)
         value
     }
 
@@ -238,8 +237,12 @@ class JsonDirectReader <: JsonReader & GeneratedReadStateV1Owner {
     }
 
     public func readName(): String {
+        readValueName(Int64.Max)
+    }
+
+    func readValueName(textLimit: Int64): String {
         beforeName()
-        let name = parseString()
+        let name = source.readJsonString(valueTextLimit: textLimit)
         rejectNameIfConfigured(name)
         afterName()
         let context = contexts[contexts.size - 1]
@@ -373,8 +376,12 @@ class JsonDirectReader <: JsonReader & GeneratedReadStateV1Owner {
     }
 
     public func readString(): String {
+        readValueString(Int64.Max)
+    }
+
+    func readValueString(textLimit: Int64): String {
         let pathPushed = beforeValue()
-        try { parseString() }
+        try { source.readJsonString(valueTextLimit: textLimit) }
         catch (error: JsonException) { throw errorWithCurrentPath(error) }
         finally { generatedState.completeAutoValue(pathPushed) }
     }
@@ -419,9 +426,9 @@ class JsonDirectReader <: JsonReader & GeneratedReadStateV1Owner {
         finally { generatedState.completeAutoValue(pathPushed) }
     }
 
-    func readScannedNumber(maxBytes: Int64): ScannedNumber {
+    func readScannedNumber(maxBytes: Int64, preserveNegativeZero!: Bool = false): ScannedNumber {
         let pathPushed = beforeValue()
-        try { source.scanNumber(maxBytes: maxBytes) }
+        try { source.scanNumber(maxBytes: maxBytes, preserveNegativeZero: preserveNegativeZero) }
         catch (error: JsonException) { throw errorWithCurrentPath(error) }
         finally { generatedState.completeAutoValue(pathPushed) }
     }
@@ -618,7 +625,7 @@ class JsonDirectReader <: JsonReader & GeneratedReadStateV1Owner {
     }
 
     private func parseInt64Literal(): Int64 {
-        if (!source.isValueBudgetActive()) {
+        if (!source.hasByteBudget()) {
             if (!streaming) { return source.parseInt64LiteralFast() }
             skipSpaces()
             if (let Some(value) <- source.tryParseInt64Window()) { return value }
@@ -665,7 +672,7 @@ class JsonDirectReader <: JsonReader & GeneratedReadStateV1Owner {
     }
 
     private func parseUInt64Literal(): UInt64 {
-        if (!streaming && !source.isValueBudgetActive()) { return source.parseUInt64LiteralFast() }
+        if (!streaming && !source.hasByteBudget()) { return source.parseUInt64LiteralFast() }
         skipSpaces()
         if (!source.hasMore() || source.peek() == b'-') {
             fail("Expected unsigned integer")
@@ -714,7 +721,7 @@ class JsonDirectReader <: JsonReader & GeneratedReadStateV1Owner {
     private func scanRawString(): Unit { source.skipJsonString() }
 
     private func parseNameId(candidates: Array<String>): Int64 {
-        if (!streaming && candidates.size <= 63 && allCandidateNamesAscii(candidates)) {
+        if (!streaming && !source.hasByteBudget() && candidates.size <= 63 && allCandidateNamesAscii(candidates)) {
             return source.parseNameIdFast(candidates)
         }
         let name = parseString()
@@ -784,7 +791,7 @@ class JsonDirectReader <: JsonReader & GeneratedReadStateV1Owner {
     }
 
     private func expectByte(value: Byte): Unit {
-        if (!streaming && !source.isValueBudgetActive() && !source.valueProfile()) {
+        if (!streaming && !source.hasByteBudget() && !source.valueProfile()) {
             source.expectByteFast(value)
             return
         }

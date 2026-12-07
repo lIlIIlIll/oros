@@ -81,8 +81,14 @@ public enum Value {
     public func toDecimalExact(limits!: Limits = Limits()): Decimal {
         match (this) {
             case Integer(value) =>
-                requireNumericDigits(integerDigits(value), 0, limits)
-                Decimal(value)
+                var coefficient = value
+                var scale: Int32 = 0
+                while (coefficient != 0 && coefficient % 10 == 0) {
+                    coefficient /= 10
+                    scale--
+                }
+                requireNumericDigits(integerDigits(coefficient), 0, limits)
+                if (scale == 0) { Decimal(value) } else { Decimal(BigInt(coefficient), scale) }
             case Number(value) => value.toDecimalExact(limits: limits)
             case _ => throw TypeError("expected a number")
         }

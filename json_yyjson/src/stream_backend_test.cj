@@ -20,6 +20,13 @@ private class YyjsonBackendTestOutput <: Writer {
     func toString(): String { String.fromUtf8(toBytes()) }
 }
 
+private class YyjsonViewNullNode <: JsonNode {
+    public func kind(): JsonKind { JsonKind.Null }
+    public func size(): Int64 { 0 }
+    public func toString(): String { "null" }
+    public func toPrettyString(indent: String): String { toString() }
+}
+
 private class YyjsonTargetFloat16Codec <: JsonCodec<Float16> {
     public func write(value: Float16, writer: JsonWriter): Unit { writer.writeFloat64(Float64(value)) }
     public func read(reader: JsonReader): Float16 { JsonCodecs.float16.read(reader) }
@@ -39,6 +46,30 @@ private class YyjsonTargetFloatByteStream <: Reader {
         buffer[0] = bytes[offset]
         offset++
         1
+    }
+}
+
+private class FilteredSpanCodec <: JsonCodec<Int64> {
+    FilteredSpanCodec(let limit: Int64) {}
+
+    public func read(reader: JsonReader): Int64 {
+        let root = GeneratedSupportV1.captureValue(reader, 128)
+        try {
+            let filtered = root.openObjectReaderExcluding("kind")
+            filtered.startObject()
+            let _ = filtered.readName()
+            let nested = GeneratedSupportV1.captureValue(filtered, limit)
+            let value = try { nested.materialize()["x"].asInt64() } finally { nested.close() }
+            filtered.endObject()
+            GeneratedSupportV1.finishReader(filtered)
+            value
+        } finally { root.close() }
+    }
+
+    public func write(value: Int64, writer: JsonWriter): Unit {
+        GeneratedSupportV1.writeValue(
+            JsonObject().put("kind", JsonNode.string("cat")).put("v", JsonObject().put("x", JsonNode.int64(value))),
+            writer)
     }
 }
 
@@ -177,6 +208,67 @@ class YyjsonStreamBackendTest {
         let typeError = @AssertThrows[JsonException](json.fromJson(
             YJsonByteArrayInputStream("1.25"), codec: JsonCodecs.int64))
         @Expect(typeError.code, "parse_error")
+    }
+
+    @TestCase
+    func backendDepthCountsContainersRatherThanScalarChildren(): Unit {
+        let backend = YyjsonBackends.yyjson
+        let document = backend.parseDocument("[7]", options: JsonReadOptions(maxDepth: 1))
+        try { @Expect(document.root().element(0).getOrThrow().asInt64(), 7) }
+        finally { document.close() }
+        @Expect(@AssertThrows[JsonException](
+            backend.parseDocument("[[]]", options: JsonReadOptions(maxDepth: 1))).code, "max_depth")
+        let output = YyjsonBackendTestOutput()
+        let limit = JsonWriteOptions(maxDepth: 1)
+        @Expect(@AssertThrows[JsonException](
+            backend.writeJson(JsonNode.parse("[[]]"), output, options: limit)).code, "max_depth")
+        @Expect(output.toBytes().size, 0)
+        backend.writeJson(JsonNode.parse("[7]"), output, options: limit)
+        @Expect(output.toString(), "[7]")
+    }
+
+    @TestCase
+    func nativeViewWriteRejectsOnlyAncestorCycles(): Unit {
+        let backend = YyjsonBackends.yyjson
+        let output = YyjsonBackendTestOutput()
+        let cycle = JsonArray()
+        let next = JsonObject().put("next", cycle)
+        cycle.add(next)
+        @Expect(@AssertThrows[JsonException](backend.writeJson(cycle, output)).code, "cyclic_json_node")
+        @Expect(output.toBytes().size, 0)
+        let shared = JsonArray().add(JsonNode.int64(7))
+        let repeated = JsonArray().add(shared).add(shared)
+        backend.writeJson(repeated, output)
+        @Expect(output.toString(), "[[7],[7]]")
+    }
+
+    @TestCase
+    func nativeViewWriteKeepsCallerDefinedNodeImplementations(): Unit {
+        let backend = YyjsonBackends.yyjson
+        let external = YyjsonViewNullNode()
+        let output = YyjsonBackendTestOutput()
+        backend.writeJson(JsonArray().add(external), output)
+        @Expect(output.toString(), "[null]")
+    }
+
+    @TestCase
+    func filteredReplayUsesTheNestedOriginalByteSpan(): Unit {
+        let backend = YyjsonBackends.yyjson
+        let text = "{\"kind\":\"cat\",\"v\":{\"x\" : 7}}"
+        @Expect(backend.fromJson(YJsonByteArrayInputStream(text), codec: FilteredSpanCodec(9)), 7)
+        @Expect(@AssertThrows[JsonException](
+            backend.fromJson(YJsonByteArrayInputStream(text), codec: FilteredSpanCodec(8))).code,
+            "buffered_value_too_large")
+    }
+
+    @TestCase
+    func filteredReplayUsesTheLastWinningSourceSpan(): Unit {
+        let backend = YyjsonBackends.yyjson
+        let text = "{\"kind\":\"cat\",\"v\":{\"x\":11},\"\\u0076\":{\"x\" : 7}}"
+        let options = JsonReadOptions(duplicateKeyPolicy: JsonDuplicateKeyPolicy.LastWins)
+        @Expect(backend.fromJson(YJsonByteArrayInputStream(text), codec: FilteredSpanCodec(9), options: options), 7)
+        @Expect(@AssertThrows[JsonException](backend.fromJson(YJsonByteArrayInputStream(text),
+            codec: FilteredSpanCodec(8), options: options)).code, "buffered_value_too_large")
     }
 
     @TestCase

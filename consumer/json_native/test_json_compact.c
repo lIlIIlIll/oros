@@ -159,9 +159,132 @@ static void test_stats_abi_layout(void) {
     free(json);
 }
 
+static void test_span_tape(void) {
+    char json[560];
+    int length = snprintf(json, sizeof(json),
+        "%256s{ \"a\": [ 1,%256s{ \"x\": true } ], \"b\": 3 } \t", "", "");
+    assert(length == 550);
+    const uint8_t yjt1[] = {
+        'Y', 'J', 'T', '1',
+        OL_COMPACT_OBJECT, 2, 0, 0, 0,
+        1, 0, 0, 0, 'a', OL_COMPACT_ARRAY, 2, 0, 0, 0,
+        OL_COMPACT_INT, 1, 0, 0, 0, 0, 0, 0, 0,
+        OL_COMPACT_OBJECT, 1, 0, 0, 0, 1, 0, 0, 0, 'x', OL_COMPACT_BOOL, 1,
+        1, 0, 0, 0, 'b', OL_COMPACT_INT, 3, 0, 0, 0, 0, 0, 0, 0
+    };
+    const uint8_t yjt3_header[] = {
+        'Y', 'J', 'T', '3', 6, 0, 0, 0,
+        0x00, 1, 0, 0, 0x24, 1, 0, 0, /* root object */
+        0x07, 1, 0, 0, 0x13, 1, 0, 0, /* field array */
+        0x09, 1, 0, 0, 1,    0, 0, 0, /* array integer */
+        0x0b, 2, 0, 0, 13,   0, 0, 0, /* array object */
+        0x12, 2, 0, 0, 4,    0, 0, 0, /* nested field */
+        0x21, 2, 0, 0, 1,    0, 0, 0  /* root scalar field */
+    };
+    for (uint32_t mode = 0; mode <= 1; mode++) {
+        uint32_t flags = mode == 0 ? 0 : OL_COMPACT_MATERIALIZE_SOURCE;
+        uint32_t root;
+        uint64_t plain = parse(json, flags, &root);
+        uint64_t opt_in = parse(json, flags | OL_COMPACT_SPAN_TAPE, &root);
+        uint64_t handle = UINT64_MAX, size = UINT64_MAX;
+        assert(ol_compact_export_span_tape_alloc(plain, &handle, &size) ==
+               OL_COMPACT_TYPE_ERROR);
+        assert(handle == UINT64_MAX && size == UINT64_MAX);
+        assert(ol_compact_export_span_tape_alloc(0, &handle, &size) == OL_COMPACT_CLOSED);
+        assert(ol_compact_export_span_tape_alloc(opt_in, NULL, &size) == OL_COMPACT_CLOSED);
+
+        const uint64_t docs[] = {plain, opt_in};
+        uint64_t stats[2][12];
+        for (size_t i = 0; i < 2; i++) {
+            uint8_t bytes[sizeof(yjt1)];
+            assert(ol_compact_export_tape_alloc(docs[i], &handle, &size) == OL_COMPACT_OK);
+            assert(size == sizeof(bytes));
+            assert(ol_compact_copy_owned_buffer(handle, bytes, sizeof(bytes)) == OL_COMPACT_OK);
+            assert(memcmp(bytes, yjt1, sizeof(bytes)) == 0);
+            ol_compact_free_owned_buffer(handle);
+            assert(ol_compact_stats(docs[i], stats[i], 12) == OL_COMPACT_OK);
+            assert(stats[i][5] == 0); /* all scratch freed or promoted */
+        }
+        if (mode == 0) {
+            assert(stats[0][1] == (uint64_t)length + 4 * 16 + 3 * 17 + 2 * 4);
+            assert(stats[0][2] == (uint64_t)length + 16 * (16 + 17 + 4));
+        }
+        assert(stats[1][1] == stats[0][1] + 8 * (3 + 3)); /* node and field spans */
+        assert(stats[1][2] == stats[0][2] + 8 * (16 + 16)); /* sidecar capacities */
+        assert(stats[1][6] == stats[0][6] + 8 * 16); /* local field-span capacity */
+        ol_compact_free(plain);
+
+        uint8_t bytes[sizeof(yjt3_header) + sizeof(yjt1) - 4];
+        assert(ol_compact_export_span_tape_alloc(opt_in, &handle, &size) == OL_COMPACT_OK);
+        ol_compact_free(opt_in);
+        assert(size == sizeof(bytes));
+        assert(ol_compact_copy_owned_buffer(handle, bytes, sizeof(bytes) - 1) ==
+               OL_COMPACT_BOUNDS_ERROR);
+        assert(ol_compact_copy_owned_buffer(handle, bytes, sizeof(bytes)) == OL_COMPACT_OK);
+        assert(memcmp(bytes, yjt3_header, sizeof(yjt3_header)) == 0);
+        assert(memcmp(bytes + sizeof(yjt3_header), yjt1 + 4, sizeof(yjt1) - 4) == 0);
+        ol_compact_free_owned_buffer(handle);
+    }
+}
+
+static void test_span_parse_failures(void) {
+    const char malformed[] = "{\"a\":1,";
+    const char duplicate[] = "{\"a\":{\"x\":1},\"\\u0061\":2}";
+    const char trailing[] = "{\"a\":1}!";
+    expect_rejected((const uint8_t *)malformed, sizeof(malformed) - 1,
+                    OL_COMPACT_SPAN_TAPE, OL_COMPACT_PARSE_ERROR);
+    expect_rejected((const uint8_t *)duplicate, sizeof(duplicate) - 1,
+                    OL_COMPACT_SPAN_TAPE | OL_COMPACT_REJECT_DUPLICATES,
+                    OL_COMPACT_DUPLICATE_KEY);
+    expect_rejected((const uint8_t *)trailing, sizeof(trailing) - 1,
+                    OL_COMPACT_SPAN_TAPE, OL_COMPACT_PARSE_ERROR);
+}
+
+static void test_span_source_limit(void) {
+    /* The opted-in ceiling must reject at entry. The unflagged, borrowed
+       comparison rejects the invalid first token without inspecting more. */
+    const uint8_t input = '!';
+    const int64_t too_large = (int64_t)UINT32_MAX + 1;
+    uint64_t handle = UINT64_MAX;
+    uint32_t root = UINT32_MAX, error = OL_COMPACT_OK;
+    int64_t offset = -1;
+    assert(ol_compact_parse(&input, too_large, OL_COMPACT_SPAN_TAPE, 256,
+               &handle, &root, &error, &offset) == OL_COMPACT_DOCUMENT_TOO_LARGE);
+    assert(handle == 0 && root == 0);
+    assert(error == OL_COMPACT_DOCUMENT_TOO_LARGE && offset == UINT32_MAX);
+
+    const struct {
+        uint32_t flags;
+        int64_t length, max_bytes, max_string_bytes, offset;
+        uint32_t expected;
+    } cases[] = {
+        {OL_COMPACT_SPAN_TAPE, too_large, 0, 0, UINT32_MAX, OL_COMPACT_DOCUMENT_TOO_LARGE},
+        {OL_COMPACT_SPAN_TAPE, too_large, 0, 1, UINT32_MAX, OL_COMPACT_DOCUMENT_TOO_LARGE},
+        {OL_COMPACT_SPAN_TAPE, too_large, 12, 0, 12, OL_COMPACT_DOCUMENT_TOO_LARGE},
+        {OL_COMPACT_SPAN_TAPE, too_large, 0, -1, 0, OL_COMPACT_PARSE_ERROR},
+        {OL_COMPACT_SPAN_TAPE, UINT32_MAX, 0, 0, 0, OL_COMPACT_PARSE_ERROR},
+        {0, too_large, 0, 0, 0, OL_COMPACT_PARSE_ERROR}
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        handle = UINT64_MAX;
+        root = UINT32_MAX;
+        error = OL_COMPACT_OK;
+        offset = -1;
+        assert(ol_compact_parse_with_limits(&input, cases[i].length,
+                   cases[i].flags | OL_COMPACT_MATERIALIZE_SOURCE, 256,
+                   cases[i].max_bytes, cases[i].max_string_bytes, 0,
+                   &handle, &root, &error, &offset) == (int32_t)cases[i].expected);
+        assert(handle == 0 && root == 0);
+        assert(error == cases[i].expected && offset == cases[i].offset);
+    }
+}
+
 int main(void) {
     test_negative_zero_text_and_tape();
     test_stats_abi_layout();
+    test_span_tape();
+    test_span_parse_failures();
+    test_span_source_limit();
     uint32_t root;
     uint64_t handle = parse(
         "{\"a\":1,\"b\":[true,null,\"x\",-9223372036854775808,1.5],"

@@ -26,6 +26,22 @@ class Named {
     public init(label: String) { this.label = label }
 }
 
+@DeriveValue
+class Primary {
+    public Primary(public let amount!: Int64) {}
+}
+
+@DeriveValue[Field<String>("wire-name", { v => v.asText() }, { v => Value.Text(v) })]
+class AdaptedPrimary {
+    public AdaptedPrimary(public let label: String) {}
+}
+
+@DeriveValue
+class Mixed {
+    public Mixed(count!: Int64, public let label!: String) { this.count = count }
+    public let count: Int64
+}
+
 private func literal(text: String): Value { Value.Number(ExactNumber(text)) }
 
 private func require(ok: Bool, detail: String): Unit {
@@ -88,5 +104,27 @@ main(): Unit {
     try { let _ = named.fromValue(Value.Record(namedFields)) } catch (_: TypeError) { presentNull = true }
     require(presentNull && named.toValue(Named("x")).asObject().get("wire-name").getOrThrow().asText() == "x",
         "explicit wire strategy handles presence and encode symmetrically")
+    let primary = PrimaryValueMapping()
+    let adapted = AdaptedPrimaryValueMapping()
+    let primaryFields = Map()
+    primaryFields.put("amount", Value.Integer(42))
+    require(primary.fromValue(Value.Record(primaryFields)).amount == 42 &&
+        primary.toValue(Primary(amount: 43)).asObject().get("amount").getOrThrow().asInteger() == 43,
+        "a named public primary-constructor field participates in both directions")
+    let adaptedFields = Map()
+    adaptedFields.put("wire-name", Value.Text("read"))
+    require(adapted.fromValue(Value.Record(adaptedFields)).label == "read" &&
+        adapted.toValue(AdaptedPrimary("write")).asObject().get("wire-name").getOrThrow().asText() == "write",
+        "a primary-constructor field honors its explicit adapter")
+    let mixedMapping = MixedValueMapping()
+    let mixedFields = Map()
+    mixedFields.put("count", Value.Integer(17))
+    mixedFields.put("label", Value.Text("decoded"))
+    let mixed = mixedMapping.fromValue(Value.Record(mixedFields))
+    let mixedEncoded = mixedMapping.toValue(Mixed(count: 23, label: "encoded")).asObject()
+    require(mixed.count == 17 && mixed.label == "decoded" &&
+        mixedEncoded.get("count").getOrThrow().asInteger() == 23 &&
+        mixedEncoded.get("label").getOrThrow().asText() == "encoded",
+        "named constructor and member parameters both receive their labels")
     println("PASS value-deriving")
 }

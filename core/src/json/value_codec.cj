@@ -28,8 +28,14 @@ public class ValueCodec <: JsonCodec<Value> {
                 case JsonKind.Null => reader.readNull(); completed = Value.Null
                 case JsonKind.Boolean => completed = Value.Boolean(reader.readBool())
                 case JsonKind.String =>
-                    let text = reader.readString()
-                    budget.requireTextRoom(0, text.size)
+                    let text = match (reader) {
+                        case source: JsonDirectReader => source.readValueString(limits.maxTextBytes)
+                        case source: FastSemanticReaderAdapter => source.readValueString(limits.maxTextBytes)
+                        case _ =>
+                            let text = reader.readString()
+                            budget.requireTextRoom(0, text.size)
+                            text
+                    }
                     completed = Value.Text(text)
                 case JsonKind.Number =>
                     completed = match (reader) {
@@ -89,8 +95,14 @@ private class ValueFrame {
     func prepare(reader: JsonReader, budget: JsonBudget): Bool {
         if (fields.isSome()) {
             if (!reader.hasObjectField()) { return false }
-            name = reader.readName()
-            budget.requireTextRoom(0, name.size)
+            name = match (reader) {
+                case source: JsonDirectReader => source.readValueName(budget.maxTextBytes)
+                case source: FastSemanticReaderAdapter => source.readValueName(budget.maxTextBytes)
+                case _ =>
+                    let key = reader.readName()
+                    budget.requireTextRoom(0, key.size)
+                    key
+            }
         } else {
             let hasItem = match (reader) {
                 case direct: JsonDirectReader => direct.hasValueArrayItem()

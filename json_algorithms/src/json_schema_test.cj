@@ -18,6 +18,56 @@ func yJsonSchemaValid(schemaText: String, instanceText: String): Bool {
     yJsonSchemaErrors(schemaText, instanceText).isEmpty()
 }
 
+// A retained view after its backing document closes.
+private class ClosedViewProbe <: JsonValueView {
+    let failure = JsonException("backing document is closed", code: "resource_closed")
+    public func kind(): JsonKind { throw failure }
+    public func size(): Int64 { throw failure }
+    public func element(index: Int64): Option<JsonValueView> { throw failure }
+    public func member(name: String): Option<JsonValueView> { throw failure }
+    public func memberName(index: Int64): String { throw failure }
+    public func memberValue(index: Int64): JsonValueView { throw failure }
+    public func asBool(): Bool { throw failure }
+    public func asString(): String { throw failure }
+    public func asInt64(): Int64 { throw failure }
+    public func asUInt64(): UInt64 { throw failure }
+    public func asFloat64(): Float64 { throw failure }
+    public func asNumberText(): String { throw failure }
+    public func materialize(): JsonNode { throw failure }
+    public func materialize(maxNodes: Int64): JsonNode { throw failure }
+}
+
+private class NumberReadProbe {
+    var numberTextReads: Int64 = 0
+}
+
+private class LongNumberProbeView <: JsonValueView {
+    private let text: String
+    private let probe: NumberReadProbe
+    init(literal: String, probe!: NumberReadProbe = NumberReadProbe()) {
+        this.text = literal
+        this.probe = probe
+    }
+    public func kind(): JsonKind { JsonKind.Number }
+    public func size(): Int64 { 0 }
+    public func element(index: Int64): Option<JsonValueView> { None<JsonValueView> }
+    public func member(name: String): Option<JsonValueView> { None<JsonValueView> }
+    public func memberName(index: Int64): String { "" }
+    public func memberValue(index: Int64): JsonValueView { JsonNode.nullValue }
+    public func asBool(): Bool { false }
+    public func asString(): String { "" }
+    public func asInt64(): Int64 { throw JsonException("Expected an exact Int64 value", code: "number_out_of_range") }
+    public func asUInt64(): UInt64 { throw JsonException("Expected an exact UInt64 value", code: "number_out_of_range") }
+    public func asFloat64(): Float64 { throw JsonException("Expected an exact Float64 value", code: "number_out_of_range") }
+    public func asNumberText(): String {
+        probe.numberTextReads++
+        text
+    }
+    prop reads: NumberReadProbe { get() { probe } }
+    public func materialize(): JsonNode { JsonNode.number(text) }
+    public func materialize(maxNodes: Int64): JsonNode { materialize() }
+}
+
 private class EvenLengthSchemaFormat <: JsonSchemaFormat {
     public func validate(value: String): Bool { value.toRuneArray().size % 2 == 0 }
 }
@@ -331,5 +381,160 @@ class YJsonSchemaTest {
         // 同一 validator 继续给出独立、正确的结果
         @Expect(validator.isValid(valid))
         @Expect(!validator.validate(invalid).isEmpty())
+    }
+
+    @TestCase
+    func pureRefusesRequiredFormatVocabularyWithoutTheFullInventory(): Unit {
+        let registry = JsonSchemaRegistry()
+        let meta = "https://example.test/required-formats"
+        registry.register(meta, """
+            {"$vocabulary":{"https://json-schema.org/draft/2020-12/vocab/format-assertion":true}}
+        """)
+        registry.register("https://example.test/asserting-ipv4",
+            "{\"$schema\":\"${meta}\",\"format\":\"ipv4\"}")
+        let config = JsonSchemaConfig(resolver: Some<UriResolver>(registry))
+        // Having the only format named by the schema is insufficient. Even
+        // a schema naming no formats still requires the entire vocabulary.
+        for (text in [
+            "{\"$schema\":\"${meta}\",\"format\":\"ipv4\"}",
+            "{\"$schema\":\"${meta}\"}",
+            "{\"$ref\":\"https://example.test/asserting-ipv4\"}"
+        ]) {
+            let refused = @AssertThrows[JsonException](JsonSchema.parse(text, config: config))
+            @Expect(refused.code, "unsupported_schema_vocabulary")
+            @Expect(refused.message.contains("idn-email"))
+        }
+    }
+
+    @TestCase
+    func pureRefusesRequiredFormatVocabularyFromBundledMetaschema(): Unit {
+        for (suffix in ["", "#"]) {
+            let refused = @AssertThrows[JsonException](JsonSchema.parse("""
+                {"$id":"https://example.test/bundle/root","$ref":"https://example.test/bundle/strict",
+                 "$defs":{
+                   "strict":{"$id":"strict${suffix}","$schema":"https://example.test/bundle/meta","format":"ipv4"},
+                   "meta":{"$id":"meta${suffix}","$vocabulary":{
+                     "https://json-schema.org/draft/2020-12/vocab/format-assertion":true}}
+                 }}
+                """))
+            @Expect(refused.code, "unsupported_schema_vocabulary")
+        }
+    }
+
+    @TestCase
+    func ipv6DottedQuadOccupiesTheLowOrder32Bits(): Unit {
+        let schema = JsonSchema.parse("{\"format\":\"ipv6\"}",
+            config: JsonSchemaConfig(formatMode: JsonSchemaFormatMode.Assertion))
+        for (value in ["::192.0.2.1", "2001:db8::192.0.2.1", "1:2:3:4:5:6:192.0.2.1"]) {
+            @Expect(schema.isValid(JsonNode.string(value)))
+        }
+        for (value in ["192.0.2.1::", "2001:db8:192.0.2.1::", "::192.0.2.1:1", "::+192.0.2.1"]) {
+            @Expect(!schema.isValid(JsonNode.string(value)))
+        }
+    }
+
+    @TestCase
+    func pureProcessesAnOptionalUnsupportedVocabularyWithoutAsserting(): Unit {
+        let registry = JsonSchemaRegistry()
+        registry.register("https://example.test/optional-formats", """
+            {"$vocabulary":{"https://json-schema.org/draft/2020-12/vocab/format-assertion":false}}
+        """)
+        let schema = JsonSchema.parse("""
+            {"$schema":"https://example.test/optional-formats","format":"ipv4"}
+        """, config: JsonSchemaConfig(resolver: Some<UriResolver>(registry)))
+        @Expect(schema.isValid(JsonNode.string("127.0.0.1")))
+        @Expect(schema.isValid(JsonNode.string("not-an-ipv4")))
+    }
+
+    @TestCase
+    func schemaComparisonSharesPathDepthAndChargesKeyLookups(): Unit {
+        // Comparison depth continues from the validation path already walked.
+        let nested = JsonSchema.parse("{\"properties\":{\"x\":{\"const\":{\"y\":0}}}}",
+            config: JsonSchemaConfig(limits: JsonSchemaLimits(maxDepth: 1)))
+        @Expect(@AssertThrows[JsonException](nested.validate(
+            JsonNode.parse("{\"x\":{\"y\":0}}"))).code, "max_depth")
+
+        // An N-member object comparison charges per key lookup, not once.
+        let wide = StringBuilder()
+        for (index in 0..60) {
+            if (index > 0) { wide.append(",") }
+            wide.append("\"k${index}\":${index}")
+        }
+        let objectText = "{" + wide.toString() + "}"
+        let schema = JsonSchema.parse("{\"const\":" + objectText + "}",
+            config: JsonSchemaConfig(limits: JsonSchemaLimits(maxEvaluations: 70)))
+        @Expect(@AssertThrows[JsonException](schema.validate(
+            JsonNode.parse(objectText))).code, "work_limit_exceeded")
+    }
+
+    @TestCase
+    func builtinMetaschemaRefPropagatesReadFailureAndKeepsShapeMismatch(): Unit {
+        // A closed backend fails while materializing the instance. That is an
+        // I/O failure, not a schema mismatch, so it must propagate through both
+        // validation entry points instead of becoming a violation.
+        let closed = ClosedViewProbe()
+        let schema = JsonSchema.parse(
+            "{\"$ref\":\"https://json-schema.org/draft/2020-12/schema\"}")
+        let validateError = @AssertThrows[JsonException](schema.validate(closed))
+        let isValidError = @AssertThrows[JsonException](schema.validator().isValid(closed))
+        @Expect(refEq(validateError, closed.failure))
+        @Expect(refEq(isValidError, closed.failure))
+        // A readable non-schema value still reports a normal shape violation at
+        // the reference keyword.
+        let violations = schema.validate(JsonNode.int64(7))
+        @Expect(violations.size, 1)
+        @Expect(violations[0].code, "schema_validation")
+        @Expect(violations[0].schemaPath, "#/$ref")
+        @Expect(!schema.isValid(JsonNode.int64(7)))
+    }
+
+    @TestCase
+    func admittedLongNumbersStayValidWithoutUnrelatedValueLimits(): Unit {
+        // A view the parser admitted keeps working for a schema without numeric
+        // keywords, and for exact number handling, even when its token is
+        // longer than a fresh decoder `Limits()` would accept.
+        let digits = StringBuilder()
+        for (_ in 0..(1 << 20)) { digits.append("7") }
+        let integerText = digits.toString()
+        // A schema without numeric keywords must not read the number text at
+        // all; a raised cap alone would not prove conversion is deferred.
+        let unconstrainedProbe = LongNumberProbeView(integerText)
+        @Expect(JsonSchema.parse("{}").isValid(unconstrainedProbe))
+        @Expect(unconstrainedProbe.reads.numberTextReads, 0)
+        @Expect(JsonSchema.fromValue(JsonNode.boolean(true)).isValid(unconstrainedProbe))
+        @Expect(unconstrainedProbe.reads.numberTextReads, 0)
+        let kindProbe = LongNumberProbeView(integerText)
+        @Expect(JsonSchema.parse("{\"type\":\"number\"}").isValid(kindProbe))
+        @Expect(kindProbe.reads.numberTextReads, 0)
+        // Exact checks do read the admitted literal and still succeed.
+        let exactProbe = LongNumberProbeView(integerText)
+        @Expect(JsonSchema.parse("{\"type\":\"integer\"}").isValid(exactProbe))
+        @Expect(JsonSchema.parse("{\"minimum\":1}").isValid(exactProbe))
+        @Expect(exactProbe.reads.numberTextReads > 0)
+        // A decimal of the same admitted length must still compare and fail
+        // integer, proving the exact path is used rather than a host float.
+        let fractional: JsonValueView = LongNumberProbeView(integerText + ".5")
+        @Expect(!JsonSchema.parse("{\"type\":\"integer\"}").isValid(fractional))
+        @Expect(JsonSchema.parse("{\"minimum\":1}").isValid(fractional))
+    }
+
+    @TestCase
+    func schemaComparisonChargesNestedStructureAndDepth(): Unit {
+        // One charged enum/const/uniqueItems comparison must not walk an
+        // unbounded subtree without spending the shared evaluation budget.
+        let nested = JsonNode.parse("{\"a\":{\"b\":{\"c\":1}}}")
+        let schema = JsonSchema.parse("{\"const\":{\"a\":{\"b\":{\"c\":1}}}}",
+            config: JsonSchemaConfig(limits: JsonSchemaLimits(maxEvaluations: 3)))
+        @Expect(@AssertThrows[JsonException](schema.validate(nested)).code, "work_limit_exceeded")
+
+        let unique = JsonSchema.parse("{\"uniqueItems\":true}",
+            config: JsonSchemaConfig(limits: JsonSchemaLimits(maxEvaluations: 2)))
+        let wide = JsonNode.parse("[{\"k\":1},{\"k\":2}]")
+        @Expect(@AssertThrows[JsonException](unique.validate(wide)).code, "work_limit_exceeded")
+
+        let deep = JsonNode.parse("[[[[1]]]]")
+        let deepSchema = JsonSchema.parse("{\"const\":[[[[1]]]]}",
+            config: JsonSchemaConfig(limits: JsonSchemaLimits(maxDepth: 1)))
+        @Expect(@AssertThrows[JsonException](deepSchema.validate(deep)).code, "max_depth")
     }
 }

@@ -12,6 +12,12 @@ struct ScannedNumber {
     ScannedNumber(let integer: Int64, let literal: String) {}
 }
 
+struct JsonCaptureBudget {
+    JsonCaptureBudget(let start: Int64, let limit: Int64) {}
+
+    func remaining(position: Int64): Int64 { limit - (position - start) }
+}
+
 class ValueSourceError <: Exception {
     ValueSourceError(let original: JsonException) { super(original.message) }
 }
@@ -98,10 +104,13 @@ class InputCursor {
     private var valueBudgetStart: Int64 = -1
     private var valueBudgetLimit: Int64 = 0
     private var valueBudgetActive: Bool = false
+    private var captureBudget: Option<JsonCaptureBudget> = None
 
-    init(data: Array<Byte>, config!: JsonReadOptions = JsonReadOptions.defaults, preflight!: Bool = true) {
+    init(data: Array<Byte>, config!: JsonReadOptions = JsonReadOptions.defaults, preflight!: Bool = true,
+        start!: Int64 = 0) {
         this.data = data
         size = data.size
+        index = start
         end = size
         sourceText = None
         readConfig = config
@@ -217,7 +226,29 @@ class InputCursor {
         valueBudgetActive
     }
 
+    func setCaptureBudget(budget: Option<JsonCaptureBudget>): Option<JsonCaptureBudget> {
+        let previous = captureBudget
+        captureBudget = budget
+        previous
+    }
+
+    func hasByteBudget(): Bool { valueBudgetActive || captureBudget.isSome() }
+
+    private func bufferedRoom(): Int64 {
+        let offset = position()
+        let room = if (valueBudgetActive) { valueBudgetLimit - (offset - valueBudgetStart) } else { Int64.Max }
+        if (let Some(budget) <- captureBudget) { return min(room, budget.remaining(offset)) }
+        room
+    }
+
     public func consumeJsonByte(): Byte {
+        if (let Some(budget) <- captureBudget) {
+            if (budget.remaining(position()) <= 0) {
+                throw jsonResourceLimitException(this,
+                    "JSON value exceeds ${budget.limit} bytes",
+                    "buffered_value_too_large", position())
+            }
+        }
         let value = consume()
         if (valueBudgetActive && position() - valueBudgetStart > valueBudgetLimit) {
             throw jsonResourceLimitException(this,
@@ -228,7 +259,7 @@ class InputCursor {
     }
 
     public func skipJsonWhitespace(): Unit {
-        if (!valueBudgetActive && !boundedValueDocument && !streaming) {
+        if (!hasByteBudget() && !boundedValueDocument && !streaming) {
             skipSpacesFast()
             return
         }
@@ -243,7 +274,7 @@ class InputCursor {
     // Only commit entries with a visible array separator. The ordinary
     // walker handles the first unproven entry at its original byte offset.
     func consumeMemoryIntegerArrayPrefix(items: Option<ArrayList<JsonNode>>): Bool {
-        if (streaming || valueBudgetActive) { return false }
+        if (streaming || hasByteBudget()) { return false }
         let accumulate = items.isSome()
         var position = index
         while (position < end) {
@@ -271,8 +302,7 @@ class InputCursor {
 
     public func skipJsonNumberLiteral(): Unit {
         if (!streaming) {
-            let room = if (valueBudgetActive) { valueBudgetLimit - (position() - valueBudgetStart) } else { Int64.Max }
-            if (readIntegerWindow(room, accumulate: false).isSome()) { return }
+            if (readIntegerWindow(bufferedRoom(), accumulate: false).isSome()) { return }
         }
         var syntax = NumberSyntax()
         while (hasMore()) {
@@ -287,9 +317,14 @@ class InputCursor {
 
     // Accumulate plain integers in negative space through the final delimiter,
     // including across refills. Expose text only if requested, fractional or wide.
-    public func scanNumber(maxBytes!: Int64 = Int64.Max, literalOnly!: Bool = false): ScannedNumber {
-        if (!literalOnly && !valueBudgetActive) {
-            if (let Some(value) <- readIntegerWindow(maxBytes)) { return ScannedNumber(value, "") }
+    public func scanNumber(maxBytes!: Int64 = Int64.Max, literalOnly!: Bool = false,
+        preserveNegativeZero!: Bool = false): ScannedNumber {
+        if (!literalOnly && !hasByteBudget()) {
+            let start = index
+            if (let Some(value) <- readIntegerWindow(maxBytes)) {
+                return ScannedNumber(value,
+                    if (preserveNegativeZero && value == 0 && data[start] == b'-') { "-0" } else { "" })
+            }
         }
         var syntax = NumberSyntax()
         var literal = if (literalOnly) { Some(StringBuilder()) } else { None<StringBuilder> }
@@ -304,6 +339,7 @@ class InputCursor {
                 case NumberStep.Accepted => ()
             }
             if (count == maxBytes) { throw LimitError("number", "JSON number exceeds ${maxBytes} bytes") }
+            consumeJsonByte()
             if (let Some(builder) <- literal) {
                 builder.append(Rune(byte))
             } else if (count == 0 && byte == b'-') {
@@ -324,29 +360,32 @@ class InputCursor {
                     intValue = intValue * 10 - digit
                 }
             }
-            consumeJsonByte()
             count++
         }
         if (!syntax.isComplete) { failJson("Incomplete JSON number") }
         match (literal) {
             case Some(builder) => ScannedNumber(0, builder.toString())
-            case None => ScannedNumber(if (negative) { intValue } else { -intValue }, "")
+            case None =>
+                ScannedNumber(if (negative) { intValue } else { -intValue },
+                    if (preserveNegativeZero && negative && intValue == 0) { "-0" } else { "" })
         }
     }
 
-    public func readJsonString(): String {
-        if (!valueBudgetActive && !valueProfile()) {
+    public func readJsonString(valueTextLimit!: Int64 = Int64.Max): String {
+        let configLimit = readConfig.maxStringBytes
+        let usesConfigLimit = valueTextLimit == Int64.Max || (configLimit > 0 && valueTextLimit >= configLimit)
+        if (!hasByteBudget() && !valueProfile() && usesConfigLimit) {
             let simple = if (streaming) { tryParseSimpleAsciiStringWindow() } else { tryParseSimpleString() }
             if (let Some(value) <- simple) { return value }
         }
         let builder = StringBuilder()
-        scanJsonString(Some(builder))
+        scanJsonString(Some(builder), valueTextLimit: valueTextLimit)
         builder.toString()
     }
 
     public func skipJsonString(): Unit { scanJsonString(None) }
 
-    private func scanJsonString(builder: Option<StringBuilder>): Unit {
+    private func scanJsonString(builder: Option<StringBuilder>, valueTextLimit!: Int64 = Int64.Max): Unit {
         // Preflight traverses the same grammar but does not materialize decoded text.
         expectJsonByte(b'"')
         var decodedBytes: Int64 = 0
@@ -360,10 +399,10 @@ class InputCursor {
                 if (current < 0x20) { failJsonAt("Unescaped control character in string literal", start) }
                 (Rune(current), 1)
             } else {
-                let rune = decodeJsonUtf8Rune(current, start, used: decodedBytes)
+                let rune = decodeJsonUtf8Rune(current, start, used: decodedBytes, valueTextLimit: valueTextLimit)
                 (rune, position() - start)
             }
-            requireDecodedRoom(decodedBytes, width, start)
+            requireDecodedRoom(decodedBytes, width, start, valueTextLimit: valueTextLimit)
             if (let Some(out) <- builder) { out.append(rune) }
             decodedBytes += width
         }
@@ -387,8 +426,12 @@ class InputCursor {
         }
     }
 
-    private func requireDecodedRoom(used: Int64, width: Int64, start: Int64): Unit {
+    private func requireDecodedRoom(used: Int64, width: Int64, start: Int64,
+        valueTextLimit!: Int64 = Int64.Max): Unit {
         let maximum = config().maxStringBytes
+        if (valueTextLimit < maximum && width > valueTextLimit - used) {
+            throw LimitError("text", "string longer than ${valueTextLimit} bytes")
+        }
         if (width > maximum - used) {
             throw jsonResourceLimitException(this,
                 "JSON string exceeds ${maximum} decoded UTF-8 bytes", "string_too_large", start)
@@ -418,7 +461,8 @@ class InputCursor {
         failJsonAt("Invalid unicode surrogate pair", if (valueProfile()) { current } else { start })
     }
 
-    public func decodeJsonUtf8Rune(first: Byte, start: Int64, used!: Int64 = 0): Rune {
+    public func decodeJsonUtf8Rune(first: Byte, start: Int64, used!: Int64 = 0,
+        valueTextLimit!: Int64 = Int64.Max): Rune {
         let (width, minSecond, maxSecond) = match {
             case first == 0xE0 => (3, 0xA0u8, 0xBFu8)
             case first == 0xED => (3, 0x80u8, 0x9Fu8)
@@ -429,7 +473,7 @@ class InputCursor {
             case first >= 0xF1 && first <= 0xF3 => (4, 0x80u8, 0xBFu8)
             case _ => failJsonAt("Invalid UTF-8 lead byte", start)
         }
-        requireDecodedRoom(used, width, start)
+        requireDecodedRoom(used, width, start, valueTextLimit: valueTextLimit)
         var scalar = UInt32(first) & (0x7Fu32 >> width)
         for (index in 1..width) {
             let fault = if (valueProfile()) { position() } else { start }
@@ -445,7 +489,7 @@ class InputCursor {
     }
 
 
-    private func expectJsonByte(value: Byte): Unit {
+    func expectJsonByte(value: Byte): Unit {
         if (!hasMore() || peek() != value) { failJson("Unexpected token") }
         consumeJsonByte()
     }
@@ -500,12 +544,13 @@ class InputCursor {
         let quotePosition = index
         expectByteFast(b'"')
         let start = index
-        while (index < size) {
+        let limit = readConfig.maxStringBytes
+        let end = if (limit > 0 && limit < size - start) { start + limit } else { size }
+        while (index < end) {
             let current = data[index]
             if (current == b'"') {
-                let end = index
                 index++
-                return Some(stringFromUtf8Range(start, end))
+                return Some(stringFromUtf8Range(start, index - 1))
             }
             if (current == b'\\') {
                 index = quotePosition
@@ -515,6 +560,14 @@ class InputCursor {
                 failAt("Unescaped control character in string literal", index)
             }
             index++
+        }
+        if (index < size) {
+            if (data[index] == b'"') {
+                index++
+                return Some(stringFromUtf8Range(start, end))
+            }
+            index = quotePosition
+            return None<String>
         }
         fail("Unterminated string literal")
     }
@@ -840,7 +893,12 @@ class InputCursor {
     private func refill(reader: Reader): Bool {
         let offset = position()
         let remaining = readConfig.maxInputBytes - offset
-        let count = if (remaining == 0) { 1 } else { min(remaining, size) }
+        var count = if (remaining == 0) { 1 } else { min(remaining, size) }
+        if (let Some(budget) <- captureBudget) {
+            let room = budget.remaining(offset)
+            // A number may need one lookahead byte at the boundary.
+            if (room < count) { count = max(1, room + 1) }
+        }
         let destination = if (count == size) { data } else { data.slice(0, count) }
         let read = try { reader.read(destination) }
             catch (error: JsonException) {

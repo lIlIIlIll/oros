@@ -73,6 +73,17 @@ class NativeAccelPublicContractTest {
     }
 
     @TestCase
+    func nativeFloatFormattingAppliesToBuiltInViewsBeforeTheOutputBudget(): Unit {
+        YJsonNativeAccel.initialize()
+        let scalar: JsonValueView = JsonNode.float64(1.5)
+        @Expect(YJson.toJson(scalar, options: JsonWriteOptions(maxOutputBytes: 3)), "1.5")
+        let nested: JsonValueView = JsonArray().add(JsonNode.float64(1.5))
+        @Expect(YJson.toJson(nested, options: JsonWriteOptions(maxOutputBytes: 5)), "[1.5]")
+        @Expect(@AssertThrows[JsonException](
+            YJson.toJson(nested, options: JsonWriteOptions(maxOutputBytes: 4))).code, "output_too_large")
+    }
+
+    @TestCase
     func bulkInt64ReadWritePreservesSemanticsAndScalarFallback(): Unit {
         YJsonNativeAccel.initialize()
         let values = ArrayList<Int64>()

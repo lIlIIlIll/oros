@@ -11,13 +11,14 @@ private class YyjsonStreamDecodeSession {
     private var closed: Bool = false
 
     init(input: Reader, config: JsonReadOptions) {
-        let bytes = WholeDocumentTransport.read(input, config.maxInputBytes)
-        let document = YyjsonCompactJsonDocument.parse(bytes, config: config)
-        let tape = try { document.exportStreamTape() } finally { document.close() }
-        // Native preflight already enforced the polymorphic budget against the
-        // original source span; tape overhead must not be counted again.
-        readerValue = BackendTapeReaderV1(tape, config: config,
-            replayBudgetPrevalidated: true)
+        // YJT3 source offsets and lengths are UInt32; cap transport before buffering.
+        let bytes = WholeDocumentTransport.read(input, min(config.maxInputBytes, Int64(UInt32.Max)))
+        let document = YyjsonCompactJsonDocument.parse(bytes, config: config, trackSourceSpans: true)
+        let tape = try { document.exportSpanStreamTape() } finally { document.close() }
+        // The YJT3 tape carries each value's original source span, so every
+        // capture is budgeted by the bytes it actually came from. The legacy
+        // YJT1 prevalidation flag must not be set here.
+        readerValue = BackendTapeReaderV1(tape, config: config)
     }
 
     public func reader(): JsonReader {
@@ -106,35 +107,9 @@ func encodeYyjsonView(value: JsonValueView, output: Writer,
     }
     let session = YyjsonStreamEncodeSession(output, options)
     try {
-        let _ = value.kind()
-        writeYyjsonView(session.writer(), value)
+        GeneratedSupportV1.writeView(value, session.writer())
         session.finish()
     } finally {
         session.close()
-    }
-}
-
-private func writeYyjsonView(writer: JsonWriter, value: JsonValueView): Unit {
-    match (value.kind()) {
-        case JsonKind.Null => writer.writeNull()
-        case JsonKind.Boolean => writer.writeBool(value.asBool())
-        case JsonKind.Number => writer.writeNumberLiteral(value.asNumberText())
-        case JsonKind.String => writer.writeString(value.asString())
-        case JsonKind.Array =>
-            writer.startArray()
-            for (index in 0..value.size()) {
-                writeYyjsonView(writer, value.element(index).getOrThrow({ =>
-                    JsonException("Array view changed during traversal",
-                        code: "view_contract")
-                }))
-            }
-            writer.endArray()
-        case JsonKind.Object =>
-            writer.startObject()
-            for (index in 0..value.size()) {
-                writer.writeName(value.memberName(index))
-                writeYyjsonView(writer, value.memberValue(index))
-            }
-            writer.endObject()
     }
 }

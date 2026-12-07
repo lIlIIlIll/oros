@@ -42,7 +42,9 @@ enum {
     OL_COMPACT_DUPLICATE_LOAD_625 = 16u,
     OL_COMPACT_DUPLICATE_LOAD_875 = 32u,
     OL_COMPACT_DUPLICATE_PRESIZE = 64u,
-    OL_COMPACT_DUPLICATE_STATS = 128u
+    OL_COMPACT_DUPLICATE_STATS = 128u,
+    /* Opt in to retaining per-field source spans for the YJT3 span tape. */
+    OL_COMPACT_SPAN_TAPE = 256u
 };
 
 /*
@@ -105,6 +107,12 @@ int32_t ol_compact_serialize_alloc(uint64_t handle, uint64_t *out_buffer_handle,
                                  uint64_t *out_size);
 int32_t ol_compact_export_tape_alloc(uint64_t handle, uint64_t *out_buffer_handle,
                                   uint64_t *out_size);
+/* Additive YJT3 export: 4-byte "YJT3", LE u32 span count, count pairs of
+ * (LE u32 source offset, LE u32 source length) in value preorder, then the
+ * unchanged YJT1 value payload. Field names carry no span. */
+int32_t ol_compact_export_span_tape_alloc(uint64_t handle,
+                                      uint64_t *out_buffer_handle,
+                                      uint64_t *out_size);
 /* Matching-version typed-stream bridge. The tape is the YJT1 preorder format
  * produced by ol_compact_export_tape_alloc and the core JsonStreamTapeWriter. */
 int32_t ol_stream_encode_tape_alloc(const uint8_t *tape, uint64_t tape_length,

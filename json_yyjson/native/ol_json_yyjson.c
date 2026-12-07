@@ -73,6 +73,8 @@ typedef struct {
     uint64_t persistent_used;
     uint64_t persistent_committed;
     uint32_t root;
+    /* Optional original spans packed as (offset << 32) | length by node index. */
+    uint64_t *source_spans;
 } FyFlatDocument;
 
 typedef struct FyDuplicateSet FyDuplicateSet;
@@ -110,6 +112,9 @@ typedef struct {
     uint64_t string_count;
     uint8_t *literal_source;
     uint64_t literal_source_size;
+    /* Preorder (offset,length) source spans of the direct-mode values. */
+    uint32_t *source_spans;
+    uint32_t source_span_count;
     uint64_t hash_seed;
     FyDuplicateSet *root_index;
     _Atomic(FyDuplicateSet *) root_index_atomic;
@@ -403,16 +408,18 @@ static int fy_validate_value(FyDocument *document, yyjson_val *value,
                              int64_t depth, int64_t max_depth,
                              int *duplicate, int *too_deep) {
     if (depth == 0) document->validation_walks++;
-    if (depth >= max_depth) { *too_deep = 1; return 1; }
     document->node_count++;
     yyjson_type type = yyjson_get_type(value);
+    if ((type == YYJSON_TYPE_ARR || type == YYJSON_TYPE_OBJ) && depth >= max_depth) {
+        *too_deep = 1;
+        return 1;
+    }
     if (type == YYJSON_TYPE_STR || type == YYJSON_TYPE_RAW) document->string_count++;
     if (type == YYJSON_TYPE_ARR) {
         size_t index, count;
         yyjson_val *child;
         count = yyjson_arr_size(value);
         document->array_entries += count;
-        if (count != 0 && depth + 1 >= max_depth) { *too_deep = 1; return 1; }
         yyjson_arr_foreach(value, index, count, child) {
             yyjson_type child_type = yyjson_get_type(child);
             if (child_type == YYJSON_TYPE_ARR || child_type == YYJSON_TYPE_OBJ) {
@@ -600,12 +607,13 @@ static int fy_replay_value(FySourceReplay *replay, yyjson_val *value,
                            int64_t depth) {
     fy_replay_space(replay);
     if (replay->at >= replay->length) return 0;
-    if (replay->validate && depth >= replay->max_depth) {
+    if (replay->validate) replay->document->node_count++;
+    uint8_t c = replay->input[replay->at];
+    if (replay->validate && depth >= replay->max_depth &&
+        (c == '{' || c == '[')) {
         replay->too_deep = 1;
         return 1;
     }
-    if (replay->validate) replay->document->node_count++;
-    uint8_t c = replay->input[replay->at];
     if (c == '{') {
         if (!yyjson_is_obj(value)) return 0;
         size_t count = yyjson_obj_size(value);
@@ -832,8 +840,38 @@ static FySelectedField *fy_select_fields(yyjson_val *object, uint32_t *count, ui
     return fields;
 }
 
-static int fy_flat_value(FyFlatDocument *document, yyjson_val *value,
-                         uint32_t *out_node, int deduplicate, uint64_t seed) {
+typedef struct {
+    yyjson_val *value;
+    uint32_t offset;
+    uint32_t length;
+} FySpanEntry;
+
+typedef struct {
+    FySpanEntry *entries;
+    uint32_t mask;
+} FySpanMap;
+
+static const FySpanEntry *fy_span_map_find(const FySpanMap *map, const yyjson_val *value);
+
+static int fy_flat_value_inner(FyFlatDocument *document, yyjson_val *value,
+                               uint32_t *out_node, int deduplicate,
+                               uint64_t seed, const FySpanMap *spans);
+
+static int fy_flat_value_spanned(FyFlatDocument *document, yyjson_val *value,
+                                 uint32_t *out_node, int deduplicate,
+                                 uint64_t seed, const FySpanMap *spans) {
+    if (!fy_flat_value_inner(document, value, out_node, deduplicate, seed, spans)) return 0;
+    if (spans != NULL) {
+        const FySpanEntry *entry = fy_span_map_find(spans, value);
+        if (entry == NULL) return 0;
+        document->source_spans[*out_node] = ((uint64_t)entry->offset << 32) | entry->length;
+    }
+    return 1;
+}
+
+static int fy_flat_value_inner(FyFlatDocument *document, yyjson_val *value,
+                               uint32_t *out_node, int deduplicate,
+                               uint64_t seed, const FySpanMap *spans) {
     if (yyjson_is_null(value)) return fy_flat_add_node(document, OL_COMPACT_NULL, 0, 0, out_node);
     if (yyjson_is_bool(value)) return fy_flat_add_node(document, OL_COMPACT_BOOL,
         yyjson_get_bool(value) ? 1u : 0u, 0, out_node);
@@ -878,7 +916,8 @@ static int fy_flat_value(FyFlatDocument *document, yyjson_val *value,
         yyjson_val *child;
         uint32_t index = 0;
         while ((child = yyjson_arr_iter_next(&iter)) != NULL) {
-            if (!fy_flat_value(document, child, &local[index++], deduplicate, seed)) { free(local); return 0; }
+            if (!fy_flat_value_spanned(document, child, &local[index++], deduplicate,
+                                      seed, spans)) { free(local); return 0; }
         }
         uint32_t start = document->array_count;
         if (!fy_reserve((void **)&document->array_entries, &document->array_capacity,
@@ -904,7 +943,8 @@ static int fy_flat_value(FyFlatDocument *document, yyjson_val *value,
             yyjson_val *child = selected != NULL ? selected[index].value : yyjson_obj_iter_get_val(key);
             if (!fy_flat_add_string(document, (const uint8_t *)yyjson_get_str(key),
                                     (uint32_t)yyjson_get_len(key), &local[index].key) ||
-                !fy_flat_value(document, child, &local[index].value, deduplicate, seed)) {
+                !fy_flat_value_spanned(document, child, &local[index].value, deduplicate,
+                                      seed, spans)) {
                 free(local); free(selected); return 0;
             }
             local[index].reserved = 0;
@@ -923,12 +963,232 @@ static int fy_flat_value(FyFlatDocument *document, yyjson_val *value,
     return 0;
 }
 
+typedef struct {
+    const uint8_t *input;
+    size_t length;
+    size_t at;
+    uint32_t *pairs;
+    uint32_t count;
+    uint32_t capacity;
+    int failed;
+} FySpanWalk;
+
+static void fy_span_reserve(FySpanWalk *walk) {
+    if (walk->failed) return;
+    if (walk->count == walk->capacity) {
+        if (walk->capacity > UINT32_MAX / 4u) { walk->failed = 1; return; }
+        uint32_t next = walk->capacity == 0 ? 64u : walk->capacity * 2u;
+        if ((uint64_t)next * sizeof(uint32_t) * 2u > SIZE_MAX) { walk->failed = 1; return; }
+        uint32_t *grown = (uint32_t *)realloc(walk->pairs, (size_t)next * sizeof(uint32_t) * 2u);
+        if (grown == NULL) { walk->failed = 1; return; }
+        walk->pairs = grown;
+        walk->capacity = next;
+    }
+}
+
+/* Reserve this value's preorder slot; its length is filled once the children
+ * have been walked. */
+static uint32_t fy_span_begin(FySpanWalk *walk, size_t start) {
+    fy_span_reserve(walk);
+    if (walk->failed) return UINT32_MAX;
+    uint32_t index = walk->count++;
+    walk->pairs[index * 2u] = (uint32_t)start;
+    walk->pairs[index * 2u + 1u] = 0u;
+    return index;
+}
+
+static void fy_span_end(FySpanWalk *walk, uint32_t index, size_t start, size_t end) {
+    if (walk->failed || index == UINT32_MAX) return;
+    if (end < start || end - start > UINT32_MAX || start > UINT32_MAX) {
+        walk->failed = 1;
+        return;
+    }
+    walk->pairs[index * 2u] = (uint32_t)start;
+    walk->pairs[index * 2u + 1u] = (uint32_t)(end - start);
+}
+
+static void fy_span_space(FySpanWalk *walk) {
+    while (walk->at < walk->length && fy_is_space(walk->input[walk->at])) walk->at++;
+}
+
+static int fy_span_string(FySpanWalk *walk) {
+    if (walk->at >= walk->length || walk->input[walk->at] != '"') return 0;
+    walk->at++;
+    while (walk->at < walk->length) {
+        uint8_t c = walk->input[walk->at++];
+        if (c == '"') return 1;
+        if (c == '\\') {
+            if (walk->at >= walk->length) return 0;
+            walk->at++;
+        } else if (c < 0x20u) {
+            return 0;
+        }
+    }
+    return 0;
+}
+
+
+static int fy_span_map_init(FySpanMap *map, size_t capacity) {
+    if (capacity > UINT32_MAX / 4u) return 0;
+    uint32_t size = 8u;
+    while (size / 2u < capacity) size *= 2u;
+    map->entries = calloc(size, sizeof(FySpanEntry));
+    if (map->entries == NULL) return 0;
+    map->mask = size - 1u;
+    return 1;
+}
+
+static uint32_t fy_span_map_slot(const FySpanMap *map, const yyjson_val *value) {
+    uint64_t bits = (uint64_t)(uintptr_t)value;
+    bits ^= bits >> 33;
+    bits *= UINT64_C(0xff51afd7ed558ccd);
+    bits ^= bits >> 33;
+    return (uint32_t)bits & map->mask;
+}
+
+static void fy_span_map_put(FySpanMap *map, yyjson_val *value,
+                            uint32_t offset, uint32_t length) {
+    uint32_t slot = fy_span_map_slot(map, value);
+    while (map->entries[slot].value != NULL) {
+        if (map->entries[slot].value == value) {
+            map->entries[slot].offset = offset;
+            map->entries[slot].length = length;
+            return;
+        }
+        slot = (slot + 1u) & map->mask;
+    }
+    map->entries[slot].value = value;
+    map->entries[slot].offset = offset;
+    map->entries[slot].length = length;
+}
+
+static const FySpanEntry *fy_span_map_find(const FySpanMap *map, const yyjson_val *value) {
+    uint32_t slot = fy_span_map_slot(map, value);
+    while (map->entries[slot].value != NULL) {
+        if (map->entries[slot].value == value) return &map->entries[slot];
+        slot = (slot + 1u) & map->mask;
+    }
+    return NULL;
+}
+
+/* Keep one lexical walk over the admitted source. Direct tape follows DOM
+ * preorder; transcode selects the effective LastWins occurrence by identity. */
+static int fy_span_value(FySpanWalk *walk, FySpanMap *map, yyjson_val *value) {
+    if (walk->at >= walk->length) return 0;
+    size_t start = walk->at;
+    uint32_t index = map == NULL ? fy_span_begin(walk, start) : 0u;
+    if (walk->failed) return 0;
+    if (yyjson_is_arr(value)) {
+        walk->at++;
+        yyjson_arr_iter iter = yyjson_arr_iter_with(value);
+        yyjson_val *child;
+        size_t ordinal = 0;
+        while ((child = yyjson_arr_iter_next(&iter)) != NULL) {
+            fy_span_space(walk);
+            if (ordinal++ != 0) {
+                if (walk->at >= walk->length || walk->input[walk->at] != ',') return 0;
+                walk->at++;
+                fy_span_space(walk);
+            }
+            if (!fy_span_value(walk, map, child)) return 0;
+        }
+        fy_span_space(walk);
+        if (walk->at >= walk->length || walk->input[walk->at] != ']') return 0;
+        walk->at++;
+    } else if (yyjson_is_obj(value)) {
+        walk->at++; /* '{' */
+        yyjson_obj_iter iter = yyjson_obj_iter_with(value);
+        yyjson_val *key;
+        size_t ordinal = 0;
+        while ((key = yyjson_obj_iter_next(&iter)) != NULL) {
+            fy_span_space(walk);
+            if (ordinal != 0) {
+                if (walk->at >= walk->length || walk->input[walk->at] != ',') return 0;
+                walk->at++;
+                fy_span_space(walk);
+            }
+            if (!fy_span_string(walk)) return 0;
+            fy_span_space(walk);
+            if (walk->at >= walk->length || walk->input[walk->at] != ':') return 0;
+            walk->at++;
+            fy_span_space(walk);
+            if (!fy_span_value(walk, map, yyjson_obj_iter_get_val(key))) return 0;
+            ordinal++;
+        }
+        fy_span_space(walk);
+        if (walk->at >= walk->length || walk->input[walk->at] != '}') return 0;
+        walk->at++;
+    } else {
+        uint8_t c = walk->input[walk->at];
+        if (c == '"') {
+            if (!fy_span_string(walk)) return 0;
+        } else if (c == 't') {
+            if (walk->length - walk->at < 4u) return 0;
+            walk->at += 4;
+        } else if (c == 'f') {
+            if (walk->length - walk->at < 5u) return 0;
+            walk->at += 5;
+        } else if (c == 'n') {
+            if (walk->length - walk->at < 4u) return 0;
+            walk->at += 4;
+        } else {
+            walk->at = fy_number_end(walk->input, walk->length, walk->at);
+        }
+    }
+    if (walk->at <= start) return 0;
+    if (map == NULL) fy_span_end(walk, index, start, walk->at);
+    else fy_span_map_put(map, value, (uint32_t)start, (uint32_t)(walk->at - start));
+    return !walk->failed;
+}
+
+static int32_t fy_collect_spans(FyDocument *document, const uint8_t *input, size_t length,
+                                 FySpanMap *map) {
+    FySpanWalk walk = {input, length, 0u, NULL, 0u, 0u, 0};
+    fy_span_space(&walk);
+    int ok = fy_span_value(&walk, map, document->root);
+    fy_span_space(&walk);
+    if (!ok || walk.at != length || walk.failed) {
+        free(walk.pairs);
+        return walk.failed ? OL_COMPACT_OUT_OF_MEMORY : OL_COMPACT_PARSE_ERROR;
+    }
+    document->source_spans = walk.pairs;
+    document->source_span_count = walk.count;
+    return OL_COMPACT_OK;
+}
+
+static int32_t fy_build_flat(FyDocument *document, const uint8_t *input, size_t length,
+                              int duplicate) {
+    FyFlatDocument *flat = calloc(1, sizeof(FyFlatDocument));
+    if (flat == NULL) return OL_COMPACT_OUT_OF_MEMORY;
+    document->flat = flat;
+    if ((document->flags & OL_YYJSON_SPAN_TAPE) == 0) {
+        return fy_flat_value_spanned(flat, document->root, &flat->root, duplicate,
+            document->hash_seed, NULL) ? OL_COMPACT_OK : OL_COMPACT_OUT_OF_MEMORY;
+    }
+    size_t count = yyjson_doc_get_val_count(document->yy_doc);
+    if (count > SIZE_MAX / sizeof(uint64_t)) return OL_COMPACT_OUT_OF_MEMORY;
+    FySpanMap map = {0};
+    if (!fy_span_map_init(&map, count)) return OL_COMPACT_OUT_OF_MEMORY;
+    int32_t status = fy_collect_spans(document, input, length, &map);
+    if (status == OL_COMPACT_OK) {
+        flat->source_spans = malloc(count * sizeof(uint64_t));
+        if (flat->source_spans == NULL ||
+            !fy_flat_value_spanned(flat, document->root, &flat->root, duplicate,
+                                   document->hash_seed, &map)) {
+            status = OL_COMPACT_OUT_OF_MEMORY;
+        }
+    }
+    free(map.entries);
+    return status;
+}
+
 static void fy_flat_free(FyFlatDocument *document) {
     if (document == NULL) return;
     free(document->nodes);
     free(document->array_entries);
     free(document->object_entries);
     free(document->strings);
+    free(document->source_spans);
     free(document);
 }
 
@@ -946,6 +1206,7 @@ static void fy_free_document(FyDocument *document) {
         free(document->root_index);
     }
     free(document->literal_source);
+    free(document->source_spans);
     fy_flat_free(document->flat);
     free(document);
 }
@@ -961,6 +1222,12 @@ int32_t ol_yyjson_parse(const uint8_t *input, int64_t length,
         (mode != OL_YYJSON_DIRECT && mode != OL_YYJSON_TRANSCODE)) {
         *out_error_code = OL_COMPACT_PARSE_ERROR; *out_error_offset = 0;
         return OL_COMPACT_PARSE_ERROR;
+    }
+    /* YJT3 encodes both source offsets and lengths as u32. */
+    if ((flags & OL_YYJSON_SPAN_TAPE) != 0 && (uint64_t)length > UINT32_MAX) {
+        *out_error_code = OL_COMPACT_DOCUMENT_TOO_LARGE;
+        *out_error_offset = UINT32_MAX;
+        return OL_COMPACT_DOCUMENT_TOO_LARGE;
     }
     FyDocument *document = (FyDocument *)calloc(1, sizeof(FyDocument));
     if (document == NULL) { *out_error_code = OL_COMPACT_OUT_OF_MEMORY; return OL_COMPACT_OUT_OF_MEMORY; }
@@ -1013,18 +1280,22 @@ int32_t ol_yyjson_parse(const uint8_t *input, int64_t length,
         fy_free_document(document);
         return (int32_t)code;
     }
+    int32_t span_status = OL_COMPACT_OK;
     if (mode == OL_YYJSON_TRANSCODE || duplicate) {
         document->mode = OL_YYJSON_TRANSCODE;
-        document->flat = (FyFlatDocument *)calloc(1, sizeof(FyFlatDocument));
-        if (document->flat == NULL ||
-            !fy_flat_value(document->flat, document->root, &document->flat->root, duplicate, document->hash_seed)) {
-            *out_error_code = OL_COMPACT_OUT_OF_MEMORY;
-            fy_free_document(document);
-            return OL_COMPACT_OUT_OF_MEMORY;
+        span_status = fy_build_flat(document, input, (size_t)length, duplicate);
+        if (span_status == OL_COMPACT_OK) {
+            yyjson_doc_free(document->yy_doc);
+            document->yy_doc = NULL;
+            document->root = NULL;
         }
-        yyjson_doc_free(document->yy_doc);
-        document->yy_doc = NULL;
-        document->root = NULL;
+    } else if ((flags & OL_YYJSON_SPAN_TAPE) != 0) {
+        span_status = fy_collect_spans(document, input, (size_t)length, NULL);
+    }
+    if (span_status != OL_COMPACT_OK) {
+        *out_error_code = (uint32_t)span_status;
+        fy_free_document(document);
+        return span_status;
     }
     *out_handle = (uint64_t)(uintptr_t)document;
     return OL_COMPACT_OK;
@@ -1038,6 +1309,10 @@ int32_t ol_yyjson_parse_with_limits(const uint8_t *input, int64_t length,
                                  uint64_t *out_handle,
                                  uint32_t *out_error_code,
                                  int64_t *out_error_offset) {
+    /* Admit only representable span input before the string/value limit walk.
+       Preserve smaller document limits and let validation reject negatives. */
+    if ((flags & OL_YYJSON_SPAN_TAPE) != 0 &&
+        (max_bytes == 0 || max_bytes > UINT32_MAX)) max_bytes = UINT32_MAX;
     int32_t status = ol_json_validate_limits(input, length, max_depth, max_bytes,
         max_string_bytes, max_value_bytes, out_error_code, out_error_offset);
     if (status != OL_COMPACT_OK) {
@@ -1713,6 +1988,22 @@ static void fy_flat_tape_value(FyFlatDocument *document, uint32_t node_index,
     }
 }
 
+static void fy_flat_tape_spans(const FyFlatDocument *document, uint32_t index,
+                               FyBuffer *buffer) {
+    if (buffer->failed) return;
+    uint64_t span = document->source_spans[index];
+    fy_tape_u32(buffer, (uint32_t)(span >> 32));
+    fy_tape_u32(buffer, (uint32_t)span);
+    const FyNode *node = &document->nodes[index];
+    if (node->kind == OL_COMPACT_ARRAY) {
+        for (uint32_t i = 0; i < node->aux; i++)
+            fy_flat_tape_spans(document, document->array_entries[node->payload + i], buffer);
+    } else if (node->kind == OL_COMPACT_OBJECT) {
+        for (uint32_t i = 0; i < node->aux; i++)
+            fy_flat_tape_spans(document, document->object_entries[node->payload + i].value, buffer);
+    }
+}
+
 static void fy_write_escaped(FyBuffer *buffer, const uint8_t *text, uint32_t length) {
     static const char hex[] = "0123456789abcdef";
     fy_buffer_byte(buffer, '"');
@@ -1794,6 +2085,39 @@ int32_t ol_yyjson_serialize_alloc(uint64_t handle,
         owned->data = buffer.data;
         owned->size = buffer.size;
     }
+    *out_buffer_handle = (uint64_t)(uintptr_t)owned;
+    *out_size = owned->size;
+    return OL_COMPACT_OK;
+}
+
+int32_t ol_yyjson_export_span_tape_alloc(uint64_t handle,
+                                      uint64_t *out_buffer_handle,
+                                      uint64_t *out_size) {
+    FyDocument *document = (FyDocument *)(uintptr_t)handle;
+    if (document == NULL) return OL_COMPACT_CLOSED;
+    if (out_buffer_handle == NULL || out_size == NULL) return OL_COMPACT_PARSE_ERROR;
+    const FyFlatDocument *flat = document->flat;
+    if ((flat == NULL && document->source_spans == NULL) ||
+        (flat != NULL && flat->source_spans == NULL)) return OL_COMPACT_TYPE_ERROR;
+    FyBuffer buffer = {0};
+    fy_buffer_write(&buffer, "YJT3", 4u);
+    if (flat != NULL) {
+        fy_tape_u32(&buffer, flat->node_count);
+        fy_flat_tape_spans(flat, flat->root, &buffer);
+        fy_flat_tape_value(document->flat, flat->root, &buffer);
+    } else {
+        fy_tape_u32(&buffer, document->source_span_count);
+        for (uint32_t i = 0; i < document->source_span_count; i++) {
+            fy_tape_u32(&buffer, document->source_spans[i * 2u]);
+            fy_tape_u32(&buffer, document->source_spans[i * 2u + 1u]);
+        }
+        fy_direct_tape_value(document->root, &buffer);
+    }
+    if (buffer.failed) { free(buffer.data); return OL_COMPACT_OUT_OF_MEMORY; }
+    FyOwnedBuffer *owned = (FyOwnedBuffer *)calloc(1, sizeof(FyOwnedBuffer));
+    if (owned == NULL) { free(buffer.data); return OL_COMPACT_OUT_OF_MEMORY; }
+    owned->data = buffer.data;
+    owned->size = buffer.size;
     *out_buffer_handle = (uint64_t)(uintptr_t)owned;
     *out_size = owned->size;
     return OL_COMPACT_OK;

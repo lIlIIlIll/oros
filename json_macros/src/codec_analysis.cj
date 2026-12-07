@@ -294,6 +294,7 @@ internal func constructorParams(body: Body): ArrayList<CodecConstructorParam> {
         result.add(CodecConstructorParam(
             param.identifier.value,
             param.paramType.toTokens().toString().trimAscii(),
+            param.not.value == "!",
             hasDefault,
             defaultExpr
         ))

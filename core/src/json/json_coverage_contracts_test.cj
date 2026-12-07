@@ -2,6 +2,7 @@
  * Apache-2.0: see third_party/yjson/LICENSE in the source distribution. */
 package oros.json
 
+import oros.serialization.{LimitError, Limits}
 import std.collection.*
 import std.math.numeric.*
 import std.time.*
@@ -859,8 +860,64 @@ class JsonCoverageContractsTest {
 
         @AssertThrows[IllegalArgumentException](
             FastSemanticReaderAdapter(JsonFastReader("null")).readReplayValue(-1))
-        @AssertThrows[JsonException](
-            FastSemanticReaderAdapter(JsonFastReader("{\"long\":true}")).readReplayValue(2))
+        let overBudget = @AssertThrows[JsonException](
+            GeneratedSupportV1.captureValue(FastSemanticReaderAdapter(JsonFastReader("\"ab\\q\"")), 2))
+        @Expect(overBudget.code, "buffered_value_too_large")
+        for ((text, budget) in [("[0]", 2), ("null", 3)]) {
+            let eager = FastSemanticReaderAdapter(JsonFastReader(text))
+            let failure = @AssertThrows[JsonException](GeneratedSupportV1.captureValue(eager, budget))
+            @Expect(failure.code, "buffered_value_too_large")
+            @Expect(failure.location.getOrThrow().byteOffset, budget)
+            let exact = FastSemanticReaderAdapter(JsonFastReader(text))
+            let complete = GeneratedSupportV1.captureValue(exact, text.size)
+            try { @Expect(complete.materialize().toJson(), text) }
+            finally { complete.close() }
+            GeneratedSupportV1.finishReader(exact)
+        }
+        let buffered = JsonReadOptions.defaults.maxBufferedValueBytes
+        let oversizedNumber = String.fromUtf8(Array<Byte>(buffered + 1, repeat: b'7'))
+        let large = FastSemanticReaderAdapter(GeneratedSupportV1.newValidatedFastReader(oversizedNumber))
+        let tooLarge = @AssertThrows[JsonException](GeneratedSupportV1.captureValue(large, 0))
+        @Expect(tooLarge.code, "buffered_value_too_large")
+        @Expect(tooLarge.location.getOrThrow().byteOffset, buffered)
+
+        for ((text, code) in [("[0,   1]", "buffered_value_too_large"), ("[0, ", "parse_error")]) {
+            let padded = FastSemanticReaderAdapter(JsonFastReader(text))
+            padded.startArray()
+            @Expect(padded.readInt64(), 0)
+            let failure = @AssertThrows[JsonException](GeneratedSupportV1.captureValue(padded, 2))
+            @Expect(failure.code, code)
+            @Expect(failure.location.getOrThrow().byteOffset, 4)
+        }
+
+        let boundedText = ValueCodec(limits: Limits(maxTextBytes: 1))
+        for (text in ["\"\\u0061\\u0062\\q\"", "{\"\\u0061\\u0062\\q\":null}"]) {
+            let reader = FastSemanticReaderAdapter(JsonFastReader(text))
+            @AssertThrows[LimitError](boundedText.read(reader))
+        }
+        let exactText = FastSemanticReaderAdapter(JsonFastReader("\"\\u0061\""))
+        @Expect(boundedText.read(exactText).asText(), "a")
+    }
+
+    @TestCase
+    func fastValueCodecChecksAsciiKeyAtTheConfiguredLimit(): Unit {
+        let limit = JsonReadOptions.defaults.maxStringBytes
+        let bytes = Array<Byte>(limit + 7, repeat: b'a')
+        bytes[0] = b'{'
+        bytes[1] = b'"'
+        bytes[limit + 3] = b'"'
+        bytes[limit + 4] = b':'
+        bytes[limit + 5] = b'0'
+        bytes[limit + 6] = b'}'
+        let codec = ValueCodec(limits: Limits(maxTextBytes: limit))
+        let failure = @AssertThrows[JsonException](
+            GeneratedSupportV1.readWith(codec, JsonFastReader(bytes)))
+        @Expect(failure.code, "string_too_large")
+        @Expect(failure.location.getOrThrow().byteOffset, limit + 2)
+    }
+
+    @TestCase
+    func fastSemanticFallbackRejectsInvalidCallSequences(): Unit {
         @AssertThrows[JsonException](
             FastSemanticReaderAdapter(JsonFastReader("1")).readNull())
 

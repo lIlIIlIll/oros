@@ -213,6 +213,33 @@ static void test_numeric_array_chunk_falls_back_after_integer_prefix(void) {
     assert(next >= 0 && text[next] == '"');
 }
 
+static void test_numeric_chunk_continuation_requires_a_value(void) {
+    const char *invalid[] = {"", "0,]", "0, ", "0,  ]", "0,,1]"};
+    const int64_t expected[] = {0, 2, 3, 4, 2};
+    uint64_t tokens[32 * 4] = {0};
+    int64_t next, count, done, error;
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++) {
+        assert(ol_json_scan_numeric_array_chunk(
+            (const uint8_t *)invalid[i], (int64_t)strlen(invalid[i]), 0, 0, tokens, 1,
+            &next, &count, &done, &error) == OL_JSON_SCAN_ERROR);
+        assert(error == expected[i]);
+    }
+    const char *long_bad = "0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,]";
+    assert(ol_json_scan_numeric_array_chunk(
+        (const uint8_t *)long_bad, (int64_t)strlen(long_bad), 0, 0, tokens, 16,
+        &next, &count, &done, &error) == OL_JSON_SCAN_ERROR);
+    assert(error == (int64_t)strlen(long_bad) - 1);
+    const char *long_valid = "0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,  16]";
+    assert(ol_json_scan_numeric_array_chunk(
+        (const uint8_t *)long_valid, (int64_t)strlen(long_valid), 0, 0, tokens, 16,
+        &next, &count, &done, &error) == OL_JSON_SCAN_OK);
+    assert(count == 16 && !done && next == (int64_t)strlen(long_valid) - 3);
+    assert(ol_json_scan_numeric_array_chunk(
+        (const uint8_t *)long_valid, (int64_t)strlen(long_valid), next, 0, tokens, 16,
+        &next, &count, &done, &error) == OL_JSON_SCAN_OK);
+    assert(count == 1 && done && next == (int64_t)strlen(long_valid));
+}
+
 int main(void) {
     assert(ol_json_probe_v1() == OL_JSON_ACCEL_PROBE_V1);
     test_skip_nested_value();
@@ -228,6 +255,7 @@ int main(void) {
     test_format_int64_array();
     test_parse_int64_array();
     test_numeric_array_chunk_falls_back_after_integer_prefix();
+    test_numeric_chunk_continuation_requires_a_value();
     puts("yjson scanner targeted tests passed");
     return 0;
 }

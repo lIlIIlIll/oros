@@ -158,4 +158,141 @@ class YJsonPathTest {
             limits: JsonPathLimits(maxFilterOperations: 10)))
         @Expect(error.code, "work_limit_exceeded")
     }
+
+    @TestCase
+    func descendantEnumeratesChildrenLazilyUnderTheVisitBudget(): Unit {
+        // A descendant walk over a wide container must be rejected on the
+        // prefix its visit budget allows, not after the whole container has
+        // already been read and queued.
+        let probe = WidePathProbe()
+        let error = @AssertThrows[JsonException](JsonPath.parse("$..a").collectValues(
+            probe, limits: JsonPathLimits(maxVisitedNodes: 4)))
+        @Expect(error.code, "work_limit_exceeded")
+        @Expect(probe.childReads, 3)
+    }
+
+    @TestCase
+    func filterSubqueriesDoNotSpendTheOuterMatchBudget(): Unit {
+        // A subquery's internal matches are filter work, not results. With a
+        // single outer slot, a query that yields exactly one final match must
+        // still succeed even though the filter enumerated several candidates.
+        let root = JsonNode.parse("[{\"a\":[1,2,3]}]")
+        let path = JsonPath.parse("$[?count(@.a[*]) == 3].a[0]")
+        let matched = path.collectValues(root, limits: JsonPathLimits(maxMatches: 1))
+        @Expect(matched.size, 1)
+        @Expect(matched[0].asInt64(), 1)
+        // The outer match limit still applies to real results.
+        let many = @AssertThrows[JsonException](JsonPath.parse("$[*]").collectValues(
+            JsonNode.parse("[1,2]"), limits: JsonPathLimits(maxMatches: 1)))
+        @Expect(many.code, "work_limit_exceeded")
+    }
+
+    @TestCase
+    func controlCharactersInNamesEscapeInNormalizedPaths(): Unit {
+        // RFC 9535 section 2.7: control characters cannot appear literally in
+        // a normalized path. The emitted path must parse back to the same
+        // member name instead of failing on the raw byte.
+        let root = JsonNode.parse("{\"a\\u0000b\\u0007c\":1,\"tab\\there\":2}")
+        let matched = JsonPath.parse("$[*]").collect(root)
+        @Expect(matched.size, 2)
+        @Expect(matched[0].normalizedPath, "$['a\\u0000b\\u0007c']")
+        @Expect(matched[1].normalizedPath, "$['tab\\there']")
+        // Round trip: the normalized path selects the same value.
+        let roundTrip = JsonPath.parse(matched[0].normalizedPath).collectValues(root)
+        @Expect(roundTrip.size, 1)
+        @Expect(roundTrip[0].asInt64(), 1)
+        let tab = JsonPath.parse(matched[1].normalizedPath).collectValues(root)
+        @Expect(tab[0].asInt64(), 2)
+    }
+
+    @TestCase
+    func nameAndIndexSubqueryReadsConsumeTheVisitBudget(): Unit {
+        // A final name/index selector reads a child; unlike wildcard and slice
+        // it must charge that read so a union of repeated lookups cannot scale
+        // without consuming visit budget.
+        let nested = JsonNode.parse("[[7]]")
+        @Expect(@AssertThrows[JsonException](JsonPath.parse("$[?count(@[0,0,0]) == 3]").collectValues(
+            nested, limits: JsonPathLimits(maxVisitedNodes: 3, maxMatches: 0))).code,
+            "work_limit_exceeded")
+        let objectNested = JsonNode.parse("{\"a\":{\"k\":1}}")
+        @Expect(@AssertThrows[JsonException](JsonPath.parse("$[?count(@['k','k','k']) == 3]").collectValues(
+            objectNested, limits: JsonPathLimits(maxVisitedNodes: 3, maxMatches: 0))).code,
+            "work_limit_exceeded")
+        // A single lookup still succeeds within the same budget shape.
+        @Expect(JsonPath.parse("$[?count(@[0]) == 1]").collectValues(
+            JsonNode.parse("[[7]]"), limits: JsonPathLimits(maxVisitedNodes: 4, maxMatches: 1)).size, 1)
+    }
+
+    @TestCase
+    func strictOrderingDoesNotWalkUnorderedStructures(): Unit {
+        // RFC 9535 lets ordering compare only numbers and strings; arrays must
+        // not be descended just to discover they are unordered.
+        let root = JsonNode.parse("[[1]]")
+        @Expect(JsonPath.parse("$[?@ < $[0]]").collectValues(root,
+            limits: JsonPathLimits(maxFilterOperations: 1)).size, 0)
+        @Expect(JsonPath.parse("$[?@ > $[0]]").collectValues(root,
+            limits: JsonPathLimits(maxFilterOperations: 1)).size, 0)
+    }
+
+    @TestCase
+    func unlimitedPathBudgetsAreHonouredByStructuralEquality(): Unit {
+        // `JsonPathLimits.unlimited` promises every budget is off; the
+        // comparator must not impose its own depth cap.
+        var left: JsonNode = JsonNode.int64(1)
+        for (_ in 0..300) { left = JsonNode.array([left]) }
+        // Build two independent deep chains; deepCopy would hit its own
+        // 256-level operation bound before the comparison runs.
+        var first: JsonNode = JsonNode.int64(1)
+        var second: JsonNode = JsonNode.int64(1)
+        for (_ in 0..300) {
+            first = JsonNode.array([first])
+            second = JsonNode.array([second])
+        }
+        let objectValue = JsonObject()
+        objectValue.put("a", first)
+        objectValue.put("b", second)
+        let tree = JsonArray()
+        tree.add(objectValue)
+        @Expect(JsonPath.parse("$[?@.a == @.b]").collectValues(tree,
+            limits: JsonPathLimits.unlimited).size, 1)
+        // An explicit Path depth limit is still enforced and keeps the
+        // Path-documented failure code.
+        @Expect(@AssertThrows[JsonException](JsonPath.parse("$[?@.a == @.b]").collectValues(tree,
+            limits: JsonPathLimits(maxDepth: 5))).code, "work_limit_exceeded")
+    }
+
+    @TestCase
+    func pathComparisonChargesStructureAgainstFilterOperations(): Unit {
+        // Structural equality inside a filter is charged from the same filter
+        // operation budget, so a deep operand cannot be compared for free.
+        let deep = JsonNode.parse("[[[[1]]]]")
+        let path = JsonPath.parse("$[?@ == [[[1]]]]")
+        @Expect(path.collectValues(deep, limits: JsonPathLimits(maxFilterOperations: 5)).size, 1)
+        let error = @AssertThrows[JsonException](path.collectValues(deep,
+            limits: JsonPathLimits(maxFilterOperations: 2)))
+        @Expect(error.code, "work_limit_exceeded")
+    }
+}
+
+// A very wide array whose child reads are counted, so a test can prove the
+// descendant cursor never enumerates beyond the permitted prefix.
+private class WidePathProbe <: JsonValueView {
+    var childReads: Int64 = 0
+    public func kind(): JsonKind { JsonKind.Array }
+    public func size(): Int64 { 1000 }
+    public func element(index: Int64): Option<JsonValueView> {
+        childReads++
+        Some<JsonValueView>(JsonNode.int64(index))
+    }
+    public func member(name: String): Option<JsonValueView> { None<JsonValueView> }
+    public func memberName(index: Int64): String { "" }
+    public func memberValue(index: Int64): JsonValueView { JsonNode.nullValue }
+    public func asBool(): Bool { false }
+    public func asString(): String { "" }
+    public func asInt64(): Int64 { 0 }
+    public func asUInt64(): UInt64 { 0 }
+    public func asFloat64(): Float64 { 0.0 }
+    public func asNumberText(): String { "0" }
+    public func materialize(): JsonNode { JsonArray() }
+    public func materialize(maxNodes: Int64): JsonNode { materialize() }
 }

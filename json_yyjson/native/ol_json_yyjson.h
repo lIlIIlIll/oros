@@ -22,7 +22,9 @@ enum {
     OL_YYJSON_RETAIN_ROOT_INDEX = 16u,
     OL_YYJSON_LAZY_ROOT_INDEX = 32u,
     /* Force separate validation where a fused walk would otherwise be allowed. */
-    OL_YYJSON_SEPARATE_VALIDATION = 64u
+    OL_YYJSON_SEPARATE_VALIDATION = 64u,
+    /* Opt in to retaining per-value source spans for the YJT3 span tape. */
+    OL_YYJSON_SPAN_TAPE = 128u
 };
 
 /*
@@ -79,6 +81,10 @@ int32_t ol_yyjson_serialize_alloc(uint64_t handle,
 int32_t ol_yyjson_export_tape_alloc(uint64_t handle,
                                  uint64_t *out_buffer_handle,
                                  uint64_t *out_size);
+/* Additive YJT3 export; same layout as ol_compact_export_span_tape_alloc. */
+int32_t ol_yyjson_export_span_tape_alloc(uint64_t handle,
+                                      uint64_t *out_buffer_handle,
+                                      uint64_t *out_size);
 int32_t ol_yyjson_encode_tape_alloc(const uint8_t *tape, uint64_t tape_length,
                                  const uint8_t *newline, uint64_t newline_length,
                                  const uint8_t *indent, uint64_t indent_length,

@@ -44,6 +44,7 @@ public class BackendTapeWriterV1 <: JsonWriter & GeneratedBulkWriterV1 & Generat
     private let contexts = ArrayList<JsonStreamTapeWriteContext>()
     private var rootWritten: Bool = false
     private var finished: Bool = false
+    private let maxDepth: Int64
     private let generatedState: GeneratedWriteStateV1
 
     /**
@@ -55,6 +56,7 @@ public class BackendTapeWriterV1 <: JsonWriter & GeneratedBulkWriterV1 & Generat
      * @param config 传给 GeneratedWriteStateV1 的写入选项，默认为 JsonWriteOptions.defaults。
      */
     public init(config!: JsonWriteOptions = JsonWriteOptions.defaults) {
+        maxDepth = config.maxDepth
         generatedState = GeneratedWriteStateV1(config)
         bytes.add(b'Y')
         bytes.add(b'J')
@@ -92,6 +94,12 @@ public class BackendTapeWriterV1 <: JsonWriter & GeneratedBulkWriterV1 & Generat
         JsonException(message, code: code, path: path())
     }
 
+    private func requireTapeContainerDepth(): Unit {
+        if (contexts.size >= maxDepth) {
+            throw error("Maximum JSON depth ${maxDepth} exceeded", "max_depth")
+        }
+    }
+
     /**
      * 开始记录一个对象值。
      *
@@ -102,6 +110,7 @@ public class BackendTapeWriterV1 <: JsonWriter & GeneratedBulkWriterV1 & Generat
      * @throws IllegalStateException finishTape 已成功完成。
      */
     public func startObject(): Unit {
+        requireTapeContainerDepth()
         let pathPushed = beforeValue()
         bytes.add(JSON_STREAM_TAPE_OBJECT)
         let countPosition = bytes.size
@@ -131,6 +140,7 @@ public class BackendTapeWriterV1 <: JsonWriter & GeneratedBulkWriterV1 & Generat
      * @throws IllegalStateException finishTape 已成功完成。
      */
     public func startArray(): Unit {
+        requireTapeContainerDepth()
         let pathPushed = beforeValue()
         bytes.add(JSON_STREAM_TAPE_ARRAY)
         let countPosition = bytes.size
@@ -267,11 +277,8 @@ public class BackendTapeWriterV1 <: JsonWriter & GeneratedBulkWriterV1 & Generat
      * @throws IllegalStateException finishTape 已成功完成。
      */
     public func writeNumberLiteral(value: String): Unit {
-        let pathPushed = beforeValue()
+        let pathPushed = beforeValue(invalidNumber: !isValidJsonNumberLiteral(value))
         try {
-            if (!isValidJsonNumberLiteral(value)) {
-                throw error("Invalid JSON number literal", "invalid_number")
-            }
             bytes.add(JSON_STREAM_TAPE_NUMBER)
             appendString(value)
         } finally { generatedState.completeAutoValue(pathPushed) }
@@ -469,34 +476,37 @@ public class BackendTapeWriterV1 <: JsonWriter & GeneratedBulkWriterV1 & Generat
         bytes.toArray()
     }
 
-    private func beforeValue(): Bool {
+    private func beforeValue(invalidNumber!: Bool = false): Bool {
         requireWritable()
         if (contexts.isEmpty()) {
             if (rootWritten) { throw JsonException("Only one root JSON value may be written") }
+            if (invalidNumber) { throw error("Invalid JSON number literal", "invalid_number") }
             rootWritten = true
             return false
         }
         let context = contexts[contexts.size - 1]
+        if (context.objectContext && !context.expectingValue) {
+            throw JsonException("Object values must be preceded by a field name")
+        }
+        if (context.count == 0xFFFF_FFFFu32) {
+            throw JsonException("JSON container is too large", code: "output_too_large")
+        }
         if (context.objectContext) {
-            if (!context.expectingValue) {
-                throw JsonException("Object values must be preceded by a field name")
-            }
+            if (invalidNumber) { throw error("Invalid JSON number literal", "invalid_number") }
             context.expectingValue = false
             let pathPushed = context.pendingObjectPathPushed
             context.pendingObjectPathPushed = false
             generatedState.beginAutoValue(pathPushed)
-            if (context.count == 0xFFFF_FFFFu32) {
-                throw JsonException("JSON container is too large", code: "output_too_large")
-            }
             context.count++
             return pathPushed
         }
         let pathPushed = generatedState.pushAutoIndex(context.nextArrayIndex, context.pathDepth)
+        if (invalidNumber) {
+            try { throw error("Invalid JSON number literal", "invalid_number") }
+            finally { if (pathPushed) { generatedState.popPath() } }
+        }
         context.nextArrayIndex++
         generatedState.beginAutoValue(pathPushed)
-        if (context.count == 0xFFFF_FFFFu32) {
-            throw JsonException("JSON container is too large", code: "output_too_large")
-        }
         context.count++
         pathPushed
     }
@@ -572,6 +582,7 @@ public class BackendTapeReaderV1 <: JsonReader & GeneratedReadStateV1Owner {
     private let bytes: Array<Byte>
     private let config: JsonReadOptions
     private let replayBudgetPrevalidated: Bool
+    private let sourceSpans: Option<JsonStreamTapeSpanCursor>
     private let contexts = ArrayList<JsonStreamTapeReadContext>()
     private var position: Int64 = 4
     private var rootConsumed: Bool = false
@@ -582,13 +593,13 @@ public class BackendTapeReaderV1 <: JsonReader & GeneratedReadStateV1Owner {
     /**
      * 创建从 tape 根值开始的读取器。
      *
-     * 读取位置从 YJT1 头后开始。config 用于生成代码状态、未知字段策略及派生 replay 读取器；构造器不重新按 JSON 文本规则验证整个 tape。
+     * 读取位置从 YJT1 头或 YJT3 原始跨度表后开始。config 用于生成代码状态、未知字段策略及派生 replay 读取器。
      *
      * @group 20-generated-spi 生成代码 SPI
-     * @param bytes 带 YJT1 头的 tape 数组；读取器直接持有它。
+     * @param bytes 带 YJT1 或 YJT3 头的 tape；读取器直接持有它，读取期间调用方不得修改。
      * @param config 读取选项，默认为 JsonReadOptions.defaults。
-     * @param replayBudgetPrevalidated 是否由上游完成 replay 字节预算验证；为 true 时 readReplayValue 不再按 maxBytes 检查捕获长度。
-     * @throws JsonException 输入长度不足或 YJT1 头不符，错误码为 codec_contract。
+     * @param replayBudgetPrevalidated 只用于旧式 YJT1。YJT3 始终按实际原始跨度检查局部捕获预算。
+     * @throws JsonException 输入头或 YJT3 原始跨度表无效，错误码为 codec_contract。
      */
     public init(bytes: Array<Byte>, config!: JsonReadOptions = JsonReadOptions.defaults,
         replayBudgetPrevalidated!: Bool = false) {
@@ -596,9 +607,16 @@ public class BackendTapeReaderV1 <: JsonReader & GeneratedReadStateV1Owner {
         this.config = config
         this.replayBudgetPrevalidated = replayBudgetPrevalidated
         generatedState = GeneratedReadStateV1(config)
-        if (bytes.size < 5 || bytes[0] != b'Y' || bytes[1] != b'J' ||
-            bytes[2] != b'T' || bytes[3] != b'1') {
+        if (bytes.size < 5 || bytes[0] != b'Y' || bytes[1] != b'J' || bytes[2] != b'T' ||
+            (bytes[3] != b'1' && bytes[3] != b'3')) {
             throw JsonException("Invalid JSON stream tape", code: "codec_contract")
+        }
+        if (bytes[3] == b'3') {
+            let spans = JsonStreamTapeSpanCursor(bytes)
+            sourceSpans = Some(spans)
+            position = spans.payloadStart
+        } else {
+            sourceSpans = None<JsonStreamTapeSpanCursor>
         }
     }
 
@@ -653,10 +671,10 @@ public class BackendTapeReaderV1 <: JsonReader & GeneratedReadStateV1Owner {
     /**
      * 消费一个值并复制为可重放的 tape。
      *
-     * 捕获副本含一个新 YJT1 头，与当前读取器后续位置独立。返回值关闭后不能再查询或打开读取器。maxBytes 检查值条目的 tape 字节数，不含新头；replayBudgetPrevalidated 为 true 时跳过该检查。
+     * 副本独立于当前游标。YJT3 按原始 JSON 字节跨度检查；YJT1 按 tape 字节数检查（不含新头），预验证的旧调用除外。
      *
      * @group 20-generated-spi 生成代码 SPI
-     * @param maxBytes 捕获值的 tape 字节预算；0 表示不设此项上限，不能为负。
+     * @param maxBytes 捕获值的字节预算；0 表示不限，不能为负。
      * @return 保存该值副本和当前读取选项的 GeneratedReplayValueV1。
      * @throws IllegalArgumentException maxBytes 为负。
      * @throws JsonException tape 或状态无效，或超过未预验证的预算（buffered_value_too_large）。
@@ -666,7 +684,15 @@ public class BackendTapeReaderV1 <: JsonReader & GeneratedReadStateV1Owner {
         let pathPushed = beforeValue()
         try {
             let start = position
-            let end = scanValue(position)
+            if (let Some(spans) <- sourceSpans) {
+                let startSpan = spans.currentMark()
+                if (maxBytes > 0 && spans.sourceLength() > maxBytes) {
+                    throw error("Polymorphic JSON value exceeds ${maxBytes} bytes", "buffered_value_too_large")
+                }
+                position = scanValue(start, 0, Int64.Max)
+                return JsonStreamTapeReplayValue(spans.capture(startSpan, start..position), config)
+            }
+            let end = scanValue(start, 0, Int64.Max)
             if (!replayBudgetPrevalidated && maxBytes > 0 && end - start > maxBytes) {
                 throw JsonException("Polymorphic JSON object exceeds ${maxBytes} bytes",
                     code: "buffered_value_too_large", path: path())
@@ -690,6 +716,9 @@ public class BackendTapeReaderV1 <: JsonReader & GeneratedReadStateV1Owner {
     public func expectEnd(): Unit {
         if (!contexts.isEmpty() || !rootConsumed || position != bytes.size) {
             fail("Unexpected trailing JSON tape data")
+        }
+        if (let Some(spans) <- sourceSpans) {
+            if (!spans.complete()) { throw error("Unused JSON tape source spans", "codec_contract") }
         }
     }
 
@@ -1009,7 +1038,7 @@ public class BackendTapeReaderV1 <: JsonReader & GeneratedReadStateV1Owner {
      */
     public func skipValue(): Unit {
         let pathPushed = beforeValue()
-        try { position = scanValue(position) }
+        try { position = scanValue(position, 0, Int64.Max) }
         finally { generatedState.completeAutoValue(pathPushed) }
     }
 
@@ -1026,8 +1055,30 @@ public class BackendTapeReaderV1 <: JsonReader & GeneratedReadStateV1Owner {
     public func skipValueWithDepth(maxDepth: Int64): Unit {
         if (maxDepth < 0) { throw IllegalArgumentException("maxDepth must not be negative") }
         let pathPushed = beforeValue()
-        try { position = scanValueBounded(position, 0, maxDepth) }
+        try { position = scanValue(position, 0, maxDepth) }
         finally { generatedState.completeAutoValue(pathPushed) }
+    }
+
+    func filterSpannedObject(excluded: String): Option<JsonReader> {
+        let spans = match (sourceSpans) {
+            case Some(value) => value
+            case None => return None<JsonReader>
+        }
+        let segments = ArrayList<JsonTapeSpanSegment>()
+        let rootSpan = spans.mark()
+        let rootStart = position
+        startObject()
+        segments.add(JsonTapeSpanSegment(spans.captureSpans(rootSpan), rootStart..position))
+        while (hasObjectField()) {
+            let start = position
+            let span = spans.mark()
+            let keep = readName() != excluded
+            skipValue()
+            if (keep) { segments.add(JsonTapeSpanSegment(spans.captureSpans(span), start..position)) }
+        }
+        endObject()
+        expectEnd()
+        Some(BackendTapeReaderV1(spans.filteredObject(segments), config: config))
     }
 
     func copyNextValueTo(writer: JsonWriter): Unit {
@@ -1154,6 +1205,12 @@ public class BackendTapeReaderV1 <: JsonReader & GeneratedReadStateV1Owner {
             valuePrefixPathPushed = false
             return pathPushed
         }
+        let pathPushed = claimValue()
+        if (let Some(spans) <- sourceSpans) { spans.claim() }
+        pathPushed
+    }
+
+    private func claimValue(): Bool {
         if (contexts.isEmpty()) {
             if (rootConsumed) { fail("Only one root JSON value may be read") }
             rootConsumed = true
@@ -1193,30 +1250,12 @@ public class BackendTapeReaderV1 <: JsonReader & GeneratedReadStateV1Owner {
         context
     }
 
-    private func scanValue(start: Int64): Int64 {
-        var cursor = start
-        let kind = byteAt(cursor); cursor++
-        match {
-            case kind == JSON_STREAM_TAPE_NULL => cursor
-            case kind == JSON_STREAM_TAPE_BOOL => requireRange(cursor, 1); cursor + 1
-            case kind == JSON_STREAM_TAPE_INT => requireRange(cursor, 8); cursor + 8
-            case kind == JSON_STREAM_TAPE_NUMBER || kind == JSON_STREAM_TAPE_STRING => scanString(cursor)
-            case kind == JSON_STREAM_TAPE_ARRAY =>
-                let count = uint32At(cursor); cursor += 4
-                for (_ in 0..Int64(count)) { cursor = scanValue(cursor) }
-                cursor
-            case kind == JSON_STREAM_TAPE_OBJECT =>
-                let count = uint32At(cursor); cursor += 4
-                for (_ in 0..Int64(count)) {
-                    cursor = scanString(cursor)
-                    cursor = scanValue(cursor)
-                }
-                cursor
-            case _ => fail("Unknown JSON tape value kind")
+    private func scanValue(start: Int64, depth: Int64, maxDepth: Int64): Int64 {
+        // The root was already claimed by beforeValue; nested values skipped
+        // by the scanner do not pass through that semantic state transition.
+        if (depth > 0) {
+            if (let Some(spans) <- sourceSpans) { spans.claim() }
         }
-    }
-
-    private func scanValueBounded(start: Int64, depth: Int64, maxDepth: Int64): Int64 {
         var cursor = start
         let kind = byteAt(cursor); cursor++
         match {
@@ -1227,16 +1266,14 @@ public class BackendTapeReaderV1 <: JsonReader & GeneratedReadStateV1Owner {
             case kind == JSON_STREAM_TAPE_ARRAY =>
                 requireSkippedContainerDepth(depth, maxDepth)
                 let count = uint32At(cursor); cursor += 4
-                for (_ in 0..Int64(count)) {
-                    cursor = scanValueBounded(cursor, depth + 1, maxDepth)
-                }
+                for (_ in 0..Int64(count)) { cursor = scanValue(cursor, depth + 1, maxDepth) }
                 cursor
             case kind == JSON_STREAM_TAPE_OBJECT =>
                 requireSkippedContainerDepth(depth, maxDepth)
                 let count = uint32At(cursor); cursor += 4
                 for (_ in 0..Int64(count)) {
                     cursor = scanString(cursor)
-                    cursor = scanValueBounded(cursor, depth + 1, maxDepth)
+                    cursor = scanValue(cursor, depth + 1, maxDepth)
                 }
                 cursor
             case _ => fail("Unknown JSON tape value kind")
@@ -1291,9 +1328,7 @@ public class BackendTapeReaderV1 <: JsonReader & GeneratedReadStateV1Owner {
 
     private func uint32At(start: Int64): UInt32 {
         requireRange(start, 4)
-        var value = 0u32
-        for (shift in 0..4) { value |= UInt32(bytes[start + shift]) << (shift * 8) }
-        value
+        streamTapeUInt32(bytes, start)
     }
 
     private func byteAt(index: Int64): Byte {
@@ -1345,7 +1380,9 @@ private class JsonStreamTapeReplayValue <: GeneratedReplayValueV1 {
     public func openObjectReaderExcluding(name: String): JsonReader {
         requireOpen()
         let reader = BackendTapeReaderV1(tape, config: config)
-        let writer = BackendTapeWriterV1()
+        if (let Some(filtered) <- reader.filterSpannedObject(name)) { return filtered }
+        // YJT1 re-encodes an already-admitted value, not a new write request.
+        let writer = BackendTapeWriterV1(config: JsonWriteOptions(maxDepth: config.maxDepth))
         reader.startObject(); writer.startObject()
         while (reader.hasObjectField()) {
             let current = reader.readName()

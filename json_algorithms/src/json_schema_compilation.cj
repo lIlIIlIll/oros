@@ -7,17 +7,19 @@ import oros.json.*
 import std.collection.*
 
 func compileJsonSchemaResourceGraph(root: JsonNode,
-    resolver: Option<UriResolver>, limits: JsonSchemaLimits): HashMap<String, JsonNode> {
+    resolver: Option<UriResolver>, limits: JsonSchemaLimits,
+    externalRoots: ArrayList<(String, JsonNode)>): HashMap<String, JsonNode> {
     let resources = HashMap<String, JsonNode>()
     let pending = ArrayList<String>()
     let scheduled = HashSet<String>()
-    collectJsonSchemaResourceDependencies(root, "", root, resources, pending, scheduled)
+    indexJsonSchemaCompiledResources(root, "", resources)
+    collectJsonSchemaResourceDependencies(root, "", resources, pending, scheduled)
     var cursor: Int64 = 0
     var resolutions: Int64 = 0
     while (cursor < pending.size) {
         let uri = pending[cursor]
         cursor++
-        if (jsonSchemaResourceIsAvailable(root, resources, uri)) { continue }
+        if (resources.get(uri).isSome()) { continue }
         match (resolver) {
             case Some(source) =>
                 resolutions++
@@ -28,9 +30,9 @@ func compileJsonSchemaResourceGraph(root: JsonNode,
                         let detached = resolved.deepCopy()
                         validateJsonSchemaDocument(detached, "#")
                         resources[uri] = detached
+                        externalRoots.add((uri, detached))
                         indexJsonSchemaCompiledResources(detached, uri, resources)
-                        collectJsonSchemaResourceDependencies(detached, uri, root,
-                            resources, pending, scheduled)
+                        collectJsonSchemaResourceDependencies(detached, uri, resources, pending, scheduled)
                     case None => ()
                 }
             case None => ()
@@ -40,7 +42,7 @@ func compileJsonSchemaResourceGraph(root: JsonNode,
 }
 
 private func collectJsonSchemaResourceDependencies(node: JsonNode,
-    inheritedBase: String, root: JsonNode, resources: HashMap<String, JsonNode>,
+    inheritedBase: String, resources: HashMap<String, JsonNode>,
     pending: ArrayList<String>, scheduled: HashSet<String>): Unit {
     match (node) {
         case objectValue: JsonObject =>
@@ -57,7 +59,7 @@ private func collectJsonSchemaResourceDependencies(node: JsonNode,
                         let uri = stripJsonSchemaFragment(absolute)
                         if (!uri.isEmpty() && uri != stripJsonSchemaFragment(base) &&
                             !jsonSchemaKnownMetaResource(uri) &&
-                            !jsonSchemaResourceIsAvailable(root, resources, uri) &&
+                            resources.get(uri).isNone() &&
                             !scheduled.contains(uri)) {
                             scheduled.add(uri)
                             pending.add(uri)
@@ -67,8 +69,7 @@ private func collectJsonSchemaResourceDependencies(node: JsonNode,
                 }
             }
             for (child in jsonSchemaChildSchemas(objectValue)) {
-                collectJsonSchemaResourceDependencies(child, base, root,
-                    resources, pending, scheduled)
+                collectJsonSchemaResourceDependencies(child, base, resources, pending, scheduled)
             }
         case _ => ()
     }
@@ -93,12 +94,6 @@ private func indexJsonSchemaCompiledResources(node: JsonNode,
             }
         case _ => ()
     }
-}
-
-private func jsonSchemaResourceIsAvailable(root: JsonNode,
-    resources: HashMap<String, JsonNode>, uri: String): Bool {
-    if (resources.get(uri).isSome()) { return true }
-    findJsonSchemaResource(root, "", uri).isSome()
 }
 
 private func jsonSchemaKnownMetaResource(uri: String): Bool {
@@ -143,11 +138,11 @@ func jsonSchemaChildSchemas(objectValue: JsonObject): ArrayList<JsonNode> {
 }
 
 func compileJsonSchemaRegexes(document: JsonNode,
-    resources: HashMap<String, JsonNode>, limits: JsonSchemaLimits): HashMap<String, LinearRegex> {
+    externalRoots: ArrayList<(String, JsonNode)>, limits: JsonSchemaLimits): HashMap<String, LinearRegex> {
     let result = HashMap<String, LinearRegex>()
     let budget = LinearRegexBudget(limits.maxRegexSteps, "JSON Schema regex compilation steps")
     collectJsonSchemaRegexes(document, result, budget)
-    for ((_, resource) in resources) { collectJsonSchemaRegexes(resource, result, budget) }
+    for ((_, resource) in externalRoots) { collectJsonSchemaRegexes(resource, result, budget) }
     result
 }
 

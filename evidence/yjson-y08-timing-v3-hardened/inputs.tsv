@@ -1,0 +1,23 @@
+scope	value	source
+source-commit	61e1bf628947ed160dcbb1fabcfb61fad7da3250	../yjson-yyjson-replay-y08/release.tsv
+source-tree	8752d06351440aa2bdc0b58d90e8d87f2cc2ac17	../yjson-yyjson-replay-y08/release.tsv
+release-anchor-sha256	7911f6083b1ff61122280b64928eba52a6500ff3d7223f17c69bf280b9d79c92	../yjson-yyjson-replay-y08/release.tsv
+archive-sha256	9125201d0978f8ee2c97f1c376477827b616bc69f3159863f4e5c902c0fdbfae	../yjson-yyjson-replay-y08/release.tsv
+sdk	1.3.0-alpha.20261126001016	../yjson-yyjson-replay-y08/release.tsv
+compiler-target	x86_64-unknown-linux-gnu	../yjson-yyjson-replay-y08/release.tsv
+release-receipt-sha256	83f8a6ecb7b7d0e3b8580aae738c56003e25f94939173f464645646aed7812ce	../yjson-yyjson-replay-y08/release.tsv
+qualifications-sha256	4e07708322522d2a659920359ffa457921d8f1c064e1bd211eaf41332daaac55	../yjson-yyjson-replay-y08/qualified-inputs.tsv
+workload-tar-sha256	6a3f6bc7872ba27d7eac1fef908b9bcf650b2036f28a9160ee275c3bbe2aaaf8	../yjson-y08-preregistered-timing/results/input-verified.tsv
+workload-manifest-sha256	82ef4c35e32b1a26d42fc20da0f7e41ab1fdb22c75254225320050179c8865cc	../yjson-yyjson-replay-y08/timing-inputs.sha256
+container-image-id	sha256:5d7d4095befb7be2b30678f87d9717b0bacc5b21e0564dac8dbfc521df645aed	../yjson-y08-preregistered-timing/results/input-verified.tsv
+v2-control-manifest-sha256	1a21ceda9b756b4b84d5326b6a1a0b684aa405665243dfcb2f926dce8f5114d4	../yjson-y08-preregistered-timing/preregistration.sha256
+v2-evidence-manifest-sha256	6d88a32071b5ed6ba1dc86b7bdad361c45bfa47bb866e59b4087bb9b3b581c23	../yjson-y08-preregistered-timing/results/evidence.sha256
+typed-diagnosis-sha256	638de1d00dba3222509b69d3e9712f11628a91c79e3fba1c2c9e016f5a079856	../yjson-y08-typed-parse-diagnosis/receipt.tsv
+conditioning-summary-sha256	aa94fb14c8dd37e25b2ea7700ce2a709ad78d2cf9c0f6a65b345424b0604dd2f	../yjson-y08-typed-parse-diagnosis/conditioning-summary.tsv
+hardened-design	schema-v1	hardened unapproved successor; not an execution authorization
+v3-design-sha256	a2666bb08eeeb9748c005037542f0d7c02611891f3961deefe54650566ec88af	../yjson-y08-timing-v3/design.sha256
+v3-worker-sha256	dd162fadddda29db3882c3958b0a769bf96e4a87c14e1258fa799da4fa1bedd5	../yjson-y08-timing-v3/worker.sh
+v3-runner-sha256	566fab1018972ff073b3a6f8a2a3c2ccee44af4a6d337cfb786cebf4963af449	../yjson-y08-timing-v3/runner.py
+v3-verifier-sha256	c543e89853176e8eb3eb9662f10ed915089999a14a640a1309755336b3689859	../yjson-y08-timing-v3/verify.py
+v3-transport-sha256	80001835f8fc460ac4756d96d85dfc70206d73ef82a1106b7b4bc8bdf0d9be8f	committed v3 transport; local dirty guard is not an input
+sources-sha256	design-of-record	../yjson-y08-timing-v3-hardened/sources.tsv

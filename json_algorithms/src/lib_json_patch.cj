@@ -157,10 +157,12 @@ public class JsonPatchOperation {
         value!: Option<JsonNode> = None<JsonNode>) {
         this.kind = kind
         this.path = path
-        this.source = source
-        this.value = match (value) {
-            case Some(node) => Some(node.deepCopy())
-            case None => None<JsonNode>
+        this.source = if (patchUsesSource(kind)) { source } else { None<JsonPointer> }
+        this.value = if (!patchUsesValue(kind)) { None<JsonNode> } else {
+            match (value) {
+                case Some(node) => Some(node.deepCopy())
+                case None => None<JsonNode>
+            }
         }
         validateJsonPatchOperation(this, -1)
     }
@@ -252,7 +254,7 @@ public class JsonPatch {
         }
         let operations = ArrayList<JsonPatchOperation>(value.size())
         for (index in 0..value.size()) {
-            operations.add(parseJsonPatchOperation(value.element(index).getOrThrow().materialize(), index))
+            operations.add(parseJsonPatchOperation(value.element(index).getOrThrow(), index))
         }
         JsonPatch(operations.toArray())
     }
@@ -386,9 +388,9 @@ public class JsonMergePatch {
     public static func apply(target: JsonValueView, patch: JsonValueView,
         limits!: JsonPatchLimits = JsonPatchLimits.defaults): JsonNode {
         let copyWork = JsonPatchCopyWork(limits.maxCopiedNodes)
-        copyWork.charge(target)
-        copyWork.charge(patch)
-        applyJsonMergePatch(target.materialize(), patch.materialize())
+        let targetNodes = copyWork.reserve(target)
+        let patchNodes = copyWork.reserve(patch)
+        applyJsonMergePatch(target.materialize(targetNodes), patch.materialize(patchNodes))
     }
 
     /**
@@ -444,8 +446,13 @@ private class JsonPatchCopyWork {
     init(limit: Int64) { this.limit = limit }
 
     func copy(value: JsonValueView): JsonNode {
+        value.materialize(reserve(value))
+    }
+
+    func reserve(value: JsonValueView): Int64 {
+        let previous = copiedNodes
         charge(value)
-        value.materialize()
+        copiedNodes - previous
     }
 
     func charge(value: JsonValueView): Unit {
@@ -508,10 +515,16 @@ private class JsonPatchCopyWork {
     }
 }
 
-private func parseJsonPatchOperation(value: JsonNode, index: Int64): JsonPatchOperation {
-    let objectValue = value.asObject()
-    let opText = requireJsonPatchString(objectValue, "op", index)
-    let pathText = requireJsonPatchString(objectValue, "path", index)
+private func patchUsesSource(kind: JsonPatchOperationKind): Bool { kind == Move || kind == Copy }
+
+private func patchUsesValue(kind: JsonPatchOperationKind): Bool { kind == Add || kind == Replace || kind == Test }
+
+private func parseJsonPatchOperation(value: JsonValueView, index: Int64): JsonPatchOperation {
+    if (value.kind() != JsonKind.Object) {
+        throw jsonPatchError("JSON Patch operation ${index} must be an object", operationIndex: index)
+    }
+    let opText = requireJsonPatchString(value, "op", index)
+    let pathText = requireJsonPatchString(value, "path", index)
     let kind = match (opText) {
         case "add" => JsonPatchOperationKind.Add
         case "remove" => JsonPatchOperationKind.Remove
@@ -521,21 +534,23 @@ private func parseJsonPatchOperation(value: JsonNode, index: Int64): JsonPatchOp
         case "test" => JsonPatchOperationKind.Test
         case _ => throw jsonPatchError("Unknown JSON Patch operation '${opText}'", operationIndex: index)
     }
-    let source = match (objectValue.get("from")) {
-        case Some(fromValue) => Some(JsonPointer.parse(fromValue.asString()))
-        case None => None<JsonPointer>
-    }
-    let patchValue = match (objectValue.get("value")) {
-        case Some(node) => Some(node)
-        case None => None<JsonNode>
-    }
+    let source = if (patchUsesSource(kind)) {
+        Some(JsonPointer.parse(requireJsonPatchString(value, "from", index)))
+    } else { None<JsonPointer> }
+    let patchValue = if (patchUsesValue(kind)) {
+        match (value.member("value")) {
+            case Some(child) => Some(child.materialize())
+            case None => throw jsonPatchError(
+                "JSON Patch operation ${index} is missing 'value'", operationIndex: index)
+        }
+    } else { None<JsonNode> }
     let operation = JsonPatchOperation(kind, JsonPointer.parse(pathText), source: source, value: patchValue)
     validateJsonPatchOperation(operation, index)
     operation
 }
 
-private func requireJsonPatchString(objectValue: JsonObject, name: String, index: Int64): String {
-    objectValue.get(name).getOrThrow({ =>
+private func requireJsonPatchString(objectValue: JsonValueView, name: String, index: Int64): String {
+    objectValue.member(name).getOrThrow({ =>
         jsonPatchError("JSON Patch operation ${index} is missing '${name}'", operationIndex: index)
     }).asString()
 }

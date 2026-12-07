@@ -164,44 +164,34 @@ public func initializeYJsonAccelerationV1(provider: JsonAccelerationProviderV1):
         yJsonRuntimeInitializationOwner = Thread.currentThread.id
     }
 
-    var primitives: Option<JsonNativeAccelerationPrimitivesV1> = None<JsonNativeAccelerationPrimitivesV1>
+    var published = false
     try {
-        match (provider) {
-            case nativeProvider: JsonNativePrimitivesProviderV1 =>
-                primitives = Some(nativeProvider.primitives())
-            case _ => ()
+        let primitives = match (provider) {
+            case nativeProvider: JsonNativePrimitivesProviderV1 => Some(nativeProvider.primitives())
+            case _ => None<JsonNativeAccelerationPrimitivesV1>
         }
-    } catch (error: Exception) {
-        rollbackYJsonAccelerationInitialization()
-        throw error
-    }
-
-    try {
-        provider.activate()
-    } catch (error: JsonException) {
-        rollbackYJsonAccelerationInitialization()
-        throw error
-    } catch (error: Exception) {
-        rollbackYJsonAccelerationInitialization()
-        throw JsonException(
-            "JSON acceleration initialization failed: ${error.message}",
-            code: "acceleration_initialization_failed")
-    }
-
-    synchronized(yJsonRuntimeMutex) {
-        // Install the primitive bundle only after activation validated the
-        // linked native code. The slot is package-visible and updated under
-        // the runtime lock, so hot paths observe either Pure or the complete
-        // bundle.
-        match (primitives) {
-            case Some(bundle) => installJsonNativePrimitivesLocked(bundle)
-            case None => ()
+        try {
+            provider.activate()
+        } catch (error: JsonException) {
+            throw error
+        } catch (error: Exception) {
+            throw JsonException(
+                "JSON acceleration initialization failed: ${error.message}",
+                code: "acceleration_initialization_failed")
         }
-        yJsonRuntimeProviderIdentity = identity
-        yJsonRuntimeInitializationOwner = 0
-        yJsonRuntimeState = YJSON_RUNTIME_NATIVE_FROZEN
-        yJsonRuntimeFrozen.store(1)
-        yJsonRuntimeChanged.notifyAll()
+
+        synchronized(yJsonRuntimeMutex) {
+            // Readers observe either Pure or the complete, activated bundle.
+            if (let Some(bundle) <- primitives) { installJsonNativePrimitivesLocked(bundle) }
+            yJsonRuntimeProviderIdentity = identity
+            yJsonRuntimeInitializationOwner = 0
+            yJsonRuntimeState = YJSON_RUNTIME_NATIVE_FROZEN
+            yJsonRuntimeFrozen.store(1)
+            published = true
+            yJsonRuntimeChanged.notifyAll()
+        }
+    } finally {
+        if (!published) { rollbackYJsonAccelerationInitialization() }
     }
 }
 

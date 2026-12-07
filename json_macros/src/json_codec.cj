@@ -142,6 +142,17 @@ private func fieldCodec(field: CodecField): String {
     cachedFieldCodecName(field)
 }
 
+// Field-level reader expression reused by the inherited-field protocol. It
+// reads through the already-bound, statically typed `JsonCodec<FieldType>`
+// member. Re-emitting the `@JsonUsing` initializer here would both lose that
+// inferred type and let the method's `reader: JsonReader` parameter shadow a
+// package-level codec referenced by the expression.
+internal func inheritedFieldReadExpression(field: CodecField, codecPrefix!: String = ""): String {
+    let directRead = FieldReadPlan(field).semanticRead("reader")
+    if (!directRead.isEmpty()) { return directRead }
+    "${codecPrefix}${fieldCodec(field)}.read(reader)"
+}
+
 private func fieldCodecInitializer(field: CodecField): (String, Bool) {
     if (field.codecExpr.isEmpty()) { defaultFieldCodec(field.typeText) } else { ("(${field.codecExpr})", false) }
 }
@@ -663,6 +674,7 @@ private func appendDirectFastObjectRead(
             appendLine(sb, 3, "if (__seen_${fieldOrder.lastFieldName} && !reader.hasRawObjectField(__first)) {")
             appendLine(sb, 4, "reader.endRawObject()")
             appendDecodedResult(sb, 4, fields, params, targetType, true)
+            appendLine(sb, 4, "return __result")
             appendLine(sb, 3, "}")
         }
     }
@@ -681,11 +693,37 @@ private func appendDirectFastObjectRead(
     appendLine(sb, 3, "reader.endRawObject()")
     appendRequiredFieldChecks(sb, 3, fields, params)
     appendDecodedResult(sb, 3, fields, params, targetType, false)
+    appendLine(sb, 3, "return __result")
     appendLine(sb, 2, if (fastReadContext) {
         "} finally { context.leaveValue() }"
     } else {
         "} finally { let _ = context }"
     })
+}
+
+// Synthetic constructor parameters follow the base class: they are declared
+// only so the child can pass inherited values to `super`. Their decoded values
+// live in the inherited field state under the base codec's canonical property
+// name, including names that differ from the constructor parameter name.
+private func appendInheritedConstructorArguments(
+    sb: StringBuilder,
+    level: Int64,
+    fields: ArrayList<CodecField>
+): Unit {
+    for (field in fields) {
+        if (field.writeField) { continue }
+        let value = if (field.isOption || usesScalarScratch(field)) {
+            "__inheritedValue"
+        } else {
+            "Some(__inheritedValue)"
+        }
+        appendLine(sb, level,
+            "match (__inherited.take<${field.typeText}>(\"${field.name}\")) {")
+        appendLine(sb, level + 1,
+            "case Some(__inheritedValue) => __value_${field.name} = ${value}; __seen_${field.name} = true")
+        appendLine(sb, level + 1, "case None => ()")
+        appendLine(sb, level, "}")
+    }
 }
 
 private func appendObjectReadMethods(sb: StringBuilder, model: ObjectCodecModel): Unit {
@@ -694,17 +732,29 @@ private func appendObjectReadMethods(sb: StringBuilder, model: ObjectCodecModel)
     let params = model.constructorParams
     let targetType = model.targetType
     let fastLabels = model.fastLabels
+    let inheritedBase = model.inheritedBaseType
     appendLine(sb, 1, "public func read(reader: JsonReader): ${targetType} {")
     appendLine(sb, 2, "let context = GeneratedSupportV1.readState(reader)")
     appendLine(sb, 2, "context.enterValue()")
     appendLine(sb, 2, "try {")
     appendDecodeScratchDeclarations(sb, 3, fields)
+    if (inheritedBase.isSome()) {
+        appendLine(sb, 3, "let __inherited = GeneratedInheritedFieldValuesV1()")
+        for (field in fields) {
+            if (field.writeField) { continue }
+            let read = inheritedFieldReadExpression(field)
+            appendLine(sb, 3, "__inherited.registerConstructorReader<${field.typeText}>(\"${field.name}\", { reader => ${read} })")
+        }
+    }
     appendLine(sb, 3, "reader.startObject()")
     appendLine(sb, 3, "while (reader.hasObjectField()) {")
     appendLine(sb, 4, "let __name = reader.readName()")
     appendLine(sb, 4, "match (__name) {")
     for (plan in readPlans) {
         let field = plan.field
+        // A synthetic parameter takes the base class's value: it has no wire
+        // name of its own, so the inherited dispatch below decides it.
+        if (!field.writeField) { continue }
         let codec = fieldCodec(field)
         let directRead = plan.semanticRead("reader")
         let readValue = if (directRead.isEmpty()) { "${codec}.read(reader)" } else { directRead }
@@ -712,7 +762,10 @@ private func appendObjectReadMethods(sb: StringBuilder, model: ObjectCodecModel)
         labels.add(field.jsonNameExpr)
         labels.add(all: field.aliases)
         appendLine(sb, 5, "case " + joinStrings(labels, " | ") + " =>")
-        appendLine(sb, 6, "if (__seen_${field.name} && GeneratedSupportV1.readOptions(reader).rejectsDuplicateKeys()) { throw JsonException(\"Duplicate JSON field: \" + __name, code: \"duplicate_key\", path: context.currentPath()) }")
+        appendLine(sb, 6, "if (__seen_${field.name} && GeneratedSupportV1.readOptions(reader).rejectsDuplicateKeys()) {")
+        appendLine(sb, 7, "context.pushField(__name)")
+        appendLine(sb, 7, "try { throw JsonException(\"Duplicate JSON field: \" + __name, code: \"duplicate_key\", path: context.currentPath()) } finally { context.popPath() }")
+        appendLine(sb, 6, "}")
         let assignValue = "__value_${field.name} = " +
             (if (field.isOption || usesScalarScratch(field)) {
                 readValue
@@ -728,15 +781,55 @@ private func appendObjectReadMethods(sb: StringBuilder, model: ObjectCodecModel)
         appendLine(sb, 6, "__seen_${field.name} = true")
     }
     appendLine(sb, 5, "case _ =>")
+    if (let Some(baseType) <- inheritedBase) {
+        appendLine(sb, 6, "if (GeneratedSupportV1.tryReadInheritedObjectField<${baseType}>(__name, reader, __inherited)) { continue }")
+        // Preserve constructor-only inputs that have no published base field.
+        // Any recognized wire name goes through the declaring codec first.
+        if (readPlans.any({ plan => !plan.field.writeField })) {
+            appendLine(sb, 6, "match (__name) {")
+            for (plan in readPlans) {
+                let field = plan.field
+                if (field.writeField) { continue }
+                appendLine(sb, 7, "case ${field.jsonNameExpr} =>")
+                appendLine(sb, 8, "if (__inherited.contains(\"${field.name}\") && GeneratedSupportV1.readOptions(reader).rejectsDuplicateKeys()) {")
+                appendLine(sb, 9, "context.pushField(__name)")
+                appendLine(sb, 9, "try { throw JsonException(\"Duplicate JSON field: \" + __name, code: \"duplicate_key\", path: context.currentPath()) } finally { context.popPath() }")
+                appendLine(sb, 8, "}")
+                let value = inheritedFieldReadExpression(field)
+                appendLine(sb, 8, "context.pushField(__name)")
+                appendLine(sb, 8, "try { __inherited.put<${field.typeText}>(\"${field.name}\", ${value}) } finally { context.popPath() }")
+                appendLine(sb, 8, "continue")
+            }
+            appendLine(sb, 7, "case _ => ()")
+            appendLine(sb, 6, "}")
+        }
+    }
     appendLine(sb, 6, "if (GeneratedSupportV1.readOptions(reader).rejectsUnknownFields()) { throw JsonException(\"Unknown JSON field: \" + __name, code: \"unknown_field\", path: context.currentPath()) }")
     appendLine(sb, 6, "reader.skipValue()")
     appendLine(sb, 4, "}")
     appendLine(sb, 3, "}")
     appendLine(sb, 3, "reader.endObject()")
+    if (inheritedBase.isSome()) {
+        appendInheritedConstructorArguments(sb, 3, fields)
+    }
     appendRequiredFieldChecks(sb, 3, fields, params)
     appendDecodedResult(sb, 3, fields, params, targetType, false)
+    if (let Some(baseType) <- inheritedBase) {
+        appendLine(sb, 3, "GeneratedSupportV1.applyInheritedObjectFields<${baseType}>(__inherited, __result)")
+    }
+    appendLine(sb, 3, "return __result")
     appendLine(sb, 2, "} finally { context.leaveValue() }")
     appendLine(sb, 1, "}")
+
+    // Inherited models keep every declared read interface but route all of them
+    // through the semantic path: inherited names are not in the fast label
+    // table, and the base codec's own field policies decide their decoding.
+    if (inheritedBase.isSome()) {
+        appendLine(sb, 1, "public func readFast(reader: GeneratedSupportV1Reader): ${targetType} { read(GeneratedSupportV1.semanticReader(reader)) }")
+        appendLine(sb, 1, "public func readFastDirect(reader: JsonFastReader): ${targetType} { read(GeneratedSupportV1.semanticReader(reader)) }")
+        appendLine(sb, 1, "public func readFastWithCursor(reader: GeneratedSupportV1Reader, __reader: GeneratedSupportV1ReadCursor): ${targetType} { let _ = __reader; read(GeneratedSupportV1.semanticReader(reader)) }")
+        return
+    }
 
     let fastReadContext = cursorFastReadNeedsContext(readPlans)
     let mutableObjectFastRead = canUseMutableObjectFastRead(readPlans, params)
@@ -778,6 +871,7 @@ private func appendObjectReadMethods(sb: StringBuilder, model: ObjectCodecModel)
                 appendLine(sb, 3, "if (__seen_${fieldOrder.lastFieldName} && !__reader.hasRawObjectField(__first)) {")
                 appendLine(sb, 4, "__reader.endRawObject()")
                 appendDecodedResult(sb, 4, fields, params, targetType, true)
+                appendLine(sb, 4, "return __result")
                 appendLine(sb, 3, "}")
             }
         }
@@ -796,6 +890,7 @@ private func appendObjectReadMethods(sb: StringBuilder, model: ObjectCodecModel)
         appendLine(sb, 3, "__reader.endRawObject()")
         appendRequiredFieldChecks(sb, 3, fields, params)
         appendDecodedResult(sb, 3, fields, params, targetType, false)
+        appendLine(sb, 3, "return __result")
         appendLine(sb, 2, if (fastReadContext) {
             "} finally { context.leaveValue() }"
         } else {
@@ -1190,6 +1285,11 @@ private func renderCodec(decl: Decl, body: Body, isClass: Bool): Tokens {
         appendObjectCompactArrayListWriteMethod(sb, model)
     }
     appendObjectReadMethods(sb, model)
+    if (isClass) {
+        appendInheritedDecodeCodecMethods(sb, model.fields, model.targetType,
+            model.inheritedBaseType.getOrDefault({ => "" }),
+            model.codecName, model.genericText)
+    }
     appendLine(sb, 0, "}")
     appendObjectProviders(sb, model)
     cangjieLex(sb.toString())
@@ -1457,13 +1557,17 @@ private func renderPolymorphicCodec(model: PolymorphicCodecModel): Tokens {
     appendLine(sb, 3, "}")
     appendLine(sb, 2, "} finally { __replay.close() }")
     appendLine(sb, 1, "}")
+    appendInheritedDecodeCodecMethods(sb, fields, targetType,
+        if (model.declaredSuperTypes.isEmpty()) { "" } else { model.declaredSuperTypes[0] },
+        codecName, genericText)
     appendLine(sb, 0, "}")
 
     if (generics.isEmpty()) {
-        appendLine(sb, 0, "${visibility}let ${codecProviderName}: JsonCodec<${name}> = ${codecName}()")
+        appendLine(sb, 0, "private let __yJsonConcrete_${name} = ${codecName}()")
+        appendLine(sb, 0, "${visibility}let ${codecProviderName}: JsonCodec<${name}> = __yJsonConcrete_${name}")
         appendLine(sb, 0, "extend ${name} <: GeneratedCodecProviderV1<${name}> & GeneratedObjectCodecProviderV1<${name}> {")
             appendLine(sb, 1, "public static func generatedCodecV1(_: GeneratedCodecTokenV1<${name}>): JsonCodec<${name}> { GeneratedSupportV1.requireProtocolVersion(1); ${codecProviderName} }")
-            appendLine(sb, 1, "public static func generatedObjectCodecV1(_: GeneratedCodecTokenV1<${name}>): GeneratedObjectCodecV1<${name}> { GeneratedSupportV1.requireProtocolVersion(1); ${codecName}() }")
+            appendLine(sb, 1, "public static func generatedObjectCodecV1(_: GeneratedCodecTokenV1<${name}>): GeneratedObjectCodecV1<${name}> { GeneratedSupportV1.requireProtocolVersion(1); __yJsonConcrete_${name} }")
         appendLine(sb, 0, "}")
     } else {
         appendLine(sb, 0, "${visibility}func ${codecProviderName}${genericText}(): JsonCodec<${targetType}>${constraints} { ${codecName}${genericText}() }")
@@ -1473,6 +1577,7 @@ private func renderPolymorphicCodec(model: PolymorphicCodecModel): Tokens {
         appendLine(sb, 0, "}")
     }
     appendInheritedFieldsProvider(sb, model.declaredSuperTypes, targetType, genericText, constraints)
+    appendInheritedDecodeProvider(sb, codecName, targetType, genericText, constraints)
     cangjieLex(sb.toString())
 }
 
@@ -1544,7 +1649,12 @@ public macro JsonCodec(input: Tokens): Tokens {
         case enumDecl: EnumDecl => renderEnumCodec(enumDecl)
         case _ => throw Exception("@JsonCodec supports class, struct, and enum declarations")
     }
-    input + Token(TokenKind.NL).toTokens() + generated
+    let model = match (decl) {
+        case classDecl: ClassDecl => appendConstructorDefaultHelpers(input, constructorParams(classDecl.body))
+        case structDecl: StructDecl => appendConstructorDefaultHelpers(input, constructorParams(structDecl.body))
+        case _ => input
+    }
+    model + Token(TokenKind.NL).toTokens() + generated
 }
 
 /**

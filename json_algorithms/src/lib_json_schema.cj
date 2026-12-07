@@ -5,8 +5,23 @@ package oros_json_algorithms
 import oros.json.*
 
 import std.collection.*
-import std.convert.Parsable
 import oros.serialization.ExactNumber
+
+// Every format this specification defines (Draft 2020-12 section 7.3).
+// Declaring the format-assertion vocabulary with a value of true obliges an
+// implementation to provide full validation support for all of them, or to
+// refuse the schema (section 7.2.2). This list is the inventory that admission
+// checks, not the set of names a particular schema happens to use.
+private let JSON_SCHEMA_STANDARD_FORMATS: Array<String> = [
+    "date-time", "date", "time", "duration",
+    "email", "idn-email",
+    "hostname", "idn-hostname",
+    "ipv4", "ipv6",
+    "uri", "uri-reference", "iri", "iri-reference", "uuid",
+    "uri-template",
+    "json-pointer", "relative-json-pointer",
+    "regex"]
+private let FormatAssertionVocabulary = "https://json-schema.org/draft/2020-12/vocab/format-assertion"
 
 /**
  * 一次 JSON Schema 不匹配的诊断，记录实例路径、模式路径、错误码和可读消息。
@@ -638,6 +653,11 @@ public class JsonSchema {
      */
     public let config: JsonSchemaConfig
     let validationVocabulary: Bool
+    // Resources whose own metaschema declares the format-assertion vocabulary,
+    // keyed by the compiled resource node that declared it. Validation reads
+    // this from the resource stack, so an asserting root cannot switch a
+    // referenced stock-dialect resource into assertion mode (or the reverse).
+    let assertingResources: ArrayList<JsonNode>
 
     /**
      * 返回原始模式的独立副本，修改返回树不会影响已编译模式。
@@ -696,41 +716,50 @@ public class JsonSchema {
         // dialect inspection so a malformed keyword is reported once, with its
         // schema path, instead of surfacing later during instance validation.
         validateJsonSchemaDocument(frozenDocument, "#")
+        let externalRoots = ArrayList<(String, JsonNode)>()
         let resources = compileJsonSchemaResourceGraph(frozenDocument,
-            config.resolver, config.limits)
-        let regexes = compileJsonSchemaRegexes(frozenDocument, resources, config.limits)
+            config.resolver, config.limits, externalRoots)
+        let regexes = compileJsonSchemaRegexes(frozenDocument, externalRoots, config.limits)
         this.documentValue = frozenDocument
         this.compiledResources = resources
         this.compiledRegexes = regexes
         this.draft = draft
         // Validation retains no resolver reference. All external resources are
         // detached above, so later registry mutation or I/O cannot affect it.
+        let formats = config.formats.frozenCopy()
         this.config = JsonSchemaConfig(resolver: None<UriResolver>, formatMode: config.formatMode,
-            formats: config.formats.frozenCopy(), limits: config.limits)
+            formats: formats, limits: config.limits)
         var usesValidationVocabulary = true
+        let asserting = ArrayList<JsonNode>()
+        let formatPolicy = JsonSchemaFormatAdmission(resources, formats, asserting)
+        formatPolicy.visitRoot(frozenDocument, "")
+        for ((uri, resource) in externalRoots) {
+            formatPolicy.visitRoot(resource, uri)
+        }
         match (frozenDocument) {
             case objectValue: JsonObject => match (objectValue.get("$schema")) {
                 case Some(value) =>
                     let declared = value.asString()
                     if (declared != "https://json-schema.org/draft/2020-12/schema" &&
                         declared != "https://json-schema.org/draft/2020-12/schema#") {
-                        match (compiledResources.get(stripJsonSchemaFragment(declared))) {
-                            case Some(metaSchema) =>
-                                match (metaSchema.asObject().get("$vocabulary")) {
-                                    case Some(vocabularies) => usesValidationVocabulary =
-                                        vocabularies.asObject().contains(
-                                            "https://json-schema.org/draft/2020-12/vocab/validation")
-                                    case None => ()
-                                }
+                        let base = match (objectValue.get("$id")) {
+                            case Some(id) => resolveJsonSchemaUri("", id.asString())
+                            case None => ""
+                        }
+                        let uri = stripJsonSchemaFragment(resolveJsonSchemaUri(base, declared))
+                        let metaSchema = match (resources.get(uri)) {
+                            case Some(resource) => resource
                             case None => throw JsonException("Unsupported JSON Schema dialect ${declared}",
                                 code: "unsupported_schema_dialect")
                         }
+                        usesValidationVocabulary = jsonSchemaUsesValidationVocabulary(metaSchema)
                     }
                 case None => ()
             }
             case _ => ()
         }
         this.validationVocabulary = usesValidationVocabulary
+        this.assertingResources = asserting
     }
 
     /**
@@ -1124,11 +1153,11 @@ public class JsonSchemaValidator {
             case Some(idValue) =>
                 let idText = idValue.asString()
                 let idWithoutFragment = stripJsonSchemaFragment(idText)
-                effectiveBase = if (objectSchema.equivalentTo(inheritedResource) &&
+                effectiveBase = if (refEq(objectSchema, inheritedResource) &&
                     !idWithoutFragment.isEmpty() && stripJsonSchemaFragment(inheritedBase).endsWith(idWithoutFragment)) {
                     inheritedBase
                 } else { resolveJsonSchemaUri(inheritedBase, idText) }
-                if (!idValue.asString().contains("#")) { effectiveResource = objectSchema }
+                if (startsJsonSchemaResource(idText)) { effectiveResource = objectSchema }
             case None => ()
         }
         context.baseUriStack.add(effectiveBase)
@@ -1155,8 +1184,11 @@ public class JsonSchemaValidator {
                     addError(context, errors, jsonPath, appendSchemaPath(schemaPath, "$ref"), "cyclic $ref ${refText}")
                 } else if (refText == "https://json-schema.org/draft/2020-12/schema" ||
                     refText == "https://json-schema.org/draft/2020-12/schema#") {
-                    try { validateJsonSchemaDocument(instance.materialize(), "#") }
-                    catch (error: Exception) { addError(context, errors, jsonPath,
+                    // Materialization is I/O: a closed backend or a failed read must
+                    // propagate as that failure, never become "schema mismatch".
+                    let detached = instance.materialize()
+                    try { validateJsonSchemaDocument(detached, "#") }
+                    catch (error: JsonException) { addError(context, errors, jsonPath,
                         appendSchemaPath(schemaPath, "$ref"), error.message) }
                 } else {
                     refStack.add(refKey)
@@ -1213,7 +1245,7 @@ public class JsonSchemaValidator {
 
         match (objectSchema.get("const")) {
             case Some(constSchema) =>
-                if (!jsonNodesEquivalent(constSchema, instance)) {
+                if (!nodesEquivalent(context, constSchema, instance)) {
                     addError(context, errors, jsonPath, appendSchemaPath(schemaPath, "const"), "value must equal const")
                 }
             case None => ()
@@ -1291,6 +1323,11 @@ public class JsonSchemaValidator {
 
     private func validateExtendedNumericKeywords(context: ValidationContext, objectSchema: JsonObject, instance: JsonValueView,
         jsonPath: String, schemaPath: String, errors: ArrayList<JsonSchemaViolation>): Unit {
+        // A schema without these keywords must not even look at the instance
+        // number, let alone convert it; `{}` validates any admitted view.
+        if (objectSchema.get("exclusiveMinimum").isNone() &&
+            objectSchema.get("exclusiveMaximum").isNone() &&
+            objectSchema.get("multipleOf").isNone()) { return }
         match (jsonExactNumber(instance)) {
             case Some(number) =>
                 match (objectSchema.get("exclusiveMinimum")) {
@@ -1618,8 +1655,8 @@ public class JsonSchemaValidator {
                     case Some(value) => if (value.asBool()) {
                         for (i in 0..arrayValue.size()) { for (j in i + 1..arrayValue.size()) {
                             consumeEvaluation(context)
-                            if (jsonNodesEquivalent(arrayValue.element(i).getOrThrow(),
-                                arrayValue.element(j).getOrThrow())) { addError(context, errors, jsonPath,
+                            if (nodesEquivalent(context, arrayValue.element(i).getOrThrow(),
+                                arrayValue.element(j).getOrThrow(), childDepth: 1)) { addError(context, errors, jsonPath,
                                 appendSchemaPath(schemaPath, "uniqueItems"), "array items must be unique"); return }
                         }}
                     }
@@ -1786,26 +1823,19 @@ public class JsonSchemaValidator {
         let currentBase = stripJsonSchemaFragment(base)
         if (resourceUri == currentBase || (resourceUri.isEmpty() && currentBase.isEmpty())) {
             let resource = context.resourceStack[context.resourceStack.size - 1]
-            return attachJsonSchemaResolutionContext(resolveSchemaFragment(resource, fragment, absolute),
-                currentBase, resource, adoptPointerResource: fragment.startsWith("#/"))
+            return resolveSchemaFragment(resource, currentBase, fragment, absolute)
         }
         let currentResource = context.resourceStack[context.resourceStack.size - 1]
         match (findJsonSchemaResource(currentResource, currentBase, resourceUri)) {
-            case Some(found) => return attachJsonSchemaResolutionContext(
-                resolveSchemaFragment(found.resource, fragment, absolute), found.baseUri, found.resource,
-                adoptPointerResource: fragment.startsWith("#/"))
+            case Some(found) => return resolveSchemaFragment(found.resource, found.baseUri, fragment, absolute)
             case None => ()
         }
         match (findJsonSchemaResource(schema.internalDocument(), "", resourceUri)) {
-            case Some(found) => return attachJsonSchemaResolutionContext(
-                resolveSchemaFragment(found.resource, fragment, absolute), found.baseUri, found.resource,
-                adoptPointerResource: fragment.startsWith("#/"))
+            case Some(found) => return resolveSchemaFragment(found.resource, found.baseUri, fragment, absolute)
             case None => ()
         }
         match (schema.compiledResource(resourceUri)) {
-            case Some(resource) => attachJsonSchemaResolutionContext(
-                resolveSchemaFragment(resource, fragment, absolute), resourceUri, resource,
-                adoptPointerResource: fragment.startsWith("#/"))
+            case Some(resource) => resolveSchemaFragment(resource, resourceUri, fragment, absolute)
             case None => None<JsonSchemaResolvedRef>
         }
     }
@@ -1835,9 +1865,27 @@ public class JsonSchemaValidator {
         staticallyResolved
     }
 
+    // Assertion scope is a property of the resource being evaluated, not of the
+    // entry-point schema. A referenced resource that uses the stock dialect
+    // keeps annotation semantics even under an asserting root.
+    private func resourceAssertsFormat(context: ValidationContext): Bool {
+        let resource = context.resourceStack[context.resourceStack.size - 1]
+        for (asserting in schema.assertingResources) {
+            if (refEq(asserting, resource)) { return true }
+        }
+        false
+    }
+
     private func validateFormat(context: ValidationContext, format: String, instance: JsonValueView, jsonPath: String,
         schemaPath: String, errors: ArrayList<JsonSchemaViolation>): Unit {
-        if (let Annotation <- schema.config.formatMode) { return }
+        // Stock annotation semantics stay in force unless the metaschema of the
+        // resource currently being evaluated declares the format-assertion
+        // vocabulary; that explicit opt-in is the only way a default-annotation
+        // caller gets assertions. Reading it per resource keeps a root from
+        // changing how a referenced stock-dialect resource treats `format`.
+        if (let Annotation <- schema.config.formatMode) {
+            if (!resourceAssertsFormat(context)) { return }
+        }
         if (instance.kind() == JsonKind.String) {
                 match (schema.config.formats.resolve(format)) {
                     case Some(assertion: CoreJsonSchemaFormat) =>
@@ -1900,7 +1948,7 @@ public class JsonSchemaValidator {
     ): Unit {
         let values = enumSchema.asArray()
         for (index in 0..values.size()) {
-            if (jsonNodesEquivalent(values[index], instance)) {
+            if (nodesEquivalent(context, values[index], instance)) {
                 return
             }
         }
@@ -2083,12 +2131,124 @@ public class JsonSchemaValidator {
         enforceWorkLimit(context.evaluationCount, schema.config.limits.maxEvaluations, "schema evaluations")
     }
 
+    // Structural equality is charged through the same evaluation counter the
+    // caller already uses to bound schema work; compared nodes are real work.
+    private func nodesEquivalent(context: ValidationContext, left: JsonValueView,
+        right: JsonValueView, childDepth!: Int64 = 0): Bool {
+        // Comparison depth continues from the validation path already walked,
+        // so a nested `const` cannot consume a fresh depth allowance per level.
+        let work = JsonValueComparisonWork(maxDepth: schema.config.limits.maxDepth,
+            baseDepth: context.validationDepth - 1 + childDepth, charge: { => consumeEvaluation(context) })
+        jsonNodesEquivalent(left, right, work)
+    }
+
     private func addError(context: ValidationContext, errors: ArrayList<JsonSchemaViolation>, jsonPath: String,
         schemaPath: String, message: String, code!: String = "schema_validation"): Unit {
         if (context.stopAtFirst && context.probeDepth == 0) { throw JsonSchemaMismatchSignal() }
         enforceWorkLimit(errors.size + 1, schema.config.limits.maxErrors, "schema errors")
         errors.add(JsonSchemaViolation(jsonPath, schemaPath, message, code: code))
     }
+}
+
+private func jsonSchemaUsesValidationVocabulary(metaSchema: JsonNode): Bool {
+    if (let meta: JsonObject <- metaSchema) {
+        if (let Some(vocabularies) <- meta.get("$vocabulary")) {
+            return vocabularies.asObject().contains("https://json-schema.org/draft/2020-12/vocab/validation")
+        }
+    }
+    true
+}
+
+// Draft 2020-12 §7.2.2: an incomplete registry cannot implement the
+// vocabulary. It must refuse `true`; `false` can proceed without assertion
+// (Core §8.1.2). With a complete registry the marker does not change behavior.
+private class JsonSchemaFormatAdmission {
+    private let resources: HashMap<String, JsonNode>
+    private let formats: JsonSchemaFormatRegistry
+    private let asserting: ArrayList<JsonNode>
+    private let missing: Option<String>
+
+    init(resources: HashMap<String, JsonNode>, formats: JsonSchemaFormatRegistry, asserting: ArrayList<JsonNode>) {
+        this.resources = resources
+        this.formats = formats
+        this.asserting = asserting
+        this.missing = firstMissingStandardFormat(formats)
+    }
+
+    func visitRoot(value: JsonNode, base: String): Unit { visit(value, base, false, true) }
+
+    private func visit(value: JsonNode, base: String, inherited: Bool, isRoot: Bool): Unit {
+        if (let objectValue: JsonObject <- value) {
+            let id = objectValue.get("$id")
+            let effectiveBase = match (id) {
+                case Some(name) => stripJsonSchemaFragment(resolveJsonSchemaUri(base, name.asString()))
+                case None => base
+            }
+            let isResource = isRoot || match (id) {
+                case Some(name) => startsJsonSchemaResource(name.asString())
+                case None => false
+            }
+            let asserts = if (isResource) { resolvePolicy(objectValue, effectiveBase, inherited) } else { inherited }
+            if (asserts) {
+                if (isResource) { asserting.add(value) }
+                checkFormat(objectValue)
+            }
+            for (child in jsonSchemaChildSchemas(objectValue)) {
+                visit(child, effectiveBase, asserts, false)
+            }
+        }
+    }
+
+    private func resolvePolicy(value: JsonObject, base: String, inherited: Bool): Bool {
+        match (value.get("$schema")) {
+            case Some(dialect) =>
+                let uri = stripJsonSchemaFragment(resolveJsonSchemaUri(base, dialect.asString()))
+                match (resources.get(uri)) {
+                    case Some(meta: JsonObject) => return metaAsserts(meta)
+                    case _ => return false
+                }
+            case None => return inherited
+        }
+    }
+
+    private func metaAsserts(meta: JsonObject): Bool {
+        let declaration = match (meta.get("$vocabulary")) {
+            case Some(value: JsonObject) => value.get(FormatAssertionVocabulary)
+            case _ => None<JsonNode>
+        }
+        match (declaration) {
+            case Some(marker) =>
+                let required = marker.asBool()
+                match (missing) {
+                    case None => true
+                    case Some(name) =>
+                        if (required) {
+                            throw JsonException(
+                                "Required format-assertion vocabulary is unsupported: no validator registered for '${name}'",
+                                code: "unsupported_schema_vocabulary")
+                        }
+                        false
+                }
+            case None => false
+        }
+    }
+
+    private func checkFormat(schema: JsonObject): Unit {
+        if (let Some(format) <- schema.get("format")) {
+            let name = format.asString()
+            if (formats.resolve(name).isNone()) {
+                throw JsonException("Format-assertion vocabulary does not recognize '${name}'",
+                    code: "unsupported_schema_format")
+            }
+        }
+    }
+}
+
+private func firstMissingStandardFormat(formats: JsonSchemaFormatRegistry): Option<String> {
+    for (name in JSON_SCHEMA_STANDARD_FORMATS) {
+        if (formats.resolve(name).isNone()) { return Some(name) }
+    }
+    None<String>
 }
 
 private class JsonSchemaResolvedRef {
@@ -2110,27 +2270,6 @@ class JsonSchemaResource {
     let resource: JsonNode
     let baseUri: String
     init(resource: JsonNode, baseUri: String) { this.resource = resource; this.baseUri = baseUri }
-}
-
-private func attachJsonSchemaResolutionContext(result: Option<JsonSchemaResolvedRef>,
-    baseUri: String, resource: JsonNode, adoptPointerResource!: Bool = false): Option<JsonSchemaResolvedRef> {
-    match (result) {
-        case Some(found) =>
-            if (adoptPointerResource) { match (found.value) {
-                case objectValue: JsonObject => match (objectValue.get("$id")) {
-                    case Some(idValue) =>
-                        let nestedBase = stripJsonSchemaFragment(resolveJsonSchemaUri(baseUri,
-                            idValue.asString()))
-                        return Some(JsonSchemaResolvedRef(found.value, found.schemaPath,
-                            baseUri: nestedBase, resource: found.value))
-                    case None => ()
-                }
-                case _ => ()
-            } }
-            Some(JsonSchemaResolvedRef(found.value, found.schemaPath,
-                baseUri: baseUri, resource: resource))
-        case None => None<JsonSchemaResolvedRef>
-    }
 }
 
 func findJsonSchemaResource(node: JsonNode, inheritedBase: String,
@@ -2158,6 +2297,15 @@ func findJsonSchemaResource(node: JsonNode, inheritedBase: String,
 
 func stripJsonSchemaFragment(uri: String): String {
     match (uri.indexOf("#")) { case Some(index) => uri[0..index]; case None => uri }
+}
+
+private func startsJsonSchemaResource(id: String): Bool {
+    // Draft 2020-12 permits an empty fragment on a resource identifier.
+    // A non-empty fragment is not a resource boundary.
+    match (id.indexOf("#")) {
+        case Some(index) => index == id.size - 1
+        case None => true
+    }
 }
 
 func resolveJsonSchemaUri(base: String, reference: String): String {
@@ -2224,21 +2372,68 @@ private func normalizeJsonSchemaUriPath(uri: String): String {
     }
 }
 
-private func resolveSchemaFragment(resource: JsonNode, fragment: String,
+private func resolveSchemaFragment(resource: JsonNode, base: String, fragment: String,
     displayPath: String): Option<JsonSchemaResolvedRef> {
-    if (fragment == "#" || fragment.isEmpty()) { return Some(JsonSchemaResolvedRef(resource, displayPath)) }
+    if (fragment == "#" || fragment.isEmpty()) {
+        return Some(JsonSchemaResolvedRef(resource, displayPath, baseUri: base, resource: resource))
+    }
     if (fragment.startsWith("#/")) {
-        try {
-            return Some(JsonSchemaResolvedRef(
-                JsonPointer.parseUriFragment(fragment).evaluate(resource).materialize(), displayPath))
-        } catch (_: JsonException) {
-            return None<JsonSchemaResolvedRef>
-        }
+        let pointer = try { JsonPointer.parseUriFragment(fragment) }
+            catch (_: JsonException) { return None }
+        return resolveSchemaPointer(resource, base, pointer, displayPath)
     }
     if (fragment.startsWith("#")) {
-        return findJsonSchemaAnchor(resource, fragment[1..fragment.size], displayPath)
+        if (let Some(found) <- findJsonSchemaAnchor(resource, fragment[1..fragment.size], displayPath)) {
+            return Some(JsonSchemaResolvedRef(found.value, found.schemaPath, baseUri: base, resource: resource))
+        }
     }
-    None<JsonSchemaResolvedRef>
+    None
+}
+
+private func resolveSchemaPointer(root: JsonNode, rootBase: String, pointer: JsonPointer,
+    displayPath: String): Option<JsonSchemaResolvedRef> {
+    var current = root
+    var owner = root
+    var base = rootBase
+    var isSchema = true
+    var childrenAreSchemas = false
+    for (token in pointer.rawTokens()) {
+        let nextIsSchema = childrenAreSchemas ||
+            (isSchema && isSchemaKeyword(JSON_SCHEMA_SINGLE_CHILD_KEYWORDS, token))
+        childrenAreSchemas = isSchema && (isSchemaKeyword(JSON_SCHEMA_MAP_CHILD_KEYWORDS, token) ||
+            isSchemaKeyword(JSON_SCHEMA_ARRAY_CHILD_KEYWORDS, token))
+        isSchema = nextIsSchema
+        let next = match (current) {
+            case objectValue: JsonObject => objectValue.get(token)
+            case arrayValue: JsonArray =>
+                match (parseJsonPointerArrayIndex(token, arrayValue.size(), false)) {
+                    case Some(index) => arrayValue.get(index)
+                    case None => None<JsonNode>
+                }
+            case _ => None<JsonNode>
+        }
+        match (next) {
+            case Some(value) => current = value
+            case None => return None
+        }
+        if (isSchema) {
+            if (let objectValue: JsonObject <- current) {
+                if (let Some(id) <- objectValue.get("$id")) {
+                    let text = id.asString()
+                    base = stripJsonSchemaFragment(resolveJsonSchemaUri(base, text))
+                    if (startsJsonSchemaResource(text)) { owner = current }
+                }
+            }
+        }
+    }
+    // Both nodes are in the detached graph. Keeping identity preserves the
+    // owning resource's dialect and relative-reference base through the cache.
+    Some(JsonSchemaResolvedRef(current, displayPath, baseUri: base, resource: owner))
+}
+
+private func isSchemaKeyword(keywords: Array<String>, token: String): Bool {
+    for (keyword in keywords) { if (keyword == token) { return true } }
+    false
 }
 
 private func findJsonSchemaAnchor(node: JsonNode, anchor: String,
@@ -2462,8 +2657,7 @@ private func validateJsonSchemaDocumentReferenceKeywords(objectValue: JsonObject
             case None => ()
         }
     }
-    // `$vocabulary` is only read from a resolved meta-schema, where the runtime
-    // checks key presence alone, so no shape constraint is enforced here.
+    // `$vocabulary` is interpreted when a resolved resource is used as a metaschema.
 }
 
 private func validateJsonSchemaDocumentObjectKeywords(objectValue: JsonObject, schemaPath: String): Unit {
@@ -2564,7 +2758,8 @@ private func jsonSchemaMatchesType(value: JsonValueView, typeName: String): Bool
         case "object" => value.kind() == JsonKind.Object
         case "array" => value.kind() == JsonKind.Array
         case "string" => value.kind() == JsonKind.String
-        case "number" => jsonSchemaNumberAsFloat(value).isSome()
+        // A number is a number regardless of whether a host double can hold it.
+        case "number" => value.kind() == JsonKind.Number
         case "integer" => jsonSchemaIsInteger(value)
         case _ => false
     }
@@ -2584,11 +2779,6 @@ private func jsonSchemaInstanceType(value: JsonValueView): String {
                 "number"
             }
     }
-}
-
-private func jsonSchemaNumberAsFloat(value: JsonValueView): Option<Float64> {
-    if (value.kind() != JsonKind.Number) { return None<Float64> }
-    try { Some(Float64.parse(value.asNumberText())) } catch (_: Exception) { None<Float64> }
 }
 
 private func jsonSchemaIsInteger(value: JsonValueView): Bool {

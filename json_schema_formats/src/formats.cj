@@ -116,40 +116,76 @@ private func schemaIdnEmail(value: String): Bool {
 }
 
 private func schemaUriReference(value: String, absolute: Bool, international: Bool): Bool {
-    for (byte in unsafe { value.rawData() }) {
-        if (byte <= 0x20u8 || byte == 0x7Fu8 || (!international && byte >= 0x80u8)) { return false }
+    let pathEnd = match (schemaUriPathEnd(value, international)) {
+        case Some(end) => end
+        case None => return false
     }
+    let schemeEnd = schemaUriSchemeColon(value, pathEnd)
+    if (absolute && schemeEnd < 0) { return false }
+    let pathStart = schemeEnd + 1
+    var pathOffset = pathStart
+    if (pathEnd - pathStart >= 2 && value[pathStart] == b'/' && value[pathStart + 1] == b'/') {
+        let authorityStart = pathStart + 2
+        pathOffset = authorityStart
+        while (pathOffset < pathEnd && value[pathOffset] != b'/') { pathOffset++ }
+        if (!schemaAuthority(value[authorityStart..pathOffset], international)) { return false }
+    } else if (schemeEnd < 0) {
+        // Only the first relative path segment has the no-colon rule.
+        var first = pathStart
+        while (first < pathEnd && value[first] != b'/') {
+            if (value[first] == b':') { return false }
+            first++
+        }
+    }
+    // Raw brackets only delimit an address literal within the authority.
+    for (position in pathOffset..value.size) {
+        if (value[position] == b'[' || value[position] == b']') { return false }
+    }
+    true
+}
+
+private func schemaUriPathEnd(value: String, international: Bool): Option<Int64> {
     var index: Int64 = 0
+    var pathEnd = value.size
+    var inQuery = false
+    var hasFragment = false
     while (index < value.size) {
-        if (value[index] == b'%') {
-            if (index + 2 >= value.size || !schemaHex(value[index + 1]) || !schemaHex(value[index + 2])) {
-                return false
+        let byte = value[index]
+        if (byte >= 0x80u8) {
+            if (!international) { return None<Int64> }
+            let width = schemaUtf8Width(byte)
+            let codePoint = schemaCodePoint(value, index, width)
+            if (!schemaUcsChar(codePoint) && !(inQuery && schemaIPrivate(codePoint))) { return None<Int64> }
+            index += width
+            continue
+        }
+        if (schemaUriForbidden(byte)) { return None<Int64> }
+        if (byte == b'%') {
+            if (value.size - index < 3 || !schemaHex(value[index + 1]) || !schemaHex(value[index + 2])) {
+                return None<Int64>
             }
             index += 3
-        } else { index++ }
-    }
-    for (forbidden in ["\"", "<", ">", "{", "}", "^", "`", "|", "\\"]) {
-        if (value.contains(forbidden)) { return false }
-    }
-    let hasScheme = schemaUriHasScheme(value)
-    if (absolute && !hasScheme) { return false }
-    if (!hasScheme && !value.startsWith("/") && !value.startsWith("?") && !value.startsWith("#")) {
-        let firstEnd = match (value.indexOf("/")) { case Some(found) => found; case None => value.size }
-        if (value[0..firstEnd].contains(":")) { return false }
-    }
-    let authorityOffset = if (hasScheme) {
-        let colon = value.indexOf(":").getOrThrow()
-        if (colon + 2 < value.size && value[colon + 1..colon + 3] == "//") { colon + 3 } else { -1 }
-    } else if (value.startsWith("//")) { 2 } else { -1 }
-    if (authorityOffset >= 0) {
-        let tail = value[authorityOffset..value.size]
-        var end = tail.size
-        for (separator in ["/", "?", "#"]) {
-            match (tail.indexOf(separator)) { case Some(found) => if (found < end) { end = found }; case None => () }
+            continue
         }
-        if (!schemaAuthority(tail[0..end], international)) { return false }
-    } else if (value.contains("[") || value.contains("]")) { return false }
-    true
+        if (byte == b'#') {
+            if (hasFragment) { return None<Int64> }
+            hasFragment = true
+            inQuery = false
+        } else if (byte == b'?' && !hasFragment) {
+            inQuery = true
+        }
+        if (pathEnd == value.size && (inQuery || hasFragment)) { pathEnd = index }
+        index++
+    }
+    Some(pathEnd)
+}
+
+private func schemaUriForbidden(byte: Byte): Bool {
+    if (byte <= 0x20u8 || byte == 0x7Fu8) { return true }
+    match (byte) {
+        case b'"' | b'<' | b'>' | b'{' | b'}' | b'^' | b'`' | b'|' | b'\\' => true
+        case _ => false
+    }
 }
 
 private func schemaAuthority(authority: String, international: Bool): Bool {
@@ -195,26 +231,67 @@ private func schemaAuthority(authority: String, international: Bool): Bool {
 }
 
 private func schemaUriTemplate(value: String): Bool {
-    let plain = StringBuilder()
     var index: Int64 = 0
-    var literalStart: Int64 = 0
     while (index < value.size) {
-        let byte = value[index]
-        if (byte == b'}') { return false }
-        if (byte != b'{') { index++; continue }
-        // Append the untouched UTF-8 literal slice: converting one byte at a
-        // time to a Rune would split multi-byte characters and corrupt them.
-        plain.append(value[literalStart..index])
-        let closeRelative = value[index + 1..value.size].indexOf("}")
-        if (closeRelative.isNone()) { return false }
-        let close = index + 1 + closeRelative.getOrThrow()
-        if (!schemaUriTemplateExpression(value[index + 1..close])) { return false }
-        plain.append("x")
-        index = close + 1
-        literalStart = index
+        if (value[index] == b'{') {
+            let start = index + 1
+            var end = start
+            while (end < value.size && value[end] != b'}' && value[end] != b'{') { end++ }
+            if (end == value.size || value[end] != b'}' ||
+                !schemaUriTemplateExpression(value[start..end])) { return false }
+            index = end + 1
+        } else {
+            let width = schemaUriTemplateLiteralWidth(value, index)
+            if (width == 0) { return false }
+            index += width
+        }
     }
-    plain.append(value[literalStart..value.size])
-    schemaUriReference(plain.toString(), false, true)
+    true
+}
+
+// RFC 6570 §2.1 permits literal brackets and hashes even where an expanded
+// URI would need to escape them. It does not parse an authority or fragment.
+private func schemaUriTemplateLiteralWidth(value: String, index: Int64): Int64 {
+    let byte = value[index]
+    if (byte == b'%') {
+        return if (value.size - index >= 3 && schemaHex(value[index + 1]) &&
+            schemaHex(value[index + 2])) { 3 } else { 0 }
+    }
+    if (byte < 0x80u8) {
+        // Verified RFC 6570 erratum 6937 includes the apostrophe in this range.
+        return if (byte == 0x21 || byte == 0x23 || byte == 0x24 ||
+            (byte >= 0x26 && byte <= 0x3B) || byte == 0x3D || (byte >= 0x3F && byte <= 0x5B) ||
+            byte == 0x5D || byte == 0x5F || (byte >= 0x61 && byte <= 0x7A) || byte == 0x7E) { 1 } else { 0 }
+    }
+    let width = schemaUtf8Width(byte)
+    let codePoint = schemaCodePoint(value, index, width)
+    if (schemaUcsChar(codePoint) || schemaIPrivate(codePoint)) { width } else { 0 }
+}
+
+private func schemaUtf8Width(lead: Byte): Int64 {
+    if (lead < 0xE0u8) { 2 } else if (lead < 0xF0u8) { 3 } else { 4 }
+}
+
+private func schemaCodePoint(value: String, index: Int64, width: Int64): UInt32 {
+    var codePoint = UInt32(value[index] & (0x7Fu8 >> width))
+    for (offset in 1..width) { codePoint = (codePoint << 6) | UInt32(value[index + offset] & 0x3Fu8) }
+    codePoint
+}
+
+// RFC 3987 §2.2. Only iquery admits iprivate; URI Template literals admit both.
+private func schemaUcsChar(codePoint: UInt32): Bool {
+    if (codePoint <= 0xFFFF) {
+        return (codePoint >= 0xA0 && codePoint <= 0xD7FF) ||
+            (codePoint >= 0xF900 && codePoint <= 0xFDCF) ||
+            (codePoint >= 0xFDF0 && codePoint <= 0xFFEF)
+    }
+    (codePoint & 0xFFFF) <= 0xFFFD &&
+        (codePoint < 0xE0000 || (codePoint >= 0xE1000 && codePoint <= 0xEFFFD))
+}
+
+private func schemaIPrivate(codePoint: UInt32): Bool {
+    (codePoint >= 0xE000 && codePoint <= 0xF8FF) ||
+        (codePoint >= 0xF0000 && (codePoint & 0xFFFF) <= 0xFFFD)
 }
 
 private func schemaUriTemplateExpression(expression: String): Bool {
@@ -318,19 +395,15 @@ private func schemaIpvFuture(value: String): Bool {
     true
 }
 
-private func schemaUriHasScheme(value: String): Bool {
-    match (value.indexOf(":")) {
-        case Some(index) =>
-            if (index == 0 || !schemaAsciiAlpha(value[0])) { return false }
-            for (position in 1..index) {
-                let byte = value[position]
-                if (!(schemaAsciiAlpha(byte) || (byte >= b'0' && byte <= b'9') || byte == b'+' || byte == b'-' || byte == b'.')) {
-                    return false
-                }
-            }
-            true
-        case None => false
+private func schemaUriSchemeColon(value: String, end: Int64): Int64 {
+    if (end == 0 || !schemaAsciiAlpha(value[0])) { return -1 }
+    for (position in 1..end) {
+        let byte = value[position]
+        if (byte == b':') { return position }
+        if (!(schemaAsciiAlpha(byte) || (byte >= b'0' && byte <= b'9') ||
+            byte == b'+' || byte == b'-' || byte == b'.')) { return -1 }
     }
+    -1
 }
 
 private func schemaAsciiAlpha(byte: Byte): Bool {

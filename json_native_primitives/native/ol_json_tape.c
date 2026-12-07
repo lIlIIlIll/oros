@@ -84,10 +84,6 @@ static void yj_stream_serialize_string(YjStreamTapeEncoder *encoder,
 }
 
 static int yj_stream_encode_value(YjStreamTapeEncoder *encoder, int64_t depth) {
-    if (depth >= encoder->max_depth) {
-        encoder->error_code = OL_COMPACT_MAX_DEPTH;
-        return 0;
-    }
     if (!yj_stream_tape_require(encoder, 1u)) return 0;
     uint8_t kind = encoder->data[encoder->position++];
     switch (kind) {
@@ -126,6 +122,10 @@ static int yj_stream_encode_value(YjStreamTapeEncoder *encoder, int64_t depth) {
             return 1;
         }
         case OL_COMPACT_ARRAY: {
+            if (depth >= encoder->max_depth) {
+                encoder->error_code = OL_COMPACT_MAX_DEPTH;
+                return 0;
+            }
             uint32_t count;
             if (!yj_stream_tape_u32(encoder, &count)) return 0;
             yj_buffer_byte(encoder->output, '[');
@@ -140,6 +140,10 @@ static int yj_stream_encode_value(YjStreamTapeEncoder *encoder, int64_t depth) {
             return 1;
         }
         case OL_COMPACT_OBJECT: {
+            if (depth >= encoder->max_depth) {
+                encoder->error_code = OL_COMPACT_MAX_DEPTH;
+                return 0;
+            }
             uint32_t count;
             if (!yj_stream_tape_u32(encoder, &count)) return 0;
             yj_buffer_byte(encoder->output, '{');

@@ -35,6 +35,40 @@ class InternationalSchemaFormatsTest {
     }
 
     @TestCase
+    func uriComponentsUseSeparateDelimiterRules(): Unit {
+        @Expect(formatAccepts("uri-reference", "a?q=b:c"))
+        @Expect(formatAccepts("uri-reference", "a#b:c"))
+        @Expect(formatAccepts("iri-reference", "路径?q=b:c#片段"))
+        @Expect(formatAccepts("uri", "https://[::1]/a?b=c:d#e%23f"))
+        @Expect(!formatAccepts("uri", "https://example.test/a#b#c"))
+        @Expect(!formatAccepts("iri-reference", "路径#片段#第二段"))
+        @Expect(!formatAccepts("uri-reference", "1a:b?valid=query"))
+        @Expect(!formatAccepts("uri", "https://example.test/a[1]"))
+    }
+
+    @TestCase
+    func iriAllowsPrivateUseOnlyInTheQuery(): Unit {
+        for (privateUse in ["\u{E000}", "\u{F0000}", "\u{100000}"]) {
+            @Expect(formatAccepts("iri-reference", "a?q=b:c${privateUse}#片段"))
+            @Expect(!formatAccepts("iri-reference", "a#b:c${privateUse}"))
+            @Expect(!formatAccepts("iri-reference", "a#?q=${privateUse}"))
+            @Expect(!formatAccepts("iri-reference", "a/${privateUse}"))
+        }
+        @Expect(!formatAccepts("iri-reference", "a?q=\u{0085}"))
+        @Expect(formatAccepts("iri-reference", "a#b:c\u{20000}"))
+    }
+
+    @TestCase
+    func uriTemplateLiteralGrammarIsIndependentFromExpansion(): Unit {
+        @Expect(formatAccepts("uri-template", "https://example.test/a[1]/{name}"))
+        @Expect(formatAccepts("uri-template", "[draft]#part#item/{name}"))
+        @Expect(formatAccepts("uri-template", "https://example.test/%27/\u{20000}/{name}"))
+        @Expect(formatAccepts("uri-template", "https://example.test/'/{name}"))
+        @Expect(!formatAccepts("uri-template", "https://example.test/%2{tail}"))
+        @Expect(!formatAccepts("uri-template", "https://example.test/a\u{0085}{name}"))
+    }
+
+    @TestCase
     func uriTemplateRejectsNonAsciiVariablesWithoutThrowing(): Unit {
         // Reject non-ASCII variable syntax without slicing a partial UTF-8 character.
         for (invalid in ["{中}", "{+中}", "{?q,中}"]) {

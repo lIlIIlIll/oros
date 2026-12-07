@@ -250,7 +250,7 @@ func evaluateJsonPathFilter(expression: String, current: JsonValueView, root: Js
             case Some(index) =>
                 let left = evaluateJsonPathOperand(text[0..index], current, root, work)
                 let right = evaluateJsonPathOperand(text[index + op.size..text.size], current, root, work)
-                return compareJsonPathOperands(left, right, op)
+                return compareJsonPathOperands(left, right, op, work)
             case None => ()
         }
     }
@@ -267,7 +267,12 @@ private func evaluateJsonPathOperand(expression: String, current: JsonValueView,
     if (text.startsWith("@") || text.startsWith("$")) {
         let base = if (text.startsWith("@")) { current } else { root }
         let pathText = "$" + removeJsonPathQueryWhitespace(text[1..text.size])
-        return JsonPath.parse(pathText, limits: work.limits).collectValuesWithWork(base, work)
+        work.enterSubquery()
+        try {
+            return JsonPath.parse(pathText, limits: work.limits).collectValuesWithWork(base, work)
+        } finally {
+            work.leaveSubquery()
+        }
     }
     for (functionName in ["length", "count", "value", "match", "search"]) {
         if (text.startsWith(functionName + "(") && text.endsWith(")")) {
@@ -332,20 +337,35 @@ private func jsonPathRegexMatches(pattern: String, value: String,
     }
 }
 
-private func compareJsonPathOperands(left: ArrayList<JsonValueView>, right: ArrayList<JsonValueView>, op: String): Bool {
+// Structural equality is charged from the same filter-operation budget that
+// already bounds this evaluation, so one comparison cannot walk an unbounded
+// subtree for one operator charge. `JsonPathLimits.unlimited` disables every
+// Path budget, so the comparator's depth policy must follow the caller's
+// maxDepth instead of imposing a default cap; unlimited traversal is
+// stack-safe because the comparator walks explicit frames.
+private func jsonPathNodesEquivalent(left: JsonValueView, right: JsonValueView,
+    work: JsonPathWork): Bool {
+    jsonNodesEquivalent(left, right, JsonValueComparisonWork(maxDepth: work.limits.maxDepth,
+        depthCode: "work_limit_exceeded", charge: { => work.filterOperation() }))
+}
+
+private func compareJsonPathOperands(left: ArrayList<JsonValueView>, right: ArrayList<JsonValueView>,
+    op: String, work: JsonPathWork): Bool {
     if (left.size != 1 || right.size != 1) {
         if (left.isEmpty() && right.isEmpty()) { return op == "==" || op == "<=" || op == ">=" }
         return op == "!="
     }
     let a = left[0]; let b = right[0]
-    if (op == "==") { return jsonNodesEquivalent(a, b) }
-    if (op == "!=") { return !jsonNodesEquivalent(a, b) }
-    if (jsonNodesEquivalent(a, b)) { return op == "<=" || op == ">=" }
-    match ((jsonExactNumber(a), jsonExactNumber(b))) {
-        case (Some(x), Some(y)) => return compareJsonPathOrdering(x.compare(y), op)
-        case _ => ()
+    if (op == "==") { return jsonPathNodesEquivalent(a, b, work) }
+    if (op == "!=") { return !jsonPathNodesEquivalent(a, b, work) }
+    let kind = a.kind()
+    if (kind != b.kind()) { return false }
+    if (kind == JsonKind.Number) { return compareJsonPathOrdering(compareJsonNumberViews(a, b), op) }
+    // Strict ordering only exists for numbers and strings. The non-strict
+    // operators include equality, including structurally equal containers.
+    if (kind != JsonKind.String) {
+        return (op == "<=" || op == ">=") && jsonPathNodesEquivalent(a, b, work)
     }
-    if (a.kind() != JsonKind.String || b.kind() != JsonKind.String) { return false }
     let x = a.asString()
     let y = b.asString()
     if (op == "<") { x < y }

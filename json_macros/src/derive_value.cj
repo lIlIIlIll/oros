@@ -1,7 +1,7 @@
 macro package oros_json_macros
 
 import std.ast.*
-import std.collection.ArrayList
+import std.collection.{ArrayList, HashSet}
 
 private struct MappingField {
     MappingField(let name: String, let typeName: String, let decoded: String, let encoded: String) {}
@@ -53,6 +53,7 @@ private func mappingField(name: String, typeName: String): MappingField {
 private func renderValueMapping(declaration: Decl, name: String, body: Body, adapters: Tokens): Tokens {
     let publicType = hasModifier(declaration, TokenKind.PUBLIC)
     let fields = ArrayList<MappingField>()
+    let namedParameters = HashSet<String>()
     let arguments = adapters.toString().trimAscii()
     let usingAdapters = arguments.size != 0
     let adapted = if (usingAdapters) { CallExpr(cangjieLex("adapt(${arguments})")).arguments }
@@ -63,6 +64,16 @@ private func renderValueMapping(declaration: Decl, name: String, body: Body, ada
             let fieldType = field.declType.toTokens().toString().trimAscii()
             fields.add(if (usingAdapters) { MappingField(field.identifier.value, fieldType, "", "") }
                 else { mappingField(field.identifier.value, fieldType) })
+        }
+        if (let primary: PrimaryCtorDecl <- member) {
+            for (param in primary.funcParams) {
+                if (param.not.kind == TokenKind.NOT) { namedParameters.add(param.identifier.value) }
+                if (!param.isMemberParam() || !hasModifier(param, TokenKind.PUBLIC)) { continue }
+                let paramType = param.paramType.toTokens().toString().trimAscii()
+                let paramName = param.identifier.value
+                fields.add(if (usingAdapters) { MappingField(paramName, paramType, "", "") }
+                    else { mappingField(paramName, paramType) })
+            }
         }
     }
     if (usingAdapters && fields.size != adapted.size) {
@@ -90,10 +101,19 @@ private func renderValueMapping(declaration: Decl, name: String, body: Body, ada
     }
     source.append("    }\n    public func fromValue(value: Value): ${name} {\n")
     source.append("        let fields = value.asObject()\n        ${name}(")
+    let positional = ArrayList<String>()
+    let named = ArrayList<String>()
     for (index in 0..fields.size) {
-        if (index != 0) { source.append(", ") }
-        source.append("__adapter${index}.read(fields)")
+        let argument = "__adapter${index}.read(fields)"
+        let fieldName = fields[index].name
+        if (namedParameters.contains(fieldName)) {
+            named.add("${fieldName}: ${argument}")
+        } else {
+            positional.add(argument)
+        }
     }
+    positional.add(all: named)
+    source.append(joinStrings(positional, ", "))
     source.append(")\n    }\n    public func toValue(value: ${name}): Value {\n" +
         "        let fields = Map()\n")
     for (index in 0..fields.size) {

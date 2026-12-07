@@ -92,4 +92,15 @@ class ExactNumberTest {
         let literalBudget = @AssertThrows[LimitError](ExactNumber("-0", limits: Limits(maxNumberBytes: 1)))
         @Expect(literalBudget.limit, "number")
     }
+
+    @TestCase
+    func decimalBudgetDependsOnTheNormalizedCoefficient(): Unit {
+        let one = Limits(maxNumericConversionDigits: 1)
+        for ((integer, text) in [(100, "100.0"), (-100, "-1e2"), (0, "0.00")]) {
+            let literal = Value.Number(ExactNumber(text)).toDecimalExact(limits: one)
+            @Expect(Value.Integer(integer).toDecimalExact(limits: one) == literal)
+        }
+        @AssertThrows[LimitError](Value.Integer(100).toBigIntExact(limits: one))
+        @AssertThrows[LimitError](Value.Integer(110).toDecimalExact(limits: one))
+    }
 }

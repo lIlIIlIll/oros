@@ -79,15 +79,15 @@ def standards(installed, corpora):
         old_loader = os.environ.get('LD_LIBRARY_PATH')
         os.environ['LD_LIBRARY_PATH'] = project[1]['LD_LIBRARY_PATH']
         try:
-            ok = run_lane(lane, binary, inputs[lane], cases[lane], work)
+            result = run_lane(lane, binary, inputs[lane], cases[lane], work)
         finally:
             if old_loader is None:
                 os.environ.pop('LD_LIBRARY_PATH')
             else:
                 os.environ['LD_LIBRARY_PATH'] = old_loader
-        if not ok:
-            raise ValueError(f'{lane}: conformance cases failed')
-        outcomes[lane] = len(cases[lane])
+        if result is None:
+            raise ValueError(f'{lane}: conformance or vocabulary admission checks failed')
+        outcomes[lane] = result
     return outcomes
 
 

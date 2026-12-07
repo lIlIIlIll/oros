@@ -34,6 +34,7 @@ private let OL_COMPACT_DUPLICATE_LOAD_625: UInt32 = 16u32
 private let OL_COMPACT_DUPLICATE_LOAD_875: UInt32 = 32u32
 private let OL_COMPACT_DUPLICATE_PRESIZE: UInt32 = 64u32
 private let OL_COMPACT_DUPLICATE_STATS: UInt32 = 128u32
+private let OL_COMPACT_SPAN_TAPE: UInt32 = 256u32
 private let OL_COMPACT_STORAGE_STATS_SOURCE_BYTES: Int64 = 0
 private let OL_COMPACT_STORAGE_STATS_PERSISTENT_USED: Int64 = 1
 private let OL_COMPACT_STORAGE_STATS_PERSISTENT_COMMITTED: Int64 = 2
@@ -124,6 +125,8 @@ foreign func ol_compact_serialize_alloc(handle: UInt64, outBufferHandle: CPointe
     outSize: CPointer<UInt64>): Int32
 foreign func ol_compact_export_tape_alloc(handle: UInt64, outBufferHandle: CPointer<UInt64>,
     outSize: CPointer<UInt64>): Int32
+foreign func ol_compact_export_span_tape_alloc(handle: UInt64,
+    outBufferHandle: CPointer<UInt64>, outSize: CPointer<UInt64>): Int32
 foreign func ol_stream_encode_tape_alloc(tape: CPointer<UInt8>, tapeLength: UInt64,
     newline: CPointer<UInt8>, newlineLength: UInt64, indent: CPointer<UInt8>,
     indentLength: UInt64, useSpaceAfterSeparators: UInt32, htmlSafe: UInt32,
@@ -180,8 +183,8 @@ func encodeNativeStreamTape(tape: Array<Byte>, config: JsonWriteOptions): Array<
             case _ => throw JsonException("Invalid JSON stream tape", code: "codec_contract")
         }
     }
-    let output = Array<Byte>(Int64(size[0]), repeat: 0)
     try {
+        let output = Array<Byte>(Int64(size[0]), repeat: 0)
         let copyStatus = unsafe {
             let outputHandle = acquireArrayRawData(output)
             try { ol_compact_copy_owned_buffer(buffer[0], outputHandle.pointer, UInt64(output.size)) }
@@ -300,7 +303,8 @@ class NativeCompactJsonDocument <: Resource {
         config!: JsonReadOptions = JsonReadOptions.defaults,
         sourceOwnership!: NativeCompactSourceOwnership = NativeCompactSourceOwnership.CopySource,
         duplicateStrategy!: NativeCompactDuplicateStrategy = NativeCompactDuplicateStrategy.Baseline,
-        collectDuplicateStats!: Bool = false
+        collectDuplicateStats!: Bool = false,
+        trackSourceSpans!: Bool = false
     ): NativeCompactJsonDocument {
         var flags: UInt32 = 0u32
         match (config.duplicateKeyPolicy) {
@@ -321,6 +325,8 @@ class NativeCompactJsonDocument <: Resource {
             case _ => ()
         }
         if (collectDuplicateStats) { flags |= OL_COMPACT_DUPLICATE_STATS }
+        // Replay input only: ordinary DOM parse does not pay for a sidecar.
+        if (trackSourceSpans) { flags |= OL_COMPACT_SPAN_TAPE }
         let outHandle = Array<UInt64>(1, repeat: 0u64)
         let outRoot = Array<UInt32>(1, repeat: 0u32)
         let outError = Array<UInt32>(1, repeat: 0u32)
@@ -447,6 +453,14 @@ class NativeCompactJsonDocument <: Resource {
         })
     }
 
+    // YJT3 export: the YJT1 payload plus each value's original source span, so
+    // a filtered replay is budgeted by the source bytes it came from.
+    func exportSpanStreamTape(): Array<Byte> {
+        copyOwnedBuffer({ handle, buffer, size =>
+            unsafe { ol_compact_export_span_tape_alloc(handle, buffer, size) }
+        })
+    }
+
     func exportRootStreamTape(node: UInt32, inlineKind: Int32): Option<Array<Byte>> {
         if (inlineKind >= 0 || node != rootNode) {
             ensureOpen()
@@ -485,8 +499,8 @@ class NativeCompactJsonDocument <: Resource {
             }
         })
         checkStatus(status)
-        let output = Array<Byte>(Int64(size[0]), repeat: 0)
         try {
+            let output = Array<Byte>(Int64(size[0]), repeat: 0)
             let copyStatus = unsafe {
                 let outputHandle = acquireArrayRawData(output)
                 try { ol_compact_copy_owned_buffer(buffer[0], outputHandle.pointer, UInt64(output.size)) }
@@ -543,7 +557,8 @@ class NativeCompactJsonDocument <: Resource {
     }
 
     func arrayAt(node: UInt32, index: Int64): Option<NativeCompactJsonValue> {
-        if (index < 0 || index >= sizeAt(node)) { return None<NativeCompactJsonValue> }
+        if (index < 0) { ensureOpen(); return None<NativeCompactJsonValue> }
+        if (index >= sizeAt(node)) { return None<NativeCompactJsonValue> }
         let out = Array<UInt32>(1, repeat: 0u32)
         let status = withOpen({ current =>
             unsafe {
@@ -584,7 +599,8 @@ class NativeCompactJsonDocument <: Resource {
     }
 
     func objectEntryAt(node: UInt32, index: Int64): Option<NativeCompactObjectEntry> {
-        if (index < 0 || index >= sizeAt(node)) { return None<NativeCompactObjectEntry> }
+        if (index < 0) { ensureOpen(); return None<NativeCompactObjectEntry> }
+        if (index >= sizeAt(node)) { return None<NativeCompactObjectEntry> }
         let outKind = Array<UInt32>(1, repeat: 0u32)
         let outPayload = Array<UInt64>(1, repeat: 0u64)
         let keySize = Array<UInt64>(1, repeat: 0u64)
@@ -623,7 +639,8 @@ class NativeCompactJsonDocument <: Resource {
     }
 
     func objectValueAt(node: UInt32, index: Int64): Option<NativeCompactJsonValue> {
-        if (index < 0 || index >= sizeAt(node)) { return None<NativeCompactJsonValue> }
+        if (index < 0) { ensureOpen(); return None<NativeCompactJsonValue> }
+        if (index >= sizeAt(node)) { return None<NativeCompactJsonValue> }
         let outKind = Array<UInt32>(1, repeat: 0u32)
         let outPayload = Array<UInt64>(1, repeat: 0u64)
         let keySize = Array<UInt64>(1, repeat: 0u64)

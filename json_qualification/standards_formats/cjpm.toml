@@ -5,5 +5,7 @@
   output-type = "executable"
 
 [dependencies]
+  oros = { path = "../../core" }
+  oros_json_algorithms = { path = "../../json_algorithms" }
   oros_json_standards_conformance = { path = "../standards_conformance" }
   oros_json_schema_formats = { path = "../../json_schema_formats" }

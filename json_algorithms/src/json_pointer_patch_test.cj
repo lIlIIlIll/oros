@@ -64,6 +64,36 @@ class YJsonPointerPatchTest {
     }
 
     @TestCase
+    func suppliedCopyBudgetReachesMaterialization(): Unit {
+        let count = 100000
+        let target = JsonArray(Array<JsonNode>(count, repeat: JsonNode.int64(7)))
+        let patch = JsonPatch([])
+        let copied = patch.apply(target, limits: JsonPatchLimits(maxCopiedNodes: count + 1))
+        @Expect(copied.size(), count)
+        @Expect(copied.element(count - 1).getOrThrow().asInt64(), 7)
+        @Expect(@AssertThrows[JsonException](
+            patch.apply(target, limits: JsonPatchLimits(maxCopiedNodes: count))).code, "work_limit_exceeded")
+        @Expect(JsonMergePatch.apply(target, JsonNode.string("replacement"),
+            limits: JsonPatchLimits(maxCopiedNodes: count + 2)).asString(), "replacement")
+        @Expect(@AssertThrows[JsonException](JsonMergePatch.apply(target, JsonNode.string("replacement"),
+            limits: JsonPatchLimits(maxCopiedNodes: count + 1))).code, "work_limit_exceeded")
+    }
+
+    @TestCase
+    func unrelatedPatchMembersAreNotDecodedOrCharged(): Unit {
+        let original = JsonNode.parse("{\"keep\":1,\"drop\":2}")
+        let parsed = JsonPatch.parse("[{\"op\":\"remove\",\"path\":\"/drop\",\"from\":null,\"value\":3}]")
+        let op = parsed.operations()[0]
+        @Expect(op.source.isNone() && op.value.isNone())
+        @Expect(parsed.apply(original).toJson(), "{\"keep\":1}")
+        let supplied = JsonPatchOperation(JsonPatchOperationKind.Remove, JsonPointer.parse("/drop"),
+            source: Some(JsonPointer.parse("/unused/second/third")), value: Some(JsonNode.int64(3)))
+        @Expect(JsonPatch([supplied]).apply(original, limits: JsonPatchLimits(maxPointerSegments: 1)).toJson(),
+            "{\"keep\":1}")
+        @AssertThrows[JsonException](JsonPatch.parse("[{\"op\":\"move\",\"path\":\"/drop\",\"from\":null}]"))
+    }
+
+    @TestCase
     func exactNumericEqualityIsUsedByTest(): Unit {
         let patch = JsonPatch.parse("[{\"op\":\"test\",\"path\":\"/n\",\"value\":1.00}]")
         let result = patch.apply(JsonNode.parse("{\"n\":1e0}"))

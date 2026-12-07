@@ -2,6 +2,7 @@
  * Apache-2.0: see third_party/yjson_macros/LICENSE in the source distribution. */
 macro package oros_json_macros
 
+import std.ast.{Tokens, cangjieLex}
 import std.collection.*
 
 private func semanticReadTemplate(field: CodecField): String {
@@ -258,25 +259,66 @@ internal func canonicalFieldOrderPlan(
 private func decodedConstructorArgument(
     param: CodecConstructorParam,
     fields: ArrayList<CodecField>,
-    allFieldsSeen: Bool
+    allFieldsSeen: Bool,
+    fallback: String
 ): String {
     if (let Some(field) <- fieldByName(fields, param.name)) {
-        if (field.isOption) { return "__value_${field.name}" }
-        if (usesScalarScratch(field)) {
-            if (param.hasDefault && !allFieldsSeen) {
-                return "if (__seen_${field.name}) { __value_${field.name} } " +
-                    "else { ${param.defaultExpr} }"
-            }
-            return "__value_${field.name}"
-        }
+        let access = if (field.isOption || usesScalarScratch(field)) { "__value_${field.name}" }
+            else { "__value_${field.name}.getOrThrow()" }
         if (param.hasDefault && !allFieldsSeen) {
-            return "if (__seen_${field.name}) { __value_${field.name}.getOrThrow() } " +
-                "else { ${param.defaultExpr} }"
+            return "if (__seen_${field.name}) { ${access} } else { ${fallback} }"
         }
-        return "__value_${field.name}.getOrThrow()"
+        return access
     }
-    if (param.hasDefault) { return param.defaultExpr }
+    if (param.hasDefault) { return fallback }
     throw Exception("constructor parameter `${param.name}` has no JSON property")
+}
+
+// Default expressions are bound inside the original type, where private static
+// members and preceding constructor parameters are visible. Replaying their
+// tokens inside the separate codec class would resolve those names differently.
+internal func appendConstructorDefaultHelpers(input: Tokens, params: ArrayList<CodecConstructorParam>): Tokens {
+    let source = StringBuilder()
+    let preceding = ArrayList<String>()
+    for (param in params) {
+        if (param.hasDefault) {
+            appendLine(source, 1, "internal static func __yJsonDefault_${param.name}(" +
+                joinStrings(preceding, ", ") + "): ${param.typeText} { ${param.defaultExpr} }")
+        }
+        preceding.add("${param.name}: ${param.typeText}")
+    }
+    let helpers = source.toString()
+    if (helpers.isEmpty()) { return input }
+    var end = input.size - 1
+    while (input[end].value != "}") { end-- }
+    input[0..end] + cangjieLex("\n" + helpers) + input[end..input.size]
+}
+
+private func appendConstructorCall(
+    sb: StringBuilder,
+    level: Int64,
+    fields: ArrayList<CodecField>,
+    params: ArrayList<CodecConstructorParam>,
+    targetType: String,
+    allFieldsSeen: Bool
+): Unit {
+    let arguments = ArrayList<String>()
+    let resolved = ArrayList<String>()
+    let resolveLocals = params.any({ param => param.hasDefault })
+    for (param in params) {
+        let fallback = if (param.hasDefault) {
+            "${targetType}.__yJsonDefault_${param.name}(" + joinStrings(resolved, ", ") + ")"
+        } else { "" }
+        let expression = decodedConstructorArgument(param, fields, allFieldsSeen, fallback)
+        let value = if (resolveLocals) {
+            let localName = "__yJsonArg_${param.name}"
+            appendLine(sb, level, "let ${localName} = ${expression}")
+            resolved.add(localName)
+            localName
+        } else { expression }
+        arguments.add(if (param.named) { "${param.name}: ${value}" } else { value })
+    }
+    appendLine(sb, level, "var __result = ${targetType}(" + joinStrings(arguments, ", ") + ")")
 }
 
 private func appendPostConstructorAssignments(
@@ -327,18 +369,10 @@ internal func appendDecodedResult(
     targetType: String,
     allFieldsSeen: Bool
 ): Unit {
-    if (!params.isEmpty()) {
-        let args = ArrayList<String>()
-        for (param in params) {
-            args.add(decodedConstructorArgument(param, fields, allFieldsSeen))
-        }
-        appendLine(sb, level, "var __result = ${targetType}(" + joinStrings(args, ", ") + ")")
-        appendPostConstructorAssignments(sb, level, fields, params, allFieldsSeen)
-        appendLine(sb, level, "return __result")
-        return
+    if (params.isEmpty()) {
+        appendLine(sb, level, "var __result = ${targetType}()")
+    } else {
+        appendConstructorCall(sb, level, fields, params, targetType, allFieldsSeen)
     }
-
-    appendLine(sb, level, "var __result = ${targetType}()")
     appendPostConstructorAssignments(sb, level, fields, params, allFieldsSeen)
-    appendLine(sb, level, "return __result")
 }

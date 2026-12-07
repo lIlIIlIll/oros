@@ -1,0 +1,26 @@
+role	origin	path	sha256	destination	note
+helper	evidence/yjson-y08-timing-v3	warm.c	d221ea2684f17077959cb5072bee30ff230294477371dd1e5be6165ba9fdf3d7	control/warm.c	unchanged reviewed build input
+helper	evidence/yjson-y08-timing-v3	clock.c	bd1e26bb758ecc6b463104fca655e3740c6303c24e5c8a263335103cb4b8a1b7	control/clock.c	unchanged reviewed build input
+helper	evidence/yjson-y08-timing-v3	observer.c	e74c5adc50af4ff087480c4fdb04f84d6bbdf7a6043d9f96a6486faff5f39908	control/observer.c	unchanged reviewed build input
+helper	evidence/yjson-y08-timing-v3	slot.h	94d98b1ac24dc617f85d43495a3c8fccecf028a01ef0e450c00e85707749f131	control/slot.h	unchanged reviewed build input
+helper	evidence/yjson-y08-timing-v3	test_target.c	146c7f11e7fe0ed0f43b50ac38b3035980b9ef0181a90abefb7fa4e862dcf9b1	control/test_target.c	unchanged reviewed build input
+helper	evidence/yjson-y08-timing-v3	clock-sites.tsv	ad70e102e4f7448cee197a71151456dce51dee4fbf3c1a774ccacf7fad83cc98	control/clock-sites.tsv	unchanged reviewed build input
+helper	evidence/yjson-y08-preregistered-timing	run_timing.py	6caafd8e6194a8a4bfd5cf634e3a3365839526c8154831a461af06e9b39cbdec	control/gate.py	unchanged reviewed build input
+reference	evidence/yjson-y08-normal-gc-timing	value-samples.tsv	fdfd8a7320197d9f0f63c8caa2bd87edf948b37efeaa6ae32213ca53659f21a8	control/reference/value-samples.tsv	unchanged frozen table
+reference	evidence/yjson-y08-normal-gc-timing	typed-dom-samples.tsv	a977fff162b186e0bf76ef668fc10436cdfc26c50844b1960f8b589398629cf0	control/reference/typed-dom-samples.tsv	unchanged frozen table
+reference	evidence/yjson-y08-normal-gc-timing	native-samples.tsv	e415055e3a205c4b50226f0429ecbd7cc7b0bd8732012d462e7fc9509b3636c2	control/reference/native-samples.tsv	unchanged frozen table
+reference	evidence/yjson-y08-normal-gc-timing	exact-samples.tsv	55cb8da09594fbeca005e4a9049345dd82b3015f48897d37a114f1380ba15358	control/reference/exact-samples.tsv	unchanged frozen table
+reference	evidence/yjson-y08-normal-gc-timing	allocation.tsv	7f3ca4d368e0933acefded2a386fbe4998876c754cf71798b6261d762acee1b7	control/reference/allocation.tsv	unchanged frozen table
+owned	evidence/yjson-y08-timing-v3-hardened	worker.sh	-	control/worker.sh	successor supervisor with recovery
+owned	evidence/yjson-y08-timing-v3-hardened	transport.sh	-	control/transport.sh	successor transport with retired-supervisor recovery
+owned	evidence/yjson-y08-timing-v3-hardened	runner.py	-	control/runner.py	successor executor overlay
+owned	evidence/yjson-y08-timing-v3-hardened	verify.py	-	control/verify.py	successor verifier overlay
+owned	evidence/yjson-y08-timing-v3-hardened	recovery.py	-	control/recovery.py	recovery attestation
+owned	evidence/yjson-y08-timing-v3-hardened	protocol.md	-	control/protocol.md	successor protocol
+owned	evidence/yjson-y08-timing-v3-hardened	test_synthetic.py	-	control/test_synthetic.py	reaper-aware successor of the synthetic self-check
+owned	evidence/yjson-y08-timing-v3-hardened	probe.sh	-	control/probe.sh	shared container-retirement probe
+owned	evidence/yjson-y08-timing-v3-hardened	freeze.sh	-	(not in bundle)	local freeze; not a control member
+owned	evidence/yjson-y08-timing-v3-hardened	test_cli.py	-	(not in bundle)	end-to-end CLI regressions; run by freeze
+owned	evidence/yjson-y08-timing-v3-hardened	test_hardened.py	-	(not in bundle)	unit regressions; run by freeze
+owned	evidence/yjson-y08-timing-v3-hardened	test_recovery_mock.py	-	(not in bundle)	mock recovery regressions; run locally
+owned	evidence/yjson-y08-timing-v3-hardened	inputs.tsv	-	control/inputs.tsv	successor frozen inputs

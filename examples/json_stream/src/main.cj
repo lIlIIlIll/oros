@@ -2,7 +2,7 @@ package oros_json_stream_example
 
 import oros.bytes.ByteView
 import oros.io.{Flusher, IOException, IOErrorKind, MemoryStream, Reader, Writer}
-import oros.json.{JsonCodec, JsonDirectWriter, JsonDuplicateKeyPolicy, JsonError, JsonException, JsonFormat, JsonKind,
+import oros.json.{GeneratedSupportV1, JsonCodec, JsonDirectWriter, JsonDuplicateKeyPolicy, JsonError, JsonException, JsonFormat, JsonKind,
     JsonLocation, JsonNode, JsonReadOptions, JsonReader, JsonShapeError, JsonWriter, ValueCodec, YJson, parse, parseFrom,
     render, renderTo, toValue}
 import oros.serialization.{Field, LimitError, Limits, Map, MissingFieldError, StreamDecoder, StreamEncoder,
@@ -526,6 +526,70 @@ func valueCodecDuplicatePolicy(): Unit {
     require(rejected, "the default duplicate policy still rejects")
 }
 
+class CapturedText <: JsonCodec<String> {
+    CapturedText(let maxBytes: Int64) {}
+
+    public func read(reader: JsonReader): String {
+        let capture = GeneratedSupportV1.captureValue(reader, maxBytes)
+        try { capture.materialize().asString() }
+        finally { capture.close() }
+    }
+
+    public func write(value: String, writer: JsonWriter): Unit { writer.writeString(value) }
+}
+
+func codecBoundaries(): Unit {
+    let forbidden = IllegalStateException("reader requested data after the limit violation")
+    let restricted = ValueCodec(limits: Limits(maxTextBytes: 1))
+    for ((text, boundary) in [("\"ab", 3), ("{\"ab", 4)]) {
+        let source = ShortSource(ByteView(text), 1, failAt: boundary, failure: Some(forbidden))
+        expectLimit("text", { => let _ = YJson.fromJson(source, codec: restricted) })
+        require(source.observed == boundary, "the text limit is raised at the offending decoded byte")
+    }
+    require(YJson.fromJson(ShortSource(ByteView("\"a\""), 1), codec: restricted).asText() == "a",
+        "exact codec text limit accepts")
+
+    let over = ShortSource(ByteView("\"ab"), 1, failAt: 3, failure: Some(forbidden))
+    var rejected = false
+    try { let _ = YJson.fromJson(over, codec: CapturedText(2)) }
+    catch (error: JsonException) { rejected = error.code == "buffered_value_too_large" }
+    require(rejected && over.observed == 3, "local replay limit precedes later source failure")
+    require(YJson.fromJson(ShortSource(ByteView("\"a\""), 1), codec: CapturedText(3)) == "a",
+        "capture accepts exactly its original byte budget")
+
+    for (literal in ["-0", "0"]) {
+        let reader = GeneratedSupportV1.newSemanticReader(
+            "{\"tag\":\"t\",\"value\":${literal}}", JsonReadOptions.defaults)
+        let captured = GeneratedSupportV1.captureValue(reader, 32)
+        try {
+            let replay = captured.openObjectReaderExcluding("tag")
+            replay.startObject()
+            require(replay.readName() == "value", "replay excludes only the tag")
+            var unsignedRejected = false
+            try {
+                require(replay.readUInt64() == 0, "ordinary zero remains unsigned")
+                replay.endObject()
+                GeneratedSupportV1.finishReader(replay)
+            } catch (error: JsonException) {
+                unsignedRejected = error.code == "parse_error"
+            }
+            require(unsignedRejected == (literal == "-0"), "unsigned replay preserves numeric spelling")
+        } finally { captured.close() }
+    }
+    require(parse("-0").asInteger() == 0, "Value keeps its own integer-zero policy")
+
+    let output = JsonDirectWriter()
+    output.startObject()
+    output.writeName("value")
+    var invalid = false
+    try { output.writeNumberLiteral("01") }
+    catch (error: JsonException) { invalid = error.code == "invalid_number" && error.path == "/value" }
+    require(invalid, "rejected number reports its field path")
+    output.writeInt64(1)
+    output.endObject()
+    require(output.finishString() == "{\"value\":1}", "a rejected number has not consumed its field slot")
+}
+
 class TailAfterSkip <: JsonCodec<Int64> {
     public func read(reader: JsonReader): Int64 {
         reader.startObject()
@@ -619,6 +683,7 @@ main(): Unit {
     exactNumbers()
     numberPrecedence()
     valueCodecDuplicatePolicy()
+    codecBoundaries()
     peekKindRetainsValue()
     typedWritesDoNotFlush()
     mapEditOrder()

@@ -57,17 +57,33 @@ def manifests(cache):
         if ('/' in relative and not optional or Path(name).name in
                 {'cross-draft.json', 'dependencies-compatibility.json'}):
             continue
-        lane = 'formats' if corpus_phase('json-schema', name) == 'Y07' else 'pure'
-        assertion = relative.startswith('optional/format/') or relative == 'optional/format-assertion.json'
-        (formats if lane == 'formats' else pure)['schema']['files'].append(
-            {'source': name, 'groups': data, 'format_assertion': assertion})
+        declaring = relative == 'optional/format-assertion.json'
+        lane = 'formats' if declaring or corpus_phase('json-schema', name) == 'Y07' else 'pure'
+        # Only the ordinary format tests explicitly opt in. The declaring
+        # corpus uses the default entry point with the complete registry.
+        target = formats if lane == 'formats' else pure
+        target['schema']['files'].append(
+            {'source': name, 'groups': data, 'format_assertion': relative.startswith('optional/format/')})
+        pure_admission_groups = []
         for group_index, group in enumerate(data):
+            if declaring:
+                vocabulary = remotes[group['schema']['$schema']]['$vocabulary']
+                required = vocabulary['https://json-schema.org/draft/2020-12/vocab/format-assertion']
+                if not isinstance(required, bool):
+                    raise ValueError('Expected a boolean format-assertion vocabulary marker')
+                pure_result = 'refused' if required else 'optional_ignored'
+                pure_admission_groups.append({**group, 'format_admission': pure_result})
             for case_index, _ in enumerate(group['tests']):
                 counts['optional' if optional else 'required'] += 1
-                cases[lane]['json-schema', name, f'{group_index}:{case_index}'] = None
+                key = ('json-schema', name, f'{group_index}:{case_index}')
+                cases[lane][key] = 'pass'
+                if declaring:
+                    cases['pure'][key] = pure_result
+        if declaring:
+            pure['schema']['files'].append({'source': name, 'groups': pure_admission_groups})
     pure['jsonpath'] = admitted_suite(cache, 'jsonpath')['cts.json']['tests']
     for index, _ in enumerate(pure['jsonpath']):
-        cases['pure']['jsonpath', 'cts.json', str(index)] = None
+        cases['pure']['jsonpath', 'cts.json', str(index)] = 'pass'
         counts['path'] += 1
     patch = admitted_suite(cache, 'json-patch')
     for name in ('tests.json', 'spec_tests.json'):
@@ -75,7 +91,7 @@ def manifests(cache):
             if case.get('disabled', False):
                 continue
             pure['jsonpatch'].append({**case, 'case_index': index, 'source': name})
-            cases['pure']['json-patch', name, str(index)] = None
+            cases['pure']['json-patch', name, str(index)] = 'pass'
             counts['patch'] += 1
     expected = {'required': 1299, 'optional': 964, 'path': 703, 'patch': 108}
     if counts != expected:
@@ -93,7 +109,7 @@ def run_lane(lane, binary, data, cases, work):
     observed = {}
     for line in stdout.read_text().splitlines():
         fields = line.split('\t')
-        if len(fields) == 4 and fields[0] in {'PASS', 'FAIL'}:
+        if len(fields) == 4 and fields[0] in {'PASS', 'FAIL', 'REFUSED', 'OPTIONAL_IGNORED'}:
             key = tuple(fields[1:])
             if key in observed or key not in cases:
                 raise ValueError(f'{lane}: duplicate or unadmitted assertion {key}')
@@ -104,9 +120,11 @@ def run_lane(lane, binary, data, cases, work):
         writer = csv.writer(file, delimiter='\t', lineterminator='\n')
         writer.writerow(('suite', 'file', 'case', 'result'))
         writer.writerows((*key, observed[key]) for key in cases)
-    passed = sum(result == 'pass' for result in observed.values())
-    print(f'{lane}: {passed}/{len(cases)} cases passed (exit {status})')
-    return status == 0 and passed == len(cases)
+    totals = Counter(observed.values())
+    print(f'{lane}: {totals["pass"]}/{len(cases)} validity passes, '
+          f'{totals["refused"]} unsupported vocabulary refusals, '
+          f'{totals["optional_ignored"]} optional vocabulary fallbacks (exit {status})')
+    return dict(totals) if status == 0 and observed == cases else None
 
 
 def main():
@@ -120,8 +138,13 @@ def main():
         cli.error('supply a built pure and/or formats executable')
     args.new_result_directory.mkdir(mode=0o700)
     inputs, cases = manifests(args.offline_cache)
-    return 0 if all([run_lane(lane, exe.resolve(strict=True), inputs[lane], cases[lane], args.new_result_directory)
-                     for lane, exe in (('pure', args.pure), ('formats', args.formats)) if exe is not None]) else 1
+    outcomes = []
+    for lane, exe in (('pure', args.pure), ('formats', args.formats)):
+        if exe is None:
+            continue
+        outcomes.append(run_lane(lane, exe.resolve(strict=True), inputs[lane], cases[lane],
+                                 args.new_result_directory))
+    return 0 if all(result is not None for result in outcomes) else 1
 
 
 if __name__ == '__main__':
