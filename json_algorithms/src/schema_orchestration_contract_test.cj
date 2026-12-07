@@ -207,6 +207,187 @@ class SchemaOrchestrationContractTest {
     }
 
     @TestCase
+    func coreDialectIgnoresValidationWithoutSkippingApplicators(): Unit {
+        let registry = JsonSchemaRegistry()
+        registry.register("urn:example:core-only",
+            "{\"$vocabulary\":{\"https://json-schema.org/draft/2020-12/vocab/core\":true}}")
+        let config = JsonSchemaConfig(resolver: Some<UriResolver>(registry))
+        let prefix = "{\"$schema\":\"urn:example:core-only\","
+        let strings = JsonSchema.parse(prefix +
+            "\"const\":\"fixed\",\"enum\":[\"fixed\"],\"minLength\":2,\"maxLength\":3,\"pattern\":\"^fixed$\"}",
+            config: config)
+        @Expect(strings.isValid(JsonNode.string("a")), true)
+        @Expect(strings.isValid(JsonNode.string("longer")), true)
+        let arrays = JsonSchema.parse(prefix +
+            "\"minItems\":3,\"maxItems\":1,\"uniqueItems\":true,\"contains\":true,\"minContains\":3,\"maxContains\":1}",
+            config: config)
+        @Expect(arrays.isValid(JsonNode.parse("[1,1]")), true)
+        let contains = JsonSchema.parse(prefix + "\"contains\":false,\"minContains\":0}", config: config)
+        @Expect(contains.isValid(JsonNode.parse("[1]")), false)
+        let objects = JsonSchema.parse(prefix +
+            "\"minProperties\":2,\"maxProperties\":0,\"required\":[\"b\"]," +
+            "\"dependentRequired\":{\"a\":[\"b\"]},\"properties\":{\"forbidden\":false}}", config: config)
+        @Expect(objects.isValid(JsonNode.parse("{\"a\":1}")), true)
+        @Expect(objects.isValid(JsonNode.parse("{\"forbidden\":1}")), false)
+    }
+
+    @TestCase
+    func referenceCyclesUseResolvedTargetsAtTheSameInstanceLocation(): Unit {
+        for (keyword in ["$ref", "$dynamicRef"]) {
+            let nested = "{\"$defs\":{\"x\":{\"$id\":\"https://example.test/inner\"," +
+                "\"$defs\":{\"x\":{\"type\":\"integer\"}},\"${keyword}\":\"#/$defs/x\"}}," +
+                "\"${keyword}\":\"#/$defs/x\"}"
+            let schema = JsonSchema.parse(nested)
+            @Expect(schema.isValid(JsonNode.int64(7)), true)
+            @Expect(schema.isValid(JsonNode.string("7")), false)
+        }
+        let cycle = JsonSchema.parse("{\"$id\":\"https://example.test/root\"," +
+            "\"$defs\":{\"x\":{\"$anchor\":\"x\",\"$ref\":\"https://example.test/root#x\"}},\"$ref\":\"#/$defs/x\"}")
+        let errors = cycle.validate(JsonNode.int64(7))
+        @Expect(errors.size, 1)
+        @Expect(errors[0].message.contains("cyclic $ref"), true)
+    }
+
+    @TestCase
+    func evaluatedPropertiesFollowTheApplicatorResource(): Unit {
+        let schema = JsonSchema.parse("{\"$id\":\"https://example.test/root\"," +
+            "\"allOf\":[{\"$id\":\"inner\",\"$defs\":{\"x\":{\"properties\":{\"foo\":true}}}," +
+            "\"$ref\":\"#/$defs/x\"}],\"unevaluatedProperties\":false}")
+        @Expect(schema.isValid(JsonNode.parse("{\"foo\":1}")), true)
+        @Expect(schema.isValid(JsonNode.parse("{\"foo\":1,\"extra\":2}")), false)
+    }
+
+    @TestCase
+    func evaluatedItemsFollowTheApplicatorResource(): Unit {
+        let schema = JsonSchema.parse("{\"$id\":\"https://example.test/root\"," +
+            "\"allOf\":[{\"$id\":\"inner\",\"$defs\":{\"x\":{\"prefixItems\":[true]}}," +
+            "\"$ref\":\"#/$defs/x\"}],\"unevaluatedItems\":false}")
+        @Expect(schema.isValid(JsonNode.parse("[1]")), true)
+        @Expect(schema.isValid(JsonNode.parse("[1,2]")), false)
+    }
+
+    @TestCase
+    func relativeReferenceKeepsThePathlessBaseAuthority(): Unit {
+        let registry = JsonSchemaRegistry()
+        registry.register("https://example.test/child.json", "{\"type\":\"integer\"}")
+        let config = JsonSchemaConfig(resolver: Some<UriResolver>(registry))
+        for (base in ["https://example.test", "https://example.test?return=/nested/"]) {
+            let schema = JsonSchema.parse("{\"$id\":\"${base}\",\"$ref\":\"child.json\"}", config: config)
+            @Expect(schema.isValid(JsonNode.int64(7)), true)
+            @Expect(schema.isValid(JsonNode.string("7")), false)
+        }
+    }
+
+    @TestCase
+    func validationVocabularyFollowsTheActiveResource(): Unit {
+        let registry = JsonSchemaRegistry()
+        registry.register("urn:example:core-only",
+            "{\"$vocabulary\":{\"https://json-schema.org/draft/2020-12/vocab/core\":true}}")
+        let config = JsonSchemaConfig(resolver: Some<UriResolver>(registry))
+        let stock = "https://json-schema.org/draft/2020-12/schema"
+        let stockChild = JsonSchema.parse("{\"$schema\":\"urn:example:core-only\"," +
+            "\"allOf\":[{\"$id\":\"urn:example:stock\",\"$schema\":\"${stock}\",\"required\":[\"x\"]}]}", config: config)
+        @Expect(stockChild.isValid(JsonNode.parse("{}")), false)
+        @Expect(stockChild.isValid(JsonNode.parse("{\"x\":1}")), true)
+        let coreChild = JsonSchema.parse("{\"allOf\":[{\"$id\":\"urn:example:core\"," +
+            "\"$schema\":\"urn:example:core-only\",\"required\":[\"x\"]}]}", config: config)
+        @Expect(coreChild.isValid(JsonNode.parse("{}")), true)
+    }
+
+    @TestCase
+    func recursiveAnnotationsKeepTheChildInstanceLocation(): Unit {
+        let schema = JsonSchema.parse("{\"$ref\":\"#/$defs/node\",\"$defs\":{\"node\":{\"$anchor\":\"node\"," +
+            "\"properties\":{\"value\":true,\"child\":{\"allOf\":[{\"$ref\":\"#node\"}]," +
+            "\"unevaluatedProperties\":false}}}}}")
+        @Expect(schema.isValid(JsonNode.parse("{\"child\":{\"value\":1}}")), true)
+        @Expect(schema.isValid(JsonNode.parse("{\"child\":{\"extra\":1}}")), false)
+        let items = JsonSchema.parse("{\"$ref\":\"#/$defs/node\",\"$defs\":{\"node\":{\"$anchor\":\"node\"," +
+            "\"prefixItems\":[{\"allOf\":[{\"$ref\":\"#node\"}],\"unevaluatedItems\":false}]}}}")
+        @Expect(items.isValid(JsonNode.parse("[[[]]]")), true)
+        @Expect(items.isValid(JsonNode.parse("[[[],0]]")), false)
+    }
+
+    @TestCase
+    func annotationReplayDoesNotFollowDynamicCyclesForever(): Unit {
+        let prefix = "{\"$id\":\"https://example.test/root\",\"allOf\":[{\"$id\":\"inner\"," +
+            "\"$defs\":{\"x\":{\"$dynamicRef\":\"#/$defs/x\"}},\"$dynamicRef\":\"#/$defs/x\"}],"
+        let config = JsonSchemaConfig(limits: JsonSchemaLimits(maxRefResolutions: 8))
+        let properties = JsonSchema.parse(prefix + "\"properties\":{\"foo\":true},\"unevaluatedProperties\":false}",
+            config: config)
+        @Expect(properties.isValid(JsonNode.parse("{\"foo\":1}")), true)
+        let items = JsonSchema.parse(prefix + "\"prefixItems\":[true],\"unevaluatedItems\":false}", config: config)
+        @Expect(items.isValid(JsonNode.parse("[1]")), true)
+    }
+
+    @TestCase
+    func revisitingReferenceWithANewDynamicBindingCanTerminate(): Unit {
+        let schema = JsonSchema.parse("{\"$id\":\"https://example.test/root\",\"$ref\":\"#/$defs/t\"," +
+            "\"$defs\":{\"t\":{\"if\":{\"$dynamicRef\":\"c#pick\"},\"then\":{\"type\":\"integer\"}," +
+            "\"else\":{\"$ref\":\"b\"}},\"c\":{\"$id\":\"c\",\"$dynamicAnchor\":\"pick\",\"not\":true}," +
+            "\"b\":{\"$id\":\"b\",\"$defs\":{\"pick\":{\"$dynamicAnchor\":\"pick\"}}," +
+            "\"$ref\":\"https://example.test/root#/$defs/t\"}}}")
+        @Expect(schema.isValid(JsonNode.int64(7)), true)
+        @Expect(schema.isValid(JsonNode.string("7")), false)
+    }
+
+    @TestCase
+    func absolutePathReferenceKeepsEmptySegments(): Unit {
+        let registry = JsonSchemaRegistry()
+        registry.register("https://example.test/a//child", "true")
+        registry.register("https://example.test/a/child", "false")
+        let schema = JsonSchema.parse("{\"$id\":\"https://example.test\",\"$ref\":\"/a//./child\"}",
+            config: JsonSchemaConfig(resolver: Some<UriResolver>(registry)))
+        @Expect(schema.isValid(JsonNode.int64(7)), true)
+    }
+
+    @TestCase
+    func resolvedBooleanMetaschemaKeepsDefaultValidation(): Unit {
+        let registry = JsonSchemaRegistry()
+        registry.register("urn:example:meta", "true")
+        let schema = JsonSchema.parse("{\"$schema\":\"urn:example:meta\",\"type\":\"integer\"}",
+            config: JsonSchemaConfig(resolver: Some<UriResolver>(registry)))
+        @Expect(schema.isValid(JsonNode.int64(7)), true)
+        @Expect(schema.isValid(JsonNode.string("7")), false)
+    }
+
+    @TestCase
+    func selfReferenceInResolvedResourceStopsAtTheFirstReentry(): Unit {
+        let registry = JsonSchemaRegistry()
+        registry.register("https://example.test/loop", "{\"$ref\":\"#\",\"type\":\"integer\"}")
+        let config = JsonSchemaConfig(resolver: Some<UriResolver>(registry),
+            limits: JsonSchemaLimits(maxRefResolutions: 2))
+        let schema = JsonSchema.parse("{\"$ref\":\"https://example.test/loop\"}", config: config)
+        let errors = schema.validate(JsonNode.string("no"))
+        @Expect(errors.size, 2)
+        @Expect(errors[0].message.contains("cyclic $ref"), true)
+        @Expect(errors[1].message.contains("expected type integer"), true)
+    }
+
+    @TestCase
+    func annotationProbeKeepsTheDynamicSelfReferenceActive(): Unit {
+        let config = JsonSchemaConfig(limits: JsonSchemaLimits(maxRefResolutions: 8))
+        let objects = JsonSchema.parse("{\"$dynamicRef\":\"#\",\"unevaluatedProperties\":false}", config: config)
+        @Expect(objects.isValid(JsonNode.parse("{}")), true)
+        @Expect(objects.isValid(JsonNode.parse("{\"extra\":1}")), false)
+        let arrays = JsonSchema.parse("{\"$dynamicRef\":\"#\",\"unevaluatedItems\":false}", config: config)
+        @Expect(arrays.isValid(JsonNode.parse("[]")), true)
+        @Expect(arrays.isValid(JsonNode.parse("[1]")), false)
+    }
+
+    @TestCase
+    func sharedReferenceTargetCanResolveDifferentlyThroughAnAlias(): Unit {
+        let registry = JsonSchemaRegistry()
+        registry.register("https://example.test/schema",
+            "{\"$id\":\"https://example.test/canonical/schema\",\"$ref\":\"https://example.test/schema#t\"," +
+            "\"$defs\":{\"t\":{\"$anchor\":\"t\",\"if\":{\"$ref\":\"canonical/schema#go\"}," +
+            "\"then\":{\"$ref\":\"https://example.test/canonical/schema#t\"}},\"go\":{\"$anchor\":\"go\"}}}")
+        let schema = JsonSchema.parse("{\"$ref\":\"https://example.test/canonical/schema\"," +
+            "\"$defs\":{\"load\":{\"$ref\":\"https://example.test/schema\"}}}",
+            config: JsonSchemaConfig(resolver: Some<UriResolver>(registry)))
+        @Expect(schema.isValid(JsonNode.int64(7)), true)
+    }
+
+    @TestCase
     func constructionChecksPreserveSupportedConstraintEvaluation(): Unit {
         let arrays = JsonSchema.parse("{\"minItems\":2,\"maxItems\":3,\"uniqueItems\":true}")
         @Expect(arrays.isValid(JsonNode.parse("[1,2]")), true)

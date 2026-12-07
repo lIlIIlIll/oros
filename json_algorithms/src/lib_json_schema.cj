@@ -652,7 +652,7 @@ public class JsonSchema {
      * @tag schema
      */
     public let config: JsonSchemaConfig
-    let validationVocabulary: Bool
+    let resourcesWithoutValidation: ArrayList<JsonNode>
     // Resources whose own metaschema declares the format-assertion vocabulary,
     // keyed by the compiled resource node that declared it. Validation reads
     // this from the resource stack, so an asserting root cannot switch a
@@ -729,36 +729,14 @@ public class JsonSchema {
         let formats = config.formats.frozenCopy()
         this.config = JsonSchemaConfig(resolver: None<UriResolver>, formatMode: config.formatMode,
             formats: formats, limits: config.limits)
-        var usesValidationVocabulary = true
+        let withoutValidation = ArrayList<JsonNode>()
         let asserting = ArrayList<JsonNode>()
-        let formatPolicy = JsonSchemaFormatAdmission(resources, formats, asserting)
-        formatPolicy.visitRoot(frozenDocument, "")
+        let dialects = JsonSchemaDialectAdmission(resources, formats, asserting, withoutValidation)
+        dialects.visitRoot(frozenDocument, "", requireKnownDialect: true)
         for ((uri, resource) in externalRoots) {
-            formatPolicy.visitRoot(resource, uri)
+            dialects.visitRoot(resource, uri)
         }
-        match (frozenDocument) {
-            case objectValue: JsonObject => match (objectValue.get("$schema")) {
-                case Some(value) =>
-                    let declared = value.asString()
-                    if (declared != "https://json-schema.org/draft/2020-12/schema" &&
-                        declared != "https://json-schema.org/draft/2020-12/schema#") {
-                        let base = match (objectValue.get("$id")) {
-                            case Some(id) => resolveJsonSchemaUri("", id.asString())
-                            case None => ""
-                        }
-                        let uri = stripJsonSchemaFragment(resolveJsonSchemaUri(base, declared))
-                        let metaSchema = match (resources.get(uri)) {
-                            case Some(resource) => resource
-                            case None => throw JsonException("Unsupported JSON Schema dialect ${declared}",
-                                code: "unsupported_schema_dialect")
-                        }
-                        usesValidationVocabulary = jsonSchemaUsesValidationVocabulary(metaSchema)
-                    }
-                case None => ()
-            }
-            case _ => ()
-        }
-        this.validationVocabulary = usesValidationVocabulary
+        this.resourcesWithoutValidation = withoutValidation
         this.assertingResources = asserting
     }
 
@@ -942,9 +920,37 @@ public class JsonSchema {
     func compiledRegex(pattern: String): Option<LinearRegex> { compiledRegexes.get(pattern) }
 }
 
+private struct SchemaReferenceLocation {
+    let jsonPath: String
+    let schemaPath: String
+    let keyword: String
+
+    init(jsonPath: String, schemaPath: String, keyword: String) {
+        this.jsonPath = jsonPath
+        this.schemaPath = appendSchemaPath(schemaPath, keyword)
+        this.keyword = keyword
+    }
+}
+
+private struct SchemaRefVisit {
+    let target: JsonSchemaResolvedRef
+    let jsonPath: String
+    let scopeSize: Int64
+
+    init(target: JsonSchemaResolvedRef, jsonPath: String, scopeSize: Int64) {
+        this.target = target
+        this.jsonPath = jsonPath
+        this.scopeSize = scopeSize
+    }
+}
+
 private class ValidationContext {
     let baseUriStack = ArrayList<String>()
     let resourceStack = ArrayList<JsonNode>()
+    private let resourceUris = HashSet<String>()
+    private let grewDynamicScope = ArrayList<Bool>()
+
+    prop dynamicScopeSize: Int64 { get() { resourceUris.size } }
     var evaluationCount: Int64 = 0
     var refResolutionCount: Int64 = 0
     var validationDepth: Int64 = 0
@@ -954,6 +960,39 @@ private class ValidationContext {
 
     init(limits: JsonSchemaLimits) {
         this.regexBudget = LinearRegexBudget(limits.maxRegexSteps, "JSON Schema regex steps")
+    }
+
+    func enterObjectScope(objectSchema: JsonObject): Bool {
+        if (let Some(idValue) <- objectSchema.get("$id")) {
+            let base = baseUriStack[baseUriStack.size - 1]
+            let resource = resourceStack[resourceStack.size - 1]
+            let id = idValue.asString()
+            let idWithoutFragment = stripJsonSchemaFragment(id)
+            let effectiveBase = if (refEq(objectSchema, resource) &&
+                !idWithoutFragment.isEmpty() && stripJsonSchemaFragment(base).endsWith(idWithoutFragment)) {
+                base
+            } else { resolveJsonSchemaUri(base, id) }
+            pushScope(effectiveBase, if (startsJsonSchemaResource(id)) { objectSchema } else { resource })
+            return true
+        }
+        false
+    }
+
+    func pushScope(base: String, resource: JsonNode): Unit {
+        baseUriStack.add(base)
+        resourceStack.add(resource)
+        let uri = stripJsonSchemaFragment(base)
+        let newResource = !resourceUris.contains(uri)
+        if (newResource) { resourceUris.add(uri) }
+        grewDynamicScope.add(newResource)
+    }
+
+    func popScope(): Unit {
+        resourceStack.remove(at: resourceStack.size - 1)
+        let base = baseUriStack.remove(at: baseUriStack.size - 1)
+        if (grewDynamicScope.remove(at: grewDynamicScope.size - 1)) {
+            resourceUris.remove(stripJsonSchemaFragment(base))
+        }
     }
 }
 
@@ -1017,14 +1056,12 @@ public class JsonSchemaValidator {
         let context = ValidationContext(schema.config.limits)
         let errors = ArrayList<JsonSchemaViolation>()
         context.stopAtFirst = firstOnly
-        context.baseUriStack.add("")
         let document = schema.internalDocument()
-        context.resourceStack.add(document)
+        context.pushScope("", document)
         try {
-            validateSchemaValue(context, document, instance, "", "#", errors, ArrayList<String>())
+            validateSchemaValue(context, document, instance, "", "#", errors, ArrayList<SchemaRefVisit>())
         } finally {
-            context.baseUriStack.clear()
-            context.resourceStack.clear()
+            context.popScope()
         }
         errors
     }
@@ -1115,7 +1152,7 @@ public class JsonSchemaValidator {
         jsonPath: String,
         schemaPath: String,
         errors: ArrayList<JsonSchemaViolation>,
-        refStack: ArrayList<String>
+        refStack: ArrayList<SchemaRefVisit>
     ): Unit {
         consumeEvaluation(context)
         enforceWorkLimit(context.validationDepth, schema.config.limits.maxDepth, "schema depth")
@@ -1143,100 +1180,89 @@ public class JsonSchemaValidator {
         jsonPath: String,
         schemaPath: String,
         errors: ArrayList<JsonSchemaViolation>,
-        refStack: ArrayList<String>
+        refStack: ArrayList<SchemaRefVisit>
     ): Unit {
-        let inheritedBase = context.baseUriStack[context.baseUriStack.size - 1]
-        let inheritedResource = context.resourceStack[context.resourceStack.size - 1]
-        var effectiveBase = inheritedBase
-        var effectiveResource = inheritedResource
-        match (objectSchema.get("$id")) {
-            case Some(idValue) =>
-                let idText = idValue.asString()
-                let idWithoutFragment = stripJsonSchemaFragment(idText)
-                effectiveBase = if (refEq(objectSchema, inheritedResource) &&
-                    !idWithoutFragment.isEmpty() && stripJsonSchemaFragment(inheritedBase).endsWith(idWithoutFragment)) {
-                    inheritedBase
-                } else { resolveJsonSchemaUri(inheritedBase, idText) }
-                if (startsJsonSchemaResource(idText)) { effectiveResource = objectSchema }
-            case None => ()
+        let scoped = context.enterObjectScope(objectSchema)
+        try {
+            validateReferenceKeywords(context, objectSchema, instance, jsonPath, schemaPath, errors, refStack)
+            validateValueKeywords(context, objectSchema, instance, jsonPath, schemaPath, errors)
+            match (objectSchema.get("format")) {
+                case Some(value) => validateFormat(context, value.asString(), instance, jsonPath,
+                    appendSchemaPath(schemaPath, "format"), errors)
+                case None => ()
+            }
+            validateObjectKeywords(context, objectSchema, instance, jsonPath, schemaPath, errors, refStack)
+            validateArrayKeywords(context, objectSchema, instance, jsonPath, schemaPath, errors, refStack)
+            validateApplicatorKeywords(context, objectSchema, instance, jsonPath, schemaPath, errors, refStack)
+        } finally {
+            if (scoped) { context.popScope() }
         }
-        context.baseUriStack.add(effectiveBase)
-        context.resourceStack.add(effectiveResource)
-
-        validateReferenceKeywords(context, objectSchema, instance, jsonPath, schemaPath, errors, refStack)
-        validateValueKeywords(context, objectSchema, instance, jsonPath, schemaPath, errors)
-        validateObjectKeywords(context, objectSchema, instance, jsonPath, schemaPath, errors, refStack)
-        validateArrayKeywords(context, objectSchema, instance, jsonPath, schemaPath, errors, refStack)
-        validateApplicatorKeywords(context, objectSchema, instance, jsonPath, schemaPath, errors, refStack)
-
-        context.baseUriStack.remove(at: context.baseUriStack.size - 1)
-        context.resourceStack.remove(at: context.resourceStack.size - 1)
     }
 
     private func validateReferenceKeywords(context: ValidationContext, objectSchema: JsonObject,
         instance: JsonValueView, jsonPath: String, schemaPath: String,
-        errors: ArrayList<JsonSchemaViolation>, refStack: ArrayList<String>): Unit {
-        match (objectSchema.get("$ref")) {
-            case Some(refValue) =>
-                let refText = refValue.asString()
-                let refKey = refText + "|" + jsonPath
-                if (containsText(refStack, refKey)) {
-                    addError(context, errors, jsonPath, appendSchemaPath(schemaPath, "$ref"), "cyclic $ref ${refText}")
-                } else if (refText == "https://json-schema.org/draft/2020-12/schema" ||
-                    refText == "https://json-schema.org/draft/2020-12/schema#") {
-                    // Materialization is I/O: a closed backend or a failed read must
-                    // propagate as that failure, never become "schema mismatch".
-                    let detached = instance.materialize()
-                    try { validateJsonSchemaDocument(detached, "#") }
-                    catch (error: JsonException) { addError(context, errors, jsonPath,
-                        appendSchemaPath(schemaPath, "$ref"), error.message) }
-                } else {
-                    refStack.add(refKey)
-                    match (resolveRef(context, refText)) {
-                        case Some(target) =>
-                            context.baseUriStack.add(target.baseUri)
-                            context.resourceStack.add(target.resource)
-                            validateSchemaValue(context, target.value, instance, jsonPath, target.schemaPath, errors, refStack)
-                            context.baseUriStack.remove(at: context.baseUriStack.size - 1)
-                            context.resourceStack.remove(at: context.resourceStack.size - 1)
-                        case None =>
-                            let description = if (refText.startsWith("#")) { "unresolved local $ref" } else { "unresolved $ref" }
-                            addError(context, errors, jsonPath, appendSchemaPath(schemaPath, "$ref"), "${description} ${refText}")
-                    }
-                    refStack.remove(at: refStack.size - 1)
-                }
-            case None => ()
+        errors: ArrayList<JsonSchemaViolation>, refStack: ArrayList<SchemaRefVisit>): Unit {
+        if (let Some(value) <- objectSchema.get("$ref")) {
+            validateReference(context, value.asString(), instance, SchemaReferenceLocation(jsonPath, schemaPath, "$ref"),
+                errors, refStack)
         }
+        if (let Some(value) <- objectSchema.get("$dynamicRef")) {
+            validateReference(context, value.asString(), instance,
+                SchemaReferenceLocation(jsonPath, schemaPath, "$dynamicRef"), errors, refStack)
+        }
+    }
 
-        match (objectSchema.get("$dynamicRef")) {
-            case Some(refValue) =>
-                let refText = refValue.asString()
-                let refKey = "$dynamicRef:" + refText + "|" + jsonPath
-                if (!containsText(refStack, refKey)) {
-                    refStack.add(refKey)
-                    match (resolveDynamicRef(context, refText)) {
-                        case Some(target) =>
-                            context.baseUriStack.add(target.baseUri)
-                            context.resourceStack.add(target.resource)
-                            validateSchemaValue(context, target.value, instance, jsonPath, target.schemaPath, errors, refStack)
-                            context.baseUriStack.remove(at: context.baseUriStack.size - 1)
-                            context.resourceStack.remove(at: context.resourceStack.size - 1)
-                        case None => addError(context, errors, jsonPath, appendSchemaPath(schemaPath, "$dynamicRef"),
-                            "unresolved $dynamicRef ${refText}")
+    private func validateReference(context: ValidationContext, text: String, instance: JsonValueView,
+        location: SchemaReferenceLocation, errors: ArrayList<JsonSchemaViolation>,
+        refStack: ArrayList<SchemaRefVisit>): Unit {
+        let dynamic = location.keyword == "$dynamicRef"
+        if (!dynamic && (text == "https://json-schema.org/draft/2020-12/schema" ||
+            text == "https://json-schema.org/draft/2020-12/schema#")) {
+            // Preserve closed or failed backend reads instead of treating them as a schema mismatch.
+            let detached = instance.materialize()
+            try { validateJsonSchemaDocument(detached, "#") }
+            catch (error: JsonException) {
+                addError(context, errors, location.jsonPath, location.schemaPath, error.message)
+            }
+            return
+        }
+        let resolved = if (dynamic) { resolveDynamicRef(context, text) } else { resolveRef(context, text) }
+        match (resolved) {
+            case Some(target) =>
+                context.pushScope(target.baseUri, target.resource)
+                try {
+                    let scopeSize = context.dynamicScopeSize
+                    if (hasActiveReference(refStack, target, location.jsonPath, scopeSize)) {
+                        if (!dynamic) {
+                            addError(context, errors, location.jsonPath, location.schemaPath, "cyclic $ref ${text}")
+                        }
+                        return
                     }
-                    refStack.remove(at: refStack.size - 1)
+                    refStack.add(SchemaRefVisit(target, location.jsonPath, scopeSize))
+                    try {
+                        validateSchemaValue(context, target.value, instance, location.jsonPath, target.schemaPath,
+                            errors, refStack)
+                    } finally {
+                        refStack.remove(at: refStack.size - 1)
+                    }
+                } finally {
+                    context.popScope()
                 }
-            case None => ()
+            case None =>
+                let description = if (dynamic) { "unresolved $dynamicRef" }
+                    else if (text.startsWith("#")) { "unresolved local $ref" } else { "unresolved $ref" }
+                addError(context, errors, location.jsonPath, location.schemaPath, "${description} ${text}")
         }
     }
 
     private func validateValueKeywords(context: ValidationContext, objectSchema: JsonObject,
         instance: JsonValueView, jsonPath: String, schemaPath: String,
         errors: ArrayList<JsonSchemaViolation>): Unit {
-        if (schema.validationVocabulary) { match (objectSchema.get("type")) {
+        if (!resourceUsesValidation(context)) { return }
+        match (objectSchema.get("type")) {
             case Some(typeSchema) => validateType(context, typeSchema, instance, jsonPath, appendSchemaPath(schemaPath, "type"), errors)
             case None => ()
-        } }
+        }
 
         match (objectSchema.get("enum")) {
             case Some(enumSchema) => validateEnum(context, enumSchema, instance, jsonPath, appendSchemaPath(schemaPath, "enum"), errors)
@@ -1251,19 +1277,15 @@ public class JsonSchemaValidator {
             case None => ()
         }
 
-        if (schema.validationVocabulary) { match (objectSchema.get("minimum")) {
+        match (objectSchema.get("minimum")) {
             case Some(minimumSchema) => validateNumericLimit(context, minimumSchema, instance, jsonPath, appendSchemaPath(schemaPath, "minimum"), true, errors)
             case None => ()
-        } }
-
-        if (schema.validationVocabulary) { match (objectSchema.get("maximum")) {
+        }
+        match (objectSchema.get("maximum")) {
             case Some(maximumSchema) => validateNumericLimit(context, maximumSchema, instance, jsonPath, appendSchemaPath(schemaPath, "maximum"), false, errors)
             case None => ()
-        } }
-
-        if (schema.validationVocabulary) {
-            validateExtendedNumericKeywords(context, objectSchema, instance, jsonPath, schemaPath, errors)
         }
+        validateExtendedNumericKeywords(context, objectSchema, instance, jsonPath, schemaPath, errors)
 
         match (objectSchema.get("minLength")) {
             case Some(minLengthSchema) => validateStringLength(context, minLengthSchema, instance, jsonPath, appendSchemaPath(schemaPath, "minLength"), true, errors)
@@ -1276,17 +1298,11 @@ public class JsonSchemaValidator {
         }
 
         validateStringKeywords(context, objectSchema, instance, jsonPath, schemaPath, errors)
-
-        match (objectSchema.get("format")) {
-            case Some(formatValue) => validateFormat(context, formatValue.asString(), instance, jsonPath,
-                appendSchemaPath(schemaPath, "format"), errors)
-            case None => ()
-        }
     }
 
     private func validateApplicatorKeywords(context: ValidationContext, objectSchema: JsonObject,
         instance: JsonValueView, jsonPath: String, schemaPath: String,
-        errors: ArrayList<JsonSchemaViolation>, refStack: ArrayList<String>): Unit {
+        errors: ArrayList<JsonSchemaViolation>, refStack: ArrayList<SchemaRefVisit>): Unit {
         match (objectSchema.get("allOf")) {
             case Some(combinatorSchema) => validateAllOf(context, combinatorSchema, instance, jsonPath, appendSchemaPath(schemaPath, "allOf"), errors, refStack)
             case None => ()
@@ -1376,10 +1392,13 @@ public class JsonSchemaValidator {
 
     private func validateObjectKeywords(context: ValidationContext, objectSchema: JsonObject, instance: JsonValueView,
         jsonPath: String, schemaPath: String, errors: ArrayList<JsonSchemaViolation>,
-        refStack: ArrayList<String>): Unit {
-        match (objectSchema.get("required")) {
-            case Some(requiredSchema) => validateRequired(context, requiredSchema, instance, jsonPath, appendSchemaPath(schemaPath, "required"), errors)
-            case None => ()
+        refStack: ArrayList<SchemaRefVisit>): Unit {
+        if (resourceUsesValidation(context)) {
+            match (objectSchema.get("required")) {
+                case Some(value) => validateRequired(context, value, instance, jsonPath,
+                    appendSchemaPath(schemaPath, "required"), errors)
+                case None => ()
+            }
         }
 
         match (objectSchema.get("properties")) {
@@ -1389,8 +1408,12 @@ public class JsonSchemaValidator {
 
         if (instance.kind() != JsonKind.Object) { return }
         let objectValue = instance
-        validateObjectSizeKeyword(context, objectSchema, objectValue, jsonPath, schemaPath, "minProperties", true, errors)
-        validateObjectSizeKeyword(context, objectSchema, objectValue, jsonPath, schemaPath, "maxProperties", false, errors)
+        if (resourceUsesValidation(context)) {
+            validateObjectSizeKeyword(context, objectSchema, objectValue, jsonPath, schemaPath, "minProperties", true,
+                errors)
+            validateObjectSizeKeyword(context, objectSchema, objectValue, jsonPath, schemaPath, "maxProperties", false,
+                errors)
+        }
         let matched = HashSet<String>()
         validateMatchingProperties(context, objectSchema, objectValue, jsonPath, schemaPath, errors, refStack, matched)
         validatePropertyNames(context, objectSchema, objectValue, jsonPath, schemaPath, errors, refStack)
@@ -1400,7 +1423,7 @@ public class JsonSchemaValidator {
 
     private func validateMatchingProperties(context: ValidationContext, objectSchema: JsonObject, objectValue: JsonValueView,
         jsonPath: String, schemaPath: String, errors: ArrayList<JsonSchemaViolation>,
-        refStack: ArrayList<String>, matched: HashSet<String>): Unit {
+        refStack: ArrayList<SchemaRefVisit>, matched: HashSet<String>): Unit {
         match (objectSchema.get("properties")) {
             case Some(value) =>
                 let properties = value.asObject()
@@ -1432,7 +1455,7 @@ public class JsonSchemaValidator {
 
     private func validatePropertyNames(context: ValidationContext, objectSchema: JsonObject, objectValue: JsonValueView,
         jsonPath: String, schemaPath: String, errors: ArrayList<JsonSchemaViolation>,
-        refStack: ArrayList<String>): Unit {
+        refStack: ArrayList<SchemaRefVisit>): Unit {
         match (objectSchema.get("propertyNames")) {
             case Some(nameSchema) => for (index in 0..objectValue.size()) {
                         let name = objectValue.memberName(index)
@@ -1445,23 +1468,9 @@ public class JsonSchemaValidator {
 
     private func validatePropertyDependencies(context: ValidationContext, objectSchema: JsonObject, objectValue: JsonValueView,
         jsonPath: String, schemaPath: String, errors: ArrayList<JsonSchemaViolation>,
-        refStack: ArrayList<String>): Unit {
-        match (objectSchema.get("dependentRequired")) {
-            case Some(value) =>
-                let dependencies = value.asObject()
-                for (dependencyIndex in 0..dependencies.size()) {
-                    let trigger = dependencies.nameAt(dependencyIndex)
-                    let requiredValue = dependencies.valueAt(dependencyIndex)
-                        if (schemaObjectContains(objectValue, trigger)) {
-                            for (index in 0..requiredValue.asArray().size()) {
-                                let requiredName = requiredValue.asArray()[index].asString()
-                                if (!schemaObjectContains(objectValue, requiredName)) { addError(context, errors, jsonPath,
-                                    appendSchemaPath(appendSchemaPath(schemaPath, "dependentRequired"), trigger),
-                                    "property ${trigger} requires property ${requiredName}") }
-                            }
-                        }
-                }
-            case None => ()
+        refStack: ArrayList<SchemaRefVisit>): Unit {
+        if (resourceUsesValidation(context)) {
+            validateDependentRequired(context, objectSchema, objectValue, jsonPath, schemaPath, errors)
         }
         match (objectSchema.get("dependentSchemas")) {
             case Some(value) =>
@@ -1476,9 +1485,29 @@ public class JsonSchemaValidator {
         }
     }
 
+    private func validateDependentRequired(context: ValidationContext, objectSchema: JsonObject,
+        instance: JsonValueView, jsonPath: String, schemaPath: String, errors: ArrayList<JsonSchemaViolation>): Unit {
+        if (let Some(value) <- objectSchema.get("dependentRequired")) {
+            let dependencies = value.asObject()
+            for (index in 0..dependencies.size()) {
+                let trigger = dependencies.nameAt(index)
+                if (!schemaObjectContains(instance, trigger)) { continue }
+                let names = dependencies.valueAt(index).asArray()
+                for (nameIndex in 0..names.size()) {
+                    let required = names[nameIndex].asString()
+                    if (!schemaObjectContains(instance, required)) {
+                        addError(context, errors, jsonPath,
+                            appendSchemaPath(appendSchemaPath(schemaPath, "dependentRequired"), trigger),
+                            "property ${trigger} requires property ${required}")
+                    }
+                }
+            }
+        }
+    }
+
     private func validateRemainingProperties(context: ValidationContext, objectSchema: JsonObject, objectValue: JsonValueView,
         jsonPath: String, schemaPath: String, errors: ArrayList<JsonSchemaViolation>,
-        refStack: ArrayList<String>, matched: HashSet<String>): Unit {
+        refStack: ArrayList<SchemaRefVisit>, matched: HashSet<String>): Unit {
         match (objectSchema.get("additionalProperties")) {
             case Some(childSchema) => for (index in 0..objectValue.size()) {
                         let name = objectValue.memberName(index)
@@ -1488,7 +1517,8 @@ public class JsonSchemaValidator {
                     }
             case None => match (objectSchema.get("unevaluatedProperties")) {
                 case Some(childSchema) =>
-                    let evaluated = collectEvaluatedProperties(context, objectSchema, objectValue, refStack, true)
+                    let evaluated = collectEvaluatedProperties(context, objectSchema, objectValue, jsonPath, refStack,
+                        true)
                     for (index in 0..objectValue.size()) {
                         let name = objectValue.memberName(index)
                         let child = objectValue.memberValue(index)
@@ -1502,12 +1532,12 @@ public class JsonSchemaValidator {
     }
 
     private func schemaValueIsValid(context: ValidationContext, value: JsonNode, instance: JsonValueView,
-        refStack: ArrayList<String>): Bool {
-        probeSchemaValue(context, value, instance, "", "#", refStack)
+        jsonPath: String, refStack: ArrayList<SchemaRefVisit>): Bool {
+        probeSchemaValue(context, value, instance, jsonPath, "#", refStack)
     }
 
     private func probeSchemaValue(context: ValidationContext, value: JsonNode, instance: JsonValueView,
-        jsonPath: String, schemaPath: String, refStack: ArrayList<String>): Bool {
+        jsonPath: String, schemaPath: String, refStack: ArrayList<SchemaRefVisit>): Bool {
         let nested = ArrayList<JsonSchemaViolation>()
         context.probeDepth++
         try {
@@ -1519,15 +1549,21 @@ public class JsonSchemaValidator {
     }
 
     private func addEvaluatedPropertiesFromSchema(context: ValidationContext, result: HashSet<String>, value: JsonNode,
-        instance: JsonValueView, refStack: ArrayList<String>): Unit {
-        if (value.kind() == JsonKind.Object) {
-                let nested = collectEvaluatedProperties(context, value.asObject(), instance, refStack, false)
-                for (name in nested) { result.add(name) }
+        instance: JsonValueView, jsonPath: String, refStack: ArrayList<SchemaRefVisit>): Unit {
+        if (let objectSchema: JsonObject <- value) {
+            let scoped = context.enterObjectScope(objectSchema)
+            try {
+                for (name in collectEvaluatedProperties(context, objectSchema, instance, jsonPath, refStack, false)) {
+                    result.add(name)
+                }
+            } finally {
+                if (scoped) { context.popScope() }
+            }
         }
     }
 
     private func collectEvaluatedProperties(context: ValidationContext, objectSchema: JsonObject, instance: JsonValueView,
-        refStack: ArrayList<String>, ignoreOwnUnevaluated: Bool): HashSet<String> {
+        jsonPath: String, refStack: ArrayList<SchemaRefVisit>, ignoreOwnUnevaluated: Bool): HashSet<String> {
         let result = HashSet<String>()
         match (objectSchema.get("properties")) {
             case Some(value) =>
@@ -1554,7 +1590,10 @@ public class JsonSchemaValidator {
             case Some(value) => for (index in 0..instance.size()) {
                 let name = instance.memberName(index)
                 let child = instance.memberValue(index)
-                if (!result.contains(name) && schemaValueIsValid(context, value, child, refStack)) { result.add(name) }
+                if (!result.contains(name) &&
+                    schemaValueIsValid(context, value, child, appendJsonPath(jsonPath, name), refStack)) {
+                    result.add(name)
+                }
             }
             case None => ()
         }
@@ -1564,8 +1603,9 @@ public class JsonSchemaValidator {
                 for (index in 0..dependencies.size()) {
                     let trigger = dependencies.nameAt(index)
                     let childSchema = dependencies.valueAt(index)
-                if (schemaObjectContains(instance, trigger) && schemaValueIsValid(context, childSchema, instance, refStack)) {
-                    addEvaluatedPropertiesFromSchema(context, result, childSchema, instance, refStack)
+                if (schemaObjectContains(instance, trigger) &&
+                    schemaValueIsValid(context, childSchema, instance, jsonPath, refStack)) {
+                    addEvaluatedPropertiesFromSchema(context, result, childSchema, instance, jsonPath, refStack)
                 }
             }
             case None => ()
@@ -1574,8 +1614,8 @@ public class JsonSchemaValidator {
             match (objectSchema.get(keyword)) {
                 case Some(value) => for (index in 0..value.asArray().size()) {
                     let childSchema = value.asArray()[index]
-                    if (schemaValueIsValid(context, childSchema, instance, refStack)) {
-                        addEvaluatedPropertiesFromSchema(context, result, childSchema, instance, refStack)
+                    if (schemaValueIsValid(context, childSchema, instance, jsonPath, refStack)) {
+                        addEvaluatedPropertiesFromSchema(context, result, childSchema, instance, jsonPath, refStack)
                     }
                 }
                 case None => ()
@@ -1583,39 +1623,31 @@ public class JsonSchemaValidator {
         }
         match (objectSchema.get("if")) {
             case Some(condition) =>
-                let conditionMatches = schemaValueIsValid(context, condition, instance, refStack)
-                if (conditionMatches) { addEvaluatedPropertiesFromSchema(context, result, condition, instance, refStack) }
+                let conditionMatches = schemaValueIsValid(context, condition, instance, jsonPath, refStack)
+                if (conditionMatches) {
+                    addEvaluatedPropertiesFromSchema(context, result, condition, instance, jsonPath, refStack)
+                }
                 let branch = if (conditionMatches) { "then" } else { "else" }
                 match (objectSchema.get(branch)) {
-                    case Some(value) => if (schemaValueIsValid(context, value, instance, refStack)) {
-                        addEvaluatedPropertiesFromSchema(context, result, value, instance, refStack)
+                    case Some(value) => if (schemaValueIsValid(context, value, instance, jsonPath, refStack)) {
+                        addEvaluatedPropertiesFromSchema(context, result, value, instance, jsonPath, refStack)
                     }
                     case None => ()
                 }
             case None => ()
         }
-        for (keyword in ["$ref", "$dynamicRef"]) {
-            match (objectSchema.get(keyword)) {
-                case Some(value) => match (if (keyword == "$dynamicRef") {
-                    resolveDynamicRef(context, value.asString())
-                } else { resolveRef(context, value.asString()) }) {
-                    case Some(target) =>
-                        context.baseUriStack.add(target.baseUri); context.resourceStack.add(target.resource)
-                        if (schemaValueIsValid(context, target.value, instance, refStack)) {
-                            addEvaluatedPropertiesFromSchema(context, result, target.value, instance, refStack)
-                        }
-                        context.resourceStack.remove(at: context.resourceStack.size - 1); context.baseUriStack.remove(at: context.baseUriStack.size - 1)
-                    case None => ()
-                }
-                case None => ()
-            }
-        }
+        visitAnnotationReferences(context, objectSchema, instance, jsonPath, refStack, {
+            value => addEvaluatedPropertiesFromSchema(context, result, value, instance, jsonPath, refStack)
+        })
         if (!ignoreOwnUnevaluated) {
             match (objectSchema.get("unevaluatedProperties")) {
                 case Some(value) => for (index in 0..instance.size()) {
                     let name = instance.memberName(index)
                     let child = instance.memberValue(index)
-                    if (!result.contains(name) && schemaValueIsValid(context, value, child, refStack)) { result.add(name) }
+                    if (!result.contains(name) &&
+                        schemaValueIsValid(context, value, child, appendJsonPath(jsonPath, name), refStack)) {
+                        result.add(name)
+                    }
                 }
                 case None => ()
             }
@@ -1639,7 +1671,7 @@ public class JsonSchemaValidator {
 
     private func validateArrayKeywords(context: ValidationContext, objectSchema: JsonObject, instance: JsonValueView,
         jsonPath: String, schemaPath: String, errors: ArrayList<JsonSchemaViolation>,
-        refStack: ArrayList<String>): Unit {
+        refStack: ArrayList<SchemaRefVisit>): Unit {
         if (objectSchema.get("prefixItems").isNone()) {
             match (objectSchema.get("items")) {
                 case Some(itemsSchema) => validateItems(context, itemsSchema, instance, jsonPath, appendSchemaPath(schemaPath, "items"), errors, refStack)
@@ -1649,18 +1681,16 @@ public class JsonSchemaValidator {
 
         if (instance.kind() == JsonKind.Array) {
                 let arrayValue = instance
-                validateArraySizeKeyword(context, objectSchema, arrayValue, jsonPath, schemaPath, "minItems", true, errors)
-                validateArraySizeKeyword(context, objectSchema, arrayValue, jsonPath, schemaPath, "maxItems", false, errors)
-                match (objectSchema.get("uniqueItems")) {
-                    case Some(value) => if (value.asBool()) {
-                        for (i in 0..arrayValue.size()) { for (j in i + 1..arrayValue.size()) {
-                            consumeEvaluation(context)
-                            if (nodesEquivalent(context, arrayValue.element(i).getOrThrow(),
-                                arrayValue.element(j).getOrThrow(), childDepth: 1)) { addError(context, errors, jsonPath,
-                                appendSchemaPath(schemaPath, "uniqueItems"), "array items must be unique"); return }
-                        }}
+                if (resourceUsesValidation(context)) {
+                    validateArraySizeKeyword(context, objectSchema, arrayValue, jsonPath, schemaPath, "minItems", true,
+                        errors)
+                    validateArraySizeKeyword(context, objectSchema, arrayValue, jsonPath, schemaPath, "maxItems", false,
+                        errors)
+                    if (hasDuplicateItems(context, objectSchema, arrayValue)) {
+                        addError(context, errors, jsonPath, appendSchemaPath(schemaPath, "uniqueItems"),
+                            "array items must be unique")
+                        return
                     }
-                    case None => ()
                 }
                 var prefixCount: Int64 = 0
                 match (objectSchema.get("prefixItems")) {
@@ -1685,7 +1715,8 @@ public class JsonSchemaValidator {
                 if (objectSchema.get("items").isNone()) {
                     match (objectSchema.get("unevaluatedItems")) {
                         case Some(childSchema) =>
-                            let evaluated = collectEvaluatedItems(context, objectSchema, arrayValue, refStack, true)
+                            let evaluated = collectEvaluatedItems(context, objectSchema, arrayValue, jsonPath, refStack,
+                                true)
                             for (index in 0..arrayValue.size()) {
                                 if (!evaluated.contains(index)) { validateSchemaValue(context, childSchema,
                                     arrayValue.element(index).getOrThrow(),
@@ -1704,10 +1735,7 @@ public class JsonSchemaValidator {
                                 appendJsonPath(jsonPath, index.toString()),
                                 appendSchemaPath(schemaPath, "contains"), refStack)) { count++ }
                         }
-                        let minimum = match (objectSchema.get("minContains")) { case Some(v) => requireSchemaNonNegativeInt(v,
-                            appendSchemaPath(schemaPath, "minContains")); case None => 1 }
-                        let maximum = match (objectSchema.get("maxContains")) { case Some(v) => Some(requireSchemaNonNegativeInt(v,
-                            appendSchemaPath(schemaPath, "maxContains"))); case None => None<Int64> }
+                        let (minimum, maximum) = containsBounds(context, objectSchema, schemaPath)
                         if (count < minimum || (maximum.isSome() && count > maximum.getOrThrow())) {
                             addError(context, errors, jsonPath, appendSchemaPath(schemaPath, "contains"),
                                 "array contains match count ${count} is outside configured bounds")
@@ -1717,16 +1745,49 @@ public class JsonSchemaValidator {
         }
     }
 
+    private func hasDuplicateItems(context: ValidationContext, objectSchema: JsonObject, array: JsonValueView): Bool {
+        if (let Some(unique) <- objectSchema.get("uniqueItems") && unique.asBool()) {
+            for (i in 0..array.size()) {
+                for (j in i + 1..array.size()) {
+                    consumeEvaluation(context)
+                    if (nodesEquivalent(context, array.element(i).getOrThrow(), array.element(j).getOrThrow(),
+                        childDepth: 1)) { return true }
+                }
+            }
+        }
+        false
+    }
+
+    private func containsBounds(context: ValidationContext, objectSchema: JsonObject,
+        schemaPath: String): (Int64, Option<Int64>) {
+        if (!resourceUsesValidation(context)) { return (1, None<Int64>) }
+        let minimum = match (objectSchema.get("minContains")) {
+            case Some(value) => requireSchemaNonNegativeInt(value, appendSchemaPath(schemaPath, "minContains"))
+            case None => 1
+        }
+        let maximum = match (objectSchema.get("maxContains")) {
+            case Some(value) => Some(requireSchemaNonNegativeInt(value, appendSchemaPath(schemaPath, "maxContains")))
+            case None => None<Int64>
+        }
+        (minimum, maximum)
+    }
+
     private func addEvaluatedItemsFromSchema(context: ValidationContext, result: HashSet<Int64>, value: JsonNode,
-        instance: JsonValueView, refStack: ArrayList<String>): Unit {
-        if (value.kind() == JsonKind.Object) {
-                let nested = collectEvaluatedItems(context, value.asObject(), instance, refStack, false)
-                for (index in nested) { result.add(index) }
+        instance: JsonValueView, jsonPath: String, refStack: ArrayList<SchemaRefVisit>): Unit {
+        if (let objectSchema: JsonObject <- value) {
+            let scoped = context.enterObjectScope(objectSchema)
+            try {
+                for (index in collectEvaluatedItems(context, objectSchema, instance, jsonPath, refStack, false)) {
+                    result.add(index)
+                }
+            } finally {
+                if (scoped) { context.popScope() }
+            }
         }
     }
 
     private func collectEvaluatedItems(context: ValidationContext, objectSchema: JsonObject, instance: JsonValueView,
-        refStack: ArrayList<String>, ignoreOwnUnevaluated: Bool): HashSet<Int64> {
+        jsonPath: String, refStack: ArrayList<SchemaRefVisit>, ignoreOwnUnevaluated: Bool): HashSet<Int64> {
         let result = HashSet<Int64>()
         var prefixCount: Int64 = 0
         match (objectSchema.get("prefixItems")) {
@@ -1742,7 +1803,8 @@ public class JsonSchemaValidator {
         }
         match (objectSchema.get("contains")) {
             case Some(value) => for (index in 0..instance.size()) {
-                if (schemaValueIsValid(context, value, instance.element(index).getOrThrow(), refStack)) { result.add(index) }
+                if (schemaValueIsValid(context, value, instance.element(index).getOrThrow(),
+                    appendJsonPath(jsonPath, index.toString()), refStack)) { result.add(index) }
             }
             case None => ()
         }
@@ -1750,8 +1812,8 @@ public class JsonSchemaValidator {
             match (objectSchema.get(keyword)) {
                 case Some(value) => for (index in 0..value.asArray().size()) {
                     let childSchema = value.asArray()[index]
-                    if (schemaValueIsValid(context, childSchema, instance, refStack)) {
-                        addEvaluatedItemsFromSchema(context, result, childSchema, instance, refStack)
+                    if (schemaValueIsValid(context, childSchema, instance, jsonPath, refStack)) {
+                        addEvaluatedItemsFromSchema(context, result, childSchema, instance, jsonPath, refStack)
                     }
                 }
                 case None => ()
@@ -1759,43 +1821,73 @@ public class JsonSchemaValidator {
         }
         match (objectSchema.get("if")) {
             case Some(condition) =>
-                let conditionMatches = schemaValueIsValid(context, condition, instance, refStack)
-                if (conditionMatches) { addEvaluatedItemsFromSchema(context, result, condition, instance, refStack) }
+                let conditionMatches = schemaValueIsValid(context, condition, instance, jsonPath, refStack)
+                if (conditionMatches) {
+                    addEvaluatedItemsFromSchema(context, result, condition, instance, jsonPath, refStack)
+                }
                 let branch = if (conditionMatches) { "then" } else { "else" }
                 match (objectSchema.get(branch)) {
-                    case Some(value) => if (schemaValueIsValid(context, value, instance, refStack)) {
-                        addEvaluatedItemsFromSchema(context, result, value, instance, refStack)
+                    case Some(value) => if (schemaValueIsValid(context, value, instance, jsonPath, refStack)) {
+                        addEvaluatedItemsFromSchema(context, result, value, instance, jsonPath, refStack)
                     }
                     case None => ()
                 }
             case None => ()
         }
-        for (keyword in ["$ref", "$dynamicRef"]) {
-            match (objectSchema.get(keyword)) {
-                case Some(value) => match (if (keyword == "$dynamicRef") {
-                    resolveDynamicRef(context, value.asString())
-                } else { resolveRef(context, value.asString()) }) {
-                    case Some(target) =>
-                        context.baseUriStack.add(target.baseUri); context.resourceStack.add(target.resource)
-                        if (schemaValueIsValid(context, target.value, instance, refStack)) {
-                            addEvaluatedItemsFromSchema(context, result, target.value, instance, refStack)
-                        }
-                        context.resourceStack.remove(at: context.resourceStack.size - 1); context.baseUriStack.remove(at: context.baseUriStack.size - 1)
-                    case None => ()
-                }
-                case None => ()
-            }
-        }
+        visitAnnotationReferences(context, objectSchema, instance, jsonPath, refStack, {
+            value => addEvaluatedItemsFromSchema(context, result, value, instance, jsonPath, refStack)
+        })
         if (!ignoreOwnUnevaluated) {
             match (objectSchema.get("unevaluatedItems")) {
                 case Some(value) => for (index in 0..instance.size()) {
                     if (!result.contains(index) && schemaValueIsValid(context, value,
-                        instance.element(index).getOrThrow(), refStack)) { result.add(index) }
+                        instance.element(index).getOrThrow(), appendJsonPath(jsonPath, index.toString()), refStack)) {
+                        result.add(index)
+                    }
                 }
                 case None => ()
             }
         }
         result
+    }
+
+    private func visitAnnotationReferences(context: ValidationContext, objectSchema: JsonObject, instance: JsonValueView,
+        jsonPath: String, refStack: ArrayList<SchemaRefVisit>, collect: (JsonNode) -> Unit): Unit {
+        for (keyword in ["$ref", "$dynamicRef"]) {
+            if (let Some(value) <- objectSchema.get(keyword)) {
+                let text = value.asString()
+                let resolved = if (keyword == "$dynamicRef") { resolveDynamicRef(context, text) }
+                    else { resolveRef(context, text) }
+                if (let Some(target) <- resolved) {
+                    collectReferenceAnnotations(context, target, instance, jsonPath, refStack, collect)
+                }
+            }
+        }
+    }
+
+    private func collectReferenceAnnotations(context: ValidationContext, target: JsonSchemaResolvedRef,
+        instance: JsonValueView, jsonPath: String, refStack: ArrayList<SchemaRefVisit>, collect: (JsonNode) -> Unit): Unit {
+        context.pushScope(target.baseUri, target.resource)
+        try {
+            let scopeSize = context.dynamicScopeSize
+            if (hasActiveReference(refStack, target, jsonPath, scopeSize)) { return }
+            refStack.add(SchemaRefVisit(target, jsonPath, scopeSize))
+            try {
+                if (schemaValueIsValid(context, target.value, instance, jsonPath, refStack)) { collect(target.value) }
+            } finally {
+                refStack.remove(at: refStack.size - 1)
+            }
+        } finally {
+            context.popScope()
+        }
+    }
+
+    private func resourceUsesValidation(context: ValidationContext): Bool {
+        let resource = context.resourceStack[context.resourceStack.size - 1]
+        for (disabled in schema.resourcesWithoutValidation) {
+            if (refEq(disabled, resource)) { return false }
+        }
+        true
     }
 
     private func validateArraySizeKeyword(context: ValidationContext, objectSchema: JsonObject, instance: JsonValueView,
@@ -2021,7 +2113,7 @@ public class JsonSchemaValidator {
         jsonPath: String,
         schemaPath: String,
         errors: ArrayList<JsonSchemaViolation>,
-        refStack: ArrayList<String>
+        refStack: ArrayList<SchemaRefVisit>
     ): Unit {
         let properties = propertiesSchema.asObject()
         if (instance.kind() == JsonKind.Object) {
@@ -2050,7 +2142,7 @@ public class JsonSchemaValidator {
         jsonPath: String,
         schemaPath: String,
         errors: ArrayList<JsonSchemaViolation>,
-        refStack: ArrayList<String>
+        refStack: ArrayList<SchemaRefVisit>
     ): Unit {
         if (instance.kind() == JsonKind.Array) {
                 for (index in 0..instance.size()) {
@@ -2066,7 +2158,7 @@ public class JsonSchemaValidator {
         jsonPath: String,
         schemaPath: String,
         errors: ArrayList<JsonSchemaViolation>,
-        refStack: ArrayList<String>
+        refStack: ArrayList<SchemaRefVisit>
     ): Unit {
         let schemas = combinatorSchema.asArray()
         for (index in 0..schemas.size()) {
@@ -2080,7 +2172,7 @@ public class JsonSchemaValidator {
         jsonPath: String,
         schemaPath: String,
         errors: ArrayList<JsonSchemaViolation>,
-        refStack: ArrayList<String>
+        refStack: ArrayList<SchemaRefVisit>
     ): Unit {
         let schemas = combinatorSchema.asArray()
         for (index in 0..schemas.size()) {
@@ -2098,7 +2190,7 @@ public class JsonSchemaValidator {
         jsonPath: String,
         schemaPath: String,
         errors: ArrayList<JsonSchemaViolation>,
-        refStack: ArrayList<String>
+        refStack: ArrayList<SchemaRefVisit>
     ): Unit {
         let schemas = combinatorSchema.asArray()
         var matches = 0
@@ -2119,7 +2211,7 @@ public class JsonSchemaValidator {
         jsonPath: String,
         schemaPath: String,
         errors: ArrayList<JsonSchemaViolation>,
-        refStack: ArrayList<String>
+        refStack: ArrayList<SchemaRefVisit>
     ): Unit {
         if (probeSchemaValue(context, notSchema, instance, jsonPath, schemaPath, refStack)) {
             addError(context, errors, jsonPath, schemaPath, "value must not match this schema")
@@ -2162,22 +2254,28 @@ private func jsonSchemaUsesValidationVocabulary(metaSchema: JsonNode): Bool {
 // Draft 2020-12 §7.2.2: an incomplete registry cannot implement the
 // vocabulary. It must refuse `true`; `false` can proceed without assertion
 // (Core §8.1.2). With a complete registry the marker does not change behavior.
-private class JsonSchemaFormatAdmission {
+private class JsonSchemaDialectAdmission {
     private let resources: HashMap<String, JsonNode>
     private let formats: JsonSchemaFormatRegistry
     private let asserting: ArrayList<JsonNode>
+    private let withoutValidation: ArrayList<JsonNode>
     private let missing: Option<String>
 
-    init(resources: HashMap<String, JsonNode>, formats: JsonSchemaFormatRegistry, asserting: ArrayList<JsonNode>) {
+    init(resources: HashMap<String, JsonNode>, formats: JsonSchemaFormatRegistry, asserting: ArrayList<JsonNode>,
+        withoutValidation: ArrayList<JsonNode>) {
         this.resources = resources
         this.formats = formats
         this.asserting = asserting
+        this.withoutValidation = withoutValidation
         this.missing = firstMissingStandardFormat(formats)
     }
 
-    func visitRoot(value: JsonNode, base: String): Unit { visit(value, base, false, true) }
+    func visitRoot(value: JsonNode, base: String, requireKnownDialect!: Bool = false): Unit {
+        visit(value, base, (false, true), true, requireKnownDialect)
+    }
 
-    private func visit(value: JsonNode, base: String, inherited: Bool, isRoot: Bool): Unit {
+    private func visit(value: JsonNode, base: String, inherited: (Bool, Bool),
+        isRoot: Bool, requireKnownDialect: Bool): Unit {
         if (let objectValue: JsonObject <- value) {
             let id = objectValue.get("$id")
             let effectiveBase = match (id) {
@@ -2188,27 +2286,36 @@ private class JsonSchemaFormatAdmission {
                 case Some(name) => startsJsonSchemaResource(name.asString())
                 case None => false
             }
-            let asserts = if (isResource) { resolvePolicy(objectValue, effectiveBase, inherited) } else { inherited }
+            let policy = if (isResource) { resolvePolicy(objectValue, effectiveBase, inherited, requireKnownDialect) }
+                else { inherited }
+            let (asserts, validates) = policy
+            if (isResource && !validates) { withoutValidation.add(value) }
             if (asserts) {
                 if (isResource) { asserting.add(value) }
                 checkFormat(objectValue)
             }
             for (child in jsonSchemaChildSchemas(objectValue)) {
-                visit(child, effectiveBase, asserts, false)
+                visit(child, effectiveBase, policy, false, false)
             }
         }
     }
 
-    private func resolvePolicy(value: JsonObject, base: String, inherited: Bool): Bool {
-        match (value.get("$schema")) {
-            case Some(dialect) =>
-                let uri = stripJsonSchemaFragment(resolveJsonSchemaUri(base, dialect.asString()))
-                match (resources.get(uri)) {
-                    case Some(meta: JsonObject) => return metaAsserts(meta)
-                    case _ => return false
-                }
-            case None => return inherited
+    private func resolvePolicy(value: JsonObject, base: String, inherited: (Bool, Bool),
+        requireKnownDialect: Bool): (Bool, Bool) {
+        if (let Some(dialect) <- value.get("$schema")) {
+            let name = dialect.asString()
+            let uri = stripJsonSchemaFragment(resolveJsonSchemaUri(base, name))
+            if (uri == "https://json-schema.org/draft/2020-12/schema") { return (false, true) }
+            if (let Some(meta) <- resources.get(uri)) {
+                let asserts = if (let objectMeta: JsonObject <- meta) { metaAsserts(objectMeta) } else { false }
+                return (asserts, jsonSchemaUsesValidationVocabulary(meta))
+            }
+            if (requireKnownDialect) {
+                throw JsonException("Unsupported JSON Schema dialect ${name}", code: "unsupported_schema_dialect")
+            }
+            return (false, true)
         }
+        inherited
     }
 
     private func metaAsserts(meta: JsonObject): Bool {
@@ -2263,112 +2370,6 @@ private class JsonSchemaResolvedRef {
         this.schemaPath = schemaPath
         this.baseUri = baseUri
         this.resource = resource
-    }
-}
-
-class JsonSchemaResource {
-    let resource: JsonNode
-    let baseUri: String
-    init(resource: JsonNode, baseUri: String) { this.resource = resource; this.baseUri = baseUri }
-}
-
-func findJsonSchemaResource(node: JsonNode, inheritedBase: String,
-    target: String): Option<JsonSchemaResource> {
-    match (node) {
-        case objectValue: JsonObject =>
-            var base = inheritedBase
-            match (objectValue.get("$id")) {
-                case Some(idValue) =>
-                    base = stripJsonSchemaFragment(resolveJsonSchemaUri(inheritedBase, idValue.asString()))
-                    if (base == target) { return Some(JsonSchemaResource(node, base)) }
-                case None => ()
-            }
-            for (child in jsonSchemaChildSchemas(objectValue)) {
-                match (findJsonSchemaResource(child, base, target)) {
-                    case Some(found) => return Some(found)
-                    case None => ()
-                }
-            }
-        case _ => ()
-    }
-    None<JsonSchemaResource>
-}
-
-
-func stripJsonSchemaFragment(uri: String): String {
-    match (uri.indexOf("#")) { case Some(index) => uri[0..index]; case None => uri }
-}
-
-private func startsJsonSchemaResource(id: String): Bool {
-    // Draft 2020-12 permits an empty fragment on a resource identifier.
-    // A non-empty fragment is not a resource boundary.
-    match (id.indexOf("#")) {
-        case Some(index) => index == id.size - 1
-        case None => true
-    }
-}
-
-func resolveJsonSchemaUri(base: String, reference: String): String {
-    if (jsonSchemaUriHasScheme(reference)) { return normalizeJsonSchemaUriPath(reference) }
-    let cleanBase = stripJsonSchemaFragment(base)
-    if (reference.startsWith("#")) { return cleanBase + reference }
-    if (cleanBase.isEmpty()) { return normalizeJsonSchemaUriPath(reference) }
-    if (reference.startsWith("/")) {
-        match (cleanBase.indexOf("://")) {
-            case Some(schemeEnd) =>
-                let authorityStart = schemeEnd + 3
-                match (cleanBase[authorityStart..cleanBase.size].indexOf("/")) {
-                    case Some(relativeSlash) => return cleanBase[0..authorityStart + relativeSlash] + reference
-                    case None => return cleanBase + reference
-                }
-            case None => return reference
-        }
-    }
-    let directory = match (cleanBase.lastIndexOf("/")) {
-        case Some(index) => cleanBase[0..index + 1]
-        case None => cleanBase + "/"
-    }
-    normalizeJsonSchemaUriPath(directory + reference)
-}
-
-private func jsonSchemaUriHasScheme(uri: String): Bool {
-    match (uri.indexOf(":")) {
-        case Some(index) =>
-            if (index == 0) { return false }
-            for (position in 0..index) {
-                let byte = uri[position]
-                if (!((byte >= b'A' && byte <= b'Z') || (byte >= b'a' && byte <= b'z') ||
-                    (position > 0 && byte >= b'0' && byte <= b'9') || byte == b'+' || byte == b'-' || byte == b'.')) {
-                    return false
-                }
-            }
-            true
-        case None => false
-    }
-}
-
-private func normalizeJsonSchemaUriPath(uri: String): String {
-    let fragmentIndex = uri.indexOf("#")
-    let fragment = match (fragmentIndex) { case Some(index) => uri[index..uri.size]; case None => "" }
-    let withoutFragment = match (fragmentIndex) { case Some(index) => uri[0..index]; case None => uri }
-    let keepTrailingSlash = withoutFragment.endsWith("/")
-    match (withoutFragment.indexOf("://")) {
-        case None => return withoutFragment + fragment
-        case Some(schemeEnd) =>
-            let pathStart = match (withoutFragment[schemeEnd + 3..withoutFragment.size].indexOf("/")) {
-                case Some(relative) => schemeEnd + 3 + relative
-                case None => return withoutFragment + fragment
-            }
-            let prefix = withoutFragment[0..pathStart]
-            let parts = splitJsonSchemaAscii(withoutFragment[pathStart..withoutFragment.size], b'/')
-            let normalized = ArrayList<String>()
-            for (part in parts) {
-                if (part.isEmpty() || part == ".") { continue }
-                if (part == "..") { if (!normalized.isEmpty()) { normalized.remove(at: normalized.size - 1) } }
-                else { normalized.add(part) }
-            }
-            prefix + "/" + joinStrings(normalized, "/") +
-                (if (keepTrailingSlash && !normalized.isEmpty()) { "/" } else { "" }) + fragment
     }
 }
 
@@ -2808,9 +2809,13 @@ private func requireSchemaNonNegativeInt(value: JsonNode, schemaPath: String): I
     decoded
 }
 
-private func containsText(values: ArrayList<String>, target: String): Bool {
-    for (value in values) {
-        if (value == target) {
+private func hasActiveReference(visits: ArrayList<SchemaRefVisit>, target: JsonSchemaResolvedRef,
+    jsonPath: String, scopeSize: Int64): Bool {
+    for (visit in visits) {
+        // An active ancestor sees a prefix of the current dynamic scope.
+        // Re-entering without adding a resource cannot change anchor bindings.
+        if (visit.jsonPath == jsonPath && visit.scopeSize == scopeSize && visit.target.baseUri == target.baseUri &&
+            refEq(visit.target.resource, target.resource) && refEq(visit.target.value, target.value)) {
             return true
         }
     }
