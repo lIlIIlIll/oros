@@ -632,7 +632,7 @@ public class JsonSchemaConfig {
  */
 public class JsonSchema {
     private let documentValue: JsonNode
-    private let compiledResources: HashMap<String, JsonNode>
+    private let compiledResources: HashMap<String, JsonSchemaResource>
     private let compiledRegexes: HashMap<String, LinearRegex>
     /**
      * 模式使用的方言 URI；当前构造入口接受 Draft 2020-12 的标准 URI 及其 # 形式。
@@ -913,7 +913,7 @@ public class JsonSchema {
 
     func internalDocument(): JsonNode { documentValue }
 
-    func compiledResource(uri: String): Option<JsonNode> {
+    func compiledResource(uri: String): Option<JsonSchemaResource> {
         compiledResources.get(uri)
     }
 
@@ -963,16 +963,13 @@ private class ValidationContext {
     }
 
     func enterObjectScope(objectSchema: JsonObject): Bool {
+        let resource = resourceStack[resourceStack.size - 1]
+        // Entry points and resolved references already hold their resource's effective base.
+        if (refEq(objectSchema, resource)) { return false }
         if (let Some(idValue) <- objectSchema.get("$id")) {
             let base = baseUriStack[baseUriStack.size - 1]
-            let resource = resourceStack[resourceStack.size - 1]
             let id = idValue.asString()
-            let idWithoutFragment = stripJsonSchemaFragment(id)
-            let effectiveBase = if (refEq(objectSchema, resource) &&
-                !idWithoutFragment.isEmpty() && stripJsonSchemaFragment(base).endsWith(idWithoutFragment)) {
-                base
-            } else { resolveJsonSchemaUri(base, id) }
-            pushScope(effectiveBase, if (startsJsonSchemaResource(id)) { objectSchema } else { resource })
+            pushScope(resolveJsonSchemaUri(base, id), if (startsJsonSchemaResource(id)) { objectSchema } else { resource })
             return true
         }
         false
@@ -1057,7 +1054,7 @@ public class JsonSchemaValidator {
         let errors = ArrayList<JsonSchemaViolation>()
         context.stopAtFirst = firstOnly
         let document = schema.internalDocument()
-        context.pushScope("", document)
+        context.pushScope(jsonSchemaResourceBase(document, ""), document)
         try {
             validateSchemaValue(context, document, instance, "", "#", errors, ArrayList<SchemaRefVisit>())
         } finally {
@@ -1216,8 +1213,9 @@ public class JsonSchemaValidator {
         location: SchemaReferenceLocation, errors: ArrayList<JsonSchemaViolation>,
         refStack: ArrayList<SchemaRefVisit>): Unit {
         let dynamic = location.keyword == "$dynamicRef"
-        if (!dynamic && (text == "https://json-schema.org/draft/2020-12/schema" ||
-            text == "https://json-schema.org/draft/2020-12/schema#")) {
+        let absolute = resolveJsonSchemaUri(context.baseUriStack[context.baseUriStack.size - 1], text)
+        if (!dynamic && (absolute == "https://json-schema.org/draft/2020-12/schema" ||
+            absolute == "https://json-schema.org/draft/2020-12/schema#")) {
             // Preserve closed or failed backend reads instead of treating them as a schema mismatch.
             let detached = instance.materialize()
             try { validateJsonSchemaDocument(detached, "#") }
@@ -1226,7 +1224,7 @@ public class JsonSchemaValidator {
             }
             return
         }
-        let resolved = if (dynamic) { resolveDynamicRef(context, text) } else { resolveRef(context, text) }
+        let resolved = if (dynamic) { resolveDynamicRef(context, absolute) } else { resolveRef(context, absolute) }
         match (resolved) {
             case Some(target) =>
                 context.pushScope(target.baseUri, target.resource)
@@ -1855,9 +1853,10 @@ public class JsonSchemaValidator {
         jsonPath: String, refStack: ArrayList<SchemaRefVisit>, collect: (JsonNode) -> Unit): Unit {
         for (keyword in ["$ref", "$dynamicRef"]) {
             if (let Some(value) <- objectSchema.get(keyword)) {
-                let text = value.asString()
-                let resolved = if (keyword == "$dynamicRef") { resolveDynamicRef(context, text) }
-                    else { resolveRef(context, text) }
+                let base = context.baseUriStack[context.baseUriStack.size - 1]
+                let absolute = resolveJsonSchemaUri(base, value.asString())
+                let resolved = if (keyword == "$dynamicRef") { resolveDynamicRef(context, absolute) }
+                    else { resolveRef(context, absolute) }
                 if (let Some(target) <- resolved) {
                     collectReferenceAnnotations(context, target, instance, jsonPath, refStack, collect)
                 }
@@ -1904,11 +1903,10 @@ public class JsonSchemaValidator {
         }
     }
 
-    private func resolveRef(context: ValidationContext, refText: String): Option<JsonSchemaResolvedRef> {
+    private func resolveRef(context: ValidationContext, absolute: String): Option<JsonSchemaResolvedRef> {
         context.refResolutionCount++
         enforceWorkLimit(context.refResolutionCount, schema.config.limits.maxRefResolutions, "reference resolutions")
         let base = context.baseUriStack[context.baseUriStack.size - 1]
-        let absolute = resolveJsonSchemaUri(base, refText)
         let hashIndex = absolute.indexOf("#")
         let resourceUri = match (hashIndex) { case Some(index) => absolute[0..index]; case None => absolute }
         let fragment = match (hashIndex) { case Some(index) => absolute[index..absolute.size]; case None => "#" }
@@ -1918,7 +1916,7 @@ public class JsonSchemaValidator {
             return resolveSchemaFragment(resource, currentBase, fragment, absolute)
         }
         let currentResource = context.resourceStack[context.resourceStack.size - 1]
-        match (findJsonSchemaResource(currentResource, currentBase, resourceUri)) {
+        match (findJsonSchemaResource(currentResource, currentBase, resourceUri, baseIsResolved: true)) {
             case Some(found) => return resolveSchemaFragment(found.resource, found.baseUri, fragment, absolute)
             case None => ()
         }
@@ -1927,17 +1925,17 @@ public class JsonSchemaValidator {
             case None => ()
         }
         match (schema.compiledResource(resourceUri)) {
-            case Some(resource) => resolveSchemaFragment(resource, resourceUri, fragment, absolute)
+            case Some(found) => resolveSchemaFragment(found.resource, found.baseUri, fragment, absolute)
             case None => None<JsonSchemaResolvedRef>
         }
     }
 
-    private func resolveDynamicRef(context: ValidationContext, refText: String): Option<JsonSchemaResolvedRef> {
-        let staticallyResolved = resolveRef(context, refText)
-        if (!refText.contains("#") || refText.endsWith("#") || refText.contains("#/")) {
+    private func resolveDynamicRef(context: ValidationContext, absolute: String): Option<JsonSchemaResolvedRef> {
+        let staticallyResolved = resolveRef(context, absolute)
+        if (!absolute.contains("#") || absolute.endsWith("#") || absolute.contains("#/")) {
             return staticallyResolved
         }
-        let anchor = refText[refText.lastIndexOf("#").getOrThrow() + 1..refText.size]
+        let anchor = absolute[absolute.lastIndexOf("#").getOrThrow() + 1..absolute.size]
         match (staticallyResolved) {
             case Some(target) =>
                 if (!jsonSchemaNodeHasDynamicAnchor(target.value, anchor)) { return staticallyResolved }
@@ -2255,13 +2253,13 @@ private func jsonSchemaUsesValidationVocabulary(metaSchema: JsonNode): Bool {
 // vocabulary. It must refuse `true`; `false` can proceed without assertion
 // (Core §8.1.2). With a complete registry the marker does not change behavior.
 private class JsonSchemaDialectAdmission {
-    private let resources: HashMap<String, JsonNode>
+    private let resources: HashMap<String, JsonSchemaResource>
     private let formats: JsonSchemaFormatRegistry
     private let asserting: ArrayList<JsonNode>
     private let withoutValidation: ArrayList<JsonNode>
     private let missing: Option<String>
 
-    init(resources: HashMap<String, JsonNode>, formats: JsonSchemaFormatRegistry, asserting: ArrayList<JsonNode>,
+    init(resources: HashMap<String, JsonSchemaResource>, formats: JsonSchemaFormatRegistry, asserting: ArrayList<JsonNode>,
         withoutValidation: ArrayList<JsonNode>) {
         this.resources = resources
         this.formats = formats
@@ -2306,7 +2304,8 @@ private class JsonSchemaDialectAdmission {
             let name = dialect.asString()
             let uri = stripJsonSchemaFragment(resolveJsonSchemaUri(base, name))
             if (uri == "https://json-schema.org/draft/2020-12/schema") { return (false, true) }
-            if (let Some(meta) <- resources.get(uri)) {
+            if (let Some(found) <- resources.get(uri)) {
+                let meta = found.resource
                 let asserts = if (let objectMeta: JsonObject <- meta) { metaAsserts(objectMeta) } else { false }
                 return (asserts, jsonSchemaUsesValidationVocabulary(meta))
             }

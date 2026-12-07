@@ -11,13 +11,22 @@ class JsonSchemaResource {
     init(resource: JsonNode, baseUri: String) { this.resource = resource; this.baseUri = baseUri }
 }
 
-func findJsonSchemaResource(node: JsonNode, inheritedBase: String, target: String): Option<JsonSchemaResource> {
+func jsonSchemaResourceBase(node: JsonNode, inheritedBase: String): String {
     if (let objectValue: JsonObject <- node) {
-        var base = inheritedBase
         if (let Some(id) <- objectValue.get("$id")) {
-            base = stripJsonSchemaFragment(resolveJsonSchemaUri(inheritedBase, id.asString()))
-            if (base == target) { return Some(JsonSchemaResource(node, base)) }
+            return resolveJsonSchemaUri(inheritedBase, id.asString())
         }
+    }
+    inheritedBase
+}
+
+func findJsonSchemaResource(node: JsonNode, inheritedBase: String, target: String,
+    baseIsResolved!: Bool = false): Option<JsonSchemaResource> {
+    if (let objectValue: JsonObject <- node) {
+        let base = if (baseIsResolved) { inheritedBase } else {
+            stripJsonSchemaFragment(jsonSchemaResourceBase(node, inheritedBase))
+        }
+        if (objectValue.contains("$id") && base == target) { return Some(JsonSchemaResource(node, base)) }
         for (child in jsonSchemaChildSchemas(objectValue)) {
             if (let Some(found) <- findJsonSchemaResource(child, base, target)) { return Some(found) }
         }
@@ -46,6 +55,13 @@ func resolveJsonSchemaUri(base: String, reference: String): String {
     if (cleanBase.isEmpty()) { return normalizeJsonSchemaUriPath(reference) }
     let basePath = match (cleanBase.indexOf("?")) { case Some(index) => cleanBase[0..index]; case None => cleanBase }
     if (reference.startsWith("?")) { return basePath + reference }
+    if (reference.startsWith("//")) {
+        // A network-path reference replaces the authority and inherits only the scheme.
+        if (jsonSchemaUriHasScheme(basePath) && let Some(index) <- basePath.indexOf(":")) {
+            return normalizeJsonSchemaUriPath(basePath[0..index + 1] + reference)
+        }
+        return reference
+    }
     let pathStart = jsonSchemaAuthorityPathStart(basePath)
     if (reference.startsWith("/")) {
         if (let Some(index) <- pathStart) { return normalizeJsonSchemaUriPath(basePath[0..index] + reference) }

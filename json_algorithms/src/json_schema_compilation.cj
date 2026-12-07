@@ -8,8 +8,8 @@ import std.collection.*
 
 func compileJsonSchemaResourceGraph(root: JsonNode,
     resolver: Option<UriResolver>, limits: JsonSchemaLimits,
-    externalRoots: ArrayList<(String, JsonNode)>): HashMap<String, JsonNode> {
-    let resources = HashMap<String, JsonNode>()
+    externalRoots: ArrayList<(String, JsonNode)>): HashMap<String, JsonSchemaResource> {
+    let resources = HashMap<String, JsonSchemaResource>()
     let pending = ArrayList<String>()
     let scheduled = HashSet<String>()
     indexJsonSchemaCompiledResources(root, "", resources)
@@ -29,7 +29,8 @@ func compileJsonSchemaResourceGraph(root: JsonNode,
                     case Some(resolved) =>
                         let detached = resolved.deepCopy()
                         validateJsonSchemaDocument(detached, "#")
-                        resources[uri] = detached
+                        let base = stripJsonSchemaFragment(jsonSchemaResourceBase(detached, uri))
+                        resources[uri] = JsonSchemaResource(detached, base)
                         externalRoots.add((uri, detached))
                         indexJsonSchemaCompiledResources(detached, uri, resources)
                         collectJsonSchemaResourceDependencies(detached, uri, resources, pending, scheduled)
@@ -42,7 +43,7 @@ func compileJsonSchemaResourceGraph(root: JsonNode,
 }
 
 private func collectJsonSchemaResourceDependencies(node: JsonNode,
-    inheritedBase: String, resources: HashMap<String, JsonNode>,
+    inheritedBase: String, resources: HashMap<String, JsonSchemaResource>,
     pending: ArrayList<String>, scheduled: HashSet<String>): Unit {
     match (node) {
         case objectValue: JsonObject =>
@@ -76,7 +77,7 @@ private func collectJsonSchemaResourceDependencies(node: JsonNode,
 }
 
 private func indexJsonSchemaCompiledResources(node: JsonNode,
-    inheritedBase: String, resources: HashMap<String, JsonNode>): Unit {
+    inheritedBase: String, resources: HashMap<String, JsonSchemaResource>): Unit {
     match (node) {
         case objectValue: JsonObject =>
             var base = inheritedBase
@@ -85,7 +86,7 @@ private func indexJsonSchemaCompiledResources(node: JsonNode,
                     base = stripJsonSchemaFragment(resolveJsonSchemaUri(
                         inheritedBase, idValue.asString()))
                     if (!base.isEmpty() && resources.get(base).isNone()) {
-                        resources[base] = node
+                        resources[base] = JsonSchemaResource(node, base)
                     }
                 case None => ()
             }

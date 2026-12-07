@@ -279,6 +279,57 @@ class SchemaOrchestrationContractTest {
     }
 
     @TestCase
+    func relativeResourceIdIsAppliedOnceForUriAndPointerReferences(): Unit {
+        let registry = JsonSchemaRegistry()
+        registry.register("https://example.test/sub/child.json", "{\"minimum\":1}")
+        let config = JsonSchemaConfig(resolver: Some<UriResolver>(registry))
+        for (reference in ["./sub/schema.json", "#/$defs/nested"]) {
+            let schema = JsonSchema.parse("{\"$id\":\"https://example.test/root.json\"," +
+                "\"$defs\":{\"nested\":{\"$id\":\"./sub/schema.json\",\"$ref\":\"child.json\"}}," +
+                "\"$ref\":\"${reference}\"}", config: config)
+            @Expect(schema.isValid(JsonNode.int64(1)), true)
+            let invalid = schema.validate(JsonNode.int64(0))
+            @Assert(invalid.size, 1)
+            @Expect(invalid[0].schemaPath, "https://example.test/sub/child.json/minimum")
+        }
+    }
+
+    @TestCase
+    func retrievedResourceUsesItsDeclaredRelativeIdForChildReferences(): Unit {
+        let registry = JsonSchemaRegistry()
+        registry.register("https://example.test/alias.json",
+            "{\"$id\":\"./sub/schema.json\",\"$ref\":\"child.json\"}")
+        registry.register("https://example.test/sub/child.json", "{\"type\":\"integer\"}")
+        let config = JsonSchemaConfig(resolver: Some<UriResolver>(registry))
+        let schema = JsonSchema.parse("{\"$id\":\"https://example.test/root.json\",\"$ref\":\"alias.json\"}",
+            config: config)
+        @Expect(schema.isValid(JsonNode.int64(7)), true)
+        @Expect(schema.isValid(JsonNode.string("7")), false)
+    }
+
+    @TestCase
+    func networkPathReferenceInheritsSchemeButReplacesAuthority(): Unit {
+        let registry = JsonSchemaRegistry()
+        registry.register("https://other.example.test/schema.json?revision=1",
+            "{\"$defs\":{\"integers\":{\"$anchor\":\"integer\",\"type\":\"integer\"}}}")
+        let config = JsonSchemaConfig(resolver: Some<UriResolver>(registry))
+        let schema = JsonSchema.parse("{\"$id\":\"https://base.example.test/root.json\"," +
+            "\"$ref\":\"//other.example.test/old/../schema.json?revision=1#integer\"}", config: config)
+        @Expect(schema.isValid(JsonNode.int64(7)), true)
+        @Expect(schema.isValid(JsonNode.string("7")), false)
+    }
+
+    @TestCase
+    func builtInMetaschemaUsesTheResolvedReferenceUri(): Unit {
+        for (uri in ["https://json-schema.org/draft/2020-12/schema",
+            "//json-schema.org/draft/2020-12/schema#"]) {
+            let schema = JsonSchema.parse("{\"$id\":\"https://example.test/root.json\",\"$ref\":\"${uri}\"}")
+            @Expect(schema.isValid(JsonNode.parse("{\"type\":\"integer\"}")), true)
+            @Expect(schema.isValid(JsonNode.parse("{\"type\":false}")), false)
+        }
+    }
+
+    @TestCase
     func validationVocabularyFollowsTheActiveResource(): Unit {
         let registry = JsonSchemaRegistry()
         registry.register("urn:example:core-only",
@@ -375,16 +426,17 @@ class SchemaOrchestrationContractTest {
     }
 
     @TestCase
-    func sharedReferenceTargetCanResolveDifferentlyThroughAnAlias(): Unit {
+    func retrievalAliasAndCanonicalUriShareTheSameReferenceCycle(): Unit {
         let registry = JsonSchemaRegistry()
         registry.register("https://example.test/schema",
-            "{\"$id\":\"https://example.test/canonical/schema\",\"$ref\":\"https://example.test/schema#t\"," +
-            "\"$defs\":{\"t\":{\"$anchor\":\"t\",\"if\":{\"$ref\":\"canonical/schema#go\"}," +
-            "\"then\":{\"$ref\":\"https://example.test/canonical/schema#t\"}},\"go\":{\"$anchor\":\"go\"}}}")
-        let schema = JsonSchema.parse("{\"$ref\":\"https://example.test/canonical/schema\"," +
-            "\"$defs\":{\"load\":{\"$ref\":\"https://example.test/schema\"}}}",
-            config: JsonSchemaConfig(resolver: Some<UriResolver>(registry)))
-        @Expect(schema.isValid(JsonNode.int64(7)), true)
+            "{\"$id\":\"https://example.test/canonical/schema\",\"$defs\":{\"t\":{\"$anchor\":\"t\"," +
+            "\"$ref\":\"https://example.test/canonical/schema#t\"}}}")
+        let config = JsonSchemaConfig(resolver: Some<UriResolver>(registry),
+            limits: JsonSchemaLimits(maxRefResolutions: 2))
+        let schema = JsonSchema.parse("{\"$ref\":\"https://example.test/schema#t\"}", config: config)
+        let invalid = schema.validate(JsonNode.int64(7))
+        @Assert(invalid.size, 1)
+        @Expect(invalid[0].message.contains("cyclic $ref"), true)
     }
 
     @TestCase
