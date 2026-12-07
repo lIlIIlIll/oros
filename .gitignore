@@ -55,3 +55,6 @@ target/
 !/evidence/yjson-precision-packaging/consumers.log
 !/evidence/yjson-qualification-cangjie-benches/corpus.json
 !/evidence/yjson-qualification-inputs/doc-ir-bindings.json
+!/evidence/yjson-y08-preregistered-timing/results/attempt-0[1-4]/benchmark-env.json
+!/evidence/yjson-y08-preregistered-timing/results/attempt-0[1-4]/host-before.txt
+!/evidence/yjson-y08-preregistered-timing/results/attempt-0[1-4]/host-after.txt

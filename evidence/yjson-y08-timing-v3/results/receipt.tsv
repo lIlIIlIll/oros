@@ -1,0 +1,17 @@
+scope	value
+obligation	Y08-PERF
+source-commit	61e1bf628947ed160dcbb1fabcfb61fad7da3250
+release-archive-sha256	9125201d0978f8ee2c97f1c376477827b616bc69f3159863f4e5c902c0fdbfae
+design-manifest	a2666bb08eeeb9748c005037542f0d7c02611891f3961deefe54650566ec88af
+executable-manifest	2ef40f486a3ad886817e312083630af7ae04a60d04b5f2b62b482420cea69c6a
+control-archive	f73664cd23132f153c39d8a2c04251ac064ac55d4d3933408d538abbd0d03e48
+sealed-result-sha256	c974f7b069d5ec23c14480b7fd05476fa39f563be13575c14ef0c6d72d25a311
+sealed-result-bytes	27719680
+raw-evidence-id	yjson-y08-timing-v3/c974f7b069d5ec23c14480b7fd05476fa39f563be13575c14ef0c6d72d25a311/result.tar
+raw-evidence-retention	original byte-identical result, approved control archive and executable manifest retained outside the working tree in the private evidence store; all three hashes and raw verifier pass rechecked after copying
+runner-exit	0
+preflight	8 pass; 128 total windows; full/stock median ratios 0.998574485308 to 1.003986529434; no samples carried into formal timing
+formal	3 batches; 462 windows per batch; batch 1 and 2 CV-only; first passing batch 3; no later batches
+accepted-cohort	20 paired cases and 2 candidate-only; max ratio 1.042712807716; max CV 0.041075070304
+allocations	4 verified rows; 274432 bytes per document for both arms
+projection	attempt ledgers, raw-observation durations and coverage summaries; raw frequency samples, child outputs and setup witnesses retained in the sealed result archive

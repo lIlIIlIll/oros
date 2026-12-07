@@ -1,0 +1,8 @@
+scope	value
+sealed-result-sha256	c974f7b069d5ec23c14480b7fd05476fa39f563be13575c14ef0c6d72d25a311
+independent-numerical-review	approved; recomputed 128 preflight and 1386 formal observations in acquisition order, without exclusions or batch mixing; batch 3 first pass
+independent-custody-review	approved; exit-0 terminal receipt and exact approved inputs verified; all 279 release archive members and 38 qualification raw digests matched (all 36 archive-bound); remaining pinned-tool result and original Daily/packaging runs rely on prior independently verified receipts
+frequency-coverage	1450 instrumented windows; minimum 4 qualifying reads; maximum conservative gap 1088284 ns; no duration correction or frequency filtering
+allocation-review	verified all eight raw arms and four frozen rows; each arm reported 13172736 bytes per 48 documents with matching input and work checksums
+same-source	61e1bf628947ed160dcbb1fabcfb61fad7da3250; 279-member release archive 9125201d0978f8ee2c97f1c376477827b616bc69f3159863f4e5c902c0fdbfae; 184 Daily scenarios, 95 matrix passes, 131 matching artifacts across two independent packaging runs and 39 passing qualification inputs (36 archive-bound and 3 fixed tool checks)
+scope	Linux x86_64 GNU; Cangjie Daily 1.3.0-alpha.20261126001016; only the frozen Oros Y08 archive; no change to historical v2 regression or cross-platform support

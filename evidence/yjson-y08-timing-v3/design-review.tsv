@@ -1,0 +1,9 @@
+scope	value
+design-manifest-sha256	a2666bb08eeeb9748c005037542f0d7c02611891f3961deefe54650566ec88af
+first-review-manifest	e7dbb529dfe020302444ead5514d309c0a2aa9ff13afcbbd025c3daf63f4adae; blocked; conservative read gaps, full observer perturbation, exec handoff, retained boundaries and explicit deadlines required
+second-review-manifest	deb2571c7c9fad7b3c3ac982a76fed4bac10c6a3d31c0a68caf3989a7fc2eeb7; instrumentation approved for design; gate review blocked unbounded observer setup in preflight
+independent-gate-review	approved final manifest for design; coverage and readiness, child and item/lane deadlines resolved; no actionable findings
+independent-frequency-review	approved final manifest for design; conservative uncertainty, off-off/on-on comparison, exec handoff, collector-held boundaries and setup deadline resolved; no actionable findings
+implementation-readiness	unverified; executable control, actual bindings and clocks and a separately approved preflight are required before any formal timing
+execution	not started; no preflight, diagnostic or formal timing
+v2-disposition	regression at cohort 4; samples and verdict unchanged; Y08 remains unsigned

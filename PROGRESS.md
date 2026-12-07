@@ -96,11 +96,19 @@ DOM 同时合并字节前瞻和 EOF 检查、移除遍历中的重复空白检�
 
 **两项 CV 的诊断指向计时窗口中的 GC 工作。** [分段时钟与 CPU 核算](evidence/yjson-y08-cv-diagnosis/witnesses.tsv)在原堆配置复现渲染基线慢档：每 48 次 **90.06 → 96.88 ms**，进程其他线程 CPU 增加 **6.26 ms**，进程整体不占 CPU 的时间基本不变。精确内存解析原轮只有第 8 个窗口出现约 **260.64 ms** 尖峰；同一 ELF 在诊断中复现 **216.13 → 261.33 ms**，约 **42.5 ms** 增量在进程其他线程，一个 GC 的完成用时统计从 **115.93 → 198.47 ms**，不是暂停时长。原样本没有同步遥测，不能回溯认定其具体 GC 相位。[运行时日志](evidence/yjson-y08-cv-diagnosis/logged-gc-phases.tsv)记录 `Smooth Collector heuristic`；诊断中增大堆或配置门槛都未避开这个收集周期。[诊断回执](evidence/yjson-y08-cv-diagnosis/receipt.tsv)与正式样本分开，不改变 Y08 判定。
 
-**`61e1bf6289`／归档 `9125201d0978…`：Y08 未签收，待裁定。** 独立复审确认同源交付和 39 条资格输入通过。[固定方法](https://github.com/lIlIIlIll/yjson/blob/419990fa8978f45ae2537c06b598bccb61e960e0/docs/performance/methodology.md#L155-L156)只允许同输入完整重跑一次；第二轮仍超限即保留失败并停止。第三轮单批通过不覆盖前两轮失败。[复审判定](evidence/yjson-y08-normal-gc-timing/review-disposition.tsv)保留三轮各自的结果；下一步先裁定可采信的计时方案，不继续同输入重跑。
+**旧协议裁定：`61e1bf6289`／归档 `9125201d0978…` 未签收。** 独立复审确认同源交付和 39 条资格输入通过。[固定上游方法](https://github.com/lIlIIlIll/yjson/blob/419990fa8978f45ae2537c06b598bccb61e960e0/docs/performance/methodology.md#L155-L156)只允许同输入完整重跑一次；第二轮仍超限即保留失败并停止。第三轮单批通过不覆盖前两轮失败。[旧裁定](evidence/yjson-y08-normal-gc-timing/review-disposition.tsv)保持不变。
 
 [第三轮计时](evidence/yjson-y08-normal-gc-timing/receipt.tsv)保留 462 个观测，20 项配对和 2 项仅候选在该批次内达标，最高比 **1.03791×**、最高 CV **4.26552%**。[三轮原始回执索引](evidence/yjson-y08-normal-gc-timing/attempts.tsv)无删样或混样。启动器设置 `cjHeapSize=128mb`，未禁用 GC 或载入诊断探针；固定镜像没有相关环境覆盖，未逐进程采集有效 GC 配置。
 
 [无 GC 对照](evidence/yjson-y08-nogc-control/receipt.tsv)只在诊断关闭组使用 `cjEnableGC=0`：128 个计时窗口与另外 8 个进程日志均未观察到 GC。渲染基线 CV **3.92% → 0.57%**；精确内存解析的默认组未重现历史尖峰。该对照不计入正式签收。
+
+**D-019 预注册复验：Y08 未签收，计时门槛回退。** 两名独立审阅者在采集前批准同一[冻结清单](evidence/yjson-y08-preregistered-timing/pre-run-review.tsv)。[四批记录](evidence/yjson-y08-preregistered-timing/results/attempts.tsv)各有 462 个观测，无删样或混样。前三批仅 CV 超限；第四批小整数 `typed-parse` 候选／基线为 **1.05809850×**，双方 CV **2.5041%／3.2550%**。按[预注册规则](evidence/yjson-y08-preregistered-timing/protocol.md)在第四批停止，不运行第五批。[独立验收复核](evidence/yjson-y08-preregistered-timing/results/independent-review.tsv)确认交付三门和 39 条资格输入仍通过；无计时通过批次，未运行仅在通过后执行的分配复验。
+
+**小整数 `typed-parse` 定位到短进程对 CPU 初始状态敏感。** [两轮定向诊断](evidence/yjson-y08-typed-parse-diagnosis/receipt.tsv)使用原 ELF 和夹具；固定上游与 Oros 的类型化数组 codec、分隔符和受检整数扫描源码相同。[分段时钟](evidence/yjson-y08-typed-parse-diagnosis/clock-summary.tsv)显示时差在业务线程 CPU 时间，观测窗口未见 GC 工作。[CPU 对照](evidence/yjson-y08-typed-parse-diagnosis/conditioning-summary.tsv)中，基线／候选空闲后为 **292.50／288.35 µs**，等量预热 CPU 后为 **259.79／258.68 µs**，核报告频率均约 **3.60 GHz**；匹配预热没有复现候选端独有的退化。正式失败批次无逐窗口频率记录，诊断不改写失败。后续签收若采用统一预热与频率见证，须先冻结并独立审阅新方案。
+
+**Y08 v3 已独立签收，仅限 `61e1bf6289`／归档 `9125201d0978…`。** [协议](evidence/yjson-y08-timing-v3/protocol.md)和[执行清单 `2ef40f486a3a…`](evidence/yjson-y08-timing-v3/execution.sha256)分别独立审阅；[执行审阅记录](evidence/yjson-y08-timing-v3/execution-review.tsv)同时绑定获审的控制归档。目标机合成检查通过。[8 项扰动预检](evidence/yjson-y08-timing-v3/results/preflight.tsv)全部落在 `[0.99,1.01]`。
+
+[正式批次](evidence/yjson-y08-timing-v3/results/attempts.tsv)每批 462 窗口。前两批仅 CV 超限，按协议整批重跑；首个合格的第 3 批验完即停，最高候选／基线比 **1.04271×**，最高 CV **4.10751%**。第 3 批小整数 `typed-parse` 为 **0.99418×**；四项[分配见证](evidence/yjson-y08-timing-v3/results/attempt-03/allocation.tsv)双方均为 **274,432 字节／文档**。[独立复核](evidence/yjson-y08-timing-v3/results/independent-review.tsv)核对原始证据、[同源交付](evidence/yjson-yyjson-replay-y08/release.tsv)和 [39 条资格输入](evidence/yjson-yyjson-replay-y08/qualified-inputs.tsv)。签收范围是 Linux x86_64 GNU、Daily `1.3.0-alpha.20261126001016`，不改 v2 第四批的回退结论，也不证明历史回退原因。
 
 ## P1-04 验收记录
 
