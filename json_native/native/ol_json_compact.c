@@ -823,20 +823,25 @@ static int yj_parse_literal(YjParser *parser, const char *literal, uint8_t kind,
     return 1;
 }
 
-static int yj_parse_number(YjParser *parser, YjValue *out) {
+/* The dispatcher has already read a digit or '-'. */
+static int yj_parse_number(YjParser *parser, uint8_t leading, YjValue *out) {
     const uint8_t *source = parser->document->source;
     uint64_t length = parser->document->source_length;
     uint64_t start = parser->position;
-    uint64_t p = start;
-    int negative = 0, fractional = 0, exponent = 0;
-    if (p < length && source[p] == '-') { negative = 1; p++; }
-    if (p >= length) goto invalid;
-    if (source[p] == '0') {
-        p++;
+    uint64_t digits = start;
+    int negative = leading == '-';
+    if (negative) {
+        if (++digits == length) goto invalid;
+        leading = source[digits];
+        if (leading < '0' || leading > '9') goto invalid;
+    }
+    uint64_t p = digits + 1u;
+    int fractional = 0, exponent = 0;
+    if (leading == '0') {
         if (p < length && source[p] >= '0' && source[p] <= '9') goto invalid_at_p;
-    } else if (source[p] >= '1' && source[p] <= '9') {
-        do { p++; } while (p < length && source[p] >= '0' && source[p] <= '9');
-    } else goto invalid;
+    } else {
+        while (p < length && source[p] >= '0' && source[p] <= '9') p++;
+    }
     if (p < length && source[p] == '.') {
         fractional = 1; p++;
         if (p >= length || source[p] < '0' || source[p] > '9') goto invalid_at_p;
@@ -852,18 +857,17 @@ static int yj_parse_number(YjParser *parser, YjValue *out) {
         yj_set_error(parser, OL_COMPACT_DOCUMENT_TOO_LARGE, (int64_t)start); return 0;
     }
     parser->position = p;
-    if ((parser->flags & OL_COMPACT_PRESERVE_NUMBERS) == 0 && !fractional && !exponent) {
-        uint64_t magnitude = 0;
-        uint64_t digits = start + (negative ? 1u : 0u);
-        int overflow = 0;
-        for (uint64_t i = digits; i < p; i++) {
-            uint32_t digit = source[i] - '0';
-            if (magnitude > (UINT64_MAX - digit) / 10u) { overflow = 1; break; }
-            magnitude = magnitude * 10u + digit;
+    /* A validated integer has no leading zeros. Twenty digits cannot fit in
+       int64_t; every magnitude with at most nineteen digits fits in uint64_t. */
+    if ((parser->flags & OL_COMPACT_PRESERVE_NUMBERS) == 0 && !fractional && !exponent &&
+        p - digits <= 19u) {
+        uint64_t magnitude = leading - '0';
+        for (uint64_t i = digits + 1u; i < p; i++) {
+            magnitude = magnitude * 10u + (uint32_t)(source[i] - '0');
         }
         uint64_t limit = negative ? (UINT64_C(1) << 63) : INT64_MAX;
         /* Preserve the sign of JSON negative zero for floating-point reads. */
-        if (!overflow && magnitude <= limit && !(negative && magnitude == 0)) {
+        if (magnitude <= limit && !(negative && magnitude == 0)) {
             int64_t value;
             if (negative) value = magnitude == (UINT64_C(1) << 63) ? INT64_MIN : -(int64_t)magnitude;
             else value = (int64_t)magnitude;
@@ -1071,6 +1075,7 @@ static int yj_parse_value_at(YjParser *parser, int64_t depth, YjValue *out) {
         yj_set_error(parser, OL_COMPACT_PARSE_ERROR, (int64_t)parser->position); return 0;
     }
     uint8_t c = parser->document->source[parser->position];
+    if ((c >= '0' && c <= '9') || c == '-') return yj_parse_number(parser, c, out);
     if (c == 'n') return yj_parse_literal(parser, "null", OL_COMPACT_NULL, 0, out);
     if (c == 't') return yj_parse_literal(parser, "true", OL_COMPACT_BOOL, 1, out);
     if (c == 'f') return yj_parse_literal(parser, "false", OL_COMPACT_BOOL, 0, out);
@@ -1090,7 +1095,6 @@ static int yj_parse_value_at(YjParser *parser, int64_t depth, YjValue *out) {
     }
     if (c == '[') return yj_parse_array(parser, depth, out);
     if (c == '{') return yj_parse_object(parser, depth, out);
-    if (c == '-' || (c >= '0' && c <= '9')) return yj_parse_number(parser, out);
     yj_set_error(parser, OL_COMPACT_PARSE_ERROR, (int64_t)parser->position);
     return 0;
 }

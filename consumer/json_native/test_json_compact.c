@@ -89,6 +89,69 @@ static void test_negative_zero_text_and_tape(void) {
     }
 }
 
+static void test_array_integer_folding(void) {
+    const struct {
+        const char *text;
+        uint32_t kind;
+        int64_t value;
+    } cases[] = {
+        {"0", OL_COMPACT_INT, 0},
+        {"-42", OL_COMPACT_INT, -42},
+        {"9223372036854775807", OL_COMPACT_INT, INT64_MAX},
+        {"-9223372036854775808", OL_COMPACT_INT, INT64_MIN},
+        {"9223372036854775808", OL_COMPACT_NUMBER, 0},
+        {"-9223372036854775809", OL_COMPACT_NUMBER, 0},
+        {"18446744073709551616", OL_COMPACT_NUMBER, 0},
+        {"-0", OL_COMPACT_NUMBER, 0},
+        {"1.0", OL_COMPACT_NUMBER, 0},
+        {"1e+0", OL_COMPACT_NUMBER, 0}
+    };
+    const char json[] = "[0,-42,9223372036854775807,-9223372036854775808,"
+                        "9223372036854775808,-9223372036854775809,"
+                        "18446744073709551616,-0,1.0,1e+0]";
+    const uint32_t flags[] = {0, OL_COMPACT_MATERIALIZE_SOURCE | OL_COMPACT_SPAN_TAPE,
+                             OL_COMPACT_PRESERVE_NUMBERS};
+    for (size_t mode = 0; mode < sizeof(flags) / sizeof(flags[0]); mode++) {
+        uint32_t root;
+        uint64_t handle = parse(json, flags[mode], &root);
+        for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+            uint32_t node, kind;
+            assert(ol_compact_array_get(handle, root, i, &node) == OL_COMPACT_OK);
+            assert(ol_compact_kind(handle, node, &kind) == OL_COMPACT_OK);
+            assert(kind == ((flags[mode] & OL_COMPACT_PRESERVE_NUMBERS) ?
+                            OL_COMPACT_NUMBER : cases[i].kind));
+            if (kind == OL_COMPACT_INT) {
+                int64_t value;
+                assert(ol_compact_get_int(handle, node, &value) == OL_COMPACT_OK);
+                assert(value == cases[i].value);
+            } else {
+                uint8_t text[32];
+                uint64_t written;
+                assert(ol_compact_copy_text(handle, node, text, sizeof(text), &written) == OL_COMPACT_OK);
+                assert(written == strlen(cases[i].text) && memcmp(text, cases[i].text, written) == 0);
+            }
+        }
+        ol_compact_free(handle);
+    }
+}
+
+static void test_array_number_errors(void) {
+    const struct {
+        const char *json;
+        int64_t offset;
+    } cases[] = {{"[-", 1}, {"[-]", 1}, {"[-01]", 3}, {"[1.]", 3},
+                 {"[1e+]", 4}, {"[1 2]", 3}, {"[1,]", 3}};
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        uint64_t handle = UINT64_MAX;
+        uint32_t root = UINT32_MAX, error = OL_COMPACT_OK;
+        int64_t offset = -1;
+        assert(ol_compact_parse((const uint8_t *)cases[i].json, (int64_t)strlen(cases[i].json),
+                                0, 16, &handle, &root, &error, &offset) == OL_COMPACT_PARSE_ERROR);
+        assert(handle == 0 && root == 0 && error == OL_COMPACT_PARSE_ERROR && offset == cases[i].offset);
+    }
+    expect_limit("[0,9223372036854775807]", 0, 0, 22, OL_COMPACT_VALUE_TOO_LARGE);
+}
+
 static void test_stats_abi_layout(void) {
     const uint32_t field_count = 2048u;
     const size_t json_capacity = 65536u;
@@ -281,6 +344,8 @@ static void test_span_source_limit(void) {
 
 int main(void) {
     test_negative_zero_text_and_tape();
+    test_array_integer_folding();
+    test_array_number_errors();
     test_stats_abi_layout();
     test_span_tape();
     test_span_parse_failures();
