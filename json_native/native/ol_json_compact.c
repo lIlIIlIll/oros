@@ -1,6 +1,6 @@
 /* Adapted for Oros from yjson 419990fa8978f45ae2537c06b598bccb61e960e0.
  * Apache-2.0: see third_party/yjson/LICENSE in the source distribution. */
-#include "ol_json_compact.h"
+#include "ol_json_compact_storage.h"
 #include "ol_json_buffer.h"
 #include "ol_json_unicode.h"
 
@@ -8,17 +8,12 @@
 #include <inttypes.h>
 #include <stddef.h>
 #include <stdint.h>
-#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #if defined(__linux__)
 #include <sys/random.h>
-#endif
-
-#if UINTPTR_MAX > UINT64_MAX
-#error "OL_Compact opaque handles require uintptr_t to fit in uint64_t"
 #endif
 
 #define OL_KEY_OWNED (UINT64_C(1) << 63)
@@ -32,7 +27,6 @@
 #define OL_DEFAULT_ARENA_BLOCK (UINT64_C(4) * 1024u * 1024u)
 #define OL_SMALL_ARENA_BLOCK (UINT64_C(64) * 1024u)
 #define OL_MEDIUM_ARENA_BLOCK (UINT64_C(1) * 1024u * 1024u)
-#define OL_LOOKUP_CACHE_SIZE 64u
 
 typedef struct YjArenaBlock {
     struct YjArenaBlock *next;
@@ -40,27 +34,6 @@ typedef struct YjArenaBlock {
     uint64_t used;
     uint8_t data[];
 } YjArenaBlock;
-
-typedef struct {
-    YjArenaBlock *head;
-    uint64_t used;
-    uint64_t committed;
-    uint64_t block_size;
-} YjArena;
-
-typedef struct {
-    uint64_t payload;
-    uint32_t aux;
-    uint32_t kind;
-} YjNode;
-
-_Static_assert(sizeof(YjNode) == 16, "Custom DOM nodes must remain 16 bytes");
-
-typedef struct {
-    const uint8_t *data;
-    uint32_t length;
-    uint32_t reserved;
-} YjStringRef;
 
 typedef struct {
     uint8_t kind;
@@ -88,65 +61,6 @@ typedef struct {
     uint32_t capacity;
     uint32_t size;
 } YjDuplicateTable;
-
-typedef struct {
-    uint64_t hash;
-    uint32_t node;
-    uint32_t position_plus_one;
-    uint32_t key_length;
-    uint32_t reserved;
-} YjLookupCacheEntry;
-
-typedef struct {
-    uint8_t *source;
-    uint64_t source_length;
-    uint8_t source_owned;
-    /* Only typed replay opts into source spans. */
-    uint8_t track_spans;
-    YjArena arena;
-    YjNode *nodes;
-    uint32_t node_count;
-    uint32_t node_capacity;
-    /* Indexed by node ID; only the root and array elements need entries. */
-    uint64_t *node_spans;
-    uint32_t node_span_capacity;
-    uint32_t *array_entries;
-    uint32_t array_count;
-    uint32_t array_index_count;
-    uint32_t array_capacity;
-    uint64_t *object_keys;
-    uint8_t *object_kinds;
-    uint64_t *object_values;
-    /* Parallel to object_values, including inline scalar fields. Document-owned
-       after promotion from the first temporary object or persistent reserve. */
-    uint64_t *object_spans;
-    uint32_t object_count;
-    uint32_t object_capacity;
-    YjStringRef *strings;
-    uint32_t string_count;
-    uint32_t string_capacity;
-    uint64_t scratch_current;
-    uint64_t scratch_peak;
-    uint64_t duplicate_scratch_peak;
-    uint64_t persistent_used;
-    uint64_t persistent_committed;
-    uint64_t duplicate_lookups;
-    uint64_t duplicate_inserts;
-    uint64_t duplicate_probes;
-    uint64_t duplicate_exact_equalities;
-    uint64_t duplicate_rehash_entries;
-    uint64_t duplicate_probe_histogram[32];
-    uint32_t duplicate_max_probe;
-    uint32_t duplicate_grow_count;
-    uint32_t duplicate_final_capacity;
-    uint32_t duplicate_largest_capacity;
-    uint32_t duplicate_final_size;
-    uint8_t duplicate_presized;
-    uint64_t hash_seed;
-    uint32_t root;
-    atomic_flag lookup_lock;
-    YjLookupCacheEntry lookup_cache[OL_LOOKUP_CACHE_SIZE];
-} YjDocument;
 
 typedef struct {
     YjDocument *document;
@@ -1168,10 +1082,6 @@ static int yj_parse_value(YjParser *parser, int64_t depth, YjValue *out) {
     return 1;
 }
 
-static YjDocument *yj_from_handle(uint64_t handle) {
-    return (YjDocument *)(uintptr_t)handle;
-}
-
 static int yj_node(YjDocument *document, uint32_t node, YjNode **out) {
     if (document == NULL) return OL_COMPACT_CLOSED;
     if (node >= document->node_count) return OL_COMPACT_BOUNDS_ERROR;
@@ -1804,119 +1714,6 @@ void ol_compact_free_owned_buffer(uint64_t buffer_handle) {
     if (buffer == NULL) return;
     free(buffer->data);
     free(buffer);
-}
-
-enum {
-    OL_COMPACT_STATS_SOURCE_BYTES = 0,
-    OL_COMPACT_STATS_PERSISTENT_USED = 1,
-    OL_COMPACT_STATS_PERSISTENT_COMMITTED = 2,
-    OL_COMPACT_STATS_ARENA_USED = 3,
-    OL_COMPACT_STATS_ARENA_COMMITTED = 4,
-    OL_COMPACT_STATS_SCRATCH_CURRENT = 5,
-    OL_COMPACT_STATS_SCRATCH_PEAK = 6,
-    OL_COMPACT_STATS_DUPLICATE_SCRATCH_PEAK = 7,
-    OL_COMPACT_STATS_NODES = 8,
-    OL_COMPACT_STATS_OBJECT_FIELDS = 9,
-    OL_COMPACT_STATS_ARRAY_ENTRIES = 10,
-    OL_COMPACT_STATS_STRING_REFS = 11,
-    OL_COMPACT_STATS_COUNT = 12
-};
-
-enum {
-    OL_COMPACT_DUPLICATE_STATS_LOOKUPS = 0,
-    OL_COMPACT_DUPLICATE_STATS_INSERTS = 1,
-    OL_COMPACT_DUPLICATE_STATS_PROBES = 2,
-    OL_COMPACT_DUPLICATE_STATS_EXACT_EQUALITIES = 3,
-    OL_COMPACT_DUPLICATE_STATS_MAX_PROBE = 4,
-    OL_COMPACT_DUPLICATE_STATS_GROW_COUNT = 5,
-    OL_COMPACT_DUPLICATE_STATS_REHASHED_ENTRIES = 6,
-    OL_COMPACT_DUPLICATE_STATS_FINAL_CAPACITY = 7,
-    OL_COMPACT_DUPLICATE_STATS_LARGEST_CAPACITY = 8,
-    OL_COMPACT_DUPLICATE_STATS_P50_PROBE = 9,
-    OL_COMPACT_DUPLICATE_STATS_P95_PROBE = 10,
-    OL_COMPACT_DUPLICATE_STATS_P99_PROBE = 11,
-    OL_COMPACT_DUPLICATE_STATS_OCCUPIED = 12,
-    OL_COMPACT_DUPLICATE_STATS_LOAD_PPM = 13,
-    OL_COMPACT_DUPLICATE_STATS_PRESIZED = 14,
-    OL_COMPACT_DUPLICATE_STATS_RESERVED = 15,
-    OL_COMPACT_DUPLICATE_STATS_COUNT = 16
-};
-
-int32_t ol_compact_stats(uint64_t handle, uint64_t *stats, uint64_t capacity) {
-    YjDocument *document = yj_from_handle(handle);
-    if (document == NULL) return OL_COMPACT_CLOSED;
-    if (stats == NULL || capacity < OL_COMPACT_STATS_COUNT)
-        return OL_COMPACT_BOUNDS_ERROR;
-    uint64_t values[OL_COMPACT_STATS_COUNT] = {
-        [OL_COMPACT_STATS_SOURCE_BYTES] =
-            document->source_owned ? document->source_length : 0u,
-        [OL_COMPACT_STATS_PERSISTENT_USED] =
-            document->persistent_used + document->arena.used,
-        [OL_COMPACT_STATS_PERSISTENT_COMMITTED] =
-            document->persistent_committed + document->arena.committed,
-        [OL_COMPACT_STATS_ARENA_USED] = document->arena.used,
-        [OL_COMPACT_STATS_ARENA_COMMITTED] = document->arena.committed,
-        [OL_COMPACT_STATS_SCRATCH_CURRENT] = document->scratch_current,
-        [OL_COMPACT_STATS_SCRATCH_PEAK] = document->scratch_peak,
-        [OL_COMPACT_STATS_DUPLICATE_SCRATCH_PEAK] =
-            document->duplicate_scratch_peak,
-        [OL_COMPACT_STATS_NODES] = document->node_count,
-        [OL_COMPACT_STATS_OBJECT_FIELDS] = document->object_count,
-        [OL_COMPACT_STATS_ARRAY_ENTRIES] = document->array_count,
-        [OL_COMPACT_STATS_STRING_REFS] = document->string_count
-    };
-    memcpy(stats, values, sizeof(values));
-    return OL_COMPACT_OK;
-}
-
-static uint64_t yj_duplicate_percentile(YjDocument *document, uint64_t numerator,
-                                        uint64_t denominator) {
-    uint64_t total = 0;
-    for (uint32_t i = 0; i < 32u; i++) total += document->duplicate_probe_histogram[i];
-    if (total == 0) return 0;
-    uint64_t target = (total * numerator + denominator - 1u) / denominator;
-    uint64_t seen = 0;
-    for (uint32_t i = 0; i < 32u; i++) {
-        seen += document->duplicate_probe_histogram[i];
-        if (seen >= target) return i == 31u ? document->duplicate_max_probe : i + 1u;
-    }
-    return document->duplicate_max_probe;
-}
-
-int32_t ol_compact_duplicate_stats(uint64_t handle, uint64_t *stats,
-                                 uint64_t capacity) {
-    YjDocument *document = yj_from_handle(handle);
-    if (document == NULL) return OL_COMPACT_CLOSED;
-    if (stats == NULL || capacity < OL_COMPACT_DUPLICATE_STATS_COUNT)
-        return OL_COMPACT_BOUNDS_ERROR;
-    stats[OL_COMPACT_DUPLICATE_STATS_LOOKUPS] = document->duplicate_lookups;
-    stats[OL_COMPACT_DUPLICATE_STATS_INSERTS] = document->duplicate_inserts;
-    stats[OL_COMPACT_DUPLICATE_STATS_PROBES] = document->duplicate_probes;
-    stats[OL_COMPACT_DUPLICATE_STATS_EXACT_EQUALITIES] =
-        document->duplicate_exact_equalities;
-    stats[OL_COMPACT_DUPLICATE_STATS_MAX_PROBE] = document->duplicate_max_probe;
-    stats[OL_COMPACT_DUPLICATE_STATS_GROW_COUNT] =
-        document->duplicate_grow_count;
-    stats[OL_COMPACT_DUPLICATE_STATS_REHASHED_ENTRIES] =
-        document->duplicate_rehash_entries;
-    stats[OL_COMPACT_DUPLICATE_STATS_FINAL_CAPACITY] =
-        document->duplicate_final_capacity;
-    stats[OL_COMPACT_DUPLICATE_STATS_LARGEST_CAPACITY] =
-        document->duplicate_largest_capacity;
-    stats[OL_COMPACT_DUPLICATE_STATS_P50_PROBE] =
-        yj_duplicate_percentile(document, 1u, 2u);
-    stats[OL_COMPACT_DUPLICATE_STATS_P95_PROBE] =
-        yj_duplicate_percentile(document, 95u, 100u);
-    stats[OL_COMPACT_DUPLICATE_STATS_P99_PROBE] =
-        yj_duplicate_percentile(document, 99u, 100u);
-    stats[OL_COMPACT_DUPLICATE_STATS_OCCUPIED] = document->duplicate_final_size;
-    stats[OL_COMPACT_DUPLICATE_STATS_LOAD_PPM] =
-        document->duplicate_final_capacity == 0 ? 0 :
-        (uint64_t)document->duplicate_final_size * UINT64_C(1000000) /
-          document->duplicate_final_capacity;
-    stats[OL_COMPACT_DUPLICATE_STATS_PRESIZED] = document->duplicate_presized;
-    stats[OL_COMPACT_DUPLICATE_STATS_RESERVED] = 0;
-    return OL_COMPACT_OK;
 }
 
 #if defined(OL_TESTING)

@@ -35,7 +35,8 @@ for component in "$@"; do
         custom)
             build_primitives
             "$cc" "${flags[@]}" -c "$root/json_native/native/ol_json_compact.c" -o "$out/custom.o"
-            "$ar" rcsD "$out/libol_json_custom.a" "$out/custom.o"
+            "$cc" "${flags[@]}" -c "$root/json_native/native/ol_json_compact_stats.c" -o "$out/custom_stats.o"
+            "$ar" rcsD "$out/libol_json_custom.a" "$out"/{custom,custom_stats}.o
             ;;
         yyjson)
             build_primitives
