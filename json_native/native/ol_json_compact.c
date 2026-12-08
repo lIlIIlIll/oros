@@ -884,6 +884,26 @@ static int yj_parse_literal(YjParser *parser, const char *literal, uint8_t kind,
     return 1;
 }
 
+/* Fold the bounded integer prefix during scanning; consume a longer token
+   without further arithmetic so its complete lexeme can still be retained. */
+static uint64_t yj_scan_integer_tail(const YjParser *parser, uint64_t first, uint64_t *magnitude) {
+    const uint8_t *source = parser->document->source;
+    uint64_t length = parser->document->source_length;
+    uint64_t p = first + 1u;
+    if ((parser->flags & OL_COMPACT_PRESERVE_NUMBERS) == 0) {
+        /* Any prefix of at most nineteen digits fits in uint64_t. */
+        uint64_t end = length - first < 19u ? length : first + 19u;
+        while (p < end) {
+            uint32_t digit = (uint32_t)(source[p] - '0');
+            if (digit > 9u) return p;
+            *magnitude = *magnitude * 10u + digit;
+            p++;
+        }
+    }
+    while (p < length && source[p] >= '0' && source[p] <= '9') p++;
+    return p;
+}
+
 /* The dispatcher has already read a digit or '-'. */
 static int yj_parse_number(YjParser *parser, uint8_t leading, YjValue *out) {
     const uint8_t *source = parser->document->source;
@@ -903,19 +923,8 @@ static int yj_parse_number(YjParser *parser, uint8_t leading, YjValue *out) {
     if (leading == '0') {
         if (p < length && source[p] >= '0' && source[p] <= '9') goto invalid_at_p;
     } else {
-        if (fold) {
-            /* Any prefix of at most nineteen digits fits in uint64_t. */
-            uint64_t end = length - digits < 19u ? length : digits + 19u;
-            while (p < end) {
-                uint32_t digit = (uint32_t)(source[p] - '0');
-                if (digit > 9u) goto suffix;
-                magnitude = magnitude * 10u + digit;
-                p++;
-            }
-        }
-        while (p < length && source[p] >= '0' && source[p] <= '9') p++;
+        p = yj_scan_integer_tail(parser, digits, &magnitude);
     }
-suffix:;
     uint8_t marker = p < length ? source[p] : 0;
     if (marker == '.') {
         fractional = 1; p++;
