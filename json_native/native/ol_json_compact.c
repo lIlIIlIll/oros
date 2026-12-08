@@ -25,6 +25,9 @@
 #define OL_KEY_OFFSET_MASK UINT64_C(0x7fffffff)
 #define OL_KEY_LENGTH_MASK UINT64_C(0xffffffff)
 #define OL_EMPTY_SLOT UINT64_MAX
+/* The index builder has always grown in powers of two starting at sixteen. */
+#define OL_ARRAY_MAX_ENTRIES (UINT32_MAX / 2u + 1u)
+#define OL_ARRAY_INDEXED (OL_COMPACT_ARRAY | 0x80u)
 #define OL_LINEAR_DUPLICATE_LIMIT 8u
 #define OL_DEFAULT_ARENA_BLOCK (UINT64_C(4) * 1024u * 1024u)
 #define OL_SMALL_ARENA_BLOCK (UINT64_C(64) * 1024u)
@@ -48,8 +51,7 @@ typedef struct {
 typedef struct {
     uint64_t payload;
     uint32_t aux;
-    uint8_t kind;
-    uint8_t reserved[3];
+    uint32_t kind;
 } YjNode;
 
 _Static_assert(sizeof(YjNode) == 16, "Custom DOM nodes must remain 16 bytes");
@@ -76,6 +78,7 @@ typedef struct {
 
 typedef struct {
     uint32_t *items;
+    uint32_t first;
     uint32_t size;
     uint32_t capacity;
 } YjTempArray;
@@ -109,6 +112,7 @@ typedef struct {
     uint32_t node_span_capacity;
     uint32_t *array_entries;
     uint32_t array_count;
+    uint32_t array_index_count;
     uint32_t array_capacity;
     uint64_t *object_keys;
     uint8_t *object_kinds;
@@ -336,10 +340,7 @@ static int yj_add_node(YjDocument *document, YjValue value, uint32_t aux,
     if (!yj_reserve((void **)&document->nodes, &document->node_capacity,
                     document->node_count + 1u, sizeof(YjNode), document)) return 0;
     uint32_t index = document->node_count++;
-    document->nodes[index].payload = value.payload;
-    document->nodes[index].aux = aux;
-    document->nodes[index].kind = value.kind;
-    memset(document->nodes[index].reserved, 0, sizeof(document->nodes[index].reserved));
+    document->nodes[index] = (YjNode){value.payload, aux, value.kind};
     document->persistent_used += sizeof(YjNode);
     *out_index = index;
     return 1;
@@ -598,19 +599,79 @@ static int yj_make_key(YjParser *parser, const uint8_t *data, uint32_t length,
     return 1;
 }
 
-static int yj_temp_array_push(YjParser *parser, YjTempArray *array, uint32_t value) {
-    if (array->size == array->capacity) {
-        uint32_t next = array->capacity == 0 ? 16u : array->capacity * 2u;
-        if (next < array->capacity) { yj_set_error(parser, OL_COMPACT_DOCUMENT_TOO_LARGE, (int64_t)parser->position); return 0; }
+/* On the first gap, materialize only the indices accumulated so far. */
+static int yj_append_array_index(YjParser *parser, YjTempArray *array, uint32_t node) {
+    if (array->size >= array->capacity) {
+        uint32_t next = array->capacity == 0 ? 16u : array->capacity;
+        while (next <= array->size) next *= 2u;
         uint64_t old_bytes = (uint64_t)array->capacity * sizeof(uint32_t);
         uint64_t new_bytes = (uint64_t)next * sizeof(uint32_t);
-        void *replacement = yj_scratch_realloc(parser->document, array->items, old_bytes, new_bytes);
-        if (replacement == NULL) { yj_set_error(parser, OL_COMPACT_OUT_OF_MEMORY, (int64_t)parser->position); return 0; }
-        array->items = (uint32_t *)replacement;
+        uint32_t *indices = (uint32_t *)yj_scratch_realloc(parser->document, array->items, old_bytes, new_bytes);
+        if (indices == NULL) {
+            yj_set_error(parser, OL_COMPACT_OUT_OF_MEMORY, (int64_t)parser->position);
+            return 0;
+        }
+        if (array->capacity == 0) {
+            for (uint32_t i = 0; i < array->size; i++) indices[i] = array->first + i;
+        }
+        array->items = indices;
         array->capacity = next;
     }
-    array->items[array->size++] = value;
+    array->items[array->size] = node;
     return 1;
+}
+
+static int yj_temp_array_push(YjParser *parser, YjTempArray *array, uint32_t node) {
+    if (array->size == OL_ARRAY_MAX_ENTRIES) {
+        yj_set_error(parser, OL_COMPACT_DOCUMENT_TOO_LARGE, (int64_t)parser->position);
+        return 0;
+    }
+    if (array->items != NULL || node != (uint64_t)array->first + array->size) {
+        if (array->size == 0) array->first = node;
+        else if (!yj_append_array_index(parser, array, node)) return 0;
+    }
+    array->size++;
+    return 1;
+}
+
+static int yj_finish_array(YjParser *parser, YjTempArray *array, uint64_t *payload) {
+    YjDocument *document = parser->document;
+    if (UINT32_MAX - document->array_count < array->size) goto oom;
+    uint32_t start = document->array_index_count;
+    uint32_t first = array->first;
+    if (array->items != NULL) {
+        first = start;
+        if (document->array_entries == NULL) {
+            document->array_entries = array->items;
+            document->array_capacity = array->capacity;
+            yj_promote_scratch(document, (uint64_t)array->capacity * sizeof(uint32_t));
+            array->items = NULL;
+        } else {
+            if (!yj_reserve((void **)&document->array_entries, &document->array_capacity,
+                            start + array->size, sizeof(uint32_t), document)) goto oom;
+            memcpy(document->array_entries + start, array->items, (size_t)array->size * sizeof(uint32_t));
+        }
+        document->array_index_count += array->size;
+        document->persistent_used += (uint64_t)array->size * sizeof(uint32_t);
+    }
+    /* The upper word keeps the former logical index for the traversal checksum. */
+    *payload = ((uint64_t)document->array_count << 32) | first;
+    document->array_count += array->size;
+    return 1;
+oom:
+    yj_set_error(parser, OL_COMPACT_OUT_OF_MEMORY, (int64_t)parser->position);
+    return 0;
+}
+
+/* The indexed tag is internal; both storage forms are public arrays. */
+static uint8_t yj_public_kind(uint32_t kind) {
+    return kind == OL_ARRAY_INDEXED ? OL_COMPACT_ARRAY : (uint8_t)kind;
+}
+
+/* Callers have checked the index against the array length. */
+static uint32_t yj_array_child(const YjDocument *document, const YjNode *array, uint32_t index) {
+    uint32_t position = (uint32_t)array->payload + index;
+    return array->kind == OL_ARRAY_INDEXED ? document->array_entries[position] : position;
 }
 
 static void yj_temp_object_free(YjDocument *document, YjTempObject *object, uint64_t bytes) {
@@ -836,18 +897,33 @@ static int yj_parse_number(YjParser *parser, uint8_t leading, YjValue *out) {
         if (leading < '0' || leading > '9') goto invalid;
     }
     uint64_t p = digits + 1u;
+    uint64_t magnitude = leading - '0';
+    int fold = (parser->flags & OL_COMPACT_PRESERVE_NUMBERS) == 0;
     int fractional = 0, exponent = 0;
     if (leading == '0') {
         if (p < length && source[p] >= '0' && source[p] <= '9') goto invalid_at_p;
     } else {
+        if (fold) {
+            /* Any prefix of at most nineteen digits fits in uint64_t. */
+            uint64_t end = length - digits < 19u ? length : digits + 19u;
+            while (p < end) {
+                uint32_t digit = (uint32_t)(source[p] - '0');
+                if (digit > 9u) goto suffix;
+                magnitude = magnitude * 10u + digit;
+                p++;
+            }
+        }
         while (p < length && source[p] >= '0' && source[p] <= '9') p++;
     }
-    if (p < length && source[p] == '.') {
+suffix:;
+    uint8_t marker = p < length ? source[p] : 0;
+    if (marker == '.') {
         fractional = 1; p++;
         if (p >= length || source[p] < '0' || source[p] > '9') goto invalid_at_p;
         do { p++; } while (p < length && source[p] >= '0' && source[p] <= '9');
+        marker = p < length ? source[p] : 0;
     }
-    if (p < length && (source[p] == 'e' || source[p] == 'E')) {
+    if (marker == 'e' || marker == 'E') {
         exponent = 1; p++;
         if (p < length && (source[p] == '+' || source[p] == '-')) p++;
         if (p >= length || source[p] < '0' || source[p] > '9') goto invalid_at_p;
@@ -857,22 +933,13 @@ static int yj_parse_number(YjParser *parser, uint8_t leading, YjValue *out) {
         yj_set_error(parser, OL_COMPACT_DOCUMENT_TOO_LARGE, (int64_t)start); return 0;
     }
     parser->position = p;
-    /* A validated integer has no leading zeros. Twenty digits cannot fit in
-       int64_t; every magnitude with at most nineteen digits fits in uint64_t. */
-    if ((parser->flags & OL_COMPACT_PRESERVE_NUMBERS) == 0 && !fractional && !exponent &&
-        p - digits <= 19u) {
-        uint64_t magnitude = leading - '0';
-        for (uint64_t i = digits + 1u; i < p; i++) {
-            magnitude = magnitude * 10u + (uint32_t)(source[i] - '0');
-        }
+    if (fold && !fractional && !exponent && p - digits <= 19u) {
         uint64_t limit = negative ? (UINT64_C(1) << 63) : INT64_MAX;
         /* Preserve the sign of JSON negative zero for floating-point reads. */
         if (magnitude <= limit && !(negative && magnitude == 0)) {
-            int64_t value;
-            if (negative) value = magnitude == (UINT64_C(1) << 63) ? INT64_MIN : -(int64_t)magnitude;
-            else value = (int64_t)magnitude;
+            /* int64_t has a two's-complement representation; no signed overflow for INT64_MIN. */
             out->kind = OL_COMPACT_INT;
-            memcpy(&out->payload, &value, sizeof(value));
+            out->payload = negative ? UINT64_C(0) - magnitude : magnitude;
             return 1;
         }
     }
@@ -906,7 +973,7 @@ static int yj_parse_array(YjParser *parser, int64_t depth, YjValue *out) {
     }
     parser->position++;
     yj_skip_ws(parser);
-    YjTempArray local = {0};
+    YjTempArray local = {.first = parser->document->node_count};
     if (parser->position < parser->document->source_length &&
         parser->document->source[parser->position] == ']') {
         parser->position++;
@@ -927,30 +994,12 @@ static int yj_parse_array(YjParser *parser, int64_t depth, YjValue *out) {
             yj_skip_ws(parser);
         }
     }
-    uint32_t start = parser->document->array_count;
-    if (parser->document->array_count == 0u && parser->document->array_capacity == 0u &&
-        parser->document->array_entries == NULL && local.items != NULL) {
-        parser->document->array_entries = local.items;
-        parser->document->array_count = local.size;
-        parser->document->array_capacity = local.capacity;
-        yj_promote_scratch(parser->document, (uint64_t)local.capacity * sizeof(uint32_t));
-        local.items = NULL;
-    } else {
-        if (UINT32_MAX - parser->document->array_count < local.size ||
-            !yj_reserve((void **)&parser->document->array_entries,
-                        &parser->document->array_capacity,
-                        parser->document->array_count + local.size,
-                        sizeof(uint32_t), parser->document)) {
-            yj_set_error(parser, OL_COMPACT_OUT_OF_MEMORY, (int64_t)parser->position); goto fail;
-        }
-        if (local.size != 0) memcpy(parser->document->array_entries + start, local.items,
-                                    (size_t)local.size * sizeof(uint32_t));
-        parser->document->array_count += local.size;
-    }
-    parser->document->persistent_used += (uint64_t)local.size * sizeof(uint32_t);
+    uint8_t kind = local.items == NULL ? OL_COMPACT_ARRAY : OL_ARRAY_INDEXED;
+    uint64_t payload;
+    if (!yj_finish_array(parser, &local, &payload)) goto fail;
     if (local.items != NULL) yj_scratch_free(parser->document, local.items,
         (uint64_t)local.capacity * sizeof(uint32_t));
-    YjValue record = {OL_COMPACT_ARRAY, start};
+    YjValue record = {kind, payload};
     uint32_t node;
     if (!yj_add_node(parser->document, record, local.size, &node)) {
         yj_set_error(parser, OL_COMPACT_OUT_OF_MEMORY, (int64_t)parser->position); return 0;
@@ -1203,7 +1252,7 @@ void ol_compact_free(uint64_t handle) { yj_document_free(yj_from_handle(handle))
 
 int32_t ol_compact_kind(uint64_t handle, uint32_t node, uint32_t *out_kind) {
     YjNode *value; int result = yj_node(yj_from_handle(handle), node, &value);
-    if (result == OL_COMPACT_OK && out_kind != NULL) *out_kind = value->kind;
+    if (result == OL_COMPACT_OK && out_kind != NULL) *out_kind = yj_public_kind(value->kind);
     return result;
 }
 
@@ -1211,7 +1260,8 @@ int32_t ol_compact_size(uint64_t handle, uint32_t node, uint64_t *out_size) {
     YjNode *value; int result = yj_node(yj_from_handle(handle), node, &value);
     if (result != OL_COMPACT_OK) return result;
     if (out_size == NULL) return OL_COMPACT_PARSE_ERROR;
-    *out_size = (value->kind == OL_COMPACT_ARRAY || value->kind == OL_COMPACT_OBJECT) ? value->aux : 0;
+    uint8_t kind = yj_public_kind(value->kind);
+    *out_size = (kind == OL_COMPACT_ARRAY || kind == OL_COMPACT_OBJECT) ? value->aux : 0;
     return OL_COMPACT_OK;
 }
 
@@ -1262,14 +1312,22 @@ int32_t ol_compact_copy_text(uint64_t handle, uint32_t node,
     return OL_COMPACT_OK;
 }
 
+static int32_t yj_array_get_sparse(const YjDocument *document, const YjNode *array,
+                                   uint64_t index, uint32_t *out_node) {
+    if (array->kind != OL_ARRAY_INDEXED) return OL_COMPACT_TYPE_ERROR;
+    if (index >= array->aux || out_node == NULL) return OL_COMPACT_BOUNDS_ERROR;
+    *out_node = yj_array_child(document, array, (uint32_t)index);
+    return OL_COMPACT_OK;
+}
+
 int32_t ol_compact_array_get(uint64_t handle, uint32_t node,
                            uint64_t index, uint32_t *out_node) {
     YjDocument *document = yj_from_handle(handle); YjNode *value;
     int result = yj_node(document, node, &value);
     if (result != OL_COMPACT_OK) return result;
-    if (value->kind != OL_COMPACT_ARRAY) return OL_COMPACT_TYPE_ERROR;
+    if (value->kind != OL_COMPACT_ARRAY) return yj_array_get_sparse(document, value, index, out_node);
     if (index >= value->aux || out_node == NULL) return OL_COMPACT_BOUNDS_ERROR;
-    *out_node = document->array_entries[value->payload + index];
+    *out_node = (uint32_t)value->payload + (uint32_t)index;
     return OL_COMPACT_OK;
 }
 
@@ -1384,8 +1442,12 @@ uint64_t ol_compact_traversal_checksum(uint64_t handle) {
     YjDocument *document = yj_from_handle(handle);
     if (document == NULL) return 0;
     uint64_t result = 0;
-    for (uint32_t i = 0; i < document->node_count; i++)
-        result ^= document->nodes[i].payload ^ document->nodes[i].aux ^ document->nodes[i].kind;
+    for (uint32_t i = 0; i < document->node_count; i++) {
+        const YjNode *node = &document->nodes[i];
+        uint8_t kind = yj_public_kind(node->kind);
+        uint64_t payload = kind == OL_COMPACT_ARRAY ? node->payload >> 32 : node->payload;
+        result ^= payload ^ node->aux ^ kind;
+    }
     for (uint32_t i = 0; i < document->object_count; i++)
         result ^= document->object_keys[i] ^ document->object_values[i] ^ document->object_kinds[i];
     return result & UINT64_C(0x7fffffff);
@@ -1417,7 +1479,7 @@ static void yj_serialize_string(YjBuffer *buffer, const uint8_t *data, uint32_t 
 static void yj_serialize_node(YjDocument *document, uint32_t node_index, YjBuffer *buffer) {
     if (buffer->failed || node_index >= document->node_count) { buffer->failed = 1; return; }
     YjNode *node = &document->nodes[node_index];
-    switch (node->kind) {
+    switch (yj_public_kind(node->kind)) {
         case OL_COMPACT_NULL: yj_buffer_write(buffer, (const uint8_t *)"null", 4); break;
         case OL_COMPACT_BOOL:
             if (node->payload) yj_buffer_write(buffer, (const uint8_t *)"true", 4);
@@ -1443,7 +1505,7 @@ static void yj_serialize_node(YjDocument *document, uint32_t node_index, YjBuffe
             yj_buffer_byte(buffer, '[');
             for (uint32_t i = 0; i < node->aux; i++) {
                 if (i != 0) yj_buffer_byte(buffer, ',');
-                yj_serialize_node(document, document->array_entries[node->payload + i], buffer);
+                yj_serialize_node(document, yj_array_child(document, node, i), buffer);
             }
             yj_buffer_byte(buffer, ']');
             break;
@@ -1533,8 +1595,9 @@ static void yj_tape_u64(YjBuffer *buffer, uint64_t value) {
 static void yj_tape_value(YjDocument *document, YjValue value, YjBuffer *buffer);
 
 static YjValue yj_node_value(const YjNode *stored, uint32_t node) {
-    return (YjValue){stored->kind,
-        (stored->kind == OL_COMPACT_ARRAY || stored->kind == OL_COMPACT_OBJECT)
+    uint8_t kind = yj_public_kind(stored->kind);
+    return (YjValue){kind,
+        (kind == OL_COMPACT_ARRAY || kind == OL_COMPACT_OBJECT)
             ? node : stored->payload};
 }
 
@@ -1562,7 +1625,7 @@ static void yj_tape_value(YjDocument *document, YjValue value, YjBuffer *buffer)
             YjNode *array = &document->nodes[value.payload];
             yj_tape_u32(buffer, array->aux);
             for (uint32_t i = 0; i < array->aux; i++)
-                yj_tape_node(document, document->array_entries[array->payload + i], buffer);
+                yj_tape_node(document, yj_array_child(document, array, i), buffer);
             break;
         }
         case OL_COMPACT_OBJECT: {
@@ -1632,7 +1695,7 @@ static void yj_tape_value_spanned(YjDocument *document, YjValue value,
             YjNode *array = &document->nodes[value.payload];
             yj_tape_u32(buffer, array->aux);
             for (uint32_t i = 0; i < array->aux; i++) {
-                uint32_t child = document->array_entries[array->payload + i];
+                uint32_t child = yj_array_child(document, array, i);
                 if (child >= document->node_count) { buffer->failed = 1; return; }
                 yj_tape_value_spanned(document, yj_node_value(&document->nodes[child], child),
                     buffer, spans, document->node_spans[child]);

@@ -140,7 +140,7 @@ static void test_array_number_errors(void) {
         const char *json;
         int64_t offset;
     } cases[] = {{"[-", 1}, {"[-]", 1}, {"[-01]", 3}, {"[1.]", 3},
-                 {"[1e+]", 4}, {"[1 2]", 3}, {"[1,]", 3}};
+                 {"[1e+]", 4}, {"[1 2]", 3}, {"[1 \n}", 4}, {"[1 \t", 4}, {"[1,]", 3}};
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         uint64_t handle = UINT64_MAX;
         uint32_t root = UINT32_MAX, error = OL_COMPACT_OK;
@@ -150,6 +150,55 @@ static void test_array_number_errors(void) {
         assert(handle == 0 && root == 0 && error == OL_COMPACT_PARSE_ERROR && offset == cases[i].offset);
     }
     expect_limit("[0,9223372036854775807]", 0, 0, 22, OL_COMPACT_VALUE_TOO_LARGE);
+}
+
+static void test_array_indices_after_nested_value(void) {
+    const char json[] = "[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,[17,18],19,[]]";
+    uint32_t root, node;
+    uint64_t doc = parse(json, OL_COMPACT_SPAN_TAPE, &root);
+    for (uint32_t i = 0; i <= 16u; i++) {
+        int64_t value;
+        assert(ol_compact_array_get(doc, root, i, &node) == OL_COMPACT_OK);
+        assert(ol_compact_get_int(doc, node, &value) == OL_COMPACT_OK && value == i);
+    }
+    uint32_t nested;
+    int64_t value;
+    assert(ol_compact_array_get(doc, root, 17, &nested) == OL_COMPACT_OK);
+    assert(ol_compact_array_get(doc, nested, 1, &node) == OL_COMPACT_OK);
+    assert(ol_compact_get_int(doc, node, &value) == OL_COMPACT_OK && value == 18);
+    assert(ol_compact_array_get(doc, root, 18, &node) == OL_COMPACT_OK);
+    assert(ol_compact_get_int(doc, node, &value) == OL_COMPACT_OK && value == 19);
+    assert(ol_compact_array_get(doc, root, 19, &nested) == OL_COMPACT_OK);
+    assert(ol_compact_array_get(doc, nested, 0, &node) == OL_COMPACT_BOUNDS_ERROR);
+    assert(ol_compact_array_get(doc, root, UINT64_MAX, &node) == OL_COMPACT_BOUNDS_ERROR);
+    assert(ol_compact_array_get(doc, root, 0, NULL) == OL_COMPACT_BOUNDS_ERROR);
+    assert(ol_compact_array_get(doc, node, 0, NULL) == OL_COMPACT_TYPE_ERROR);
+    uint8_t output[sizeof(json) - 1];
+    uint64_t written;
+    assert(ol_compact_serialize(doc, output, sizeof(output), &written) == OL_COMPACT_OK);
+    assert(written == sizeof(output) && memcmp(output, json, sizeof(output)) == 0);
+    ol_compact_free(doc);
+}
+
+static void test_multiple_indexed_arrays(void) {
+    const char json[] = "[[[1],2,[3],4],[[5],6,[7],8]]";
+    uint32_t root;
+    uint64_t doc = parse(json, 0, &root);
+    for (uint32_t i = 0; i < 2u; i++) {
+        uint32_t mixed, nested, node;
+        int64_t value;
+        assert(ol_compact_array_get(doc, root, i, &mixed) == OL_COMPACT_OK);
+        assert(ol_compact_array_get(doc, mixed, 2, &nested) == OL_COMPACT_OK);
+        assert(ol_compact_array_get(doc, nested, 0, &node) == OL_COMPACT_OK);
+        assert(ol_compact_get_int(doc, node, &value) == OL_COMPACT_OK && value == 3 + 4 * i);
+        assert(ol_compact_array_get(doc, mixed, 3, &node) == OL_COMPACT_OK);
+        assert(ol_compact_get_int(doc, node, &value) == OL_COMPACT_OK && value == 4 + 4 * i);
+    }
+    ol_compact_free(doc);
+
+    doc = parse("[[1],2,[3],4]", 0, &root);
+    assert(ol_compact_traversal_checksum(doc) == 6);
+    ol_compact_free(doc);
 }
 
 static void test_stats_abi_layout(void) {
@@ -269,8 +318,10 @@ static void test_span_tape(void) {
             assert(stats[i][5] == 0); /* all scratch freed or promoted */
         }
         if (mode == 0) {
-            assert(stats[0][1] == (uint64_t)length + 4 * 16 + 3 * 17 + 2 * 4);
-            assert(stats[0][2] == (uint64_t)length + 16 * (16 + 17 + 4));
+            /* This array's two child IDs are consecutive; no index table is needed. */
+            assert(stats[0][1] == (uint64_t)length + 4 * 16 + 3 * 17);
+            assert(stats[0][2] == (uint64_t)length + 16 * (16 + 17));
+            assert(stats[0][10] == 2); /* The logical entry count is unchanged. */
         }
         assert(stats[1][1] == stats[0][1] + 8 * (3 + 3)); /* node and field spans */
         assert(stats[1][2] == stats[0][2] + 8 * (16 + 16)); /* sidecar capacities */
@@ -346,6 +397,8 @@ int main(void) {
     test_negative_zero_text_and_tape();
     test_array_integer_folding();
     test_array_number_errors();
+    test_array_indices_after_nested_value();
+    test_multiple_indexed_arrays();
     test_stats_abi_layout();
     test_span_tape();
     test_span_parse_failures();
