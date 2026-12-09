@@ -1,0 +1,28 @@
+scope	value
+obligation	Y08-PERF
+source-commit	04039655879ce0f7e04020e0fd33fcf88f233dbb
+source-tree	62610487fe71e8f6bd2a27b44865f3be865483e0
+release-archive-sha256	be68667102e88ac231696b22736d06f239c8c49764a327e1ea2d172693e65593
+release-anchor-sha256	40bd9fb3746e36c69e8690a280a5f225b47d7feb5d07b363c6b35c4ec641c56f
+qualification-index-sha256	7159e219f1c7242a808195f581e86339fbc22bd43c85bb043282a3d65c35b6ad
+seven-correctness-receipt-sha256	7a75ca3a39c53f64de31d0eee5cf1ba93102c0365a5d3e0d03103aaa7ce66b06
+workload-sha256	859a72dab3ef95c61b47069629209bc65e1af24b82b0ed6488e93298beb51a85
+design-manifest	a6d4b5a385ce6ccd1ef257fe45d42ad482826a7577fd678ae7f7dd291fcc5ed1
+executable-manifest	ccf762a405fd70e3ca84d8f292cc35054768de7435a6c1631d1be52bd9c7e174
+control-archive	2d36bb4b48594d0157a0ae9627514cb2a9a58be9b10948b6de2b8006ea3588ec
+launch-wrapper	de20ec19274521ae5a6566c17ed6989a9d2a26c9e66bdd4ab0d75250eb40e79c
+parent-failed-result-sha256	ac9674ef46abc460f22413b8426e991cd6e4afda7ae66aeb66cff9c8d6c31993
+factorial-diagnostic-result-sha256	e35e9ebe8fe9862b1a976d89d168fa691f0c44eb1c7ab6e758dc04eadba28bff
+sealed-result-sha256	d2791294e65043b112d856a2c5a0e94468771286b8ed93b14773ed0ffa96c434
+sealed-result-bytes	8724480
+raw-evidence-retention	original result, control archive and approved manifest retained outside the worktree; resolve by the listed SHA-256 digests
+runner-exit	2
+preflight	8/8 pass; 128 windows; exact parse-exact-stream FULL/STOCK 0.999126784103
+frequency-coverage	64/64 observed preflight windows; 462/462 formal windows; min 3 reads/window; max conservative gap 1.599800 ms
+formal	1 complete 462-window cohort; regression; max ratio 1.294200911176; max CV 0.040180183152
+native-small-custom-parse-ratio	1.137885788593
+native-edges-custom-parse-ratio	1.294200911176
+accepted-cohort	none
+allocation	not-run; only performed after an accepted timing cohort
+independent-replay	verified the sealed formal regression, no accepted attempt; replay exit 0 validates evidence, not the campaign
+next-action	isolate Native Custom parse, 4096 indexed integer reads, and free against the retained control with unchanged JSON grammar and budgets

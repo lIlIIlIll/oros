@@ -1,0 +1,39 @@
+scope	value
+obligation	Y08-API / REGRESSION / PERF / FUZZ / MEMORY / CONSUMER; sign-off withheld
+source-commit	29368bf031e15db53a98c265fc44f2b3d5256fd4
+source-tree	04f95f6303751a413d0f96a7ac65224af0b68abe
+sdk	1.3.0-alpha.20261126001016 cjnative; x86_64-unknown-linux-gnu; matched Clang 15.0.7 Native
+preparation-manifest-sha256	56bfe5ad03caa4e47f1595180238994cb48b0d4c544e55f48740b1fc8f13a519
+release-archive-sha256	3daa5350511363615e32e77e7c6897b3e2d232076a7e98e5e273fa5cced4c4ea
+release-anchor-sha256	0ca2387b4485f3a39fefb795898604f13e07917b976e6d42add689b6d6de0c91
+gate-exits-sha256	c90602c58ad7117a77a35b9386e383d988f985e10fd39a327b0cb083753afb0d
+intake-receipt-sha256	e7074e073e305fed418d576356f5998cbd617a33a53292a552b4558eae40d102
+qualification-index-sha256	5b91ab11e010013f9bdbb3dbab2607093b67324699fef0f3a7e025dd5e0905d8
+seven-correctness-receipt-sha256	479273e378cf12b17303e9d0e3f445daa793ebf48742703df26a8b5a8d2f01be
+aux-log-sha256	8752ddc49fb86b3e2df62ee3b8dee14e342da910bbbe8e22c857fe71a0d776f4
+aux-inputs-sha256	4d1ed96809f60b57b3aad1533e562ee69b41f548fdae4ae1e15dd2b65071e37e
+historical-fixture-manifest-sha256	be056b76995011405e1f37d3143e62394044f8d7459198c1946aee788e21160d
+workload-sha256	5d19bf3f4aaf794a73128659b1286e516ea65e2db5e92f38239c541715652dbe
+native-candidate-sha256	5007d41561d4a92bb1df5e4fa10720029c6289171bcae3a966e3cff0d0caa8d0
+design-manifest	231648fa9d393c980e38e3cb153582f708924ba06531e03a769bcdf33ebe9d54
+executable-manifest	d7493d02f3b0356ca54390fce7747b7d9c67df708cf5312bf7963a9f8ca8d324
+control-archive	3d1fc3c6a87802677ac0815299dc189eae9f0d61f64330f69ac165902ba08b34
+freeze-manifest	0492dfd22e94400c5f29c91006cbeb5645242ebb488a807fd40480bdff7c4279
+launch-review-sha256	8f2409c3c884333f72a5b8caf45a922f50e5e0a749c68472138d338510a31b83
+launch-approvals-sha256	b671536b2d2ab8f0acbadaf5a98487bb8e8cfb6845002339117756d81d62566c
+independent-launch-approvals	RangeFormalDesign (design), RangeFormalClock (clock correctness), RangeFormalCustody (evidence custody); all bind the exact design, executable, control and freeze manifest before launch
+source-complexity-review	RangeStatsSourceReview and RangeStatsReleaseReview independently approved source/preparation before the full run; parser file 1748 to 1621 cloc 2.10 as corroboration; calibrated metrics not-run; manual AGENTS section 2.5 ruling, not an automated pass or an exception
+correctness	Daily 95/95 matrix rows; double packaging; relocated archive consumers; Native ASan/UBSan with leak detection, 10000 semantic and 20000 libFuzzer cases; 4594 installed oracle cases and four installed exact-receipt checks; 39 qualifications (36 same archive, three fixed tools); seven-library correctness; 100 offline control tests
+sealed-result-sha256	49d7484e5acd6a0c28b5892bfb1412fa90a0435b99a0c87187bc2789b635d838
+sealed-result-bytes	8734720
+retention	release archive, gate logs, approved control, workload and sealed raw result retained outside the worktree; resolve by SHA-256
+runner-and-transport-exit	2; cold verifier independently reproduced a terminal regression, not a timing pass
+preflight	8/8 pass; 128 windows, 64 observed; ratios 0.999944167982 to 1.004457943173; at least 3 qualifying reads/observed window; maximum conservative gap 1.548679 ms
+formal	one full 462-window cohort; regression; max ratio 1.120985441459; max CV 0.059641766801 (one noisy candidate-only exact case)
+frequency-coverage	462/462 formal windows; at least 3 qualifying reads/window, maximum conservative gap 1.553650 ms; no frequency causation inferred
+native-small-custom-parse	97.610229167 -> 109.419645833 us/document; 1.120985441459x; 11/11 paired ratios above 1.05x; baseline/candidate CV 2.087839% / 3.238024%
+native-edges-custom-parse	178.309604167 -> 156.305645833 us/document; 0.876596897648x; 11/11 pairs faster; CV 2.074916% / 0.145873%
+accepted-cohort	none; ratio regression is terminal even with another case over CV; no retry
+independent-outcome-review	RangeFormalOutcomeReview independently recomputed all 22 cases and eight preflight gates and verified source/qualification and seven-library seals; RangeNativeWindowReview independently recomputed all 88 Native windows, 44 pairs, work guards and per-window frequency coverage. Both confirm measured terminal regression with no accepted attempt.
+allocation	not-run; requires an accepted cohort
+next-action	investigate the actual default-linked formal Native artifact before making a new candidate; the preceding prototype diagnostics do not qualify this binary
