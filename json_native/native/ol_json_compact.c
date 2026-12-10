@@ -1,5 +1,6 @@
 /* Adapted for Oros from yjson 419990fa8978f45ae2537c06b598bccb61e960e0.
  * Apache-2.0: see third_party/yjson/LICENSE in the source distribution. */
+#include "ol_json_compact_number.h"
 #include "ol_json_compact_storage.h"
 #include "ol_json_buffer.h"
 #include "ol_json_unicode.h"
@@ -798,24 +799,24 @@ static int yj_parse_literal(YjParser *parser, const char *literal, uint8_t kind,
     return 1;
 }
 
-/* Fold the bounded integer prefix during scanning; consume a longer token
-   without further arithmetic so its complete lexeme can still be retained. */
-static uint64_t yj_scan_integer_tail(const YjParser *parser, uint64_t first, uint64_t *magnitude) {
-    const uint8_t *source = parser->document->source;
-    uint64_t length = parser->document->source_length;
-    uint64_t p = first + 1u;
-    if ((parser->flags & OL_COMPACT_PRESERVE_NUMBERS) == 0) {
-        /* Any prefix of at most nineteen digits fits in uint64_t. */
-        uint64_t end = length - first < 19u ? length : first + 19u;
-        while (p < end) {
-            uint32_t digit = (uint32_t)(source[p] - '0');
-            if (digit > 9u) return p;
-            *magnitude = *magnitude * 10u + digit;
-            p++;
-        }
+static int yj_store_number_text(YjParser *parser, uint64_t start, uint32_t length, YjValue *out) {
+    YjDocument *document = parser->document;
+    const uint8_t *data = document->source + start;
+    if ((parser->flags & OL_COMPACT_MATERIALIZE_SOURCE) != 0) {
+        uint8_t *copy = (uint8_t *)yj_arena_alloc(&document->arena, (uint64_t)length + 1u);
+        if (copy == NULL) goto oom;
+        memcpy(copy, data, length);
+        copy[length] = 0;
+        data = copy;
     }
-    while (p < length && source[p] >= '0' && source[p] <= '9') p++;
-    return p;
+    uint32_t index;
+    if (!yj_add_string_ref(document, data, length, &index)) goto oom;
+    out->kind = OL_COMPACT_NUMBER;
+    out->payload = index;
+    return 1;
+oom:
+    yj_set_error(parser, OL_COMPACT_OUT_OF_MEMORY, (int64_t)start);
+    return 0;
 }
 
 /* The dispatcher has already read a digit or '-'. */
@@ -833,30 +834,24 @@ static int yj_parse_number(YjParser *parser, uint8_t leading, YjValue *out) {
     uint64_t p = digits + 1u;
     uint64_t magnitude = leading - '0';
     int fold = (parser->flags & OL_COMPACT_PRESERVE_NUMBERS) == 0;
-    int fractional = 0, exponent = 0;
-    if (leading == '0') {
-        if (p < length && source[p] >= '0' && source[p] <= '9') goto invalid_at_p;
-    } else {
-        p = yj_scan_integer_tail(parser, digits, &magnitude);
-    }
     uint8_t marker = p < length ? source[p] : 0;
-    if (marker == '.') {
-        fractional = 1; p++;
-        if (p >= length || source[p] < '0' || source[p] > '9') goto invalid_at_p;
-        do { p++; } while (p < length && source[p] >= '0' && source[p] <= '9');
-        marker = p < length ? source[p] : 0;
+    uint32_t digit = (uint32_t)(marker - '0');
+    if (digit <= 9u) {
+        if (leading == '0') goto invalid_at_p;
+        magnitude = magnitude * 10u + digit;
+        marker = ++p < length ? source[p] : 0;
+        if ((uint32_t)(marker - '0') <= 9u) {
+            p = yj_scan_integer_tail(source, length, digits, fold, &magnitude);
+            marker = p < length ? source[p] : 0;
+        }
     }
-    if (marker == 'e' || marker == 'E') {
-        exponent = 1; p++;
-        if (p < length && (source[p] == '+' || source[p] == '-')) p++;
-        if (p >= length || source[p] < '0' || source[p] > '9') goto invalid_at_p;
-        do { p++; } while (p < length && source[p] >= '0' && source[p] <= '9');
-    }
+    uint64_t integer_end = p;
+    if (!yj_scan_number_suffix(source, length, &p, marker)) goto invalid_at_p;
     if (p - start > UINT32_MAX) {
         yj_set_error(parser, OL_COMPACT_DOCUMENT_TOO_LARGE, (int64_t)start); return 0;
     }
     parser->position = p;
-    if (fold && !fractional && !exponent && p - digits <= 19u) {
+    if (fold && p == integer_end && p - digits <= 19u) {
         uint64_t limit = negative ? (UINT64_C(1) << 63) : INT64_MAX;
         /* Preserve the sign of JSON negative zero for floating-point reads. */
         if (magnitude <= limit && !(negative && magnitude == 0)) {
@@ -866,24 +861,7 @@ static int yj_parse_number(YjParser *parser, uint8_t leading, YjValue *out) {
             return 1;
         }
     }
-    const uint8_t *number_data = source + start;
-    if ((parser->flags & OL_COMPACT_MATERIALIZE_SOURCE) != 0) {
-        uint64_t number_length = p - start;
-        uint8_t *copy = (uint8_t *)yj_arena_alloc(&parser->document->arena, number_length + 1u);
-        if (copy == NULL) {
-            yj_set_error(parser, OL_COMPACT_OUT_OF_MEMORY, (int64_t)start); return 0;
-        }
-        memcpy(copy, number_data, (size_t)number_length);
-        copy[number_length] = 0;
-        number_data = copy;
-    }
-    uint32_t index;
-    if (!yj_add_string_ref(parser->document, number_data, (uint32_t)(p - start), &index)) {
-        yj_set_error(parser, OL_COMPACT_OUT_OF_MEMORY, (int64_t)start); return 0;
-    }
-    out->kind = OL_COMPACT_NUMBER;
-    out->payload = index;
-    return 1;
+    return yj_store_number_text(parser, start, (uint32_t)(p - start), out);
 invalid_at_p:
     yj_set_error(parser, OL_COMPACT_PARSE_ERROR, (int64_t)p); return 0;
 invalid:

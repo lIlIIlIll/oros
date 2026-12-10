@@ -96,7 +96,13 @@ static void test_array_integer_folding(void) {
         int64_t value;
     } cases[] = {
         {"0", OL_COMPACT_INT, 0},
+        {"9", OL_COMPACT_INT, 9},
+        {"10", OL_COMPACT_INT, 10},
+        {"99", OL_COMPACT_INT, 99},
+        {"100", OL_COMPACT_INT, 100},
         {"-42", OL_COMPACT_INT, -42},
+        {"-100", OL_COMPACT_INT, -100},
+        {"999999999999999999", OL_COMPACT_INT, INT64_C(999999999999999999)},
         {"9223372036854775807", OL_COMPACT_INT, INT64_MAX},
         {"-9223372036854775808", OL_COMPACT_INT, INT64_MIN},
         {"9223372036854775808", OL_COMPACT_NUMBER, 0},
@@ -104,11 +110,14 @@ static void test_array_integer_folding(void) {
         {"18446744073709551616", OL_COMPACT_NUMBER, 0},
         {"-0", OL_COMPACT_NUMBER, 0},
         {"1.0", OL_COMPACT_NUMBER, 0},
-        {"1e+0", OL_COMPACT_NUMBER, 0}
+        {"1e+0", OL_COMPACT_NUMBER, 0},
+        {"12.5E-1", OL_COMPACT_NUMBER, 0},
+        {"99e3", OL_COMPACT_NUMBER, 0}
     };
-    const char json[] = "[0,-42,9223372036854775807,-9223372036854775808,"
+    const char json[] = "[0,9,10,99,100,-42,-100,999999999999999999,"
+                        "9223372036854775807,-9223372036854775808,"
                         "9223372036854775808,-9223372036854775809,"
-                        "18446744073709551616,-0,1.0,1e+0]";
+                        "18446744073709551616,-0,1.0,1e+0,12.5E-1,99e3]";
     const uint32_t flags[] = {0, OL_COMPACT_MATERIALIZE_SOURCE | OL_COMPACT_SPAN_TAPE,
                              OL_COMPACT_PRESERVE_NUMBERS};
     for (size_t mode = 0; mode < sizeof(flags) / sizeof(flags[0]); mode++) {
@@ -139,8 +148,9 @@ static void test_array_number_errors(void) {
     const struct {
         const char *json;
         int64_t offset;
-    } cases[] = {{"[-", 1}, {"[-]", 1}, {"[-01]", 3}, {"[1.]", 3},
-                 {"[1e+]", 4}, {"[1 2]", 3}, {"[1 \n}", 4}, {"[1 \t", 4}, {"[1,]", 3}};
+    } cases[] = {{"[-", 1}, {"[-]", 1}, {"[01]", 2}, {"[-01]", 3}, {"[12.]", 4},
+                 {"[1.]", 3}, {"[1e+]", 4}, {"[-12E-]", 6}, {"[12", 3}, {"[1 2]", 3},
+                 {"[1 \n}", 4}, {"[1 \t", 4}, {"[1,]", 3}};
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         uint64_t handle = UINT64_MAX;
         uint32_t root = UINT32_MAX, error = OL_COMPACT_OK;
