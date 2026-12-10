@@ -890,6 +890,37 @@ static int yj_parse_array_integer_prefix(YjParser *parser, YjTempArray *array) {
     }
 }
 
+static int yj_parse_array_items(YjParser *parser, int64_t depth, YjTempArray *array) {
+    YjDocument *document = parser->document;
+    if (parser->position < document->source_length && document->source[parser->position] == ']') {
+        parser->position++;
+        return 1;
+    }
+    if (!document->track_spans && (parser->flags & OL_COMPACT_PRESERVE_NUMBERS) == 0) {
+        int prefix = yj_parse_array_integer_prefix(parser, array);
+        if (prefix != 0) return prefix > 0;
+    }
+    for (;;) {
+        YjValue child;
+        uint32_t node;
+        if (!yj_parse_value(parser, depth, &child) ||
+            !yj_store_value(parser, child, &node) ||
+            !yj_temp_array_push(parser, array, node)) return 0;
+        yj_skip_ws(parser);
+        if (parser->position == document->source_length) {
+            yj_set_error(parser, OL_COMPACT_PARSE_ERROR, (int64_t)parser->position);
+            return 0;
+        }
+        uint8_t c = document->source[parser->position++];
+        if (c == ']') return 1;
+        if (c != ',') {
+            yj_set_error(parser, OL_COMPACT_PARSE_ERROR, (int64_t)(parser->position - 1u));
+            return 0;
+        }
+        yj_skip_ws(parser);
+    }
+}
+
 static int yj_parse_array(YjParser *parser, int64_t depth, YjValue *out) {
     if (depth >= parser->max_depth) {
         yj_set_error(parser, OL_COMPACT_MAX_DEPTH, (int64_t)parser->position); return 0;
@@ -897,30 +928,7 @@ static int yj_parse_array(YjParser *parser, int64_t depth, YjValue *out) {
     parser->position++;
     yj_skip_ws(parser);
     YjTempArray local = {.first = parser->document->node_count};
-    if (parser->position < parser->document->source_length &&
-        parser->document->source[parser->position] == ']') {
-        parser->position++;
-    } else {
-        int prefix = 0;
-        if (!parser->document->track_spans && (parser->flags & OL_COMPACT_PRESERVE_NUMBERS) == 0)
-            prefix = yj_parse_array_integer_prefix(parser, &local);
-        if (prefix < 0) goto fail;
-        while (!prefix) {
-            YjValue child;
-            uint32_t node;
-            if (!yj_parse_value(parser, depth + 1, &child) ||
-                !yj_store_value(parser, child, &node) ||
-                !yj_temp_array_push(parser, &local, node)) goto fail;
-            yj_skip_ws(parser);
-            if (parser->position >= parser->document->source_length) {
-                yj_set_error(parser, OL_COMPACT_PARSE_ERROR, (int64_t)parser->position); goto fail;
-            }
-            uint8_t c = parser->document->source[parser->position++];
-            if (c == ']') break;
-            if (c != ',') { yj_set_error(parser, OL_COMPACT_PARSE_ERROR, (int64_t)(parser->position - 1u)); goto fail; }
-            yj_skip_ws(parser);
-        }
-    }
+    if (!yj_parse_array_items(parser, depth + 1, &local)) goto fail;
     uint8_t kind = local.items == NULL ? OL_COMPACT_ARRAY : OL_ARRAY_INDEXED;
     uint64_t payload;
     if (!yj_finish_array(parser, &local, &payload)) goto fail;
