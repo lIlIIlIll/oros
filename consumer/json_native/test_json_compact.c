@@ -150,7 +150,8 @@ static void test_array_number_errors(void) {
         int64_t offset;
     } cases[] = {{"[-", 1}, {"[-]", 1}, {"[01]", 2}, {"[-01]", 3}, {"[12.]", 4},
                  {"[1.]", 3}, {"[1e+]", 4}, {"[-12E-]", 6}, {"[12", 3}, {"[1 2]", 3},
-                 {"[1 \n}", 4}, {"[1 \t", 4}, {"[1,]", 3}};
+                 {"[1 \n}", 4}, {"[1 \t", 4}, {"[1,]", 3}, {"[1,-2,3x]", 7},
+                 {"[1,2,3e-]", 8}, {"[1,-2,", 6}, {"[1,-2],0", 6}};
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         uint64_t handle = UINT64_MAX;
         uint32_t root = UINT32_MAX, error = OL_COMPACT_OK;
@@ -162,10 +163,10 @@ static void test_array_number_errors(void) {
     expect_limit("[0,9223372036854775807]", 0, 0, 22, OL_COMPACT_VALUE_TOO_LARGE);
 }
 
-static void test_array_indices_after_nested_value(void) {
+static void test_array_indices_after_nested_value(uint32_t flags) {
     const char json[] = "[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,[17,18],19,[]]";
     uint32_t root, node;
-    uint64_t doc = parse(json, OL_COMPACT_SPAN_TAPE, &root);
+    uint64_t doc = parse(json, flags, &root);
     for (uint32_t i = 0; i <= 16u; i++) {
         int64_t value;
         assert(ol_compact_array_get(doc, root, i, &node) == OL_COMPACT_OK);
@@ -407,7 +408,8 @@ int main(void) {
     test_negative_zero_text_and_tape();
     test_array_integer_folding();
     test_array_number_errors();
-    test_array_indices_after_nested_value();
+    test_array_indices_after_nested_value(0);
+    test_array_indices_after_nested_value(OL_COMPACT_SPAN_TAPE);
     test_multiple_indexed_arrays();
     test_stats_abi_layout();
     test_span_tape();

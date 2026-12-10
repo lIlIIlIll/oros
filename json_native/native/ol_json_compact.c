@@ -868,6 +868,33 @@ invalid:
     yj_set_error(parser, OL_COMPACT_PARSE_ERROR, (int64_t)start); return 0;
 }
 
+/* Consume an initial run of compact integers while their nodes are contiguous.
+   Return 1 on ']', 0 to resume at the unproven value, or -1 on a storage error. */
+static int yj_parse_array_integer_prefix(YjParser *parser, YjTempArray *array) {
+    YjDocument *document = parser->document;
+    const uint8_t *source = document->source;
+    const uint8_t *end = source + document->source_length;
+    for (;;) {
+        uint64_t payload;
+        const uint8_t *delimiter = yj_scan_array_integer(source + parser->position, end, &payload);
+        if (delimiter == NULL) return 0;
+        parser->position = (uint64_t)(delimiter - source);
+        uint32_t node;
+        if (!yj_add_node(document, (YjValue){OL_COMPACT_INT, payload}, 0, &node)) {
+            yj_set_error(parser, OL_COMPACT_OUT_OF_MEMORY, (int64_t)parser->position);
+            return -1;
+        }
+        if (array->size == OL_ARRAY_MAX_ENTRIES) {
+            yj_set_error(parser, OL_COMPACT_DOCUMENT_TOO_LARGE, (int64_t)parser->position);
+            return -1;
+        }
+        array->size++;
+        parser->position++;
+        if (*delimiter == ']') return 1;
+        yj_skip_ws(parser);
+    }
+}
+
 static int yj_parse_array(YjParser *parser, int64_t depth, YjValue *out) {
     if (depth >= parser->max_depth) {
         yj_set_error(parser, OL_COMPACT_MAX_DEPTH, (int64_t)parser->position); return 0;
@@ -879,7 +906,11 @@ static int yj_parse_array(YjParser *parser, int64_t depth, YjValue *out) {
         parser->document->source[parser->position] == ']') {
         parser->position++;
     } else {
-        while (1) {
+        int prefix = 0;
+        if (!parser->document->track_spans && (parser->flags & OL_COMPACT_PRESERVE_NUMBERS) == 0)
+            prefix = yj_parse_array_integer_prefix(parser, &local);
+        if (prefix < 0) goto fail;
+        while (!prefix) {
             YjValue child;
             uint32_t node;
             if (!yj_parse_value(parser, depth + 1, &child) ||

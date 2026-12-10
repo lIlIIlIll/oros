@@ -3,10 +3,37 @@
 #ifndef OL_JSON_COMPACT_NUMBER_H
 #define OL_JSON_COMPACT_NUMBER_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 static inline uint64_t yj_skip_digits(const uint8_t *source, uint64_t length, uint64_t p) {
     while (p < length && (uint32_t)(source[p] - '0') <= 9u) p++;
+    return p;
+}
+
+/* Only consume a complete array element representable as a compact integer.
+   Nineteen decimal digits fit in uint64_t, so check the signed range once. */
+static inline const uint8_t *yj_scan_array_integer(const uint8_t *p, const uint8_t *end,
+                                                   uint64_t *payload) {
+    if (p == end) return NULL;
+    int negative = *p == '-';
+    p += negative;
+    if (p == end) return NULL;
+    uint32_t leading = (uint32_t)(*p++ - '0');
+    if (leading > 9u || (negative && leading == 0u)) return NULL;
+    uint64_t magnitude = leading;
+    if (leading != 0u) {
+        const uint8_t *limit = end - p < 18 ? end : p + 18;
+        while (p != limit) {
+            uint32_t digit = (uint32_t)(*p - '0');
+            if (digit > 9u) break;
+            magnitude = magnitude * 10u + digit;
+            p++;
+        }
+    }
+    if (p == end || (*p != ',' && *p != ']')) return NULL;
+    if (magnitude > (uint64_t)INT64_MAX + negative) return NULL;
+    *payload = negative ? UINT64_C(0) - magnitude : magnitude;
     return p;
 }
 
