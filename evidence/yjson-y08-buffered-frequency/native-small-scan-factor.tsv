@@ -1,0 +1,34 @@
+scope	value
+obligation	Y08-PERF; one isolated diagnostic, not a change to either formal failure
+source-commit	29368bf031e15db53a98c265fc44f2b3d5256fd4
+release-archive-sha256	3daa5350511363615e32e77e7c6897b3e2d232076a7e98e5e273fa5cced4c4ea
+parent-phase-diagnosis-sha256	c3b68f928788f42f209f2519f17c5521628ce88ae6dc1d45914f4222e5f9fc3d
+changed-input	mechanically reversed only the bounded integer scanner extraction in 9ab817feaba1e4ad21d473a016c86149c8d6e8bd against the frozen parser; retained all release stats and dependency objects
+small-fixture-sha256	066d93f1ad1eb0fb2a00e06cffd9b3a615dbb034bce5f0effdeaff9605af9a07
+unwrapped-default-split-elf-sha256	5007d41561d4a92bb1df5e4fa10720029c6289171bcae3a966e3cff0d0caa8d0
+unwrapped-default-restored-elf-sha256	0c45678bc8d316e74c7e06fb4b2eb91aefa760099daa66e5232fa9f2284b107d
+unwrapped-shifted-split-elf-sha256	6e9013669fd2af48c4c18284b201955aa7d855c913772ee7b0b6f1a7a09e0a82
+unwrapped-shifted-restored-elf-sha256	c4a854855d6b9d529b0a4942c472b91263074463bba4f5836aeb6bd7dbbc284f
+freeze-sha256	e63973c8195e3d49203fc194c224390bb9e30d8296086c0e56c82806fabd9a0b
+capsule-sha256	e6c537e33c5d8445e71f30deabe1fe71bfe7acc5277ad38e09690dbf56e4aedb
+executor-sha256	b276985b97c6c01e67e6833f51c67e157a1c4a80eb5c6179cbaa11c396d41f62
+plan-sha256	652994e04698d2d97a3a52e1292fc5f2cfb5ca06c86da59bc07d44a3db73a492
+elf-audit-sha256	36b725527681038e29d389f31ba1571a298ebca5356de67be3d7bfc1ad093c87
+approvals-sha256	b06aec20ea27605271bd1bb443ea6cba191be6d49425230eb51c33248d3b6870
+independent-launch-review	ScanFactorBoundaryReview approved design; ScanFactorReducerReview approved executor; both bind the exact final freeze
+sealed-result-sha256	081e07764d1642d3b999e3f9dfdcc3215a4ae5800eeb4f4cb65e1580a7061648
+sealed-result-bytes	665600
+independent-result-review	ScanMeasuredReview recomputed all 128 raw windows and matched the retained report byte-for-byte; ScanMeasuredElfReview confirmed source reversal, archive identity, and localized ELF changes; both accepted the diagnostic scope for the sealed result above
+analysis-sha256	db772bc5ce7a0b17ddcd0a3885576aa1c1c893c938d9aa07d78aa69c391bddcf
+stats-control	custom_stats.o is byte-identical in both Custom archives; no function from that object is linked into any measured ELF. This rules out direct execution of stats code, not the parser placement change caused by the earlier source split.
+binary-control	Clang 15.0.7 O2; split/default/unwrapped matches the formal candidate byte-for-byte. Parser entry matched within each layout (0x45f0 / 0x4610), .text outside parser and its tail NOPs identical, .rodata differences confined to its 33-entry dispatch table; .eh_frame and build ID differ. Same caller and index/getter PCs. Wrapping redirects only parse/free calls in the caller.
+method	128 windows: 16 counterbalanced blocks, four cells (two layouts crossed with unwrapped/wrapped), adjacent pairs with identical arm order within blocks. Each cell runs four times at each position, both arms first twice; each relative cell order occurs eight times. Dedicated host, CPU 36/NUMA 1, equal 40 ms thread CPU prime, 48 documents/window and 4096 indexed integers/document; no frequency, instruction or hardware counter claim.
+verification	57,505 differential status/offset or exact tape comparisons under matching flags/depth/limits; exact integer reducer checks for ties, 5% CV and 1 us probe boundaries; cold scan of all 128 windows from the sealed archive independently matched report values and guards
+metric	us/document; arm medians followed by median of paired split minus restored differences and full range; paired medians need not equal the difference of arm medians
+default-unwrapped-total	105.6798 -> 109.0357; +3.3622 [1.5725,7.3920]; 16/16 split slower; CV 0.5322% / 0.9982%
+default-wrapped	total +3.1231 [1.8920,3.9012]; parse +3.1014 [2.0045,3.7411], 16/16 slower; indexed -0.0062; free +0.0252
+shifted-unwrapped-total	107.7916 -> 113.9336; +6.1777 [4.2076,7.6518]; 16/16 split slower; CV 0.7003% / 0.3208%
+shifted-wrapped	total +5.6806 [2.8797,8.3951]; parse +5.8360 [4.1885,8.4761], 16/16 slower; indexed +0.0003; free +0.0095
+attribution	split-slower at both placements; wrapped-vs-unwrapped paired total contrast mismatch 0.2391 / 0.4971 us/document, below 1; no material median index or free contribution
+scope-limit	extraction changed parser code generation and contributed to the regression at both tested placements. This does not isolate a particular basic block, explain the entire upstream comparison, or measure a stats-only change. No product fix, threshold change, or third Y08 campaign.
+retention	plan, executor, capsule, ELF audit, offline checks, approvals, and sealed raw results retained outside the worktree; resolve by SHA-256

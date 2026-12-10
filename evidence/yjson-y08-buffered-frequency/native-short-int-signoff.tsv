@@ -1,0 +1,32 @@
+scope	value
+obligation	Y08-API / REGRESSION / PERF / FUZZ / MEMORY / CONSUMER; sign-off withheld
+source-commit	66a37cdf2d0bd4221d3e68bc2a0fa1935c7f308b
+source-tree	5dc838ea2706e4ead4b6e2eb4c097a075548a6fc
+source-bundle-sha256	e8327814461e0aea10f4267871a003d1ca9ea5de5cb894199f4d2479d282b03e
+sdk	Daily 1.3.0-alpha.20261126001016 cjnative, x86_64-unknown-linux-gnu; matched Clang 15.0.7 Native; default production link, no section sorting
+preparation-manifest-sha256	8bd5f54b34302402f50a1dddffeef5b0cddeed85b0c57173ac7cd7ec6f658a65
+release-archive-sha256	70869dcf332d7a8d6b2e00b8c89001d64a2ebaf7d02cbcce6ee21c02305ae7a0
+release-anchor-sha256	109c9823366c956545242e079a7fb1c6cd5139c478246060fcb9d22e42f62ca2
+gate-exits-sha256	c90602c58ad7117a77a35b9386e383d988f985e10fd39a327b0cb083753afb0d
+intake-receipt-sha256	dfd6d000a53e1b263557aeccc69093e44628717ddcea70d26c8ab90fad1d191c
+qualifications-sha256	d01378afd2cef778a84fa6764a7eabc2bd265db43721b4bc2297712f80250ead
+seven-correctness-receipt-sha256	301a342222d1aafd2327a7db64b70c95bcf9e071159c10706ea8ca9c9fc74f58
+workload-sha256	decc553a742604757fb48a8cbf534c91a234a192adab3627605c6775e4f68222
+native-candidate-sha256	af63dd815e9fbb8720e23c9c4f1cd4ae85c84bda93e01388a06dca3d3e6d59bb
+design-manifest	b685747637c2af5bb81f0ed9f33530805987ba595f443221f6bf7e0aa73f1e3d
+executable-manifest	81ea8e4ab6288828c9d4dcfc9ca8590c6f877749e9300a50ec17814aead09624
+control-archive	12b08d934ade469ae02e0580ca0987b15413ed88579ca23e1cd22b727d850695
+freeze-manifest	05642db6bd0cf43536816a0d18856d348b6b90b8ebed922bb796749ba36fd653
+launch-review-sha256	c81d58706bed4caf14c37cf11e5131aeca6a7c556b56d51f18be8af4b4ce2c6f
+source-review	Independent AGENTS section 2.5 manual admission; parser file 1621 to 1602 cloc 2.10 corroboration, private lexer 41; calibrated metrics not-run
+correctness	12 same-source preparation stages passed; Daily 95 rows; double packaging and relocated archive consumers; Native ASan/UBSan plus leak detection, 10000 semantic and 20000 libFuzzer cases; 4594 installed oracle cases and four installed receipt checks; 39 qualifications (36 same archive, three fixed tools); seven-library correctness; 100 offline control tests
+sealed-result-sha256	120c6a22136090e34da7111ae51c8d58b3c6ad7dad6007966009427c10b6daf8
+sealed-result-bytes	8724480
+preflight	8/8 passed; 128 windows, 64 observed; ratios 0.995268032263 to 1.001582898441
+formal	one complete 462-window cohort, all frequency-covered, worst conservative gap 1.547477 ms; 19 paired cases within, one ratio regression, two candidate-only cases; maximum CV 0.035022475086 (no noisy cases)
+native-small-custom-parse	97.699395833 -> 106.165458333 us/document; ratio 1.086654195021x; 10/11 pairs exceed 1.05x; CV 0.928333% / 1.246232%
+native-edges-custom-parse	178.099375000 -> 155.799687500 us/document; ratio 0.874790759372x
+outcome-review	ShortFormalOutcome independently recomputed 22 cases and eight preflights and verified same-source, qualification and seven-library receipts; ShortNativeOutcome independently recomputed 88 Native windows with guard and frequency coverage; both verified exact sealed archive and agree with terminal regression
+accepted-cohort	none; runner/transport exit 2; ratio failure terminates immediately; no retry
+allocation	not-run; requires an accepted cohort
+retention	Exact source bundle, approved execution capsule, release archive, gate logs and sealed raw result retained outside the worktree; resolve by SHA-256. Neither the sort A/B nor an earlier formal batch contributed samples.
