@@ -144,6 +144,20 @@ static void test_array_integer_folding(void) {
     }
 }
 
+static void test_array_prefix_materialized_fallback(void) {
+    const char expected[] = "[1,-0,1E+003,[\"x\"],2]";
+    char input[sizeof(expected)];
+    memcpy(input, expected, sizeof(input));
+    uint32_t root;
+    uint64_t doc = parse(input, OL_COMPACT_MATERIALIZE_SOURCE, &root);
+    memset(input, '!', sizeof(input));
+    uint8_t output[sizeof(expected) - 1];
+    uint64_t written;
+    assert(ol_compact_serialize(doc, output, sizeof(output), &written) == OL_COMPACT_OK);
+    assert(written == sizeof(output) && memcmp(output, expected, sizeof(output)) == 0);
+    ol_compact_free(doc);
+}
+
 static void test_array_number_errors(void) {
     const struct {
         const char *json;
@@ -407,6 +421,7 @@ static void test_span_source_limit(void) {
 int main(void) {
     test_negative_zero_text_and_tape();
     test_array_integer_folding();
+    test_array_prefix_materialized_fallback();
     test_array_number_errors();
     test_array_indices_after_nested_value(0);
     test_array_indices_after_nested_value(OL_COMPACT_SPAN_TAPE);
