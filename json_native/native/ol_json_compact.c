@@ -851,15 +851,10 @@ static int yj_parse_number(YjParser *parser, uint8_t leading, YjValue *out) {
         yj_set_error(parser, OL_COMPACT_DOCUMENT_TOO_LARGE, (int64_t)start); return 0;
     }
     parser->position = p;
-    if (fold && p == integer_end && p - digits <= 19u) {
-        uint64_t limit = negative ? (UINT64_C(1) << 63) : INT64_MAX;
-        /* Preserve the sign of JSON negative zero for floating-point reads. */
-        if (magnitude <= limit && !(negative && magnitude == 0)) {
-            /* int64_t has a two's-complement representation; no signed overflow for INT64_MIN. */
-            out->kind = OL_COMPACT_INT;
-            out->payload = negative ? UINT64_C(0) - magnitude : magnitude;
-            return 1;
-        }
+    if (fold && p == integer_end && p - digits <= 19u &&
+        yj_pack_integer(magnitude, negative, &out->payload)) {
+        out->kind = OL_COMPACT_INT;
+        return 1;
     }
     return yj_store_number_text(parser, start, (uint32_t)(p - start), out);
 invalid_at_p:

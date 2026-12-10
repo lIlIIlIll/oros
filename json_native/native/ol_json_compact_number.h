@@ -11,6 +11,25 @@ static inline uint64_t yj_skip_digits(const uint8_t *source, uint64_t length, ui
     return p;
 }
 
+/* Callers bound this loop so the combined digit count never exceeds 19. */
+static inline const uint8_t *yj_fold_digits(const uint8_t *p, const uint8_t *end,
+                                           uint64_t *magnitude) {
+    for (; p != end; p++) {
+        uint32_t digit = (uint32_t)(*p - '0');
+        if (digit > 9u) break;
+        *magnitude = *magnitude * 10u + digit;
+    }
+    return p;
+}
+
+static inline int yj_pack_integer(uint64_t magnitude, int negative, uint64_t *payload) {
+    /* Negative zero needs its original spelling; unsigned subtraction handles INT64_MIN. */
+    if (magnitude > (uint64_t)INT64_MAX + negative || (negative && magnitude == 0u))
+        return 0;
+    *payload = negative ? UINT64_C(0) - magnitude : magnitude;
+    return 1;
+}
+
 /* Only consume a complete array element representable as a compact integer.
    Nineteen decimal digits fit in uint64_t, so check the signed range once. */
 static inline const uint8_t *yj_scan_array_integer(const uint8_t *p, const uint8_t *end,
@@ -20,21 +39,14 @@ static inline const uint8_t *yj_scan_array_integer(const uint8_t *p, const uint8
     p += negative;
     if (p == end) return NULL;
     uint32_t leading = (uint32_t)(*p++ - '0');
-    if (leading > 9u || (negative && leading == 0u)) return NULL;
+    if (leading > 9u) return NULL;
     uint64_t magnitude = leading;
     if (leading != 0u) {
         const uint8_t *limit = end - p < 18 ? end : p + 18;
-        while (p != limit) {
-            uint32_t digit = (uint32_t)(*p - '0');
-            if (digit > 9u) break;
-            magnitude = magnitude * 10u + digit;
-            p++;
-        }
+        p = yj_fold_digits(p, limit, &magnitude);
     }
     if (p == end || (*p != ',' && *p != ']')) return NULL;
-    if (magnitude > (uint64_t)INT64_MAX + negative) return NULL;
-    *payload = negative ? UINT64_C(0) - magnitude : magnitude;
-    return p;
+    return yj_pack_integer(magnitude, negative, payload) ? p : NULL;
 }
 
 /* Two leading digits are already folded. Nineteen digits fit in uint64_t;
@@ -44,12 +56,8 @@ static inline uint64_t yj_scan_integer_tail(const uint8_t *source, uint64_t leng
     uint64_t p = first + 2u;
     if (fold) {
         uint64_t end = length - first < 19u ? length : first + 19u;
-        while (p < end) {
-            uint32_t digit = (uint32_t)(source[p] - '0');
-            if (digit > 9u) return p;
-            *magnitude = *magnitude * 10u + digit;
-            p++;
-        }
+        p = (uint64_t)(yj_fold_digits(source + p, source + end, magnitude) - source);
+        if (p < end) return p;
     }
     return yj_skip_digits(source, length, p);
 }
