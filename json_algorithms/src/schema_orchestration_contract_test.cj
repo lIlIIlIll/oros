@@ -207,6 +207,29 @@ class SchemaOrchestrationContractTest {
     }
 
     @TestCase
+    func unknownRequiredVocabularyIsRejectedAtResourceAdmission(): Unit {
+        let registry = JsonSchemaRegistry()
+        registry.register("urn:example:required",
+            "{\"$vocabulary\":{\"https://json-schema.org/draft/2020-12/vocab/core\":true," +
+            "\"urn:example:custom\":true}}")
+        registry.register("urn:example:optional",
+            "{\"$vocabulary\":{\"urn:example:custom\":false," +
+            "\"https://json-schema.org/draft/2020-12/vocab/core\":true," +
+            "\"https://json-schema.org/draft/2020-12/vocab/validation\":true}}")
+        let config = JsonSchemaConfig(resolver: Some<UriResolver>(registry))
+        for (text in ["{\"$schema\":\"urn:example:required\"}",
+            "{\"allOf\":[{\"$id\":\"urn:example:embedded#\",\"$schema\":\"urn:example:required\"}]}"]) {
+            let error = @AssertThrows[JsonException](JsonSchema.parse(text, config: config))
+            @Expect(error.code, "unsupported_schema_vocabulary")
+            @Expect(error.message.contains("urn:example:custom"), true)
+        }
+        let optional = JsonSchema.parse(
+            "{\"$schema\":\"urn:example:optional\",\"type\":\"integer\"}", config: config)
+        @Expect(optional.isValid(JsonNode.int64(7)), true)
+        @Expect(optional.isValid(JsonNode.string("7")), false)
+    }
+
+    @TestCase
     func coreDialectIgnoresValidationWithoutSkippingApplicators(): Unit {
         let registry = JsonSchemaRegistry()
         registry.register("urn:example:core-only",
@@ -246,6 +269,26 @@ class SchemaOrchestrationContractTest {
         let errors = cycle.validate(JsonNode.int64(7))
         @Expect(errors.size, 1)
         @Expect(errors[0].message.contains("cyclic $ref"), true)
+    }
+
+    @TestCase
+    func schemaReferenceDecodesFragmentBeforeChoosingAnchorOrPointer(): Unit {
+        for (fragment in ["#x", "#%78", "#%2F$defs%2Fa~1b"]) {
+            let schema = JsonSchema.parse(
+                "{\"$defs\":{\"a/b\":{\"$anchor\":\"x\",\"type\":\"integer\"}},\"$ref\":\"${fragment}\"}")
+            @Expect(schema.isValid(JsonNode.int64(7)), true)
+            let invalid = schema.validate(JsonNode.string("7"))
+            @Assert(invalid.size, 1)
+            @Expect(invalid[0].schemaPath.endsWith("/type"), true)
+        }
+        for (fragment in ["#%7", "#%ff", "#%2578"]) {
+            let schema = JsonSchema.parse(
+                "{\"$defs\":{\"a/b\":{\"$anchor\":\"x\",\"type\":\"integer\"}},\"$ref\":\"${fragment}\"}")
+            let invalid = schema.validate(JsonNode.int64(7))
+            @Assert(invalid.size, 1)
+            @Expect(invalid[0].schemaPath, "#/$ref")
+            @Expect(invalid[0].code, "schema_validation")
+        }
     }
 
     @TestCase
@@ -379,6 +422,42 @@ class SchemaOrchestrationContractTest {
             "\"$ref\":\"https://example.test/root#/$defs/t\"}}}")
         @Expect(schema.isValid(JsonNode.int64(7)), true)
         @Expect(schema.isValid(JsonNode.string("7")), false)
+    }
+
+    @TestCase
+    func encodedDynamicAnchorUsesTheOuterBinding(): Unit {
+        let registry = JsonSchemaRegistry()
+        registry.register("https://example.test/tree",
+            "{\"$id\":\"https://example.test/tree\",\"$dynamicAnchor\":\"node\",\"type\":\"object\"," +
+            "\"properties\":{\"children\":{\"items\":{\"$dynamicRef\":\"#%6Eode\"}}}}")
+        let schema = JsonSchema.parse(
+            "{\"$id\":\"https://example.test/strict\",\"$dynamicAnchor\":\"node\"," +
+            "\"$ref\":\"https://example.test/tree\",\"required\":[\"tag\"]}",
+            config: JsonSchemaConfig(resolver: Some<UriResolver>(registry)))
+        @Expect(schema.isValid(JsonNode.parse("{\"tag\":1,\"children\":[{\"tag\":2}]}")), true)
+        let invalid = schema.validate(JsonNode.parse("{\"tag\":1,\"children\":[{}]}"))
+        @Assert(invalid.size, 1)
+        @Expect(invalid[0].instancePath, "/children/0")
+        @Expect(invalid[0].message.contains("tag"), true)
+    }
+
+    @TestCase
+    func encodedDynamicAnchorReplaysOuterPropertyAndItemAnnotations(): Unit {
+        let registry = JsonSchemaRegistry()
+        registry.register("https://example.test/tree", """
+        {"$id":"https://example.test/tree",
+         "$defs":{"fallback":{"$dynamicAnchor":"node","properties":{"fallback":true},"prefixItems":[true]}},
+         "properties":{"children":{"items":{"$dynamicRef":"#%6Eode",
+                                            "unevaluatedProperties":false,"unevaluatedItems":false}}}}
+        """)
+        let schema = JsonSchema.parse("""
+        {"$id":"https://example.test/outer",
+         "$defs":{"override":{"$dynamicAnchor":"node","properties":{"tag":true},"prefixItems":[true,true]}},
+         "$ref":"https://example.test/tree"}
+        """, config: JsonSchemaConfig(resolver: Some<UriResolver>(registry)))
+        @Expect(schema.isValid(JsonNode.parse("{\"children\":[{\"tag\":1},[1,2]]}")), true)
+        @Expect(schema.isValid(JsonNode.parse("{\"children\":[{\"fallback\":1}]}")), false)
+        @Expect(schema.isValid(JsonNode.parse("{\"children\":[[1,2,3]]}")), false)
     }
 
     @TestCase

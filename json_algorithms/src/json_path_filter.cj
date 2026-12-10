@@ -265,11 +265,11 @@ private func evaluateJsonPathOperand(expression: String, current: JsonValueView,
     root: JsonValueView, work: JsonPathWork): ArrayList<JsonValueView> {
     let text = trimJsonPathWhitespace(expression)
     if (text.startsWith("@") || text.startsWith("$")) {
-        let base = if (text.startsWith("@")) { current } else { root }
+        let start = if (text.startsWith("@")) { current } else { root }
         let pathText = "$" + removeJsonPathQueryWhitespace(text[1..text.size])
         work.enterSubquery()
         try {
-            return JsonPath.parse(pathText, limits: work.limits).collectValuesWithWork(base, work)
+            return JsonPath.parse(pathText, limits: work.limits).collectValuesWithWork(start, root, work)
         } finally {
             work.leaveSubquery()
         }

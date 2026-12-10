@@ -223,11 +223,19 @@ private func schemaAuthority(authority: String, international: Bool): Bool {
     if (numeric && schemaIpv4(host)) { return true }
     if (international) { return schemaIdnaHostname(host, false) }
     for (byte in unsafe { host.rawData() }) {
-        if (!((byte >= b'A' && byte <= b'Z') || (byte >= b'a' && byte <= b'z') ||
-            (byte >= b'0' && byte <= b'9') || byte == b'-' || byte == b'.' || byte == b'_' || byte == b'~' ||
-            byte == b'%' || byte == b'!')) { return false }
+        // Percent triplets were checked by schemaUriPathEnd before splitting the authority.
+        if (!schemaRegisteredNameByte(byte)) { return false }
     }
     true
+}
+
+private func schemaRegisteredNameByte(byte: Byte): Bool {
+    if (schemaAsciiAlpha(byte) || (byte >= b'0' && byte <= b'9')) { return true }
+    match (byte) {
+        case b'-' | b'.' | b'_' | b'~' | b'%' => true
+        case b'!' | b'$' | b'&' | b'\'' | b'(' | b')' | b'*' | b'+' | b',' | b';' | b'=' => true
+        case _ => false
+    }
 }
 
 private func schemaUriTemplate(value: String): Bool {

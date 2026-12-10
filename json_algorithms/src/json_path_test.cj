@@ -52,6 +52,21 @@ class YJsonPathTest {
     }
 
     @TestCase
+    func nestedRelativeFiltersKeepTheOriginalDocumentRoot(): Unit {
+        let text = """
+        {"limit":5,"groups":[{"limit":100,"values":[1,10]},{"limit":0,"values":[4,5]}]}
+        """
+        let path = JsonPath.parse("$.groups[?count(@.values[?@ > $.limit]) > 0]")
+        let limits = JsonPathLimits(maxMatches: 1)
+        let matches = path.collect(JsonNode.parse(text), limits: limits)
+        @Assert(matches.size, 1)
+        @Expect(matches[0].normalizedPath, "$['groups'][0]")
+        let values = path.collectValues(YJson.parseDocument(text), limits: limits)
+        @Assert(values.size, 1)
+        @Expect(values[0].member("limit").getOrThrow().asInt64(), 100)
+    }
+
+    @TestCase
     func regexFunctionsUseTheConfiguredLinearWorkBudget(): Unit {
         let path = JsonPath.parse("$.store.book[?match(@.title, '^[AB]$')]")
         let error = @AssertThrows[JsonException](path.collectValues(store,

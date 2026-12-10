@@ -168,7 +168,7 @@ public class JsonPath {
      */
     public func matches(root: JsonValueView,
         limits!: JsonPathLimits = JsonPathLimits.defaults): JsonPathCursor {
-        cursorWithWork(root, JsonPathWork(limits))
+        JsonPathCursor(root, root, segments, JsonPathWork(limits))
     }
 
     /**
@@ -257,7 +257,7 @@ public class JsonPath {
 
     func collectWithWork(root: JsonValueView, work: JsonPathWork): ArrayList<JsonPathMatch> {
         let result = ArrayList<JsonPathMatch>()
-        let cursor = cursorWithWork(root, work)
+        let cursor = JsonPathCursor(root, root, segments, work)
         while (let Some(matched) <- cursor.next()) { result.add(matched) }
         result
     }
@@ -287,7 +287,7 @@ public class JsonPath {
      */
     public func collectValues(root: JsonValueView,
         limits!: JsonPathLimits = JsonPathLimits.defaults): ArrayList<JsonValueView> {
-        collectValuesWithWork(root, JsonPathWork(limits))
+        collectValuesWithWork(root, root, JsonPathWork(limits))
     }
 
     /**
@@ -318,9 +318,9 @@ public class JsonPath {
         collectValues(document.root(), limits: limits)
     }
 
-    func collectValuesWithWork(root: JsonValueView, work: JsonPathWork): ArrayList<JsonValueView> {
+    func collectValuesWithWork(start: JsonValueView, root: JsonValueView, work: JsonPathWork): ArrayList<JsonValueView> {
         let result = ArrayList<JsonValueView>()
-        let cursor = cursorWithWork(root, work)
+        let cursor = JsonPathCursor(start, root, segments, work)
         while (let Some(matched) <- cursor.next()) { result.add(matched.value) }
         result
     }
@@ -378,10 +378,6 @@ public class JsonPath {
     public func first(document: JsonDocument,
         limits!: JsonPathLimits = JsonPathLimits.defaults): Option<JsonPathMatch> {
         first(document.root(), limits: limits)
-    }
-
-    private func cursorWithWork(root: JsonValueView, work: JsonPathWork): JsonPathCursor {
-        JsonPathCursor(root, segments, work)
     }
 
     func isSingular(): Bool {
@@ -456,6 +452,7 @@ class JsonPathWork {
  * @tag jsonpath
  */
 public class JsonPathCursor <: Iterator<JsonPathMatch> {
+    private let start: JsonValueView
     private let root: JsonValueView
     private let segments: Array<JsonPathSegment>
     private let work: JsonPathWork
@@ -464,7 +461,8 @@ public class JsonPathCursor <: Iterator<JsonPathMatch> {
     private var rootPending: Bool = false
     private var finished: Bool = false
 
-    init(root: JsonValueView, segments: Array<JsonPathSegment>, work: JsonPathWork) {
+    init(start: JsonValueView, root: JsonValueView, segments: Array<JsonPathSegment>, work: JsonPathWork) {
+        this.start = start
         this.root = root
         this.segments = segments
         this.work = work
@@ -498,14 +496,14 @@ public class JsonPathCursor <: Iterator<JsonPathMatch> {
             if (segments.isEmpty()) {
                 rootPending = true
             } else {
-                frames.add(JsonPathEvaluationFrame(0, JsonPathMatch(root, "$"),
+                frames.add(JsonPathEvaluationFrame(0, JsonPathMatch(start, "$"),
                     segments, root, work))
             }
         }
         if (rootPending) {
             rootPending = false
             work.emit()
-            return Some(JsonPathMatch(root, "$"))
+            return Some(JsonPathMatch(start, "$"))
         }
         while (!frames.isEmpty()) {
             let last = frames.size - 1

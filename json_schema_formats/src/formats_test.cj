@@ -47,6 +47,18 @@ class InternationalSchemaFormatsTest {
     }
 
     @TestCase
+    func uriRegisteredNamesAcceptEverySubDelimiterAndValidEscapes(): Unit {
+        let host = "a!\u{24}&'()*+,;=b%2F"
+        @Expect(formatAccepts("uri", "foo://${host}:80/"), true)
+        @Expect(formatAccepts("uri-reference", "//${host}/path"), true)
+        @Expect(formatAccepts("uri", "foo://a+b/"), true)
+        @Expect(formatAccepts("uri", "foo://a%2G/"), false)
+        @Expect(formatAccepts("uri-reference", "//a%/path"), false)
+        @Expect(formatAccepts("uri", "foo://a[b]/"), false)
+        @Expect(formatAccepts("uri", "foo://a+b:not-a-port/"), false)
+    }
+
+    @TestCase
     func iriAllowsPrivateUseOnlyInTheQuery(): Unit {
         for (privateUse in ["\u{E000}", "\u{F0000}", "\u{100000}"]) {
             @Expect(formatAccepts("iri-reference", "a?q=b:c${privateUse}#片段"))

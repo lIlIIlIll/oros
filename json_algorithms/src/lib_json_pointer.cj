@@ -72,7 +72,7 @@ public class JsonPointer <: ToString {
         if (!fragment.startsWith("#")) {
             throw jsonPointerError("JSON Pointer URI fragment must start with '#'", fragment)
         }
-        let decoded = decodeJsonPointerFragment(fragment[1..fragment.size], fragment)
+        let decoded = decodeJsonUriFragment(fragment[1..fragment.size], fragment)
         JsonPointer(decoded, parseJsonPointerSegments(decoded))
     }
 
@@ -329,19 +329,20 @@ private func unescapeJsonPointerToken(token: String, pointer: String): String {
     builder.toString()
 }
 
-private func decodeJsonPointerFragment(encoded: String, original: String): String {
+func decodeJsonUriFragment(encoded: String, original: String): String {
+    if (!encoded.contains("%")) { return encoded }
     let result = ArrayList<Byte>()
     let bytes = unsafe { encoded.rawData() }
     var index: Int64 = 0
     while (index < bytes.size) {
         if (bytes[index] == b'%') {
             if (index + 2 >= bytes.size) {
-                throw jsonPointerError("Incomplete percent escape in JSON Pointer URI fragment", original)
+                throw jsonPointerError("Incomplete percent escape in URI fragment", original)
             }
             let high = jsonPointerHexValue(bytes[index + 1])
             let low = jsonPointerHexValue(bytes[index + 2])
             if (high < 0 || low < 0) {
-                throw jsonPointerError("Invalid percent escape in JSON Pointer URI fragment", original)
+                throw jsonPointerError("Invalid percent escape in URI fragment", original)
             }
             result.add(UInt8(high * 16 + low))
             index += 3
@@ -353,7 +354,7 @@ private func decodeJsonPointerFragment(encoded: String, original: String): Strin
     try {
         String.fromUtf8(result.toArray())
     } catch (_: Exception) {
-        throw jsonPointerError("JSON Pointer URI fragment is not valid UTF-8", original)
+        throw jsonPointerError("URI fragment is not valid UTF-8", original)
     }
 }
 

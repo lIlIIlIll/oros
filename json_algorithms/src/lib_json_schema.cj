@@ -21,7 +21,12 @@ private let JSON_SCHEMA_STANDARD_FORMATS: Array<String> = [
     "uri-template",
     "json-pointer", "relative-json-pointer",
     "regex"]
-private let FormatAssertionVocabulary = "https://json-schema.org/draft/2020-12/vocab/format-assertion"
+private let SchemaVocabularyBase = "https://json-schema.org/draft/2020-12/vocab/"
+private let FormatAssertionVocabulary = SchemaVocabularyBase + "format-assertion"
+private let ValidationVocabulary = SchemaVocabularyBase + "validation"
+private let OtherSupportedVocabularies: Array<String> = [
+    SchemaVocabularyBase + "core", SchemaVocabularyBase + "applicator", SchemaVocabularyBase + "unevaluated",
+    SchemaVocabularyBase + "meta-data", SchemaVocabularyBase + "format-annotation", SchemaVocabularyBase + "content"]
 
 /**
  * 一次 JSON Schema 不匹配的诊断，记录实例路径、模式路径、错误码和可读消息。
@@ -1224,7 +1229,7 @@ public class JsonSchemaValidator {
             }
             return
         }
-        let resolved = if (dynamic) { resolveDynamicRef(context, absolute) } else { resolveRef(context, absolute) }
+        let resolved = resolveReference(context, absolute, dynamic: dynamic)
         match (resolved) {
             case Some(target) =>
                 context.pushScope(target.baseUri, target.resource)
@@ -1855,8 +1860,7 @@ public class JsonSchemaValidator {
             if (let Some(value) <- objectSchema.get(keyword)) {
                 let base = context.baseUriStack[context.baseUriStack.size - 1]
                 let absolute = resolveJsonSchemaUri(base, value.asString())
-                let resolved = if (keyword == "$dynamicRef") { resolveDynamicRef(context, absolute) }
-                    else { resolveRef(context, absolute) }
+                let resolved = resolveReference(context, absolute, dynamic: keyword == "$dynamicRef")
                 if (let Some(target) <- resolved) {
                     collectReferenceAnnotations(context, target, instance, jsonPath, refStack, collect)
                 }
@@ -1903,13 +1907,28 @@ public class JsonSchemaValidator {
         }
     }
 
-    private func resolveRef(context: ValidationContext, absolute: String): Option<JsonSchemaResolvedRef> {
+    private func resolveReference(context: ValidationContext, absolute: String,
+        dynamic!: Bool): Option<JsonSchemaResolvedRef> {
         context.refResolutionCount++
         enforceWorkLimit(context.refResolutionCount, schema.config.limits.maxRefResolutions, "reference resolutions")
+        let (resourceUri, fragment) = if (let Some(index) <- absolute.indexOf("#")) {
+            let decoded = try { decodeJsonUriFragment(absolute[index + 1..absolute.size], absolute) }
+                catch (_: JsonException) { return None<JsonSchemaResolvedRef> }
+            (absolute[0..index], decoded)
+        } else {
+            (absolute, "")
+        }
+        let resolved = resolveStaticReference(context, resourceUri, fragment, absolute)
+        if (!dynamic || fragment.isEmpty() || fragment.startsWith("/")) { return resolved }
+        if (let Some(target) <- resolved && jsonSchemaNodeHasDynamicAnchor(target.value, fragment)) {
+            return Some(resolveDynamicAnchor(context, fragment) ?? target)
+        }
+        resolved
+    }
+
+    private func resolveStaticReference(context: ValidationContext, resourceUri: String, fragment: String,
+        absolute: String): Option<JsonSchemaResolvedRef> {
         let base = context.baseUriStack[context.baseUriStack.size - 1]
-        let hashIndex = absolute.indexOf("#")
-        let resourceUri = match (hashIndex) { case Some(index) => absolute[0..index]; case None => absolute }
-        let fragment = match (hashIndex) { case Some(index) => absolute[index..absolute.size]; case None => "#" }
         let currentBase = stripJsonSchemaFragment(base)
         if (resourceUri == currentBase || (resourceUri.isEmpty() && currentBase.isEmpty())) {
             let resource = context.resourceStack[context.resourceStack.size - 1]
@@ -1930,17 +1949,7 @@ public class JsonSchemaValidator {
         }
     }
 
-    private func resolveDynamicRef(context: ValidationContext, absolute: String): Option<JsonSchemaResolvedRef> {
-        let staticallyResolved = resolveRef(context, absolute)
-        if (!absolute.contains("#") || absolute.endsWith("#") || absolute.contains("#/")) {
-            return staticallyResolved
-        }
-        let anchor = absolute[absolute.lastIndexOf("#").getOrThrow() + 1..absolute.size]
-        match (staticallyResolved) {
-            case Some(target) =>
-                if (!jsonSchemaNodeHasDynamicAnchor(target.value, anchor)) { return staticallyResolved }
-            case None => return staticallyResolved
-        }
+    private func resolveDynamicAnchor(context: ValidationContext, anchor: String): Option<JsonSchemaResolvedRef> {
         let visited = HashSet<String>()
         for (index in 0..context.resourceStack.size) {
             let resource = context.resourceStack[index]
@@ -1952,7 +1961,7 @@ public class JsonSchemaValidator {
                 case None => ()
             }
         }
-        staticallyResolved
+        None<JsonSchemaResolvedRef>
     }
 
     // Assertion scope is a property of the resource being evaluated, not of the
@@ -2240,15 +2249,6 @@ public class JsonSchemaValidator {
     }
 }
 
-private func jsonSchemaUsesValidationVocabulary(metaSchema: JsonNode): Bool {
-    if (let meta: JsonObject <- metaSchema) {
-        if (let Some(vocabularies) <- meta.get("$vocabulary")) {
-            return vocabularies.asObject().contains("https://json-schema.org/draft/2020-12/vocab/validation")
-        }
-    }
-    true
-}
-
 // Draft 2020-12 §7.2.2: an incomplete registry cannot implement the
 // vocabulary. It must refuse `true`; `false` can proceed without assertion
 // (Core §8.1.2). With a complete registry the marker does not change behavior.
@@ -2305,9 +2305,7 @@ private class JsonSchemaDialectAdmission {
             let uri = stripJsonSchemaFragment(resolveJsonSchemaUri(base, name))
             if (uri == "https://json-schema.org/draft/2020-12/schema") { return (false, true) }
             if (let Some(found) <- resources.get(uri)) {
-                let meta = found.resource
-                let asserts = if (let objectMeta: JsonObject <- meta) { metaAsserts(objectMeta) } else { false }
-                return (asserts, jsonSchemaUsesValidationVocabulary(meta))
+                return metaPolicy(found.resource)
             }
             if (requireKnownDialect) {
                 throw JsonException("Unsupported JSON Schema dialect ${name}", code: "unsupported_schema_dialect")
@@ -2317,12 +2315,19 @@ private class JsonSchemaDialectAdmission {
         inherited
     }
 
-    private func metaAsserts(meta: JsonObject): Bool {
-        let declaration = match (meta.get("$vocabulary")) {
-            case Some(value: JsonObject) => value.get(FormatAssertionVocabulary)
-            case _ => None<JsonNode>
+    private func metaPolicy(meta: JsonNode): (Bool, Bool) {
+        if (let objectMeta: JsonObject <- meta) {
+            if (let Some(value) <- objectMeta.get("$vocabulary")) {
+                let vocabularies = value.asObject()
+                rejectUnknownRequiredVocabularies(vocabularies)
+                return (metaAsserts(vocabularies), vocabularies.contains(ValidationVocabulary))
+            }
         }
-        match (declaration) {
+        (false, true)
+    }
+
+    private func metaAsserts(vocabularies: JsonObject): Bool {
+        match (vocabularies.get(FormatAssertionVocabulary)) {
             case Some(marker) =>
                 let required = marker.asBool()
                 match (missing) {
@@ -2346,6 +2351,18 @@ private class JsonSchemaDialectAdmission {
                 throw JsonException("Format-assertion vocabulary does not recognize '${name}'",
                     code: "unsupported_schema_format")
             }
+        }
+    }
+}
+
+private func rejectUnknownRequiredVocabularies(vocabularies: JsonObject): Unit {
+    for (index in 0..vocabularies.size()) {
+        let name = vocabularies.nameAt(index)
+        if (name == FormatAssertionVocabulary || name == ValidationVocabulary ||
+            OtherSupportedVocabularies.contains(name)) { continue }
+        if (vocabularies.valueAt(index).asBool()) {
+            throw JsonException("Required JSON Schema vocabulary is unsupported: ${name}",
+                code: "unsupported_schema_vocabulary")
         }
     }
 }
@@ -2374,18 +2391,16 @@ private class JsonSchemaResolvedRef {
 
 private func resolveSchemaFragment(resource: JsonNode, base: String, fragment: String,
     displayPath: String): Option<JsonSchemaResolvedRef> {
-    if (fragment == "#" || fragment.isEmpty()) {
+    if (fragment.isEmpty()) {
         return Some(JsonSchemaResolvedRef(resource, displayPath, baseUri: base, resource: resource))
     }
-    if (fragment.startsWith("#/")) {
-        let pointer = try { JsonPointer.parseUriFragment(fragment) }
+    if (fragment.startsWith("/")) {
+        let pointer = try { JsonPointer.parse(fragment) }
             catch (_: JsonException) { return None }
         return resolveSchemaPointer(resource, base, pointer, displayPath)
     }
-    if (fragment.startsWith("#")) {
-        if (let Some(found) <- findJsonSchemaAnchor(resource, fragment[1..fragment.size], displayPath)) {
-            return Some(JsonSchemaResolvedRef(found.value, found.schemaPath, baseUri: base, resource: resource))
-        }
+    if (let Some(found) <- findJsonSchemaAnchor(resource, fragment, displayPath)) {
+        return Some(JsonSchemaResolvedRef(found.value, found.schemaPath, baseUri: base, resource: resource))
     }
     None
 }
