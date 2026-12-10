@@ -53,6 +53,8 @@
 
 **Y08 优化归档 `9125201d0978…` 已按 v3 独立签收。** 冻结源码 `61e1bf6289` 通过[同源交付](evidence/yjson-yyjson-replay-y08/release.tsv)、[39 条资格输入](evidence/yjson-yyjson-replay-y08/qualified-inputs.tsv)和 [v3 计时与分配门槛](evidence/yjson-y08-timing-v3/results/receipt.tsv)。[D-019 的第四批回退](evidence/yjson-y08-preregistered-timing/results/attempts.tsv)及历史[归档 `3ab24bc8…`](evidence/yjson-cursor-regression/native-dom-export.tsv)的签收仍按原证据保留。支持限 Linux x86_64 GNU、Cangjie Daily `1.3.0-alpha.20261126001016`。原生 JSON 制品与 `oros_linux` I/O provider 单独选择；IDN 仅在选择 `oros_json_schema_formats` 时需要 `libidn2`。
 
+**Native Custom 整数前缀优化归档 `e7f1b59f6821…` 已独立签收。** [正式回执](evidence/yjson-y08-buffered-frequency/native-int-prefix-formal.tsv)绑定源码 `1b2c836cabec` 的同源交付、39 条资格输入、缓冲频率协议计时及四项分配见证。支持范围仍限 Linux x86_64 GNU、Cangjie Daily `1.3.0-alpha.20261126001016`；不转授其他源码或历史归档。
+
 | 组合 | 已验证 |
 | --- | --- |
 | Pure `oros.json`／`Value` | [归档搬迁后的 `json-stream`](evidence/yjson-cursor-regression/native-dom-exported-replays.tsv#L3)验证深树、分片、预算、精确数字和短写行为；[收据接收复验](evidence/yjson-cursor-regression/receipt-native-dom.tsv)分别覆盖 Pure 与 Linux 文件后端 |

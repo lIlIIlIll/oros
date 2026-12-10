@@ -1,0 +1,45 @@
+scope	value
+obligations	Y08-API / Y08-REGRESSION / Y08-PERF / Y08-FUZZ / Y08-MEMORY / Y08-CONSUMER
+source-commit	1b2c836cabecf12e28544a52f5857a69842a1edb
+source-tree	6f789d3f74296efed9d649420305127f181bc799
+source-archive-sha256	6fbb0a20c5057fdecdfd6e1571cdd3f8ce9420264a781a3f01497354db5f77c0
+source-bundle-sha256	3f7ff65ba675af13edc3e885efbd97fa9915b4bd3bcbfdd30559f38e526e8e48
+sdk	Daily 1.3.0-alpha.20261126001016 cjnative, x86_64-unknown-linux-gnu; matched Clang 15.0.7 Native, default link
+release-archive-sha256	e7f1b59f68216f654032135e34bf9ae9f37235d5fdafdc93de7d67d46211eeba
+release-archive-bytes	66703360
+release-anchor-sha256	103f004c1af3ffb5840a72f74fda6aa60c1acdf178d44cf0ecf49625337c6457
+preparation-recipe-sha256	4e6ba6ebd05c4087617acddb528aedefde6c594683e5b6ddb096c0b9fa121510
+preparation-prefix-sha256	a1bc0abd910f59c93379b7a5a7a76aaa2d803eb13eb5c41e7d7456cef35b10ef
+stage-exits-sha256	c90602c58ad7117a77a35b9386e383d988f985e10fd39a327b0cb083753afb0d
+preparation	12 gates passed; original outer 3000 s deadline interrupted the managed benchmark build after nine gates passed; only the last three stages ran on continuation, using the same source and release archive. The interrupted prefix is retained; no samples or binaries were taken from it.
+correctness	Daily 184 scenarios and 95 matrix rows; two packaging runs with 131 matching artifacts; archive consumers; Native ASan/UBSan and leak detection, 10000 semantic differential and 20000 libFuzzer runs; installed 4594 oracle cases and four receipt assertions; seven-library correctness; 100 offline control tests
+intake-receipt-sha256	33260f04e3037d2ab5b29c7ad62dc855b3b2ac1f0d33b1614669811c5addd20c
+qualifications-sha256	656ab680c98631a89777f4fbf8bfb76f62ae18a54093a1476501a5c07dbe395c
+qualification-witnesses-sha256	bdc73452f26a64c5daa907116a3b4232d72167d51c6569684e6df0ab198967fd
+qualifications	39 passed: 36 bind the new release archive; three bind fixed tools
+seven-correctness-receipt-sha256	44088b431552323df5e9478ff6fe112652c533da7835a57e04dd2a45c6201c65
+workload-sha256	c34524c2cf4a7dea08152f51146d973bc251b2e380b1d3c4c6bc7076b20aa804
+native-candidate-sha256	38734ffc3724d9b16ae84c8006144bb71ebde6c3b8c025c56263f9d473ffb0aa
+native-link-inputs-sha256	bdc2ec4b59ef964c899b1bde7069c9b14e0bb73897632da089cdbd1e2ae8c599
+design-manifest	7570f1e8eb08056c1b4242f9fe38ad3089d8c5661458a9c79fe5af6a51e3253a
+executable-manifest	73b3d6deb7438ac2db96537eed19e8ada1a2564bc37f954cf12bf2e8d963eb39
+control-archive	0f54e36931eb739da42fd82e2352fc89cafd77304006c6a5d5eb2687838aabfd
+freeze-manifest	76a1f97597cddd599b598877c9dfa3a96e087526b107c091ca12537a7c236462
+launch-review-sha256	f88b645da415620e6b470a8b733784e7abd0ae3391df32747eddda5a5cd07360
+sealed-result-sha256	58c114b5d4a7d8fa49f2201421396f89450f5310c15e00d7a9d6410b8b72ef6e
+sealed-result-bytes	15831040
+preflight	8/8 pass, 128 windows, 64 observed; ratios 0.998628999193 to 1.007115745803
+preflight-summary-sha256	952a41af9e48fb93bd7fc0ecf11b45e730e5dd4700537189dda86e5a989c8fbd
+frequency-coverage	64/64 observed preflight windows and 924/924 formal windows; minimum two reads per window; maximum conservative gaps 1.595997 ms preflight, 1.549773 ms formal (3 ms limit)
+attempts-sha256	9ee4a49f76c8586b9cd846552fc76d3a2f2c17d3ae204721e35c65a57cfa1357
+attempt-01	462 windows, noisy only; maximum ratio 1.045604879450x; candidate edges/custom-parse CV 0.058414522730; whole-cohort retry permitted
+attempt-01-cases-sha256	3f11dc623675e7c3beb288457ac8947a734f16f3dfc16f02e8cfd150c8affa4f
+attempt-02	462 windows, pass; maximum ratio 1.047342169399x (small/DOM render); maximum CV 0.045761947455; stopped at first passing cohort
+attempt-02-cases-sha256	c1f38e979022f26b85398672a9924c4dee94ff1cdad67731736bef9eb8a9f96f
+native-small-custom-parse	97.483145833 -> 57.333645833 us/document; ratio 0.588139060791x; CV 0.993560% / 0.146345%
+native-edges-custom-parse	177.691145833 -> 89.935812500 us/document; ratio 0.506135587557x; CV 1.978877% / 4.576195%
+allocation	attempt 02: small and edges, alloc-memory and alloc-stream all match at 274432 bytes/document in both arms
+allocation-summary-sha256	7f3ca4d368e0933acefded2a386fbe4998876c754cf71798b6261d762acee1b7
+independent-outcome	PrefixFormalTimingOutcome independently recomputed all raw windows, ordered membership, exact median ratios, sample CVs, and coverage; PrefixFormalReleaseOutcome verified actual exits, release gates, 39 proofs, correct installed code and all four allocation witnesses. Both bind the exact sealed result above; ACCEPT for this source and archive only.
+primary-verdict	formal pass, accepted attempt 02; runner and transport exit 0; cold verification passed. No sample removal or mixing; no later batch run.
+retention	Exact source, release and timing archives, manifests, gate logs, review evidence and both complete timing cohorts are retained privately; resolve by SHA-256. Historical failure verdicts remain unchanged.
