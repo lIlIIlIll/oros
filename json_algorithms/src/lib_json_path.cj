@@ -121,7 +121,7 @@ public class JsonPath {
      * 解析 JSONPath；使用指定配置中的编译期过滤预算。
      *
      * @param expression 以 `$` 开头的 JSONPath 表达式。
-     * @param limits 编译时的过滤表达式字节数、逻辑运算符数与逻辑嵌套深度预算；运行时预算由查询方法单独接收。
+     * @param limits 编译时的过滤表达式字节数、逻辑运算符数与嵌套深度预算；运行时预算由查询方法单独接收。
      * @return 可复用的已解析路径。
      * @throws JsonException 表达式无效或超过编译预算，错误码为 `invalid_json_path`。
      * 子查询诊断的 `location.byteOffset` 仍以原表达式起点为 0，按 UTF-8 字节计。

@@ -75,12 +75,15 @@ class YJsonPathTest {
 
     @TestCase
     func runtimeSubqueryParseBudgetUsesOriginalExpressionByteOffset(): Unit {
-        let path = JsonPath.parse("$['é'][? match( @.name,  @.patterns[? @ == 'ok'] )]")
+        let path = JsonPath.parse("$['é'][? match( @.name,  value(@.patterns[? @ == 'ok']) )]")
         let root = JsonNode.parse("{\"é\":[{\"name\":\"ok\",\"patterns\":[\"ok\"]}]}")
-        let limits = JsonPathLimits(maxFilterExpressionBytes: 1)
+        let limits = JsonPathLimits(maxFilterExpressionBytes: 8)
         let error = @AssertThrows[JsonException](path.collectValues(root, limits: limits))
         @Expect(error.code, "invalid_json_path")
-        @Expect(error.location.getOrThrow().byteOffset, 39)
+        @Expect(error.location.getOrThrow().byteOffset, 45)
+        let matches = path.collectValues(root, limits: JsonPathLimits(maxFilterExpressionBytes: 9))
+        @Assert(matches.size, 1)
+        @Expect(matches[0].member("name").getOrThrow().asString(), "ok")
     }
 
     @TestCase
@@ -134,6 +137,52 @@ class YJsonPathTest {
         let error = @AssertThrows[JsonException](path.collectValues(store,
             limits: JsonPathLimits(maxRegexSteps: 1)))
         @Expect(error.code, "work_limit_exceeded")
+    }
+
+    @TestCase
+    func malformedRegexOperandsAreRejectedBeforeEvaluation(): Unit {
+        for ((expression, offset) in [
+            ("$[?match(@, @.)]", 14),
+            ("$['é'][? search(@.x, value(@.))]", 30),
+            ("$[?match(value(@.), 'x')]", 17),
+            ("$[?length(value(@.)) == 0]", 18)
+        ]) {
+            let error = @AssertThrows[JsonException](JsonPath.parse(expression))
+            @Expect(error.code, "invalid_json_path")
+            @Expect(error.location.getOrThrow().byteOffset, offset)
+        }
+    }
+
+    @TestCase
+    func regexArgumentsRequireValuesOrSingularQueries(): Unit {
+        for (expression in [
+            "$[?match(@.names[*], 'a')]",
+            "$[?search('a', @.patterns[*])]",
+            "$[?match(@,)]",
+            "$[?search(@, match(@, 'a'))]"
+        ]) {
+            @Expect(@AssertThrows[JsonException](JsonPath.parse(expression)).code, "invalid_json_path")
+        }
+        let root = JsonNode.parse("""
+        [{"names":["alpha"],"patterns":["^a"],"id":1},{"names":["alpha","alpha"],"patterns":["^a"],"id":2}]
+        """)
+        let matches = JsonPath.parse("$[?search(value(@.names[*]), value(@.patterns[*]))].id").collectValues(root)
+        @Assert(matches.size, 1)
+        @Expect(matches[0].asInt64(), 1)
+        @Expect(JsonPath.parse("$[?match('a', '[')]").collectValues(root).isEmpty(), true)
+        @Expect(JsonPath.parse("$[?match('a', 1)]").collectValues(root).isEmpty(), true)
+    }
+
+    @TestCase
+    func recursiveFunctionArgumentsUseFilterDepthBudget(): Unit {
+        let expression = "$[?length(value(@.names[*])) == 1].id"
+        let rejected = @AssertThrows[JsonException](JsonPath.parse(expression, limits: JsonPathLimits(maxFilterDepth: 1)))
+        @Expect(rejected.code, "invalid_json_path")
+        let path = JsonPath.parse(expression, limits: JsonPathLimits(maxFilterDepth: 2))
+        let root = JsonNode.parse("[{\"names\":[\"a\"],\"id\":7},{\"names\":[\"ab\"],\"id\":8}]")
+        let matches = path.collectValues(root)
+        @Assert(matches.size, 1)
+        @Expect(matches[0].asInt64(), 7)
     }
 
     @TestCase

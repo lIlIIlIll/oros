@@ -81,8 +81,8 @@ func validateJsonPathFilterSyntax(expression: JsonPathSourceSpan, budget: JsonPa
     for (op in ["==", "!=", "<=", ">=", "<", ">"]) {
         match (findJsonPathTopLevelOperator(text, op)) {
             case Some(index) =>
-                validateJsonPathComparable(span.slice(0, index), budget)
-                validateJsonPathComparable(span.slice(index + op.size, text.size), budget)
+                validateJsonPathValue(span.slice(0, index), budget)
+                validateJsonPathValue(span.slice(index + op.size, text.size), budget)
                 budget.exitDepth()
                 return
             case None => ()
@@ -108,28 +108,35 @@ private func validateJsonPathLogicalAtom(input: JsonPathSourceSpan, budget: Json
     throw input.error("Filter literals and value-returning functions must be compared")
 }
 
-private func validateJsonPathComparable(input: JsonPathSourceSpan, budget: JsonPathFilterBudget): Unit {
+private func validateJsonPathValue(input: JsonPathSourceSpan, budget: JsonPathFilterBudget,
+    functionArgument!: Bool = false): Unit {
     let operand = input.trimmed()
     let value = operand.text
     if (isJsonPathSubquery(value)) {
         if (!parseJsonPathSubquery(operand, budget).isSingular()) {
-            throw operand.error("Comparison queries must be singular")
+            throw operand.error("A query used as a value must be singular")
         }
         return
     }
     for (name in ["length", "count", "value"]) {
         if (value.startsWith(name + "(")) {
-            validateJsonPathFunctionCall(operand, false, budget)
+            // Count recursion through function arguments without charging a leaf operand.
+            if (functionArgument) { budget.enterDepth(operand) }
+            try {
+                validateJsonPathFunctionCall(operand, false, budget)
+            } finally {
+                if (functionArgument) { budget.exitDepth() }
+            }
             return
         }
     }
     if (value.startsWith("match(") || value.startsWith("search(")) {
-        throw operand.error("Logical function results cannot be compared")
+        throw operand.error("Logical function results cannot be used as values")
     }
     try {
         let _ = parseJsonPathFilterLiteral(operand)
     } catch (_: JsonException) {
-        throw operand.error("Invalid comparison literal '${value}'")
+        throw operand.error("Invalid filter literal '${value}'")
     }
 }
 
@@ -147,9 +154,6 @@ private func validateJsonPathFunctionCall(input: JsonPathSourceSpan, logical: Bo
     if (logical != (name == "match" || name == "search")) {
         throw input.error("Function ${name} has the wrong result type here")
     }
-    for (argument in args) {
-        if (argument.text.startsWith("'")) { requireCompleteJsonPathLiteral(argument) }
-    }
     if (name == "count" || name == "value") {
         let argument = args[0]
         if (!isJsonPathSubquery(argument.text)) {
@@ -158,20 +162,10 @@ private func validateJsonPathFunctionCall(input: JsonPathSourceSpan, logical: Bo
         // F2: function arguments carrying queries must be syntactically
         // valid at parse time as well.
         parseJsonPathSubquery(argument, budget)
+        return
     }
-    if (name == "length") {
-        let argument = args[0]
-        if (isJsonPathSubquery(argument.text)) {
-            if (!parseJsonPathSubquery(argument, budget).isSingular()) {
-                throw argument.error("length() query arguments must be singular")
-            }
-        }
-    }
-    if (name == "match" || name == "search") {
-        let argument = args[0]
-        if (isJsonPathSubquery(argument.text)) {
-            parseJsonPathSubquery(argument, budget)
-        }
+    for (argument in args) {
+        validateJsonPathValue(argument, budget, functionArgument: true)
     }
 }
 

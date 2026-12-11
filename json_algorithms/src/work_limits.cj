@@ -102,7 +102,7 @@ public class JsonPathLimits {
      * @param maxDepth 遍历候选节点允许达到的深度。 默认值见签名；`0` 表示不限制。
      * @param maxFilterExpressionBytes 编译单个过滤表达式允许的 UTF-8 字节数。 默认值见签名；`0` 表示不限制。
      * @param maxFilterOperators 编译单个过滤表达式允许的逻辑运算符数量。 默认值见签名；`0` 表示不限制。
-     * @param maxFilterDepth 编译单个过滤表达式允许的逻辑嵌套深度。 默认值见签名；`0` 表示不限制。
+     * @param maxFilterDepth 编译单个过滤表达式允许的逻辑与函数参数嵌套深度。默认值见签名；`0` 表示不限制。
      * @param maxFilterOperations 单次执行允许实际求值的逻辑运算次数。 默认值见签名；`0` 表示不限制。
      * @throws IllegalArgumentException 任一预算为负数。
      *
