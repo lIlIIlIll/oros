@@ -25,229 +25,224 @@ class JsonPathFilterBudget {
         maxDepth = limits.maxFilterDepth
     }
 
-    func enterExpression(text: String, source: String, position: Int64): Unit {
-        if (maxBytes > 0 && text.size > maxBytes) {
-            throw jsonPathError(
-                "JSONPath filter expression exceeds the ${maxBytes}-byte parse budget (got ${text.size})",
-                source, expressionOffset: position)
+    func enterExpression(input: JsonPathSourceSpan): Unit {
+        let size = input.text.size
+        if (maxBytes > 0 && size > maxBytes) {
+            throw input.error("JSONPath filter expression exceeds the ${maxBytes}-byte parse budget (got ${size})")
         }
     }
 
-    func enterDepth(source: String, position: Int64): Unit {
+    func enterDepth(input: JsonPathSourceSpan): Unit {
         depth++
         if (maxDepth > 0 && depth > maxDepth) {
-            throw jsonPathError(
-                "JSONPath filter expression exceeds the ${maxDepth}-level parse depth budget",
-                source, expressionOffset: position)
+            throw input.error("JSONPath filter expression exceeds the ${maxDepth}-level parse depth budget")
         }
     }
 
     func exitDepth(): Unit { depth-- }
 
-    func consumeOperator(source: String, position: Int64): Unit {
+    func consumeOperator(input: JsonPathSourceSpan): Unit {
         operators++
         if (maxOperators > 0 && operators > maxOperators) {
-            throw jsonPathError(
-                "JSONPath filter expression exceeds the ${maxOperators}-operator parse budget",
-                source, expressionOffset: position)
+            throw input.error("JSONPath filter expression exceeds the ${maxOperators}-operator parse budget")
         }
     }
 }
 
-func validateJsonPathFilterSyntax(expression: String, source: String,
-    position: Int64, budget: JsonPathFilterBudget): Unit {
-    budget.enterExpression(expression, source, position)
-    budget.enterDepth(source, position)
-    let text = stripJsonPathParentheses(trimJsonPathWhitespace(expression))
+func validateJsonPathFilterSyntax(expression: JsonPathSourceSpan, budget: JsonPathFilterBudget): Unit {
+    budget.enterExpression(expression)
+    budget.enterDepth(expression)
+    let span = stripJsonPathParentheses(expression)
+    let text = span.text
     match (findJsonPathTopLevelOperator(text, "||")) {
         case Some(index) =>
-            budget.consumeOperator(source, position)
-            validateJsonPathLogicalOperand(text[0..index], source, position, budget)
-            validateJsonPathLogicalOperand(text[index + 2..text.size], source, position + index + 2, budget)
+            budget.consumeOperator(expression)
+            validateJsonPathFilterSyntax(span.slice(0, index), budget)
+            validateJsonPathFilterSyntax(span.slice(index + 2, text.size), budget)
             budget.exitDepth()
             return
         case None => ()
     }
     match (findJsonPathTopLevelOperator(text, "&&")) {
         case Some(index) =>
-            budget.consumeOperator(source, position)
-            validateJsonPathLogicalOperand(text[0..index], source, position, budget)
-            validateJsonPathLogicalOperand(text[index + 2..text.size], source, position + index + 2, budget)
+            budget.consumeOperator(expression)
+            validateJsonPathFilterSyntax(span.slice(0, index), budget)
+            validateJsonPathFilterSyntax(span.slice(index + 2, text.size), budget)
             budget.exitDepth()
             return
         case None => ()
     }
     if (text.startsWith("!")) {
-        budget.consumeOperator(source, position)
-        validateJsonPathLogicalOperand(text[1..text.size], source, position + 1, budget)
+        budget.consumeOperator(expression)
+        validateJsonPathFilterSyntax(span.slice(1, text.size), budget)
         budget.exitDepth()
         return
     }
     for (op in ["==", "!=", "<=", ">=", "<", ">"]) {
         match (findJsonPathTopLevelOperator(text, op)) {
             case Some(index) =>
-                validateJsonPathComparable(text[0..index], source, position, budget)
-                validateJsonPathComparable(text[index + op.size..text.size], source, position + index + op.size, budget)
+                validateJsonPathComparable(span.slice(0, index), budget)
+                validateJsonPathComparable(span.slice(index + op.size, text.size), budget)
                 budget.exitDepth()
                 return
             case None => ()
         }
     }
-    validateJsonPathLogicalAtom(text, source, position, budget)
+    validateJsonPathLogicalAtom(span, budget)
     budget.exitDepth()
 }
 
-private func validateJsonPathLogicalOperand(expression: String, source: String,
-    position: Int64, budget: JsonPathFilterBudget): Unit {
-    validateJsonPathFilterSyntax(expression, source, position, budget)
-}
-
-private func validateJsonPathLogicalAtom(text: String, source: String,
-    position: Int64, budget: JsonPathFilterBudget): Unit {
-    let value = trimJsonPathWhitespace(text)
-    if (value.startsWith("@") || value.startsWith("$")) {
+private func validateJsonPathLogicalAtom(input: JsonPathSourceSpan, budget: JsonPathFilterBudget): Unit {
+    let value = input.text
+    if (isJsonPathSubquery(value)) {
         // F2: a logical atom is an existence test over a query; the query
         // itself must be syntactically valid at parse time, not only when
         // execution happens to evaluate it.
-        parseJsonPathSubquery(value, budget)
+        parseJsonPathSubquery(input, budget)
         return
     }
     if (value.startsWith("match(") || value.startsWith("search(")) {
-        validateJsonPathFunctionCall(value, source, position, true, budget)
+        validateJsonPathFunctionCall(input, true, budget)
         return
     }
-    throw jsonPathError("Filter literals and value-returning functions must be compared", source,
-        expressionOffset: position)
+    throw input.error("Filter literals and value-returning functions must be compared")
 }
 
-private func validateJsonPathComparable(text: String, source: String,
-    position: Int64, budget: JsonPathFilterBudget): Unit {
-    let value = trimJsonPathWhitespace(text)
-    if (value.startsWith("@") || value.startsWith("$")) {
-        if (!parseJsonPathSubquery(value, budget).isSingular()) {
-            throw jsonPathError("Comparison queries must be singular", source, expressionOffset: position)
+private func validateJsonPathComparable(input: JsonPathSourceSpan, budget: JsonPathFilterBudget): Unit {
+    let operand = input.trimmed()
+    let value = operand.text
+    if (isJsonPathSubquery(value)) {
+        if (!parseJsonPathSubquery(operand, budget).isSingular()) {
+            throw operand.error("Comparison queries must be singular")
         }
         return
     }
     for (name in ["length", "count", "value"]) {
         if (value.startsWith(name + "(")) {
-            validateJsonPathFunctionCall(value, source, position, false, budget)
+            validateJsonPathFunctionCall(operand, false, budget)
             return
         }
     }
     if (value.startsWith("match(") || value.startsWith("search(")) {
-        throw jsonPathError("Logical function results cannot be compared", source, expressionOffset: position)
+        throw operand.error("Logical function results cannot be compared")
     }
     try {
-        let _ = parseJsonPathFilterLiteral(value)
+        let _ = parseJsonPathFilterLiteral(operand)
     } catch (_: JsonException) {
-        throw jsonPathError("Invalid comparison literal '${value}'", source, expressionOffset: position)
+        throw operand.error("Invalid comparison literal '${value}'")
     }
 }
 
-private func validateJsonPathFunctionCall(text: String, source: String,
-    position: Int64, logical: Bool, budget: JsonPathFilterBudget): Unit {
-    let open = text.indexOf("(").getOrThrow({ => jsonPathError("Invalid function", source,
-        expressionOffset: position) })
-    if (!text.endsWith(")")) { throw jsonPathError("Unterminated function", source, expressionOffset: position) }
+private func validateJsonPathFunctionCall(input: JsonPathSourceSpan, logical: Bool,
+    budget: JsonPathFilterBudget): Unit {
+    let text = input.text
+    let open = text.indexOf("(").getOrThrow({ => input.error("Invalid function") })
+    if (!text.endsWith(")")) { throw input.error("Unterminated function") }
     let name = text[0..open]
-    let args = splitJsonPathArguments(text[open + 1..text.size - 1])
+    let args = splitJsonPathArguments(input.slice(open + 1, text.size - 1))
     let expected = if (name == "match" || name == "search") { 2 } else { 1 }
-    if (args.size != expected || (args.size == 1 && args[0].isEmpty())) {
-        throw jsonPathError("${name}() expects ${expected} argument(s)", source, expressionOffset: position)
+    if (args.size != expected || (args.size == 1 && args[0].text.isEmpty())) {
+        throw input.error("${name}() expects ${expected} argument(s)")
     }
     if (logical != (name == "match" || name == "search")) {
-        throw jsonPathError("Function ${name} has the wrong result type here", source, expressionOffset: position)
+        throw input.error("Function ${name} has the wrong result type here")
     }
     for (argument in args) {
-        if (argument.startsWith("'")) { requireCompleteJsonPathLiteral(argument, source, position) }
+        if (argument.text.startsWith("'")) { requireCompleteJsonPathLiteral(argument) }
     }
     if (name == "count" || name == "value") {
-        let argument = trimJsonPathWhitespace(args[0])
-        if (!(argument.startsWith("@") || argument.startsWith("$"))) {
-            throw jsonPathError("${name}() requires a query argument", source, expressionOffset: position)
+        let argument = args[0]
+        if (!isJsonPathSubquery(argument.text)) {
+            throw argument.error("${name}() requires a query argument")
         }
         // F2: function arguments carrying queries must be syntactically
         // valid at parse time as well.
         parseJsonPathSubquery(argument, budget)
     }
     if (name == "length") {
-        let argument = trimJsonPathWhitespace(args[0])
-        if ((argument.startsWith("@") || argument.startsWith("$"))) {
+        let argument = args[0]
+        if (isJsonPathSubquery(argument.text)) {
             if (!parseJsonPathSubquery(argument, budget).isSingular()) {
-                throw jsonPathError("length() query arguments must be singular", source, expressionOffset: position)
+                throw argument.error("length() query arguments must be singular")
             }
         }
     }
     if (name == "match" || name == "search") {
-        let argument = trimJsonPathWhitespace(args[0])
-        if (argument.startsWith("@") || argument.startsWith("$")) {
+        let argument = args[0]
+        if (isJsonPathSubquery(argument.text)) {
             parseJsonPathSubquery(argument, budget)
         }
     }
 }
 
-private func parseJsonPathSubquery(text: String, budget: JsonPathFilterBudget): JsonPath {
-    JsonPathParser(text, budget).parse(allowRelativeRoot: true)
+private func isJsonPathSubquery(text: String): Bool {
+    text.startsWith("@") || text.startsWith("$")
 }
 
-private func requireCompleteJsonPathLiteral(text: String, source: String, position: Int64): Unit {
-    if (let Some(end) <- jsonPathQuotedEnd(text, 0) && end == text.size) { return }
-    throw jsonPathError("Expected one complete quoted filter literal", source, expressionOffset: position)
+private func parseJsonPathSubquery(input: JsonPathSourceSpan, budget: JsonPathFilterBudget): JsonPath {
+    JsonPathParser(input, budget).parse(allowRelativeRoot: true)
 }
 
-private func parseJsonPathFilterLiteral(text: String): JsonNode {
+private func requireCompleteJsonPathLiteral(input: JsonPathSourceSpan): Unit {
+    if (let Some(end) <- jsonPathQuotedEnd(input.text, 0) && end == input.text.size) { return }
+    throw input.error("Expected one complete quoted filter literal")
+}
+
+private func parseJsonPathFilterLiteral(input: JsonPathSourceSpan): JsonNode {
+    let text = input.text
     if (text.startsWith("'")) {
-        requireCompleteJsonPathLiteral(text, text, 0)
+        requireCompleteJsonPathLiteral(input)
         return JsonNode.string(decodeJsonPathQuoted(text))
     }
     JsonNode.parse(text, config: JsonReadOptions())
 }
 
-func evaluateJsonPathFilter(expression: String, current: JsonValueView, root: JsonValueView,
+func evaluateJsonPathFilter(expression: JsonPathSourceSpan, current: JsonValueView, root: JsonValueView,
     work: JsonPathWork): Bool {
     // F1: every logical unit of work (operator, comparison, or atom) is
     // accounted against the run-time operation budget, independent of the
     // per-candidate-node filter step counter.
     work.filterOperation()
-    let text = stripJsonPathParentheses(trimJsonPathWhitespace(expression))
+    let span = stripJsonPathParentheses(expression)
+    let text = span.text
     match (findJsonPathTopLevelOperator(text, "||")) {
-        case Some(index) => return evaluateJsonPathFilter(text[0..index], current, root, work) ||
-            evaluateJsonPathFilter(text[index + 2..text.size], current, root, work)
+        case Some(index) => return evaluateJsonPathFilter(span.slice(0, index), current, root, work) ||
+            evaluateJsonPathFilter(span.slice(index + 2, text.size), current, root, work)
         case None => ()
     }
     match (findJsonPathTopLevelOperator(text, "&&")) {
-        case Some(index) => return evaluateJsonPathFilter(text[0..index], current, root, work) &&
-            evaluateJsonPathFilter(text[index + 2..text.size], current, root, work)
+        case Some(index) => return evaluateJsonPathFilter(span.slice(0, index), current, root, work) &&
+            evaluateJsonPathFilter(span.slice(index + 2, text.size), current, root, work)
         case None => ()
     }
     if (text.startsWith("!")) {
-        return !evaluateJsonPathFilter(text[1..text.size], current, root, work)
+        return !evaluateJsonPathFilter(span.slice(1, text.size), current, root, work)
     }
     for (op in ["==", "!=", "<=", ">=", "<", ">"]) {
         match (findJsonPathTopLevelOperator(text, op)) {
             case Some(index) =>
-                let left = evaluateJsonPathOperand(text[0..index], current, root, work)
-                let right = evaluateJsonPathOperand(text[index + op.size..text.size], current, root, work)
+                let left = evaluateJsonPathOperand(span.slice(0, index), current, root, work)
+                let right = evaluateJsonPathOperand(span.slice(index + op.size, text.size), current, root, work)
                 return compareJsonPathOperands(left, right, op, work)
             case None => ()
         }
     }
-    let value = evaluateJsonPathOperand(text, current, root, work)
+    let value = evaluateJsonPathOperand(span, current, root, work)
     if (text.startsWith("match(") || text.startsWith("search(")) {
         return value.size == 1 && value[0].asBool()
     }
     !value.isEmpty()
 }
 
-private func evaluateJsonPathOperand(expression: String, current: JsonValueView,
+private func evaluateJsonPathOperand(expression: JsonPathSourceSpan, current: JsonValueView,
     root: JsonValueView, work: JsonPathWork): ArrayList<JsonValueView> {
-    let text = trimJsonPathWhitespace(expression)
-    if (text.startsWith("@") || text.startsWith("$")) {
+    let span = expression.trimmed()
+    let text = span.text
+    if (isJsonPathSubquery(text)) {
         let start = if (text.startsWith("@")) { current } else { root }
         work.enterSubquery()
         try {
-            return parseJsonPathSubquery(text, JsonPathFilterBudget(work.limits)).collectValuesWithWork(start, root, work)
+            return parseJsonPathSubquery(span, JsonPathFilterBudget(work.limits)).collectValuesWithWork(start, root, work)
         } finally {
             work.leaveSubquery()
         }
@@ -255,25 +250,25 @@ private func evaluateJsonPathOperand(expression: String, current: JsonValueView,
     for (functionName in ["length", "count", "value", "match", "search"]) {
         if (text.startsWith(functionName + "(") && text.endsWith(")")) {
             return evaluateJsonPathFunction(functionName,
-                text[functionName.size + 1..text.size - 1], current, root, work)
+                span.slice(functionName.size + 1, text.size - 1), current, root, work)
         }
     }
     let result = ArrayList<JsonValueView>()
     try {
-        result.add(parseJsonPathFilterLiteral(text))
+        result.add(parseJsonPathFilterLiteral(span))
     } catch (_: JsonException) {
-        throw jsonPathError("Invalid filter operand '${text}'", expression)
+        throw span.error("Invalid filter operand '${text}'")
     }
     result
 }
 
-private func evaluateJsonPathFunction(name: String, arguments: String,
+private func evaluateJsonPathFunction(name: String, arguments: JsonPathSourceSpan,
     current: JsonValueView, root: JsonValueView, work: JsonPathWork): ArrayList<JsonValueView> {
     let result = ArrayList<JsonValueView>()
     let args = splitJsonPathArguments(arguments)
     match (name) {
         case "length" =>
-            if (args.size != 1) { throw jsonPathError("length() expects one argument", arguments) }
+            if (args.size != 1) { throw arguments.error("length() expects one argument") }
             let values = evaluateJsonPathOperand(args[0], current, root, work)
             if (values.size == 1) {
                 match (values[0].kind()) {
@@ -283,14 +278,14 @@ private func evaluateJsonPathFunction(name: String, arguments: String,
                 }
             }
         case "count" =>
-            if (args.size != 1) { throw jsonPathError("count() expects one argument", arguments) }
+            if (args.size != 1) { throw arguments.error("count() expects one argument") }
             result.add(JsonNode.int64(evaluateJsonPathOperand(args[0], current, root, work).size))
         case "value" =>
-            if (args.size != 1) { throw jsonPathError("value() expects one argument", arguments) }
+            if (args.size != 1) { throw arguments.error("value() expects one argument") }
             let values = evaluateJsonPathOperand(args[0], current, root, work)
             if (values.size == 1) { result.add(values[0]) }
         case "match" | "search" =>
-            if (args.size != 2) { throw jsonPathError("${name}() expects two arguments", arguments) }
+            if (args.size != 2) { throw arguments.error("${name}() expects two arguments") }
             let values = evaluateJsonPathOperand(args[0], current, root, work)
             let patterns = evaluateJsonPathOperand(args[1], current, root, work)
             var matched = false
@@ -381,10 +376,12 @@ private func findJsonPathTopLevelOperator(text: String, op: String): Option<Int6
     None<Int64>
 }
 
-private func stripJsonPathParentheses(text: String): String {
-    var result = text
-    while (result.size >= 2 && result.startsWith("(") && result.endsWith(")") &&
-        jsonPathParenthesesEncloseWhole(result)) { result = trimJsonPathWhitespace(result[1..result.size - 1]) }
+private func stripJsonPathParentheses(input: JsonPathSourceSpan): JsonPathSourceSpan {
+    var result = input.trimmed()
+    while (result.text.size >= 2 && result.text.startsWith("(") && result.text.endsWith(")") &&
+        jsonPathParenthesesEncloseWhole(result.text)) {
+        result = result.slice(1, result.text.size - 1).trimmed()
+    }
     result
 }
 
@@ -402,8 +399,10 @@ private func jsonPathParenthesesEncloseWhole(text: String): Bool {
     depth == 0
 }
 
-private func splitJsonPathArguments(text: String): ArrayList<String> {
-    let result = ArrayList<String>(); var depth: Int64 = 0; var quoteByte: Byte = 0
+private func splitJsonPathArguments(input: JsonPathSourceSpan): ArrayList<JsonPathSourceSpan> {
+    let text = input.text
+    let result = ArrayList<JsonPathSourceSpan>()
+    var depth: Int64 = 0; var quoteByte: Byte = 0
     var escaped = false; var start: Int64 = 0; var index: Int64 = 0
     while (index < text.size) {
         let current = text[index]
@@ -413,8 +412,12 @@ private func splitJsonPathArguments(text: String): ArrayList<String> {
         } else if (current == b'\'' || current == b'\"') { quoteByte = current
         } else if (current == b'(' || current == b'[') { depth++
         } else if (current == b')' || current == b']') { depth--
-        } else if (current == b',' && depth == 0) { result.add(trimJsonPathWhitespace(text[start..index])); start = index + 1 }
+        } else if (current == b',' && depth == 0) {
+            result.add(input.slice(start, index).trimmed())
+            start = index + 1
+        }
         index++
     }
-    result.add(trimJsonPathWhitespace(text[start..text.size])); result
+    result.add(input.slice(start, text.size).trimmed())
+    result
 }

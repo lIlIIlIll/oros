@@ -96,6 +96,7 @@ public class JsonPath {
      * @param expression 以 `$` 开头的 JSONPath 表达式。
      * @return 可复用的已解析路径。
      * @throws JsonException 表达式无效或超过编译预算，错误码为 `invalid_json_path`。
+     * 子查询诊断的 `location.byteOffset` 仍以原表达式起点为 0，按 UTF-8 字节计。
      *
      * @example 使用默认与显式解析预算（profile: algorithms） {run}
      * ```cangjie
@@ -123,6 +124,7 @@ public class JsonPath {
      * @param limits 编译时的过滤表达式字节数、逻辑运算符数与逻辑嵌套深度预算；运行时预算由查询方法单独接收。
      * @return 可复用的已解析路径。
      * @throws JsonException 表达式无效或超过编译预算，错误码为 `invalid_json_path`。
+     * 子查询诊断的 `location.byteOffset` 仍以原表达式起点为 0，按 UTF-8 字节计。
      *
      * @example 使用默认与显式解析预算（profile: algorithms） {run}
      * ```cangjie
@@ -140,7 +142,7 @@ public class JsonPath {
      * @tag jsonpath
      */
     public static func parse(expression: String, limits!: JsonPathLimits): JsonPath {
-        JsonPathParser(expression, JsonPathFilterBudget(limits)).parse()
+        JsonPathParser(JsonPathSourceSpan(expression), JsonPathFilterBudget(limits)).parse()
     }
 
     /**
@@ -798,11 +800,11 @@ class JsonPathSelector {
     let start: Option<Int64>
     let end: Option<Int64>
     let step: Int64
-    let filter: String
+    let filter: JsonPathSourceSpan
 
     init(kind: JsonPathSelectorKind, name!: String = "", index!: Int64 = 0,
         start!: Option<Int64> = None<Int64>, end!: Option<Int64> = None<Int64>, step!: Int64 = 1,
-        filter!: String = "") {
+        filter!: JsonPathSourceSpan = JsonPathSourceSpan("")) {
         this.kind = kind; this.name = name; this.index = index
         this.start = start; this.end = end; this.step = step
         this.filter = filter
@@ -818,13 +820,43 @@ class JsonPathSegment {
 }
 
 
+// A contiguous piece of an expression, located in the original input's UTF-8 bytes.
+struct JsonPathSourceSpan {
+    let text: String
+    let byteOffset: Int64
+
+    init(text: String, byteOffset!: Int64 = 0) {
+        this.text = text
+        this.byteOffset = byteOffset
+    }
+
+    func slice(start: Int64, end: Int64): JsonPathSourceSpan {
+        JsonPathSourceSpan(text[start..end], byteOffset: byteOffset + start)
+    }
+
+    func trimmed(): JsonPathSourceSpan {
+        var start: Int64 = 0
+        var end = text.size
+        while (start < end && isJsonPathWhitespace(text[start])) { start++ }
+        while (end > start && isJsonPathWhitespace(text[end - 1])) { end-- }
+        if (start == 0 && end == text.size) { return this }
+        slice(start, end)
+    }
+
+    func error(message: String): JsonException {
+        jsonPathError(message, text, expressionOffset: byteOffset)
+    }
+}
+
 class JsonPathParser {
     let source: String
     let budget: JsonPathFilterBudget
+    private let sourceOffset: Int64
     var offset: Int64 = 0
 
-    init(source: String, budget: JsonPathFilterBudget) {
-        this.source = source
+    init(input: JsonPathSourceSpan, budget: JsonPathFilterBudget) {
+        this.source = input.text
+        this.sourceOffset = input.byteOffset
         this.budget = budget
     }
 
@@ -855,7 +887,7 @@ class JsonPathParser {
                     while (offset < source.size && source[offset] != b'.' && source[offset] != b'[' &&
                         !isJsonPathWhitespace(source[offset])) { offset++ }
                     if (start == offset) { fail("Expected member name") }
-                    validateJsonPathShorthandName(source[start..offset], start)
+                    validateJsonPathShorthandName(source[start..offset], sourceOffset + start)
                     segments.add(JsonPathSegment([
                         JsonPathSelector(JsonPathSelectorKind.Name, name: source[start..offset])
                     ], descendant: descendant))
@@ -908,9 +940,9 @@ class JsonPathParser {
                 } else if (parentheses == 0 && brackets == 0 && (current == b',' || current == b']')) { break }
                 offset++
             }
-            let expression = trimJsonPathWhitespace(source[start..offset])
-            if (expression.isEmpty()) { failAt("Filter selector requires an expression", start) }
-            validateJsonPathFilterSyntax(expression, source, start, budget)
+            let expression = JsonPathSourceSpan(source[start..offset], byteOffset: sourceOffset + start).trimmed()
+            if (expression.text.isEmpty()) { failAt("Filter selector requires an expression", start) }
+            validateJsonPathFilterSyntax(expression, budget)
             return JsonPathSelector(JsonPathSelectorKind.Filter, filter: expression)
         }
         if (source[offset] == b'*') { offset++; return JsonPathSelector(JsonPathSelectorKind.Wildcard) }
@@ -919,7 +951,7 @@ class JsonPathParser {
         }
         let start = offset
         while (offset < source.size && source[offset] != b',' && source[offset] != b']') { offset++ }
-        let raw = trimJsonPathWhitespace(source[start..offset])
+        let raw = JsonPathSourceSpan(source[start..offset]).trimmed().text
         if (raw.contains(":")) { return parseSlice(raw, start) }
         try {
             JsonPathSelector(JsonPathSelectorKind.Index, index: parseJsonPathInteger(raw, start))
@@ -953,7 +985,7 @@ class JsonPathParser {
     }
 
     private func parseOptionalInteger(raw: String, position: Int64): Option<Int64> {
-        let text = trimJsonPathWhitespace(raw)
+        let text = JsonPathSourceSpan(raw).trimmed().text
         if (text.isEmpty()) { return None<Int64> }
         try { Some(parseJsonPathInteger(text, position)) }
         catch (_: Exception) { failAt("Invalid slice integer '${text}'", position) }
@@ -963,9 +995,9 @@ class JsonPathParser {
         while (offset < source.size && isJsonPathWhitespace(source[offset])) { offset++ }
     }
 
-    private func fail(message: String): Nothing { throw jsonPathError(message, source, expressionOffset: offset) }
+    private func fail(message: String): Nothing { failAt(message, offset) }
     private func failAt(message: String, position: Int64): Nothing {
-        throw jsonPathError(message, source, expressionOffset: position)
+        throw jsonPathError(message, source, expressionOffset: sourceOffset + position)
     }
 }
 
@@ -1094,13 +1126,6 @@ func decodeJsonPathQuoted(raw: String): String {
     builder.append(raw[start..end])
     builder.append("\"")
     JsonNode.parse(builder.toString()).asString()
-}
-
-func trimJsonPathWhitespace(text: String): String {
-    var start: Int64 = 0; var end = text.size
-    while (start < end && isJsonPathWhitespace(text[start])) { start++ }
-    while (end > start && isJsonPathWhitespace(text[end - 1])) { end-- }
-    text[start..end]
 }
 
 private func isJsonPathWhitespace(byte: Byte): Bool {

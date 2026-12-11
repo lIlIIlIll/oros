@@ -78,6 +78,8 @@
 
 `JsonReader.peekKind()` 可以跳过并计入值前空白，但不消费值或预扣节点额度。重复查看再读取仍得到同一值。`ValueCodec` 直接读写 `Value`；`toValue(JsonValueView, limits: ...)` 和 `toJsonNode(Value, limits: ...)` 才构造另一种表示。自定义 reader 需实现 `peekKind()` 并重新编译。默认 `JsonDocument` 由 GC 管理；高级后端的关闭契约和支持范围另列。
 
+选配 `oros_json_algorithms` 的 `JsonPath.parse` 在语法错误或过滤解析预算超限时抛出 `JsonException`，错误码为 `invalid_json_path`。诊断的 `location.byteOffset` 从原 JSONPath 表达式起点按 UTF-8 字节计（从 0 开始）；过滤器内嵌套子查询和求值期间重新解析子查询也沿用同一坐标。
+
 ### 移交已有描述符 adopt 与 adoptStream
 
 两个入口装配**调用方已经打开的**描述符：`adopt(fd: Int32, capabilities: CapabilitySet)` 走独立宿主，`LinuxCombined.adoptStream(fd, capabilities)` 走与文件共享的宿主；两者是同一个装配事务，成功返回即把描述符所有权移交给 provider。Oros 不建连、不监听、不打开文件。

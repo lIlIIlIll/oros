@@ -61,6 +61,29 @@ class YJsonPathTest {
     }
 
     @TestCase
+    func filterSubqueryErrorsUseOriginalExpressionByteOffsets(): Unit {
+        for ((expression, expected) in [
+            ("$['é'][?  @['坏\\q']]", 13),
+            ("$['é'][?  ((@.keep && ! ( @.组[? ( @['坏\\q'] == 0 )] ))) ]", 39),
+            ("$['é'][? count(  @.组[? @.1] ) > 0]", 28)
+        ]) {
+            let error = @AssertThrows[JsonException](JsonPath.parse(expression))
+            @Expect(error.code, "invalid_json_path")
+            @Expect(error.location.getOrThrow().byteOffset, expected)
+        }
+    }
+
+    @TestCase
+    func runtimeSubqueryParseBudgetUsesOriginalExpressionByteOffset(): Unit {
+        let path = JsonPath.parse("$['é'][? match( @.name,  @.patterns[? @ == 'ok'] )]")
+        let root = JsonNode.parse("{\"é\":[{\"name\":\"ok\",\"patterns\":[\"ok\"]}]}")
+        let limits = JsonPathLimits(maxFilterExpressionBytes: 1)
+        let error = @AssertThrows[JsonException](path.collectValues(root, limits: limits))
+        @Expect(error.code, "invalid_json_path")
+        @Expect(error.location.getOrThrow().byteOffset, 39)
+    }
+
+    @TestCase
     func filtersSupportExistenceComparisonLogicAndFunctions(): Unit {
         @Expect(JsonPath.parse("$.store.book[?@.price < 10].title").first(store).getOrThrow().value.asString(), "A")
         @Expect(JsonPath.parse("$.store.book[?(@.price >= 10 && @.title == 'B')]").collectValues(store).size, 1)
