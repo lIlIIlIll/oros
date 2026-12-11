@@ -23,6 +23,16 @@ class YJsonPathTest {
     }
 
     @TestCase
+    func unicodeQuotedNamesRoundTripThroughNormalizedPaths(): Unit {
+        let root = JsonObject().put("é", JsonNode.int64(7)).put("é中🌿'\"\\尾", JsonNode.int64(8))
+        @Expect(JsonPath.parse("$['é']").first(root).getOrThrow().value.asInt64(), 7)
+        let matched = JsonPath.parse("$[\"é中🌿'\\\"\\\\尾\"]").first(root).getOrThrow()
+        @Expect(matched.value.asInt64(), 8)
+        @Expect(matched.normalizedPath, "$['é中🌿\\'\"\\\\尾']")
+        @Expect(JsonPath.parse(matched.normalizedPath).first(root).getOrThrow().value.asInt64(), 8)
+    }
+
+    @TestCase
     func unionSliceNegativeIndexAndDescendant(): Unit {
         let books = JsonPath.parse("$.store.book[0,1]").collectValues(store)
         @Expect(books.size, 2)
@@ -49,6 +59,26 @@ class YJsonPathTest {
         @Expect(JsonPath.parse("$.store.book[?match(@.title, '^[AB]$')]").collectValues(store).size, 2)
         @Expect(JsonPath.parse("$.store.book[?match(@.title, '^Z$')]").collectValues(store).size, 0)
         @Expect(JsonPath.parse("$.store.book[?!@.missing]").collectValues(store).size, 2)
+    }
+
+    @TestCase
+    func unicodeFilterSubqueriesKeepQuotedNamesAndWhitespace(): Unit {
+        let root = YJson.parseDocument("""
+        [{"é 中":"值 🌿","id":7},{"é中":"值 🌿","id":8},{"é 中":"值🌿","id":9}]
+        """)
+        for (expression in ["$[?@ [ 'é 中' ] == '值 🌿'].id", "$[?@ [ \"é 中\" ] == \"值 🌿\"].id"]) {
+            let values = JsonPath.parse(expression).collectValues(root)
+            @Assert(values.size, 1)
+            @Expect(values[0].asInt64(), 7)
+        }
+    }
+
+    @TestCase
+    func unicodeFilterSubqueriesKeepUnquotedNames(): Unit {
+        let root = JsonNode.parse("[{\"é\":7},{\"é\":8}]")
+        let values = JsonPath.parse("$[?@ .é == 7].é").collectValues(root)
+        @Assert(values.size, 1)
+        @Expect(values[0].asInt64(), 7)
     }
 
     @TestCase

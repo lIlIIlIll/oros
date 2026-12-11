@@ -206,23 +206,32 @@ private func jsonPathQueryIsSingular(text: String, budget: JsonPathFilterBudget)
 }
 
 private func removeJsonPathQueryWhitespace(text: String): String {
-    let builder = StringBuilder()
+    var builder = None<StringBuilder>
+    var start: Int64 = 0
     var quoteByte: Byte = 0
     var escaped = false
+    // Flush only at ASCII whitespace outside quotes, never within a UTF-8 character.
     for (index in 0..text.size) {
         let current = text[index]
         if (quoteByte != 0) {
-            builder.append(text[index..index + 1])
             if (!escaped && current == quoteByte) { quoteByte = 0 }
             if (!escaped && current == b'\\') { escaped = true } else { escaped = false }
         } else if (current == b'\'' || current == b'\"') {
             quoteByte = current
-            builder.append(text[index..index + 1])
-        } else if (!(current == b' ' || current == b'\t' || current == b'\r' || current == b'\n')) {
-            builder.append(text[index..index + 1])
+        } else if (current == b' ' || current == b'\t' || current == b'\r' || current == b'\n') {
+            if (let Some(output) <- builder) {
+                if (start < index) { output.append(text[start..index]) }
+            } else {
+                builder = Some(StringBuilder(text[0..index]))
+            }
+            start = index + 1
         }
     }
-    builder.toString()
+    if (let Some(output) <- builder) {
+        output.append(text[start..text.size])
+        return output.toString()
+    }
+    text
 }
 
 func evaluateJsonPathFilter(expression: String, current: JsonValueView, root: JsonValueView,
@@ -384,7 +393,8 @@ private func compareJsonPathOrdering(ordering: Ordering, op: String): Bool {
 
 private func findJsonPathTopLevelOperator(text: String, op: String): Option<Int64> {
     var depth: Int64 = 0; var quoteByte: Byte = 0; var escaped = false; var index: Int64 = 0
-    while (index + op.size <= text.size) {
+    let lastStart = text.size - op.size
+    while (index <= lastStart) {
         let current = text[index]
         if (quoteByte != 0) {
             if (!escaped && current == quoteByte) { quoteByte = 0 }
@@ -392,7 +402,12 @@ private func findJsonPathTopLevelOperator(text: String, op: String): Option<Int6
         } else if (current == b'\'' || current == b'\"') { quoteByte = current
         } else if (current == b'(' || current == b'[') { depth++
         } else if (current == b')' || current == b']') { depth--
-        } else if (depth == 0 && text[index..index + op.size] == op) { return Some(index) }
+        } else if (depth == 0 && current == op[0]) {
+            // Compare bytes: a mismatching operator candidate can end inside a code point.
+            var length: Int64 = 1
+            while (length < op.size && text[index + length] == op[length]) { length++ }
+            if (length == op.size) { return Some(index) }
+        }
         index++
     }
     None<Int64>

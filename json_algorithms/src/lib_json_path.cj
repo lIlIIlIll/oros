@@ -1057,14 +1057,28 @@ private func jsonPathHexDigit(value: UInt32): String {
 func decodeJsonPathQuoted(raw: String): String {
     if (raw[0] == b'\"') { return JsonNode.parse(raw).asString() }
     let builder = StringBuilder("\"")
-    var index: Int64 = 1
-    while (index < raw.size - 1) {
-        if (raw[index] == b'\"') { builder.append("\\\"") }
-        else if (raw[index] == b'\\' && index + 1 < raw.size - 1 && raw[index + 1] == b'\'') {
-            builder.append("'"); index++
-        } else { builder.append(raw[index..index + 1]) }
-        index++
+    let end = raw.size - 1
+    var start: Int64 = 1
+    var index = start
+    // Copy untouched UTF-8 runs; the ASCII replacement bytes are code point boundaries.
+    while (index < end) {
+        let current = raw[index]
+        let apostropheEscape = current == b'\\' && index + 1 < end && raw[index + 1] == b'\''
+        if (current != b'\"' && !apostropheEscape) {
+            index++
+            continue
+        }
+        builder.append(raw[start..index])
+        if (apostropheEscape) {
+            builder.append("'")
+            index += 2
+        } else {
+            builder.append("\\\"")
+            index++
+        }
+        start = index
     }
+    builder.append(raw[start..end])
     builder.append("\"")
     JsonNode.parse(builder.toString()).asString()
 }
