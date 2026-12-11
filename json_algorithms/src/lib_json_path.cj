@@ -828,8 +828,10 @@ class JsonPathParser {
         this.budget = budget
     }
 
-    func parse(): JsonPath {
-        if (source.isEmpty() || source[0] != b'$') { fail("JSONPath must start with '$'") }
+    func parse(allowRelativeRoot!: Bool = false): JsonPath {
+        if (source.isEmpty() || (source[0] != b'$' && !(allowRelativeRoot && source[0] == b'@'))) {
+            fail("JSONPath must start with '$'")
+        }
         offset = 1
         let segments = ArrayList<JsonPathSegment>()
         while (offset < source.size) {
@@ -850,7 +852,8 @@ class JsonPathParser {
                     segments.add(parseBracketSegment(descendant))
                 } else {
                     let start = offset
-                    while (offset < source.size && source[offset] != b'.' && source[offset] != b'[') { offset++ }
+                    while (offset < source.size && source[offset] != b'.' && source[offset] != b'[' &&
+                        !isJsonPathWhitespace(source[offset])) { offset++ }
                     if (start == offset) { fail("Expected member name") }
                     validateJsonPathShorthandName(source[start..offset], start)
                     segments.add(JsonPathSegment([
@@ -926,15 +929,14 @@ class JsonPathParser {
     }
 
     private func parseQuotedName(): String {
-        let quoteByte = source[offset]
         let start = offset
-        offset++
-        var escaped = false
-        while (offset < source.size) {
-            let current = source[offset]
-            if (!escaped && current == quoteByte) { offset++; return decodeJsonPathQuoted(source[start..offset]) }
-            if (!escaped && current == b'\\') { escaped = true } else { escaped = false }
-            offset++
+        if (let Some(end) <- jsonPathQuotedEnd(source, start)) {
+            offset = end
+            try {
+                return decodeJsonPathQuoted(source[start..end])
+            } catch (error: JsonException) {
+                failAt("Invalid quoted member name: ${error.message}", start)
+            }
         }
         failAt("Unterminated quoted member name", start)
     }
@@ -958,8 +960,7 @@ class JsonPathParser {
     }
 
     private func skipWhitespace(): Unit {
-        while (offset < source.size && (source[offset] == b' ' || source[offset] == b'\t' ||
-            source[offset] == b'\r' || source[offset] == b'\n')) { offset++ }
+        while (offset < source.size && isJsonPathWhitespace(source[offset])) { offset++ }
     }
 
     private func fail(message: String): Nothing { throw jsonPathError(message, source, expressionOffset: offset) }
@@ -1054,6 +1055,18 @@ private func jsonPathHexDigit(value: UInt32): String {
     }
 }
 
+// The returned byte position is just after the matching, unescaped quote.
+func jsonPathQuotedEnd(source: String, start: Int64): Option<Int64> {
+    let quoteByte = source[start]
+    var escaped = false
+    for (index in start + 1..source.size) {
+        let current = source[index]
+        if (!escaped && current == quoteByte) { return Some(index + 1) }
+        escaped = !escaped && current == b'\\'
+    }
+    None<Int64>
+}
+
 func decodeJsonPathQuoted(raw: String): String {
     if (raw[0] == b'\"') { return JsonNode.parse(raw).asString() }
     let builder = StringBuilder("\"")
@@ -1085,9 +1098,13 @@ func decodeJsonPathQuoted(raw: String): String {
 
 func trimJsonPathWhitespace(text: String): String {
     var start: Int64 = 0; var end = text.size
-    while (start < end && (text[start] == b' ' || text[start] == b'\t' || text[start] == b'\r' || text[start] == b'\n')) { start++ }
-    while (end > start && (text[end - 1] == b' ' || text[end - 1] == b'\t' || text[end - 1] == b'\r' || text[end - 1] == b'\n')) { end-- }
+    while (start < end && isJsonPathWhitespace(text[start])) { start++ }
+    while (end > start && isJsonPathWhitespace(text[end - 1])) { end-- }
     text[start..end]
+}
+
+private func isJsonPathWhitespace(byte: Byte): Bool {
+    byte == b' ' || byte == b'\t' || byte == b'\r' || byte == b'\n'
 }
 
 

@@ -52,6 +52,15 @@ class YJsonPathTest {
     }
 
     @TestCase
+    func malformedQuotedSelectorReportsJsonPathErrorAtOriginalByteOffset(): Unit {
+        for (expression in ["$.é['x\\q']", "$.é[\"x\\q\"]", "$.é['x\\uD800']"]) {
+            let error = @AssertThrows[JsonException](JsonPath.parse(expression))
+            @Expect(error.code, "invalid_json_path")
+            @Expect(error.location.getOrThrow().byteOffset, 5)
+        }
+    }
+
+    @TestCase
     func filtersSupportExistenceComparisonLogicAndFunctions(): Unit {
         @Expect(JsonPath.parse("$.store.book[?@.price < 10].title").first(store).getOrThrow().value.asString(), "A")
         @Expect(JsonPath.parse("$.store.book[?(@.price >= 10 && @.title == 'B')]").collectValues(store).size, 1)
@@ -130,6 +139,28 @@ class YJsonPathTest {
         @Expect(JsonPath.parse("$[?length(@\n.a\n.b) == 3]").collectValues(nested).size, 1)
         @Expect(JsonPath.parse("$[?length(@\t.a\t.b) == 3]").collectValues(nested).size, 1)
         @Expect(JsonPath.parse("$[?length(@\r.a\r.b) == 3]").collectValues(nested).size, 1)
+    }
+
+    @TestCase
+    func subqueryWhitespaceNeverJoinsNameOrIndexTokens(): Unit {
+        for (expression in ["$[?@.a b]", "$[?@.a b == 1]", "$[?count(@.a \tb) == 1]", "$[?@[1 2]]"]) {
+            @Expect(@AssertThrows[JsonException](JsonPath.parse(expression)).code, "invalid_json_path")
+        }
+        let values = JsonNode.parse("[{\"a\":{\"b\":7}},{\"ab\":7}]")
+        let matches = JsonPath.parse("$[?@ .a \n.b == 7] .a .b").collectValues(values)
+        @Assert(matches.size, 1)
+        @Expect(matches[0].asInt64(), 7)
+    }
+
+    @TestCase
+    func singleQuotedFilterLiteralMustEndAtItsClosingQuote(): Unit {
+        for (expression in ["$[?@ == 'x'z]", "$[?@ == 'x' 'z']", "$[?length('x'z) == 2]", "$[?match(@, 'x'z)]"]) {
+            @Expect(@AssertThrows[JsonException](JsonPath.parse(expression)).code, "invalid_json_path")
+        }
+        let values = JsonNode.parse("[\"x'z\",\"x\",\"é\"]")
+        let matches = JsonPath.parse("$[?@ == 'x\\'z' ]").collectValues(values)
+        @Assert(matches.size, 1)
+        @Expect(matches[0].asString(), "x'z")
     }
 
     @TestCase
