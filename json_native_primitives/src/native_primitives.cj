@@ -1,0 +1,171 @@
+/* Adapted for Oros from yjson 419990fa8978f45ae2537c06b598bccb61e960e0.
+ * Apache-2.0: see third_party/yjson/LICENSE in the source distribution. */
+package oros_json_native_primitives
+
+import oros.json.*
+
+@FastNative
+foreign func ol_json_probe_v1(): UInt32
+
+@FastNative
+foreign func ol_json_simd_caps(): UInt32
+
+@FastNative
+foreign func ol_json_parse_double(input: CPointer<UInt8>, len: Int64, start: Int64,
+    tokenLength: Int64): Float64
+
+@FastNative
+foreign func ol_json_skip_value(input: CPointer<UInt8>, len: Int64, start: Int64, flags: UInt32, outEnd: CPointer<Int64>, outError: CPointer<Int64>): Int32
+
+@FastNative
+foreign func ol_json_scan_object_fields(input: CPointer<UInt8>, len: Int64, start: Int64, flags: UInt32, fields: CPointer<UInt64>, fieldCap: Int64, outEnd: CPointer<Int64>, outError: CPointer<Int64>): Int32
+
+@FastNative
+foreign func ol_json_scan_array_elements(input: CPointer<UInt8>, len: Int64, start: Int64, flags: UInt32, elements: CPointer<UInt64>, elementCap: Int64, outEnd: CPointer<Int64>, outError: CPointer<Int64>): Int32
+
+@FastNative
+foreign func ol_json_scan_numeric_array_chunk(input: CPointer<UInt8>, len: Int64, start: Int64, flags: UInt32, tokens: CPointer<UInt64>, tokenCap: Int64, outNext: CPointer<Int64>, outCount: CPointer<Int64>, outDone: CPointer<Int64>, outError: CPointer<Int64>): Int32
+@FastNative
+foreign func ol_json_scan_numeric_tape(input: CPointer<UInt8>, len: Int64, start: Int64, pageBytes: Int64, flags: UInt32, tokens: CPointer<UInt64>, tokenCap: Int64, outNext: CPointer<Int64>, outCount: CPointer<Int64>, outError: CPointer<Int64>): Int32
+
+@FastNative
+foreign func ol_json_scan_string(input: CPointer<UInt8>, len: Int64, start: Int64, flags: UInt32, outEnd: CPointer<Int64>, outError: CPointer<Int64>): Int32
+
+@FastNative
+foreign func ol_json_decode_string(input: CPointer<UInt8>, len: Int64, start: Int64, flags: UInt32, output: CPointer<UInt8>, outputCap: Int64, outEnd: CPointer<Int64>, outWritten: CPointer<Int64>, outError: CPointer<Int64>): Int32
+
+@FastNative
+foreign func ol_json_escape_string(input: CPointer<UInt8>, len: Int64, htmlSafe: Bool,
+    output: CPointer<UInt8>, outputCap: Int64, outWritten: CPointer<Int64>): Int32
+
+@FastNative
+foreign func ol_json_format_int64_array(values: CPointer<Int64>, count: Int64,
+    output: CPointer<UInt8>, outputCap: Int64, outputOffset: Int64,
+    outWritten: CPointer<Int64>): Int32
+
+@FastNative
+foreign func ol_json_format_float64_array(values: CPointer<Float64>, count: Int64,
+    output: CPointer<UInt8>, outputCap: Int64, outputOffset: Int64,
+    outWritten: CPointer<Int64>): Int32
+
+@FastNative
+foreign func ol_json_format_float64(value: Float64, output: CPointer<UInt8>,
+    outputCap: Int64, outputOffset: Int64): Int64
+
+@FastNative
+foreign func ol_json_parse_int64_array(input: CPointer<UInt8>, len: Int64, start: Int64,
+    values: CPointer<Int64>, valueCap: Int64, outEnd: CPointer<Int64>,
+    outCount: CPointer<Int64>, outError: CPointer<Int64>): Int32
+
+const YJSON_NATIVE_FLOAT_MAX_SAFE_TOKEN_BYTES: Int64 = 16
+
+private class CJsonNativeScannerBackend <: JsonNativeAccelerationPrimitivesV1 {
+    public func simdCaps(): UInt32 { unsafe { ol_json_simd_caps() } }
+
+    public func parseFloat64(input: CPointer<UInt8>, len: Int64, start: Int64, tokenLength: Int64): Float64 {
+        // libc and STS may choose adjacent values for long decimal tokens;
+        // let the core Float64 parser remain the semantic authority.
+        if (tokenLength <= 0 || tokenLength > YJSON_NATIVE_FLOAT_MAX_SAFE_TOKEN_BYTES) {
+            return Float64.NaN
+        }
+        unsafe { ol_json_parse_double(input, len, start, tokenLength) }
+    }
+
+    public func skipValue(input: CPointer<UInt8>, len: Int64, start: Int64, flags: UInt32, outEnd: CPointer<Int64>, outError: CPointer<Int64>): Int32 {
+        unsafe { ol_json_skip_value(input, len, start, flags, outEnd, outError) }
+    }
+
+    public func scanObjectFields(input: CPointer<UInt8>, len: Int64, start: Int64, flags: UInt32, fields: CPointer<UInt64>, fieldCap: Int64, outEnd: CPointer<Int64>, outError: CPointer<Int64>): Int32 {
+        unsafe { ol_json_scan_object_fields(input, len, start, flags, fields, fieldCap, outEnd, outError) }
+    }
+
+    public func scanArrayElements(input: CPointer<UInt8>, len: Int64, start: Int64, flags: UInt32, elements: CPointer<UInt64>, elementCap: Int64, outEnd: CPointer<Int64>, outError: CPointer<Int64>): Int32 {
+        unsafe { ol_json_scan_array_elements(input, len, start, flags, elements, elementCap, outEnd, outError) }
+    }
+
+    public func scanNumericArrayChunk(input: CPointer<UInt8>, len: Int64, start: Int64, flags: UInt32, tokens: CPointer<UInt64>, tokenCap: Int64, outNext: CPointer<Int64>, outCount: CPointer<Int64>, outDone: CPointer<Int64>, outError: CPointer<Int64>): Int32 {
+        unsafe { ol_json_scan_numeric_array_chunk(input, len, start, flags, tokens, tokenCap, outNext, outCount, outDone, outError) }
+    }
+    public func parseInt64Array(input: CPointer<UInt8>, len: Int64, start: Int64,
+        values: CPointer<Int64>, valueCap: Int64, outEnd: CPointer<Int64>,
+        outCount: CPointer<Int64>, outError: CPointer<Int64>): Int32 {
+        unsafe { ol_json_parse_int64_array(input, len, start, values, valueCap,
+            outEnd, outCount, outError) }
+    }
+    public func scanNumericTape(input: CPointer<UInt8>, len: Int64, start: Int64, pageBytes: Int64, flags: UInt32, tokens: CPointer<UInt64>, tokenCap: Int64, outNext: CPointer<Int64>, outCount: CPointer<Int64>, outError: CPointer<Int64>): Int32 {
+        unsafe { ol_json_scan_numeric_tape(input, len, start, pageBytes, flags, tokens, tokenCap, outNext, outCount, outError) }
+    }
+
+    public func scanString(input: CPointer<UInt8>, len: Int64, start: Int64, flags: UInt32, outEnd: CPointer<Int64>, outError: CPointer<Int64>): Int32 {
+        unsafe { ol_json_scan_string(input, len, start, flags, outEnd, outError) }
+    }
+
+    public func decodeString(input: CPointer<UInt8>, len: Int64, start: Int64, flags: UInt32, output: CPointer<UInt8>, outputCap: Int64, outEnd: CPointer<Int64>, outWritten: CPointer<Int64>, outError: CPointer<Int64>): Int32 {
+        unsafe { ol_json_decode_string(input, len, start, flags, output, outputCap, outEnd, outWritten, outError) }
+    }
+
+    public func escapeString(input: CPointer<UInt8>, len: Int64, htmlSafe: Bool,
+        output: CPointer<UInt8>, outputCap: Int64, outWritten: CPointer<Int64>): Int32 {
+        unsafe { ol_json_escape_string(input, len, htmlSafe, output, outputCap, outWritten) }
+    }
+
+    public func formatInt64Array(values: CPointer<Int64>, count: Int64,
+        output: CPointer<UInt8>, outputCap: Int64, outputOffset: Int64,
+        outWritten: CPointer<Int64>): Int32 {
+        unsafe { ol_json_format_int64_array(values, count, output, outputCap, outputOffset,
+            outWritten) }
+    }
+
+    public func formatFloat64Array(values: CPointer<Float64>, count: Int64,
+        output: CPointer<UInt8>, outputCap: Int64, outputOffset: Int64,
+        outWritten: CPointer<Int64>): Int32 {
+        unsafe { ol_json_format_float64_array(values, count, output, outputCap, outputOffset,
+            outWritten) }
+    }
+
+    public func formatFloat64(value: Float64, output: CPointer<UInt8>,
+        outputCap: Int64, outputOffset: Int64): Int64 {
+        unsafe { ol_json_format_float64(value, output, outputCap, outputOffset) }
+    }
+
+}
+
+// Package-local test support. Keeping this out of the public surface lets the
+// optional package verify that the linked scanner archive is callable without
+// making the low-level C ABI part of yjson's API.
+func nativeScannerCapabilitiesForTesting(): UInt32 {
+    unsafe { ol_json_simd_caps() }
+}
+
+private class CustomNativeAccelerationProviderV1 <: JsonNativePrimitivesProviderV1 {
+    public func identity(): String { "yjson-custom-native-v1" }
+    public func protocolVersion(): Int64 { 1 }
+    public func abiVersion(): Int64 { 1 }
+    public func primitives(): JsonNativeAccelerationPrimitivesV1 {
+        CJsonNativeScannerBackend()
+    }
+    public func activate(): Unit {
+        let probe = unsafe { ol_json_probe_v1() }
+        if (probe != 0x594A0101u32) {
+            throw JsonException("Native acceleration ABI probe mismatch",
+                code: "acceleration_abi_mismatch")
+        }
+        let capabilities = unsafe { ol_json_simd_caps() }
+        if ((capabilities & 1u32) == 0u32) {
+            throw JsonException("Native acceleration is unsupported on this CPU",
+                code: "acceleration_cpu_unsupported")
+        }
+    }
+}
+
+/**
+ * 验证第一方原生原语并初始化进程级加速。
+ *
+ * 供 oros_json_native_accel 启动入口调用。provider 声明 V1 协议和 ABI，激活时检查原生探针及 CPU 能力；成功后冻结该 provider。同一 provider 可重复初始化，普通入口先冻结 Pure 后再调用会失败。
+ *
+ * @group 30-first-party-internal 第一方内部接口
+ * @throws JsonException 初始化过晚、provider 冲突、协议或 ABI 不符、探针不匹配、CPU 不支持、递归初始化或激活失败。
+ */
+public func initializeYJsonNativePrimitivesV1(): Unit {
+    initializeYJsonAccelerationV1(CustomNativeAccelerationProviderV1())
+}

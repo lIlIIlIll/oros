@@ -54,14 +54,30 @@ HEX = re.compile(r'[0-9a-f]{64}\Z')
 
 DAILY_ROOTS = ('core', 'linux', 'consumer', 'examples')
 QUALIFICATION_ROOTS = ('core', 'linux', 'consumer')
-PRODUCTION_ROOTS = ('core', 'linux', 'examples', 'consumer')
+JSON_MODULES = ('json_macros', 'json_algorithms', 'json_backends', 'json_native_primitives',
+                'json_native_accel', 'json_native', 'json_yyjson', 'json_schema_formats')
+JSON_LICENSES = ('third_party/yjson/LICENSE', 'third_party/yjson/THIRD_PARTY_NOTICES.md',
+                 'third_party/yjson_macros/LICENSE', 'third_party/yyjson/LICENSE')
+JSON_PACKAGE_ROOTS = (*JSON_MODULES, 'json_qualification', 'third_party/yyjson')
+JSON_GATE = 'json_qualification/verify_packages.sh'
+JSON_HEADERS = ('json_native_primitives/native/ol_json_compact.h',
+                'json_native_primitives/native/ol_json_scanner.h',
+                'json_yyjson/native/ol_json_yyjson.h', 'json_schema_formats/native/ol_schema_formats.h')
+JSON_STANDALONE = ('algorithms', 'yyjson', 'custom', 'accel', 'formats')
+JSON_CONSUMERS = ('smoke', 'macro', 'deriving')
+JSON_REJECTIONS = ('json_ctor_mismatch', 'json_double_using', 'json_duplicate_alias', 'json_duplicate_name',
+                   'json_enum_duplicate_name', 'json_enum_multiple_name', 'json_field_missing_type',
+                   'json_immutable_no_ctor', 'json_polymorphic_discriminator_conflict',
+                   'json_polymorphic_duplicate_discriminator', 'json_polymorphic_empty',
+                   'json_subtype_invalid', 'json_unsupported_decl', 'missing_protocol', 'removed_json_value')
+PRODUCTION_ROOTS = ('core', 'linux', 'examples', 'consumer', *JSON_PACKAGE_ROOTS)
 
 # Declared selections, mirrored from validate_packaging.sh.  A new consumer
 # must be added here; otherwise its logs and artifacts drop out silently.
 EXAMPLES = ('bytes', 'time', 'path', 'concurrent', 'text', 'sync', 'testing',
             'pure_io', 'pipe', 'tools', 'fs', 'url', 'process_policy', 'http_core',
             'encoding_stream', 'json_stream')
-COMBINED_EXAMPLES = ('bytes', 'pure_io', 'url', 'http_core')
+COMBINED_EXAMPLES = ('bytes', 'pure_io', 'url', 'http_core', 'json_stream')
 
 PROPOSALS = ('design', 'packages', 'platform', 'foundations', 'native-io', 'provider')
 COMPANIONS = ('fs', 'process', 'provider-resource-kinds', 'wirestack-migration',
@@ -91,11 +107,13 @@ DAILY_OVERLAYS = (
      'linux/src/probe_qualification.cj'),
 )
 
+PROCESS_SCAN_WRAPPER = 'linux/process-cfg/cjc'
+
 PACKAGING_EXTRAS = (
     *SPECIFICATION_MEMBERS,
     'docs/oros/api.md', 'docs/oros/encoding-streams.md',
     'validate_packaging.sh', 'release_gate.sh', 'verify_delivery.py', 'release_inputs.py',
-    'linux/build_native.sh', 'consumer/http_interop.py',
+    'linux/build_native.sh', PROCESS_SCAN_WRAPPER, 'consumer/http_interop.py',
     'consumer/process_tool_interop.py', 'consumer/native/process_tool_child.c',
     'consumer/native/process_tool_reap.c',
     'consumer/config_http_interop.py', 'consumer/native/config_http_connect.c',
@@ -110,6 +128,17 @@ PACKAGING_EXTRAS = (
     'consumer/qualification/resolver_qualification.cj',
     'consumer/negative/linux_probe_surface.cj',
     'linux/src/cfg.toml', 'consumer/native/process_inheritance.c',
+    *JSON_LICENSES, 'build_json_native.sh', 'verify_yjson_intake.py',
+    'docs/oros/yjson-intake.md', 'docs/oros/yjson-api.tsv', 'docs/oros/yjson-sources.tsv',
+    'docs/oros/yjson-assertions.tsv', 'docs/oros/yjson-oros-obligations.tsv',
+    'json_qualification/run_standards.py', 'json_qualification/verify_native.sh',
+    'json_qualification/verify_installed_colink.sh',
+    JSON_GATE, 'json_qualification/measure_value.py',
+    'json_qualification/make_value_vectors.py', 'json_qualification/run_macro_docs.py',
+    'json_qualification/replay_consumers.py',
+    'json_qualification/installed_probe.py', 'json_qualification/replay_programs.py',
+    'json_qualification/replay_doc_profiles.py', 'json_qualification/replay_benchmark_inputs.py',
+    'json_qualification/compare_java_fixtures.py', 'json_qualification/replay_seven_preflight.py',
 )
 DAILY_SCENARIO_PLAN = 'daily_scenarios.tsv'
 DAILY_EXTRAS = ('validate.sh', 'release_gate.sh', DAILY_SCENARIO_PLAN,
@@ -159,6 +188,21 @@ PRODUCTION_FIXED_LOGS = (
     ) for suffix in ('.dynamic', '.symbols')),
     *(f'storage-{mode}-{container}.log' for mode in ('control', 'capped')
       for container in ('bytebuffer', 'memorystream')),
+)
+PRODUCTION_JSON_LOGS = (
+    'json-packaging.log',
+    *(f'json-packaging/{package}.log' for package in JSON_MODULES),
+    *(f'json-packaging/{name}.log' for name in JSON_REJECTIONS),
+    *(f'json-packaging/macro-docs/{name}{suffix}.log'
+      for name in ('JsonCodec', 'JsonUsing', 'JsonSubtype', 'Json') for suffix in ('-build', '')),
+    *(f'json-packaging/standalone-{name}{suffix}'
+      for name in JSON_STANDALONE for suffix in ('-build.log', '.log', '.dynamic')),
+    *(f'json-packaging/installed-{name}.symbols' for name in JSON_CONSUMERS),
+    'json-packaging/installed-c.log', 'json-packaging/relocated.sha256', 'json-packaging/toolchain.log',
+    *(f'json-packaging/{name}' for name in ('native-build.log', 'installed-smoke.log',
+      'installed-smoke-build.log', 'installed-smoke.dynamic', 'installed-macro.log',
+      'installed-macro-build.log', 'installed-macro.dynamic', 'installed-deriving.log',
+      'installed-deriving-build.log', 'installed-deriving.dynamic')),
 )
 # Build evidence every Daily run must retain.  It is part of events.sha256 so
 # the receipt covers deletion of a build or test log, not only the scenario logs
@@ -237,7 +281,7 @@ def require_equal(first, second, label):
     raise ValueError(f'{label}: {shown}')
 
 
-def trimpath_rewrite(text, option):
+def trimpath_rewrite(text, option, *, combine=False):
     """Return the manifest bytes after the one allowed trimpath rewrite.
 
     Mirrors validate_packaging.sh: an empty `compile-option` is filled, else the
@@ -248,6 +292,9 @@ def trimpath_rewrite(text, option):
         return text.replace('compile-option = ""', 'compile-option = "' + option + '"', 1), True
     if 'compile-option' not in text:
         return text.replace('[package]', '[package]\n  compile-option = "' + option + '"', 1), True
+    if combine:
+        return re.subn(r'(^\s*compile-option\s*=\s*"[^"\n]+)(")', r'\1 ' + option + r'\2', text,
+                       count=1, flags=re.M)
     return text, False
 
 
@@ -264,7 +311,7 @@ def apply_trimpath(root):
         if 'target' in toml.relative_to(root).parts:
             continue
         text = toml.read_text()
-        rewritten, changed = trimpath_rewrite(text, option)
+        rewritten, changed = trimpath_rewrite(text, option, combine=toml.relative_to(root).parts[0] in JSON_MODULES)
         if changed:
             toml.write_text(rewritten)
             patched += 1
@@ -315,7 +362,8 @@ def verify_compiled_tree(run, inputs):
         original = original_path.read_bytes()
         compiled = compiled_path.read_bytes()
         if name.endswith(CONFIG_NAME):
-            expected, changed = trimpath_rewrite(original.decode(), option)
+            expected, changed = trimpath_rewrite(original.decode(), option,
+                                                 combine=Path(name).parts[0] in JSON_MODULES)
             rewritten += changed
             if compiled != expected.encode():
                 raise ValueError(f'compiled manifest differs from the snapshot: {name}')
@@ -471,10 +519,13 @@ def verify_combined_delivery(run):
     run = Path(run)
     delivery = run / 'source' / 'combined-delivery'
     inputs = run / 'inputs'
+    json_enabled = (inputs / JSON_GATE).is_file()
+    examples = COMBINED_EXAMPLES if json_enabled else COMBINED_EXAMPLES[:-1]
+    extra_licenses = JSON_LICENSES[:2] if json_enabled else ()
     if delivery.is_symlink() or not delivery.is_dir():
         raise ValueError('combined-delivery: missing delivery tree')
     _, option = trimpath_option(run)
-    for name in ('LICENSE', 'THIRD_PARTY_NOTICES.md'):
+    for name in ('LICENSE', 'THIRD_PARTY_NOTICES.md', *extra_licenses):
         delivered = delivery / name
         retained = inputs / name
         if delivered.is_symlink() or not delivered.is_file():
@@ -504,11 +555,18 @@ def verify_combined_delivery(run):
             raise ValueError(f'combined-delivery/oros: symlink: {name}')
         if delivered.read_bytes() != built.read_bytes():
             raise ValueError(f'combined-delivery/oros: not the built file: {name}')
-    allowed = {'oros', 'LICENSE', 'THIRD_PARTY_NOTICES.md', *COMBINED_EXAMPLES}
+    allowed = {'oros', 'LICENSE', 'THIRD_PARTY_NOTICES.md', *examples}
+    if json_enabled:
+        allowed.add('third_party')
+        license_tree = delivery / 'third_party'
+        license_entries = {'yjson', 'yjson/LICENSE', 'yjson/THIRD_PARTY_NOTICES.md'}
+        if license_tree.is_symlink() or any(p.is_symlink() or p.relative_to(license_tree).as_posix()
+                                          not in license_entries for p in license_tree.rglob('*')):
+            raise ValueError('undeclared third-party entry in combined delivery')
     extras = sorted(path.name for path in delivery.iterdir() if path.name not in allowed)
     if extras:
         raise ValueError('combined-delivery has undeclared entries: ' + ', '.join(extras[:8]))
-    for example in COMBINED_EXAMPLES:
+    for example in examples:
         consumer = delivery / example
         if consumer.is_symlink() or not consumer.is_dir():
             raise ValueError(f'combined-delivery/{example}: missing declared example')
@@ -548,7 +606,7 @@ def verify_combined_delivery(run):
         if extras:
             raise ValueError(f'combined-delivery/{example} has undeclared files: '
                              + ', '.join(extras[:8]))
-    return len(COMBINED_EXAMPLES)
+    return len(examples)
 
 
 def parse_overlay(text):
@@ -656,6 +714,10 @@ def required_logs(kind, run=None, extra=()):
         names = list(PRODUCTION_FIXED_LOGS)
         names.extend(sorted(PRODUCTION_EXAMPLE_LOGS))
         names.extend(sorted(PRODUCTION_COMBINED_LOGS))
+        if run is None or (Path(run) / 'inputs' / JSON_GATE).is_file():
+            names.extend(PRODUCTION_JSON_LOGS)
+        else:
+            names = [name for name in names if not name.startswith('combined-json_stream')]
         names.extend(extra)
         return tuple(_validate_log_names(names, 'production logs'))
     if kind == 'daily':
@@ -816,6 +878,8 @@ def frozen_inventories(root):
     daily.update(_tree(root, 'consumer'))
     packaging = {name: _required_digest(root, name) for name in PACKAGING_EXTRAS}
     packaging.update(_tree(root, 'examples'))
+    for top in (*JSON_PACKAGE_ROOTS, 'consumer/json_native'):
+        packaging.update(_tree(root, top))
     if not common or not daily or not packaging:
         raise ValueError('frozen inventories must not be empty')
     return {'common': common, 'daily': daily, 'packaging': packaging}
@@ -887,6 +951,66 @@ def verify_specification(run, entries):
         raise ValueError('specification archive: invalid tar') from error
 
 
+def json_delivery_members():
+    files = {'LICENSE', *JSON_LICENSES, *(f'include/{Path(name).name}' for name in JSON_HEADERS)}
+    for module in JSON_MODULES:
+        name = 'oros_' + module
+        files.add(f'lib/{name}/{name}.cjo')
+        if module == 'json_macros':
+            files.add(f'lib/{name}/lib-macro_{name}.so')
+        else:
+            suffix = 'so' if module in ('json_native', 'json_yyjson', 'json_schema_formats') else 'a'
+            files.add(f'lib/{name}/lib{name}.{suffix}')
+    for native in ('primitives', 'custom', 'yyjson', 'schema_formats'):
+        files.add(f'lib/native/libol_json_{native}.a')
+    return sorted(files)
+
+
+def verify_json_delivery(run, inputs):
+    root = run / 'source' / 'json-delivery'
+    if root.is_symlink() or not root.is_dir():
+        raise ValueError('json-delivery: missing install')
+    expected = set(json_delivery_members())
+    actual = set()
+    for path in root.rglob('*'):
+        if path.is_symlink():
+            raise ValueError('json-delivery: unexpected symlink')
+        if path.is_file():
+            actual.add(path.relative_to(root).as_posix())
+    require_equal(dict.fromkeys(expected), dict.fromkeys(actual), 'json-delivery inventory')
+    for name in ('LICENSE', *JSON_LICENSES):
+        if sha256_file(root / name) != inputs.get(name):
+            raise ValueError(f'json-delivery: changed license {name}')
+    for name in JSON_HEADERS:
+        if sha256_file(root / 'include' / Path(name).name) != inputs.get(name):
+            raise ValueError(f'json-delivery: changed C header {name}')
+    built = run / 'json-packaging'
+    for relative in sorted(expected):
+        if not relative.startswith('lib/'):
+            continue
+        name = Path(relative).name
+        if name.startswith('libol_json_'):
+            original = built / 'native' / name
+        else:
+            package = Path(relative).parent.name
+            original = built / 'producer' / package / name
+        if original.is_symlink() or not original.is_file() or sha256_file(original) != sha256_file(root / relative):
+            raise ValueError(f'json-delivery: {relative} does not match the producer output')
+    artifacts = verify_manifest(run, run / 'artifacts.sha256')
+    if not all(f'source/json-delivery/{name}' in artifacts for name in expected):
+        raise ValueError('json-delivery: an installed artifact is not bound to the release')
+    relocated = verify_manifest(built / 'relocated', built / 'relocated.sha256')
+    checkout = {'installed-c', *(f'{name}/target/release/bin/main' for name in JSON_CONSUMERS),
+                *(f'standalone-{name}/consumer/target/release/bin/main' for name in JSON_STANDALONE)}
+    if not checkout <= relocated.keys():
+        raise ValueError('json-delivery: a relocated executable is not bound to the receipt')
+    for name in sorted(expected):
+        relative = f'choices/{name.removeprefix("lib/")}' if name.startswith('lib/') else name
+        if name.startswith(('lib/', 'include/')) and relocated.get(relative) != sha256_file(root / name):
+            raise ValueError(f'json-delivery: relocated install differs for {name}')
+    return len(expected)
+
+
 def verify_production(run, extra_logs=(), require_log_manifest=False,
                       log_manifest=None):
     """Verify one packaging run's retained inputs, generated trees and logs."""
@@ -901,10 +1025,11 @@ def verify_production(run, extra_logs=(), require_log_manifest=False,
     rewritten = verify_compiled_tree(run, inputs)
     combined = verify_combined_build(run)
     delivery = verify_combined_delivery(run)
+    json_delivery = verify_json_delivery(run, inputs) if JSON_GATE in inputs else 0
     manifest = _log_manifest_path(run, log_manifest, require_log_manifest)
-    logs = verify_logs(run, required_logs('production', extra=extra_logs), manifest)
+    logs = verify_logs(run, required_logs('production', run, extra=extra_logs), manifest)
     return {'inputs': len(inputs), 'rewritten': rewritten,
-            'combined': combined, 'delivery': delivery, 'logs': logs}
+            'combined': combined, 'delivery': delivery, 'json_delivery': json_delivery, 'logs': logs}
 
 
 def verify_daily(run, extra_overlays=(), defaults=True, extra_logs=(),
@@ -995,6 +1120,8 @@ def main(argv=None):
                                    help='print the inputs a gate must snapshot')
     snapshot.add_argument('gate', choices=('daily', 'packaging'))
     scenarios = commands.add_parser('consumer-scenarios', help='list declared Daily consumer scenarios')
+    commands.add_parser('json-artifacts', help='list the installed optional JSON artifacts')
+    commands.add_parser('json-headers', help='list the original files of the installed JSON C ABI headers')
     scenarios.add_argument('plan', type=Path)
 
     trimpath = commands.add_parser('trimpath', help='apply the allowed manifest rewrite')
@@ -1005,6 +1132,12 @@ def main(argv=None):
     try:
         if args.command == 'replay-inputs':
             print(*replay_inputs(args.gate), sep='\n')
+            return 0
+        if args.command == 'json-artifacts':
+            print(*(f'source/json-delivery/{name}' for name in json_delivery_members()), sep='\n')
+            return 0
+        if args.command == 'json-headers':
+            print(*JSON_HEADERS, sep='\n')
             return 0
         if args.command == 'inputs':
             for name in sorted(frozen_inventories(Path(__file__).resolve().parent)[args.group]):

@@ -1,0 +1,13 @@
+scope	value
+source-commit	61e1bf628947ed160dcbb1fabcfb61fad7da3250
+archive-sha256	9125201d0978f8ee2c97f1c376477827b616bc69f3159863f4e5c902c0fdbfae
+unchanged-baseline-elf-sha256	ae17d9d427cecbe426fdf583927bb4796bfd660502a1395460ff0bbf1d03a172
+unchanged-candidate-elf-sha256	f4fbad1bb4795b18e3e0d1bae63dfbd0e9f1ffe36bb08b75cb29a787879fb9d5
+timer-probe-sha256	8b04d1fa9a424468724ec4286d4e55a8aa29dbe0c143a5d02a22cf7f51158698
+raw-diagnostic-sha256	11586f3c159a48f951d0c95ab79f6915cdfb714ff80a9157445f4b66d2e78b0c
+raw-diagnostic-gc-logs-sha256	ecbfac40e9d53bed0af78cf5a95691081a30f530a41f94cf8833963b851b578b
+workload	four frozen workloads; 32 counterbalanced rounds; 48 documents per fresh process; 256 exact clock-matched windows
+intervention	explicit cjEnableGC=0 only in the diagnostic arm; same 128mb heap and otherwise identical flags
+window-proof	128/128 disabled windows with zero starts/completions detected at exact timer boundaries; zero completed-cycle duration
+log-proof	separate eight disabled process logs had zero GC starts and completions; default arm positive control
+scope	experimental only; formal settings are unchanged

@@ -1,0 +1,27 @@
+scope	value
+obligation	Y08-PERF; separate Native small diagnosis; no acceptance change
+source-commit	345f84fba844f43f2c5faf5a1e54232ddb001d39
+source-tree	f0551bf2bc384e8187f8fb401adb3a94e4ed3a22
+upstream-source	419990fa8978f45ae2537c06b598bccb61e960e0
+parent-formal-result-sha256	0aae5133a1c26b6441378c6ca5badf04240626f4b81eb0dcb584d4c2d55a6c88
+base-exact-sha256	15a0fbda50f990f032fb7f9a5eb61bf5caa85ba6311740df637306e688f7d1da
+candidate-exact-sha256	ad213cc95c51347b2d07294c3112fb39a43dc7f210f4cf4e0f19adb9b1fd5ba3
+base-shift-sha256	c7f81876237b7b8a37c4250301b0110011d4a408daf489878af4a80bfc7e2129
+candidate-shift-sha256	7ecce600e1f86060dc03dc8d04f8e77baff122f657df4d844a8778f357735473
+fixture-sha256	066d93f1ad1eb0fb2a00e06cffd9b3a615dbb034bce5f0effdeaff9605af9a07
+capsule-sha256	db844f60c14ba72b5e571c6d461e048175d74e237c64aabc963569a54fb95b9b
+sealed-result-sha256	2798f450a533e7dc11d949c8b596843fe2dd2716dd13100ef3cbbe2259dd4edd
+sealed-result-bytes	460800
+raw-evidence-retention	input capsule and sealed raw result kept outside the worktree; resolve by SHA-256
+method	Clang 15.0.7 -O2; both official default ELFs reproduced byte-for-byte. 11 counterbalanced pairs per layout/mode (88 windows), 48 documents and 4096 indexed integers per document, flags=0, maxDepth=16; all guards and work checksums checked. Pinned image, loader, CPU36 and NUMA1, equal 40 ms thread-CPU prime; no frequency observer in this diagnosis.
+probe	only parse and free calls in original custom() route to phase wrappers; original indexing loop and getter instructions/PCs unchanged within each layout. Wrapper adds a separate code section and moves some constant addresses; whole-call bracket delta is retained as an overhead check.
+layout	within each arm link identical objects/libraries at .text=0x11b0 or .text=0x11d0; parser, accessor and caller PCs move +32 bytes. Control only; not a proposed product fix.
+metric	medians in us/document; deltas are medians of paired differences, so rounded stage deltas need not sum to the whole median delta
+exact-whole	97.3969 -> 108.7432; +11.3861 paired [10.8555,12.0438]; 11/11 above 1.05x; CV 0.2335% / 0.2942%
+exact-phases	parse 78.4113 -> 86.3906; +7.9613 paired [5.2195,8.3566]; indexed 16.1913 -> 19.5073; +3.3244 paired [0.2439,3.4217]; free -0.0265 paired [-0.0703,0.0570]
+probe-control	default whole probe minus exact median paired delta +0.4958 baseline, +0.2029 candidate; default whole probed candidate minus baseline +10.9981
+shift-whole	104.5130 -> 106.6977; +2.1189 paired [-4.7964,6.4979]; +32-byte relink with the same object bytes; no formal adjudication
+shift-phases	parse -1.4818 paired [-1.8445,-1.0712]; indexed +3.3128 paired [3.2331,3.4123]; free +0.0011 paired [-0.0203,0.1928]
+within-arm-parse-placement	shift minus default: baseline +6.909 us/doc paired [3.871,7.495]; candidate -2.614 paired [-2.701,-1.777]. Within-arm indexed median changes +0.004 and +0.002 us/doc.
+codegen-scope	current/old integer getter instructions match after branch-target normalization; array getters differ only in the array-entry pointer field offset (0x48 -> 0x58), in addition to linked addresses. No individual field offset, span branch, cache or CPU mechanism isolated by these data.
+conclusion	default total penalty is primarily placement-sensitive parsing plus a separate indexing penalty of about 3.3 us/document that survives this displacement. Release cost is not material. Not an approved Y08 rerun; no source/threshold changes.

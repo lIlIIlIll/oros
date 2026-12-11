@@ -1,0 +1,3 @@
+case	mode	baseline_ns	candidate_ns	candidate_ratio	baseline_cv	candidate_cv	verdict
+exact	parse-exact-memory		4507397.0			0.0065	candidate-only
+exact	parse-exact-stream		4506529.7			0.0512	noisy

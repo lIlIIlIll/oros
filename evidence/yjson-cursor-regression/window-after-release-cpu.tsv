@@ -1,0 +1,2 @@
+affinity	busy_fraction	initial_cpu_pressure
+one preselected CPU	0.0462	avg10=0.48

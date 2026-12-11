@@ -1,0 +1,33 @@
+scope	value
+obligation	Y08-PERF diagnostic only; both formal regression verdicts remain unchanged
+source-commit	29368bf031e15db53a98c265fc44f2b3d5256fd4
+pre-stats-source-commit	9ab817feaba1e4ad21d473a016c86149c8d6e8bd
+release-archive-sha256	3daa5350511363615e32e77e7c6897b3e2d232076a7e98e5e273fa5cced4c4ea
+parent-scan-diagnostic-sha256	081e07764d1642d3b999e3f9dfdcc3215a4ae5800eeb4f4cb65e1580a7061648
+freeze-sha256	6b3da17ae7b49571b135f1eb10866a5f9402d614f24073de8c2c690a31754445
+capsule-sha256	22b044e3562de0ab79908d3eb64eba475b43e66dee809b286db3973bfbb7ab71
+executor-sha256	b276985b97c6c01e67e6833f51c67e157a1c4a80eb5c6179cbaa11c396d41f62
+plan-sha256	d7a1993c82a4e59e7bdc7eab2cdc45e61dc9b3cedc9a41ff99386f9a9e1dedfb
+elf-audit-sha256	17bb5c95cf29ef7c5f3679b21778249cf14e25847463d17be9eb9975279e5678
+approvals-sha256	23e5f2545b9822a24f8f512a339b9d6c6dc7abd1101774dd0996928ac2bbe3e8
+independent-launch-review	StatsObservedDesign and StatsObservedExecutor approved the exact freeze before the single invocation
+sealed-result-sha256	64e466d6a23d46f003c44660207125811836ff8b59d9bdb3bfd3be901f103904
+sealed-result-bytes	1976320
+independent-result-review	StatsRawResultReview reproduced all 78 retained report lines from the sealed raw witnesses. StatsBridgeVerdictReview confirmed the historical timing-only bridge and zero-error integer decomposition in all 12 blocks and three gated timing series. Both confirmed all contrast verdicts are inconclusive-frequency.
+analysis-sha256	af66d7e42b937f9f1c60b0ff97d8cb50eaf4292dcf522f35784809b25a902e83
+binary-control	Formal upstream and split-after stock matched exact failed-campaign ELFs; two within-codegen controls shift the parser and following .text by 0x330, restoring historical parser 0x4920 from 0x45f0, with fixed caller/getter PCs and restored direct-compiler alignment bytes. The natural historical split-before bridge has identical .text outside the unused stats slot and identical .rodata; this is the whole suffix placement, not an isolated parser entry.
+semantic-control	57,505 differential status/offset or exact tape comparisons per pair, three pairs (172,515 comparisons); no grammar or budget difference observed under these contrasts; no product changes
+schedule	Six arms, each unwrapped and phase-wrapped; 12 Williams blocks of 12; 48 documents/window, 4096 indexed signed integers/document; dedicated host, CPU 36/NUMA 1, matched thread-CPU warm-up.
+preflight	4/4 passed, 64 windows: upstream stock 0.999193566; restored-before phase 1.000650853; split-before stock 1.002503548; split-after phase 1.002561523
+frequency-coverage	144/144 main windows, 3 to 4 qualifying reads per window, worst conservative gap 1.540781 ms; no correction or filtering
+metric	us/document, median per-block comparison minus reference. Signed paired kHz differences are percentages for unwrapped/wrapped windows; ±1% is the preregistered comparison limit.
+full-observed	unwrapped +11.8088; wrapped parse +12.7743; frequency -6.199598% / -1.647390%; inconclusive-frequency
+placement-split-observed	unwrapped +0.9894; wrapped parse +0.9235; frequency +5.812372% / +5.656780%; inconclusive-frequency
+placement-restored-observed	unwrapped +7.2276; wrapped parse +7.3911; frequency +11.477954% / +13.404670%; inconclusive-frequency
+historical-actual-observed	unwrapped +1.0275; wrapped parse +0.5634; frequency -7.081915% / -2.668271%; inconclusive-frequency
+historical-bridge-observed	unwrapped +0.4973; wrapped total -0.5905; wrapped parse -0.6281; 12/11/11 pairs within ±2 us respectively and all three medians within ±1 us. Timing band alone holds; frequency -13.363636% / -8.957198% prevents approval of bridge.
+residual-before-observed	unwrapped +1.0906; wrapped parse +2.3424; wrapped indexed -1.1844; frequency -9.847134% / -3.764560%; inconclusive-frequency
+residual-after-observed	unwrapped +8.3741; wrapped parse +9.4544; frequency +0.514405% / +4.978617%; inconclusive-frequency
+verdict	All nine contrasts fail the paired-frequency gate in at least one probe state. Raw timings are not a qualified placement effect, scanner-by-placement interaction, or residual quantification; neither relative frequencies nor their signs prove a frequency cause. Preserve the prior same-address scanner diagnosis and both formal failures.
+next-action	A new independently reviewed diagnostic needs an authorized fixed-frequency core policy or a validated in-window actual-cycle measurement; passive host observation found intel_pstate/powersave, policy files not writable by the current account, perf_event_paranoid 4. No host policy was changed and no rerun was launched.
+retention	Frozen artifacts, raw archive and reduction retained outside the worktree; resolve by digest.

@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+set -euo pipefail
+# The pinned CJPM omits the consumer's dependency-wide --cfg from dependency scans.
+# The caller selects this shim only for process-enabled builds.
+for arg in "$@"; do
+    if [[ $arg == --scan-dependency ]]; then
+        exec "$OROS_PROCESS_CJC" "$@" --cfg orosProcess=enabled
+    fi
+done
+exec "$OROS_PROCESS_CJC" "$@"

@@ -1,0 +1,20 @@
+scope	value
+source-commit	61e1bf628947ed160dcbb1fabcfb61fad7da3250
+archive-sha256	9125201d0978f8ee2c97f1c376477827b616bc69f3159863f4e5c902c0fdbfae
+baseline-source	419990fa8978f45ae2537c06b598bccb61e960e0
+baseline-elf	6dae000b0fabc4e4e053b58bc2671cf126894bbaa3068ec4dbdf18a64f2a4ba5
+candidate-elf	4e716e5d1eece51108590951782e4e6d38500c1483b6b7fb1205daca02f62086
+small-fixture	066d93f1ad1eb0fb2a00e06cffd9b3a615dbb034bce5f0effdeaff9605af9a07
+failed-cohort	pre-registered attempt 4; typed-dom/small/typed-parse 269.29125 vs 284.93667 microseconds per document; ratio 1.058098496207
+source-comparison	verified pinned upstream bytes against intake; Int64ArrayJsonCodec, decodeString, array factory, array delimiters and checked Int64 literal methods unchanged
+phase-control	144 complete diagnostic windows, 12 fresh processes per fixture/treatment/arm and 48 docs per process; timer matched exactly to printed elapsed; 96 clock-probed windows with no active GC at either boundary or collection completed in the interval
+phase-control-sha256	1a11bef4d23aec0aebe2ba3138cb1d79540c2a67a44d27906e5ac61475354667
+phase-inputs-sha256	afa800891f459c41fbb61157aa46afc2a088b01039d5c1242ec374e9f0d3524b
+conditioning-control	64 small-fixture clock-matched windows, 48 docs per process; CPU 36, NUMA 1; 80ms idle vs 40ms idle plus 40ms CPU spin before child exec; frequency sampled on CPU 37 (not the SMT sibling)
+conditioning-archive-sha256	4a490c8117771b7f235f4ba8d623743ea5f2cfa7d61b0913ac6f6b78aa4ed5eb
+conditioning-inputs-sha256	ee2feb9ee9edb76dcccfa0722ca81037fe1d6f650bf12e7f5926543c962c9bbe
+clock-probe-source-sha256	74e8321a953e5e3e01725c5a813a218ab7711cbc7b4bcdb5c3b63f93faec1dd6
+clock-probe-binary-sha256	0efaecfe98aff95cf37c0cbefa4eef467c6af803b84f3f871e21ff748c076a67
+result	CPU conditioning moved the business-thread time band for both unchanged binaries; matched primed ratio 0.99573; no evidence of a stable candidate-only slowdown in these controls
+measurement-limit	scaling_cur_freq is a kernel-reported observation, not measured cycle count; no per-window frequency or GC telemetry for archived attempt 4, whose cause cannot be reconstructed sample by sample
+signoff	separate diagnostics only; no source changes, no new formal timing, attempt 4 and overall Y08 failure remain unchanged

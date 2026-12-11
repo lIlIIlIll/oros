@@ -1,0 +1,11 @@
+assertion	result
+PASS json-native-scanner ASan+UBSan	pass
+PASS json-native-custom ASan+UBSan	pass
+PASS json-native-yyjson ASan+UBSan	pass
+PASS json-native-colink ASan+UBSan	pass
+PASS json-native-scalar ASan+UBSan	pass
+PASS json-native-differential ASan+UBSan seed=6a09e667f3bcc909 cases=10000	pass
+PASS json-native-libfuzzer ASan+UBSan seed=2885301 cases=20000	pass
+raw-log-sha256	709ed65540556a6dcabbda6852b15f4777f17286fa64a184b65c4f70dc665401
+adapter-source-sha256	7037c8b4ad8a7a163bd89ad9d96e37b15763edd415d0c53e03e0dfd71f5222bd
+yyjson-test-source-sha256	60a06d4faac715a214bc5038634794945c257d19bc9b5926a2cfe35e40915ca4

@@ -1,0 +1,7 @@
+fixture	treatment	windows_per_arm	baseline_wall_us	baseline_thread_us	baseline_other_us	baseline_off_process_us	candidate_wall_us	candidate_thread_us	candidate_other_us	candidate_off_process_us	candidate_ratio
+edges	probe-gc	12	530.483208	529.533500	0.231771	0.348333	462.879375	462.155677	0.101969	0.545271	0.87256178
+edges	probe-no-gc	12	529.051979	528.394604	0.242708	0.355323	465.114979	464.304292	0.173781	0.449208	0.87914798
+small	probe-gc	12	278.607927	278.084042	0.109750	0.332323	281.143875	280.501344	0.101521	0.352479	1.00910221
+small	probe-no-gc	12	285.818052	285.300646	0.101073	0.329146	265.403031	264.963208	0.090635	0.332448	0.92857337
+small	stock-file	12	271.025771	-	-	-	283.250490	-	-	-	1.04510537
+small	stock-pipe	12	265.108302	-	-	-	263.942094	-	-	-	0.99560101

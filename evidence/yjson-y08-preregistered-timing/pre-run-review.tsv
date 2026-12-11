@@ -1,0 +1,8 @@
+scope	value
+control-manifest-sha256	1a21ceda9b756b4b84d5326b6a1a0b684aa405665243dfcb2f926dce8f5114d4
+approval-recorded-utc	2026-12-07T01:59:52Z
+rejected-draft-1	bf0b76a964b71353ef2caf54f9adc4a29c2ab4a390860603fa30d03e4eb124ee; no measurements
+rejected-draft-2	a4bf43699d6741b9c400e0bb836e50bc2147299f4771c18e131654e2f78bd335; no measurements
+protocol-review	approved before measurement; 22 cases, 462 windows, inclusive exact gates, regression precedence, first-pass stop, five-attempt cap
+execution-review	approved before measurement; sealed inputs, one-shot execution, raw child evidence, recovery-only sealing after exit
+reference-mapping	reference entries in preregistration.sha256 are byte-identical files from evidence/yjson-y08-normal-gc-timing

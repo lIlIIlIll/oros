@@ -1,0 +1,5 @@
+padding_bytes	moved_input_text_section	input_object	delta_bytes	size_bytes
+16	.text	branch-pad-10.o	-1138288	16
+16	.text	liboros.json.a(oros.json.o)	16	1138273
+2256	.text	branch-pad-8d0.o	-1138288	2256
+2256	.text	liboros.json.a(oros.json.o)	2256	1138273

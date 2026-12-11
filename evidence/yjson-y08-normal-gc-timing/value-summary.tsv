@@ -1,0 +1,9 @@
+case	mode	baseline_ns	candidate_ns	candidate_ratio	baseline_cv	candidate_cv	verdict
+small	parse-memory	1410585.0	663087.1	0.470	0.0076	0.0130	within
+small	parse-stream	1398076.8	665588.4	0.476	0.0062	0.0147	within
+small	render-memory	605887.4	553635.7	0.914	0.0079	0.0094	within
+small	render-stream	707793.9	547623.8	0.774	0.0112	0.0016	within
+edges	parse-memory	4089619.2	793330.5	0.194	0.0007	0.0032	within
+edges	parse-stream	4017665.5	800612.7	0.199	0.0017	0.0025	within
+edges	render-memory	1880704.3	1267426.9	0.674	0.0348	0.0153	within
+edges	render-stream	1884055.6	912821.4	0.484	0.0050	0.0025	within

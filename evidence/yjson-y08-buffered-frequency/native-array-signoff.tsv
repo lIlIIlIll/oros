@@ -1,0 +1,34 @@
+scope	value
+obligation	Y08-API / REGRESSION / PERF / FUZZ / MEMORY / CONSUMER; sign-off withheld
+source-commit	345f84fba844f43f2c5faf5a1e54232ddb001d39
+source-tree	f0551bf2bc384e8187f8fb401adb3a94e4ed3a22
+sdk	1.3.0-alpha.20261126001016; x86_64-unknown-linux-gnu; matched Clang 15.0.7 Native
+preparation-manifest-sha256	ee488e9280fe2df3c922439af4d99d5b8de55562e77f286135836f01101ca530
+release-archive-sha256	30819500f2cbb7719ad64b61a9c2b30316753f554aa5bebec6e703dc6b991dd1
+release-anchor-sha256	97963bef3cd4fe0f86d84d5ea75e108234448e3792321a57f515743ad0522786
+intake-receipt-sha256	b5d7171a60622afab96b6dcc51927471ffd07671830b7e48999af5fd5ad65a4a
+qualification-index-sha256	7102ae2fb20a3878e136b852f709802be2a51acca6906d57186d47bfc41f835a
+seven-correctness-receipt-sha256	ed3e968f8a2818893f1c5af565dfb45dd1027c352938e21ac495d7f82e3f3e7a
+workload-sha256	b9cb815876ac51a50f268de813f4b32ba31d14a3835869b6984df0993f0c06c2
+native-candidate-sha256	ad213cc95c51347b2d07294c3112fb39a43dc7f210f4cf4e0f19adb9b1fd5ba3
+design-manifest	6662081319ac6f2e3328f5a580003f20421118524cedc43df5f167f5635bf7b2
+executable-manifest	e83cff34fabbf0313f4d83a31db652f6dfbacca77bdb41176d92bfd255f7c004
+control-archive	e3020b5954381580763097963414b884b30553fecd162e655c99c2e7f49c7097
+launch-wrapper	de20ec19274521ae5a6566c17ed6989a9d2a26c9e66bdd4ab0d75250eb40e79c
+independent-launch-approvals	design (ArrayFormalDesign), clock-correctness (ArrayFormalClock), evidence-custody (ArrayFormalCustody); all bind the exact design, executable and control before launch
+launch-approvals-sha256	d9fdf3165155bcfc3df04cae5c25f010ad00f7369f7beacc4d8b9976e48a36a2
+source-complexity-review	existing debt improved; independent manual short-circuit count yj_parse_number 50 -> 47, yj_parse_value_at unchanged 14; retain token classification, error offsets and lexeme fallback together. Not an automated metric gate or exemption.
+correctness	Daily + double packaging; relocated archive consumers; Native ASan/UBSan, leak check, 10000 semantic cases and 20000 libFuzzer cases; 4594 oracle cases; 39 qualifications (36 same archive, 3 fixed tools); seven-library correctness; 100 offline control tests
+sealed-result-sha256	0aae5133a1c26b6441378c6ca5badf04240626f4b81eb0dcb584d4c2d55a6c88
+sealed-result-bytes	8744960
+raw-evidence-retention	release archive, gates, approved control, workload and sealed raw result retained outside the worktree; resolve by SHA-256
+runner-and-transport-exit	2; cold verifier exits 0 for faithful reproduction of terminal regression, not a timing pass
+preflight	8/8 pass; 128 windows, 64 observed; qualifying reads >=3/window, max conservative gap 1.545603 ms
+formal	1 full 462-window cohort; regression; 10 noisy cases; max ratio 1.119448832625, max CV 0.295258446133
+frequency-coverage	462/462 formal windows; >=3 qualifying reads per window; max conservative gap 1.551013 ms; no causation inference
+native-small-custom-parse	97.391770833 -> 109.025104167 us/doc; 1.119448832625x; 11/11 pairs above 1.05x; CV 1.083064% / 22.558120%
+native-edges-custom-parse	178.189958333 -> 143.594083333 us/doc; 0.805848346767x; all 11 pairs faster; CV 2.172150% / 0.273003%
+accepted-cohort	none; measured regression is terminal even when CV is also high; no retry
+independent-outcome-review	ArrayOutcomeReview recomputed all 22 cases and eight preflight ratios and bound the source/qualification & seven-library receipts; ArrayWindowReview independently checked all 88 Native windows, 44 pairs, exact checksums and raw frequency coverage. Both confirm terminal regression without an accepted attempt.
+allocation	not-run; none accepted
+next-action	isolate the remaining Native Custom small end-to-end gap on default-layout artifacts; keep grammar, budgets and formal thresholds unchanged

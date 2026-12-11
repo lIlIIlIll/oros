@@ -1,0 +1,5 @@
+fixture	mode	yjson_instructions	cursor_only_instructions	candidate_instructions	candidate_vs_yjson	candidate_vs_cursor_only
+small	typed-parse	137119533	224936890	217668313	1.587	0.968
+small	dom-parse	180105225	372252182	317661639	1.764	0.853
+edges	typed-parse	271148449	388771391	385559819	1.422	0.992
+edges	dom-parse	321785168	528519523	506197555	1.573	0.958

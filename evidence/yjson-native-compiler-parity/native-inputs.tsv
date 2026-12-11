@@ -1,0 +1,8 @@
+scope	file	sha256	compiler_markers	compiler
+pinned-upstream-archive	libyjson_scanner.a	8664c5fb9fe232eb279e10f4ba4dabc02fe84cb3b689e3a091dee62a744ecafa	4	Clang 15.0.7
+pinned-upstream-archive	libyjson_yyjson.a	8c40adbeb5fb628098e2b3c73d00c63d7d170d19bde6285027a34d29736103a9	2	Clang 15.0.7
+exported-release-archive	libol_json_custom.a	97c8953f97e75c75a73cbd8d44602ecda0e84269e4a5f20c68fdc50f9e135a9c	1	Clang 15.0.7
+exported-release-archive	libol_json_primitives.a	a7499ed0ffe34cbf830bb37d8f321fb6190face739f53c1dd65d5246d3e8ee53	5	Clang 15.0.7
+exported-release-archive	libol_json_yyjson.a	8567ef299729fb10c2bef751c09d13056fe9016ecf293e92805a75257fc3da8b	2	Clang 15.0.7
+benchmark-executable	native-base	15a0fbda50f990f032fb7f9a5eb61bf5caa85ba6311740df637306e688f7d1da	1	Clang 15.0.7
+benchmark-executable	native-candidate	707e0a52f4b779f5109b5157bc12ef75e4ef4420fb86679ceea7e2b3e198add2	1	Clang 15.0.7

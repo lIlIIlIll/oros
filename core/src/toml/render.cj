@@ -1,6 +1,6 @@
 package oros.toml
 
-import oros.serialization.{LimitError, Limits, Map, Value}
+import oros.serialization.{LimitError, Limits, Map, TypeError, Value}
 import std.collection.ArrayList
 
 /* A value that the supported TOML tree cannot represent. */
@@ -137,6 +137,11 @@ private class Writer {
         match (value) {
             case Value.Text(text) => quoted(text)
             case Value.Integer(number) => append(number.toString())
+            case Value.Number(number) =>
+                let integer = try { number.toInt64Exact() }
+                    catch (_: TypeError) { throw TomlRenderError("TOML profile does not represent fractional values") }
+                    catch (_: OverflowException) { throw TomlRenderError("TOML integer exceeds Int64") }
+                append(integer.toString())
             case Value.Boolean(flag) => append(if (flag) { "true" } else { "false" })
             case Value.Record(_) => throw TomlRenderError("tables are not supported inside TOML arrays")
             case _ => throw TomlRenderError("TOML does not represent null")

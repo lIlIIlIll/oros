@@ -1,0 +1,4 @@
+PASS tools
+PASS json-stream static
+PASS json-stream relocated combined
+PASS process-tool-interop (including TERM-JSON zero spawn and exact child argv)

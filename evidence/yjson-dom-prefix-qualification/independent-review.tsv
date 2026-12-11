@@ -1,0 +1,8 @@
+scope	result	independent_read_only_verification
+source and delivery	pass	three exit-zero receipts; 184 scenarios; 95 matrix rows; 131 identical artifacts; 279 archive members
+relocated and auxiliary results	pass	39 inputs; executable case bounds; emitted result files; 3074 vectors; 333 document cases; 4594 oracle cases; Native sanitizer and receipt outputs
+private resume wrapper	fail	terminal shell status unset after the two constituent PASS markers; separate re-verification of those emitted outputs
+first timing	fail	462 samples; highest paired ratio 1.0415765677; candidate exact-stream CV 0.0512157761
+second timing	fail	462 samples; highest paired ratio 1.0398975215; small Value stream render candidate CV 0.0501610331
+third timing	fail	462 samples; highest paired ratio 1.0382886372; candidate exact-memory CV 0.0529983481
+publication	blocked	no complete timing cohort satisfies the fixed gate; Native compiler provenance is mismatched

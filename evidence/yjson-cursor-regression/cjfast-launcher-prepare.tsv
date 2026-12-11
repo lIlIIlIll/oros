@@ -1,0 +1,7 @@
+field	value
+mode	prepare-only
+pinned-cjfast-commit	eefdedd1e53c93bb5ada11a96b9b81d88b2c6c65
+launcher-sha256	ec995e8e188319d70600db4bb6319255dee8af1e50895642ca9fdc2fc24bd5ce
+canonical-benchmark-sha256	067d791a27758e48577e413590247a72ebf6a00dc17d8fae9c10cf6a2b2cd985
+raw-prepare-log-sha256	dd5ee0f71c4cc8ff6e32e59394af2c7eb858f91e5dcff855be755c5cb7b872ca
+build-and-timing	not-run-by-launcher; comparator uses separately verified executable

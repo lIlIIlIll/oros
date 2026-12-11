@@ -1,0 +1,13 @@
+check	value
+source	61e1bf628947ed160dcbb1fabcfb61fad7da3250
+release-anchor	7911f6083b1ff61122280b64928eba52a6500ff3d7223f17c69bf280b9d79c92
+archive	9125201d0978f8ee2c97f1c376477827b616bc69f3159863f4e5c902c0fdbfae
+strict intake	2171 files plus macro gitlink; 1128 API rows; 4055 assertion inputs; 58 Oros obligations
+release verification	523 frozen paths checked; three actual exit-0 receipts; 184 pass scenarios; 95 pass matrix rows; 131 identical packaged artifacts including 29 JSON
+archive verification	279 members; 278 manifested payload hashes; normalized archive metadata; exported bytes match sealed packaging receipts
+independent qualification inputs	39/39; 36 archive-bound and three pinned tool checks; all 16 check rows independently matched result digests
+fixed benchmark replay	13; four first-attempt passes and nine same-input retry passes; original 120.005 s timeout retained; 67.175 s cold retry
+lifecycle worker	32.553 s under 35 s, with original 1600 document witness; 46.311 s includes transport
+Doc IR recovery	197 initial pass rows; 285 pass and 48 compile failures on partial resumption; 333 final pass rows; retained rows and 48 fresh outputs checked
+other checks	3074 distinct standards vectors; seven library preflights; Java parity at 64 values per fixture; Native sanitizer and fuzz; four receipt outcomes; 4594 numeric oracle cases
+scope	non-timing passes after recorded recovery; never replaces formal timing verdict

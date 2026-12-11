@@ -1,0 +1,15 @@
+scope	value
+source-commit	61e1bf628947ed160dcbb1fabcfb61fad7da3250
+archive-sha256	9125201d0978f8ee2c97f1c376477827b616bc69f3159863f4e5c902c0fdbfae
+first-formal-result-sha256	24d8f523f52efe714c8a84997af3a1add0c59899b6f71d9885a656af9417a94e
+retry-formal-result-sha256	ca5c04eab86463ea8005a1aa847d1f13134cab3dbbfccbb3c8d8166939ce2a17
+initial-diagnostic	192 unchanged-work timer windows; four cases, 48 rotated and reversed rounds; original heap
+threshold-control	144 timer windows; diagnostic cjGCThreshold=512mb did not suppress collections
+heap-control	192 timer windows; diagnostic heap 128 MiB versus 1 GiB did not suppress collections
+separate-log-control	128 logged windows plus 18 heap-control log snapshots; runtime logging was outside the unlogged comparison protocol
+timer-proof	frozen executable clock call return addresses; each probe wall window exactly equals benchmark stdout duration; CPU clocks and GC getters sampled immediately at those bounds
+measurements-limit	GC time reports elapsed complete-cycle time, not exclusive pause time; collector phases can overlap, and the original samples lack aligned telemetry
+render-attribution	slow band reproduced using original heap: extra CPU in other process threads and GC duration grow; roughly constant wall minus process CPU; slowest window can end with GC active and zero completions
+exact-attribution	historical retry peak is one long window; similar exact-memory peak reproduced in larger diagnostic heap with one longer GC; exact-stream control also reproduced long GC at original heap; original peak has no GC trace
+runtime-trigger	all 128 GC phase logs name Smooth Collector heuristic; reported threshold before first update was 20971520 bytes even with diagnostic larger heap
+scope	diagnostic only; no binaries, official samples, options, limits or Y08 verdict changed

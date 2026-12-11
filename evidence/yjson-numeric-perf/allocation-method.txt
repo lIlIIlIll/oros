@@ -1,0 +1,2 @@
+Public getAllocatedHeapSize; four warmed operations per process, five alternating process pairs, no GC counter change and no active collection.
+These are aggregate heap deltas. The experiment does not identify new allocations by object type.

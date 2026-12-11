@@ -1,0 +1,31 @@
+scope	value
+obligation	Y08-PERF; diagnostic only; both formal regressions remain terminal
+source-commit	29368bf031e15db53a98c265fc44f2b3d5256fd4
+release-archive-sha256	3daa5350511363615e32e77e7c6897b3e2d232076a7e98e5e273fa5cced4c4ea
+formal-result-sha256	49d7484e5acd6a0c28b5892bfb1412fa90a0435b99a0c87187bc2789b635d838
+confirmation-result-sha256	5bb67131d664841ded11744286b277c2b4334d216990390b2d4268158d8f3dd3
+native-base-sha256	15a0fbda50f990f032fb7f9a5eb61bf5caa85ba6311740df637306e688f7d1da
+native-candidate-sha256	5007d41561d4a92bb1df5e4fa10720029c6289171bcae3a966e3cff0d0caa8d0
+small-fixture-sha256	066d93f1ad1eb0fb2a00e06cffd9b3a615dbb034bce5f0effdeaff9605af9a07
+freeze-sha256	97962a02e2a3695f2f3d5ea62da991900d3cac190b86979ceb3522c8ab816f1a
+capsule-sha256	056be11494528fb6bcb559ce71ff0d3ec22535147bedd4a0cb89942c632e829e
+executor-sha256	b276985b97c6c01e67e6833f51c67e157a1c4a80eb5c6179cbaa11c396d41f62
+plan-sha256	b6d082fafcd5ea21d08066ebf3c71dbe24dc7bfbdf983a21bef940be4bdd7646
+approvals-sha256	f1620083296a5aa50dee279d487f194554cb5f324f8651f2b1bf8271cfc807bc
+independent-review	NativeFinalDesign and NativeFinalExecutor approved the exact freeze before the single invocation
+sealed-result-sha256	c3b68f928788f42f209f2519f17c5521628ce88ae6dc1d45914f4222e5f9fc3d
+sealed-result-bytes	460800
+analysis-sha256	f9db19e6f7e9689b03e6a8537d2303952cc2450918742f59d6131dd060fb277d
+codegen-object-comparison-sha256	b987c2c18ac96c99c38c5aa796454f28a7d8d56499cbf2e534fe83cf81825ef3
+prototype-code-comparison-sha256	4d64d2f9a8ea9def6e2fd8e3b8871791b2fb7e5c89af106033cd55483907b78b
+retention	frozen plan, executors, capsule, approvals, raw output and analysis retained outside the worktree; resolve by digest
+method	Clang 15.0.7 O2; exact base retained, candidate relinked byte-for-byte from the release archive. Dedicated server, matched CPU 36/NUMA 1 and 40 ms thread-CPU warm-up. 11 blocks, 88 guarded windows, 48 documents/window, 4096 indexed integers/document; no diagnostic frequency or hardware counter samples.
+control	11 counterbalanced blocks across both layouts and both probe states. Same arm order within blocks, 5/6 in both directions; each cell visits each position 2 or 3 times. Probe redirects only parse/free calls in custom(); original index loop and getter instructions/addresses match within each layout. Candidate parser PC stays at 0x45f0 in default, 0x4610 in shifted, with or without wrapper.
+metric	medians in us/document; deltas are medians of within-block candidate-minus-base differences; bracketed values cover all 11 pairs. Indexed phase includes size and checksum work, not isolated accessor cost.
+default-unwrapped	97.3799 -> 108.9655; +11.7187 [9.1724,12.7253]; 1.118973x; CV 0.7660% / 0.5194%
+default-wrapped	total +11.8575 [11.1975,12.2387]; parse +13.0442 [12.1446,13.4594]; indexed -1.1996 [-1.2700,-1.0494]; free +0.0018 [-0.0614,0.0955]
+shift-unwrapped	104.5466 -> 113.9925; +9.3774 [9.1640,10.5856]; 1.090352x; CV 0.1448% / 0.3659%
+shift-wrapped	total +9.5001 [8.9856,11.8183]; parse +10.7900 [10.2823,13.1078]; indexed -1.1685 [-1.3392,-1.0362]; free -0.0663 [-0.2308,0.0678]
+probe-overhead	paired wrapped-minus-unwrapped medians, default baseline -0.0738 / candidate +0.1867; shifted baseline +0.1103 / candidate +0.1564 us/document
+codegen	29368bf custom.o rebuilt byte-for-byte. Normalized yj_parse_value_at instructions change at 9ab817f (bounded integer scanner extraction versus 3dc8128); 29368bf keeps that instruction fingerprint but moves the function -0x330 in custom.o (and from 0x4920 to 0x45f0 relative to the earlier optimized prototype ELF). The parse entry, store/free helpers and both getter instruction fingerprints are unchanged across those three objects.
+conclusion	parsing accounts for the measured gap in both placements; indexed traversal partly offsets it and release is not a material contributor. A 32-byte shift changes the size but does not eliminate the regression. Static differences isolate distinct codegen and placement changes, not their individual timing effects; do not infer a cache/frequency mechanism or count this as sign-off.

@@ -1,0 +1,2 @@
+affinity	memory_policy	initial_cpu_pressure
+one requested CPU	local NUMA node bound	avg10=0.00

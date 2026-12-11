@@ -1,0 +1,25 @@
+scope	value
+obligation	Y08-PERF; diagnostic only; no acceptance change
+historical-source	61e1bf628947ed160dcbb1fabcfb61fad7da3250
+current-source	04039655879ce0f7e04020e0fd33fcf88f233dbb
+native-change	024b3722
+historical-native-elf-sha256	394a8a5e8ca8c8a4569dd2506438fba099744b9d4d27fa5a885b2206176761e3
+current-native-elf-sha256	4ee6db9c4f9e7f0e62578618cf8402545ba18d292e0128671ad03eedf9ef2fef
+original-elf-relink	both original ELFs reproduced byte-for-byte from their respective archived libraries using Clang 15.0.7 -O2
+shared-caller-object-sha256	e8e58cd76a34840a9a5a2150ab50fed19821c86bbd27eb3382fbd53a82d260e6
+phase-capsule-sha256	750d66f46b24187d261568f3917575d8727d64c1a009548167c29a2f0fe70eb1
+phase-result-sha256	2daa69ba69b654f7b8e0eed5991a61d5236d1e2acf56c74b37cb5ac037ee6963
+placement-capsule-sha256	4b1179b15d4796cd2060be839d8ead0464c197d4d475ee3c5fbef019af808583
+placement-result-sha256	23ada12a5e8579056437a95ad486737f85b534aa30888aa72c49a4933a99c896
+raw-retention	both original diagnostic archives and inputs retained outside the worktree; resolve by the listed SHA-256 digests
+work	176 split/whole/Custom-object windows plus 44 small placement windows; each with flags 0, maxDepth 16, 48 documents and 4096 indexed integers/document; identical expected checksums
+whole-original-delta-us-per-doc	small +13.7715; edges +52.3404; median of paired current minus historical
+split-default-delta-us-per-doc	small parse +2.6951, indexed +3.3821, free +0.0010; edges parse +44.1731, indexed +3.3409, free +0.0124; median of pairs
+crossed-custom-object	new Custom with historical yyjson/primitives: +6.0885 small, +47.8129 edges; historical Custom with current yyjson/primitives recovers historical split performance
+placement-control	identical caller object and static libraries; .text start 0x11b0 or 0x11d0; only an attribution experiment
+old-placement-delta-small-us-per-doc	parse -7.0503; indexed +0.0007; free -0.0132; median of shifted minus default pairs
+new-placement-delta-small-us-per-doc	parse +0.2625; indexed +0.0065; free +0.0124; median of shifted minus default pairs
+split-shifted-delta-small-us-per-doc	parse +10.0006; indexed +3.3215; free +0.0158; median of shifted current minus shifted historical pairs
+accessor-code	original ol_compact_get_int instructions identical; ol_compact_array_get differs only in the document field offset and linked addresses after normalizing branch targets
+scope-limit	Custom object and parsing stage localized; no proof that any individual branch or CPU microarchitectural mechanism alone causes the edges gap; placement is not a proposed fix
+next-action	remove unnecessary work in Native Custom ordinary array/number parsing, preserve grammar and budgets, and confirm benefit in both placements before another sign-off

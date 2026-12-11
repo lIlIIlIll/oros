@@ -1,0 +1,16 @@
+repo	path	case	event
+R	tests/macro_compile_fail/json_ctor_mismatch.cj	reject	json_ctor_mismatch.log: expected diagnostic
+R	tests/macro_compile_fail/json_double_using.cj	reject	json_double_using.log: expected diagnostic
+R	tests/macro_compile_fail/json_duplicate_alias.cj	reject	json_duplicate_alias.log: expected diagnostic
+R	tests/macro_compile_fail/json_duplicate_name.cj	reject	json_duplicate_name.log: expected diagnostic
+R	tests/macro_compile_fail/json_enum_duplicate_name.cj	reject	json_enum_duplicate_name.log: expected diagnostic
+R	tests/macro_compile_fail/json_enum_multiple_name.cj	reject	json_enum_multiple_name.log: expected diagnostic
+R	tests/macro_compile_fail/json_field_missing_type.cj	reject	json_field_missing_type.log: expected diagnostic
+R	tests/macro_compile_fail/json_immutable_no_ctor.cj	reject	json_immutable_no_ctor.log: expected diagnostic
+R	tests/macro_compile_fail/json_polymorphic_discriminator_conflict.cj	reject	json_polymorphic_discriminator_conflict.log: expected diagnostic
+R	tests/macro_compile_fail/json_polymorphic_duplicate_discriminator.cj	reject	json_polymorphic_duplicate_discriminator.log: expected diagnostic
+R	tests/macro_compile_fail/json_polymorphic_empty.cj	reject	json_polymorphic_empty.log: expected diagnostic
+R	tests/macro_compile_fail/json_subtype_invalid.cj	reject	json_subtype_invalid.log: expected diagnostic
+R	tests/macro_compile_fail/json_unsupported_decl.cj	reject	json_unsupported_decl.log: expected diagnostic
+M	tests/compile_fail/removed_json_value.cj	reject	removed_json_value.log: expected diagnostic
+Oros	audit/initial-data-obligations.tsv#SER-DERIVING-OPTIONAL	SER-DERIVING-OPTIONAL	installed-deriving.log: PASS value-deriving

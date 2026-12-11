@@ -1,7 +1,8 @@
 package oros.config
 
-import oros.serialization.{Map, TypeError, Value, ValueContainer}
+import oros.serialization.{LimitError, Limits, Map, TypeError, Value, ValueContainer}
 import std.collection.{ArrayList, HashMap, HashSet}
+import std.math.numeric.{BigInt, Decimal}
 import std.sort.sort
 
 /*
@@ -49,10 +50,21 @@ public class Entry {
 /* Raised for a cyclic record, an ambiguous or missing key, or a bad typed read. */
 public class ConfigError <: Exception {
     public let key: String
+    public let origin: Option<Origin>
+    public let conversionError: Option<Exception>
 
     public init(key: String, message: String) {
         super(message)
         this.key = key
+        this.origin = None
+        this.conversionError = None
+    }
+
+    init(key: String, origin: Origin, error: Exception) {
+        super("configuration key ${key} from ${origin.name}: ${error.message}", error)
+        this.key = key
+        this.origin = Some(origin)
+        this.conversionError = Some(error)
     }
 }
 
@@ -207,10 +219,29 @@ public class Resolved {
     public func integer(key: String): Option<Int64> {
         match (entries.get(key)) {
             case Some(entry) =>
-                try { Some(entry.value.asInteger()) } catch (_: TypeError) {
-                    throw ConfigError(key, "configuration key ${key} is not an integer")
+                try { Some(entry.value.asInteger()) } catch (error: TypeError) {
+                    throw ConfigError(key, entry.origin, error)
                 }
             case None => None
+        }
+    }
+
+    public func bigInteger(key: String, limits!: Limits = Limits()): Option<BigInt> {
+        numberField(key, { value => value.toBigIntExact(limits: limits) })
+    }
+
+    public func decimal(key: String, limits!: Limits = Limits()): Option<Decimal> {
+        numberField(key, { value => value.toDecimalExact(limits: limits) })
+    }
+
+    private func numberField<T>(key: String, convert: (Value) -> T): Option<T> {
+        match (entries.get(key)) {
+            case None => None
+            case Some(entry) =>
+                try { Some(convert(entry.value)) }
+                catch (error: TypeError) { throw ConfigError(key, entry.origin, error) }
+                catch (error: OverflowException) { throw ConfigError(key, entry.origin, error) }
+                catch (error: LimitError) { throw ConfigError(key, entry.origin, error) }
         }
     }
 

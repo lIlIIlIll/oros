@@ -1,0 +1,4 @@
+["pass","R","benchmarks/cjfast_json/cjfast_comprehensive_bench.cj","-","json_qualification/replay_seven_preflight.py#cjfast-canonical-fixture","7e3ab8421eb7f88f9ba93793e8bc070815c693171d3546209a032d396d7491a0"]
+["pass","R","benchmarks/cjfast_json/run.sh","-","json_qualification/replay_seven_preflight.py#cjfast-pinned-launcher","7e3ab8421eb7f88f9ba93793e8bc070815c693171d3546209a032d396d7491a0"]
+["pass","R","benchmarks/full-seven-library/run_full.py","-","json_qualification/replay_seven_preflight.py#seven-library-correctness","7e3ab8421eb7f88f9ba93793e8bc070815c693171d3546209a032d396d7491a0"]
+["pass","R","benchmarks/full-seven-library/summarize_full.py","-","json_qualification/replay_seven_preflight.py#checked-report-loaders-and-historical-cohort","7e3ab8421eb7f88f9ba93793e8bc070815c693171d3546209a032d396d7491a0"]

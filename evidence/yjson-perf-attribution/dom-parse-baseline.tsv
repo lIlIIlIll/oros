@@ -1,0 +1,18 @@
+# Samples: 136  of event 'cpu-clock:u'
+# Event count (approx.): 136409224
+15.44%	_CN5yjsonU00000001n8diM24JsonResourceLimitScanner10parseValueHv
+13.24%	MapleRuntime::MutatorManager::EnsurePhaseTransition(MapleRuntime::GCPhase, std::__cxx11::list<MapleRuntime::Mutator*, std::allocator<MapleRuntime::Mutator*> >&)
+9.56%	_CN5yjsonU00000000EXwUS14JsonParserCore14parseValueFastHCNY0_10Utf8CursorE
+8.82%	_CN5yjson10Utf8Cursor15parseNumberFastHv
+7.35%	_CN5yjson10Utf8Cursor36consumeFractionalOrExponentIfPresentHv
+4.41%	_CN5yjson8JsonNodeixHl
+3.68%	CJ_MCC_IsSubType
+3.68%	_CN5yjson10Utf8Cursor12requireDigitHRNat6StringE
+3.68%	_CN5yjson10Utf8Cursor14expectByteFastHh
+2.94%	CJ_MCC_NewObjectFast
+2.94%	_CN5yjson8JsonNode7asInt64Hv
+1.47%	MapleRuntime::CollectorProxy::IsCurrentPointer(MapleRuntime::RefField<false>&) const
+1.47%	MapleRuntime::RegionInfo::IsMarkedObject(MapleRuntime::BaseObject const*)
+1.47%	MapleRuntime::WCollector::IsFromObject(MapleRuntime::BaseObject*) const
+1.47%	_CNac9ArrayListICN5yjson8JsonNodeEE3addHY2_
+1.47%	0x0000000000177253

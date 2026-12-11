@@ -18,6 +18,7 @@ STATIC_EXAMPLES = (*inputs.EXAMPLES, 'linux_file', 'process', 'process_tool', 'h
 FIXED_SOURCES = {'LICENSE', 'THIRD_PARTY_NOTICES.md', 'docs/oros/wirestack-intake.md',
                  'docs/oros/api.md', 'docs/oros/encoding-streams.md',
                  'core/cjpm.toml', 'linux/cjpm.toml', 'linux/src/cfg.toml', 'linux/build_native.sh',
+                 inputs.PROCESS_SCAN_WRAPPER,
                  *(f'examples/{name}/cjpm.toml' for name in STATIC_EXAMPLES)}
 FIXED_ARTIFACTS = {'oros-specification.tar': 'oros-specification.tar',
                    'native/LICENSE': 'native/LICENSE',
@@ -25,6 +26,7 @@ FIXED_ARTIFACTS = {'oros-specification.tar': 'oros-specification.tar',
                    'process-tool-target/release/bin/main': 'bin/oros-process-tool',
                    'config-http-target/release/bin/main': 'bin/oros-config-http'}
 COMBINED = 'source/combined-delivery/'
+JSON_DELIVERY = 'source/json-delivery/'
 READ_BLOCK = 128 * 1024
 GUIDE = b'''Oros for the pinned Linux x86_64 Cangjie Daily 1.3.0-alpha.20261126001016
 
@@ -36,6 +38,8 @@ The notices and license travel with the archive. This is not a native combined,
 TLS/HTTPS, libuv, or other libc/OS/architecture release. The oros.testing
 public sources are optional static imports; no native qualification overlay
 and no testing code in the pure combined shared object are shipped.
+When present, json-delivery/ contains the separately selected JSON extensions;
+the core JSON API uses combined/oros. Each distribution carries its own notices.
 
 Before building either consumer, run these commands from the extracted root in
 the same shell. The fresh build directory must be outside the extract:
@@ -44,11 +48,15 @@ the same shell. The fresh build directory must be outside the extract:
     scratch=$(mktemp -d "$HOME/.cache/agent-tmp/oros-consumer.XXXXXXXX") || exit 1
 
 Static source consumers (keep core/, linux/ and examples/ as siblings):
-    (cd examples/process && OROS_NATIVE_DIR="$root/native" cjpm build --target-dir "$scratch/process")
+    (cd examples/process
+        export OROS_PROCESS_CJC="$(command -v cjc)"
+        export PATH="$root/linux/process-cfg:$PATH"
+        OROS_NATIVE_DIR="$root/native" cjpm build --target-dir "$scratch/process")
     "$scratch/process/release/bin/main"
-Expect PASS linux-process. The process manifest explicitly enables orosProcess;
-linux_file selects file/stream without that flag, http_loopback/config_http
-select numeric cleartext networking, and resolver selects system resolution.
+Expect PASS linux-process. Use this scanner shim only with the process-enabled
+manifests (process and process_tool). linux_file selects file/stream without
+that flag. http_loopback/config_http select numeric cleartext networking, and
+resolver selects system resolution.
 Do not replace the explicit archive path with a test/qualification archive.
 The two ready-built applications are bin/oros-process-tool and bin/oros-config-http.
 config-http accepts numeric http:// origins and a separate request target, not
@@ -91,7 +99,7 @@ def combined_entry(name):
         return None
     tail = name[len(COMBINED):]
     parts = Path(tail).parts
-    if tail in ('LICENSE', 'THIRD_PARTY_NOTICES.md', 'oros/liboros.so'):
+    if tail in ('LICENSE', 'THIRD_PARTY_NOTICES.md', 'oros/liboros.so', *inputs.JSON_LICENSES[:2]):
         return 'combined/' + tail
     if len(parts) == 2 and parts[0] == 'oros' and parts[1].endswith('.cjo'):
         return 'combined/' + tail
@@ -112,6 +120,10 @@ def select(first, sources, artifacts):
     items['native/THIRD_PARTY_NOTICES.md'] = items['THIRD_PARTY_NOTICES.md']
     for name, target in FIXED_ARTIFACTS.items():
         items[target] = (first / name, artifacts[name])
+    if inputs.JSON_GATE in sources:
+        for member in inputs.json_delivery_members():
+            name = JSON_DELIVERY + member
+            items['json-delivery/' + member] = (first / name, artifacts[name])
     for name, digest in artifacts.items():
         target = combined_entry(name)
         if target is not None:
@@ -120,7 +132,8 @@ def select(first, sources, artifacts):
 
 
 def mode(name):
-    return 0o755 if name.startswith('bin/') or name == 'linux/build_native.sh' else 0o644
+    executable = name.startswith('bin/') or name in ('linux/build_native.sh', inputs.PROCESS_SCAN_WRAPPER)
+    return 0o755 if executable else 0o644
 
 
 def add(archive, name, stream, size):

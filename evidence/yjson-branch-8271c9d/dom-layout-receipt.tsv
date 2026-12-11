@@ -1,0 +1,18 @@
+scope	value
+source-commit	8271c9dea45607ca72b5789f7d7220b79cdb0bc6
+scope	diagnostic only; not the Y08 formal performance verdict
+sdk	Cangjie Daily 1.3.0-alpha.20261126001016; Linux x86_64 GNU
+fixture-sha256	066d93f1ad1eb0fb2a00e06cffd9b3a615dbb034bce5f0effdeaff9605af9a07
+fixture-integers	4096
+protocol	portable pinned loader and libraries, one fixed CPU and local NUMA bind, 12 counterbalanced process rounds per cohort, 32 timed documents per process, 8 warmups
+counter-access	hardware PMU refused by the authorized measurement host; no microarchitectural attribution
+retained-branch-elf-sha256	96b84238a12cf3c4c6f7760332444df7d926ce369d0f7be8a8b061656009df44
+exact-relink-sha256	96b84238a12cf3c4c6f7760332444df7d926ce369d0f7be8a8b061656009df44
+caller-object-sha256	ab0b330fb778b9c478af52314a77c10d37c8a57e460863c94269a4709576c5ef
+padding	insert the indicated inert NOP text ahead of the named link input; all original objects and libraries retained for padding-only variants
+samples	360
+dom-layout-elf-sha256	c21494770041c5ac1d545706f6d4bb1b2e03c9cf828cf30b059ddeaf75856a8e
+dom-layout-objects-sha256	e6569c8aa4a432ccece56027a42dbe5ad7b3d7d8a7606e34cc165c7d136be7b0
+dom-layout-samples-sha256	986b3882e6f6aad0c93ba1d953d97e9eb1386a301ebe6d433ee1f3c6a5687b34
+dom-layout-summary-sha256	22a8827298cf527beb8909850128181f60410d4bcb87dcbc2a16b906def06c0c
+dom-layout-map-sha256	34a6ca16816af70fe0190a3729f0b687538bc0d258afc9eb3ab4865a29632777

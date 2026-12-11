@@ -1,0 +1,38 @@
+scope	value
+obligation	Y08-PERF Native Custom small diagnostic only; no acceptance change
+prior-oros-commit	345f84fba844f43f2c5faf5a1e54232ddb001d39
+prior-oros-tree	f0551bf2bc384e8187f8fb401adb3a94e4ed3a22
+upstream-source	419990fa8978f45ae2537c06b598bccb61e960e0
+optimized-source-sha256	cd480574039fb6ff4c37d849ddb059e7a786f83ea6ac625f2b60880bec6d6bea
+optimized-test-sha256	a7c66628006bb4e7797eed516c713ac9212421fea76c2926ebda8b7403d44629
+optimized-archive-sha256	2fb9cc5251f234375bbff3cc20185939380d96e6a5a764093dfdfe3693bc4883
+prior-oros-default-elf-sha256	ad213cc95c51347b2d07294c3112fb39a43dc7f210f4cf4e0f19adb9b1fd5ba3
+prior-oros-shift-elf-sha256	7ecce600e1f86060dc03dc8d04f8e77baff122f657df4d844a8778f357735473
+optimized-default-elf-sha256	37617262dbefe0ed68546e26b180c159feda9d868cac208668dbc695482c1002
+optimized-shift-elf-sha256	dc54f1e42e58cafee481474fc15cbdb76e45a2f3663f2b9f9b7b18f61b65bbdf
+upstream-default-elf-sha256	15a0fbda50f990f032fb7f9a5eb61bf5caa85ba6311740df637306e688f7d1da
+upstream-shift-elf-sha256	c7f81876237b7b8a37c4250301b0110011d4a408daf489878af4a80bfc7e2129
+small-fixture-sha256	066d93f1ad1eb0fb2a00e06cffd9b3a615dbb034bce5f0effdeaff9605af9a07
+edges-fixture-sha256	006ab1f44615308cdfc71dbf53253850b379a788de2005916a96d731b6b02b38
+diagnostic-executor-sha256	aed951be0722efe99d4cf61ba7c24e354e27718843f75c3f0c5c4ab1ed897c08
+capsule-sha256	2d2c418359ca5c5da93549c39eb46daccec03befd9c3af086ba7afd364da5b13
+sealed-result-sha256	c9dd8f58555d84314bacabcb60853f6f17fec92d338e6ef43086c11610a23a7b
+sealed-result-bytes	798720
+analysis-sha256	e4674e530eb3208a29ffa4bd917d0932ba22cab1c4ec819f263e54efd0724751
+local-correctness-log-sha256	2148313b4c870afe07ad531b27f85ca7ef61b8f287541f1a3700c41f3b6f9c29
+retention	input capsule, sealed raw result, analysis and correctness replay retained outside the worktree; resolve by SHA-256
+method	Clang 15.0.7 -O2; original upstream and prior Oros default ELFs from the formal batch; same benchmark object and untouched libraries in the optimized arm; 11 counterbalanced blocks, 154 guarded windows, 48 documents/window; small has 4096 signed integers/document; flags=0, maxDepth=16. Pinned image, loader, CPU36/NUMA1 with equal 40 ms thread-CPU warm-up; no per-window frequency observer in this diagnosis.
+layout	within each arm link the same objects and dependencies at .text=0x11b0 and 0x11d0; checked caller, parse, array_get, get_int and free PCs move +32 bytes. The displacement is a control, not included in the product change.
+probe	only the parse and free CALL targets in custom() change; original indexed-loop instructions and sampled hot symbol PCs match within each layout. Whole-case bracket overhead remains in raw analysis.
+correctness	Clang -Wall -Wextra -Werror; ASan/UBSan with leak detection; 10000 cross-backend semantic cases; 57505 prior/optimized API comparisons with status, offset and tape checks; 1204 extra structural fixtures with exact checksum, serialization and logical count, yielding 6020 exact tapes. Dense 4096-element control eliminates 16384 bytes of persistent indices plus all transient index capacity; not a formal allocation witness.
+metric	medians in us/document, prior Oros -> optimized; differences are medians of paired differences with observed min/max
+small-default-whole	108.8315 -> 98.2934; -10.4412 [-11.5037,-7.8438]; whole-case CV 0.4019% / 0.7226%
+small-default-parse	86.5828 -> 80.5150; -5.8914 [-8.6029,-5.2446]
+small-default-indexed	19.5793 -> 14.9818; -4.5960 [-4.6615,-4.5201]
+small-shift-whole	106.0322 -> 103.2352; -2.7448 [-3.3111,-1.7971]; whole-case CV 0.3096% / 0.4159%
+small-shift-parse	83.8388 -> 85.3732; +1.4336 [+0.2682,+2.0305]
+small-shift-indexed	19.5449 -> 14.9966; -4.5477 [-4.6330,-4.3799]
+edges-default-whole	143.5492 -> 130.7674; -12.5544 [-27.8100,-3.9006]
+edges-shift-whole	142.9055 -> 137.9596; -4.7312 [-5.5128,-4.2218]
+small-vs-upstream	whole medians: default 97.5088 -> 98.2934, 1.00805x; shift 104.6349 -> 103.2352, 0.98662x; diagnostic only
+interpretation	both small whole cases and indexed phases improve in all pairs; default parse improves but shifted parse still regresses. Logical counts, grammar, budgets and observable checksums remain unchanged. Full Y08 signoff, independent review and calibrated maintainability metrics were not run for this change.

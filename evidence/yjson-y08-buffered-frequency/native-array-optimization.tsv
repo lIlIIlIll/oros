@@ -1,0 +1,27 @@
+scope	value
+obligation	Y08-PERF; targeted Native Custom optimization, not a formal acceptance run
+baseline-source	04039655879ce0f7e04020e0fd33fcf88f233dbb
+candidate-compact-source-sha256	a86740c751fc385942b07b310bb400ef93a7ac2684929d733b05ec1220c83eb2
+candidate-compact-tests-sha256	da2fe3c7312322afcfdabbfd5d8b7b9f77ed0dd9fe765bffb788b7fe04a26eb3
+baseline-custom-archive-sha256	a5614145837017d8adbd29a95d9961d42965f6c0aeffa6c5590639f19dd8eb5a
+candidate-custom-archive-sha256	6b6623cd0816030b5d87e84076f15a8a4a3e90521573bf50121f5592c8f8ec7d
+base-elf-sha256-default	49c979b99343ad9e157c46a7397c0193693118b6a3dcaf4aa57b99d1c2f2338e
+base-elf-sha256-shifted	4d0166cfb1d6fea0d335c0ad1093cfed9426de072f8d210f5f4168da66774857
+candidate-elf-sha256-default	67e6dabe29db763a6ca90daceb8bfede6213e51cdc625e7da189f9fc98b0c60b
+candidate-elf-sha256-shifted	c351aacd038a3db0952919bd9e03106393158f6ba995fefded4f27fbb4342578
+matrix-capsule-sha256	3147a6b40c99dcd80013561474d50b7d5c88ba350369fb141ebe05deebb7c621
+matrix-result-sha256	02d4ad67518f9b619ac4de0ea4b0f5e7c261aa4ac6389604cbe0c62bf0785cf6
+small-confirmation-capsule-sha256	e16a54c70c3e54eb9b2571aeb07e88efe29a8d5257f71f64121d3589359b56cb
+small-confirmation-result-sha256	3805883bb2ef03cb16394d3c54d2be5ff4e48d9ea016c16c9793bac93fe17b52
+raw-retention	input capsules and raw result archives retained outside the worktree; resolve by the listed SHA-256 digests
+build	Clang 15.0.7 C17 -O2; only the Custom source varied; caller, other libraries, flags and loader held fixed. Both baseline ELFs and baseline archive reproduced byte-for-byte.
+layout	default .text=0x11b0, control .text=0x11d0; identical objects within each arm; entry and hot functions moved by 32 bytes. No layout change was applied to product sources or builds.
+measurement	176 initial + 88 small confirmation windows; 11 serial counterbalanced base/candidate pairs per cell; 48 documents per window and 4096 indexed integers per document; identical checksums; CPU36 and NUMA1 with equal 40 ms thread CPU warm-up per child.
+gain-metric	median of paired (baseline minus candidate) / baseline; bracketed range covers all 11 pairs
+small-default-confirmation-parse	88.2772 -> 84.1692 us/doc; gain 5.0010% [2.9823%, 6.7338%]; arm CVs 0.8393%, 0.8564%
+small-shifted-confirmation-parse	88.3252 -> 86.4618 us/doc; gain 2.1306% [1.5130%, 2.4697%]; arm CVs 0.1554%, 0.3286%
+edges-default-parse	210.1509 -> 123.6450 us/doc; gain 41.1360% [35.3417%, 41.5241%]
+edges-shifted-parse	208.7286 -> 124.1676 us/doc; gain 40.4909% [40.1443%, 41.0327%]
+edges-uninstrumented-whole	default gain 37.7689%; shifted gain 37.0401%; all 11 pairs improved on each layout
+small-noise-limit	initial shifted split and uninstrumented cells across runs contained large outliers; small conclusion uses the separately measured split parse cell only. No formal threshold, allocation, or per-window frequency claim.
+correctness	Native Custom ASan+UBSan assertions (Int64 ends, out-of-range literals, -0, preserve/spans, syntax offsets and value budget); 10000-case established semantic differential; 57505 exact baseline/candidate API comparisons including error/offset and YJT1/YJT3 bytes under flags, nesting and budgets.

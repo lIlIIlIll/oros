@@ -1,0 +1,22 @@
+scope	value
+source-commit	8eaadc5296ce3b25ee0989f7bfdee7b40ffe6246
+archive-sha256	dee0ca29ebe3f2b8a0e578c6716356df0ddcf8aa04387099a9af7f2405dd095c
+measured-compiler	Clang 15.0.7 / C17 / -O2
+frozen-baseline-sha256	15a0fbda50f990f032fb7f9a5eb61bf5caa85ba6311740df637306e688f7d1da
+frozen-candidate-sha256	707e0a52f4b779f5109b5157bc12ef75e4ef4420fb86679ceea7e2b3e198add2
+split-archive-link-sha256	707e0a52f4b779f5109b5157bc12ef75e4ef4420fb86679ceea7e2b3e198add2
+caller-object-sha256	0ad59e91adb1c7c4882b16bafea1f91a01cc0d0c2f62f9f7fb874aec64ec7b88
+adapter-object-sha256	1d88b578b8a826e2c78a59544bf3aeb1765aa7cbce73d0f540de17ac82a9a1eb
+vendor-object-sha256	b5a3352062312edabc803b714970c5e15ccc1d3f2a7fc06e845faa7af44606f0
+edges-sha256	006ab1f44615308cdfc71dbf53253850b379a788de2005916a96d731b6b02b38
+small-sha256	066d93f1ad1eb0fb2a00e06cffd9b3a615dbb034bce5f0effdeaff9605af9a07
+layout-recipe	same objects and archives; insert 16..112 inert text bytes before adapter plus vendor (a) or vendor alone (v); never executed or shipped
+measurement	same restored loader and runtime image; fixed CPU and local NUMA memory; 11 counterbalanced rounds of 48 docs per fixture/variant
+layout-observations	352
+layout-samples-sha256	f02a37e739c3ee5a08349ab3b4f1f9a88e954522d1c3664cc3858d418f4d6225
+phase-recipe	wrap public Native parse and free in separate diagnostic callers; keep all 4096 result accesses and checksums; skip nine untimed warmups
+phase-probe-source-sha256	743341cedcc5dda01a638f2ff6d0828f6f06daa16362436b7acd6e9f08a828bf
+phase-observations	176
+phase-samples-sha256	41a99f2b6ad8edbbb006b0c695fbbe757e2feee092c06d2cd29878d536c82b96
+profile-recipe	Callgrind Ir marginal delta: subtract 4 timed documents from 12, divide by 8; self counts exclude child calls, include recursive clone
+disposition	diagnostic only; previous matched-compiler Y08 failure remains unchanged

@@ -1,0 +1,3 @@
+state	windows_per_arm	baseline_wall_us	baseline_thread_us	baseline_observed_GHz	candidate_wall_us	candidate_thread_us	candidate_observed_GHz	candidate_ratio
+idle	16	292.496344	291.737010	2.355656	288.352292	287.940083	2.304285	0.98583212
+primed	16	259.785479	259.451125	3.599999	258.675302	258.337708	3.599999	0.99572656

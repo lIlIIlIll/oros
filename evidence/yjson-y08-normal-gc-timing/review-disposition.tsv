@@ -1,0 +1,21 @@
+scope	value
+source-commit	61e1bf628947ed160dcbb1fabcfb61fad7da3250
+archive-sha256	9125201d0978f8ee2c97f1c376477827b616bc69f3159863f4e5c902c0fdbfae
+reviewed-evidence-commit	8a1759336a5be6cf7619ce954f1ba508ec80d431
+non-timing-qualification	pass; same-source release gates and 39/39 pinned inputs (36 archive-bound, three tool checks)
+attempt-ledger-sha256	6b3531051778f76c019164ca34bc52b4164edba263f815222ca4011fe8e10bfb
+retry-method	https://github.com/lIlIIlIll/yjson/blob/419990fa8978f45ae2537c06b598bccb61e960e0/docs/performance/methodology.md#L155-L156
+retry-method-sha256	4683b9cb552fb8deef0b9e6d401cdc12f97f61207efda9afe3349243f5542927
+stopping-rule	retain the first noisy cohort, retry the same inputs once, retain both and stop if the retry remains noisy
+formal-timing-disposition	noisy; both permitted cohorts exceeded the 5% CV limit at unchanged inputs
+third-cohort-disposition	pass within that cohort only; 462 observations; no override of the stopping rule
+archive-signoff	pending; not signed off
+native-evidence	evidence/yjson-yyjson-replay-y08/checks.tsv; installed consumers and static/DSO co-link on shipped artifacts; differential and libFuzzer on separately rebuilt ASan/UBSan artifacts
+formal-container-image-id	sha256:5d7d4095befb7be2b30678f87d9717b0bacc5b21e0564dac8dbfc521df645aed
+formal-image-config-env-sha256	4318070aab994e9cd1822bd05fa6955af846daef6204d5bfdbd1e14f7e3d918f (compact JSON array, original order, no trailing newline)
+formal-image-config-env-scope	no cj GC/heap keys, MRT_ keys, LD_PRELOAD or BASH_ENV in the pinned image Config.Env
+formal-container-launcher-sha256	75e72c64944541dfc112bb0b6a12dd1b5c02b042f45dbd2c7fc0d53585790062
+formal-timing-launcher-sha256	73e79a41c7dba744eea8011c0a5f7a082bd30fe86123c878f73a1017c1fd9bba
+formal-gc-launch-settings	LD_PRELOAD unset; cjHeapSize=128mb; no injected cjEnableGC override; runner otherwise inherits environment
+formal-gc-observation-boundary	pinned image and launch settings verified; effective per-process GC settings and events not captured for the formal windows
+no-gc-control-disposition	diagnostic only; does not invalidate the two noisy cohorts or establish the historical spike's cause

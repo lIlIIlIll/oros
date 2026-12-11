@@ -102,6 +102,9 @@ expect_status 4 "$backend" --release "$delivery" --bundle "$work/tampered/signof
     --archive "$tarfile"
 grep -Fq 'scope.txt does not name the same IDs' "$work/refusal.out"
 
+step "checking equivalent and changed numeric spellings under recomputed digests"
+python3 -B "$trial_root/receipt_cases.py" "$delivery" "$work" "$tarfile" "$extract" "$pure" "$backend"
+
 # Check both lanes against the receipt, not only against each other. Keep wall times separate from the package's microbenchmarks.
 step "reconciling both consumers and measuring the receiving workload"
 python3 -B "$trial_root/receive.py" "$delivery" "$work" "$tarfile"

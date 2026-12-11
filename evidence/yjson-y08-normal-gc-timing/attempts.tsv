@@ -1,0 +1,4 @@
+cohort	observations	status	raw_result_sha256	notes
+initial-faithful	462	fail	24d8f523f52efe714c8a84997af3a1add0c59899b6f71d9885a656af9417a94e	Value render baseline CV exceeded 5%; retained independently
+same-input-retry	462	fail	ca5c04eab86463ea8005a1aa847d1f13134cab3dbbfccbb3c8d8166939ce2a17	Value render and candidate exact-memory CV exceeded 5%; retained independently
+normal-GC-after-control	462	pass	12949a5c3e2c95b97f4e76443bd06b390a5e8ccf2e05c7650ea9c449a4a2201c	normal GC and original schedule; all cases pass with no removed or pooled samples

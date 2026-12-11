@@ -1,0 +1,10 @@
+check	result
+json-native-scanner ASan+UBSan	pass
+json-native-custom ASan+UBSan	pass
+json-native-yyjson ASan+UBSan	pass
+json-native-colink ASan+UBSan	pass
+json-native-scalar ASan+UBSan	pass
+json-native-differential ASan+UBSan seed=6a09e667f3bcc909 cases=10000	pass
+json-native-libfuzzer ASan+UBSan seed=2885301 cases=20000	pass
+installed yyjson C ABI	pass
+final public Native replay regression	pass

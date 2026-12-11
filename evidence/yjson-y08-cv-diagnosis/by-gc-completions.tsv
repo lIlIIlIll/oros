@@ -1,0 +1,6 @@
+case	gc_completions	windows	wall_median_ns	process_cpu_median_ns	timer_thread_cpu_median_ns	wall_minus_process_median_ns	other_process_cpu_median_ns	completed_gc_time_median_us
+exact-memory	1	48	216118814.0	216115210.0	150291938.0	876.5	65872367.5	115939.0
+exact-stream	1	48	216212795.5	216208336.5	150358380.5	841.5	65867264.0	115939.0
+render-base	0	1	104352542	102767276	58573515	1585266	44193761	0
+render-base	1	47	91064982	89411952	53330092	1627118	36252811	54714
+render-candidate	0	48	61068764.0	61065675.5	44640330.0	1555.0	16161610.5	0.0

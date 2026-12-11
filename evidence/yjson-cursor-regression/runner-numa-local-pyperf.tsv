@@ -1,0 +1,3 @@
+variant	case	sample_count	outer_mean_ms	cv	raw_pyperf_sha256	scope
+base	small/custom-parse	120	7.071960	0.002312	5cef8111beceff489a4ab2d433f3fcc5c6216046e10a49cfed53b0aed10da8fb	outer wall time; diagnostic, not Y08 timing
+candidate	small/custom-parse	120	7.201652	0.001996	44a52c74571434fe16b5d7a384f82952643dbddef1b477b3dd408b5ea52f7ad2	outer wall time; diagnostic, not Y08 timing

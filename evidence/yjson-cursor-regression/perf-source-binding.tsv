@@ -1,0 +1,6 @@
+input	status	optimized_input_sha256	atomic_snapshot_sha256
+core production sources	identical	-	-
+json_qualification/value_bench source and manifest	identical	-	-
+json_qualification/typed_dom_bench source and manifest	identical	-	-
+core/src/json/json_resource_limits_test.cj	test-only difference	b73349d2a7e4110d4335bcfdb346df4355b9494c9e397ffdf3ba9a1f4ebb4a78	f97df452514ffd6a42c5edb2ec665dd188affd1294dd7892b500f1a551f2c81a
+core/src/net/racing_connector_test.cj	test-only difference	52c7689d77a4a6dfd02493ef55bbfa1d373926a670352c4a2fe4cb1e103eff10	65dfb83be759863472921fb1bdfc7a413d5986b759c0467eb623bd7cae3022da

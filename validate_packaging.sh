@@ -33,20 +33,9 @@ proposals=(docs/oros/{design,packages,platform,foundations,native-io,provider}.m
     docs/oros-io/{,async/}{design,interfaces,behavior,rationale}.md)
 companions=(docs/oros/{fs,process,provider-resource-kinds,wirestack-migration,wirestack-interfaces,wirestack-intake}.md)
 specification=("${proposals[@]}" "${companions[@]}" LICENSE THIRD_PARTY_NOTICES.md)
-guides=(docs/oros/api.md docs/oros/encoding-streams.md)
-files=("${specification[@]}" "${guides[@]}" validate_packaging.sh release_gate.sh verify_delivery.py release_inputs.py linux/build_native.sh consumer/http_interop.py
-    consumer/process_tool_interop.py consumer/native/process_tool_{child,reap}.c
-    consumer/config_http_interop.py consumer/native/config_http_connect.c
-    consumer/negative/qualification_surface.cj consumer/negative/process_qualification_surface.cj
-    consumer/negative/process_module_surface.cj consumer/negative/process_not_selected.cj
-    consumer/negative/network_qualification_surface.cj consumer/negative/network_registry_surface.cj
-    consumer/negative/resolver_qualification_surface.cj consumer/qualification/{network,resolver}_qualification.cj
-    consumer/negative/linux_probe_surface.cj consumer/negative/io_error_kind.cj
-    linux/src/cfg.toml consumer/native/process_inheritance.c)
-mapfile -d '' -t sources < <(find core linux examples -type f \
-    \( -name '*.cj' -o -name '*.c' -o -name '*.h' -o -name cjpm.toml \) \
-    ! -path '*/target/*' -print0 | sort -z)
-files+=("${sources[@]}")
+
+declared_sources=$(python3 -B release_inputs.py snapshot packaging)
+mapfile -t files <<< "$declared_sources"
 sha256sum "${files[@]}" > "$work/sources.sha256"
 mkdir "$work/inputs"
 cp --parents -- "${files[@]}" "$work/inputs"
@@ -82,18 +71,25 @@ printf 'PASS specification proposals=%s companions=%s\n' "${#proposals[@]}" "${#
 python3 release_inputs.py trimpath "$work/source" > "$work/trimpath.log" 2>&1
 cat "$work/trimpath.log"
 
+chmod 700 "$work/source/linux/process-cfg/cjc"
+
 run_build() (
     cd -- "$work/source/examples/$1"
+    if [[ $1 == process || $1 == process_tool ]]; then
+        export OROS_PROCESS_CJC=$(command -v cjc)
+        export PATH="$work/source/linux/process-cfg:$PATH"
+    fi
     cjpm build --verbose --target-dir "$work/$2"
 )
 # Check definitions and dependencies. The file lane's original control ABI
 # predates `ol_test_`; these symbols change execution, not just diagnostics.
 probe_symbols='[[:space:]](ol_(test_|resolver_test_|probe_|p1_|m23_|m25_|qualification_|(engine_take|request_new)_uninstrumented|engine_(gate_(arm|wait|release)|hold_wake|break_notify|fail_command_wake|pending_done)$|trace_(set|level)$|request_(synthesise|gate_(arm|wait|release)|inject_failure)$|file_fail_next_request$)|oros_matrix_)'
+json_native_symbols='[[:space:]](ol_(json|yyjson|compact|schema|vendor)_|(unsafe_)?yyjson_)'
 inspect_binary() {
     readelf -d "$1" > "$2.dynamic"
     nm "$1" > "$2.symbols"
-    if grep -Eq 'Shared library: \[(libuv|liboros_linux_native|libssl|libcrypto|libz\.so)' "$2.dynamic" ||
-        grep -Eq "$probe_symbols|LinuxProbe" "$2.symbols"; then
+    if grep -Eq 'Shared library: \[(libuv|liboros_linux_native|libssl|libcrypto|libz\.so|libidn2|liboros_json_|lib-macro_)' "$2.dynamic" ||
+        grep -Eq "$probe_symbols|LinuxProbe|$json_native_symbols" "$2.symbols"; then
         printf 'Unexpected provider or fixture linkage: %s\n' "$2" >&2
         return 1
     fi
@@ -211,6 +207,7 @@ combined_build="$work/source/combined-build"
 combined_delivery="$work/source/combined-delivery"
 mkdir -p "$combined_build" "$combined_delivery/oros"
 cp -- LICENSE THIRD_PARTY_NOTICES.md "$combined_delivery/"
+cp --parents -- third_party/yjson/{LICENSE,THIRD_PARTY_NOTICES.md} "$combined_delivery/"
 mapfile -d '' -t combined_sources < <(find core/src -type f -name '*.cj' ! -path 'core/src/testing/*' -print0)
 cp --parents -- "${combined_sources[@]}" "$combined_build"
 {
@@ -254,7 +251,7 @@ if grep -Eiq 'oros[.$_]testing|[[:space:]]ol_(stream|engine|proc|net|resolver|tl
     printf 'Unexpected testing/provider code in the combined artifact\n' >&2
     exit 1
 fi
-combined_examples=(bytes pure_io url http_core)
+combined_examples=(bytes pure_io url http_core json_stream)
 mkdir "$work/combined-compile-manifests"
 for example in "${combined_examples[@]}"; do
     consumer="$combined_delivery/$example"
@@ -285,6 +282,11 @@ MANIFEST
     sed '/^  compile-option = /d' "$work/combined-compile-manifests/$example.toml" > "$consumer/cjpm.toml"
     printf 'PASS combined-%s\n' "${example//_/-}"
 done
+
+bash json_qualification/verify_packages.sh "$work/json-packaging" "$combined_delivery/oros" \
+    "$work/source/json-delivery" > "$work/json-packaging.log" 2>&1
+grep -Fxq 'PASS json-installed-protocol-negative' "$work/json-packaging.log"
+printf 'PASS json-installed-choices\n'
 
 for example in linux_file process; do
     log="$work/$example-missing-native.log"
@@ -401,7 +403,7 @@ timeout -k 2s 120s python3 -E consumer/process_tool_interop.py "$tool" "$work/pr
     > "$work/process-tool-interop.log" 2>&1
 tool_log="$work/process-tool-interop.log"
 for item in file-exact:0 argv:2 file-missing:2 file-over:2 file-over-many:2 \
-    json-depth:2 json-root:2 json-syntax:2 json-utf8:2 stdout-over:5 stderr-over:5 \
+    json-depth:2 json-root:2 json-number-root:2 json-syntax:2 json-utf8:2 stdout-over:5 stderr-over:5 \
     overflow:5 nonzero:4 signal:4 io-priority:3 launch:3 cancel:4 fd-negative:4 reap-loss:3; do
     scenario=${item%:*}; status=${item#*:}
     grep -Fxq "case $scenario os exit=$status" "$tool_log"
@@ -601,6 +603,10 @@ cd "$work"
 # the artifact digest (it did once, when `fs` and `url` were added).
 artifacts=(oros-specification.tar native/liboros_linux_native.a native/LICENSE source/combined-delivery/LICENSE
     source/combined-delivery/THIRD_PARTY_NOTICES.md)
+artifacts+=(source/combined-delivery/third_party/yjson/{LICENSE,THIRD_PARTY_NOTICES.md})
+declared_json_artifacts=$(python3 -B inputs/release_inputs.py json-artifacts)
+mapfile -t json_artifacts <<< "$declared_json_artifacts"
+artifacts+=("${json_artifacts[@]}")
 for example in "${examples[@]}"; do
     artifacts+=("${example//_/-}-target/release/bin/main")
 done

@@ -1,0 +1,14 @@
+scope	value
+preregistration-sha256	1a21ceda9b756b4b84d5326b6a1a0b684aa405665243dfcb2f926dce8f5114d4
+source-commit	61e1bf628947ed160dcbb1fabcfb61fad7da3250
+archive-sha256	9125201d0978f8ee2c97f1c376477827b616bc69f3159863f4e5c902c0fdbfae
+raw-result-sha256	8773b3f7d1de1be7d62af63ee4b53fb6519a27e7ad39ae006a73d9cfd5878fe0
+runner-exit	2
+independent-timing-audit	1848/1848 raw observations matched child stdout and frozen order, fixture and work checksums; no mixed, dropped or historical rows
+sequence	noisy; noisy; noisy; regression; stop after cohort 4; no fifth cohort
+terminal-case	typed-dom/small/typed-parse; median ratio 1.058098496207; baseline CV 2.5040559996%; candidate CV 3.2550356829%
+independent-execution-audit	one registered campaign, exact pinned image/workload/control, CPU 36 and NUMA node 1, explicit clean launch environment with cjHeapSize=128mb and no GC override/preload
+attribution-boundary	cohort-level host CPU pressure was observed; no sample-level GC, frequency or contention telemetry; cause of the regression not established
+non-timing-qualification	pass; same source and archive; Daily 184 scenarios and 95 matrix rows, dual packaging 131 equal artifacts, 39/39 pinned inputs (36 archive-bound, three tool-only)
+new-allocation-replay	not run; preregistered only after a passing timing cohort
+archive-signoff	fail timing gate; not signed off; no retry under this preregistration

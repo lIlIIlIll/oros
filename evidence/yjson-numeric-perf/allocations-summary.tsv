@@ -1,0 +1,5 @@
+case	mode	baseline_bytes_per_document	candidate_bytes_per_document
+small	alloc-memory	274432.0	366138.0
+small	alloc-stream	274432.0	365088.0
+edges	alloc-memory	274432.0	358794.0
+edges	alloc-stream	274432.0	359844.0

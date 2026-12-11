@@ -1,0 +1,6 @@
+PASS json-native-scanner ASan+UBSan
+PASS json-native-custom ASan+UBSan
+PASS json-native-yyjson ASan+UBSan
+PASS json-native-colink ASan+UBSan
+PASS json-native-scalar ASan+UBSan
+PASS json-native-differential ASan+UBSan seed=6a09e667f3bcc909 cases=10000

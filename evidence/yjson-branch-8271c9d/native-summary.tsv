@@ -1,0 +1,5 @@
+case	mode	baseline_ns	candidate_ns	candidate_ratio	baseline_cv	candidate_cv	verdict
+small	custom-parse	105719.6	109135.0	1.032	0.0023	0.0019	within
+small	yyjson-parse	168981.3	155352.8	0.919	0.0021	0.0027	within
+edges	custom-parse	211953.9	202455.0	0.955	0.0011	0.0224	within
+edges	yyjson-parse	397599.4	344625.9	0.867	0.0067	0.0108	within

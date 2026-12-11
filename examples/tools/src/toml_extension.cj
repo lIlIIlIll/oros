@@ -2,6 +2,7 @@ package oros_tools_example
 
 import oros.serialization.{LimitError, Limits, Map, Value, arrayOf}
 import oros.toml.{TomlError, TomlRenderError, parse as parseToml, render as renderToml}
+import oros.json.parse as parseJson
 
 private func tomlWriteLimit(expected: String, value: Value, limits!: Limits = Limits(),
     output!: Int64 = 16 << 20): Unit {
@@ -60,6 +61,17 @@ func tomlRenderAndRead(): Unit {
     let keyed = Map()
     keyed.put("é", Value.Integer(4))
     tomlWriteLimit("text", Value.Record(keyed), limits: Limits(maxTextBytes: 1))
+
+    let exactIntegers = parseJson("{\"i\":1.00,\"j\":-9223372036854775808e0,\"k\":0e999999999999999999999}")
+    let normalized = parseToml(renderToml(exactIntegers)).asObject()
+    require(normalized.get("i").getOrThrow().asInteger() == 1 &&
+        normalized.get("j").getOrThrow().asInteger() == Int64.Min &&
+        normalized.get("k").getOrThrow().asInteger() == 0, "only exact Int64 values enter the TOML profile")
+    for (text in ["{\"i\":1.5}", "{\"i\":9223372036854775808}", "{\"i\":1e1000000000}", "{\"i\":[1.25]}"]) {
+        var unsupportedNumber = false
+        try { renderToml(parseJson(text)) } catch (_: TomlRenderError) { unsupportedNumber = true }
+        require(unsupportedNumber, "TOML rejects fractional and overflowing values without rounding or text conversion")
+    }
 
     let nullField = Map()
     nullField.put("missing", Value.Null)

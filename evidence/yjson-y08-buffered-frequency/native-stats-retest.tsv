@@ -1,0 +1,33 @@
+scope	value
+obligation	D-021; Y08 formal confirmation; sign-off withheld after repeated ratio regression
+source-commit	29368bf031e15db53a98c265fc44f2b3d5256fd4
+source-tree	04f95f6303751a413d0f96a7ac65224af0b68abe
+release-archive-sha256	3daa5350511363615e32e77e7c6897b3e2d232076a7e98e5e273fa5cced4c4ea
+workload-sha256	5d19bf3f4aaf794a73128659b1286e516ea65e2db5e92f38239c541715652dbe
+native-candidate-sha256	5007d41561d4a92bb1df5e4fa10720029c6289171bcae3a966e3cff0d0caa8d0
+predecessor-design	231648fa9d393c980e38e3cb153582f708924ba06531e03a769bcdf33ebe9d54
+predecessor-result-sha256	49d7484e5acd6a0c28b5892bfb1412fa90a0435b99a0c87187bc2789b635d838
+predecessor-identity-manifest-sha256	d0b7fe3c7b4c0c43909898364a689ed2bb7e18a884407540f0171ec755c8d463
+protocol-sha256	0ec31d8189dc30e25be285d73ce68121a4188b72346c6ab60dce752a9a30901d
+design-manifest	3453cfdc16a1e9f037cd47e37e23e7e5cc051eb17028907cd05f81df8d49b660
+executable-manifest	c07e591025b0bf0404d9f6bc3ab811d0a833b6b0ed59b62536165184d8c83088
+control-archive	2cb182e87615cdb69c95c12a4590e3eb80800814cccde73545706b47d4af38a6
+freeze-manifest	4f8017f15f5a0a777650ac4c6a33979dbf10cb0c59983985c83df13da4968e0f
+launch-review-sha256	c08af4a88aae519e4793d0328066fe6ae41885524dfc28d35f694189248aeb69
+launch-approvals-sha256	000f28847ef2a98b439f4fb78efa4c29b9e7dab1112a0e9f7ac6b87d41a1f4f7
+independent-launch-review	RetestWrapDesignClock approved design and clock correctness; RetestWrapCustody approved custody; all approvals bind the four exact digests before launch
+same-source-admission	resumed from byte-identical source, archive, 24-member workload and six ELFs; the original Daily, double packaging, archive consumers, 39 qualifications, seven-library and installed auxiliary receipts were rehashed as unchanged admission evidence, not new runs
+control-verification	100 offline control tests passed; legacy/missing approvals, substituted helper under self-consistent manifests, stale predecessor views and altered pooled input rejected by directed checks
+sealed-result-sha256	5bb67131d664841ded11744286b277c2b4334d216990390b2d4268158d8f3dd3
+sealed-result-bytes	8734720
+independent-result-review	RetestOutcomeReview recomputed all 22 formal rows and 8 preflight ratios from the sealed archives, matched both cold copies, confirmed frequency coverage and no accepted cohort
+independent-native-review	RetestNativeReview recomputed both Native results from archived raw stdout and binary clocks; matched all 24 workload payloads, six ELFs and both seals
+runner-transport-exit	2; independent cold verification faithfully recomputed regression
+preflight	8/8 pass; 128 windows, 64 observed; ratios 0.996308277788 to 1.002214681487; at least 3 reads/observed window; maximum conservative gap 1.550119 ms
+formal	1 full cohort of 462 windows; max ratio 1.115660242794; max CV 0.148784000333 (typed-dom/edges/typed-render candidate only exceeds CV)
+frequency-coverage	462/462 formal windows; at least 3 qualifying reads/window, maximum conservative gap 2.668240 ms; no causation inferred
+native-small-custom-parse	97.594937500 -> 108.882791667 us/document; 1.115660242794x; 11/11 paired ratios above 1.05x; CV 0.345625% / 0.621674%; predecessor 1.120985441459x also 11/11 over limit
+native-edges-custom-parse	184.800083333 -> 156.445562500 us/document; 0.846566514896x; all 11 pairs faster; CV 2.447249% / 0.161000%
+accepted-cohort	none; measured ratio regression is terminal even if another case exceeds CV; no further campaign
+allocation-and-pooling	not-run; requires an accepted new cohort
+retention	both sealed raw results, the review identities, admission manifests and exact workloads retained outside the worktree; resolve by SHA-256

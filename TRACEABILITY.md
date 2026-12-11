@@ -116,6 +116,22 @@ flowchart LR
 
 `P4-01` 先为已选条目登记子工作包和使用场景；未选择者不是已交付。完整项目交付以约定范围内所有工作包独立通过为准。
 
+## yjson 并入义务
+
+适用 [D-018](DECISIONS.md#d-018json-保留合法十进制数字的原字面) 与 [Y01 固定清单](docs/oros/yjson-intake.md)。这一交付线承接 `P2-02/TOOLS-DATA`、`P3-02/APP-CONFIG`，并重跑 `TERM-JSON`；状态见 [独立恢复点](PROGRESS.md#yjson-独立恢复点)。首版审计原行和日志保持原样。
+
+| 工作包及义务 | 需要区分的事实 |
+| --- | --- |
+| Y01：`Y01-PIN`／`Y01-API`／`Y01-TEST`／`Y01-LIC` | 双树、gitlink 与清单配对；公开声明含 C ABI；来源与断言双向可追溯；移植、替代、许可和不分发理由逐项记录。 |
+| Y02：`Y02-ENGINE`／`Y02-DOM`／`Y02-CODEC` | `parse`、`parseFrom`、`render`、`renderTo` 与 typed codec 共用文法，无旧 parser 兜底；DOM 只显式复制；精确错误、重复键、深度与回放预算分别跟踪。 |
+| Y03：`SER-VALUE-VARIANTS`、`Y03-NUM`／`Y03-CONVERT` | `Integer`/`Number` 两种表示；合法数字无损接纳，窄化显式拒绝，非法数字定位。取代历史 `JSON-INTEGER-OVERFLOW`、`JSON-NONINTEGER-REJECTION`。两种字节限额和转换所需位数分别断言；对极长指数不隐式求幂。 |
+| Y03：`Y03-MAP`／`Y03-FORMATS`／`Y03-RECEIPT` | `peekKind` 不消费，直接填 `Value`，无双树。配置、TOML、CSV 各保留格式边界；纯库与 Linux 收据读取分别和原批次小数中位数对账，有重算哈希的数值反例。 |
+| Y04：`Y04-IN`／`Y04-OUT`／`Y04-PROGRESS`／`Y04-LIMIT` | 单字节分片、UTF-8、数字、输入预算的 EOF 或多一字节、短写、零进度、原错误身份、循环零输出和深树；`TERM-JSON` 独立断言拒绝零启动与真实解码参数。 |
+| Y05：`Y05-CODEC`／`Y05-LITERAL`／`Y05-PROTOCOL`／`Y05-DERIVING` | 无宏、选宏、已编译 V1 和错版四类独立消费；字段策略、数字精度和负诊断；生成字段映射不依赖 JSON DOM。 |
+| Y06：`Y06-SCHEMA`／`Y06-PATH`／`Y06-POINTER`／`Y06-PATCH`／`Y06-MERGE` | 各算法公共 view、向量与工作预算；数字按数学等价或顺序判定，运算预算超限不转成 false；Patch 失败不污染原值。 |
+| Y07：`Y07-OPT`／`Y07-SIMD`／`Y07-CUSTOM`／`Y07-YYJSON`／`Y07-FORMAT` | 显式安装和缺项拒绝；实际 scalar/SIMD 路径、边界、资源关闭、精确原数值、共链接隔离；国际化格式注册不改变 JSON 文法。 |
+| Y08：`Y08-API`／`Y08-REGRESSION`／`Y08-PERF`／`Y08-FUZZ`／`Y08-MEMORY`／`Y08-CONSUMER` | 指定 Daily 及同一源码的发布三门，独立消费制品、性能和分配对照、确定性与随机语料、C sanitizers 分开记录。 |
+
 ## P2-05 工具链应用义务
 
 依据：[独立应用出口](IMPLEMENTATION_PLAN.md#p2-05-与-p3-03独立应用出口)。在同一正常静态应用上取得下列证据；`consumer/process_tool_interop.py` 从应用外观测。此表登记验收条件，不以用例存在表示通过。

@@ -1,0 +1,3 @@
+attempt	result	raw_log_sha256
+first	benchmark compilation timed out at 120 seconds	e0d107dad29539955577dd49f997302926a6bd1168e352c51a68bd229bcc033c
+serial replay	same benchmark compilation timeout; Java replay ran independently	9fa138d5eb8623e2f274921ff1bd39e7a89039fef3127105f50bc1b81010fdac

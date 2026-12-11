@@ -2,7 +2,9 @@ package oros_json_stream_example
 
 import oros.bytes.ByteView
 import oros.io.{Flusher, IOException, IOErrorKind, MemoryStream, Reader, Writer}
-import oros.json.{JsonError, JsonFormat, JsonShapeError, parse, parseFrom, render, renderTo}
+import oros.json.{GeneratedSupportV1, JsonCodec, JsonDirectWriter, JsonDuplicateKeyPolicy, JsonError, JsonException, JsonFormat, JsonKind,
+    JsonLocation, JsonNode, JsonReadOptions, JsonReader, JsonShapeError, JsonWriter, ValueCodec, YJson, parse, parseFrom,
+    render, renderTo, toValue}
 import oros.serialization.{Field, LimitError, Limits, Map, MissingFieldError, StreamDecoder, StreamEncoder,
     TypeError, Value, ValueMapping, decodeMapped, encodeMapped, arrayOf}
 
@@ -14,12 +16,12 @@ class ShortSource <: Reader & Resource {
     private let bytes: ByteView
     private let cap: Int64
     private let failAt: Int64
-    private let failure: Option<IOException>
+    private let failure: Option<Exception>
     private var closed = false
     var observed: Int64 = 0
     var ends: Int64 = 0
 
-    init(bytes: ByteView, cap: Int64, failAt!: Int64 = Int64.Max, failure!: Option<IOException> = None) {
+    init(bytes: ByteView, cap: Int64, failAt!: Int64 = Int64.Max, failure!: Option<Exception> = None) {
         this.bytes = bytes
         this.cap = cap
         this.failAt = failAt
@@ -31,8 +33,10 @@ class ShortSource <: Reader & Resource {
         require(destination.size <= 8192, "JSON requested an unbounded input block")
         if (observed == failAt) {
             let error = failure.getOrThrow()
-            bytes.slice(observed, error.transferred).copyTo(destination)
-            observed += error.transferred
+            if (let io: IOException <- error) {
+                bytes.slice(observed, io.transferred).copyTo(destination)
+                observed += io.transferred
+            }
             throw error
         }
         let count = minimum(minimum(cap, destination.size), minimum(bytes.size - observed, failAt - observed))
@@ -133,14 +137,19 @@ func positions(): Unit {
         ("\"\\u12", 3, 1, 4), ("\"\\u1x00\"", 4, 1, 5), ("\"\\ud800\\u0041\"", 9, 1, 10),
         ("\"\\ud800\\udb41\"", 10, 1, 11),
         ("\"\\ud800\"", 7, 1, 8), ("\"\\udc00\"", 7, 1, 8), ("tr", 0, 1, 1),
-        ("[\n -9223372036854775809]", 3, 2, 2), ("9223372036854775808", 0, 1, 1),
-        ("01", 1, 1, 2), ("1.0", 3, 1, 4), ("1e2", 3, 1, 4), ("1e+", 3, 1, 4),
+        ("01", 1, 1, 2), ("1.", 2, 1, 3), ("1e+", 3, 1, 4),
         ("9223372036854775808.", 20, 1, 21), ("{\"a\":1,}", 7, 1, 8), ("[1,]", 3, 1, 4),
         (" \n", 2, 2, 1)
     ]) {
         expectPosition({ => parse(text) }, offset, line, column)
         expectPosition({ => parseFrom(ShortSource(ByteView(text), 1)) }, offset, line, column)
     }
+    let lines = StringBuilder()
+    for (_ in 0..4097) { lines.append('\n') }
+    lines.append(" \"line\n\"")
+    let pastWindow = lines.toString()
+    expectPosition({ => parse(pastWindow) }, 4103, 4098, 7)
+    expectPosition({ => parseFrom(ShortSource(ByteView(pastWindow), 1)) }, 4103, 4098, 7)
     for ((bytes, offset) in [
         ([0x22u8, 0x80u8, 0x22u8], 1), ([0x22u8, 0xC0u8, 0x80u8, 0x22u8], 1),
         ([0x22u8, 0xE0u8, 0x80u8, 0x80u8], 2), ([0x22u8, 0xEDu8, 0xA0u8, 0x80u8], 2),
@@ -153,7 +162,8 @@ func positions(): Unit {
     let builder = StringBuilder()
     for (_ in 0..5000) { builder.append("3") }
     let longInteger = builder.toString()
-    expectPosition({ => parseFrom(ShortSource(ByteView(longInteger), 197)) }, 0, 1, 1)
+    require(parseFrom(ShortSource(ByteView(longInteger), 197)).asNumber().numberText == longInteger,
+        "long integer spans many refills without narrowing")
     let malformedExponent = longInteger + "e+"
     expectPosition({ => parseFrom(ShortSource(ByteView(malformedExponent), 197)) }, 5002, 1, 5003)
 }
@@ -419,6 +429,248 @@ func typedMapping(): Unit {
     require(missing, "required mapping rejects a missing wire name even when a similarly named field is present")
 }
 
+func exactNumbers(): Unit {
+    for ((text, integer) in [
+        ("42", 42), ("-123", -123), ("9007199254740993", 9007199254740993),
+        ("-0", 0), ("-9223372036854775808", Int64.Min), ("9223372036854775807", Int64.Max)
+    ]) {
+        require(parse(text).asInteger() == integer &&
+            parseFrom(ShortSource(ByteView(text), 1)).asInteger() == integer &&
+            toValue(JsonNode.parse(text)).asInteger() == integer, "expected unboxed integer semantics: ${text}")
+    }
+    for (text in ["9223372036854775808", "18446744073709551615", "-9223372036854775809",
+        "-92233720368547758080", "-9223372036854775808.0", "3.14159265358979323846", "1.00", "1e1000",
+        "0.000000000000000001", "-0.0", "1E+003", "1e-999999999999999999999999"]) {
+        let value = parse(text)
+        require(value.asNumber().numberText == text && render(value) == text, "number text round trip: ${text}")
+        let streamed = parseFrom(ShortSource(ByteView(text), 1))
+        require(streamed.asNumber().numberText == text && toValue(JsonNode.parse(text)).asNumber().numberText == text,
+            "stream and view preserve number text: ${text}")
+        let writer = ShortTarget(1)
+        renderTo(streamed, to: writer)
+        require(String.fromUtf8(writer.received.takeBytes()) == text, "short writer preserves number text: ${text}")
+    }
+    var wide = false
+    try { parse("9223372036854775808").toInt64Exact() } catch (_: OverflowException) { wide = true }
+    require(wide, "wide number refuses explicit Int64 narrowing")
+}
+
+func numberPrecedence(): Unit {
+    let tokenLimit = Limits(maxNumberBytes: 1)
+    expectPosition({ => parse("01", limits: tokenLimit) }, 1, 1, 2)
+    expectPosition({ => parseFrom(ShortSource(ByteView("01"), 1), limits: tokenLimit) }, 1, 1, 2)
+    expectLimit("number", { => let _ = parse("1.", limits: tokenLimit) })
+    expectLimit("number", { => let _ = parseFrom(ShortSource(ByteView("1."), 1), limits: tokenLimit) })
+    let both = Limits(maxInputBytes: 1, maxNumberBytes: 1)
+    let exact = ShortSource(ByteView("1"), 4)
+    require(parseFrom(exact, limits: both).asInteger() == 1 && exact.ends == 1, "exact input budget consumes EOF")
+    expectLimit("input", { => let _ = parse("12", limits: both) })
+    let excess = ShortSource(ByteView("1234"), 4)
+    expectLimit("input", { => let _ = parseFrom(excess, limits: both) })
+    require(excess.observed == 2, "at most one input probe byte")
+    let oneItem = Limits(maxItems: 1)
+    expectPosition({ => parse("[0 9]", limits: oneItem) }, 3, 1, 4)
+    expectPosition({ => parseFrom(ShortSource(ByteView("[0 9]"), 1), limits: oneItem) }, 3, 1, 4)
+    let unreadItem = ShortSource(ByteView("[0,9]"), 1)
+    expectLimit("items", { => let _ = parseFrom(unreadItem, limits: oneItem) })
+    require(unreadItem.observed == 3, "charge only after validating the comma and before reading the next value")
+    let writer = ShortTarget(1)
+    expectLimit("number", { => renderTo(Value.Integer(-1), to: writer, limits: tokenLimit) })
+    require(writer.received.length == 0, "number limit preflight leaves sink untouched")
+    let failure = IOException(IOErrorKind.Interrupted, 0, nativeStatus: 4)
+    let source = ShortSource(ByteView("1.25"), 1, failAt: 4, failure: Some(failure))
+    var original = false
+    try { parseFrom(source) } catch (error: IOException) { original = refEq(error, failure) }
+    require(original && source.observed == 4, "complete token cannot hide a source failure while checking EOF")
+    let caller = JsonException("caller failure", code: "parse_error", location: Some(JsonLocation(4, 1, 5)))
+    let eofFailure = ShortSource(ByteView("true"), 1, failAt: 4, failure: Some(caller))
+    var same = false
+    try { parseFrom(eofFailure) } catch (error: JsonException) { same = refEq(error, caller) }
+    require(same && eofFailure.observed == 4, "a caller's located JSON exception is not a parser diagnostic")
+
+    for (text in ["[21,-43]", "[21,-43,1.25]", "[21,-43,9223372036854775808]", "[21,-43,[0]]"]) {
+        require(JsonNode.parse(text).toJson() == text && JsonNode.parse(ByteView(text).toArray()).toJson() == text,
+            "integer array preflight also accepts wide, fractional and nested values")
+        let envelope = "{\"skip\":${text},\"tail\":9}"
+        let codec = TailAfterSkip()
+        require(YJson.fromJson(envelope, codec: codec) == 9 &&
+            YJson.fromJson(ByteView(envelope).toArray(), codec: codec) == 9 &&
+            YJson.fromJson(ShortSource(ByteView(envelope), 1), codec: codec) == 9,
+            "skipping an integer prefix leaves the enclosing object at the next field")
+    }
+    for ((text, offset, code, options) in [
+        ("[21,-43,]", 8, "parse_error", JsonReadOptions()),
+        ("[21,-43 5]", 8, "parse_error", JsonReadOptions()),
+        ("[21,-04]", 6, "parse_error", JsonReadOptions()),
+        ("[21,-43,0]", 8, "buffered_value_too_large", JsonReadOptions(maxBufferedValueBytes: 8))
+    ]) {
+        for (read in [{ => JsonNode.parse(text, config: options) },
+            { => JsonNode.parse(ByteView(text).toArray(), config: options) }]) {
+            var rejected = false
+            try { let _ = read() } catch (error: JsonException) {
+                rejected = error.code == code && error.location.getOrThrow().byteOffset == offset
+            }
+            require(rejected, "integer array preflight retains error code and byte offset: ${text}")
+        }
+    }
+}
+
+func valueCodecDuplicatePolicy(): Unit {
+    let document = "{\"x\":1,\"x\":2}"
+    let config = JsonReadOptions(duplicateKeyPolicy: JsonDuplicateKeyPolicy.LastWins)
+    let value = YJson.fromJson(document, codec: ValueCodec(), options: config)
+    require(value.asObject().get("x").getOrThrow().asInteger() == 2, "ValueCodec honors its reader's duplicate policy")
+    var rejected = false
+    try { let _ = YJson.fromJson(document, codec: ValueCodec()) }
+    catch (error: JsonException) { rejected = error.code == "duplicate_key" }
+    require(rejected, "the default duplicate policy still rejects")
+}
+
+class CapturedText <: JsonCodec<String> {
+    CapturedText(let maxBytes: Int64) {}
+
+    public func read(reader: JsonReader): String {
+        let capture = GeneratedSupportV1.captureValue(reader, maxBytes)
+        try { capture.materialize().asString() }
+        finally { capture.close() }
+    }
+
+    public func write(value: String, writer: JsonWriter): Unit { writer.writeString(value) }
+}
+
+func codecBoundaries(): Unit {
+    let forbidden = IllegalStateException("reader requested data after the limit violation")
+    let restricted = ValueCodec(limits: Limits(maxTextBytes: 1))
+    for ((text, boundary) in [("\"ab", 3), ("{\"ab", 4)]) {
+        let source = ShortSource(ByteView(text), 1, failAt: boundary, failure: Some(forbidden))
+        expectLimit("text", { => let _ = YJson.fromJson(source, codec: restricted) })
+        require(source.observed == boundary, "the text limit is raised at the offending decoded byte")
+    }
+    require(YJson.fromJson(ShortSource(ByteView("\"a\""), 1), codec: restricted).asText() == "a",
+        "exact codec text limit accepts")
+
+    let over = ShortSource(ByteView("\"ab"), 1, failAt: 3, failure: Some(forbidden))
+    var rejected = false
+    try { let _ = YJson.fromJson(over, codec: CapturedText(2)) }
+    catch (error: JsonException) { rejected = error.code == "buffered_value_too_large" }
+    require(rejected && over.observed == 3, "local replay limit precedes later source failure")
+    require(YJson.fromJson(ShortSource(ByteView("\"a\""), 1), codec: CapturedText(3)) == "a",
+        "capture accepts exactly its original byte budget")
+
+    for (literal in ["-0", "0"]) {
+        let reader = GeneratedSupportV1.newSemanticReader(
+            "{\"tag\":\"t\",\"value\":${literal}}", JsonReadOptions.defaults)
+        let captured = GeneratedSupportV1.captureValue(reader, 32)
+        try {
+            let replay = captured.openObjectReaderExcluding("tag")
+            replay.startObject()
+            require(replay.readName() == "value", "replay excludes only the tag")
+            var unsignedRejected = false
+            try {
+                require(replay.readUInt64() == 0, "ordinary zero remains unsigned")
+                replay.endObject()
+                GeneratedSupportV1.finishReader(replay)
+            } catch (error: JsonException) {
+                unsignedRejected = error.code == "parse_error"
+            }
+            require(unsignedRejected == (literal == "-0"), "unsigned replay preserves numeric spelling")
+        } finally { captured.close() }
+    }
+    require(parse("-0").asInteger() == 0, "Value keeps its own integer-zero policy")
+
+    let output = JsonDirectWriter()
+    output.startObject()
+    output.writeName("value")
+    var invalid = false
+    try { output.writeNumberLiteral("01") }
+    catch (error: JsonException) { invalid = error.code == "invalid_number" && error.path == "/value" }
+    require(invalid, "rejected number reports its field path")
+    output.writeInt64(1)
+    output.endObject()
+    require(output.finishString() == "{\"value\":1}", "a rejected number has not consumed its field slot")
+}
+
+class TailAfterSkip <: JsonCodec<Int64> {
+    public func read(reader: JsonReader): Int64 {
+        reader.startObject()
+        require(reader.hasObjectField() && reader.readName() == "skip", "first field to skip")
+        reader.skipValue()
+        require(reader.hasObjectField() && reader.readName() == "tail", "next field after skip")
+        let value = reader.readInt64()
+        reader.endObject()
+        value
+    }
+
+    public func write(value: Int64, writer: JsonWriter): Unit { writer.writeInt64(value) }
+}
+
+class PeekProbe <: JsonCodec<String> {
+    public func read(reader: JsonReader): String {
+        reader.startArray()
+        require(reader.readInt64() == 0, "first array item")
+        for (_ in 0..2) {
+            require(match (reader.peekKind()) { case JsonKind.Number => true; case _ => false }, "stable peek")
+        }
+        let token = reader.readNumberLiteral()
+        reader.endArray()
+        token
+    }
+
+    public func write(value: String, writer: JsonWriter): Unit {
+        writer.startArray()
+        writer.writeInt64(0)
+        writer.writeNumberLiteral(value)
+        writer.endArray()
+    }
+}
+
+class LateWriteFailure <: JsonCodec<Unit> {
+    private let failure: Exception
+
+    init(failure: Exception) { this.failure = failure }
+
+    public func read(reader: JsonReader): Unit { reader.skipValue() }
+
+    public func write(_: Unit, writer: JsonWriter): Unit {
+        writer.startArray()
+        for (_ in 0..8192) { writer.writeInt64(0) }
+        throw failure
+    }
+}
+
+func peekKindRetainsValue(): Unit {
+    let text = "[0,1.00]"
+    let codec = PeekProbe()
+    require(YJson.fromJson(text, codec: codec) == "1.00", "memory peek must not consume the value")
+    require(YJson.fromJson(ShortSource(ByteView(text), 1), codec: codec) == "1.00", "stream peek preserves refill bytes")
+}
+
+func typedWritesDoNotFlush(): Unit {
+    let written = ShortTarget(1)
+    YJson.writeJson("1.00", written, codec: PeekProbe())
+    require(String.fromUtf8(written.received.takeBytes()) == "[0,1.00]" && written.flushes == 0 &&
+        !written.isClosed(), "typed writer drains JSON bytes but does not flush or close the caller")
+    let direct = ShortTarget(1)
+    let writer = JsonDirectWriter(direct)
+    writer.writeNumberLiteral("1.00")
+    writer.finish()
+    require(String.fromUtf8(direct.received.takeBytes()) == "1.00" && direct.flushes == 0 &&
+        !direct.isClosed(), "direct writer finishes only its JSON bytes")
+
+    let failure = IllegalStateException("late custom codec failure")
+    let partial = ShortTarget(127)
+    var original = false
+    try { YJson.writeJson((), partial, codec: LateWriteFailure(failure)) }
+    catch (error: IllegalStateException) { original = refEq(error, failure) }
+    let prefix = partial.received.takeBytes()
+    require(original && prefix.size > 0 && prefix[0] == b'[' &&
+        partial.flushes == 0 && !partial.isClosed(), "typed codec preserves the original error and emitted prefix")
+    for (i in 1..prefix.size) {
+        let expected = if (i % 2 == 0) { b',' } else { b'0' }
+        require(prefix[i] == expected, "typed codec leaves only original prefix bytes")
+    }
+}
+
 main(): Unit {
     transfers()
     positions()
@@ -428,6 +680,12 @@ main(): Unit {
     depthAndRenderLimits()
     failures()
     typedMapping()
+    exactNumbers()
+    numberPrecedence()
+    valueCodecDuplicatePolicy()
+    codecBoundaries()
+    peekKindRetainsValue()
+    typedWritesDoNotFlush()
     mapEditOrder()
     println("PASS json-stream")
 }

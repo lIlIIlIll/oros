@@ -1,0 +1,13 @@
+fixture	mode	variant	median_ns_per_document	median_instructions_per_document	time_cv	instruction_cv
+edges	dom-parse	baseline	777108	8805314	0.6777	0.0000
+edges	dom-parse	bypass	1441794	16520914	0.6653	0.0000
+edges	dom-parse	intact	2559618	29231864	0.6952	0.0000
+edges	typed-parse	baseline	593849	7328365	0.6687	0.0000
+edges	typed-parse	bypass	519771	5527638	0.3211	0.0000
+edges	typed-parse	intact	2046051	18238711	0.3362	0.0000
+small	dom-parse	baseline	688316	4806757	0.1013	0.0000
+small	dom-parse	bypass	2428677	14277319	0.2091	0.0000
+small	dom-parse	intact	4199862	24819989	0.1907	0.0000
+small	typed-parse	baseline	419636	3553027	0.1225	0.0000
+small	typed-parse	bypass	359575	3063536	0.5592	0.0000
+small	typed-parse	intact	2095496	13606275	0.2403	0.0000

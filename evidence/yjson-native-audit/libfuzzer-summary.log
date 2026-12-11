@@ -1,0 +1,5 @@
+#20000	DONE   cov: 25 ft: 44 corp: 9/76b lim: 182 exec/s: 0 rss: 918Mb
+Done 20000 runs in 0 second(s)
+Both adapters reject category-divergence inputs; the oracle reports but does not equate error categories.
+Flags: ASan+UBSan+LSan; seed 151029; max input 1024 bytes; 20,000 executions; max total 15 seconds.
+Coverage instrumentation was on the differential harness; linked native archives were instrumented for sanitizers.
