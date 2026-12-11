@@ -75,7 +75,7 @@ public class JsonPathLimits {
      */
     public let maxFilterOperators: Int64
     /**
-     * 编译单个过滤表达式允许的逻辑嵌套深度。 `0` 表示不限制。
+     * 编译单个过滤表达式允许的逻辑与函数参数嵌套深度。`0` 表示不限制。
      *
      * @return 过滤表达式嵌套深度预算的整数值；`0` 表示不限制。
      *
