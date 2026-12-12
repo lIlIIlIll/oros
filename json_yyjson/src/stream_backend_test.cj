@@ -4,7 +4,7 @@ package oros_json_yyjson
 
 import std.collection.*
 import oros.bytes.ByteView
-import oros.io.{Reader, Writer}
+import oros.io.{BytesReader, Reader, Writer}
 import std.unittest.*
 import std.unittest.testmacro.*
 import oros.json.*
@@ -153,7 +153,7 @@ class YyjsonStreamBackendTest {
                 ("-0", 0x80000000u32), ("-0.0", 0x80000000u32),
                 ("-0e0", 0x80000000u32), ("-1e-1000", 0x80000000u32)]) {
                 for (codec in [JsonCodecs.float32, YyjsonTargetFloat32Codec()]) {
-                    @Expect(YJson.fromJson(text, codec: codec, options: options).toBits(), bits)
+                    @Expect(Json.fromJson(text, codec: codec, options: options).toBits(), bits)
                     @Expect(json.fromJson(text, codec: codec, options: options).toBits(), bits)
                     @Expect(json.fromJson(unsafe { text.rawData().clone() }, codec: codec,
                         options: options).toBits(), bits)
@@ -168,7 +168,7 @@ class YyjsonStreamBackendTest {
                 ("-0", 0x8000u16), ("-0.0", 0x8000u16),
                 ("-0e0", 0x8000u16), ("-1e-1000", 0x8000u16)]) {
                 for (codec in [JsonCodecs.float16, YyjsonTargetFloat16Codec()]) {
-                    @Expect(YJson.fromJson(text, codec: codec, options: options).toBits(), bits)
+                    @Expect(Json.fromJson(text, codec: codec, options: options).toBits(), bits)
                     @Expect(json.fromJson(text, codec: codec, options: options).toBits(), bits)
                     @Expect(json.fromJson(unsafe { text.rawData().clone() }, codec: codec,
                         options: options).toBits(), bits)
@@ -189,7 +189,7 @@ class YyjsonStreamBackendTest {
             JsonWriteOptions(indent: "  ", htmlSafe: true)]) {
             let pure = YyjsonBackendTestOutput()
             let native = YyjsonBackendTestOutput()
-            YJson.writeJson(value, pure, codec: codec, options: config)
+            Json.writeJson(value, pure, codec: codec, options: config)
             json.writeJson(value, native, codec: codec, options: config)
             @Expect(native.toString(), pure.toString())
         }
@@ -199,14 +199,14 @@ class YyjsonStreamBackendTest {
     func decodeSupportsSemanticAndPreservedNumbers(): Unit {
         let codec = JsonCodecs.array(JsonCodecs.float64)
         let json = YyjsonBackends.yyjson
-        let value = json.fromJson(YJsonByteArrayInputStream("[1.25,2e2,-0.0]"),
+        let value = json.fromJson(BytesReader(ByteView("[1.25,2e2,-0.0]")),
             codec: codec)
         @Expect(value.size, 3)
         @Expect(value[0], 1.25)
         @Expect(value[1], 200.0)
         @Expect(value[2], -0.0)
         let typeError = @AssertThrows[JsonException](json.fromJson(
-            YJsonByteArrayInputStream("1.25"), codec: JsonCodecs.int64))
+            BytesReader(ByteView("1.25")), codec: JsonCodecs.int64))
         @Expect(typeError.code, "parse_error")
     }
 
@@ -255,9 +255,9 @@ class YyjsonStreamBackendTest {
     func filteredReplayUsesTheNestedOriginalByteSpan(): Unit {
         let backend = YyjsonBackends.yyjson
         let text = "{\"kind\":\"cat\",\"v\":{\"x\" : 7}}"
-        @Expect(backend.fromJson(YJsonByteArrayInputStream(text), codec: FilteredSpanCodec(9)), 7)
+        @Expect(backend.fromJson(BytesReader(ByteView(text)), codec: FilteredSpanCodec(9)), 7)
         @Expect(@AssertThrows[JsonException](
-            backend.fromJson(YJsonByteArrayInputStream(text), codec: FilteredSpanCodec(8))).code,
+            backend.fromJson(BytesReader(ByteView(text)), codec: FilteredSpanCodec(8))).code,
             "buffered_value_too_large")
     }
 
@@ -266,8 +266,8 @@ class YyjsonStreamBackendTest {
         let backend = YyjsonBackends.yyjson
         let text = "{\"kind\":\"cat\",\"v\":{\"x\":11},\"\\u0076\":{\"x\" : 7}}"
         let options = JsonReadOptions(duplicateKeyPolicy: JsonDuplicateKeyPolicy.LastWins)
-        @Expect(backend.fromJson(YJsonByteArrayInputStream(text), codec: FilteredSpanCodec(9), options: options), 7)
-        @Expect(@AssertThrows[JsonException](backend.fromJson(YJsonByteArrayInputStream(text),
+        @Expect(backend.fromJson(BytesReader(ByteView(text)), codec: FilteredSpanCodec(9), options: options), 7)
+        @Expect(@AssertThrows[JsonException](backend.fromJson(BytesReader(ByteView(text)),
             codec: FilteredSpanCodec(8), options: options)).code, "buffered_value_too_large")
     }
 
@@ -301,9 +301,9 @@ class YyjsonStreamBackendTest {
         ]
         for (text in vectors) {
             let pureError = @AssertThrows[JsonException](
-                YJson.fromJson(YJsonByteArrayInputStream(text), codec: mapCodec))
+                Json.fromJson(BytesReader(ByteView(text)), codec: mapCodec))
             let nativeError = @AssertThrows[JsonException](
-                YyjsonBackends.yyjson.fromJson(YJsonByteArrayInputStream(text),
+                YyjsonBackends.yyjson.fromJson(BytesReader(ByteView(text)),
                     codec: mapCodec))
             @Expect(nativeError.code, pureError.code)
         }

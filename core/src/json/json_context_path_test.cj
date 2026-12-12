@@ -61,7 +61,7 @@ class JsonContextPathTest {
     @TestCase
     func handwrittenCodecGetsAutomaticNestedFailurePaths(): Unit {
         let codec = HandwrittenCursorFailureCodec()
-        let directWriteError = @AssertThrows[JsonException](YJson.toJson(0, codec: codec))
+        let directWriteError = @AssertThrows[JsonException](Json.toJson(0, codec: codec))
         @Expect(directWriteError.code, "invalid_number")
         @Expect(directWriteError.path, "/items~1~0/0")
 
@@ -71,7 +71,7 @@ class JsonContextPathTest {
         @Expect(tapeWriteError.path, "/items~1~0/0")
 
         let directReadError = @AssertThrows[JsonException](
-            YJson.fromJson("{\"items/~\":[\"bad\"]}", codec: codec)
+            Json.fromJson("{\"items/~\":[\"bad\"]}", codec: codec)
         )
         @Expect(directReadError.code, "parse_error")
         @Expect(directReadError.path, "/items~1~0/0")

@@ -15,8 +15,8 @@ func nativeRejects(text: String): Bool {
     } catch (_: JsonException) { true }
 }
 main(): Unit {
-    YJsonNativeAccel.initialize()
-    let managed = YJson.parseDocument("{\"n\":42}")
+    JsonNativeAccel.initialize()
+    let managed = Json.parseDocument("{\"n\":42}")
     if (managed.root().member("n").getOrThrow().asInt64() != 42) { throw Exception("native accel") }
     let json = NativeBackends.customNative
     try (document = json.parseDocument("{\"n\":42}")) {
@@ -42,17 +42,17 @@ main(): Unit {
         "[1,]", "{\"a\" 1}", "{\"a\":true} trailing"]) {
         if (!nativeRejects(vector)) { throw Exception("native invalid semantic") }
     }
-    let text = YJson.toJson([1, 2, 3], codec: codec, options: JsonWriteOptions.pretty())
+    let text = Json.toJson([1, 2, 3], codec: codec, options: JsonWriteOptions.pretty())
     let bytes = String.fromUtf8(
-        YJson.toJsonBytes([1, 2, 3], codec: codec, options: JsonWriteOptions.pretty()))
+        Json.toJsonBytes([1, 2, 3], codec: codec, options: JsonWriteOptions.pretty()))
     let target = MemoryStream()
-    YJson.writeJson([1, 2, 3], target, codec: codec, options: JsonWriteOptions.pretty())
+    Json.writeJson([1, 2, 3], target, codec: codec, options: JsonWriteOptions.pretty())
     if (bytes != text || String.fromUtf8(target.takeBytes()) != text) { throw Exception("native writer targets") }
-    let html = YJson.toJson("<tag>", codec: JsonCodecs.string,
+    let html = Json.toJson("<tag>", codec: JsonCodecs.string,
         options: JsonWriteOptions(htmlSafe: true))
     if (html != "\"\\u003ctag\\u003e\"") { throw Exception("native html safe") }
     try {
-        let _ = YJson.toJsonBytes("long", codec: JsonCodecs.string,
+        let _ = Json.toJsonBytes("long", codec: JsonCodecs.string,
             options: JsonWriteOptions(maxOutputBytes: 3))
         throw Exception("native max bytes accepted")
     } catch (error: JsonException) {

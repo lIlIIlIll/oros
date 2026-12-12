@@ -17,7 +17,7 @@ public interface JsonDocument {
      *
      * @example 调用并检查结果 {run}
      * ```cangjie
-     * let document = YJson.parseDocument("{\"id\":7}")
+     * let document = Json.parseDocument("{\"id\":7}")
      * println(document.root().member("id").getOrThrow().asInt64())
      * ```
      * ```output
@@ -38,7 +38,7 @@ public interface JsonDocument {
      *
      * @example 调用并检查结果 {run}
      * ```cangjie
-     * let document = YJson.parseDocument("{\"id\":1}")
+     * let document = Json.parseDocument("{\"id\":1}")
      * let copy = document.materialize()
      * copy["id"] = 2
      * println(document.root().member("id").getOrThrow().asInt64() == 1 && copy["id"].asInt64() == 2)
@@ -60,7 +60,7 @@ public interface JsonDocument {
      *
      * @example 调用并检查结果 {run}
      * ```cangjie
-     * let document = YJson.parseDocument("[1]")
+     * let document = Json.parseDocument("[1]")
      * println(document.materialize(2).toJson())
      * ```
      * ```output
@@ -69,7 +69,7 @@ public interface JsonDocument {
      *
      * @example 检查拒绝路径 {run}
      * ```cangjie
-     * let document = YJson.parseDocument("[1]")
+     * let document = Json.parseDocument("[1]")
      * var code = ""
      * try { let _ = document.materialize(1) } catch (error: JsonException) { code = error.code }
      * println(code)
@@ -89,7 +89,7 @@ public interface JsonDocument {
      *
      * @example 调用并检查结果 {run}
      * ```cangjie
-     * println(YJson.parseDocument(" [ 1 ] ").toString())
+     * println(Json.parseDocument(" [ 1 ] ").toString())
      * ```
      * ```output
      * [1]

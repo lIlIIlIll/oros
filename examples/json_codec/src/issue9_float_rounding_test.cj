@@ -47,10 +47,10 @@ private func issue9AssertGeneratedFloatBits(text: String, half: UInt16, single: 
     for (options in [JsonReadOptions.defaults, JsonReadOptions(),
         JsonReadOptions(maxInputBytes: 256, maxBufferedValueBytes: 256, maxDepth: 3),
         JsonReadOptions(duplicateKeyPolicy: JsonDuplicateKeyPolicy.LastWins)]) {
-        let stringValue = YJson.fromJson<Issue9GeneratedTargetFloatRecord>(text, options: options)
-        let bytesValue = YJson.fromJson<Issue9GeneratedTargetFloatRecord>(
+        let stringValue = Json.fromJson<Issue9GeneratedTargetFloatRecord>(text, options: options)
+        let bytesValue = Json.fromJson<Issue9GeneratedTargetFloatRecord>(
             unsafe { text.rawData().clone() }, options: options)
-        let streamValue = YJson.fromJson<Issue9GeneratedTargetFloatRecord>(
+        let streamValue = Json.fromJson<Issue9GeneratedTargetFloatRecord>(
             Issue9FloatChunkStream(text), options: options)
         for (value in [stringValue, bytesValue, streamValue]) {
             @Expect(value.half.toBits(), half)
@@ -69,10 +69,10 @@ class Issue9ExternalFloatRoundingTest {
         for (options in [JsonReadOptions.defaults,
             JsonReadOptions(maxInputBytes: 512, maxBufferedValueBytes: 512),
             JsonReadOptions(duplicateKeyPolicy: JsonDuplicateKeyPolicy.LastWins)]) {
-            let fromText = YJson.fromJson<Issue9GeneratedFloatCollections>(text, options: options)
-            let fromBytes = YJson.fromJson<Issue9GeneratedFloatCollections>(
+            let fromText = Json.fromJson<Issue9GeneratedFloatCollections>(text, options: options)
+            let fromBytes = Json.fromJson<Issue9GeneratedFloatCollections>(
                 unsafe { text.rawData().clone() }, options: options)
-            let fromStream = YJson.fromJson<Issue9GeneratedFloatCollections>(
+            let fromStream = Json.fromJson<Issue9GeneratedFloatCollections>(
                 Issue9FloatChunkStream(text), options: options)
             for (value in [fromText, fromBytes, fromStream]) {
                 @Expect(value.singles[0].toBits(), 0x3f800001u32)

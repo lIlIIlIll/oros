@@ -183,11 +183,11 @@ private func compactContainerEntryPrefix(
 }
 
 internal func compactRawCodecName(field: CodecField): String {
-    "__yJsonCompactRaw_${field.name}"
+    "__jsonCompactRaw_${field.name}"
 }
 
 internal func compactRawCursorCodecName(field: CodecField): String {
-    "__yJsonCompactRawCursor_${field.name}"
+    "__jsonCompactRawCursor_${field.name}"
 }
 
 private func renderCompactCodecField(

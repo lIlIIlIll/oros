@@ -8,6 +8,12 @@
 
 **历史恢复点（不继承）：** R1 归档 `2b14dc1d…` 的 188 项核心测试和迁移消费保留在[独立交付审查](docs/oros/delivery-audit.md)；更早 `E-P0-015` 指定 Daily 与两次生产构建的 81 项制品见[发布账本](docs/oros/release-ledger.md)。两者都不签收当前源码。
 
+## JSON 集成
+
+[D-022](DECISIONS.md#d-022json-使用-oros-的命名和基础能力) 统一类型化入口与同版生成代码命名；内存流、tape 定宽读取和 Path／Pointer 整数解析分别复用 Oros 基础包。字符串列表快速读取报告出错元素的下标；嵌套 codec 的重复键断言核对解码后字段名和 RFC 6901 转义。指定 Daily 复跑核心 JSON／序列化 609 项、完整 codec 消费模块 156 项和独立流示例，均通过。
+
+同版命名切换的上一轮定向验证中，JSON 选配重定位门、六个安装消费入口、3,074 项标准有效性结果和四项预期词汇表裁决通过；旧名编译拒绝，固定上游两种内存流的八个文档用例通过。未重签完整 Daily、发布复现或正式性能；历史准入校验在合入基线上已有原始源码摘要不符，原账本及冻结证据保持不变。
+
 ## yjson 独立恢复点
 
 **Y01，来源与设计。** [固定双树、三份清单及许可](docs/oros/yjson-intake.md)，规范义务见 [TRACEABILITY](TRACEABILITY.md#yjson-并入义务)。Oros 对照取冻结时的 `9232f16cf401bc8e44b67ded1104345f3ddf8038` 工作树字节（754 项，含当时的非忽略工作树内容），[清单](evidence/yjson-y01/oros-baseline.tsv) SHA-256 `b87dac92c51ad937c84e848389a5c89b1e7a962d8a917281573de77e0ccce75c`，并非首版二进制。指定 Daily `1.3.0-alpha.20261126001016` 已选定；未把源码核对计为产品运行。

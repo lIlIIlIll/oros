@@ -178,7 +178,7 @@ func jsonFastReadFloat16(reader: JsonFastReader): Float16 {
  * @throws Exception 核心 Float64 数值解析失败。
  */
 public func jsonFastReadFloat64(reader: GeneratedSupportV1Reader): Float64 {
-    jsonFastReadFloat64(yJsonGeneratedReaderV1(reader))
+    jsonFastReadFloat64(jsonGeneratedReaderV1(reader))
 }
 
 /**
@@ -193,7 +193,7 @@ public func jsonFastReadFloat64(reader: GeneratedSupportV1Reader): Float64 {
  * @throws Exception 数值解析失败。
  */
 public func jsonFastReadFloat32(reader: GeneratedSupportV1Reader): Float32 {
-    jsonFastReadFloat32(yJsonGeneratedReaderV1(reader))
+    jsonFastReadFloat32(jsonGeneratedReaderV1(reader))
 }
 
 /**
@@ -208,7 +208,7 @@ public func jsonFastReadFloat32(reader: GeneratedSupportV1Reader): Float32 {
  * @throws Exception 数值解析失败。
  */
 public func jsonFastReadFloat16(reader: GeneratedSupportV1Reader): Float16 {
-    jsonFastReadFloat16(yJsonGeneratedReaderV1(reader))
+    jsonFastReadFloat16(jsonGeneratedReaderV1(reader))
 }
 
 let StringJson: JsonCodec<String> = LambdaFastRawJsonCodec<String>(

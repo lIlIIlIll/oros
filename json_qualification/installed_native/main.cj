@@ -1,10 +1,10 @@
 package oros_json_installed_native
 
-import oros.json.{JsonNode, YJson}
+import oros.json.{JsonNode, Json}
 import oros_json_algorithms.{JsonPatch, JsonSchema, JsonSchemaConfig, JsonSchemaFormatMode, JsonSchemaFormatRegistry}
 import oros_json_backends.BackendJsonDocument
 import oros_json_native.NativeBackends
-import oros_json_native_accel.YJsonNativeAccel
+import oros_json_native_accel.JsonNativeAccel
 import oros_json_schema_formats.StandardInternationalFormats
 import oros_json_yyjson.YyjsonBackends
 
@@ -21,9 +21,9 @@ private func check(document: BackendJsonDocument, backend: String): Unit {
 }
 
 main(): Unit {
-    YJsonNativeAccel.initialize()
-    YJsonNativeAccel.initialize()
-    if (YJson.fromJson<Int64>("9007199254740993") != 9007199254740993) { throw Exception("machine integer changed") }
+    JsonNativeAccel.initialize()
+    JsonNativeAccel.initialize()
+    if (Json.fromJson<Int64>("9007199254740993") != 9007199254740993) { throw Exception("machine integer changed") }
     let text = "{\"number\":18446744073709551616.00e1000000000}"
     check(NativeBackends.customNative.parseDocument(text), "custom-native")
     check(YyjsonBackends.yyjson.parseDocument(text), "yyjson")

@@ -18,6 +18,8 @@ R 的 `packages/yjson_macros` 是指向 M 的 `160000` gitlink。`.gitmodules` �
 | [yjson-assertions.tsv](yjson-assertions.tsv) | 890 个 `@TestCase`、1 个独立 `@Test func`，另有负例、C 用例、fuzz、基准和消费入口。需要宏展开的测试进 Y05 独立消费工程；混合文件逐测试分配，不能给 Pure 增加宏依赖。标准语料按文件／零基 case（Schema 还按 group）逐项列出；须加载国际化格式插件的向量由 Y07 执行。 |
 | [yjson-oros-obligations.tsv](yjson-oros-obligations.tsv) | Oros 保留及替换的 JSON／序列化断言、Terminal 零启动回归及新精确数值、格式和收据断言。首版审计表只用来核对义务 ID，不把其历史通过复制到此表。 |
 
+本页及四份清单保留 [D-022](../../DECISIONS.md#d-022json-使用-oros-的命名和基础能力) 之前的源文件与符号映射。验证历史记录时，从对应 Oros 冻结源码运行同版验证器，不能用后续工作树的字节替代已签收输入。
+
 校验两个固定提交的 Git checkout：
 
 ```bash

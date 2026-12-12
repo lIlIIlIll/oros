@@ -2,8 +2,6 @@
  * Apache-2.0: see third_party/yjson/LICENSE in the source distribution. */
 package oros_json_algorithms
 
-import std.collection.*
-
 private func jsonSchemaAsciiNumber(value: String, start: Int64, length: Int64): Option<Int64> {
     if (start < 0 || start + length > value.size) { return None<Int64> }
     var result: Int64 = 0

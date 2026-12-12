@@ -2,6 +2,8 @@
  * Apache-2.0: see third_party/yjson/LICENSE in the source distribution. */
 package oros_json_codec_consumer
 
+import oros.io.{BytesReader, MemoryStream}
+import oros.bytes.ByteView
 import std.collection.*
 import std.unittest.*
 import std.unittest.testmacro.*
@@ -189,7 +191,7 @@ private func externalEmptyEnvelope(): ExternalCollectionEnvelope {
 
 private func externalFastReadError(text: String): JsonException {
     try {
-        let _ = YJson.fromJson<ExternalFastReadEnvelope>(text)
+        let _ = Json.fromJson<ExternalFastReadEnvelope>(text)
         throw Exception("expected generated fast-read failure")
     } catch (error: JsonException) {
         error
@@ -201,19 +203,19 @@ class GeneratedCollectionConsumerTest {
     @TestCase
     func optionalMapOfInt64ArraysRoundTrips(): Unit {
         let codec = JsonCodecs.option(JsonCodecs.stringMap(JsonCodecs.array(JsonCodecs.int64)))
-        let absent = YJson.fromJson("null", codec: codec)
+        let absent = Json.fromJson("null", codec: codec)
         @Assert(absent.isNone())
-        @Expect(YJson.toJson(absent, codec: codec), "null")
+        @Expect(Json.toJson(absent, codec: codec), "null")
 
-        let decoded = YJson.fromJson("{\"empty\":[],\"numbers\":[7,-2]}", codec: codec).getOrThrow()
+        let decoded = Json.fromJson("{\"empty\":[],\"numbers\":[7,-2]}", codec: codec).getOrThrow()
         @Assert(decoded.size, 2)
         @Assert(decoded["empty"].size, 0)
         @Assert(decoded["numbers"].size, 2)
         @Expect(decoded["numbers"][0], 7)
         @Expect(decoded["numbers"][1], -2)
 
-        let text = YJson.toJson(Some(decoded), codec: codec)
-        let roundTrip = YJson.fromJson(text, codec: codec).getOrThrow()
+        let text = Json.toJson(Some(decoded), codec: codec)
+        let roundTrip = Json.fromJson(text, codec: codec).getOrThrow()
         @Assert(roundTrip.size, 2)
         @Expect(roundTrip["empty"].size, 0)
         @Assert(roundTrip["numbers"].size, 2)
@@ -236,10 +238,10 @@ class GeneratedCollectionConsumerTest {
         let expected = "{\"i1\":1,\"label\":\"scalar\",\"ratio\":1.500000," +
             "\"enabled\":true,\"i2\":-2,\"tail\":\"tail\"," +
             "\"ratio2\":-2.250000,\"enabled2\":false}"
-        let text = YJson.toJson(value)
+        let text = Json.toJson(value)
         @Assert(text, expected)
 
-        let decoded = YJson.fromJson<ExternalScalarRecord>(text)
+        let decoded = Json.fromJson<ExternalScalarRecord>(text)
         @Expect(decoded.i1, 1)
         @Expect(decoded.label, "scalar")
         @Expect(decoded.ratio, 1.5)
@@ -252,7 +254,7 @@ class GeneratedCollectionConsumerTest {
         let reordered = "{\"enabled\":true,\"i1\":1,\"label\":\"scalar\"," +
             "\"ratio\":1.500000,\"i2\":-2,\"tail\":\"tail\"," +
             "\"ratio2\":-2.250000,\"enabled2\":false,\"unknown\":true}"
-        let reorderedDecoded = YJson.fromJson<ExternalScalarRecord>(reordered)
+        let reorderedDecoded = Json.fromJson<ExternalScalarRecord>(reordered)
         @Expect(reorderedDecoded.i1, 1)
         @Expect(reorderedDecoded.enabled2, false)
         @Expect(reorderedDecoded.tail, "tail")
@@ -263,10 +265,10 @@ class GeneratedCollectionConsumerTest {
         let value = HashMap<String, Array<Int64>>()
         value.add("team", [1, 2])
 
-        let compact = YJson.toJson(value)
+        let compact = Json.toJson(value)
         @Assert(compact, "{\"team\":[1,2]}")
 
-        let decoded = YJson.fromJson<HashMap<String, Array<Int64>>>(compact)
+        let decoded = Json.fromJson<HashMap<String, Array<Int64>>>(compact)
         @Assert(decoded.size, 1)
         @Assert(decoded["team"].size, 2)
         @Expect(decoded["team"][0], 1)
@@ -281,16 +283,16 @@ class GeneratedCollectionConsumerTest {
         let list = JsonCodecs.arrayList(maps)
         let optionalArray = JsonCodecs.array(optionalMaps)
         let optionalList = JsonCodecs.arrayList(optionalMaps)
-        @Expect(YJson.fromJson("[]", codec: array).size, 0)
-        @Expect(YJson.fromJson("[]", codec: list).size, 0)
-        @Expect(YJson.fromJson("[]", codec: optionalArray).size, 0)
-        @Expect(YJson.fromJson("[]", codec: optionalList).size, 0)
+        @Expect(Json.fromJson("[]", codec: array).size, 0)
+        @Expect(Json.fromJson("[]", codec: list).size, 0)
+        @Expect(Json.fromJson("[]", codec: optionalArray).size, 0)
+        @Expect(Json.fromJson("[]", codec: optionalList).size, 0)
 
         let text = "[{\"x\":\"first\"},{\"x\":\"second\"}]"
-        let a = YJson.fromJson(text, codec: array)
-        let b = YJson.fromJson(text, codec: list)
-        let c = YJson.fromJson(text, codec: optionalArray)
-        let d = YJson.fromJson(text, codec: optionalList)
+        let a = Json.fromJson(text, codec: array)
+        let b = Json.fromJson(text, codec: list)
+        let c = Json.fromJson(text, codec: optionalArray)
+        let d = Json.fromJson(text, codec: optionalList)
         @Assert(a.size, 2)
         @Assert(b.size, 2)
         @Assert(c.size, 2)
@@ -305,10 +307,10 @@ class GeneratedCollectionConsumerTest {
         @Expect(d[1].getOrThrow()["x"], "second")
 
         let duplicate = "[{\"x\":\"first\"},{\"x\":\"second\",\"\\u0078\":\"duplicate\"}]"
-        let arrayError = @AssertThrows[JsonException](YJson.fromJson(duplicate, codec: array))
-        let listError = @AssertThrows[JsonException](YJson.fromJson(duplicate, codec: list))
-        let optionalArrayError = @AssertThrows[JsonException](YJson.fromJson(duplicate, codec: optionalArray))
-        let optionalListError = @AssertThrows[JsonException](YJson.fromJson(duplicate, codec: optionalList))
+        let arrayError = @AssertThrows[JsonException](Json.fromJson(duplicate, codec: array))
+        let listError = @AssertThrows[JsonException](Json.fromJson(duplicate, codec: list))
+        let optionalArrayError = @AssertThrows[JsonException](Json.fromJson(duplicate, codec: optionalArray))
+        let optionalListError = @AssertThrows[JsonException](Json.fromJson(duplicate, codec: optionalList))
         for (error in [arrayError, listError, optionalArrayError, optionalListError]) {
             @Expect(error.code, "duplicate_key")
             @Expect(error.path, "/1/x")
@@ -325,17 +327,17 @@ class GeneratedCollectionConsumerTest {
 
         let expected = "{\"flags\":[true,false,true],\"scores\":{\"score\":1.500000}," +
             "\"maybeFlags\":[true,false,true],\"maybeScores\":{\"score\":1.500000}}"
-        let text = YJson.toJson(value)
+        let text = Json.toJson(value)
         @Assert(text, expected)
 
-        let bytes = YJson.toJsonBytes(value)
+        let bytes = Json.toJsonBytes(value)
         @Assert(String.fromUtf8(bytes), expected)
 
-        let output = YJsonMemoryOutputStream()
-        YJson.writeJson(value, output)
-        @Assert(output.toUtf8String(), expected)
+        let output = MemoryStream()
+        Json.writeJson(value, output)
+        @Assert(String.fromUtf8(output.toArray()), expected)
 
-        let decoded = YJson.fromJson<ExternalPrimitiveContainerEnvelope>(text)
+        let decoded = Json.fromJson<ExternalPrimitiveContainerEnvelope>(text)
         @Assert(decoded.flags.size, 3)
         @Expect(decoded.flags[1], false)
         @Assert(decoded.scores.size, 1)
@@ -343,12 +345,12 @@ class GeneratedCollectionConsumerTest {
         @Expect(decoded.maybeFlags.getOrThrow()[2], true)
         @Expect(decoded.maybeScores.getOrThrow()["score"], 1.5)
 
-        let byteDecoded = YJson.fromJson<ExternalPrimitiveContainerEnvelope>(bytes)
+        let byteDecoded = Json.fromJson<ExternalPrimitiveContainerEnvelope>(bytes)
         @Assert(byteDecoded.flags.size, 3)
         @Expect(byteDecoded.scores["score"], 1.5)
 
-        let streamDecoded = YJson.fromJson<ExternalPrimitiveContainerEnvelope>(
-            YJsonByteArrayInputStream(bytes))
+        let streamDecoded = Json.fromJson<ExternalPrimitiveContainerEnvelope>(
+            BytesReader(ByteView(bytes)))
         @Assert(streamDecoded.flags.size, 3)
         @Expect(streamDecoded.scores["score"], 1.5)
     }
@@ -361,8 +363,8 @@ class GeneratedCollectionConsumerTest {
         let value = ExternalPrimitiveContainerEnvelope(
             ArrayList<Bool>(), scores, None<ArrayList<Bool>>, Some(scores))
 
-        let text = YJson.toJson(value)
-        let decoded = YJson.fromJson<ExternalPrimitiveContainerEnvelope>(text)
+        let text = Json.toJson(value)
+        let decoded = Json.fromJson<ExternalPrimitiveContainerEnvelope>(text)
         @Assert(decoded.scores.size, 2)
         @Expect(decoded.scores["a"], 1.5)
         @Expect(decoded.scores["b"], -2.25)
@@ -375,42 +377,42 @@ class GeneratedCollectionConsumerTest {
     func optionalMapValuesDecodeBeforeEscapedDuplicateKeysAreRejected(): Unit {
         let codec = JsonCodecs.stringMap(JsonCodecs.option(JsonCodecs.int64))
         let duplicate = "{\"a/~\":1,\"a\\u002f~\":2}"
-        let error = @AssertThrows[JsonException](YJson.fromJson(duplicate, codec: codec))
+        let error = @AssertThrows[JsonException](Json.fromJson(duplicate, codec: codec))
         @Expect(error.code, "duplicate_key")
         @Expect(error.path, "/a~1~0")
 
         let options = JsonReadOptions(duplicateKeyPolicy: JsonDuplicateKeyPolicy.LastWins)
-        let decoded = YJson.fromJson(duplicate, codec: codec, options: options)
+        let decoded = Json.fromJson(duplicate, codec: codec, options: options)
         @Assert(decoded.size, 1)
         @Expect(decoded["a/~"].getOrThrow(), 2)
 
         let badValue = "{\"a/~\":1,\"a\\u002f~\":\"bad\"}"
-        let parseError = @AssertThrows[JsonException](YJson.fromJson(badValue, codec: codec))
+        let parseError = @AssertThrows[JsonException](Json.fromJson(badValue, codec: codec))
         @Expect(parseError.code, "parse_error")
     }
 
     @TestCase
     func stringArrayFieldUsesDefaultCompactWriterAndRoundTrips(): Unit {
         let value = ExternalStringArrayEnvelope(["alpha", "仓颉", "quote\""])
-        let compact = YJson.toJson(value)
+        let compact = Json.toJson(value)
         @Assert(compact, "{\"labels\":[\"alpha\",\"仓颉\",\"quote\\\"\"]}")
-        let decoded = YJson.fromJson<ExternalStringArrayEnvelope>(compact)
+        let decoded = Json.fromJson<ExternalStringArrayEnvelope>(compact)
         @Assert(decoded.labels.size, 3)
         @Expect(decoded.labels[0], "alpha")
         @Expect(decoded.labels[1], "仓颉")
         @Expect(decoded.labels[2], "quote\"")
 
-        let empty = YJson.toJson(ExternalStringArrayEnvelope([]))
+        let empty = Json.toJson(ExternalStringArrayEnvelope([]))
         @Expect(empty, "{\"labels\":[]}")
-        @Expect(YJson.fromJson<ExternalStringArrayEnvelope>(empty).labels.size, 0)
-        let emptyPretty = YJson.toJson(
+        @Expect(Json.fromJson<ExternalStringArrayEnvelope>(empty).labels.size, 0)
+        let emptyPretty = Json.toJson(
             ExternalStringArrayEnvelope([]), options: JsonWriteOptions.pretty())
         @Expect(emptyPretty.contains("\n  \"labels\""))
-        @Expect(YJson.fromJson<ExternalStringArrayEnvelope>(emptyPretty).labels.size, 0)
+        @Expect(Json.fromJson<ExternalStringArrayEnvelope>(emptyPretty).labels.size, 0)
 
-        let pretty = YJson.toJson(value, options: JsonWriteOptions.pretty())
+        let pretty = Json.toJson(value, options: JsonWriteOptions.pretty())
         @Expect(pretty.contains("\n  \"labels\""))
-        let prettyDecoded = YJson.fromJson<ExternalStringArrayEnvelope>(pretty)
+        let prettyDecoded = Json.fromJson<ExternalStringArrayEnvelope>(pretty)
         @Expect(prettyDecoded.labels.size, 3)
         @Expect(prettyDecoded.labels[1], "仓颉")
         @Expect(prettyDecoded.labels[2], "quote\"")
@@ -423,16 +425,16 @@ class GeneratedCollectionConsumerTest {
             ExternalNonCompactInner([])
         ])
 
-        let compact = YJson.toJson(value)
+        let compact = Json.toJson(value)
         @Assert(compact, "{\"items\":[{\"numbers\":[1,2]},{\"numbers\":[]}]}")
-        let compactDecoded = YJson.fromJson<ExternalNestedFallbackEnvelope>(compact)
+        let compactDecoded = Json.fromJson<ExternalNestedFallbackEnvelope>(compact)
         @Expect(compactDecoded.items.size, 2)
         @Expect(compactDecoded.items[0].numbers[1], 2)
         @Expect(compactDecoded.items[1].numbers.size, 0)
 
-        let pretty = YJson.toJson(value, options: JsonWriteOptions.pretty())
+        let pretty = Json.toJson(value, options: JsonWriteOptions.pretty())
         @Expect(pretty.contains("\n  \"items\""))
-        let prettyDecoded = YJson.fromJson<ExternalNestedFallbackEnvelope>(pretty)
+        let prettyDecoded = Json.fromJson<ExternalNestedFallbackEnvelope>(pretty)
         @Expect(prettyDecoded.items[0].numbers[0], 1)
         @Expect(prettyDecoded.items[1].numbers.size, 0)
     }
@@ -442,23 +444,23 @@ class GeneratedCollectionConsumerTest {
         let metrics = HashMap<String, Int64>()
         metrics.add("count", 3)
         let nonEmptyText = "{\"tags\":[\"alpha\",\"仓颉\"],\"metrics\":{\"count\":3},\"nickname\":\"neo\"}"
-        let nonEmpty = YJson.fromJson<ExternalFastReadEnvelope>(nonEmptyText)
+        let nonEmpty = Json.fromJson<ExternalFastReadEnvelope>(nonEmptyText)
         @Expect(nonEmpty.tags[1], "仓颉")
         @Expect(nonEmpty.metrics["count"], 3)
         @Expect(nonEmpty.nickname.getOrThrow(), "neo")
-        @Expect(YJson.toJson(nonEmpty), nonEmptyText)
+        @Expect(Json.toJson(nonEmpty), nonEmptyText)
 
-        let empty = YJson.fromJson<ExternalFastReadEnvelope>(
+        let empty = Json.fromJson<ExternalFastReadEnvelope>(
             "{\"tags\":[],\"metrics\":{}}")
         @Expect(empty.tags.size, 0)
         @Expect(empty.metrics.size, 0)
         @Expect(empty.nickname.isNone())
-        @Expect(YJson.toJson(empty), "{\"tags\":[],\"metrics\":{}}")
+        @Expect(Json.toJson(empty), "{\"tags\":[],\"metrics\":{}}")
     }
 
     @TestCase
-    func recursiveGeneratedFastReadUsesPublicYJsonEntryPoint(): Unit {
-        let nested = YJson.fromJson<ArrayList<HashMap<String, ArrayList<ExternalUser>>>>(
+    func recursiveGeneratedFastReadUsesPublicJsonEntryPoint(): Unit {
+        let nested = Json.fromJson<ArrayList<HashMap<String, ArrayList<ExternalUser>>>>(
             "[{\"team\":[{\"id\":8,\"name\":\"Bob\"},{\"id\":9,\"name\":\"Lin\"}]}]")
         @Assert(nested.size, 1)
         @Assert(nested[0]["team"].size, 2)
@@ -482,24 +484,24 @@ class GeneratedCollectionConsumerTest {
         let mapMaps = HashMap<String, HashMap<String, Int64>>()
         mapMaps.add("team", nestedMap)
 
-        @Expect(YJson.toJson(arrayArrays), "[[1,2]]")
-        @Expect(YJson.toJson(arrayMaps), "[{\"count\":3}]")
-        @Expect(YJson.toJson(listArrays), "[[1,2]]")
-        @Expect(YJson.toJson(listLists), "[[1,2]]")
-        @Expect(YJson.toJson(mapLists), "{\"team\":[1,2]}")
-        @Expect(YJson.toJson(mapMaps), "{\"team\":{\"count\":3}}")
+        @Expect(Json.toJson(arrayArrays), "[[1,2]]")
+        @Expect(Json.toJson(arrayMaps), "[{\"count\":3}]")
+        @Expect(Json.toJson(listArrays), "[[1,2]]")
+        @Expect(Json.toJson(listLists), "[[1,2]]")
+        @Expect(Json.toJson(mapLists), "{\"team\":[1,2]}")
+        @Expect(Json.toJson(mapMaps), "{\"team\":{\"count\":3}}")
 
-        @Expect(YJson.fromJson<Array<Array<Int64>>>(YJson.toJson(
+        @Expect(Json.fromJson<Array<Array<Int64>>>(Json.toJson(
             arrayArrays, options: JsonWriteOptions.pretty()))[0][1], 2)
-        @Expect(YJson.fromJson<Array<HashMap<String, Int64>>>(YJson.toJson(
+        @Expect(Json.fromJson<Array<HashMap<String, Int64>>>(Json.toJson(
             arrayMaps, options: JsonWriteOptions.pretty()))[0]["count"], 3)
-        @Expect(YJson.fromJson<ArrayList<Array<Int64>>>(YJson.toJson(
+        @Expect(Json.fromJson<ArrayList<Array<Int64>>>(Json.toJson(
             listArrays, options: JsonWriteOptions.pretty()))[0][1], 2)
-        @Expect(YJson.fromJson<ArrayList<ArrayList<Int64>>>(YJson.toJson(
+        @Expect(Json.fromJson<ArrayList<ArrayList<Int64>>>(Json.toJson(
             listLists, options: JsonWriteOptions.pretty()))[0][1], 2)
-        @Expect(YJson.fromJson<HashMap<String, ArrayList<Int64>>>(YJson.toJson(
+        @Expect(Json.fromJson<HashMap<String, ArrayList<Int64>>>(Json.toJson(
             mapLists, options: JsonWriteOptions.pretty()))["team"][1], 2)
-        @Expect(YJson.fromJson<HashMap<String, HashMap<String, Int64>>>(YJson.toJson(
+        @Expect(Json.fromJson<HashMap<String, HashMap<String, Int64>>>(Json.toJson(
             mapMaps, options: JsonWriteOptions.pretty()))["team"]["count"], 3)
 
         let emptyArrayArrays = Array<Array<Int64>>(0, repeat: Array<Int64>())
@@ -509,23 +511,23 @@ class GeneratedCollectionConsumerTest {
         let emptyListLists = ArrayList<ArrayList<Int64>>()
         let emptyMapLists = HashMap<String, ArrayList<Int64>>()
         let emptyMapMaps = HashMap<String, HashMap<String, Int64>>()
-        @Expect(YJson.toJson(emptyArrayArrays), "[]")
-        @Expect(YJson.toJson(emptyArrayMaps), "[]")
-        @Expect(YJson.toJson(emptyListArrays), "[]")
-        @Expect(YJson.toJson(emptyListLists), "[]")
-        @Expect(YJson.toJson(emptyMapLists), "{}")
-        @Expect(YJson.toJson(emptyMapMaps), "{}")
-        @Expect(YJson.fromJson<Array<Array<Int64>>>(YJson.toJson(
+        @Expect(Json.toJson(emptyArrayArrays), "[]")
+        @Expect(Json.toJson(emptyArrayMaps), "[]")
+        @Expect(Json.toJson(emptyListArrays), "[]")
+        @Expect(Json.toJson(emptyListLists), "[]")
+        @Expect(Json.toJson(emptyMapLists), "{}")
+        @Expect(Json.toJson(emptyMapMaps), "{}")
+        @Expect(Json.fromJson<Array<Array<Int64>>>(Json.toJson(
             emptyArrayArrays, options: JsonWriteOptions.pretty())).size, 0)
-        @Expect(YJson.fromJson<Array<HashMap<String, Int64>>>(YJson.toJson(
+        @Expect(Json.fromJson<Array<HashMap<String, Int64>>>(Json.toJson(
             emptyArrayMaps, options: JsonWriteOptions.pretty())).size, 0)
-        @Expect(YJson.fromJson<ArrayList<Array<Int64>>>(YJson.toJson(
+        @Expect(Json.fromJson<ArrayList<Array<Int64>>>(Json.toJson(
             emptyListArrays, options: JsonWriteOptions.pretty())).size, 0)
-        @Expect(YJson.fromJson<ArrayList<ArrayList<Int64>>>(YJson.toJson(
+        @Expect(Json.fromJson<ArrayList<ArrayList<Int64>>>(Json.toJson(
             emptyListLists, options: JsonWriteOptions.pretty())).size, 0)
-        @Expect(YJson.fromJson<HashMap<String, ArrayList<Int64>>>(YJson.toJson(
+        @Expect(Json.fromJson<HashMap<String, ArrayList<Int64>>>(Json.toJson(
             emptyMapLists, options: JsonWriteOptions.pretty())).size, 0)
-        @Expect(YJson.fromJson<HashMap<String, HashMap<String, Int64>>>(YJson.toJson(
+        @Expect(Json.fromJson<HashMap<String, HashMap<String, Int64>>>(Json.toJson(
             emptyMapMaps, options: JsonWriteOptions.pretty())).size, 0)
     }
 
@@ -544,33 +546,33 @@ class GeneratedCollectionConsumerTest {
         let mapMaps = HashMap<String, HashMap<String, Int64>>()
         mapMaps.add("empty", HashMap<String, Int64>())
 
-        @Expect(YJson.toJson(arrayArrays), "[[]]")
-        @Expect(YJson.toJson(arrayLists), "[[]]")
-        @Expect(YJson.toJson(arrayMaps), "[{}]")
-        @Expect(YJson.toJson(listArrays), "[[]]")
-        @Expect(YJson.toJson(listLists), "[[]]")
-        @Expect(YJson.toJson(listMaps), "[{}]")
-        @Expect(YJson.toJson(mapArrays), "{\"empty\":[]}")
-        @Expect(YJson.toJson(mapLists), "{\"empty\":[]}")
-        @Expect(YJson.toJson(mapMaps), "{\"empty\":{}}")
+        @Expect(Json.toJson(arrayArrays), "[[]]")
+        @Expect(Json.toJson(arrayLists), "[[]]")
+        @Expect(Json.toJson(arrayMaps), "[{}]")
+        @Expect(Json.toJson(listArrays), "[[]]")
+        @Expect(Json.toJson(listLists), "[[]]")
+        @Expect(Json.toJson(listMaps), "[{}]")
+        @Expect(Json.toJson(mapArrays), "{\"empty\":[]}")
+        @Expect(Json.toJson(mapLists), "{\"empty\":[]}")
+        @Expect(Json.toJson(mapMaps), "{\"empty\":{}}")
 
-        @Expect(YJson.fromJson<Array<Array<Int64>>>(YJson.toJson(
+        @Expect(Json.fromJson<Array<Array<Int64>>>(Json.toJson(
             arrayArrays, options: JsonWriteOptions.pretty()))[0].size, 0)
-        @Expect(YJson.fromJson<Array<ArrayList<Int64>>>(YJson.toJson(
+        @Expect(Json.fromJson<Array<ArrayList<Int64>>>(Json.toJson(
             arrayLists, options: JsonWriteOptions.pretty()))[0].size, 0)
-        @Expect(YJson.fromJson<Array<HashMap<String, Int64>>>(YJson.toJson(
+        @Expect(Json.fromJson<Array<HashMap<String, Int64>>>(Json.toJson(
             arrayMaps, options: JsonWriteOptions.pretty()))[0].size, 0)
-        @Expect(YJson.fromJson<ArrayList<Array<Int64>>>(YJson.toJson(
+        @Expect(Json.fromJson<ArrayList<Array<Int64>>>(Json.toJson(
             listArrays, options: JsonWriteOptions.pretty()))[0].size, 0)
-        @Expect(YJson.fromJson<ArrayList<ArrayList<Int64>>>(YJson.toJson(
+        @Expect(Json.fromJson<ArrayList<ArrayList<Int64>>>(Json.toJson(
             listLists, options: JsonWriteOptions.pretty()))[0].size, 0)
-        @Expect(YJson.fromJson<ArrayList<HashMap<String, Int64>>>(YJson.toJson(
+        @Expect(Json.fromJson<ArrayList<HashMap<String, Int64>>>(Json.toJson(
             listMaps, options: JsonWriteOptions.pretty()))[0].size, 0)
-        @Expect(YJson.fromJson<HashMap<String, Array<Int64>>>(YJson.toJson(
+        @Expect(Json.fromJson<HashMap<String, Array<Int64>>>(Json.toJson(
             mapArrays, options: JsonWriteOptions.pretty()))["empty"].size, 0)
-        @Expect(YJson.fromJson<HashMap<String, ArrayList<Int64>>>(YJson.toJson(
+        @Expect(Json.fromJson<HashMap<String, ArrayList<Int64>>>(Json.toJson(
             mapLists, options: JsonWriteOptions.pretty()))["empty"].size, 0)
-        @Expect(YJson.fromJson<HashMap<String, HashMap<String, Int64>>>(YJson.toJson(
+        @Expect(Json.fromJson<HashMap<String, HashMap<String, Int64>>>(Json.toJson(
             mapMaps, options: JsonWriteOptions.pretty()))["empty"].size, 0)
     }
 
@@ -591,11 +593,11 @@ class GeneratedCollectionConsumerTest {
             mapMaps
         )
 
-        let compact = YJson.toJson(value)
+        let compact = Json.toJson(value)
         @Assert(compact,
             "{\"arrayArrays\":[[]],\"arrayMaps\":[{}],\"listArrays\":[[]]," +
             "\"listLists\":[[]],\"mapLists\":{\"empty\":[]},\"mapMaps\":{\"empty\":{}}}")
-        let decoded = YJson.fromJson<ExternalRemainingNestingEnvelope>(compact)
+        let decoded = Json.fromJson<ExternalRemainingNestingEnvelope>(compact)
         @Expect(decoded.arrayArrays[0].size, 0)
         @Expect(decoded.arrayMaps[0].size, 0)
         @Expect(decoded.listArrays[0].size, 0)
@@ -603,8 +605,8 @@ class GeneratedCollectionConsumerTest {
         @Expect(decoded.mapLists["empty"].size, 0)
         @Expect(decoded.mapMaps["empty"].size, 0)
 
-        let pretty = YJson.toJson(value, options: JsonWriteOptions.pretty())
-        let prettyDecoded = YJson.fromJson<ExternalRemainingNestingEnvelope>(pretty)
+        let pretty = Json.toJson(value, options: JsonWriteOptions.pretty())
+        let prettyDecoded = Json.fromJson<ExternalRemainingNestingEnvelope>(pretty)
         @Expect(prettyDecoded.arrayArrays[0].size, 0)
         @Expect(prettyDecoded.arrayMaps[0].size, 0)
         @Expect(prettyDecoded.listArrays[0].size, 0)
@@ -620,19 +622,19 @@ class GeneratedCollectionConsumerTest {
             HashMap<String, ArrayList<Int64>>(),
             HashMap<String, HashMap<String, Int64>>()
         )
-        let emptyCompact = YJson.toJson(empty)
+        let emptyCompact = Json.toJson(empty)
         @Assert(emptyCompact,
             "{\"arrayArrays\":[],\"arrayMaps\":[],\"listArrays\":[]," +
             "\"listLists\":[],\"mapLists\":{},\"mapMaps\":{}}")
-        let emptyPretty = YJson.toJson(empty, options: JsonWriteOptions.pretty())
-        let emptyCompactDecoded = YJson.fromJson<ExternalRemainingNestingEnvelope>(emptyCompact)
+        let emptyPretty = Json.toJson(empty, options: JsonWriteOptions.pretty())
+        let emptyCompactDecoded = Json.fromJson<ExternalRemainingNestingEnvelope>(emptyCompact)
         @Expect(emptyCompactDecoded.arrayArrays.size, 0)
         @Expect(emptyCompactDecoded.arrayMaps.size, 0)
         @Expect(emptyCompactDecoded.listArrays.size, 0)
         @Expect(emptyCompactDecoded.listLists.size, 0)
         @Expect(emptyCompactDecoded.mapLists.size, 0)
         @Expect(emptyCompactDecoded.mapMaps.size, 0)
-        let emptyPrettyDecoded = YJson.fromJson<ExternalRemainingNestingEnvelope>(emptyPretty)
+        let emptyPrettyDecoded = Json.fromJson<ExternalRemainingNestingEnvelope>(emptyPretty)
         @Expect(emptyPrettyDecoded.arrayArrays.size, 0)
         @Expect(emptyPrettyDecoded.arrayMaps.size, 0)
         @Expect(emptyPrettyDecoded.listArrays.size, 0)
@@ -655,20 +657,20 @@ class GeneratedCollectionConsumerTest {
             fullMapLists,
             fullMapMaps
         )
-        let fullCompact = YJson.toJson(full)
+        let fullCompact = Json.toJson(full)
         @Assert(fullCompact,
             "{\"arrayArrays\":[[1,2]],\"arrayMaps\":[{\"count\":3}]," +
             "\"listArrays\":[[1,2]],\"listLists\":[[1,2]]," +
             "\"mapLists\":{\"team\":[1,2]},\"mapMaps\":{\"team\":{\"count\":3}}}")
-        let fullDecoded = YJson.fromJson<ExternalRemainingNestingEnvelope>(fullCompact)
+        let fullDecoded = Json.fromJson<ExternalRemainingNestingEnvelope>(fullCompact)
         @Expect(fullDecoded.arrayArrays[0][1], 2)
         @Expect(fullDecoded.arrayMaps[0]["count"], 3)
         @Expect(fullDecoded.listArrays[0][1], 2)
         @Expect(fullDecoded.listLists[0][1], 2)
         @Expect(fullDecoded.mapLists["team"][1], 2)
         @Expect(fullDecoded.mapMaps["team"]["count"], 3)
-        let fullPretty = YJson.toJson(full, options: JsonWriteOptions.pretty())
-        let fullPrettyDecoded = YJson.fromJson<ExternalRemainingNestingEnvelope>(fullPretty)
+        let fullPretty = Json.toJson(full, options: JsonWriteOptions.pretty())
+        let fullPrettyDecoded = Json.fromJson<ExternalRemainingNestingEnvelope>(fullPretty)
         @Expect(fullPrettyDecoded.arrayArrays[0][1], 2)
         @Expect(fullPrettyDecoded.arrayMaps[0]["count"], 3)
         @Expect(fullPrettyDecoded.listArrays[0][1], 2)
@@ -685,16 +687,16 @@ class GeneratedCollectionConsumerTest {
         mapArrays.add("empty", Array<Int64>())
         let value = ExternalCollectionEnvelope(arrayLists, listMaps, mapArrays)
 
-        let compact = YJson.toJson(value)
+        let compact = Json.toJson(value)
         @Assert(compact,
             "{\"arrayLists\":[[]],\"listMaps\":[{}],\"mapArrays\":{\"empty\":[]}}")
-        let compactDecoded = YJson.fromJson<ExternalCollectionEnvelope>(compact)
+        let compactDecoded = Json.fromJson<ExternalCollectionEnvelope>(compact)
         @Expect(compactDecoded.arrayLists[0].size, 0)
         @Expect(compactDecoded.listMaps[0].size, 0)
         @Expect(compactDecoded.mapArrays["empty"].size, 0)
 
-        let pretty = YJson.toJson(value, options: JsonWriteOptions.pretty())
-        let prettyDecoded = YJson.fromJson<ExternalCollectionEnvelope>(pretty)
+        let pretty = Json.toJson(value, options: JsonWriteOptions.pretty())
+        let prettyDecoded = Json.fromJson<ExternalCollectionEnvelope>(pretty)
         @Expect(prettyDecoded.arrayLists[0].size, 0)
         @Expect(prettyDecoded.listMaps[0].size, 0)
         @Expect(prettyDecoded.mapArrays["empty"].size, 0)
@@ -713,12 +715,12 @@ class GeneratedCollectionConsumerTest {
             [9, 10]
         )
 
-        let compact = YJson.toJson(value)
+        let compact = Json.toJson(value)
         @Assert(compact,
             "{\"tags\":[\"alpha\",\"仓颉\"],\"metrics\":{\"count\":3},\"nickname\":\"neo\"," +
             "\"members\":[{\"id\":7,\"name\":\"Alice\"}]," +
             "\"maybeMember\":{\"id\":8,\"name\":\"Bob\"},\"customNumbers\":[9,10]}")
-        let compactDecoded = YJson.fromJson<ExternalFieldBranchEnvelope>(compact)
+        let compactDecoded = Json.fromJson<ExternalFieldBranchEnvelope>(compact)
         @Expect(compactDecoded.tags[1], "仓颉")
         @Expect(compactDecoded.metrics["count"], 3)
         @Expect(compactDecoded.nickname.getOrThrow(), "neo")
@@ -726,9 +728,9 @@ class GeneratedCollectionConsumerTest {
         @Expect(compactDecoded.maybeMember.getOrThrow().id, 8)
         @Expect(compactDecoded.customNumbers[1], 10)
 
-        let pretty = YJson.toJson(value, options: JsonWriteOptions.pretty())
+        let pretty = Json.toJson(value, options: JsonWriteOptions.pretty())
         @Expect(pretty.contains("\n  \"tags\""))
-        let prettyDecoded = YJson.fromJson<ExternalFieldBranchEnvelope>(pretty)
+        let prettyDecoded = Json.fromJson<ExternalFieldBranchEnvelope>(pretty)
         @Expect(prettyDecoded.tags[0], "alpha")
         @Expect(prettyDecoded.metrics["count"], 3)
         @Expect(prettyDecoded.members[0].id, 7)
@@ -742,26 +744,26 @@ class GeneratedCollectionConsumerTest {
         let populated = ExternalFastReadEnvelope(
             ArrayList<String>(["alpha", "仓颉"]), metrics, Some("neo"))
 
-        let compact = YJson.toJson(populated)
+        let compact = Json.toJson(populated)
         @Assert(compact,
             "{\"tags\":[\"alpha\",\"仓颉\"],\"metrics\":{\"count\":3},\"nickname\":\"neo\"}")
-        let decoded = YJson.fromJson<ExternalFastReadEnvelope>(compact)
+        let decoded = Json.fromJson<ExternalFastReadEnvelope>(compact)
         @Expect(decoded.tags[1], "仓颉")
         @Expect(decoded.metrics["count"], 3)
         @Expect(decoded.nickname.getOrThrow(), "neo")
 
         let empty = ExternalFastReadEnvelope(
             ArrayList<String>(), HashMap<String, Int64>(), None<String>)
-        let emptyCompact = YJson.toJson(empty)
+        let emptyCompact = Json.toJson(empty)
         @Assert(emptyCompact, "{\"tags\":[],\"metrics\":{}}")
-        let emptyDecoded = YJson.fromJson<ExternalFastReadEnvelope>(emptyCompact)
+        let emptyDecoded = Json.fromJson<ExternalFastReadEnvelope>(emptyCompact)
         @Expect(emptyDecoded.tags.isEmpty())
         @Expect(emptyDecoded.metrics.isEmpty())
         @Expect(emptyDecoded.nickname.isNone())
 
-        let pretty = YJson.toJson(populated, options: JsonWriteOptions.pretty())
+        let pretty = Json.toJson(populated, options: JsonWriteOptions.pretty())
         @Expect(pretty.contains("\n  \"tags\""))
-        @Expect(YJson.fromJson<ExternalFastReadEnvelope>(pretty).nickname.getOrThrow(), "neo")
+        @Expect(Json.fromJson<ExternalFastReadEnvelope>(pretty).nickname.getOrThrow(), "neo")
     }
 
     @TestCase
@@ -775,8 +777,8 @@ class GeneratedCollectionConsumerTest {
         metrics.add(escaped, Int64.Min)
         let value = ExternalFastReadEnvelope(ArrayList<String>(["head"]), metrics, Some("tail"))
 
-        let encoded = YJson.toJson(value, codec: ExternalFastReadEnvelopeJson)
-        let decoded = YJson.fromJson<ExternalFastReadEnvelope>(encoded)
+        let encoded = Json.toJson(value, codec: ExternalFastReadEnvelopeJson)
+        let decoded = Json.fromJson<ExternalFastReadEnvelope>(encoded)
         @Expect(decoded.tags[0], "head")
         @Assert(decoded.metrics.size, 2)
         @Expect(decoded.metrics[plain], Int64.Max)
@@ -786,20 +788,30 @@ class GeneratedCollectionConsumerTest {
 
     @TestCase
     func specializedFastReadPreservesFailureCodesAndPaths(): Unit {
-        let tagsError = externalFastReadError(
-            "{\"tags\":[\"ok\",1],\"metrics\":{},\"nickname\":\"neo\"}")
+        let invalidTag = "{\"tags\":[\"ok\",1],\"metrics\":{},\"nickname\":\"neo\"}"
+        let tagsError = externalFastReadError(invalidTag)
         @Expect(tagsError.code, "parse_error")
-        @Expect(tagsError.path, "")
+        @Expect(tagsError.path, "/tags/1")
+
+        let streamError = @AssertThrows[JsonException](
+            Json.fromJson<ExternalFastReadEnvelope>(BytesReader(ByteView(invalidTag))))
+        @Expect(streamError.code, tagsError.code)
+        @Expect(streamError.path, "/tags/1")
+
+        let listError = @AssertThrows[JsonException](
+            Json.fromJson("[\"first\",\"second\",3]", codec: JsonCodecs.arrayList(JsonCodecs.string)))
+        @Expect(listError.code, "parse_error")
+        @Expect(listError.path, "/2")
 
         let metricsError = externalFastReadError(
             "{\"tags\":[],\"metrics\":{\"count\":\"bad\"},\"nickname\":null}")
         @Expect(metricsError.code, "parse_error")
-        @Expect(metricsError.path, "")
+        @Expect(metricsError.path, "/metrics/count")
 
         let optionError = externalFastReadError(
             "{\"tags\":[],\"metrics\":{},\"nickname\":1}")
         @Expect(optionError.code, "parse_error")
-        @Expect(optionError.path, "")
+        @Expect(optionError.path, "/nickname")
 
         let duplicateError = externalFastReadError(
             "{\"tags\":[],\"tags\":[],\"metrics\":{},\"nickname\":null}")
@@ -809,14 +821,14 @@ class GeneratedCollectionConsumerTest {
 
     @TestCase
     func generatedOptionFieldOmitsNoneAndRoundTripsSome(): Unit {
-        let noneCompact = YJson.toJson(ExternalOptionalUserEnvelope(None<ExternalUser>))
+        let noneCompact = Json.toJson(ExternalOptionalUserEnvelope(None<ExternalUser>))
         @Assert(noneCompact, "{}")
-        @Expect(YJson.fromJson<ExternalOptionalUserEnvelope>(noneCompact).member.isNone())
+        @Expect(Json.fromJson<ExternalOptionalUserEnvelope>(noneCompact).member.isNone())
 
-        let someCompact = YJson.toJson(
+        let someCompact = Json.toJson(
             ExternalOptionalUserEnvelope(Some(ExternalUser(12, "Tao"))))
         @Assert(someCompact, "{\"member\":{\"id\":12,\"name\":\"Tao\"}}")
-        let decoded = YJson.fromJson<ExternalOptionalUserEnvelope>(someCompact)
+        let decoded = Json.fromJson<ExternalOptionalUserEnvelope>(someCompact)
         @Expect(decoded.member.getOrThrow().id, 12)
         @Expect(decoded.member.getOrThrow().name, "Tao")
     }
@@ -832,10 +844,10 @@ class GeneratedCollectionConsumerTest {
             Array<Int64>()
         )
 
-        let compact = YJson.toJson(value)
+        let compact = Json.toJson(value)
         @Assert(compact,
             "{\"tags\":[],\"metrics\":{},\"nickname\":null,\"members\":[],\"customNumbers\":[]}")
-        let compactDecoded = YJson.fromJson<ExternalFieldBranchEnvelope>(compact)
+        let compactDecoded = Json.fromJson<ExternalFieldBranchEnvelope>(compact)
         @Expect(compactDecoded.tags.size, 0)
         @Expect(compactDecoded.metrics.size, 0)
         @Expect(compactDecoded.nickname.isNone())
@@ -843,9 +855,9 @@ class GeneratedCollectionConsumerTest {
         @Expect(compactDecoded.maybeMember.isNone())
         @Expect(compactDecoded.customNumbers.size, 0)
 
-        let pretty = YJson.toJson(value, options: JsonWriteOptions.pretty())
+        let pretty = Json.toJson(value, options: JsonWriteOptions.pretty())
         @Expect(pretty.contains("\n"))
-        let prettyDecoded = YJson.fromJson<ExternalFieldBranchEnvelope>(pretty)
+        let prettyDecoded = Json.fromJson<ExternalFieldBranchEnvelope>(pretty)
         @Expect(prettyDecoded.tags.size, 0)
         @Expect(prettyDecoded.metrics.size, 0)
         @Expect(prettyDecoded.members.size, 0)
@@ -858,18 +870,18 @@ class GeneratedCollectionConsumerTest {
         let listMaps = ArrayList<HashMap<String, Int64>>()
         let mapArrays = HashMap<String, Array<Int64>>()
 
-        @Expect(YJson.toJson(arrayLists), "[]")
-        @Expect(YJson.toJson(listMaps), "[]")
-        @Expect(YJson.toJson(mapArrays), "{}")
-        @Expect(YJson.fromJson<Array<ArrayList<Int64>>>("[]").size, 0)
-        @Expect(YJson.fromJson<ArrayList<HashMap<String, Int64>>>("[]").size, 0)
-        @Expect(YJson.fromJson<HashMap<String, Array<Int64>>>("{}").size, 0)
-        @Expect(YJson.fromJson<Array<ArrayList<Int64>>>(
-            YJson.toJson(arrayLists, options: JsonWriteOptions.pretty())).size, 0)
-        @Expect(YJson.fromJson<ArrayList<HashMap<String, Int64>>>(
-            YJson.toJson(listMaps, options: JsonWriteOptions.pretty())).size, 0)
-        @Expect(YJson.fromJson<HashMap<String, Array<Int64>>>(
-            YJson.toJson(mapArrays, options: JsonWriteOptions.pretty())).size, 0)
+        @Expect(Json.toJson(arrayLists), "[]")
+        @Expect(Json.toJson(listMaps), "[]")
+        @Expect(Json.toJson(mapArrays), "{}")
+        @Expect(Json.fromJson<Array<ArrayList<Int64>>>("[]").size, 0)
+        @Expect(Json.fromJson<ArrayList<HashMap<String, Int64>>>("[]").size, 0)
+        @Expect(Json.fromJson<HashMap<String, Array<Int64>>>("{}").size, 0)
+        @Expect(Json.fromJson<Array<ArrayList<Int64>>>(
+            Json.toJson(arrayLists, options: JsonWriteOptions.pretty())).size, 0)
+        @Expect(Json.fromJson<ArrayList<HashMap<String, Int64>>>(
+            Json.toJson(listMaps, options: JsonWriteOptions.pretty())).size, 0)
+        @Expect(Json.fromJson<HashMap<String, Array<Int64>>>(
+            Json.toJson(mapArrays, options: JsonWriteOptions.pretty())).size, 0)
     }
 
     @TestCase
@@ -882,40 +894,40 @@ class GeneratedCollectionConsumerTest {
         let mapArrays = HashMap<String, Array<Int64>>()
         mapArrays.add("team", [4, 5])
 
-        let compactArrayLists = YJson.toJson(arrayLists)
-        let compactListMaps = YJson.toJson(listMaps)
-        let compactMapArrays = YJson.toJson(mapArrays)
+        let compactArrayLists = Json.toJson(arrayLists)
+        let compactListMaps = Json.toJson(listMaps)
+        let compactMapArrays = Json.toJson(mapArrays)
         @Expect(compactArrayLists, "[[1,2]]")
         @Expect(compactListMaps, "[{\"count\":3}]")
         @Expect(compactMapArrays, "{\"team\":[4,5]}")
-        @Expect(YJson.fromJson<Array<ArrayList<Int64>>>(compactArrayLists)[0][1], 2)
-        @Expect(YJson.fromJson<ArrayList<HashMap<String, Int64>>>(compactListMaps)[0]["count"], 3)
-        @Expect(YJson.fromJson<HashMap<String, Array<Int64>>>(compactMapArrays)["team"][1], 5)
+        @Expect(Json.fromJson<Array<ArrayList<Int64>>>(compactArrayLists)[0][1], 2)
+        @Expect(Json.fromJson<ArrayList<HashMap<String, Int64>>>(compactListMaps)[0]["count"], 3)
+        @Expect(Json.fromJson<HashMap<String, Array<Int64>>>(compactMapArrays)["team"][1], 5)
 
-        let prettyArrayLists = YJson.toJson(arrayLists, options: JsonWriteOptions.pretty())
-        let prettyListMaps = YJson.toJson(listMaps, options: JsonWriteOptions.pretty())
-        let prettyMapArrays = YJson.toJson(mapArrays, options: JsonWriteOptions.pretty())
+        let prettyArrayLists = Json.toJson(arrayLists, options: JsonWriteOptions.pretty())
+        let prettyListMaps = Json.toJson(listMaps, options: JsonWriteOptions.pretty())
+        let prettyMapArrays = Json.toJson(mapArrays, options: JsonWriteOptions.pretty())
         @Expect(prettyArrayLists.contains("\n"))
         @Expect(prettyListMaps.contains("\n"))
         @Expect(prettyMapArrays.contains("\n"))
-        @Expect(YJson.fromJson<Array<ArrayList<Int64>>>(prettyArrayLists)[0][0], 1)
-        @Expect(YJson.fromJson<ArrayList<HashMap<String, Int64>>>(prettyListMaps)[0]["count"], 3)
-        @Expect(YJson.fromJson<HashMap<String, Array<Int64>>>(prettyMapArrays)["team"][0], 4)
+        @Expect(Json.fromJson<Array<ArrayList<Int64>>>(prettyArrayLists)[0][0], 1)
+        @Expect(Json.fromJson<ArrayList<HashMap<String, Int64>>>(prettyListMaps)[0]["count"], 3)
+        @Expect(Json.fromJson<HashMap<String, Array<Int64>>>(prettyMapArrays)["team"][0], 4)
     }
 
     @TestCase
     func emptyGeneratedFieldsRoundTripCompactAndPretty(): Unit {
         let value = externalEmptyEnvelope()
-        let compact = YJson.toJson(value)
+        let compact = Json.toJson(value)
         @Expect(compact, "{\"arrayLists\":[],\"listMaps\":[],\"mapArrays\":{}}")
-        let compactDecoded = YJson.fromJson<ExternalCollectionEnvelope>(compact)
+        let compactDecoded = Json.fromJson<ExternalCollectionEnvelope>(compact)
         @Expect(compactDecoded.arrayLists.size, 0)
         @Expect(compactDecoded.listMaps.size, 0)
         @Expect(compactDecoded.mapArrays.size, 0)
 
-        let pretty = YJson.toJson(value, options: JsonWriteOptions.pretty())
+        let pretty = Json.toJson(value, options: JsonWriteOptions.pretty())
         @Expect(pretty.contains("\n"))
-        let prettyDecoded = YJson.fromJson<ExternalCollectionEnvelope>(pretty)
+        let prettyDecoded = Json.fromJson<ExternalCollectionEnvelope>(pretty)
         @Expect(prettyDecoded.arrayLists.size, 0)
         @Expect(prettyDecoded.listMaps.size, 0)
         @Expect(prettyDecoded.mapArrays.size, 0)
@@ -924,17 +936,17 @@ class GeneratedCollectionConsumerTest {
     @TestCase
     func nonEmptyGeneratedFieldsRoundTripCompactAndPretty(): Unit {
         let value = externalNonEmptyEnvelope()
-        let compact = YJson.toJson(value)
+        let compact = Json.toJson(value)
         @Expect(compact,
             "{\"arrayLists\":[[1,2]],\"listMaps\":[{\"count\":3}],\"mapArrays\":{\"team\":[4,5]}}")
-        let compactDecoded = YJson.fromJson<ExternalCollectionEnvelope>(compact)
+        let compactDecoded = Json.fromJson<ExternalCollectionEnvelope>(compact)
         @Expect(compactDecoded.arrayLists[0][1], 2)
         @Expect(compactDecoded.listMaps[0]["count"], 3)
         @Expect(compactDecoded.mapArrays["team"][1], 5)
 
-        let pretty = YJson.toJson(value, options: JsonWriteOptions.pretty())
+        let pretty = Json.toJson(value, options: JsonWriteOptions.pretty())
         @Expect(pretty.contains("\n  \"arrayLists\""))
-        let prettyDecoded = YJson.fromJson<ExternalCollectionEnvelope>(pretty)
+        let prettyDecoded = Json.fromJson<ExternalCollectionEnvelope>(pretty)
         @Expect(prettyDecoded.arrayLists[0][0], 1)
         @Expect(prettyDecoded.listMaps[0]["count"], 3)
         @Expect(prettyDecoded.mapArrays["team"][0], 4)
@@ -1027,23 +1039,23 @@ class GeneratedCustomCursorCodecTest {
         values.add("items", items)
         let value = ExternalCursorCodecEnvelope(values)
 
-        let text = YJson.toJson(value)
+        let text = Json.toJson(value)
         @Expect(text, "{\"values\":{\"items\":[7,8]}}")
-        let bytes = YJson.toJsonBytes(value)
-        let output = YJsonMemoryOutputStream()
-        YJson.writeJson(value, output)
+        let bytes = Json.toJsonBytes(value)
+        let output = MemoryStream()
+        Json.writeJson(value, output)
         @Expect(String.fromUtf8(bytes), text)
-        @Expect(output.toUtf8String(), text)
+        @Expect(String.fromUtf8(output.toArray()), text)
         @Expect(externalCursorWrites, 6)
         @Expect(externalCursorSemanticWrites, 0)
 
-        @Expect(YJson.fromJson<ExternalCursorCodecEnvelope>(text).values["items"][1].value, 8)
-        @Expect(YJson.fromJson<ExternalCursorCodecEnvelope>(bytes).values["items"][0].value, 7)
+        @Expect(Json.fromJson<ExternalCursorCodecEnvelope>(text).values["items"][1].value, 8)
+        @Expect(Json.fromJson<ExternalCursorCodecEnvelope>(bytes).values["items"][0].value, 7)
         @Expect(externalCursorReads, 4)
         @Expect(externalCursorSemanticReads, 0)
 
-        let input = YJsonByteArrayInputStream(bytes)
-        @Expect(YJson.fromJson<ExternalCursorCodecEnvelope>(input).values["items"][1].value, 8)
+        let input = BytesReader(ByteView(bytes))
+        @Expect(Json.fromJson<ExternalCursorCodecEnvelope>(input).values["items"][1].value, 8)
         @Expect(externalCursorSemanticReads, 2)
     }
 
@@ -1053,14 +1065,14 @@ class GeneratedCustomCursorCodecTest {
         let value = ExternalLegacyCodecEnvelope(ArrayList<ExternalCursorValue>([
             ExternalCursorValue(3), ExternalCursorValue(4)]))
 
-        let text = YJson.toJson(value)
+        let text = Json.toJson(value)
         @Expect(text, "{\"values\":[3,4]}")
         @Expect(externalLegacyWrites, 2)
-        @Expect(YJson.fromJson<ExternalLegacyCodecEnvelope>(text).values[1].value, 4)
+        @Expect(Json.fromJson<ExternalLegacyCodecEnvelope>(text).values[1].value, 4)
         @Expect(externalLegacyReads, 2)
 
-        let pretty = YJson.toJson(value, options: JsonWriteOptions.pretty())
+        let pretty = Json.toJson(value, options: JsonWriteOptions.pretty())
         @Expect(pretty.contains("\n  \"values\""))
-        @Expect(YJson.fromJson<ExternalLegacyCodecEnvelope>(pretty).values[0].value, 3)
+        @Expect(Json.fromJson<ExternalLegacyCodecEnvelope>(pretty).values[0].value, 3)
     }
 }

@@ -255,7 +255,7 @@ private func issue15KindErrorCode(action: () -> Unit): String {
 class CompactJsonValueInlineKindTest {
     @TestCase
     func documentMemberWrongKindReadsRaiseJsonExceptions(): Unit {
-        let document = YJson.parseDocument(issue15KindDocumentText)
+        let document = Json.parseDocument(issue15KindDocumentText)
         let root = document.root()
 
         let text = root.member("text").getOrThrow()
@@ -295,25 +295,25 @@ class CompactJsonValueInlineKindTest {
 
     @TestCase
     func inlineCollectionElementsWrongKindReadsRaiseJsonExceptions(): Unit {
-        let integerArray = YJson.parseDocument("[1,2]").root()
+        let integerArray = Json.parseDocument("[1,2]").root()
         @Expect(integerArray.element(0).getOrThrow().asInt64(), 1)
         let firstInt = integerArray.element(0).getOrThrow()
         @Expect(issue15KindErrorCode({ => let _ = firstInt.asString() }), "type_mismatch")
         let secondInt = integerArray.element(1).getOrThrow()
         @Expect(issue15KindErrorCode({ => let _ = secondInt.asBool() }), "json_error")
 
-        let stringArray = YJson.parseDocument("[\"a\",\"b\"]").root()
+        let stringArray = Json.parseDocument("[\"a\",\"b\"]").root()
         @Expect(stringArray.element(0).getOrThrow().asString(), "a")
         let firstText = stringArray.element(0).getOrThrow()
         @Expect(issue15KindErrorCode({ => let _ = firstText.asInt64() }), "json_error")
         @Expect(issue15KindErrorCode({ => let _ = firstText.asNumberText() }), "type_mismatch")
 
-        let boolArray = YJson.parseDocument("[true,false]").root()
+        let boolArray = Json.parseDocument("[true,false]").root()
         @Expect(boolArray.element(1).getOrThrow().asBool(), false)
         let firstFlag = boolArray.element(0).getOrThrow()
         @Expect(issue15KindErrorCode({ => let _ = firstFlag.asString() }), "type_mismatch")
 
-        let mixed = YJson.parseDocument("{\"items\":[1, {\"k\":\"v\"}]}").root()
+        let mixed = Json.parseDocument("{\"items\":[1, {\"k\":\"v\"}]}").root()
         let items = mixed.member("items").getOrThrow()
         @Expect(items.element(0).getOrThrow().asInt64(), 1)
         let nestedInt = items.element(0).getOrThrow()
@@ -342,10 +342,10 @@ class CompactJsonValueInlineKindTest {
     func rootScalarKindErrorsKeepTheirExistingContract(): Unit {
         // Root scalars are document nodes rather than inline views; their
         // established error codes must not change.
-        let rootText = YJson.parseDocument("\"text\"").root()
+        let rootText = Json.parseDocument("\"text\"").root()
         @Expect(issue15KindErrorCode({ => let _ = rootText.asInt64() }), "json_error")
-        let rootInt = YJson.parseDocument("7").root()
+        let rootInt = Json.parseDocument("7").root()
         @Expect(issue15KindErrorCode({ => let _ = rootInt.asString() }), "type_mismatch")
-        @Expect(YJson.parseDocument("7").root().asInt64(), 7)
+        @Expect(Json.parseDocument("7").root().asInt64(), 7)
     }
 }

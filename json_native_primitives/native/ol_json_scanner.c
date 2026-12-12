@@ -255,7 +255,7 @@ static int32_t numeric_avx2_enabled(void)
     static _Atomic int32_t cached = -1;
     int32_t value = atomic_load_explicit(&cached, memory_order_acquire);
     if (value < 0) {
-        const char* forced = getenv("YJSON_NUMERIC_FORCE_SCALAR");
+        const char* forced = getenv("OL_JSON_NUMERIC_FORCE_SCALAR");
         int32_t probe = cpu_has_avx2() &&
             !(forced != NULL && forced[0] == '1') ? 1 : 0;
         atomic_compare_exchange_strong_explicit(

@@ -127,7 +127,7 @@ internal class Int64ArrayJsonCodec <: GeneratedCodecV1<Array<Int64>> &
         let context = GeneratedSupportV1.readState(reader)
         context.enterValue()
         try {
-            if (let Some(result) <- yJsonTryReadNativeInt64ArrayListV1(reader)) {
+            if (let Some(result) <- jsonTryReadNativeInt64ArrayListV1(reader)) {
                 return result.toArray()
             }
             cursor.startRawArray()
@@ -696,7 +696,7 @@ internal class Int64ArrayListJsonCodec <: GeneratedCodecV1<ArrayList<Int64>> &
         let _ = context
         context.enterValue()
         try {
-            if (let Some(result) <- yJsonTryReadNativeInt64ArrayListV1(reader)) {
+            if (let Some(result) <- jsonTryReadNativeInt64ArrayListV1(reader)) {
                 return result
             }
             cursor.startRawArray()
@@ -730,6 +730,34 @@ internal class Int64ArrayListJsonCodec <: GeneratedCodecV1<ArrayList<Int64>> &
         } finally {
             context.leaveValue()
         }
+    }
+}
+
+func readFastStringList(reader: GeneratedSupportV1Reader, context: GeneratedReadStateV1): ArrayList<String> {
+    context.enterValue()
+    try {
+        reader.startRawArray()
+        if (!reader.hasRawArrayItem(true)) {
+            reader.endRawArray()
+            return ArrayList<String>()
+        }
+        let result = ArrayList<String>(reader.suggestRawArrayCapacity())
+        context.pushIndex(0)
+        try {
+            var first = true
+            do {
+                reader.beforeRawArrayItem(first)
+                if (!first) { context.updateLastIndex(result.size) }
+                result.add(reader.readRawString())
+                first = false
+            } while (reader.hasRawArrayItem(false))
+        } finally {
+            context.popPath()
+        }
+        reader.endRawArray()
+        result
+    } finally {
+        context.leaveValue()
     }
 }
 
@@ -780,29 +808,7 @@ internal class StringArrayListJsonCodec <: GeneratedCodecV1<ArrayList<String>> &
 
     public func readFastWithCursor(reader: GeneratedSupportV1Reader,
         cursor: GeneratedSupportV1ReadCursor): ArrayList<String> {
-
-        let context = GeneratedSupportV1.readState(reader)
-
-        let _ = context
-        context.enterValue()
-        try {
-            cursor.startRawArray()
-            if (!cursor.hasRawArrayItem(true)) {
-                cursor.endRawArray()
-                return ArrayList<String>()
-            }
-            let result = ArrayList<String>(cursor.suggestRawArrayCapacity())
-            var first = true
-            while (cursor.hasRawArrayItem(first)) {
-                cursor.beforeRawArrayItem(first)
-                result.add(cursor.readRawString())
-                first = false
-            }
-            cursor.endRawArray()
-            return result
-        } finally {
-            context.leaveValue()
-        }
+        readFastStringList(cursor.generatedReaderV1(), GeneratedSupportV1.readState(reader))
     }
     public func supportsCompactCursorWrite(): Bool { true }
     public func writeCompactWithCursor(value: ArrayList<String>, writer: GeneratedSupportV1Writer,

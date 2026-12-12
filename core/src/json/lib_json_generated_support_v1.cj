@@ -2169,7 +2169,7 @@ public class GeneratedSupportV1 {
      * @group 20-generated-spi 生成代码 SPI
      * @return 当前实现为 1。
      */
-    public static func protocolVersion(): Int64 { yJsonGeneratedProtocolVersion() }
+    public static func protocolVersion(): Int64 { jsonGeneratedProtocolVersion() }
 
     /**
      * 检查生成代码要求的协议是否与运行时一致。
@@ -2195,11 +2195,11 @@ public class GeneratedSupportV1 {
      * 先检查协议 1，再调用运行时冻结逻辑。运行时尚未配置时冻结 Pure；若 Native 已激活则沿用已选引擎。其他线程正在初始化时等待，同线程初始化回调中递归调用会失败。精确 toJson、fromJson 重载及紧凑 raw provider 在访问运行时状态前调用本入口。
      *
      * @group 20-generated-spi 生成代码 SPI
-     * @throws JsonException 生成协议不匹配，或在加速初始化所属线程中递归使用 YJson；对应错误码为 generated_protocol_mismatch 或 acceleration_reentrant_use。
+     * @throws JsonException 生成协议不匹配，或在加速初始化所属线程中递归使用 Json；对应错误码为 generated_protocol_mismatch 或 acceleration_reentrant_use。
      */
     public static func enterGeneratedEntry(): Unit {
         requireProtocolVersion(1)
-        freezeYJsonRuntime()
+        freezeJsonRuntime()
     }
 
 
@@ -2299,7 +2299,7 @@ public class GeneratedSupportV1 {
      * @group 20-generated-spi 生成代码 SPI
      */
     public static func semanticReader(reader: GeneratedSupportV1Reader): JsonReader {
-        yJsonSemanticReaderV1(reader)
+        jsonSemanticReaderV1(reader)
     }
 
     /**
@@ -2332,10 +2332,10 @@ public class GeneratedSupportV1 {
      * @group 20-generated-spi 生成代码 SPI
      * @param text 要读取的 JSON 字符串。
      * @return 新建的 GeneratedSupportV1Reader。
-     * @throws JsonException 在加速初始化所属线程中递归使用 YJson。
+     * @throws JsonException 在加速初始化所属线程中递归使用 Json。
      */
     public static func newFastReader(text: String): GeneratedSupportV1Reader {
-        freezeYJsonRuntime()
+        freezeJsonRuntime()
         JsonFastReader(text)
     }
     /**
@@ -2346,10 +2346,10 @@ public class GeneratedSupportV1 {
      * @group 20-generated-spi 生成代码 SPI
      * @param bytes 要读取的 UTF-8 JSON 字节；读取期间不得修改此数组。
      * @return 新建的 GeneratedSupportV1Reader。
-     * @throws JsonException 在加速初始化所属线程中递归使用 YJson。
+     * @throws JsonException 在加速初始化所属线程中递归使用 Json。
      */
     public static func newFastReader(bytes: Array<Byte>): GeneratedSupportV1Reader {
-        freezeYJsonRuntime()
+        freezeJsonRuntime()
         JsonFastReader(bytes)
     }
     /**
@@ -2362,7 +2362,7 @@ public class GeneratedSupportV1 {
      * @throws JsonException 在加速初始化所属线程中递归创建 writer，错误码为 acceleration_reentrant_use。
      */
     public static func newWriter(): GeneratedSupportV1Writer {
-        freezeYJsonRuntime()
+        freezeJsonRuntime()
         JsonDirectWriter()
     }
     /**
@@ -2549,7 +2549,7 @@ public class GeneratedSupportV1 {
         match (writer) {
             case owner: GeneratedWriteStateV1Owner => owner.generatedWriteStateV1()
             case _ => throw JsonException(
-                "JsonWriter is not owned by the yjson runtime",
+                "JsonWriter is not owned by the Oros JSON runtime",
                 code: "codec_contract"
             )
         }
@@ -2569,7 +2569,7 @@ public class GeneratedSupportV1 {
         match (reader) {
             case owner: GeneratedReadStateV1Owner => owner.generatedReadStateV1()
             case _ => throw JsonException(
-                "JsonReader is not owned by the yjson runtime",
+                "JsonReader is not owned by the Oros JSON runtime",
                 code: "codec_contract"
             )
         }
@@ -2590,7 +2590,7 @@ public class GeneratedSupportV1 {
             case fast: JsonFastReader => fast.generatedReadStateV1()
             case owner: GeneratedReadStateV1Owner => owner.generatedReadStateV1()
             case _ => throw JsonException(
-                "Generated reader is not owned by the yjson runtime",
+                "Generated reader is not owned by the Oros JSON runtime",
                 code: "generated_protocol_mismatch"
             )
         }
@@ -2612,7 +2612,7 @@ public class GeneratedSupportV1 {
             case tape: BackendTapeReaderV1 => tape.readConfig()
             case fast: FastSemanticReaderAdapter => fast.readConfig()
             case _ => throw JsonException(
-                "JsonReader is not owned by the yjson runtime",
+                "JsonReader is not owned by the Oros JSON runtime",
                 code: "codec_contract"
             )
         }
@@ -2642,7 +2642,7 @@ public class GeneratedSupportV1 {
      * @throws JsonException 引擎冻结失败，或输入超过默认资源预算；预算错误码包括 max_depth、document_too_large、string_too_large 和 buffered_value_too_large。
      */
     public static func newValidatedFastReader(text: String): JsonFastReader {
-        freezeYJsonRuntime()
+        freezeJsonRuntime()
         let options = JsonReadOptions.defaults
         // Even malformed input cannot open more containers than it has bytes.
         // A decoded JSON string and any captured span cannot exceed that same
@@ -2695,7 +2695,7 @@ public class GeneratedSupportV1 {
             case tape: BackendTapeReaderV1 => tape.expectEnd()
             case fast: FastSemanticReaderAdapter => fast.expectEnd()
             case _ => throw JsonException(
-                "JsonReader is not owned by the yjson runtime",
+                "JsonReader is not owned by the Oros JSON runtime",
                 code: "codec_contract"
             )
         }
@@ -2709,10 +2709,10 @@ public class GeneratedSupportV1 {
      * @param text 要读取的 JSON 字符串。
      * @param config 语义读取使用的字段策略及资源预算。
      * @return 新建的 JsonReader。
-     * @throws JsonException 在加速初始化所属线程中递归使用 YJson，或输入资源限制预检失败。
+     * @throws JsonException 在加速初始化所属线程中递归使用 Json，或输入资源限制预检失败。
      */
     public static func newSemanticReader(text: String, config: JsonReadOptions): JsonReader {
-        freezeYJsonRuntime()
+        freezeJsonRuntime()
         JsonDirectReader(text, config: config)
     }
     /**
@@ -2724,10 +2724,10 @@ public class GeneratedSupportV1 {
      * @param bytes 要读取的 UTF-8 JSON 字节；读取期间不得修改此数组。
      * @param config 语义读取使用的字段策略及资源预算。
      * @return 新建的 JsonReader。
-     * @throws JsonException 在加速初始化所属线程中递归使用 YJson，或输入资源限制预检失败。
+     * @throws JsonException 在加速初始化所属线程中递归使用 Json，或输入资源限制预检失败。
      */
     public static func newSemanticReader(bytes: Array<Byte>, config: JsonReadOptions): JsonReader {
-        freezeYJsonRuntime()
+        freezeJsonRuntime()
         JsonDirectReader(bytes, config: config)
     }
 
@@ -2853,7 +2853,7 @@ public class GeneratedSupportV1 {
     /**
      * 将生成 codec 支持的值转换为 JSON 节点树。
      *
-     * 先用 YJson.toJson 序列化，再用 JsonNode.parse 解析为新树；不是引用包装。
+     * 先用 Json.toJson 序列化，再用 JsonNode.parse 解析为新树；不是引用包装。
      *
      * @group 20-generated-spi 生成代码 SPI
      * @param value 需要按生成 codec 序列化的 T 值。
@@ -2861,7 +2861,7 @@ public class GeneratedSupportV1 {
      * @throws JsonException 生成协议、运行时初始化、序列化、资源预算或随后解析失败。
      */
     public static func nodeValue<T>(value: T): JsonNode where T <: GeneratedCodecProviderV1<T> {
-        JsonNode.parse(YJson.toJson(value))
+        JsonNode.parse(Json.toJson(value))
     }
 
     /**
@@ -2891,7 +2891,7 @@ public class GeneratedSupportV1 {
      * @throws JsonException reader 不是 JsonFastReader，错误码为 generated_protocol_mismatch。
      */
     public static func readCursor(reader: GeneratedSupportV1Reader): GeneratedSupportV1ReadCursor {
-        GeneratedSupportV1ReadCursor(yJsonGeneratedReaderV1(reader))
+        GeneratedSupportV1ReadCursor(jsonGeneratedReaderV1(reader))
     }
 
     /**
@@ -2905,7 +2905,7 @@ public class GeneratedSupportV1 {
      * @throws JsonException reader 不是 JsonFastReader，错误码为 generated_protocol_mismatch。
      */
     public static func readFastReader(reader: GeneratedSupportV1Reader): JsonFastReader {
-        yJsonGeneratedReaderV1(reader)
+        jsonGeneratedReaderV1(reader)
     }
 
     /**
@@ -2927,14 +2927,14 @@ public class GeneratedSupportV1 {
             case Some(fast) =>
                 match (fast) {
                     case direct: GeneratedDirectFastReadCodecV1<T> =>
-                        direct.readFastDirect(yJsonGeneratedReaderV1(reader))
+                        direct.readFastDirect(jsonGeneratedReaderV1(reader))
                     case _ => fast.readFast(reader)
                 }
             case None =>
                 match (codec) {
                     case cursor: GeneratedCursorReadCodecV1<T> =>
                         cursor.readFastWithCursor(reader, readCursor(reader))
-                    case _ => codec.read(yJsonSemanticReaderV1(reader))
+                    case _ => codec.read(jsonSemanticReaderV1(reader))
                 }
         }
     }
@@ -3094,7 +3094,7 @@ public class GeneratedSupportV1 {
     }
 }
 
-func yJsonGeneratedReaderV1(reader: GeneratedSupportV1Reader): JsonFastReader {
+func jsonGeneratedReaderV1(reader: GeneratedSupportV1Reader): JsonFastReader {
     match (reader) {
         case concrete: JsonFastReader => concrete
         case _ => throw JsonException("Unsupported generated reader implementation",
@@ -3102,7 +3102,7 @@ func yJsonGeneratedReaderV1(reader: GeneratedSupportV1Reader): JsonFastReader {
     }
 }
 
-func yJsonSemanticReaderV1(reader: GeneratedSupportV1Reader): JsonReader {
+func jsonSemanticReaderV1(reader: GeneratedSupportV1Reader): JsonReader {
     match (reader) {
         case concrete: JsonFastReader => FastSemanticReaderAdapter(concrete)
         case _ => throw JsonException("Unsupported generated reader implementation",
@@ -3110,13 +3110,13 @@ func yJsonSemanticReaderV1(reader: GeneratedSupportV1Reader): JsonReader {
     }
 }
 
-func yJsonTryReadNativeInt64ArrayListV1(
+func jsonTryReadNativeInt64ArrayListV1(
     reader: GeneratedSupportV1Reader
 ): Option<ArrayList<Int64>> {
-    yJsonGeneratedReaderV1(reader).tryReadNativeInt64ArrayList()
+    jsonGeneratedReaderV1(reader).tryReadNativeInt64ArrayList()
 }
 
-func yJsonGeneratedWriterV1(writer: GeneratedSupportV1Writer): JsonDirectWriter {
+func jsonGeneratedWriterV1(writer: GeneratedSupportV1Writer): JsonDirectWriter {
     match (writer) {
         case concrete: JsonDirectWriter => concrete
         case _ => throw JsonException("Unsupported generated writer implementation",

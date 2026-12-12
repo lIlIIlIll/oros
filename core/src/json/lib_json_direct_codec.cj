@@ -11,7 +11,7 @@ import std.time.*
 /**
  * 供手写 codec 读取一个 JSON 值的语义接口。
  *
- * 通过 JsonCodec.read 获得 reader。容器必须成对开始与结束；字段名和数组分隔由 reader 管理。读取遵守调用的 JsonReadOptions，错误可带 JSON 路径和源码位置。reader 由 YJson 管理，codec 不应保存或关闭它。
+ * 通过 JsonCodec.read 获得 reader。容器必须成对开始与结束；字段名和数组分隔由 reader 管理。读取遵守调用的 JsonReadOptions，错误可带 JSON 路径和源码位置。reader 由 Json 管理，codec 不应保存或关闭它。
  * @group 10-application 应用 API
  * @tag parse
  */
@@ -30,7 +30,7 @@ public interface JsonReader {
      *     docRequire(reader.path() == "" )
      *     reader.readInt64()
      * })
-     * docRequire(YJson.fromJson("7", codec: codec) == 7)
+     * docRequire(Json.fromJson("7", codec: codec) == 7)
      * println("ok")
      * ```
      * ```output
@@ -51,7 +51,7 @@ public interface JsonReader {
      *     docRequire(reader.location().isSome())
      *     reader.readInt64()
      * })
-     * docRequire(YJson.fromJson("7", codec: codec) == 7)
+     * docRequire(Json.fromJson("7", codec: codec) == 7)
      * println("ok")
      * ```
      * ```output
@@ -75,7 +75,7 @@ public interface JsonReader {
      *     docRequire(problem.code == "business_value" && problem.path == "" )
      *     reader.readInt64()
      * })
-     * docRequire(YJson.fromJson("7", codec: codec) == 7)
+     * docRequire(Json.fromJson("7", codec: codec) == 7)
      * println("ok")
      * ```
      * ```output
@@ -97,7 +97,7 @@ public interface JsonReader {
      *     reader.endObject()
      *     7
      * })
-     * docRequire(YJson.fromJson("{}", codec: codec) == 7)
+     * docRequire(Json.fromJson("{}", codec: codec) == 7)
      * println("ok")
      * ```
      * ```output
@@ -119,7 +119,7 @@ public interface JsonReader {
      *     reader.endObject()
      *     7
      * })
-     * docRequire(YJson.fromJson("{}", codec: codec) == 7)
+     * docRequire(Json.fromJson("{}", codec: codec) == 7)
      * println("ok")
      * ```
      * ```output
@@ -146,7 +146,7 @@ public interface JsonReader {
      *     reader.endObject()
      *     result
      * })
-     * docRequire(YJson.fromJson("{\"n\":7}", codec: codec) == 7)
+     * docRequire(Json.fromJson("{\"n\":7}", codec: codec) == 7)
      * println("ok")
      * ```
      * ```output
@@ -171,7 +171,7 @@ public interface JsonReader {
      *     reader.endObject()
      *     result
      * })
-     * docRequire(YJson.fromJson("{\"n\":7}", codec: codec) == 7)
+     * docRequire(Json.fromJson("{\"n\":7}", codec: codec) == 7)
      * println("ok")
      * ```
      * ```output
@@ -193,7 +193,7 @@ public interface JsonReader {
      *     reader.endArray()
      *     7
      * })
-     * docRequire(YJson.fromJson("[]", codec: codec) == 7)
+     * docRequire(Json.fromJson("[]", codec: codec) == 7)
      * println("ok")
      * ```
      * ```output
@@ -215,7 +215,7 @@ public interface JsonReader {
      *     reader.endArray()
      *     7
      * })
-     * docRequire(YJson.fromJson("[]", codec: codec) == 7)
+     * docRequire(Json.fromJson("[]", codec: codec) == 7)
      * println("ok")
      * ```
      * ```output
@@ -241,7 +241,7 @@ public interface JsonReader {
      *     reader.endArray()
      *     result
      * })
-     * docRequire(YJson.fromJson("[7]", codec: codec) == 7)
+     * docRequire(Json.fromJson("[7]", codec: codec) == 7)
      * println("ok")
      * ```
      * ```output
@@ -263,7 +263,7 @@ public interface JsonReader {
      *     docRequire(reader.tryReadNull())
      *     7
      * })
-     * docRequire(YJson.fromJson("null", codec: codec) == 7)
+     * docRequire(Json.fromJson("null", codec: codec) == 7)
      * println("ok")
      * ```
      * ```output
@@ -284,7 +284,7 @@ public interface JsonReader {
      *     reader.readNull()
      *     7
      * })
-     * docRequire(YJson.fromJson("null", codec: codec) == 7)
+     * docRequire(Json.fromJson("null", codec: codec) == 7)
      * println("ok")
      * ```
      * ```output
@@ -306,7 +306,7 @@ public interface JsonReader {
      *     docRequire(reader.readBool())
      *     7
      * })
-     * docRequire(YJson.fromJson("true", codec: codec) == 7)
+     * docRequire(Json.fromJson("true", codec: codec) == 7)
      * println("ok")
      * ```
      * ```output
@@ -328,7 +328,7 @@ public interface JsonReader {
      *     docRequire(reader.readString() == "你好")
      *     7
      * })
-     * docRequire(YJson.fromJson("\"你好\"", codec: codec) == 7)
+     * docRequire(Json.fromJson("\"你好\"", codec: codec) == 7)
      * println("ok")
      * ```
      * ```output
@@ -349,7 +349,7 @@ public interface JsonReader {
      * let codec = DocCallbackCodec<Int64>({value, writer => writer.writeInt64(value)}, {reader =>
      *     reader.readInt64()
      * })
-     * docRequire(YJson.fromJson("7", codec: codec) == 7)
+     * docRequire(Json.fromJson("7", codec: codec) == 7)
      * println("ok")
      * ```
      * ```output
@@ -371,7 +371,7 @@ public interface JsonReader {
      *     docRequire(reader.readUInt64() == 7u64)
      *     7
      * })
-     * docRequire(YJson.fromJson("7", codec: codec) == 7)
+     * docRequire(Json.fromJson("7", codec: codec) == 7)
      * println("ok")
      * ```
      * ```output
@@ -393,7 +393,7 @@ public interface JsonReader {
      *     docRequire(reader.readFloat64() == 7.0)
      *     7
      * })
-     * docRequire(YJson.fromJson("7.0", codec: codec) == 7)
+     * docRequire(Json.fromJson("7.0", codec: codec) == 7)
      * println("ok")
      * ```
      * ```output
@@ -415,7 +415,7 @@ public interface JsonReader {
      *     docRequire(reader.readBigInt() == BigInt.parse("7"))
      *     7
      * })
-     * docRequire(YJson.fromJson("7", codec: codec) == 7)
+     * docRequire(Json.fromJson("7", codec: codec) == 7)
      * println("ok")
      * ```
      * ```output
@@ -437,7 +437,7 @@ public interface JsonReader {
      *     docRequire(reader.readDecimal() == Decimal.parse("7.25"))
      *     7
      * })
-     * docRequire(YJson.fromJson("7.25", codec: codec) == 7)
+     * docRequire(Json.fromJson("7.25", codec: codec) == 7)
      * println("ok")
      * ```
      * ```output
@@ -459,7 +459,7 @@ public interface JsonReader {
      *     docRequire(reader.readNumberLiteral() == "7e2")
      *     7
      * })
-     * docRequire(YJson.fromJson("7e2", codec: codec) == 7)
+     * docRequire(Json.fromJson("7e2", codec: codec) == 7)
      * println("ok")
      * ```
      * ```output
@@ -480,7 +480,7 @@ public interface JsonReader {
      *     reader.skipValue()
      *     7
      * })
-     * docRequire(YJson.fromJson("{\"nested\":[1,null]}", codec: codec) == 7)
+     * docRequire(Json.fromJson("{\"nested\":[1,null]}", codec: codec) == 7)
      * println("ok")
      * ```
      * ```output
@@ -502,7 +502,7 @@ public interface JsonReader {
      *     docRequire(reader.readNode().asInt64() == 7)
      *     7
      * })
-     * docRequire(YJson.fromJson("7", codec: codec) == 7)
+     * docRequire(Json.fromJson("7", codec: codec) == 7)
      * println("ok")
      * ```
      * ```output
@@ -580,7 +580,7 @@ public interface JsonWriter {
      *     docRequire(writer.path() == "" )
      *     writer.writeInt64(value)
      * }, {reader => reader.readInt64()})
-     * docRequire(YJson.toJson(7, codec: codec) == "7")
+     * docRequire(Json.toJson(7, codec: codec) == "7")
      * println("ok")
      * ```
      * ```output
@@ -604,7 +604,7 @@ public interface JsonWriter {
      *     docRequire(problem.code == "business_value" && problem.path == "" )
      *     writer.writeInt64(value)
      * }, {reader => reader.readInt64()})
-     * docRequire(YJson.toJson(7, codec: codec) == "7")
+     * docRequire(Json.toJson(7, codec: codec) == "7")
      * println("ok")
      * ```
      * ```output
@@ -624,7 +624,7 @@ public interface JsonWriter {
      *     writer.startObject()
      *     writer.endObject()
      * }, {reader => reader.readInt64()})
-     * docRequire(YJson.toJson(7, codec: codec) == "{}")
+     * docRequire(Json.toJson(7, codec: codec) == "{}")
      * println("ok")
      * ```
      * ```output
@@ -645,7 +645,7 @@ public interface JsonWriter {
      *     writer.startObject()
      *     writer.endObject()
      * }, {reader => reader.readInt64()})
-     * docRequire(YJson.toJson(7, codec: codec) == "{}")
+     * docRequire(Json.toJson(7, codec: codec) == "{}")
      * println("ok")
      * ```
      * ```output
@@ -666,7 +666,7 @@ public interface JsonWriter {
      *     writer.startArray()
      *     writer.endArray()
      * }, {reader => reader.readInt64()})
-     * docRequire(YJson.toJson(7, codec: codec) == "[]")
+     * docRequire(Json.toJson(7, codec: codec) == "[]")
      * println("ok")
      * ```
      * ```output
@@ -687,7 +687,7 @@ public interface JsonWriter {
      *     writer.startArray()
      *     writer.endArray()
      * }, {reader => reader.readInt64()})
-     * docRequire(YJson.toJson(7, codec: codec) == "[]")
+     * docRequire(Json.toJson(7, codec: codec) == "[]")
      * println("ok")
      * ```
      * ```output
@@ -711,7 +711,7 @@ public interface JsonWriter {
      *     writer.writeInt64(value)
      *     writer.endObject()
      * }, {reader => reader.readInt64()})
-     * docRequire(YJson.toJson(7, codec: codec) == "{\"n\":7}")
+     * docRequire(Json.toJson(7, codec: codec) == "{\"n\":7}")
      * println("ok")
      * ```
      * ```output
@@ -731,7 +731,7 @@ public interface JsonWriter {
      * let codec = DocCallbackCodec<Int64>({value, writer =>
      *     writer.writeNull()
      * }, {reader => reader.readInt64()})
-     * docRequire(YJson.toJson(7, codec: codec) == "null")
+     * docRequire(Json.toJson(7, codec: codec) == "null")
      * println("ok")
      * ```
      * ```output
@@ -752,7 +752,7 @@ public interface JsonWriter {
      * let codec = DocCallbackCodec<Int64>({value, writer =>
      *     writer.writeBool(true)
      * }, {reader => reader.readInt64()})
-     * docRequire(YJson.toJson(7, codec: codec) == "true")
+     * docRequire(Json.toJson(7, codec: codec) == "true")
      * println("ok")
      * ```
      * ```output
@@ -773,7 +773,7 @@ public interface JsonWriter {
      * let codec = DocCallbackCodec<Int64>({value, writer =>
      *     writer.writeInt64(value)
      * }, {reader => reader.readInt64()})
-     * docRequire(YJson.toJson(7, codec: codec) == "7")
+     * docRequire(Json.toJson(7, codec: codec) == "7")
      * println("ok")
      * ```
      * ```output
@@ -794,7 +794,7 @@ public interface JsonWriter {
      * let codec = DocCallbackCodec<Int64>({value, writer =>
      *     writer.writeUInt64(7u64)
      * }, {reader => reader.readInt64()})
-     * docRequire(YJson.toJson(7, codec: codec) == "7")
+     * docRequire(Json.toJson(7, codec: codec) == "7")
      * println("ok")
      * ```
      * ```output
@@ -815,7 +815,7 @@ public interface JsonWriter {
      * let codec = DocCallbackCodec<Int64>({value, writer =>
      *     writer.writeFloat64(7.25)
      * }, {reader => reader.readInt64()})
-     * docRequire(YJson.fromJson(YJson.toJson(7, codec: codec), codec: JsonCodecs.float64) == 7.25)
+     * docRequire(Json.fromJson(Json.toJson(7, codec: codec), codec: JsonCodecs.float64) == 7.25)
      * println("ok")
      * ```
      * ```output
@@ -836,7 +836,7 @@ public interface JsonWriter {
      * let codec = DocCallbackCodec<Int64>({value, writer =>
      *     writer.writeNumberLiteral("7e2")
      * }, {reader => reader.readInt64()})
-     * docRequire(YJson.toJson(7, codec: codec) == "7e2")
+     * docRequire(Json.toJson(7, codec: codec) == "7e2")
      * println("ok")
      * ```
      * ```output
@@ -857,7 +857,7 @@ public interface JsonWriter {
      * let codec = DocCallbackCodec<Int64>({value, writer =>
      *     writer.writeString("你好")
      * }, {reader => reader.readInt64()})
-     * docRequire(YJson.toJson(7, codec: codec) == "\"你好\"")
+     * docRequire(Json.toJson(7, codec: codec) == "\"你好\"")
      * println("ok")
      * ```
      * ```output
@@ -1162,7 +1162,7 @@ public func jsonTryWriteCompactInt64ArrayMap(
 /**
  * 定义 T 与一个 JSON 值之间的双向转换。
  *
- * write 和 read 必须采用相同的表示。实现只处理分配给它的一个值，不关闭流，不结束整个文档。YJson 负责验证输入末尾并完成输出。示例使用 core-codec profile 的 DocCallbackCodec，将回调接入真实 YJson reader/writer。
+ * write 和 read 必须采用相同的表示。实现只处理分配给它的一个值，不关闭流，不结束整个文档。Json 负责验证输入末尾并完成输出。示例使用 core-codec profile 的 DocCallbackCodec，将回调接入真实 Json reader/writer。
  * @group 10-application 应用 API
  * @tag codec
  */
@@ -1177,8 +1177,8 @@ public interface JsonCodec<T> {
      * @example 真实消费方（core-codec） {run}
      * ```cangjie
      * let codec = DocCallbackCodec<Int64>({value, writer => writer.writeInt64(value)}, {reader => reader.readInt64()})
-     * docRequire(YJson.toJson(7, codec: codec) == "7")
-     * docRequire(YJson.fromJson("7", codec: codec) == 7)
+     * docRequire(Json.toJson(7, codec: codec) == "7")
+     * docRequire(Json.fromJson("7", codec: codec) == 7)
      * println("ok")
      * ```
      * ```output
@@ -1199,8 +1199,8 @@ public interface JsonCodec<T> {
      * @example 真实消费方（core-codec） {run}
      * ```cangjie
      * let codec = DocCallbackCodec<Int64>({value, writer => writer.writeInt64(value)}, {reader => reader.readInt64()})
-     * docRequire(YJson.toJson(7, codec: codec) == "7")
-     * docRequire(YJson.fromJson("7", codec: codec) == 7)
+     * docRequire(Json.toJson(7, codec: codec) == "7")
+     * docRequire(Json.fromJson("7", codec: codec) == 7)
      * println("ok")
      * ```
      * ```output
@@ -1268,7 +1268,7 @@ public interface GeneratedCodecProviderV1<T> {
 /**
  * 通过 T 的静态 provider 写入 compact JSON 值。
  *
- * 满足相应类型约束的 YJson 重载可直接调用此方法，保留具体生成 codec 的静态分派。调用流程仍需检查 compact 写入条件，并维护深度、路径和输出限制。
+ * 满足相应类型约束的 Json 重载可直接调用此方法，保留具体生成 codec 的静态分派。调用流程仍需检查 compact 写入条件，并维护深度、路径和输出限制。
  *
  * @group 20-generated-spi 生成代码 SPI
  */
@@ -1504,7 +1504,7 @@ public interface GeneratedCursorWriteCodecV1<T> <: JsonCodec<T> {
 /**
  * 组合生成对象的 compact 写入、cursor 写入和 fast 读取能力。
  *
- * 静态支持 compact 的生成对象可通过一个接口暴露这些能力，供 YJson 的特定重载和泛型容器调用。该接口还增加具体 JsonDirectWriter 的写入入口。
+ * 静态支持 compact 的生成对象可通过一个接口暴露这些能力，供 Json 的特定重载和泛型容器调用。该接口还增加具体 JsonDirectWriter 的写入入口。
  *
  * @group 20-generated-spi 生成代码 SPI
  */
@@ -2211,7 +2211,7 @@ class LambdaFastRawJsonCodec<T> <: GeneratedCodecV1<T> &
         let context = GeneratedSupportV1.writeState(writer)
 
         let _ = context
-        rawWriterFn(value, yJsonGeneratedWriterV1(writer))
+        rawWriterFn(value, jsonGeneratedWriterV1(writer))
     }
 
     public func supportsCompactCursorWrite(): Bool { true }
@@ -2273,7 +2273,7 @@ func readJsonNestedFastWith<T>(codec: JsonCodec<T>, reader: GeneratedSupportV1Re
         case direct: GeneratedDirectFastReadCodecV1<T> =>
             direct.readFastDirect(GeneratedSupportV1.readFastReader(reader))
         case fast: GeneratedCodecV1<T> => fast.readFast(reader)
-        case _ => codec.read(yJsonSemanticReaderV1(reader))
+        case _ => codec.read(jsonSemanticReaderV1(reader))
     }
 }
 
@@ -2283,7 +2283,7 @@ func readJsonNestedFastWithCursor<T>(codec: JsonCodec<T>, reader: GeneratedSuppo
     match (codec) {
         case fast: GeneratedCursorReadCodecV1<T> => fast.readFastWithCursor(reader, cursor)
         case legacy: GeneratedCodecV1<T> => legacy.readFast(reader)
-        case _ => codec.read(yJsonSemanticReaderV1(reader))
+        case _ => codec.read(jsonSemanticReaderV1(reader))
     }
 }
 
@@ -2327,7 +2327,7 @@ internal func resolvedGeneratedCodecV1<T>(codec: JsonCodec<T>): GeneratedCodecV1
 }
 
 // Concrete generated-code bridges. They are public only because macro output
-// may live in a consumer package; ordinary users should use YJson codecs.
+// may live in a consumer package; ordinary users should use Json codecs.
 /**
  * 将当前 JSON 数组解码为字符串列表。
  *
@@ -2338,7 +2338,7 @@ internal func resolvedGeneratedCodecV1<T>(codec: JsonCodec<T>): GeneratedCodecV1
  * @return 按输入顺序构造的新字符串列表。
  * @throws JsonException reader 不由运行时拥有，或读取值的语法、类型、范围及资源限制不符合要求。
  */
-public func __yJsonReadStringArrayList(reader: JsonReader): ArrayList<String> {
+public func __jsonReadStringArrayList(reader: JsonReader): ArrayList<String> {
     let context = GeneratedSupportV1.readState(reader)
     let _ = context
     context.enterValue()
@@ -2365,30 +2365,8 @@ public func __yJsonReadStringArrayList(reader: JsonReader): ArrayList<String> {
  * @return 按输入顺序构造的新字符串列表。
  * @throws JsonException reader 与运行时协议不匹配，或读取值的语法、类型、范围及资源限制不符合要求。
  */
-public func __yJsonReadFastStringArrayList(reader: GeneratedSupportV1Reader): ArrayList<String> {
-
-    let context = GeneratedSupportV1.readState(reader)
-
-    let _ = context
-    context.enterValue()
-    try {
-        reader.startRawArray()
-        if (!reader.hasRawArrayItem(true)) {
-            reader.endRawArray();
-            return ArrayList<String>()
-        }
-        let result = ArrayList<String>(reader.suggestRawArrayCapacity());
-        var first = true
-        while (reader.hasRawArrayItem(first)) {
-            reader.beforeRawArrayItem(first);
-            result.add(reader.readRawString());
-            first = false
-        }
-        reader.endRawArray();
-        result
-    } finally {
-        context.leaveValue()
-    }
+public func __jsonReadFastStringArrayList(reader: GeneratedSupportV1Reader): ArrayList<String> {
+    readFastStringList(reader, GeneratedSupportV1.readState(reader))
 }
 
 /**
@@ -2401,7 +2379,7 @@ public func __yJsonReadFastStringArrayList(reader: GeneratedSupportV1Reader): Ar
  * @param writer 接收当前数组值、由运行时拥有的语义 writer。
  * @throws JsonException writer 不由运行时拥有，或发生深度、写入状态及输出限制错误。
  */
-public func __yJsonWriteStringArrayList(
+public func __jsonWriteStringArrayList(
     value: ArrayList<String>,
     writer: JsonWriter
 ): Unit {
@@ -2422,7 +2400,7 @@ public func __yJsonWriteStringArrayList(
  * @param writer 接收当前值、由运行时拥有的语义 writer。
  * @throws JsonException writer 不由运行时拥有，或当前写入状态及输出限制不允许写入该值。
  */
-public func __yJsonWriteStringOption(value: Option<String>, writer: JsonWriter): Unit {
+public func __jsonWriteStringOption(value: Option<String>, writer: JsonWriter): Unit {
 
     let context = GeneratedSupportV1.writeState(writer)
 
@@ -2444,7 +2422,7 @@ public func __yJsonWriteStringOption(value: Option<String>, writer: JsonWriter):
  * @return null 对应 None，字符串对应 Some。
  * @throws JsonException reader 不由运行时拥有，或读取值的语法、类型、范围及资源限制不符合要求。
  */
-public func __yJsonReadStringOption(reader: JsonReader): Option<String> {
+public func __jsonReadStringOption(reader: JsonReader): Option<String> {
 
     let context = GeneratedSupportV1.readState(reader)
 
@@ -2467,7 +2445,7 @@ public func __yJsonReadStringOption(reader: JsonReader): Option<String> {
  * @return null 对应 None，字符串对应 Some。
  * @throws JsonException reader 与运行时协议不匹配，或读取值的语法、类型、范围及资源限制不符合要求。
  */
-public func __yJsonReadFastStringOption(reader: GeneratedSupportV1Reader): Option<String> {
+public func __jsonReadFastStringOption(reader: GeneratedSupportV1Reader): Option<String> {
 
     let context = GeneratedSupportV1.readState(reader)
 
@@ -2490,7 +2468,7 @@ public func __yJsonReadFastStringOption(reader: GeneratedSupportV1Reader): Optio
  * @param writer 接收当前值、由运行时拥有的语义 writer。
  * @throws JsonException writer 不由运行时拥有，或当前写入状态及输出限制不允许写入该值。
  */
-public func __yJsonWriteInt64Option(value: Option<Int64>, writer: JsonWriter): Unit {
+public func __jsonWriteInt64Option(value: Option<Int64>, writer: JsonWriter): Unit {
     let context = GeneratedSupportV1.writeState(writer)
     let _ = context
     match (value) {
@@ -2509,7 +2487,7 @@ public func __yJsonWriteInt64Option(value: Option<Int64>, writer: JsonWriter): U
  * @return null 对应 None，Int64 整数对应 Some。
  * @throws JsonException reader 不由运行时拥有，或读取值的语法、类型、范围及资源限制不符合要求。
  */
-public func __yJsonReadInt64Option(reader: JsonReader): Option<Int64> {
+public func __jsonReadInt64Option(reader: JsonReader): Option<Int64> {
     let context = GeneratedSupportV1.readState(reader)
     let _ = context
     if (reader.tryReadNull()) {
@@ -2529,7 +2507,7 @@ public func __yJsonReadInt64Option(reader: JsonReader): Option<Int64> {
  * @return null 对应 None，Int64 整数对应 Some。
  * @throws JsonException reader 与运行时协议不匹配，或读取值的语法、类型、范围及资源限制不符合要求。
  */
-public func __yJsonReadFastInt64Option(reader: GeneratedSupportV1Reader): Option<Int64> {
+public func __jsonReadFastInt64Option(reader: GeneratedSupportV1Reader): Option<Int64> {
     let context = GeneratedSupportV1.readState(reader)
     let _ = context
     if (reader.tryReadRawNull()) {
@@ -2549,7 +2527,7 @@ public func __yJsonReadFastInt64Option(reader: GeneratedSupportV1Reader): Option
  * @return 包含解码后对象成员的新映射。
  * @throws JsonException reader 不由运行时拥有，或读取值的语法、类型、范围及资源限制不符合要求。重复键被拒绝时 code 为 duplicate_key。
  */
-public func __yJsonReadInt64HashMap(reader: JsonReader): HashMap<String, Int64> {
+public func __jsonReadInt64HashMap(reader: JsonReader): HashMap<String, Int64> {
 
     let context = GeneratedSupportV1.readState(reader)
     let config = GeneratedSupportV1.readOptions(reader)
@@ -2596,7 +2574,7 @@ public func __yJsonReadInt64HashMap(reader: JsonReader): HashMap<String, Int64> 
  * @return 包含解码后对象成员的新映射。
  * @throws JsonException reader 与运行时协议不匹配，或读取值的语法、类型、范围及资源限制不符合要求。重复键被拒绝时 code 为 duplicate_key。
  */
-public func __yJsonReadFastInt64HashMap(reader: GeneratedSupportV1Reader): HashMap<String, Int64> {
+public func __jsonReadFastInt64HashMap(reader: GeneratedSupportV1Reader): HashMap<String, Int64> {
 
     let context = GeneratedSupportV1.readState(reader)
 
@@ -2644,7 +2622,7 @@ public func __yJsonReadFastInt64HashMap(reader: GeneratedSupportV1Reader): HashM
  * @param writer 接收当前对象值、由运行时拥有的语义 writer。
  * @throws JsonException writer 不由运行时拥有，或发生深度、写入状态及输出限制错误。
  */
-public func __yJsonWriteInt64HashMap(
+public func __jsonWriteInt64HashMap(
     value: HashMap<String, Int64>,
     writer: JsonWriter
 ): Unit {
@@ -2725,7 +2703,7 @@ private func writeJsonContainerViewItems(
 /**
  * Stateless entry points for typed JSON encoding, decoding, and documents.
  */
-private let yJsonGeneratedCompactWriterPool = AtomicOptionReference<JsonDirectWriter>()
+private let jsonGeneratedCompactWriterPool = AtomicOptionReference<JsonDirectWriter>()
 
 private func generatedCompactWriterConfig(options: JsonWriteOptions): Bool {
     options.indent.isEmpty() && !options.htmlSafe &&
@@ -2736,7 +2714,7 @@ private func acquireGeneratedCompactWriter(options: JsonWriteOptions): JsonDirec
     if (!generatedCompactWriterConfig(options)) {
         return JsonDirectWriter(options)
     }
-    match (yJsonGeneratedCompactWriterPool.swap(None)) {
+    match (jsonGeneratedCompactWriterPool.swap(None)) {
         case Some(value) => return value
         case None => ()
     }
@@ -2746,21 +2724,21 @@ private func acquireGeneratedCompactWriter(options: JsonWriteOptions): JsonDirec
 private func releaseGeneratedCompactWriter(writer: JsonDirectWriter): Unit {
     if (!writer.canReuseGeneratedCompactWriter()) { return }
     writer.resetForGeneratedReuse()
-    let _ = yJsonGeneratedCompactWriterPool.compareAndSwap(None, Some(writer))
+    let _ = jsonGeneratedCompactWriterPool.compareAndSwap(None, Some(writer))
 }
 
 /**
  * JSON 编解码、只读视图输出和托管文档的应用入口。
  *
- * 无 codec 参数的重载采用 T 的生成 codec；显式 codec 重载也接受手写 codec。每次读取消费一个完整文档，输入输出流由调用方管理。可选原生加速须在进程第一次普通 YJson 操作前初始化。示例的 core-codec profile 提供完整模型和导入。
+ * 无 codec 参数的重载采用 T 的生成 codec；显式 codec 重载也接受手写 codec。每次读取消费一个完整文档，输入输出流由调用方管理。可选原生加速须在进程第一次普通 Json 操作前初始化。示例的 core-codec profile 提供完整模型和导入。
  * @group 10-application 应用 API
  * @tag parse
  */
-public class YJson {
+public class Json {
     /**
      * 为生成代码取得当前调用独占的字符串 writer。
      *
-     * 这是跨包生成代码支持入口，普通应用使用 YJson.toJson。空缩进、非 htmlSafe、无输出字节上限且 maxDepth 为 256 时，可从单槽池取出 writer；其他配置新建 writer，不加入该池。使用后应在 finally 中释放。
+     * 这是跨包生成代码支持入口，普通应用使用 Json.toJson。空缩进、非 htmlSafe、无输出字节上限且 maxDepth 为 256 时，可从单槽池取出 writer；其他配置新建 writer，不加入该池。使用后应在 finally 中释放。
      *
      * @group 20-generated-spi 生成代码 SPI
      * @param options 本次写入的格式、转义策略、输出预算和深度上限。
@@ -2800,8 +2778,8 @@ public class YJson {
      * ```cangjie
      * let text = "7"
      * let bytes = unsafe { text.rawData().clone() }
-     * docRequire(YJson.parseDocument(text).root().asInt64() == 7)
-     * let owned = YJson.parseDocument(bytes)
+     * docRequire(Json.parseDocument(text).root().asInt64() == 7)
+     * let owned = Json.parseDocument(bytes)
      * bytes[0] = b'9'
      * docRequire(owned.root().asInt64() == 7)
      * println("ok")
@@ -2814,7 +2792,7 @@ public class YJson {
      */
     public static func parseDocument(text: String,
         config!: JsonReadOptions = JsonReadOptions.defaults): JsonDocument {
-        freezeYJsonRuntime()
+        freezeJsonRuntime()
         parseManagedJsonDocument(text, config)
     }
 
@@ -2832,8 +2810,8 @@ public class YJson {
      * ```cangjie
      * let text = "7"
      * let bytes = unsafe { text.rawData().clone() }
-     * docRequire(YJson.parseDocument(text).root().asInt64() == 7)
-     * let owned = YJson.parseDocument(bytes)
+     * docRequire(Json.parseDocument(text).root().asInt64() == 7)
+     * let owned = Json.parseDocument(bytes)
      * bytes[0] = b'9'
      * docRequire(owned.root().asInt64() == 7)
      * println("ok")
@@ -2846,7 +2824,7 @@ public class YJson {
      */
     public static func parseDocument(bytes: Array<Byte>,
         config!: JsonReadOptions = JsonReadOptions.defaults): JsonDocument {
-        freezeYJsonRuntime()
+        freezeJsonRuntime()
         parseManagedJsonDocument(bytes, config)
     }
 
@@ -2863,7 +2841,7 @@ public class YJson {
      * @example 独立消费方（core-codec） {run}
      * ```cangjie
      * let value: JsonValueView = JsonNode.int64(7)
-     * docRequire(YJson.toJson(value) == "7")
+     * docRequire(Json.toJson(value) == "7")
      * println("ok")
      * ```
      * ```output
@@ -2874,7 +2852,7 @@ public class YJson {
      */
     public static func toJson(value: JsonValueView,
         options!: JsonWriteOptions = JsonWriteOptions.defaults): String {
-        freezeYJsonRuntime()
+        freezeJsonRuntime()
         let writer = JsonDirectWriter(options)
         writeJsonValueView(writer, value)
         writer.finishString()
@@ -2893,7 +2871,7 @@ public class YJson {
      * @example 独立消费方（core-codec） {run}
      * ```cangjie
      * let value: JsonValueView = JsonNode.int64(7)
-     * docRequire(String.fromUtf8(YJson.toJsonBytes(value)) == "7")
+     * docRequire(String.fromUtf8(Json.toJsonBytes(value)) == "7")
      * println("ok")
      * ```
      * ```output
@@ -2904,7 +2882,7 @@ public class YJson {
      */
     public static func toJsonBytes(value: JsonValueView,
         options!: JsonWriteOptions = JsonWriteOptions.defaults): Array<Byte> {
-        freezeYJsonRuntime()
+        freezeJsonRuntime()
         let writer = JsonDirectWriter.bytes(config: options)
         writeJsonValueView(writer, value)
         writer.finishBytes()
@@ -2923,9 +2901,9 @@ public class YJson {
      * @example 独立消费方（core-codec） {run}
      * ```cangjie
      * let value: JsonValueView = JsonNode.int64(7)
-     * let output = YJsonMemoryOutputStream()
-     * YJson.writeJson(value, output)
-     * docRequire(output.toUtf8String() == "7")
+     * let output = MemoryStream()
+     * Json.writeJson(value, output)
+     * docRequire(String.fromUtf8(output.toArray()) == "7")
      * println("ok")
      * ```
      * ```output
@@ -2939,7 +2917,7 @@ public class YJson {
      */
     public static func writeJson(value: JsonValueView, output: Writer,
         options!: JsonWriteOptions = JsonWriteOptions.defaults): Unit {
-        freezeYJsonRuntime()
+        freezeJsonRuntime()
         let writer = JsonDirectWriter(output, config: options)
         // Resolve the root kind before the first output token so a closed
         // resource-backed view fails without producing a new prefix.
@@ -2963,9 +2941,9 @@ public class YJson {
      * let value = DocCodecPoint(7)
      * let semantic: JsonCodec<DocCodecPoint> = DocCodecPointJson
      * let expected = "{\"x\":7}"
-     * docRequire(YJson.toJson<DocCodecPoint>(value) == expected)
-     * docRequire(YJson.toJson<DocCodecPoint>(value, codec: DocCodecPointJson) == expected)
-     * docRequire(YJson.toJson<DocCodecPoint>(value, codec: semantic) == expected)
+     * docRequire(Json.toJson<DocCodecPoint>(value) == expected)
+     * docRequire(Json.toJson<DocCodecPoint>(value, codec: DocCodecPointJson) == expected)
+     * docRequire(Json.toJson<DocCodecPoint>(value, codec: semantic) == expected)
      * println("ok")
      * ```
      * ```output
@@ -2995,9 +2973,9 @@ public class YJson {
      * let value = DocCodecPoint(7)
      * let semantic: JsonCodec<DocCodecPoint> = DocCodecPointJson
      * let expected = "{\"x\":7}"
-     * docRequire(YJson.toJson<DocCodecPoint>(value) == expected)
-     * docRequire(YJson.toJson<DocCodecPoint>(value, codec: DocCodecPointJson) == expected)
-     * docRequire(YJson.toJson<DocCodecPoint>(value, codec: semantic) == expected)
+     * docRequire(Json.toJson<DocCodecPoint>(value) == expected)
+     * docRequire(Json.toJson<DocCodecPoint>(value, codec: DocCodecPointJson) == expected)
+     * docRequire(Json.toJson<DocCodecPoint>(value, codec: semantic) == expected)
      * println("ok")
      * ```
      * ```output
@@ -3029,9 +3007,9 @@ public class YJson {
      * let value = DocCodecPoint(7)
      * let semantic: JsonCodec<DocCodecPoint> = DocCodecPointJson
      * let expected = "{\"x\":7}"
-     * docRequire(YJson.toJson<DocCodecPoint>(value) == expected)
-     * docRequire(YJson.toJson<DocCodecPoint>(value, codec: DocCodecPointJson) == expected)
-     * docRequire(YJson.toJson<DocCodecPoint>(value, codec: semantic) == expected)
+     * docRequire(Json.toJson<DocCodecPoint>(value) == expected)
+     * docRequire(Json.toJson<DocCodecPoint>(value, codec: DocCodecPointJson) == expected)
+     * docRequire(Json.toJson<DocCodecPoint>(value, codec: semantic) == expected)
      * println("ok")
      * ```
      * ```output
@@ -3060,9 +3038,9 @@ public class YJson {
      * let value = DocCodecPoint(7)
      * let semantic: JsonCodec<DocCodecPoint> = DocCodecPointJson
      * let expected = "{\"x\":7}"
-     * docRequire(String.fromUtf8(YJson.toJsonBytes<DocCodecPoint>(value)) == expected)
-     * docRequire(String.fromUtf8(YJson.toJsonBytes<DocCodecPoint>(value, codec: DocCodecPointJson)) == expected)
-     * docRequire(String.fromUtf8(YJson.toJsonBytes<DocCodecPoint>(value, codec: semantic)) == expected)
+     * docRequire(String.fromUtf8(Json.toJsonBytes<DocCodecPoint>(value)) == expected)
+     * docRequire(String.fromUtf8(Json.toJsonBytes<DocCodecPoint>(value, codec: DocCodecPointJson)) == expected)
+     * docRequire(String.fromUtf8(Json.toJsonBytes<DocCodecPoint>(value, codec: semantic)) == expected)
      * println("ok")
      * ```
      * ```output
@@ -3092,9 +3070,9 @@ public class YJson {
      * let value = DocCodecPoint(7)
      * let semantic: JsonCodec<DocCodecPoint> = DocCodecPointJson
      * let expected = "{\"x\":7}"
-     * docRequire(String.fromUtf8(YJson.toJsonBytes<DocCodecPoint>(value)) == expected)
-     * docRequire(String.fromUtf8(YJson.toJsonBytes<DocCodecPoint>(value, codec: DocCodecPointJson)) == expected)
-     * docRequire(String.fromUtf8(YJson.toJsonBytes<DocCodecPoint>(value, codec: semantic)) == expected)
+     * docRequire(String.fromUtf8(Json.toJsonBytes<DocCodecPoint>(value)) == expected)
+     * docRequire(String.fromUtf8(Json.toJsonBytes<DocCodecPoint>(value, codec: DocCodecPointJson)) == expected)
+     * docRequire(String.fromUtf8(Json.toJsonBytes<DocCodecPoint>(value, codec: semantic)) == expected)
      * println("ok")
      * ```
      * ```output
@@ -3125,9 +3103,9 @@ public class YJson {
      * let value = DocCodecPoint(7)
      * let semantic: JsonCodec<DocCodecPoint> = DocCodecPointJson
      * let expected = "{\"x\":7}"
-     * docRequire(String.fromUtf8(YJson.toJsonBytes<DocCodecPoint>(value)) == expected)
-     * docRequire(String.fromUtf8(YJson.toJsonBytes<DocCodecPoint>(value, codec: DocCodecPointJson)) == expected)
-     * docRequire(String.fromUtf8(YJson.toJsonBytes<DocCodecPoint>(value, codec: semantic)) == expected)
+     * docRequire(String.fromUtf8(Json.toJsonBytes<DocCodecPoint>(value)) == expected)
+     * docRequire(String.fromUtf8(Json.toJsonBytes<DocCodecPoint>(value, codec: DocCodecPointJson)) == expected)
+     * docRequire(String.fromUtf8(Json.toJsonBytes<DocCodecPoint>(value, codec: semantic)) == expected)
      * println("ok")
      * ```
      * ```output
@@ -3154,13 +3132,13 @@ public class YJson {
      * @example 独立消费方（core-codec） {run}
      * ```cangjie
      * let value = DocCodecPoint(7)
-     * let generated = YJsonMemoryOutputStream()
-     * YJson.writeJson<DocCodecPoint>(value, generated)
-     * docRequire(generated.toUtf8String() == "{\"x\":7}")
-     * let explicitCodec = YJsonMemoryOutputStream()
+     * let generated = MemoryStream()
+     * Json.writeJson<DocCodecPoint>(value, generated)
+     * docRequire(String.fromUtf8(generated.toArray()) == "{\"x\":7}")
+     * let explicitCodec = MemoryStream()
      * let semantic: JsonCodec<DocCodecPoint> = DocCodecPointJson
-     * YJson.writeJson<DocCodecPoint>(value, explicitCodec, codec: semantic)
-     * docRequire(explicitCodec.toUtf8String() == "{\"x\":7}")
+     * Json.writeJson<DocCodecPoint>(value, explicitCodec, codec: semantic)
+     * docRequire(String.fromUtf8(explicitCodec.toArray()) == "{\"x\":7}")
      * println("ok")
      * ```
      * ```output
@@ -3188,13 +3166,13 @@ public class YJson {
      * @example 独立消费方（core-codec） {run}
      * ```cangjie
      * let value = DocCodecPoint(7)
-     * let generated = YJsonMemoryOutputStream()
-     * YJson.writeJson<DocCodecPoint>(value, generated)
-     * docRequire(generated.toUtf8String() == "{\"x\":7}")
-     * let explicitCodec = YJsonMemoryOutputStream()
+     * let generated = MemoryStream()
+     * Json.writeJson<DocCodecPoint>(value, generated)
+     * docRequire(String.fromUtf8(generated.toArray()) == "{\"x\":7}")
+     * let explicitCodec = MemoryStream()
      * let semantic: JsonCodec<DocCodecPoint> = DocCodecPointJson
-     * YJson.writeJson<DocCodecPoint>(value, explicitCodec, codec: semantic)
-     * docRequire(explicitCodec.toUtf8String() == "{\"x\":7}")
+     * Json.writeJson<DocCodecPoint>(value, explicitCodec, codec: semantic)
+     * docRequire(String.fromUtf8(explicitCodec.toArray()) == "{\"x\":7}")
      * println("ok")
      * ```
      * ```output
@@ -3223,14 +3201,14 @@ public class YJson {
      * let text = "{\"x\":7}"
      * let bytes = unsafe { text.rawData().clone() }
      * let semantic: JsonCodec<DocCodecPoint> = DocCodecPointJson
-     * docRequire(YJson.fromJson<DocCodecPoint>(text).x == 7)
-     * docRequire(YJson.fromJson<DocCodecPoint>(text, codec: DocCodecPointJson).x == 7)
-     * docRequire(YJson.fromJson<DocCodecPoint>(text, codec: semantic).x == 7)
-     * docRequire(YJson.fromJson<DocCodecPoint>(bytes).x == 7)
-     * docRequire(YJson.fromJson<DocCodecPoint>(bytes, codec: DocCodecPointJson).x == 7)
-     * docRequire(YJson.fromJson<DocCodecPoint>(bytes, codec: semantic).x == 7)
-     * docRequire(YJson.fromJson<DocCodecPoint>(YJsonByteArrayInputStream(text)).x == 7)
-     * docRequire(YJson.fromJson<DocCodecPoint>(YJsonByteArrayInputStream(text), codec: semantic).x == 7)
+     * docRequire(Json.fromJson<DocCodecPoint>(text).x == 7)
+     * docRequire(Json.fromJson<DocCodecPoint>(text, codec: DocCodecPointJson).x == 7)
+     * docRequire(Json.fromJson<DocCodecPoint>(text, codec: semantic).x == 7)
+     * docRequire(Json.fromJson<DocCodecPoint>(bytes).x == 7)
+     * docRequire(Json.fromJson<DocCodecPoint>(bytes, codec: DocCodecPointJson).x == 7)
+     * docRequire(Json.fromJson<DocCodecPoint>(bytes, codec: semantic).x == 7)
+     * docRequire(Json.fromJson<DocCodecPoint>(BytesReader(ByteView(text))).x == 7)
+     * docRequire(Json.fromJson<DocCodecPoint>(BytesReader(ByteView(text)), codec: semantic).x == 7)
      * println("ok")
      * ```
      * ```output
@@ -3260,14 +3238,14 @@ public class YJson {
      * let text = "{\"x\":7}"
      * let bytes = unsafe { text.rawData().clone() }
      * let semantic: JsonCodec<DocCodecPoint> = DocCodecPointJson
-     * docRequire(YJson.fromJson<DocCodecPoint>(text).x == 7)
-     * docRequire(YJson.fromJson<DocCodecPoint>(text, codec: DocCodecPointJson).x == 7)
-     * docRequire(YJson.fromJson<DocCodecPoint>(text, codec: semantic).x == 7)
-     * docRequire(YJson.fromJson<DocCodecPoint>(bytes).x == 7)
-     * docRequire(YJson.fromJson<DocCodecPoint>(bytes, codec: DocCodecPointJson).x == 7)
-     * docRequire(YJson.fromJson<DocCodecPoint>(bytes, codec: semantic).x == 7)
-     * docRequire(YJson.fromJson<DocCodecPoint>(YJsonByteArrayInputStream(text)).x == 7)
-     * docRequire(YJson.fromJson<DocCodecPoint>(YJsonByteArrayInputStream(text), codec: semantic).x == 7)
+     * docRequire(Json.fromJson<DocCodecPoint>(text).x == 7)
+     * docRequire(Json.fromJson<DocCodecPoint>(text, codec: DocCodecPointJson).x == 7)
+     * docRequire(Json.fromJson<DocCodecPoint>(text, codec: semantic).x == 7)
+     * docRequire(Json.fromJson<DocCodecPoint>(bytes).x == 7)
+     * docRequire(Json.fromJson<DocCodecPoint>(bytes, codec: DocCodecPointJson).x == 7)
+     * docRequire(Json.fromJson<DocCodecPoint>(bytes, codec: semantic).x == 7)
+     * docRequire(Json.fromJson<DocCodecPoint>(BytesReader(ByteView(text))).x == 7)
+     * docRequire(Json.fromJson<DocCodecPoint>(BytesReader(ByteView(text)), codec: semantic).x == 7)
      * println("ok")
      * ```
      * ```output
@@ -3298,14 +3276,14 @@ public class YJson {
      * let text = "{\"x\":7}"
      * let bytes = unsafe { text.rawData().clone() }
      * let semantic: JsonCodec<DocCodecPoint> = DocCodecPointJson
-     * docRequire(YJson.fromJson<DocCodecPoint>(text).x == 7)
-     * docRequire(YJson.fromJson<DocCodecPoint>(text, codec: DocCodecPointJson).x == 7)
-     * docRequire(YJson.fromJson<DocCodecPoint>(text, codec: semantic).x == 7)
-     * docRequire(YJson.fromJson<DocCodecPoint>(bytes).x == 7)
-     * docRequire(YJson.fromJson<DocCodecPoint>(bytes, codec: DocCodecPointJson).x == 7)
-     * docRequire(YJson.fromJson<DocCodecPoint>(bytes, codec: semantic).x == 7)
-     * docRequire(YJson.fromJson<DocCodecPoint>(YJsonByteArrayInputStream(text)).x == 7)
-     * docRequire(YJson.fromJson<DocCodecPoint>(YJsonByteArrayInputStream(text), codec: semantic).x == 7)
+     * docRequire(Json.fromJson<DocCodecPoint>(text).x == 7)
+     * docRequire(Json.fromJson<DocCodecPoint>(text, codec: DocCodecPointJson).x == 7)
+     * docRequire(Json.fromJson<DocCodecPoint>(text, codec: semantic).x == 7)
+     * docRequire(Json.fromJson<DocCodecPoint>(bytes).x == 7)
+     * docRequire(Json.fromJson<DocCodecPoint>(bytes, codec: DocCodecPointJson).x == 7)
+     * docRequire(Json.fromJson<DocCodecPoint>(bytes, codec: semantic).x == 7)
+     * docRequire(Json.fromJson<DocCodecPoint>(BytesReader(ByteView(text))).x == 7)
+     * docRequire(Json.fromJson<DocCodecPoint>(BytesReader(ByteView(text)), codec: semantic).x == 7)
      * println("ok")
      * ```
      * ```output
@@ -3334,14 +3312,14 @@ public class YJson {
      * let text = "{\"x\":7}"
      * let bytes = unsafe { text.rawData().clone() }
      * let semantic: JsonCodec<DocCodecPoint> = DocCodecPointJson
-     * docRequire(YJson.fromJson<DocCodecPoint>(text).x == 7)
-     * docRequire(YJson.fromJson<DocCodecPoint>(text, codec: DocCodecPointJson).x == 7)
-     * docRequire(YJson.fromJson<DocCodecPoint>(text, codec: semantic).x == 7)
-     * docRequire(YJson.fromJson<DocCodecPoint>(bytes).x == 7)
-     * docRequire(YJson.fromJson<DocCodecPoint>(bytes, codec: DocCodecPointJson).x == 7)
-     * docRequire(YJson.fromJson<DocCodecPoint>(bytes, codec: semantic).x == 7)
-     * docRequire(YJson.fromJson<DocCodecPoint>(YJsonByteArrayInputStream(text)).x == 7)
-     * docRequire(YJson.fromJson<DocCodecPoint>(YJsonByteArrayInputStream(text), codec: semantic).x == 7)
+     * docRequire(Json.fromJson<DocCodecPoint>(text).x == 7)
+     * docRequire(Json.fromJson<DocCodecPoint>(text, codec: DocCodecPointJson).x == 7)
+     * docRequire(Json.fromJson<DocCodecPoint>(text, codec: semantic).x == 7)
+     * docRequire(Json.fromJson<DocCodecPoint>(bytes).x == 7)
+     * docRequire(Json.fromJson<DocCodecPoint>(bytes, codec: DocCodecPointJson).x == 7)
+     * docRequire(Json.fromJson<DocCodecPoint>(bytes, codec: semantic).x == 7)
+     * docRequire(Json.fromJson<DocCodecPoint>(BytesReader(ByteView(text))).x == 7)
+     * docRequire(Json.fromJson<DocCodecPoint>(BytesReader(ByteView(text)), codec: semantic).x == 7)
      * println("ok")
      * ```
      * ```output
@@ -3371,14 +3349,14 @@ public class YJson {
      * let text = "{\"x\":7}"
      * let bytes = unsafe { text.rawData().clone() }
      * let semantic: JsonCodec<DocCodecPoint> = DocCodecPointJson
-     * docRequire(YJson.fromJson<DocCodecPoint>(text).x == 7)
-     * docRequire(YJson.fromJson<DocCodecPoint>(text, codec: DocCodecPointJson).x == 7)
-     * docRequire(YJson.fromJson<DocCodecPoint>(text, codec: semantic).x == 7)
-     * docRequire(YJson.fromJson<DocCodecPoint>(bytes).x == 7)
-     * docRequire(YJson.fromJson<DocCodecPoint>(bytes, codec: DocCodecPointJson).x == 7)
-     * docRequire(YJson.fromJson<DocCodecPoint>(bytes, codec: semantic).x == 7)
-     * docRequire(YJson.fromJson<DocCodecPoint>(YJsonByteArrayInputStream(text)).x == 7)
-     * docRequire(YJson.fromJson<DocCodecPoint>(YJsonByteArrayInputStream(text), codec: semantic).x == 7)
+     * docRequire(Json.fromJson<DocCodecPoint>(text).x == 7)
+     * docRequire(Json.fromJson<DocCodecPoint>(text, codec: DocCodecPointJson).x == 7)
+     * docRequire(Json.fromJson<DocCodecPoint>(text, codec: semantic).x == 7)
+     * docRequire(Json.fromJson<DocCodecPoint>(bytes).x == 7)
+     * docRequire(Json.fromJson<DocCodecPoint>(bytes, codec: DocCodecPointJson).x == 7)
+     * docRequire(Json.fromJson<DocCodecPoint>(bytes, codec: semantic).x == 7)
+     * docRequire(Json.fromJson<DocCodecPoint>(BytesReader(ByteView(text))).x == 7)
+     * docRequire(Json.fromJson<DocCodecPoint>(BytesReader(ByteView(text)), codec: semantic).x == 7)
      * println("ok")
      * ```
      * ```output
@@ -3409,14 +3387,14 @@ public class YJson {
      * let text = "{\"x\":7}"
      * let bytes = unsafe { text.rawData().clone() }
      * let semantic: JsonCodec<DocCodecPoint> = DocCodecPointJson
-     * docRequire(YJson.fromJson<DocCodecPoint>(text).x == 7)
-     * docRequire(YJson.fromJson<DocCodecPoint>(text, codec: DocCodecPointJson).x == 7)
-     * docRequire(YJson.fromJson<DocCodecPoint>(text, codec: semantic).x == 7)
-     * docRequire(YJson.fromJson<DocCodecPoint>(bytes).x == 7)
-     * docRequire(YJson.fromJson<DocCodecPoint>(bytes, codec: DocCodecPointJson).x == 7)
-     * docRequire(YJson.fromJson<DocCodecPoint>(bytes, codec: semantic).x == 7)
-     * docRequire(YJson.fromJson<DocCodecPoint>(YJsonByteArrayInputStream(text)).x == 7)
-     * docRequire(YJson.fromJson<DocCodecPoint>(YJsonByteArrayInputStream(text), codec: semantic).x == 7)
+     * docRequire(Json.fromJson<DocCodecPoint>(text).x == 7)
+     * docRequire(Json.fromJson<DocCodecPoint>(text, codec: DocCodecPointJson).x == 7)
+     * docRequire(Json.fromJson<DocCodecPoint>(text, codec: semantic).x == 7)
+     * docRequire(Json.fromJson<DocCodecPoint>(bytes).x == 7)
+     * docRequire(Json.fromJson<DocCodecPoint>(bytes, codec: DocCodecPointJson).x == 7)
+     * docRequire(Json.fromJson<DocCodecPoint>(bytes, codec: semantic).x == 7)
+     * docRequire(Json.fromJson<DocCodecPoint>(BytesReader(ByteView(text))).x == 7)
+     * docRequire(Json.fromJson<DocCodecPoint>(BytesReader(ByteView(text)), codec: semantic).x == 7)
      * println("ok")
      * ```
      * ```output
@@ -3445,14 +3423,14 @@ public class YJson {
      * let text = "{\"x\":7}"
      * let bytes = unsafe { text.rawData().clone() }
      * let semantic: JsonCodec<DocCodecPoint> = DocCodecPointJson
-     * docRequire(YJson.fromJson<DocCodecPoint>(text).x == 7)
-     * docRequire(YJson.fromJson<DocCodecPoint>(text, codec: DocCodecPointJson).x == 7)
-     * docRequire(YJson.fromJson<DocCodecPoint>(text, codec: semantic).x == 7)
-     * docRequire(YJson.fromJson<DocCodecPoint>(bytes).x == 7)
-     * docRequire(YJson.fromJson<DocCodecPoint>(bytes, codec: DocCodecPointJson).x == 7)
-     * docRequire(YJson.fromJson<DocCodecPoint>(bytes, codec: semantic).x == 7)
-     * docRequire(YJson.fromJson<DocCodecPoint>(YJsonByteArrayInputStream(text)).x == 7)
-     * docRequire(YJson.fromJson<DocCodecPoint>(YJsonByteArrayInputStream(text), codec: semantic).x == 7)
+     * docRequire(Json.fromJson<DocCodecPoint>(text).x == 7)
+     * docRequire(Json.fromJson<DocCodecPoint>(text, codec: DocCodecPointJson).x == 7)
+     * docRequire(Json.fromJson<DocCodecPoint>(text, codec: semantic).x == 7)
+     * docRequire(Json.fromJson<DocCodecPoint>(bytes).x == 7)
+     * docRequire(Json.fromJson<DocCodecPoint>(bytes, codec: DocCodecPointJson).x == 7)
+     * docRequire(Json.fromJson<DocCodecPoint>(bytes, codec: semantic).x == 7)
+     * docRequire(Json.fromJson<DocCodecPoint>(BytesReader(ByteView(text))).x == 7)
+     * docRequire(Json.fromJson<DocCodecPoint>(BytesReader(ByteView(text)), codec: semantic).x == 7)
      * println("ok")
      * ```
      * ```output
@@ -3482,14 +3460,14 @@ public class YJson {
      * let text = "{\"x\":7}"
      * let bytes = unsafe { text.rawData().clone() }
      * let semantic: JsonCodec<DocCodecPoint> = DocCodecPointJson
-     * docRequire(YJson.fromJson<DocCodecPoint>(text).x == 7)
-     * docRequire(YJson.fromJson<DocCodecPoint>(text, codec: DocCodecPointJson).x == 7)
-     * docRequire(YJson.fromJson<DocCodecPoint>(text, codec: semantic).x == 7)
-     * docRequire(YJson.fromJson<DocCodecPoint>(bytes).x == 7)
-     * docRequire(YJson.fromJson<DocCodecPoint>(bytes, codec: DocCodecPointJson).x == 7)
-     * docRequire(YJson.fromJson<DocCodecPoint>(bytes, codec: semantic).x == 7)
-     * docRequire(YJson.fromJson<DocCodecPoint>(YJsonByteArrayInputStream(text)).x == 7)
-     * docRequire(YJson.fromJson<DocCodecPoint>(YJsonByteArrayInputStream(text), codec: semantic).x == 7)
+     * docRequire(Json.fromJson<DocCodecPoint>(text).x == 7)
+     * docRequire(Json.fromJson<DocCodecPoint>(text, codec: DocCodecPointJson).x == 7)
+     * docRequire(Json.fromJson<DocCodecPoint>(text, codec: semantic).x == 7)
+     * docRequire(Json.fromJson<DocCodecPoint>(bytes).x == 7)
+     * docRequire(Json.fromJson<DocCodecPoint>(bytes, codec: DocCodecPointJson).x == 7)
+     * docRequire(Json.fromJson<DocCodecPoint>(bytes, codec: semantic).x == 7)
+     * docRequire(Json.fromJson<DocCodecPoint>(BytesReader(ByteView(text))).x == 7)
+     * docRequire(Json.fromJson<DocCodecPoint>(BytesReader(ByteView(text)), codec: semantic).x == 7)
      * println("ok")
      * ```
      * ```output
@@ -3694,7 +3672,7 @@ public class YJson {
 /**
  * 内置值 codec 与容器 codec 工厂。
  *
- * 将 codec 传入 YJson 的显式 codec 重载。可组合 Option、数组、列表和字符串键映射；不会把任意类型的对象键自动转换成字符串。
+ * 将 codec 传入 Json 的显式 codec 重载。可组合 Option、数组、列表和字符串键映射；不会把任意类型的对象键自动转换成字符串。
  * @group 10-application 应用 API
  * @tag codec
  */
@@ -3704,13 +3682,13 @@ public class JsonCodecs {
      *
      * 解码拒绝不符合此表示的输入。
      *
-     * @return 可传给 YJson 显式 codec 重载的 codec。
+     * @return 可传给 Json 显式 codec 重载的 codec。
      *
      * @example 独立消费方（core-codec） {run}
      * ```cangjie
      * let codec = JsonCodecs.bool
-     * let value = YJson.fromJson("true", codec: codec)
-     * docRequire(YJson.toJson(value, codec: codec) == "true")
+     * let value = Json.fromJson("true", codec: codec)
+     * docRequire(Json.toJson(value, codec: codec) == "true")
      * println("ok")
      * ```
      * ```output
@@ -3725,13 +3703,13 @@ public class JsonCodecs {
      *
      * 整数解码校验目标类型的取值范围。
      *
-     * @return 可传给 YJson 显式 codec 重载的 codec。
+     * @return 可传给 Json 显式 codec 重载的 codec。
      *
      * @example 独立消费方（core-codec） {run}
      * ```cangjie
      * let codec = JsonCodecs.int64
-     * let value = YJson.fromJson("7", codec: codec)
-     * docRequire(YJson.toJson(value, codec: codec) == "7")
+     * let value = Json.fromJson("7", codec: codec)
+     * docRequire(Json.toJson(value, codec: codec) == "7")
      * println("ok")
      * ```
      * ```output
@@ -3746,13 +3724,13 @@ public class JsonCodecs {
      *
      * 整数解码校验目标类型的取值范围。
      *
-     * @return 可传给 YJson 显式 codec 重载的 codec。
+     * @return 可传给 Json 显式 codec 重载的 codec。
      *
      * @example 独立消费方（core-codec） {run}
      * ```cangjie
      * let codec = JsonCodecs.int32
-     * let value = YJson.fromJson("7", codec: codec)
-     * docRequire(YJson.toJson(value, codec: codec) == "7")
+     * let value = Json.fromJson("7", codec: codec)
+     * docRequire(Json.toJson(value, codec: codec) == "7")
      * println("ok")
      * ```
      * ```output
@@ -3767,13 +3745,13 @@ public class JsonCodecs {
      *
      * 整数解码校验目标类型的取值范围。
      *
-     * @return 可传给 YJson 显式 codec 重载的 codec。
+     * @return 可传给 Json 显式 codec 重载的 codec。
      *
      * @example 独立消费方（core-codec） {run}
      * ```cangjie
      * let codec = JsonCodecs.int16
-     * let value = YJson.fromJson("7", codec: codec)
-     * docRequire(YJson.toJson(value, codec: codec) == "7")
+     * let value = Json.fromJson("7", codec: codec)
+     * docRequire(Json.toJson(value, codec: codec) == "7")
      * println("ok")
      * ```
      * ```output
@@ -3788,13 +3766,13 @@ public class JsonCodecs {
      *
      * 整数解码校验目标类型的取值范围。
      *
-     * @return 可传给 YJson 显式 codec 重载的 codec。
+     * @return 可传给 Json 显式 codec 重载的 codec。
      *
      * @example 独立消费方（core-codec） {run}
      * ```cangjie
      * let codec = JsonCodecs.int8
-     * let value = YJson.fromJson("7", codec: codec)
-     * docRequire(YJson.toJson(value, codec: codec) == "7")
+     * let value = Json.fromJson("7", codec: codec)
+     * docRequire(Json.toJson(value, codec: codec) == "7")
      * println("ok")
      * ```
      * ```output
@@ -3809,13 +3787,13 @@ public class JsonCodecs {
      *
      * 整数解码校验目标类型的取值范围。
      *
-     * @return 可传给 YJson 显式 codec 重载的 codec。
+     * @return 可传给 Json 显式 codec 重载的 codec。
      *
      * @example 独立消费方（core-codec） {run}
      * ```cangjie
      * let codec = JsonCodecs.uint64
-     * let value = YJson.fromJson("7", codec: codec)
-     * docRequire(YJson.toJson(value, codec: codec) == "7")
+     * let value = Json.fromJson("7", codec: codec)
+     * docRequire(Json.toJson(value, codec: codec) == "7")
      * println("ok")
      * ```
      * ```output
@@ -3830,13 +3808,13 @@ public class JsonCodecs {
      *
      * 整数解码校验目标类型的取值范围。
      *
-     * @return 可传给 YJson 显式 codec 重载的 codec。
+     * @return 可传给 Json 显式 codec 重载的 codec。
      *
      * @example 独立消费方（core-codec） {run}
      * ```cangjie
      * let codec = JsonCodecs.uint32
-     * let value = YJson.fromJson("7", codec: codec)
-     * docRequire(YJson.toJson(value, codec: codec) == "7")
+     * let value = Json.fromJson("7", codec: codec)
+     * docRequire(Json.toJson(value, codec: codec) == "7")
      * println("ok")
      * ```
      * ```output
@@ -3851,13 +3829,13 @@ public class JsonCodecs {
      *
      * 整数解码校验目标类型的取值范围。
      *
-     * @return 可传给 YJson 显式 codec 重载的 codec。
+     * @return 可传给 Json 显式 codec 重载的 codec。
      *
      * @example 独立消费方（core-codec） {run}
      * ```cangjie
      * let codec = JsonCodecs.uint16
-     * let value = YJson.fromJson("7", codec: codec)
-     * docRequire(YJson.toJson(value, codec: codec) == "7")
+     * let value = Json.fromJson("7", codec: codec)
+     * docRequire(Json.toJson(value, codec: codec) == "7")
      * println("ok")
      * ```
      * ```output
@@ -3872,13 +3850,13 @@ public class JsonCodecs {
      *
      * 整数解码校验目标类型的取值范围。
      *
-     * @return 可传给 YJson 显式 codec 重载的 codec。
+     * @return 可传给 Json 显式 codec 重载的 codec。
      *
      * @example 独立消费方（core-codec） {run}
      * ```cangjie
      * let codec = JsonCodecs.uint8
-     * let value = YJson.fromJson("7", codec: codec)
-     * docRequire(YJson.toJson(value, codec: codec) == "7")
+     * let value = Json.fromJson("7", codec: codec)
+     * docRequire(Json.toJson(value, codec: codec) == "7")
      * println("ok")
      * ```
      * ```output
@@ -3893,14 +3871,14 @@ public class JsonCodecs {
      *
      * 浮点编码拒绝 NaN 与无穷大；解码按目标浮点精度转换。
      *
-     * @return 可传给 YJson 显式 codec 重载的 codec。
+     * @return 可传给 Json 显式 codec 重载的 codec。
      *
      * @example 独立消费方（core-codec） {run}
      * ```cangjie
      * let codec = JsonCodecs.float64
-     * let value = YJson.fromJson("7.25", codec: codec)
+     * let value = Json.fromJson("7.25", codec: codec)
      * docRequire(value == Float64(7.25))
-     * docRequire(YJson.fromJson(YJson.toJson(value, codec: codec), codec: codec) == value)
+     * docRequire(Json.fromJson(Json.toJson(value, codec: codec), codec: codec) == value)
      * println("ok")
      * ```
      * ```output
@@ -3915,14 +3893,14 @@ public class JsonCodecs {
      *
      * 浮点编码拒绝 NaN 与无穷大；解码按完整十进制原文直接舍入到 Float32，采用最近值、平局取偶数，保留负零，溢出可得到无穷大。
      *
-     * @return 可传给 YJson 显式 codec 重载的 codec。
+     * @return 可传给 Json 显式 codec 重载的 codec。
      *
      * @example 独立消费方（core-codec） {run}
      * ```cangjie
      * let codec = JsonCodecs.float32
-     * let value = YJson.fromJson("7.25", codec: codec)
+     * let value = Json.fromJson("7.25", codec: codec)
      * docRequire(value == Float32(7.25))
-     * docRequire(YJson.fromJson(YJson.toJson(value, codec: codec), codec: codec) == value)
+     * docRequire(Json.fromJson(Json.toJson(value, codec: codec), codec: codec) == value)
      * println("ok")
      * ```
      * ```output
@@ -3937,14 +3915,14 @@ public class JsonCodecs {
      *
      * 浮点编码拒绝 NaN 与无穷大；解码按完整十进制原文直接舍入到 Float16，采用最近值、平局取偶数，保留负零，溢出可得到无穷大。
      *
-     * @return 可传给 YJson 显式 codec 重载的 codec。
+     * @return 可传给 Json 显式 codec 重载的 codec。
      *
      * @example 独立消费方（core-codec） {run}
      * ```cangjie
      * let codec = JsonCodecs.float16
-     * let value = YJson.fromJson("7.25", codec: codec)
+     * let value = Json.fromJson("7.25", codec: codec)
      * docRequire(value == Float16(7.25))
-     * docRequire(YJson.fromJson(YJson.toJson(value, codec: codec), codec: codec) == value)
+     * docRequire(Json.fromJson(Json.toJson(value, codec: codec), codec: codec) == value)
      * println("ok")
      * ```
      * ```output
@@ -3959,13 +3937,13 @@ public class JsonCodecs {
      *
      * 解码拒绝不符合此表示的输入。
      *
-     * @return 可传给 YJson 显式 codec 重载的 codec。
+     * @return 可传给 Json 显式 codec 重载的 codec。
      *
      * @example 独立消费方（core-codec） {run}
      * ```cangjie
      * let codec = JsonCodecs.string
-     * let value = YJson.fromJson("\"你好\"", codec: codec)
-     * docRequire(YJson.toJson(value, codec: codec) == "\"你好\"")
+     * let value = Json.fromJson("\"你好\"", codec: codec)
+     * docRequire(Json.toJson(value, codec: codec) == "\"你好\"")
      * println("ok")
      * ```
      * ```output
@@ -3980,13 +3958,13 @@ public class JsonCodecs {
      *
      * 解码拒绝不符合此表示的输入。
      *
-     * @return 可传给 YJson 显式 codec 重载的 codec。
+     * @return 可传给 Json 显式 codec 重载的 codec。
      *
      * @example 独立消费方（core-codec） {run}
      * ```cangjie
      * let codec = JsonCodecs.rune
-     * let value = YJson.fromJson("\"中\"", codec: codec)
-     * docRequire(YJson.toJson(value, codec: codec) == "\"中\"")
+     * let value = Json.fromJson("\"中\"", codec: codec)
+     * docRequire(Json.toJson(value, codec: codec) == "\"中\"")
      * println("ok")
      * ```
      * ```output
@@ -4001,13 +3979,13 @@ public class JsonCodecs {
      *
      * 解码拒绝不符合此表示的输入。
      *
-     * @return 可传给 YJson 显式 codec 重载的 codec。
+     * @return 可传给 Json 显式 codec 重载的 codec。
      *
      * @example 独立消费方（core-codec） {run}
      * ```cangjie
      * let codec = JsonCodecs.bigInt
-     * let value = YJson.fromJson("123456789012345678901234567890", codec: codec)
-     * docRequire(YJson.toJson(value, codec: codec) == "123456789012345678901234567890")
+     * let value = Json.fromJson("123456789012345678901234567890", codec: codec)
+     * docRequire(Json.toJson(value, codec: codec) == "123456789012345678901234567890")
      * println("ok")
      * ```
      * ```output
@@ -4022,13 +4000,13 @@ public class JsonCodecs {
      *
      * 解码拒绝不符合此表示的输入。
      *
-     * @return 可传给 YJson 显式 codec 重载的 codec。
+     * @return 可传给 Json 显式 codec 重载的 codec。
      *
      * @example 独立消费方（core-codec） {run}
      * ```cangjie
      * let codec = JsonCodecs.decimal
-     * let value = YJson.fromJson("7.25", codec: codec)
-     * docRequire(YJson.toJson(value, codec: codec) == "7.25")
+     * let value = Json.fromJson("7.25", codec: codec)
+     * docRequire(Json.toJson(value, codec: codec) == "7.25")
      * println("ok")
      * ```
      * ```output
@@ -4043,13 +4021,13 @@ public class JsonCodecs {
      *
      * 解码拒绝不符合此表示的输入。
      *
-     * @return 可传给 YJson 显式 codec 重载的 codec。
+     * @return 可传给 Json 显式 codec 重载的 codec。
      *
      * @example 独立消费方（core-codec） {run}
      * ```cangjie
      * let codec = JsonCodecs.rfc3339DateTime
-     * let value = YJson.fromJson("\"2024-01-02T03:04:05+08:00\"", codec: codec)
-     * docRequire(YJson.toJson(value, codec: codec) == "\"2024-01-02T03:04:05+08:00\"")
+     * let value = Json.fromJson("\"2024-01-02T03:04:05+08:00\"", codec: codec)
+     * docRequire(Json.toJson(value, codec: codec) == "\"2024-01-02T03:04:05+08:00\"")
      * println("ok")
      * ```
      * ```output
@@ -4071,9 +4049,9 @@ public class JsonCodecs {
      * @example 独立消费方（core-codec） {run}
      * ```cangjie
      * let codec = JsonCodecs.option(JsonCodecs.int64)
-     * docRequire(YJson.fromJson("null", codec: codec).isNone())
-     * docRequire(YJson.fromJson("7", codec: codec).getOrThrow() == 7)
-     * docRequire(YJson.toJson(Some(7), codec: codec) == "7")
+     * docRequire(Json.fromJson("null", codec: codec).isNone())
+     * docRequire(Json.fromJson("7", codec: codec).getOrThrow() == 7)
+     * docRequire(Json.toJson(Some(7), codec: codec) == "7")
      * println("ok")
      * ```
      * ```output
@@ -4101,9 +4079,9 @@ public class JsonCodecs {
      * @example 独立消费方（core-codec） {run}
      * ```cangjie
      * let codec = JsonCodecs.array(JsonCodecs.int64)
-     * let value = YJson.fromJson("[1,2]", codec: codec)
+     * let value = Json.fromJson("[1,2]", codec: codec)
      * docRequire(value.size == 2 && value[1] == 2)
-     * docRequire(YJson.toJson(value, codec: codec) == "[1,2]")
+     * docRequire(Json.toJson(value, codec: codec) == "[1,2]")
      * println("ok")
      * ```
      * ```output
@@ -4131,9 +4109,9 @@ public class JsonCodecs {
      * @example 独立消费方（core-codec） {run}
      * ```cangjie
      * let codec = JsonCodecs.arrayList(JsonCodecs.int64)
-     * let value = YJson.fromJson("[1,2]", codec: codec)
+     * let value = Json.fromJson("[1,2]", codec: codec)
      * docRequire(value.size == 2 && value[1] == 2)
-     * docRequire(YJson.toJson(value, codec: codec) == "[1,2]")
+     * docRequire(Json.toJson(value, codec: codec) == "[1,2]")
      * println("ok")
      * ```
      * ```output
@@ -4163,9 +4141,9 @@ public class JsonCodecs {
      * @example 独立消费方（core-codec） {run}
      * ```cangjie
      * let codec = JsonCodecs.stringMap(JsonCodecs.int64)
-     * let value = YJson.fromJson("{\"n\":7}", codec: codec)
+     * let value = Json.fromJson("{\"n\":7}", codec: codec)
      * docRequire(value["n"] == 7)
-     * docRequire(YJson.toJson(value, codec: codec) == "{\"n\":7}")
+     * docRequire(Json.toJson(value, codec: codec) == "{\"n\":7}")
      * println("ok")
      * ```
      * ```output

@@ -7,7 +7,7 @@ import oros.json.*
 import std.unittest.*
 import std.unittest.testmacro.*
 
-func yJsonSchemaConstructionRejects(schemaText: String): Unit {
+func jsonSchemaConstructionRejects(schemaText: String): Unit {
     let error = @AssertThrows[JsonException](JsonSchema.parse(schemaText))
     @Expect(error.code, "json_error")
 }
@@ -122,10 +122,10 @@ class SchemaOrchestrationContractTest {
             "{\"type\":17}", "{\"type\":[]}", "{\"type\":[\"string\",\"string\"]}",
             "{\"type\":[\"string\",\"money\"]}", "{\"type\":[\"string\",17]}"
         ]) {
-            yJsonSchemaConstructionRejects(schemaText)
+            jsonSchemaConstructionRejects(schemaText)
         }
         for (keyword in ["$schema", "$id", "$anchor", "$dynamicAnchor", "$ref", "$dynamicRef"]) {
-            yJsonSchemaConstructionRejects("{\"${keyword}\":17}")
+            jsonSchemaConstructionRejects("{\"${keyword}\":17}")
         }
     }
 
@@ -133,21 +133,21 @@ class SchemaOrchestrationContractTest {
     func malformedUnusedSchemasAreRejectedThroughEveryChildLocation(): Unit {
         for (keyword in ["additionalProperties", "unevaluatedProperties", "unevaluatedItems",
             "propertyNames", "contains", "contentSchema", "items", "then", "else", "if", "not"]) {
-            yJsonSchemaConstructionRejects("{\"${keyword}\":5}")
-            yJsonSchemaConstructionRejects("{\"${keyword}\":{\"minItems\":\"two\"}}")
+            jsonSchemaConstructionRejects("{\"${keyword}\":5}")
+            jsonSchemaConstructionRejects("{\"${keyword}\":{\"minItems\":\"two\"}}")
         }
         for (keyword in ["allOf", "anyOf", "oneOf", "prefixItems"]) {
-            yJsonSchemaConstructionRejects("{\"${keyword}\":5}")
-            yJsonSchemaConstructionRejects("{\"${keyword}\":[]}")
-            yJsonSchemaConstructionRejects("{\"${keyword}\":[true,5]}")
-            yJsonSchemaConstructionRejects("{\"${keyword}\":[true,{\"multipleOf\":0}]}")
+            jsonSchemaConstructionRejects("{\"${keyword}\":5}")
+            jsonSchemaConstructionRejects("{\"${keyword}\":[]}")
+            jsonSchemaConstructionRejects("{\"${keyword}\":[true,5]}")
+            jsonSchemaConstructionRejects("{\"${keyword}\":[true,{\"multipleOf\":0}]}")
         }
         for (keyword in ["$defs", "definitions", "dependentSchemas", "patternProperties", "properties"]) {
-            yJsonSchemaConstructionRejects("{\"${keyword}\":5}")
-            yJsonSchemaConstructionRejects("{\"${keyword}\":{\"unused\":5}}")
-            yJsonSchemaConstructionRejects("{\"${keyword}\":{\"unused\":{\"uniqueItems\":\"yes\"}}}")
+            jsonSchemaConstructionRejects("{\"${keyword}\":5}")
+            jsonSchemaConstructionRejects("{\"${keyword}\":{\"unused\":5}}")
+            jsonSchemaConstructionRejects("{\"${keyword}\":{\"unused\":{\"uniqueItems\":\"yes\"}}}")
         }
-        yJsonSchemaConstructionRejects(
+        jsonSchemaConstructionRejects(
             "{\"properties\":{\"a\":{\"allOf\":[{\"properties\":{\"b\":{\"maxItems\":-3}}}]}}}")
     }
 

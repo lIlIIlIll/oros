@@ -8,7 +8,7 @@ import std.unittest.*
 import std.unittest.testmacro.*
 
 @Test
-class YJsonPointerPatchTest {
+class JsonPointerPatchTest {
     @TestCase
     func pointerRfcEscapesAndRoot(): Unit {
         let root = JsonNode.parse("{\"\":0,\"a/b\":1,\"m~n\":2,\"items\":[\"x\",\"y\"]}")

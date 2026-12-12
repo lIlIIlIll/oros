@@ -55,13 +55,47 @@ class InstalledProbe:
         return root, env
 
 
+_OLD_JSON_NAMES = re.compile(
+    r'\b(?:YJson(?:ArrayList|HashMap|NativeAccel)?|initializeYJson(?:Acceleration|NativePrimitives)V1|'
+    r'__yJson\w+|yJsonGeneratedProtocolVersion)\b')
+_JSON_LITERAL = re.compile(r'@Json(?=\s*\()')
+_MEMORY_INPUT = re.compile(
+    r'\bYJsonByteArrayInputStream\(((?:[^()"\n]|"(?:\\.|[^"\\])*"|\([^()]*\)|\n)*?)\)')
+
+
+def migrate_json_code(text):
+    """Adapt pinned upstream calls to the current Oros names and memory endpoints."""
+    text = _OLD_JSON_NAMES.sub(lambda m: m[0].replace('YJson', 'Json').replace('yJson', 'json'), text)
+    text = _MEMORY_INPUT.sub(r'BytesReader(ByteView(\1))', text)
+    text = re.sub(r'\bYJsonMemoryOutputStream\b', 'MemoryStream', text)
+    text = re.sub(r'\b(\w+)\.toUtf8String\(\)', r'String.fromUtf8(\1.toArray())', text)
+    text = re.sub(r'\b(\w+)\.readRemainingBytes\(\)', r'readToEnd(maxBytes: Int64.Max, from: \1)', text)
+    return _JSON_LITERAL.sub('@JsonLiteral', text.replace('toByteArray()', 'toArray()'))
+
+
 def migrate(text, package=None):
-    """Rename upstream package imports without rewriting the runnable logic."""
+    """Translate source spellings, retaining the pinned input and assertions."""
+    imports_to_add = []
+    if 'YJsonByteArrayInputStream' in text:
+        imports_to_add += ['oros.bytes.ByteView', 'oros.io.BytesReader']
+    if 'YJsonMemoryOutputStream' in text:
+        imports_to_add += ['oros.io.MemoryStream']
+    if _JSON_LITERAL.search(text):
+        imports_to_add += ['oros_json_macros.Json as JsonLiteral']
+    if '.readRemainingBytes()' in text:
+        imports_to_add += ['oros.io.readToEnd']
     if package is not None:
         text, count = re.subn(r'^package [\w.]+', f'package {package}', text, count=1, flags=re.M)
         if count != 1:
             raise ValueError('expected one package declaration')
-    return re.sub(r'(?m)^(import\s+)yjson(?=\.|\s|_)', r'\1oros.json', text).replace('import oros.json_', 'import oros_json_')
+    text = re.sub(r'(?m)^(import\s+)yjson(?=\.|\s|_)', r'\1oros.json', text)
+    text = text.replace('import oros.json_', 'import oros_json_')
+    if imports_to_add:
+        imports = ''.join(f'import {name}\n' for name in imports_to_add)
+        text, count = re.subn(r'(?m)^(package [^\n]+\n)', lambda m: m[0] + imports, text, count=1)
+        if count != 1:
+            raise ValueError('missing package declaration for Oros imports')
+    return migrate_json_code(text)
 
 
 def invoke(project, label, command, *, deadline=20):

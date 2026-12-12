@@ -42,8 +42,8 @@ private func assertSameSemanticError(expected: JsonException, actual: JsonExcept
 private func assertValidSemanticVector(text: String): Unit {
     let canonical = (JsonNode.parse(text)).toJson()
     @Expect((JsonNode.parse(semanticBytes(text))).toJson(), canonical)
-    @Expect((YJson.parseDocument(text).materialize()).toJson(), canonical)
-    @Expect((YJson.parseDocument(semanticBytes(text)).materialize()).toJson(), canonical)
+    @Expect((Json.parseDocument(text).materialize()).toJson(), canonical)
+    @Expect((Json.parseDocument(semanticBytes(text)).materialize()).toJson(), canonical)
 
     for (split in 1..text.size) {
         let streamed = parseJsonValueFromStream(SplitPointInputStream(text, split))
@@ -104,11 +104,11 @@ class JsonSemanticVectorsTest {
         for (text in ["\"unterminated", "\"bad\\xescape\"", "\"\\uD83Dvalue\"", "01",
             "[1,]", "{\"a\" 1}", "{\"a\":true} trailing", "[\"a\"]", "{}[]"]) {
             let stringError = @AssertThrows[JsonException](
-                YJson.fromJson(text, codec: intCodec))
+                Json.fromJson(text, codec: intCodec))
             @Expect(stringError.code, "parse_error")
             @Expect(stringError.location.isSome())
             let bytesError = @AssertThrows[JsonException](
-                YJson.fromJson(semanticBytes(text), codec: intCodec))
+                Json.fromJson(semanticBytes(text), codec: intCodec))
             @Expect(bytesError.code, "parse_error")
         }
 
@@ -117,13 +117,13 @@ class JsonSemanticVectorsTest {
         // conversion all carry a stable code.
         for (text in ["9223372036854775808", "-9223372036854775809"]) {
             let error = @AssertThrows[JsonException](
-                YJson.fromJson(text, codec: intCodec))
+                Json.fromJson(text, codec: intCodec))
             @Expect(error.code, "number_out_of_range")
         }
         // Fractional-to-integer conversion is invalid_value under F7.
         for (text in ["1.5"]) {
             let error = @AssertThrows[JsonException](
-                YJson.fromJson(text, codec: intCodec))
+                Json.fromJson(text, codec: intCodec))
             @Expect(error.code, "invalid_value")
         }
         // JSON type-shape mismatches (string/bool source for Int64) keep the
@@ -131,7 +131,7 @@ class JsonSemanticVectorsTest {
         // layer's code for the same shape error.
         for (text in ["\"not-a-number\"", "true"]) {
             let error = @AssertThrows[JsonException](
-                YJson.fromJson(text, codec: intCodec))
+                Json.fromJson(text, codec: intCodec))
             @Expect(error.code, "parse_error")
         }
 
@@ -139,12 +139,12 @@ class JsonSemanticVectorsTest {
         // location; the stream entry must agree with the direct bytes entry.
         let invalid: Array<Byte> = [b'"', 0xF0, 0x28, 0x8C, 0x28, b'"']
         let directError = @AssertThrows[JsonException](
-            YJson.fromJson(invalid, codec: JsonCodecs.string))
+            Json.fromJson(invalid, codec: JsonCodecs.string))
         @Expect(directError.code, "parse_error")
         @Expect(directError.location.isSome())
         for (split in 1..invalid.size) {
             let streamError = @AssertThrows[JsonException](
-                YJson.fromJson(SplitPointInputStream(invalid, split), codec: JsonCodecs.string))
+                Json.fromJson(SplitPointInputStream(invalid, split), codec: JsonCodecs.string))
             @Expect(streamError.code, "parse_error")
         }
     }

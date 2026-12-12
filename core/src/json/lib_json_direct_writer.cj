@@ -335,7 +335,7 @@ public class DirectBufferWriterTarget <: JsonDirectWriterTarget {
      * @throws JsonException 启用的 Native 写出路径检查失败，错误码为 acceleration_writer_failure。
      */
     public func tryWriteNativeInt64Array(values: ArrayList<Int64>): Bool {
-        if (values.size < YJSON_NATIVE_MIN_WRITER_INT64_COUNT) { return false }
+        if (values.size < JSON_NATIVE_MIN_WRITER_INT64_COUNT) { return false }
         let required = jsonDirectBufferAddSize(jsonDirectBufferMultiplySize(values.size, 21), 1)
         ensureAdditionalCapacity(required)
         if (let Some(written) <- jsonNativeFormatInt64ArrayInto(values, buffer, used)) {
@@ -1181,7 +1181,7 @@ public class DirectBufferWriterTarget <: JsonDirectWriterTarget {
     public func writeObjectEntryNameInt64ArrayNoEscape(
         first: Bool, name: String, values: Array<Int64>
     ): Bool {
-        if (values.size >= YJSON_NATIVE_MIN_WRITER_INT64_COUNT) {
+        if (values.size >= JSON_NATIVE_MIN_WRITER_INT64_COUNT) {
             ensureAdditionalCapacity(name.size, 4)
             if (!first) { writeRawByteNoEnsure(b',') }
             writeRawByteNoEnsure(b'"')
@@ -1226,7 +1226,7 @@ public class DirectBufferWriterTarget <: JsonDirectWriterTarget {
     public func writeObjectEntryNameInt64ArrayNoEscape(
         first: Bool, name: Array<Byte>, values: Array<Int64>
     ): Bool {
-        if (values.size >= YJSON_NATIVE_MIN_WRITER_INT64_COUNT) {
+        if (values.size >= JSON_NATIVE_MIN_WRITER_INT64_COUNT) {
             ensureAdditionalCapacity(name.size, 4)
             if (!first) { writeRawByteNoEnsure(b',') }
             writeRawByteNoEnsure(b'"')
@@ -1448,7 +1448,7 @@ public class DirectBufferWriterTarget <: JsonDirectWriterTarget {
             used += mapName.size
             writeRawByteNoEnsure(b'"')
             writeRawByteNoEnsure(b':')
-            if (value.size >= YJSON_NATIVE_MIN_WRITER_INT64_COUNT) {
+            if (value.size >= JSON_NATIVE_MIN_WRITER_INT64_COUNT) {
                 writeCompactInt64Array(value)
             } else {
                 // The generated nested-collection workload uses small
@@ -1504,7 +1504,7 @@ public class DirectBufferWriterTarget <: JsonDirectWriterTarget {
             used += mapName.size
             writeRawByteNoEnsure(b'"')
             writeRawByteNoEnsure(b':')
-            if (value.size >= YJSON_NATIVE_MIN_WRITER_INT64_COUNT) {
+            if (value.size >= JSON_NATIVE_MIN_WRITER_INT64_COUNT) {
                 writeCompactInt64Array(value)
             } else {
                 ensureAdditionalCapacity(jsonDirectBufferMultiplySize(value.size, 21), 2)

@@ -45,18 +45,18 @@ class Issue15MacroCompactCapacityTest {
         let pair = Issue15MacroEscapedPair(
             String.fromUtf8(Array<Byte>(40, repeat: 1)),
             String.fromUtf8(Array<Byte>(100, repeat: b'x')))
-        let expected = YJson.toJson(pair)
-        @Expect(YJson.toJson(pair, codec: Issue15MacroEscapedPairJson), expected)
+        let expected = Json.toJson(pair)
+        @Expect(Json.toJson(pair, codec: Issue15MacroEscapedPairJson), expected)
         let erased: JsonCodec<Issue15MacroEscapedPair> = Issue15MacroEscapedPairJson
-        @Expect(YJson.toJson(pair, codec: erased), expected)
-        @Expect(String.fromUtf8(YJson.toJsonBytes(pair, codec: Issue15MacroEscapedPairJson)),
+        @Expect(Json.toJson(pair, codec: erased), expected)
+        @Expect(String.fromUtf8(Json.toJsonBytes(pair, codec: Issue15MacroEscapedPairJson)),
             expected)
-        let decoded = YJson.fromJson<Issue15MacroEscapedPair>(
-            YJson.toJson(pair, codec: Issue15MacroEscapedPairJson))
+        let decoded = Json.fromJson<Issue15MacroEscapedPair>(
+            Json.toJson(pair, codec: Issue15MacroEscapedPairJson))
         @Expect(decoded.a, pair.a)
         @Expect(decoded.b, pair.b)
         // A pretty-printed escape keeps the same value.
-        let pretty = YJson.toJson(pair, options: JsonWriteOptions(indent: " "))
+        let pretty = Json.toJson(pair, options: JsonWriteOptions(indent: " "))
         let node = JsonNode.parse(pretty)
         @Expect(node["a"].asString(), pair.a)
         @Expect(node["b"].asString(), pair.b)
@@ -68,11 +68,11 @@ class Issue15MacroCompactCapacityTest {
         let pair = Issue15MacroEscapedPair(
             String.fromUtf8(Array<Byte>(1, repeat: b'x')),
             String.fromUtf8(Array<Byte>(64, repeat: 0x22)))
-        let expected = YJson.toJson(pair)
-        @Expect(YJson.toJson(pair, codec: Issue15MacroEscapedPairJson), expected)
-        @Expect(String.fromUtf8(YJson.toJsonBytes(pair, codec: Issue15MacroEscapedPairJson)),
+        let expected = Json.toJson(pair)
+        @Expect(Json.toJson(pair, codec: Issue15MacroEscapedPairJson), expected)
+        @Expect(String.fromUtf8(Json.toJsonBytes(pair, codec: Issue15MacroEscapedPairJson)),
             expected)
-        let decoded = YJson.fromJson(expected, codec: Issue15MacroEscapedPairJson)
+        let decoded = Json.fromJson(expected, codec: Issue15MacroEscapedPairJson)
         @Expect(decoded.b, pair.b)
     }
 }
@@ -90,22 +90,22 @@ class Issue15MacroDefaultBudgetTest {
         let text = deepDocument()
         let erased: JsonCodec<Issue15MacroBudgetPayload> = Issue15MacroBudgetPayloadJson
         issue15MacroBudgetError("max_depth", { =>
-            let _ = YJson.fromJson(text, codec: Issue15MacroBudgetPayloadJson)
+            let _ = Json.fromJson(text, codec: Issue15MacroBudgetPayloadJson)
         })
         issue15MacroBudgetError("max_depth", { =>
-            let _ = YJson.fromJson(text, codec: erased)
+            let _ = Json.fromJson(text, codec: erased)
         })
         issue15MacroBudgetError("max_depth", { =>
-            let _ = YJson.fromJson(unsafe { text.rawData() },
+            let _ = Json.fromJson(unsafe { text.rawData() },
                 codec: Issue15MacroBudgetPayloadJson)
         })
         // A document inside the budget still decodes through every entry.
         var legal = "0"
         for (_ in 0..(JsonReadOptions.defaults.maxDepth - 2)) { legal = "[" + legal + "]" }
         let accepted = "{\"text\":\"ok\",\"unknown\":" + legal + "}"
-        @Expect(YJson.fromJson(accepted, codec: Issue15MacroBudgetPayloadJson).text, "ok")
-        @Expect(YJson.fromJson(accepted, codec: erased).text, "ok")
-        @Expect(YJson.fromJson(unsafe { accepted.rawData() },
+        @Expect(Json.fromJson(accepted, codec: Issue15MacroBudgetPayloadJson).text, "ok")
+        @Expect(Json.fromJson(accepted, codec: erased).text, "ok")
+        @Expect(Json.fromJson(unsafe { accepted.rawData() },
             codec: Issue15MacroBudgetPayloadJson).text, "ok")
     }
 
@@ -116,13 +116,13 @@ class Issue15MacroDefaultBudgetTest {
         let document = "{\"text\":\"" + big + "\"}"
         let erased: JsonCodec<Issue15MacroBudgetPayload> = Issue15MacroBudgetPayloadJson
         issue15MacroBudgetError("buffered_value_too_large", { =>
-            let _ = YJson.fromJson(document, codec: Issue15MacroBudgetPayloadJson)
+            let _ = Json.fromJson(document, codec: Issue15MacroBudgetPayloadJson)
         })
         issue15MacroBudgetError("buffered_value_too_large", { =>
-            let _ = YJson.fromJson(document, codec: erased)
+            let _ = Json.fromJson(document, codec: erased)
         })
         issue15MacroBudgetError("buffered_value_too_large", { =>
-            let _ = YJson.fromJson(unsafe { document.rawData() },
+            let _ = Json.fromJson(unsafe { document.rawData() },
                 codec: Issue15MacroBudgetPayloadJson)
         })
         // The exact budget boundary stays legal: the whole document span is
@@ -131,9 +131,9 @@ class Issue15MacroDefaultBudgetTest {
             "{\"text\":\"\"}".size
         let boundary = String.fromUtf8(Array<Byte>(boundarySize, repeat: b'y'))
         let boundaryDocument = "{\"text\":\"" + boundary + "\"}"
-        @Expect(YJson.fromJson(boundaryDocument,
+        @Expect(Json.fromJson(boundaryDocument,
             codec: Issue15MacroBudgetPayloadJson).text.size, boundary.size)
-        @Expect(YJson.fromJson(unsafe { boundaryDocument.rawData() },
+        @Expect(Json.fromJson(unsafe { boundaryDocument.rawData() },
             codec: Issue15MacroBudgetPayloadJson).text.size, boundary.size)
     }
 
@@ -147,16 +147,16 @@ class Issue15MacroDefaultBudgetTest {
             "{\"text\":\"ok\"}false"
         ]) {
             issue15MacroBudgetError("parse_error", { =>
-                let _ = YJson.fromJson<Issue15MacroBudgetPayload>(text)
+                let _ = Json.fromJson<Issue15MacroBudgetPayload>(text)
             })
             issue15MacroBudgetError("parse_error", { =>
-                let _ = YJson.fromJson(text, codec: Issue15MacroBudgetPayloadJson)
+                let _ = Json.fromJson(text, codec: Issue15MacroBudgetPayloadJson)
             })
             issue15MacroBudgetError("parse_error", { =>
-                let _ = YJson.fromJson(text, codec: erased)
+                let _ = Json.fromJson(text, codec: erased)
             })
             issue15MacroBudgetError("parse_error", { =>
-                let _ = YJson.fromJson(unsafe { text.rawData() },
+                let _ = Json.fromJson(unsafe { text.rawData() },
                     codec: Issue15MacroBudgetPayloadJson)
             })
         }

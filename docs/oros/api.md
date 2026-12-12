@@ -56,9 +56,15 @@
 
 **错误先后。** `parse`／`parseFrom` 在第二个已解码的键处立即拒绝重复，不再读它的冒号或后续值。类型化内存与 DOM 内存入口保留各自的预检先后：后续非法语法、UTF-8 或预检限额仍可先于重复键报告。差异是诊断策略；预检、内存和流共享 JSON 文法。
 
+类型化快速解码字符串列表时，元素读取错误的 `JsonException.path` 包含零基下标，例如 `/tags/1`。快速语义 reader 的重复键路径使用解码后的字段名，并按 RFC 6901 转义 `~` 和 `/`。
+
 数字扫描先判已经观察到且仍在文档输入预算内的非法字节，再为合法续接字节计数字预算。`maxNumberBytes: 1` 时 `01` 报语法错误，`1.` 因合法的点超出预算而先报 `"number"`。文档输入上限处只探测是否还有字节，不把超额字节交给词法分析；两种字节上限都为 1 时 `12` 报 `"input"`。为判定数字结束或文档 EOF 所需的读若失败，传播原 I/O 异常，不虚构 EOF。
 
-类型化流入口和 `JsonDirectWriter.finish()` 只发送 JSON 自有缓冲中的字节，不调用借用目标的 `flush()`。需刷新或关闭端点时由调用方处理。这取代上游 `OutputStream` 目标的隐式刷新。
+类型化流入口和 `JsonDirectWriter.finish()` 只发送 JSON 自有缓冲中的字节，不调用借用目标的 `flush()`。需刷新或关闭端点时由调用方处理。
+
+类型化入口使用 `oros.json.Json.fromJson`、`Json.toJson`、`Json.writeJson`；`Json.parseDocument` 取得紧凑文档。内存输入使用 `BytesReader(ByteView(textOrBytes))`，其中字节数组为借用，读取期间不得修改。内存输出使用 `MemoryStream()`：`toArray()` 取得独立副本，`takeBytes()` 移交内容并清空流，需要文本时用 `String.fromUtf8` 解码。
+
+从旧版迁移时，以 `Json` 替换 `YJson`，以 `JsonNativeAccel` 替换 `YJsonNativeAccel`。同版重编译消费方、宏及原生后端，不混用旧 `.cjo` 或已展开代码。`@Json` 字面量宏、`parse`／`parseFrom` 和 `render`／`renderTo` 名称不变。若同一源文件显式或通过 `oros.json.*` 导入了 `Json` 类型，写 `import oros_json_macros.Json as JsonLiteral`，以 `@JsonLiteral(...)` 调用字面量宏。
 
 `42`、`9007199254740993` 和 `Int64` 两端返回 `Integer(Int64)`；纯整数 `-0` 返回 `Integer(0)`。超出 `Int64` 的整数，以及含小数点或指数的数（如 `1.00`、`-0.0`、`1E+003`），返回 `Number(ExactNumber)`。`ExactNumber(text, limits: ...)` 接受不含空白的完整 ASCII JSON 数字；非法字面抛 `IllegalArgumentException`。`numberText` 与渲染保留 `Number` 的原拼写。
 

@@ -2,6 +2,8 @@
  * Apache-2.0: see third_party/yjson/LICENSE in the source distribution. */
 package oros_json_codec_consumer
 
+import oros.io.{BytesReader, MemoryStream}
+import oros.bytes.ByteView
 import oros.json.*
 
 import oros_json_macros.*
@@ -363,13 +365,13 @@ public func encodeToUtf8String<T>(
     value: T,
     config!: JsonWriteOptions = JsonWriteOptions.compact
 ): String {
-    let out = YJsonMemoryOutputStream()
-    YJson.writeJson(value, out, codec: codec, options: config)
-    out.toUtf8String()
+    let out = MemoryStream()
+    Json.writeJson(value, out, codec: codec, options: config)
+    String.fromUtf8(out.toArray())
 }
 
 public func decodeFromUtf8String<T>(codec: JsonCodec<T>, text: String): T {
-    YJson.fromJson(YJsonByteArrayInputStream(text), codec: codec)
+    Json.fromJson(BytesReader(ByteView(text)), codec: codec)
 }
 
 public func htmlSafeCompactConfig(): JsonWriteOptions {
@@ -400,11 +402,11 @@ func generatedExampleSupportContracts(): Unit {
     let person = samplePerson()
     let profileOptionCodec = profileRecordOptionJson()
     let nestedCodec = nestedProfilesJson()
-    let codecText = YJson.toJson(person, codec: PersonJson)
+    let codecText = Json.toJson(person, codec: PersonJson)
     assertJson(codecText.contains("\"user_id\":42"), "renamed field missing")
     assertJson(!codecText.contains("ignored"), "ignored field leaked into json")
     assertJson(codecText.contains("\"nick\":null"), "include-null field missing")
-    let codecDecoded = YJson.fromJson(codecText, codec: PersonJson)
+    let codecDecoded = Json.fromJson(codecText, codec: PersonJson)
     assertJson(codecDecoded.id == person.id, "codec id mismatch after decode")
     assertJson(codecDecoded.name == person.name, "codec name mismatch after decode")
     assertJson(codecDecoded.age == person.age, "codec age mismatch after decode")
@@ -419,25 +421,25 @@ func generatedExampleSupportContracts(): Unit {
     let htmlSafeText = encodeToUtf8String(JsonCodecs.string, "<tag attr='x'>&payload</tag>", config: htmlSafeCompactConfig())
     assertJson(htmlSafeText.contains("\\u003c"), "htmlSafe should escape <")
     assertJson(htmlSafeText.contains("\\u0026"), "htmlSafe should escape &")
-    let dateTimeText = YJson.toJson(sampleDateTime(), codec: JsonCodecs.rfc3339DateTime)
+    let dateTimeText = Json.toJson(sampleDateTime(), codec: JsonCodecs.rfc3339DateTime)
     assertJson(dateTimeText.contains("2024-06-20T14:42:33+08:00"), "DateTime codec output mismatch")
-    let decodedDateTime = YJson.fromJson(dateTimeText, codec: JsonCodecs.rfc3339DateTime)
+    let decodedDateTime = Json.fromJson(dateTimeText, codec: JsonCodecs.rfc3339DateTime)
     assertJson(decodedDateTime == sampleDateTime(), "DateTime codec roundtrip mismatch")
-    let bigIntText = YJson.toJson(BigInt.parse("123456789012345678901234567890"), codec: JsonCodecs.bigInt)
+    let bigIntText = Json.toJson(BigInt.parse("123456789012345678901234567890"), codec: JsonCodecs.bigInt)
     assertJson(bigIntText == "123456789012345678901234567890", "BigInt codec output mismatch")
-    let decimalText = YJson.toJson(Decimal.parse("12.375"), codec: JsonCodecs.decimal)
+    let decimalText = Json.toJson(Decimal.parse("12.375"), codec: JsonCodecs.decimal)
     assertJson(decimalText == "12.375", "Decimal codec output mismatch")
 
     let topLevelUInt64 = UInt64.parse("18446744073709551615")
-    let topLevelUInt64Text = YJson.toJson(topLevelUInt64, codec: JsonCodecs.uint64)
+    let topLevelUInt64Text = Json.toJson(topLevelUInt64, codec: JsonCodecs.uint64)
     assertJson(topLevelUInt64Text == "18446744073709551615", "JsonCodecs.uint64 should encode as a bare number")
-    assertJson(YJson.fromJson(topLevelUInt64Text, codec: JsonCodecs.uint64) == topLevelUInt64, "JsonCodecs.uint64 roundtrip mismatch")
+    assertJson(Json.fromJson(topLevelUInt64Text, codec: JsonCodecs.uint64) == topLevelUInt64, "JsonCodecs.uint64 roundtrip mismatch")
     assertJson(
-        YJson.fromJson("18446744073709551614", codec: JsonCodecs.uint64) == UInt64.parse("18446744073709551614"),
+        Json.fromJson("18446744073709551614", codec: JsonCodecs.uint64) == UInt64.parse("18446744073709551614"),
         "JsonCodecs.uint64 should decode bare numbers"
     )
     let quotedUInt64Rejected = try {
-        let _ = YJson.fromJson("\"18446744073709551614\"", codec: JsonCodecs.uint64)
+        let _ = Json.fromJson("\"18446744073709551614\"", codec: JsonCodecs.uint64)
         false
     } catch (_: JsonException) {
         true
@@ -445,7 +447,7 @@ func generatedExampleSupportContracts(): Unit {
     assertJson(quotedUInt64Rejected, "JsonCodecs.uint64 should reject quoted numeric strings")
 
     let uint64Envelope = sampleUInt64Envelope()
-    let uint64EnvelopeText = YJson.toJson(uint64Envelope, codec: UInt64EnvelopeJson)
+    let uint64EnvelopeText = Json.toJson(uint64Envelope, codec: UInt64EnvelopeJson)
     assertJson(
         uint64EnvelopeText.contains("\"id\":18446744073709551615"),
         "generated UInt64 field should encode as a bare number"
@@ -462,31 +464,31 @@ func generatedExampleSupportContracts(): Unit {
         uint64EnvelopeText.contains("\"steady\":42"),
         "generated HashMap<String, UInt64> should encode small bare number values"
     )
-    assertUInt64Envelope(YJson.fromJson(uint64EnvelopeText, codec: UInt64EnvelopeJson), "generated UInt64 envelope roundtrip")
+    assertUInt64Envelope(Json.fromJson(uint64EnvelopeText, codec: UInt64EnvelopeJson), "generated UInt64 envelope roundtrip")
 
     let batch = sampleAddressBatch()
-    let batchText = YJson.toJson(batch, codec: AddressBatchJson)
-    let batchDecoded = YJson.fromJson(batchText, codec: AddressBatchJson)
+    let batchText = Json.toJson(batch, codec: AddressBatchJson)
+    let batchDecoded = Json.fromJson(batchText, codec: AddressBatchJson)
     assertJson(batchDecoded.homes.size == 2, "codec fixed array size mismatch")
     assertJson(batchDecoded.homes[1].street == "Binjiang Avenue", "codec fixed array nested decode mismatch")
 
     let profile = sampleProfileRecord()
-    let profileText = YJson.toJson(profile, codec: ProfileRecordJson)
-    let profileDecoded = YJson.fromJson(profileText, codec: ProfileRecordJson)
+    let profileText = Json.toJson(profile, codec: ProfileRecordJson)
+    let profileDecoded = Json.fromJson(profileText, codec: ProfileRecordJson)
     assertJson(profileDecoded.id == 7, "constructor parameter fallback to field JsonName failed")
     assertJson(profileDecoded.alias == "ops", "post-construction mutable field assignment failed")
     assertJson(profileDecoded.level == 3, "post-construction Int32 assignment failed")
 
-    let zeroPreferred = YJson.fromJson(
+    let zeroPreferred = Json.fromJson(
         "{\"createdBy\":\"decoded\",\"enabled\":true}", codec: ZeroPreferredJson)
     assertJson(zeroPreferred.createdBy == "decoded", "zero-arg constructor should apply mutable string fields")
     assertJson(zeroPreferred.enabled, "zero-arg constructor should apply mutable bool fields")
 
     let bundle = sampleProfileBundle()
-    let bundleText = YJson.toJson(bundle, codec: ProfileBundleJson)
+    let bundleText = Json.toJson(bundle, codec: ProfileBundleJson)
     assertJson(bundleText.contains("\"groups\""), "profile bundle nested groups field missing")
     let bundleFeaturedNode = JsonNode.parse(bundleText).asObject().get("featured").getOrThrow()
-    let bundleFeatured = YJson.fromJson(bundleFeaturedNode.toJson(), codec: profileOptionCodec)
+    let bundleFeatured = Json.fromJson(bundleFeaturedNode.toJson(), codec: profileOptionCodec)
     assertProfileRecord(
         bundleFeatured.getOrThrow(),
         11,
@@ -494,12 +496,12 @@ func generatedExampleSupportContracts(): Unit {
         5,
         "profile bundle standalone featured"
     )
-    let bundleDecoded = YJson.fromJson(bundleText, codec: ProfileBundleJson)
+    let bundleDecoded = Json.fromJson(bundleText, codec: ProfileBundleJson)
     assertProfileBundle(bundleDecoded, "profile bundle codec")
 
     let temporalStats = sampleTemporalStats()
-    let temporalText = YJson.toJson(temporalStats, codec: TemporalStatsJson)
-    let temporalDecoded = YJson.fromJson(temporalText, codec: TemporalStatsJson)
+    let temporalText = Json.toJson(temporalStats, codec: TemporalStatsJson)
+    let temporalDecoded = Json.fromJson(temporalText, codec: TemporalStatsJson)
     assertJson(temporalDecoded.createdAt == temporalStats.createdAt, "temporal stats DateTime mismatch")
     assertJson(temporalDecoded.totalEvents == temporalStats.totalEvents, "temporal stats BigInt mismatch")
     assertJson(temporalDecoded.averageLatency == temporalStats.averageLatency, "temporal stats Decimal mismatch")
@@ -507,8 +509,8 @@ func generatedExampleSupportContracts(): Unit {
     assertJson(temporalDecoded.ratios["p99"] == Decimal.parse("98.25"), "temporal stats nested decimal mismatch")
 
     let nestedProfiles = sampleNestedProfiles()
-    let nestedCodecText = YJson.toJson(nestedProfiles, codec: nestedCodec)
-    let nestedCodecDecoded = YJson.fromJson(nestedCodecText, codec: nestedCodec)
+    let nestedCodecText = Json.toJson(nestedProfiles, codec: nestedCodec)
+    let nestedCodecDecoded = Json.fromJson(nestedCodecText, codec: nestedCodec)
     let codecOpsProfiles = findProfilesByGroup(nestedCodecDecoded, "ops")
     let codecPlatformProfiles = findProfilesByGroup(nestedCodecDecoded, "platform")
     assertJson(nestedCodecDecoded.size == 2, "nested codec outer size mismatch")
@@ -523,44 +525,44 @@ public func runBenchmarks(person: Person, jsonText: String): Unit {
     let bundle = sampleProfileBundleForBench()
     let uint64Value = UInt64.parse("18446744073709551615")
     let uint64Envelope = sampleUInt64Envelope()
-    let dateTimeText = YJson.toJson(sampleDateTime(), codec: JsonCodecs.rfc3339DateTime)
+    let dateTimeText = Json.toJson(sampleDateTime(), codec: JsonCodecs.rfc3339DateTime)
     let nestedCodec = nestedProfilesJson()
-    let addressText = YJson.toJson(person.address, codec: AddressJson)
-    let bundleText = YJson.toJson(bundle, codec: ProfileBundleJson)
-    let nestedProfilesText = YJson.toJson(sampleNestedProfiles(), codec: nestedCodec)
-    let uint64EnvelopeText = YJson.toJson(uint64Envelope, codec: UInt64EnvelopeJson)
+    let addressText = Json.toJson(person.address, codec: AddressJson)
+    let bundleText = Json.toJson(bundle, codec: ProfileBundleJson)
+    let nestedProfilesText = Json.toJson(sampleNestedProfiles(), codec: nestedCodec)
+    let uint64EnvelopeText = Json.toJson(uint64Envelope, codec: UInt64EnvelopeJson)
     let personStreamText = encodeToUtf8String(PersonJson, person)
     let htmlSample = "<script>alert('yjson & stream')</script>"
     println("\n=== Benchmarks ===")
-    benchmark("encode-codec-uint64", iterations, { => let _ = YJson.toJson(uint64Value, codec: JsonCodecs.uint64) })
-    benchmark("decode-codec-uint64", iterations, { => let _ = YJson.fromJson("18446744073709551615", codec: JsonCodecs.uint64) })
+    benchmark("encode-codec-uint64", iterations, { => let _ = Json.toJson(uint64Value, codec: JsonCodecs.uint64) })
+    benchmark("decode-codec-uint64", iterations, { => let _ = Json.fromJson("18446744073709551615", codec: JsonCodecs.uint64) })
     benchmark("encode-codec-uint64-envelope", iterations, {
-        => let _ = YJson.toJson(uint64Envelope, codec: UInt64EnvelopeJson)
+        => let _ = Json.toJson(uint64Envelope, codec: UInt64EnvelopeJson)
     })
     benchmark("decode-codec-uint64-envelope", iterations, {
-        => let _ = YJson.fromJson(uint64EnvelopeText, codec: UInt64EnvelopeJson)
+        => let _ = Json.fromJson(uint64EnvelopeText, codec: UInt64EnvelopeJson)
     })
-    benchmark("encode-codec-person", iterations, { => let _ = YJson.toJson(person, codec: PersonJson) })
+    benchmark("encode-codec-person", iterations, { => let _ = Json.toJson(person, codec: PersonJson) })
     benchmark("encode-codec-person-to-stream", iterations, {
         =>
-        let out = YJsonMemoryOutputStream()
-        YJson.writeJson(person, out, codec: PersonJson)
+        let out = MemoryStream()
+        Json.writeJson(person, out, codec: PersonJson)
     })
-    benchmark("decode-codec-address", iterations, { => let _ = YJson.fromJson(addressText, codec: AddressJson) })
-    benchmark("decode-codec-person", iterations, { => let _ = YJson.fromJson(jsonText, codec: PersonJson) })
+    benchmark("decode-codec-address", iterations, { => let _ = Json.fromJson(addressText, codec: AddressJson) })
+    benchmark("decode-codec-person", iterations, { => let _ = Json.fromJson(jsonText, codec: PersonJson) })
     benchmark("decode-codec-person-from-stream", iterations, {
         =>
-        let _ = YJson.fromJson(YJsonByteArrayInputStream(personStreamText), codec: PersonJson)
+        let _ = Json.fromJson(BytesReader(ByteView(personStreamText)), codec: PersonJson)
     })
     benchmark("decode-codec-profile-bundle", iterations, {
-        => let _ = YJson.fromJson(bundleText, codec: ProfileBundleJson)
+        => let _ = Json.fromJson(bundleText, codec: ProfileBundleJson)
     })
     benchmark("decode-codec-nested-profiles", iterations, {
-        => let _ = YJson.fromJson(nestedProfilesText, codec: nestedCodec)
+        => let _ = Json.fromJson(nestedProfilesText, codec: nestedCodec)
     })
     benchmark("encode-large-string-html-safe", iterations, {
         => let _ = encodeToUtf8String(JsonCodecs.string, htmlSample, config: htmlSafeCompactConfig())
     })
-    benchmark("decode-codec-datetime", iterations, { => let _ = YJson.fromJson(dateTimeText, codec: JsonCodecs.rfc3339DateTime) })
+    benchmark("decode-codec-datetime", iterations, { => let _ = Json.fromJson(dateTimeText, codec: JsonCodecs.rfc3339DateTime) })
     benchmark("parse-only-person", iterations, { => let _ = JsonNode.parse(jsonText) })
 }

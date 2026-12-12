@@ -9,23 +9,23 @@ import std.unittest.testmacro.*
 class ExactNumericAlgorithmsTest {
     @TestCase
     func schemaChecksMathematicalNumbers(): Unit {
-        @Expect(yJsonSchemaValid("{\"enum\":[1],\"const\":1.00,\"type\":\"integer\"}", "1e0"))
-        @Expect(yJsonSchemaValid("{\"type\":\"integer\"}", "1e10000000000000000000"))
-        @Expect(!yJsonSchemaValid("{\"type\":\"integer\"}", "1e-10000000000000000000"))
-        @Expect(!yJsonSchemaValid("{\"uniqueItems\":true}", "[0,-0.00e-12345678901234567890]"))
-        @Expect(yJsonSchemaValid("{\"uniqueItems\":true}", "[9007199254740992,9007199254740993]"))
-        @Expect(yJsonSchemaValid("{\"minimum\":1e99999999999999999999,\"exclusiveMaximum\":1e100000000000000000001}",
+        @Expect(jsonSchemaValid("{\"enum\":[1],\"const\":1.00,\"type\":\"integer\"}", "1e0"))
+        @Expect(jsonSchemaValid("{\"type\":\"integer\"}", "1e10000000000000000000"))
+        @Expect(!jsonSchemaValid("{\"type\":\"integer\"}", "1e-10000000000000000000"))
+        @Expect(!jsonSchemaValid("{\"uniqueItems\":true}", "[0,-0.00e-12345678901234567890]"))
+        @Expect(jsonSchemaValid("{\"uniqueItems\":true}", "[9007199254740992,9007199254740993]"))
+        @Expect(jsonSchemaValid("{\"minimum\":1e99999999999999999999,\"exclusiveMaximum\":1e100000000000000000001}",
             "1e100000000000000000000"))
-        @Expect(!yJsonSchemaValid("{\"exclusiveMinimum\":1e100000000000000000000}", "1e99999999999999999999"))
+        @Expect(!jsonSchemaValid("{\"exclusiveMinimum\":1e100000000000000000000}", "1e99999999999999999999"))
     }
 
     @TestCase
     func schemaDivisibilityBoundsExactArithmetic(): Unit {
-        @Expect(yJsonSchemaValid("{\"multipleOf\":0.025}", "-0.075"))
-        @Expect(!yJsonSchemaValid("{\"multipleOf\":0.025}", "0.076"))
-        @Expect(yJsonSchemaValid("{\"multipleOf\":3e999999999999999999999}", "6e999999999999999999999"))
-        @Expect(yJsonSchemaValid("{\"multipleOf\":0.1}", "1e999999999999999999999"))
-        @Expect(@AssertThrows[LimitError](yJsonSchemaValid("{\"multipleOf\":3}", "1e4096")).limit,
+        @Expect(jsonSchemaValid("{\"multipleOf\":0.025}", "-0.075"))
+        @Expect(!jsonSchemaValid("{\"multipleOf\":0.025}", "0.076"))
+        @Expect(jsonSchemaValid("{\"multipleOf\":3e999999999999999999999}", "6e999999999999999999999"))
+        @Expect(jsonSchemaValid("{\"multipleOf\":0.1}", "1e999999999999999999999"))
+        @Expect(@AssertThrows[LimitError](jsonSchemaValid("{\"multipleOf\":3}", "1e4096")).limit,
             "numeric-conversion")
     }
 

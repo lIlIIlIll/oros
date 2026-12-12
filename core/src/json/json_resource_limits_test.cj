@@ -81,11 +81,11 @@ class JsonResourceLimitsTest {
         let depth: Int64 = 256
         let arrayJson = deepNestedArrayJson(depth)
         @Expect(JsonNode.parse(arrayJson).asArray().size(), 1)
-        @Expect(YJson.parseDocument(arrayJson).materialize().toString(), arrayJson)
+        @Expect(Json.parseDocument(arrayJson).materialize().toString(), arrayJson)
 
         let objectJson = deepNestedObjectJson(depth)
         @Expect(JsonNode.parse(objectJson).toString(), objectJson)
-        @Expect(YJson.parseDocument(objectJson).materialize().toString(), objectJson)
+        @Expect(Json.parseDocument(objectJson).materialize().toString(), objectJson)
 
     }
 
@@ -100,7 +100,7 @@ class JsonResourceLimitsTest {
             let _ = CompactJsonDocument.parseBorrowed(unsafe { arrayJson.rawData().clone() })
         }), "max_depth")
         @Expect(resourceLimitErrorCode({ =>
-            let _ = YJson.fromJson(deepNestedArrayJson(depth), codec: JsonCodecs.int64)
+            let _ = Json.fromJson(deepNestedArrayJson(depth), codec: JsonCodecs.int64)
         }), "max_depth")
 
         // Write-side budget: 256 container levels write fine under the default
@@ -168,20 +168,20 @@ class JsonResourceLimitsTest {
     func byteStringBudgetCountsUtf8BytesOnce(): Unit {
         let payload = String.fromUtf8(Array<Byte>(9 * 1024 * 1024, repeat: b'a')) + "é中\u{10000}"
         let text = "\"" + payload + "\""
-        @Expect(YJson.fromJson(unsafe { text.rawData() }, codec: JsonCodecs.string), payload)
+        @Expect(Json.fromJson(unsafe { text.rawData() }, codec: JsonCodecs.string), payload)
     }
 
     @TestCase
     func escapedByteStringBudgetCountsUtf8BytesOnce(): Unit {
         let payload = String.fromUtf8(Array<Byte>(9 * 1024 * 1024, repeat: b'a')) + "é中\u{10000}"
         let text = "\"\\n" + payload + "\""
-        @Expect(YJson.fromJson(unsafe { text.rawData() }, codec: JsonCodecs.string), "\n" + payload)
+        @Expect(Json.fromJson(unsafe { text.rawData() }, codec: JsonCodecs.string), "\n" + payload)
     }
 
     @TestCase
     func compactHomogeneousArraysHonorMaterializeNodeBudget(): Unit {
         for (text in ["[1,2,3]", "[\"a\",\"b\",\"c\"]", "[1.5,2.5,3.5]"]) {
-            let document = YJson.parseDocument(text)
+            let document = Json.parseDocument(text)
             let error = @AssertThrows[JsonException](document.materialize(2))
             @Expect(error.code, "work_limit_exceeded")
             @Expect(document.materialize(4).toString(), text)
@@ -220,18 +220,18 @@ class JsonResourceLimitsTest {
 
     @TestCase
     func chunkedStreamEnforcesAllLimitsDuringTypedDecode(): Unit {
-        @Expect(YJson.fromJson(FixedChunkInputStream("\"中\"", 1), codec: JsonCodecs.string, options: JsonReadOptions(maxInputBytes: 5, maxStringBytes: 3)), "中")
+        @Expect(Json.fromJson(FixedChunkInputStream("\"中\"", 1), codec: JsonCodecs.string, options: JsonReadOptions(maxInputBytes: 5, maxStringBytes: 3)), "中")
         @Expect(resourceLimitErrorCode({ =>
-            let _ = YJson.fromJson(FixedChunkInputStream("\"中\"", 1), codec: JsonCodecs.string, options: JsonReadOptions(maxStringBytes: 2))
+            let _ = Json.fromJson(FixedChunkInputStream("\"中\"", 1), codec: JsonCodecs.string, options: JsonReadOptions(maxStringBytes: 2))
         }), "string_too_large")
         @Expect(resourceLimitErrorCode({ =>
-            let _ = YJson.fromJson(FixedChunkInputStream("\"abc\"", 1), codec: JsonCodecs.string, options: JsonReadOptions(maxInputBytes: 4))
+            let _ = Json.fromJson(FixedChunkInputStream("\"abc\"", 1), codec: JsonCodecs.string, options: JsonReadOptions(maxInputBytes: 4))
         }), "document_too_large")
         @Expect(resourceLimitErrorCode({ =>
-            let _ = YJson.fromJson(FixedChunkInputStream("[1,2]", 1), codec: JsonCodecs.array(JsonCodecs.int64), options: JsonReadOptions(maxBufferedValueBytes: 4))
+            let _ = Json.fromJson(FixedChunkInputStream("[1,2]", 1), codec: JsonCodecs.array(JsonCodecs.int64), options: JsonReadOptions(maxBufferedValueBytes: 4))
         }), "buffered_value_too_large")
         @Expect(resourceLimitErrorCode({ =>
-            let _ = YJson.fromJson(FixedChunkInputStream("[    ", 1), codec: JsonCodecs.array(JsonCodecs.int64), options: JsonReadOptions(maxBufferedValueBytes: 4))
+            let _ = Json.fromJson(FixedChunkInputStream("[    ", 1), codec: JsonCodecs.array(JsonCodecs.int64), options: JsonReadOptions(maxBufferedValueBytes: 4))
         }), "buffered_value_too_large")
     }
 
@@ -293,7 +293,7 @@ class JsonResourceLimitsTest {
             ("\r\n\"ab\"", 1, 4, 3), ("\n\"\\u0061\\u0062\"", 1, 8, 8),
             ("\r\n\"\\u4e2da\"", 3, 9, 8)]) {
             for (chunk in 1..=text.size) {
-                let error = @AssertThrows[JsonException](YJson.fromJson(
+                let error = @AssertThrows[JsonException](Json.fromJson(
                     FixedChunkInputStream(text, chunk), codec: JsonCodecs.string,
                     options: JsonReadOptions(maxStringBytes: limit)))
                 @Expect(error.code, "string_too_large")
@@ -317,7 +317,7 @@ class JsonResourceLimitsTest {
                 "document_too_large"
             }
             for (chunk in [1, 4095, 4096]) {
-                let typed = @AssertThrows[JsonException](YJson.fromJson(
+                let typed = @AssertThrows[JsonException](Json.fromJson(
                     FixedChunkInputStream(text, chunk), codec: JsonCodecs.string, options: options))
                 let ast = @AssertThrows[JsonException](parseJsonValueFromStream(
                     FixedChunkInputStream(text, chunk), config: options))
@@ -497,27 +497,27 @@ class JsonResourcePreflightSemanticsTest {
         let mapCodec = JsonCodecs.stringMap(JsonCodecs.int64)
         for (space in [" ", "\t", "\r", "\n"]) {
             let scalar = space + "7" + space
-            @Expect(YJson.fromJson(scalar, codec: JsonCodecs.int64), 7)
-            @Expect(YJson.fromJson(scalar.toArray(), codec: JsonCodecs.int64), 7)
+            @Expect(Json.fromJson(scalar, codec: JsonCodecs.int64), 7)
+            @Expect(Json.fromJson(scalar.toArray(), codec: JsonCodecs.int64), 7)
 
             let array = "[" + space + "1," + space + "2]"
-            @Expect(YJson.parseDocument(array).materialize().toJson(), "[1,2]")
-            @Expect(YJson.parseDocument(array.toArray()).materialize().toJson(), "[1,2]")
+            @Expect(Json.parseDocument(array).materialize().toJson(), "[1,2]")
+            @Expect(Json.parseDocument(array.toArray()).materialize().toJson(), "[1,2]")
 
             let object = space + "{\"a\":" + space + "1,\"b\":" + space + "2}" + space
-            let fromString = YJson.fromJson(object, codec: mapCodec)
+            let fromString = Json.fromJson(object, codec: mapCodec)
             @Expect(fromString.size, 2)
             @Expect(fromString["a"], 1)
             @Expect(fromString["b"], 2)
-            let fromBytes = YJson.fromJson(object.toArray(), codec: mapCodec)
+            let fromBytes = Json.fromJson(object.toArray(), codec: mapCodec)
             @Expect(fromBytes.size, 2)
             @Expect(fromBytes["a"], 1)
             @Expect(fromBytes["b"], 2)
 
             let nested = "{\"a\":" + space + "[" + space + "1," + space +
                 "{\"b\":" + space + "2}]}"
-            @Expect(YJson.parseDocument(nested).materialize().toJson(), "{\"a\":[1,{\"b\":2}]}")
-            @Expect(YJson.parseDocument(nested.toArray()).materialize().toJson(), "{\"a\":[1,{\"b\":2}]}")
+            @Expect(Json.parseDocument(nested).materialize().toJson(), "{\"a\":[1,{\"b\":2}]}")
+            @Expect(Json.parseDocument(nested.toArray()).materialize().toJson(), "{\"a\":[1,{\"b\":2}]}")
         }
     }
 
@@ -538,9 +538,9 @@ class JsonResourcePreflightSemanticsTest {
         let columns: Array<Int64> = [4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 7]
         for (index in 0..inputs.size) {
             let text = inputs[index]
-            let fromString = @AssertThrows[JsonException](YJson.parseDocument(text))
+            let fromString = @AssertThrows[JsonException](Json.parseDocument(text))
             expectErrorAt(fromString, "parse_error", offsets[index], 2, columns[index])
-            let fromBytes = @AssertThrows[JsonException](YJson.parseDocument(text.toArray()))
+            let fromBytes = @AssertThrows[JsonException](Json.parseDocument(text.toArray()))
             expectErrorAt(fromBytes, "parse_error", offsets[index], 2, columns[index])
         }
     }
@@ -549,14 +549,14 @@ class JsonResourcePreflightSemanticsTest {
     func typedPreflightKeepsLateSyntaxAndUtf8ErrorsBeforeDuplicateKeys(): Unit {
         let codec = JsonCodecs.stringMap(JsonCodecs.int64)
         let malformed = "{\"a\":1,\"a\":2,\n \"b\":?}"
-        let syntaxFromString = @AssertThrows[JsonException](YJson.fromJson(malformed, codec: codec))
+        let syntaxFromString = @AssertThrows[JsonException](Json.fromJson(malformed, codec: codec))
         expectErrorAt(syntaxFromString, "parse_error", 19, 2, 6)
-        let syntaxFromBytes = @AssertThrows[JsonException](YJson.fromJson(malformed.toArray(), codec: codec))
+        let syntaxFromBytes = @AssertThrows[JsonException](Json.fromJson(malformed.toArray(), codec: codec))
         expectErrorAt(syntaxFromBytes, "parse_error", 19, 2, 6)
 
         let invalidUtf8 = "{\"a\":1,\"a\":2,\n \"b\":\"x\"}".toArray()
         invalidUtf8[20] = 0x80u8
-        let utf8Error = @AssertThrows[JsonException](YJson.fromJson(invalidUtf8, codec: codec))
+        let utf8Error = @AssertThrows[JsonException](Json.fromJson(invalidUtf8, codec: codec))
         expectErrorAt(utf8Error, "parse_error", 20, 2, 7)
     }
 
@@ -564,9 +564,9 @@ class JsonResourcePreflightSemanticsTest {
     func documentPreflightKeepsLateStringBudgetBeforeDuplicateKeys(): Unit {
         let config = JsonReadOptions(maxStringBytes: 1)
         let text = "{\"a\":1,\"a\":2,\n \"b\":\"xy\"}"
-        let fromString = @AssertThrows[JsonException](YJson.parseDocument(text, config: config))
+        let fromString = @AssertThrows[JsonException](Json.parseDocument(text, config: config))
         expectErrorAt(fromString, "string_too_large", 21, 2, 8)
-        let fromBytes = @AssertThrows[JsonException](YJson.parseDocument(text.toArray(), config: config))
+        let fromBytes = @AssertThrows[JsonException](Json.parseDocument(text.toArray(), config: config))
         expectErrorAt(fromBytes, "string_too_large", 21, 2, 8)
     }
 

@@ -3,7 +3,6 @@
 package oros.json
 
 import std.collection.*
-import std.env.*
 import std.sync.*
 import std.time.*
 import std.unittest.*
@@ -48,17 +47,17 @@ class ParallelParseSmokeTest {
 
     @TestCase
     func frozenRuntimeCallsBypassTheMutexSlowPath(): Unit {
-        let _ = YJson.parseDocument("null")
-        let slowEntries = yJsonRuntimeSlowFreezeEntriesForTest.load()
+        let _ = Json.parseDocument("null")
+        let slowEntries = jsonRuntimeSlowFreezeEntriesForTest.load()
         for (_ in 0..32) {
-            @Expect(YJson.parseDocument("42").root().asInt64(), 42)
+            @Expect(Json.parseDocument("42").root().asInt64(), 42)
         }
         let readers = ArrayList<Future<Int64>>()
         for (_ in 0..16) {
-            readers.add(spawn { YJson.parseDocument("42").root().asInt64() })
+            readers.add(spawn { Json.parseDocument("42").root().asInt64() })
         }
         for (reader in readers) { @Expect(reader.get(), 42) }
-        @Expect(yJsonRuntimeSlowFreezeEntriesForTest.load(), slowEntries)
+        @Expect(jsonRuntimeSlowFreezeEntriesForTest.load(), slowEntries)
     }
 
     /// 测试多个线程同时解析不同的 JSON 字符串
@@ -487,7 +486,7 @@ class ConcurrentManagedDocumentBarrierTest {
         }
         builder.append("}")
         let text = builder.toString()
-        let document = YJson.parseDocument(text)
+        let document = Json.parseDocument(text)
         let root = document.root()
         let readerCount: Int64 = 8
         let ready = AtomicInt64(0)
@@ -540,7 +539,7 @@ class JsonNodeWriterFreezeBarrierTest {
         obj.put("name", JsonStringValue("shared"))
         let warmup = obj.toJson()
         @Expect(warmup.contains("42"), true)
-        let slowEntries = yJsonRuntimeSlowFreezeEntriesForTest.load()
+        let slowEntries = jsonRuntimeSlowFreezeEntriesForTest.load()
 
         let count: Int64 = 24
         let ready = AtomicInt64(0)
@@ -572,7 +571,7 @@ class JsonNodeWriterFreezeBarrierTest {
         for (future in futures) {
             @Expect(future.get() == firstResult)
         }
-        @Expect(yJsonRuntimeSlowFreezeEntriesForTest.load(), slowEntries)
+        @Expect(jsonRuntimeSlowFreezeEntriesForTest.load(), slowEntries)
     }
 }
 

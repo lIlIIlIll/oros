@@ -83,7 +83,7 @@ class JsonIssue9FloatRoundingTest {
         for (literal in ["-00", "x"]) {
             @AssertThrows[IllegalArgumentException](JsonNode.number(literal))
         }
-        let error = @AssertThrows[JsonException](YJson.fromJson("-0", codec: JsonCodecs.uint64))
+        let error = @AssertThrows[JsonException](Json.fromJson("-0", codec: JsonCodecs.uint64))
         @Expect(error.code, "parse_error")
     }
 
@@ -124,10 +124,10 @@ class JsonIssue9FloatRoundingTest {
                     let text = if (negative) { "-${literal}" } else { literal }
                     let expected = positiveBits | if (negative) { 0x80000000u32 } else { 0u32 }
                     for (codec in [JsonCodecs.float32, Issue9SemanticFloat32Codec()]) {
-                        @Expect(YJson.fromJson(text, codec: codec, options: options).toBits(), expected)
-                        @Expect(YJson.fromJson(unsafe { text.rawData().clone() }, codec: codec,
+                        @Expect(Json.fromJson(text, codec: codec, options: options).toBits(), expected)
+                        @Expect(Json.fromJson(unsafe { text.rawData().clone() }, codec: codec,
                             options: options).toBits(), expected)
-                        @Expect(YJson.fromJson(FixedChunkInputStream(text, 1), codec: codec,
+                        @Expect(Json.fromJson(FixedChunkInputStream(text, 1), codec: codec,
                             options: options).toBits(), expected)
                     }
                 }
@@ -144,10 +144,10 @@ class JsonIssue9FloatRoundingTest {
                     let text = if (negative) { "-${literal}" } else { literal }
                     let expected = positiveBits | if (negative) { 0x8000u16 } else { 0u16 }
                     for (codec in [JsonCodecs.float16, Issue9SemanticFloat16Codec()]) {
-                        @Expect(YJson.fromJson(text, codec: codec, options: options).toBits(), expected)
-                        @Expect(YJson.fromJson(unsafe { text.rawData().clone() }, codec: codec,
+                        @Expect(Json.fromJson(text, codec: codec, options: options).toBits(), expected)
+                        @Expect(Json.fromJson(unsafe { text.rawData().clone() }, codec: codec,
                             options: options).toBits(), expected)
-                        @Expect(YJson.fromJson(FixedChunkInputStream(text, 1), codec: codec,
+                        @Expect(Json.fromJson(FixedChunkInputStream(text, 1), codec: codec,
                             options: options).toBits(), expected)
                     }
                 }
@@ -160,10 +160,10 @@ class JsonIssue9FloatRoundingTest {
         let text = StringBuilder("0.")
         for (_ in 0..10000) { text.append("0") }
         text.append("10000000596046448e10001")
-        @Expect(YJson.fromJson<Float32>(text.toString()).toBits(), 0x3f800001u32)
-        @Expect(YJson.fromJson<Float32>("10000000596046448e-16").toBits(), 0x3f800001u32)
-        @Expect(YJson.fromJson<Float16>("10004882812500001e-16").toBits(), 0x3c01u16)
-        @Expect(YJson.fromJson<Float32>("-0.0e99999999999999999999999").toBits(), 0x80000000u32)
-        @Expect(YJson.fromJson<Float16>("-0.0e99999999999999999999999").toBits(), 0x8000u16)
+        @Expect(Json.fromJson<Float32>(text.toString()).toBits(), 0x3f800001u32)
+        @Expect(Json.fromJson<Float32>("10000000596046448e-16").toBits(), 0x3f800001u32)
+        @Expect(Json.fromJson<Float16>("10004882812500001e-16").toBits(), 0x3c01u16)
+        @Expect(Json.fromJson<Float32>("-0.0e99999999999999999999999").toBits(), 0x80000000u32)
+        @Expect(Json.fromJson<Float16>("-0.0e99999999999999999999999").toBits(), 0x8000u16)
     }
 }

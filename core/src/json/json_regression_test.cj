@@ -2,6 +2,8 @@
  * Apache-2.0: see third_party/yjson/LICENSE in the source distribution. */
 package oros.json
 
+import oros.io.{BytesReader, MemoryStream}
+import oros.bytes.ByteView
 import std.collection.*
 import std.unittest.*
 import std.unittest.testmacro.*
@@ -31,14 +33,14 @@ private class RegressionPathFailingIntCodec <: JsonCodec<Int64> {
 
 private class RegressionReentrantStreamCodec <: JsonCodec<Int64> {
     public func write(value: Int64, writer: JsonWriter): Unit {
-        let nested = MemoryOutputStream()
-        YJson.writeJson(value + 1, nested, codec: JsonCodecs.int64)
-        @Expect(nested.toUtf8String(), (value + 1).toString())
+        let nested = MemoryStream()
+        Json.writeJson(value + 1, nested, codec: JsonCodecs.int64)
+        @Expect(String.fromUtf8(nested.toArray()), (value + 1).toString())
         writer.writeInt64(value)
     }
 
     public func read(reader: JsonReader): Int64 {
-        let nested = YJson.fromJson(YJsonByteArrayInputStream("41"), codec: JsonCodecs.int64)
+        let nested = Json.fromJson(BytesReader(ByteView("41")), codec: JsonCodecs.int64)
         @Expect(nested, 41)
         reader.readInt64()
     }
@@ -46,7 +48,7 @@ private class RegressionReentrantStreamCodec <: JsonCodec<Int64> {
 
 private let RegressionReentrantStreamJson: JsonCodec<Int64> = RegressionReentrantStreamCodec()
 
-func yJsonRegressionCanParse(text: String): Bool {
+func jsonRegressionCanParse(text: String): Bool {
     try {
         let _ = JsonNode.parse(text)
         return true
@@ -55,7 +57,7 @@ func yJsonRegressionCanParse(text: String): Bool {
     }
 }
 
-func yJsonRegressionDirectNameId(candidate: String, text: String): Int64 {
+func jsonRegressionDirectNameId(candidate: String, text: String): Int64 {
     let reader = JsonDirectReader(text)
     reader.startObject()
     @Assert(reader.hasObjectField())
@@ -66,7 +68,7 @@ func yJsonRegressionDirectNameId(candidate: String, text: String): Int64 {
     id
 }
 
-func yJsonRegressionDirectNameIdBytes(candidate: String, text: String): Int64 {
+func jsonRegressionDirectNameIdBytes(candidate: String, text: String): Int64 {
     let bytes = unsafe { text.rawData().clone() }
     let reader = JsonDirectReader(bytes)
     reader.startObject()
@@ -78,7 +80,7 @@ func yJsonRegressionDirectNameIdBytes(candidate: String, text: String): Int64 {
     id
 }
 
-func yJsonRegressionFastNameId(candidate: String, text: String): Int64 {
+func jsonRegressionFastNameId(candidate: String, text: String): Int64 {
     let reader = JsonFastReader(text)
     reader.startRawObject()
     @Assert(reader.hasRawObjectField(true))
@@ -92,7 +94,7 @@ func yJsonRegressionFastNameId(candidate: String, text: String): Int64 {
     id
 }
 
-func yJsonRegressionThrowsJsonException(action: () -> Unit): Bool {
+func jsonRegressionThrowsJsonException(action: () -> Unit): Bool {
     try {
         action()
         return false
@@ -101,7 +103,7 @@ func yJsonRegressionThrowsJsonException(action: () -> Unit): Bool {
     }
 }
 
-func yJsonRegressionBytes(text: String): Array<Byte> {
+func jsonRegressionBytes(text: String): Array<Byte> {
     unsafe {
         text.rawData()
     }
@@ -115,7 +117,7 @@ func isFastCodec<T>(codec: JsonCodec<T>): Bool {
 }
 
 @Test
-class YJsonRegressionTest {
+class JsonRegressionTest {
     @TestCase
     func escapedStringSizeCoversNativePreflightCategories(): Unit {
         @Expect(jsonEscapedStringLiteralSize("plain", false), 7)
@@ -141,19 +143,19 @@ class YJsonRegressionTest {
             "{\"text\":\"\\u003c仓\\u0026tail\",\"bytes\":\"\\u003c颉\\u0026tail\"}"
         )
 
-        let output = YJsonMemoryOutputStream()
+        let output = MemoryStream()
         let stream = JsonDirectWriter(output, config: options)
         stream.startObject()
         stream.writeName("payload")
         stream.writeString("<仓&tail")
         stream.endObject()
         stream.finish()
-        @Expect(output.toUtf8String(), "{\"payload\":\"\\u003c仓\\u0026tail\"}")
+        @Expect(String.fromUtf8(output.toArray()), "{\"payload\":\"\\u003c仓\\u0026tail\"}")
     }
 
     @TestCase
     func typedFacadeFallsBackToSemanticCodec(): Unit {
-        @Expect(YJson.fromJson("41", codec: RegressionNonFastIntCodec()), 41)
+        @Expect(Json.fromJson("41", codec: RegressionNonFastIntCodec()), 41)
     }
 
     @TestCase
@@ -173,94 +175,94 @@ class YJsonRegressionTest {
 
     @TestCase
     func parserRejectsLeadingZeroesInNumbers(): Unit {
-        @Expect(!yJsonRegressionCanParse("{\"a\":01}"))
-        @Expect(!yJsonRegressionCanParse("{\"a\":-01}"))
-        @Expect(yJsonRegressionCanParse("{\"a\":0}"))
-        @Expect(yJsonRegressionCanParse("{\"a\":0.1}"))
-        @Expect(yJsonRegressionCanParse("{\"a\":0e1}"))
+        @Expect(!jsonRegressionCanParse("{\"a\":01}"))
+        @Expect(!jsonRegressionCanParse("{\"a\":-01}"))
+        @Expect(jsonRegressionCanParse("{\"a\":0}"))
+        @Expect(jsonRegressionCanParse("{\"a\":0.1}"))
+        @Expect(jsonRegressionCanParse("{\"a\":0e1}"))
     }
 
     @TestCase
     func parserRejectsUnescapedControlChars(): Unit {
-        @Expect(!yJsonRegressionCanParse("{\"a\":\"\u{0001}\"}"))
-        @Expect(yJsonRegressionCanParse("{\"a\":\"\\u0001\"}"))
+        @Expect(!jsonRegressionCanParse("{\"a\":\"\u{0001}\"}"))
+        @Expect(jsonRegressionCanParse("{\"a\":\"\\u0001\"}"))
     }
 
     @TestCase
     func parserDecodesSurrogatePairs(): Unit {
         let value = JsonNode.parse("{\"a\":\"\\uD834\\uDD1E\"}").asObject().get("a").getOrThrow().asString()
         @Expect(value, "\u{1D11E}")
-        @Expect(!yJsonRegressionCanParse("{\"a\":\"\\uD834\"}"))
-        @Expect(!yJsonRegressionCanParse("{\"a\":\"\\uDD1E\"}"))
+        @Expect(!jsonRegressionCanParse("{\"a\":\"\\uD834\"}"))
+        @Expect(!jsonRegressionCanParse("{\"a\":\"\\uDD1E\"}"))
     }
 
     @TestCase
     func directReadersMatchNonAsciiFieldNames(): Unit {
-        @Expect(yJsonRegressionDirectNameId("名字", "{\"名字\":1}"), 0)
-        @Expect(yJsonRegressionFastNameId("名字", "{\"名字\":1}"), 0)
+        @Expect(jsonRegressionDirectNameId("名字", "{\"名字\":1}"), 0)
+        @Expect(jsonRegressionFastNameId("名字", "{\"名字\":1}"), 0)
     }
 
     @TestCase
     func directNameIdValidatesEscapedSurrogates(): Unit {
         for (text in ["{\"\\uD800\":1}", "{\"\\uDC00\":1}"]) {
             let stringError = @AssertThrows[JsonException](
-                yJsonRegressionDirectNameId("plain", text))
+                jsonRegressionDirectNameId("plain", text))
             @Expect(stringError.code, "parse_error")
             let bytesError = @AssertThrows[JsonException](
-                yJsonRegressionDirectNameIdBytes("plain", text))
+                jsonRegressionDirectNameIdBytes("plain", text))
             @Expect(bytesError.code, "parse_error")
         }
-        @Expect(yJsonRegressionDirectNameId("plain", "{\"\\uD834\\uDD1E\":1}"), -1)
-        @Expect(yJsonRegressionDirectNameIdBytes("plain", "{\"\\uD834\\uDD1E\":1}"), -1)
+        @Expect(jsonRegressionDirectNameId("plain", "{\"\\uD834\\uDD1E\":1}"), -1)
+        @Expect(jsonRegressionDirectNameIdBytes("plain", "{\"\\uD834\\uDD1E\":1}"), -1)
     }
 
     @TestCase
     func fastReaderMatchesEscapedFieldNames(): Unit {
-        @Expect(yJsonRegressionFastNameId("a\"b", "{\"a\\\"b\":1}"), 0)
-        @Expect(yJsonRegressionFastNameId("plain", "{\"a\\\"b\":1}"), -1)
+        @Expect(jsonRegressionFastNameId("a\"b", "{\"a\\\"b\":1}"), 0)
+        @Expect(jsonRegressionFastNameId("plain", "{\"a\\\"b\":1}"), -1)
     }
 
     @TestCase
     func streamCallsSupportSameThreadReentry(): Unit {
-        @Expect(YJson.fromJson(YJsonByteArrayInputStream("7"), codec: RegressionReentrantStreamJson), 7)
-        let output = MemoryOutputStream()
-        YJson.writeJson(9, output, codec: RegressionReentrantStreamJson)
-        @Expect(output.toUtf8String(), "9")
+        @Expect(Json.fromJson(BytesReader(ByteView("7")), codec: RegressionReentrantStreamJson), 7)
+        let output = MemoryStream()
+        Json.writeJson(9, output, codec: RegressionReentrantStreamJson)
+        @Expect(String.fromUtf8(output.toArray()), "9")
     }
 
     @TestCase
     func streamWriterCallsIsolateFailureAndConfigState(): Unit {
         let limited = JsonWriteOptions(maxOutputBytes: 3)
-        @AssertThrows[JsonException](YJson.writeJson("long", MemoryOutputStream(), codec: JsonCodecs.string, options: limited))
+        @AssertThrows[JsonException](Json.writeJson("long", MemoryStream(), codec: JsonCodecs.string, options: limited))
 
-        let compact = MemoryOutputStream()
-        YJson.writeJson("safe", compact, codec: JsonCodecs.string)
-        @Expect(compact.toUtf8String(), "\"safe\"")
+        let compact = MemoryStream()
+        Json.writeJson("safe", compact, codec: JsonCodecs.string)
+        @Expect(String.fromUtf8(compact.toArray()), "\"safe\"")
 
-        let pretty = MemoryOutputStream()
-        YJson.writeJson([1, 2], pretty, codec: JsonCodecs.array(JsonCodecs.int64), options: JsonWriteOptions.pretty())
-        @Expect(pretty.toUtf8String().contains("\n"))
+        let pretty = MemoryStream()
+        Json.writeJson([1, 2], pretty, codec: JsonCodecs.array(JsonCodecs.int64), options: JsonWriteOptions.pretty())
+        @Expect(String.fromUtf8(pretty.toArray()).contains("\n"))
 
-        let compactAgain = MemoryOutputStream()
-        YJson.writeJson([1, 2], compactAgain, codec: JsonCodecs.array(JsonCodecs.int64))
-        @Expect(compactAgain.toUtf8String(), "[1,2]")
+        let compactAgain = MemoryStream()
+        Json.writeJson([1, 2], compactAgain, codec: JsonCodecs.array(JsonCodecs.int64))
+        @Expect(String.fromUtf8(compactAgain.toArray()), "[1,2]")
     }
 
     @TestCase
     func writeByteLimitAppliesToAllPureTargets(): Unit {
         @AssertThrows[IllegalArgumentException](JsonWriteOptions(maxOutputBytes: -1))
         let config = JsonWriteOptions(maxOutputBytes: 3)
-        let stringError = @AssertThrows[JsonException](YJson.toJson("long", codec: JsonCodecs.string, options: config))
+        let stringError = @AssertThrows[JsonException](Json.toJson("long", codec: JsonCodecs.string, options: config))
         @Expect(stringError.code, "output_too_large")
-        let bytesError = @AssertThrows[JsonException](YJson.toJsonBytes("long", codec: JsonCodecs.string, options: config))
+        let bytesError = @AssertThrows[JsonException](Json.toJsonBytes("long", codec: JsonCodecs.string, options: config))
         @Expect(bytesError.code, "output_too_large")
-        let streamError = @AssertThrows[JsonException](YJson.writeJson("long", MemoryOutputStream(), codec: JsonCodecs.string, options: config))
+        let streamError = @AssertThrows[JsonException](Json.writeJson("long", MemoryStream(), codec: JsonCodecs.string, options: config))
         @Expect(streamError.code, "output_too_large")
     }
 
     @TestCase
     func streamWriterRejectsIllegalStructuralOrder(): Unit {
-        let writer = JsonDirectWriter(MemoryOutputStream(), config: JsonWriteOptions.compact)
+        let writer = JsonDirectWriter(MemoryStream(), config: JsonWriteOptions.compact)
         @AssertThrows[JsonException](writer.writeName("orphan"))
         writer.startArray()
         writer.writeNull()
@@ -275,7 +277,7 @@ class YJsonRegressionTest {
         values.add(1)
         values.add(2)
         let arrayError = @AssertThrows[JsonException](
-            YJson.toJson(values, codec: JsonCodecs.arrayList(itemCodec))
+            Json.toJson(values, codec: JsonCodecs.arrayList(itemCodec))
         )
         @Expect(arrayError.code, "test_failure")
         @Expect(arrayError.path, "/1")
@@ -284,7 +286,7 @@ class YJsonRegressionTest {
         entries["ok"] = 1
         entries["broken"] = 2
         let mapError = @AssertThrows[JsonException](
-            YJson.toJson(entries, codec: JsonCodecs.stringMap(itemCodec))
+            Json.toJson(entries, codec: JsonCodecs.stringMap(itemCodec))
         )
         @Expect(mapError.code, "test_failure")
         @Expect(mapError.path, "/broken")
@@ -297,9 +299,9 @@ class YJsonRegressionTest {
         integers.add(0)
         integers.add(Int64.Max)
         let intCodec = JsonCodecs.arrayList(JsonCodecs.int64)
-        @Expect(YJson.fromJson("[ ]", codec: intCodec).isEmpty())
-        @Expect(YJson.fromJson(yJsonRegressionBytes("[ ]"), codec: intCodec).isEmpty())
-        let decodedIntegers = YJson.fromJson(YJson.toJson(integers, codec: intCodec), codec: intCodec)
+        @Expect(Json.fromJson("[ ]", codec: intCodec).isEmpty())
+        @Expect(Json.fromJson(jsonRegressionBytes("[ ]"), codec: intCodec).isEmpty())
+        let decodedIntegers = Json.fromJson(Json.toJson(integers, codec: intCodec), codec: intCodec)
         @Expect(decodedIntegers.size, 3)
         @Expect(decodedIntegers[0], -1)
         @Expect(decodedIntegers[2], Int64.Max)
@@ -309,11 +311,11 @@ class YJsonRegressionTest {
         strings.add("仓颉")
         strings.add("quote\"slash\\line\n")
         let stringCodec = JsonCodecs.arrayList(JsonCodecs.string)
-        let emptyStrings = YJson.fromJson("[ ]", codec: stringCodec)
-        let emptyStringsAgain = YJson.fromJson(yJsonRegressionBytes("[]"), codec: stringCodec)
+        let emptyStrings = Json.fromJson("[ ]", codec: stringCodec)
+        let emptyStringsAgain = Json.fromJson(jsonRegressionBytes("[]"), codec: stringCodec)
         emptyStrings.add("fresh")
         @Expect(emptyStringsAgain.isEmpty())
-        let decodedStrings = YJson.fromJson(YJson.toJson(strings, codec: stringCodec), codec: stringCodec)
+        let decodedStrings = Json.fromJson(Json.toJson(strings, codec: stringCodec), codec: stringCodec)
         @Expect(decodedStrings.size, 3)
         @Expect(decodedStrings[1], "仓颉")
         @Expect(decodedStrings[2], "quote\"slash\\line\n")
@@ -322,19 +324,19 @@ class YJsonRegressionTest {
         values["short"] = -7
         values["escaped\"key"] = Int64.Max
         let mapCodec = JsonCodecs.stringMap(JsonCodecs.int64)
-        let emptyMap = YJson.fromJson("{ }", codec: mapCodec)
-        let emptyMapAgain = YJson.fromJson(yJsonRegressionBytes("{}"), codec: mapCodec)
+        let emptyMap = Json.fromJson("{ }", codec: mapCodec)
+        let emptyMapAgain = Json.fromJson(jsonRegressionBytes("{}"), codec: mapCodec)
         emptyMap["fresh"] = 1
         @Expect(emptyMapAgain.isEmpty())
-        let decodedValues = YJson.fromJson(YJson.toJson(values, codec: mapCodec), codec: mapCodec)
+        let decodedValues = Json.fromJson(Json.toJson(values, codec: mapCodec), codec: mapCodec)
         @Expect(decodedValues["short"], -7)
         @Expect(decodedValues["escaped\"key"], Int64.Max)
 
         let optionCodec = JsonCodecs.option(JsonCodecs.string)
-        @Expect(YJson.fromJson("null", codec: optionCodec).isNone())
-        @Expect(YJson.fromJson("\"仓颉\"", codec: optionCodec).getOrThrow(), "仓颉")
-        @Expect(yJsonRegressionThrowsJsonException({ =>
-            let _ = YJson.fromJson("[1,\"not-an-integer\"]", codec: intCodec)
+        @Expect(Json.fromJson("null", codec: optionCodec).isNone())
+        @Expect(Json.fromJson("\"仓颉\"", codec: optionCodec).getOrThrow(), "仓颉")
+        @Expect(jsonRegressionThrowsJsonException({ =>
+            let _ = Json.fromJson("[1,\"not-an-integer\"]", codec: intCodec)
         }))
     }
 
@@ -342,11 +344,11 @@ class YJsonRegressionTest {
     func compactInt64MapEncodeMatchesAcrossTargetsAndGrowth(): Unit {
         let codec = JsonCodecs.stringMap(JsonCodecs.int64)
         let empty = HashMap<String, Int64>()
-        @Expect(YJson.toJson(empty, codec: codec), "{}")
-        @Expect(String.fromUtf8(YJson.toJsonBytes(empty, codec: codec)), "{}")
-        let emptyOutput = MemoryOutputStream()
-        YJson.writeJson(empty, emptyOutput, codec: codec)
-        @Expect(emptyOutput.toUtf8String(), "{}")
+        @Expect(Json.toJson(empty, codec: codec), "{}")
+        @Expect(String.fromUtf8(Json.toJsonBytes(empty, codec: codec)), "{}")
+        let emptyOutput = MemoryStream()
+        Json.writeJson(empty, emptyOutput, codec: codec)
+        @Expect(String.fromUtf8(emptyOutput.toArray()), "{}")
 
         let values = HashMap<String, Int64>(272)
         for (index in 0..256) {
@@ -367,18 +369,18 @@ class YJsonRegressionTest {
         let longKey = longKeyBuilder.toString()
         values[longKey] = 45
 
-        let text = YJson.toJson(values, codec: codec)
-        let bytesText = String.fromUtf8(YJson.toJsonBytes(values, codec: codec))
-        let output = MemoryOutputStream()
-        YJson.writeJson(values, output, codec: codec)
-        let streamText = output.toUtf8String()
+        let text = Json.toJson(values, codec: codec)
+        let bytesText = String.fromUtf8(Json.toJsonBytes(values, codec: codec))
+        let output = MemoryStream()
+        Json.writeJson(values, output, codec: codec)
+        let streamText = String.fromUtf8(output.toArray())
         @Expect(bytesText, text)
         @Expect(streamText, text)
-        @Expect(YJson.toJson(values, codec: JsonCodecs.stringMap(JsonCodecs.int64)), text)
-        @Expect(YJson.toJson(values), text)
+        @Expect(Json.toJson(values, codec: JsonCodecs.stringMap(JsonCodecs.int64)), text)
+        @Expect(Json.toJson(values), text)
 
-        let decoded = YJson.fromJson(text, codec: codec)
-        let providerDecoded = YJson.fromJson<HashMap<String, Int64>>(text)
+        let decoded = Json.fromJson(text, codec: codec)
+        let providerDecoded = Json.fromJson<HashMap<String, Int64>>(text)
         @Expect(decoded.size, values.size)
         @Expect(providerDecoded.size, values.size)
         @Expect(providerDecoded["maximum"], Int64.Max)
@@ -392,10 +394,10 @@ class YJsonRegressionTest {
 
         let htmlValues = HashMap<String, Int64>()
         htmlValues["<tag>"] = 1
-        let htmlText = YJson.toJson(htmlValues, codec: codec, options: JsonWriteOptions(htmlSafe: true))
+        let htmlText = Json.toJson(htmlValues, codec: codec, options: JsonWriteOptions(htmlSafe: true))
         @Expect(htmlText.contains("\\u003ctag\\u003e"))
-        @Expect(YJson.fromJson(htmlText, codec: codec)["<tag>"], 1)
-        let prettyText = YJson.toJson(htmlValues, codec: codec, options: JsonWriteOptions.pretty())
+        @Expect(Json.fromJson(htmlText, codec: codec)["<tag>"], 1)
+        let prettyText = Json.toJson(htmlValues, codec: codec, options: JsonWriteOptions.pretty())
         @Expect(prettyText.contains("\n  \"<tag>\": 1\n"))
     }
 
@@ -429,40 +431,40 @@ class YJsonRegressionTest {
 
     @TestCase
     func fastReaderBytesEscapedAsciiDecodeKeepsValidationFallbacks(): Unit {
-        let escapedAscii = JsonFastReader(yJsonRegressionBytes("\"a\\\"b\\\\c\\n\\t\\uD834\\uDD1E\""))
+        let escapedAscii = JsonFastReader(jsonRegressionBytes("\"a\\\"b\\\\c\\n\\t\\uD834\\uDD1E\""))
         @Expect(escapedAscii.readRawString(), "a\"b\\c\n\t\u{1D11E}")
         escapedAscii.expectEnd()
 
-        let rawUtf8 = JsonFastReader(yJsonRegressionBytes("\"é\\n\""))
+        let rawUtf8 = JsonFastReader(jsonRegressionBytes("\"é\\n\""))
         @Expect(rawUtf8.readRawString(), "é\n")
         rawUtf8.expectEnd()
 
-        let mixedRawUtf8 = yJsonRegressionBytes("\"Cangjie JSON \\\"escape\\\" \\\\ slash / line\\n tab\\t raw 仓颉 Δ ✓ unicode \\u4ed3\\u9889 \\u0394 \\u2713\"")
+        let mixedRawUtf8 = jsonRegressionBytes("\"Cangjie JSON \\\"escape\\\" \\\\ slash / line\\n tab\\t raw 仓颉 Δ ✓ unicode \\u4ed3\\u9889 \\u0394 \\u2713\"")
         @Expect(
-            YJson.fromJson(mixedRawUtf8, codec: JsonCodecs.string),
+            Json.fromJson(mixedRawUtf8, codec: JsonCodecs.string),
             "Cangjie JSON \"escape\" \\ slash / line\n tab\t raw 仓颉 Δ ✓ unicode 仓颉 Δ ✓"
         )
-        @Expect(yJsonRegressionThrowsJsonException({ =>
+        @Expect(jsonRegressionThrowsJsonException({ =>
             let invalidUtf8: Array<Byte> = [b'"', 0xE4u8, 0xB8u8, b'\\', b'n', b'"']
-            let _ = YJson.fromJson(invalidUtf8, codec: JsonCodecs.string)
+            let _ = Json.fromJson(invalidUtf8, codec: JsonCodecs.string)
         }))
     }
 
     @TestCase
     func nativeStringDecodeFallsBackForRawUtf8WhenValidatingBytes(): Unit {
         let text = "\"仓颉\\n\""
-        let bytes = yJsonRegressionBytes(text)
+        let bytes = jsonRegressionBytes(text)
         match (jsonNativeDecodeString(bytes, bytes.size, 0, true)) {
             case Some(_) => throw JsonException("native scanner should leave raw UTF-8 validation to fallback")
             case None => ()
         }
-        @Expect(YJson.fromJson(text, codec: JsonCodecs.string), "仓颉\n")
+        @Expect(Json.fromJson(text, codec: JsonCodecs.string), "仓颉\n")
     }
 
     @TestCase
     func fastReaderDecodesEscapedStringChunks(): Unit {
         @Expect(
-            YJson.fromJson("\"left\\\"mid\\\\line\\n\\t\\u4ed3\\u9889\\uD834\\uDD1Eright\"", codec: JsonCodecs.string),
+            Json.fromJson("\"left\\\"mid\\\\line\\n\\t\\u4ed3\\u9889\\uD834\\uDD1Eright\"", codec: JsonCodecs.string),
             "left\"mid\\line\n\t仓颉\u{1D11E}right"
         )
     }
@@ -470,19 +472,19 @@ class YJsonRegressionTest {
     @TestCase
     func fastReaderEscapedStringPreservesByteValidationFallback(): Unit {
         let text = "\"仓颉\\n\\u2713\""
-        @Expect(YJson.fromJson(yJsonRegressionBytes(text), codec: JsonCodecs.string), "仓颉\n✓")
-        @Expect(yJsonRegressionThrowsJsonException({ =>
-            let _ = YJson.fromJson(yJsonRegressionBytes("\"\\uD834\""), codec: JsonCodecs.string)
+        @Expect(Json.fromJson(jsonRegressionBytes(text), codec: JsonCodecs.string), "仓颉\n✓")
+        @Expect(jsonRegressionThrowsJsonException({ =>
+            let _ = Json.fromJson(jsonRegressionBytes("\"\\uD834\""), codec: JsonCodecs.string)
         }))
     }
 
     @TestCase
     func floatWritersRejectNonFiniteValues(): Unit {
-        @Expect(yJsonRegressionThrowsJsonException({ =>
-            let _ = YJson.toJson(Float64.NaN, codec: JsonCodecs.float64)
+        @Expect(jsonRegressionThrowsJsonException({ =>
+            let _ = Json.toJson(Float64.NaN, codec: JsonCodecs.float64)
         }))
-        @Expect(yJsonRegressionThrowsJsonException({ =>
-            let _ = YJson.toJson(Float64.Inf, codec: JsonCodecs.float64)
+        @Expect(jsonRegressionThrowsJsonException({ =>
+            let _ = Json.toJson(Float64.Inf, codec: JsonCodecs.float64)
         }))
     }
 
@@ -517,7 +519,7 @@ class YJsonRegressionTest {
 
     @TestCase
     func jsonReadConfigCanRejectDuplicateKeys(): Unit {
-        @Expect(yJsonRegressionThrowsJsonException({ =>
+        @Expect(jsonRegressionThrowsJsonException({ =>
             let _ = JsonNode.parse(
                 "{\"a\":1,\"a\":2}",
                 config: JsonReadOptions(duplicateKeyPolicy: JsonDuplicateKeyPolicy.Reject)
@@ -539,7 +541,7 @@ class YJsonRegressionTest {
         @Expect(JsonWriteOptions.compact.indent, "")
         @Expect(!JsonWriteOptions.compact.useSpaceAfterSeparators)
         @Expect(!JsonWriteOptions.compact.htmlSafe)
-        @Expect(YJson.toJson("<tag>", codec: JsonCodecs.string), "\"<tag>\"")
-        @Expect(YJson.toJson("<tag>", codec: JsonCodecs.string, options: JsonWriteOptions(htmlSafe: true)), "\"\\u003ctag\\u003e\"")
+        @Expect(Json.toJson("<tag>", codec: JsonCodecs.string), "\"<tag>\"")
+        @Expect(Json.toJson("<tag>", codec: JsonCodecs.string, options: JsonWriteOptions(htmlSafe: true)), "\"\\u003ctag\\u003e\"")
     }
 }

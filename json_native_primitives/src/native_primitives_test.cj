@@ -2,6 +2,8 @@
  * Apache-2.0: see third_party/yjson/LICENSE in the source distribution. */
 package oros_json_native_primitives
 
+import oros.io.BytesReader
+import oros.bytes.ByteView
 import std.convert.Parsable
 import std.unittest.*
 import std.unittest.testmacro.*
@@ -15,7 +17,7 @@ private func primitiveBytes(text: String): Array<Byte> {
 class NativePrimitivesIntegrationTest {
     @BeforeAll
     func installNativeScanner(): Unit {
-        initializeYJsonNativePrimitivesV1()
+        initializeJsonNativePrimitivesV1()
     }
 
     @TestCase
@@ -32,7 +34,7 @@ class NativePrimitivesIntegrationTest {
             expected.append("prefix\n\t\"\\")
         }
         expected.append("仓颉\u{1D11E}")
-        @Expect(YJson.fromJson(primitiveBytes(builder.toString()), codec: JsonCodecs.string),
+        @Expect(Json.fromJson(primitiveBytes(builder.toString()), codec: JsonCodecs.string),
             expected.toString())
     }
 
@@ -63,9 +65,9 @@ class NativePrimitivesIntegrationTest {
                 ("7.0064923216240854e-46", 1u32),
                 ("340282356779733661637539395458142568447", 0x7f7fffffu32),
                 ("-0", 0x80000000u32)]) {
-                @Expect(YJson.fromJson<Float32>(text, options: options).toBits(), bits)
-                @Expect(YJson.fromJson<Float32>(primitiveBytes(text), options: options).toBits(), bits)
-                @Expect(YJson.fromJson<Float32>(YJsonByteArrayInputStream(text), options: options).toBits(), bits)
+                @Expect(Json.fromJson<Float32>(text, options: options).toBits(), bits)
+                @Expect(Json.fromJson<Float32>(primitiveBytes(text), options: options).toBits(), bits)
+                @Expect(Json.fromJson<Float32>(BytesReader(ByteView(text)), options: options).toBits(), bits)
                 let reader = GeneratedSupportV1.newFastReader(text)
                 @Expect(jsonFastReadFloat32(reader).toBits(), bits)
                 reader.expectEnd()
@@ -75,9 +77,9 @@ class NativePrimitivesIntegrationTest {
                 ("2.98023223876953126e-8", 1u16),
                 ("65519.99999999999999999999", 0x7bffu16),
                 ("-0", 0x8000u16)]) {
-                @Expect(YJson.fromJson<Float16>(text, options: options).toBits(), bits)
-                @Expect(YJson.fromJson<Float16>(primitiveBytes(text), options: options).toBits(), bits)
-                @Expect(YJson.fromJson<Float16>(YJsonByteArrayInputStream(text), options: options).toBits(), bits)
+                @Expect(Json.fromJson<Float16>(text, options: options).toBits(), bits)
+                @Expect(Json.fromJson<Float16>(primitiveBytes(text), options: options).toBits(), bits)
+                @Expect(Json.fromJson<Float16>(BytesReader(ByteView(text)), options: options).toBits(), bits)
                 let reader = GeneratedSupportV1.newFastReader(text)
                 @Expect(jsonFastReadFloat16(reader).toBits(), bits)
                 reader.expectEnd()

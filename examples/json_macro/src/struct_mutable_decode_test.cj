@@ -2,6 +2,8 @@
  * Apache-2.0: see third_party/yjson_macros/LICENSE in the source distribution. */
 package oros_json_macro_consumer
 
+import oros.io.BytesReader
+import oros.bytes.ByteView
 import std.unittest.*
 import std.unittest.testmacro.*
 import oros.json.*
@@ -43,10 +45,10 @@ struct MutablePostConstructorStruct {
 private func decodeMutableStructPaths<T>(text: String, codec: JsonCodec<T>): Array<T>
     where T <: GeneratedCodecProviderV1<T> {
     [
-        YJson.fromJson<T>(text),
-        YJson.fromJson(text, codec: codec, options: JsonReadOptions(maxDepth: 32)),
-        YJson.fromJson<T>(text.toArray()),
-        YJson.fromJson<T>(YJsonByteArrayInputStream(text))
+        Json.fromJson<T>(text),
+        Json.fromJson(text, codec: codec, options: JsonReadOptions(maxDepth: 32)),
+        Json.fromJson<T>(text.toArray()),
+        Json.fromJson<T>(BytesReader(ByteView(text)))
     ]
 }
 
@@ -57,7 +59,7 @@ class MutableStructDecodeTest {
         for (value in decodeMutableStructPaths("{\"id\":12,\"label\":\"read\"}", MutableDefaultStructJson)) {
             @Expect(value.id, 12)
             @Expect(value.label, "read")
-            @Expect(YJson.fromJson<MutableDefaultStruct>(YJson.toJson(value)).id, 12)
+            @Expect(Json.fromJson<MutableDefaultStruct>(Json.toJson(value)).id, 12)
         }
         for (value in decodeMutableStructPaths("{}", MutableDefaultStructJson)) {
             @Expect(value.id, 3)
@@ -70,7 +72,7 @@ class MutableStructDecodeTest {
         for (value in decodeMutableStructPaths("{\"visible\":5,\"secret\":99}", MutableIgnoredStructJson)) {
             @Expect(value.visible, 5)
             @Expect(value.secret, 9)
-            let encoded = JsonNode.parse(YJson.toJson(value))
+            let encoded = JsonNode.parse(Json.toJson(value))
             @Expect(encoded["visible"].asInt64(), 5)
             @Expect(encoded.member("secret").isNone(), true)
         }
@@ -80,11 +82,11 @@ class MutableStructDecodeTest {
     func includeNullStructFieldSupportsNullAndPresentValues(): Unit {
         for (value in decodeMutableStructPaths("{\"optional\":null}", MutableIncludedNullStructJson)) {
             @Expect(value.optional.isNone(), true)
-            @Expect(JsonNode.parse(YJson.toJson(value))["optional"].isNull, true)
+            @Expect(JsonNode.parse(Json.toJson(value))["optional"].isNull, true)
         }
         for (value in decodeMutableStructPaths("{\"optional\":11}", MutableIncludedNullStructJson)) {
             @Expect(value.optional.getOrThrow(), 11)
-            @Expect(JsonNode.parse(YJson.toJson(value))["optional"].asInt64(), 11)
+            @Expect(JsonNode.parse(Json.toJson(value))["optional"].asInt64(), 11)
         }
         for (value in decodeMutableStructPaths("{}", MutableIncludedNullStructJson)) {
             @Expect(value.optional.isNone(), true)

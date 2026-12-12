@@ -4,7 +4,7 @@ package oros_json_codec_consumer
 
 import std.collection.*
 import oros.bytes.ByteView
-import oros.io.{Flusher, Writer}
+import oros.io.{BytesReader, Flusher, MemoryStream, Writer}
 import std.unittest.*
 import std.unittest.testmacro.*
 import oros.json.*
@@ -93,48 +93,48 @@ class ApiDocumentationContractConsumerTest {
         let exact = JsonWriteOptions(maxOutputBytes: byteCount)
         let tooSmall = JsonWriteOptions(maxOutputBytes: byteCount - 1)
 
-        @Expect(YJson.toJson(value, options: exact), expected)
-        @Expect(String.fromUtf8(YJson.toJsonBytes(value, options: exact)), expected)
-        let output = YJsonMemoryOutputStream()
-        YJson.writeJson(value, output, options: exact)
-        @Expect(output.toUtf8String(), expected)
+        @Expect(Json.toJson(value, options: exact), expected)
+        @Expect(String.fromUtf8(Json.toJsonBytes(value, options: exact)), expected)
+        let output = MemoryStream()
+        Json.writeJson(value, output, options: exact)
+        @Expect(String.fromUtf8(output.toArray()), expected)
 
-        let stringError = @AssertThrows[JsonException](YJson.toJson(value, options: tooSmall))
+        let stringError = @AssertThrows[JsonException](Json.toJson(value, options: tooSmall))
         @Expect(stringError.code, "output_too_large")
-        let bytesError = @AssertThrows[JsonException](YJson.toJsonBytes(value, options: tooSmall))
+        let bytesError = @AssertThrows[JsonException](Json.toJsonBytes(value, options: tooSmall))
         @Expect(bytesError.code, "output_too_large")
         let streamError = @AssertThrows[JsonException](
-            YJson.writeJson(value, YJsonMemoryOutputStream(), options: tooSmall))
+            Json.writeJson(value, MemoryStream(), options: tooSmall))
         @Expect(streamError.code, "output_too_large")
 
-        @Expect(YJson.toJson(value, options: exact), expected)
+        @Expect(Json.toJson(value, options: exact), expected)
     }
 
     @TestCase
     func handwrittenCodecUsesTheSameUtf8ContractForStringBytesAndStream(): Unit {
         let codec = ApiDocumentationPairCodec()
         let input = "[7,\"\\u4E2D\"]"
-        let fromString = YJson.fromJson(input, codec: codec)
-        let fromBytes = YJson.fromJson(unsafe { input.rawData() }, codec: codec)
-        let fromStream = YJson.fromJson(YJsonByteArrayInputStream(input), codec: codec)
+        let fromString = Json.fromJson(input, codec: codec)
+        let fromBytes = Json.fromJson(unsafe { input.rawData() }, codec: codec)
+        let fromStream = Json.fromJson(BytesReader(ByteView(input)), codec: codec)
         for (value in [fromString, fromBytes, fromStream]) {
             @Expect(value.id, 7)
             @Expect(value.nickname.getOrThrow(), "中")
-            @Expect(YJson.toJson(value, codec: codec), "[7,\"中\"]")
+            @Expect(Json.toJson(value, codec: codec), "[7,\"中\"]")
         }
     }
 
     @TestCase
     func handwrittenCodecPreservesNullAndDecodedStringByteBudgets(): Unit {
         let codec = ApiDocumentationPairCodec()
-        let value = YJson.fromJson("[8,null]", codec: codec)
+        let value = Json.fromJson("[8,null]", codec: codec)
         @Expect(value.id, 8)
         @Expect(value.nickname.isNone(), true)
-        @Expect(YJson.toJson(value, codec: codec), "[8,null]")
+        @Expect(Json.toJson(value, codec: codec), "[8,null]")
         for (input in ["[7,\"中\"]", "[7,\"\\u4E2D\"]"]) {
-            @Expect(YJson.fromJson(input, codec: codec,
+            @Expect(Json.fromJson(input, codec: codec,
                 options: JsonReadOptions(maxStringBytes: 3)).nickname.getOrThrow(), "中")
-            let error = @AssertThrows[JsonException](YJson.fromJson(input, codec: codec,
+            let error = @AssertThrows[JsonException](Json.fromJson(input, codec: codec,
                 options: JsonReadOptions(maxStringBytes: 2)))
             @Expect(error.code, "string_too_large")
             @Expect(error.location.isSome(), true)
@@ -144,20 +144,20 @@ class ApiDocumentationContractConsumerTest {
     @TestCase
     func explicitCodecRoundTripsUtf8Bytes(): Unit {
         let value = "仓颉 JSON"
-        let bytes = YJson.toJsonBytes(value, codec: JsonCodecs.string)
-        @Expect(YJson.fromJson(bytes, codec: JsonCodecs.string), value)
-        @Expect(YJson.fromJson(YJson.toJson(value, codec: JsonCodecs.string),
+        let bytes = Json.toJsonBytes(value, codec: JsonCodecs.string)
+        @Expect(Json.fromJson(bytes, codec: JsonCodecs.string), value)
+        @Expect(Json.fromJson(Json.toJson(value, codec: JsonCodecs.string),
             codec: JsonCodecs.string), value)
     }
 
     @TestCase
     func fieldAnnotationsPreserveTheirDocumentedWireContract(): Unit {
-        let value = YJson.fromJson<ApiDocumentationRecord>(
+        let value = Json.fromJson<ApiDocumentationRecord>(
             "{\"legacy_id\":7,\"nickname\":null,\"unknown\":true}")
         @Expect(value.id, 7)
         @Expect(value.nickname.isNone(), true)
         @Expect(value.cacheKey, "local")
-        let document = YJson.parseDocument(YJson.toJson(value))
+        let document = Json.parseDocument(Json.toJson(value))
         let root = document.root()
         @Expect(root.member("user_id").getOrThrow().asInt64(), 7)
         @Expect(root.member("legacy_id").isNone(), true)
@@ -169,7 +169,7 @@ class ApiDocumentationContractConsumerTest {
     func defaultTypedReadsRejectDuplicateKeys(): Unit {
         var rejected = false
         try {
-            let _ = YJson.fromJson<ApiDocumentationRecord>(
+            let _ = Json.fromJson<ApiDocumentationRecord>(
                 "{\"user_id\":1,\"user_id\":2,\"nickname\":null}")
         } catch (error: JsonException) {
             rejected = error.code == "duplicate_key"
@@ -181,7 +181,7 @@ class ApiDocumentationContractConsumerTest {
     func completeDocumentReadsRejectTrailingNonWhitespace(): Unit {
         var rejected = false
         try {
-            let _ = YJson.fromJson("1 2", codec: JsonCodecs.int64)
+            let _ = Json.fromJson("1 2", codec: JsonCodecs.int64)
         } catch (error: JsonException) {
             rejected = !error.code.isEmpty()
         }
@@ -191,10 +191,10 @@ class ApiDocumentationContractConsumerTest {
     @TestCase
     func streamStringBudgetPrecedesLaterSyntaxErrors(): Unit {
         for (body in ["x中", "x\\u4E2D"]) {
-            @Expect(YJson.fromJson(YJsonByteArrayInputStream("\"${body}\""),
+            @Expect(Json.fromJson(BytesReader(ByteView("\"${body}\"")),
                 codec: JsonCodecs.string, options: JsonReadOptions(maxStringBytes: 4)), "x中")
             let error = @AssertThrows[JsonException](
-                YJson.fromJson(YJsonByteArrayInputStream("\"${body}\\q\""),
+                Json.fromJson(BytesReader(ByteView("\"${body}\\q\"")),
                     codec: JsonCodecs.string, options: JsonReadOptions(maxStringBytes: 3)))
             @Expect(error.code, "string_too_large")
             @Expect(error.location.getOrThrow().byteOffset, 2)
@@ -211,10 +211,10 @@ class ApiDocumentationContractConsumerTest {
         }
         let value = ApiDocumentationStreamPayload(
             String.fromUtf8(Array<Byte>(64, repeat: b'l')), items)
-        let expected = YJson.toJson(value)
+        let expected = Json.toJson(value)
 
         let stream = ApiDocumentationRecordingStream()
-        let error = @AssertThrows[JsonException](YJson.writeJson(value, stream,
+        let error = @AssertThrows[JsonException](Json.writeJson(value, stream,
             options: JsonWriteOptions(maxOutputBytes: expected.size - 1)))
         @Expect(error.code, "output_too_large")
 
@@ -226,7 +226,7 @@ class ApiDocumentationContractConsumerTest {
 
         // Ownership stays with the caller, so the stream still accepts writes and
         // the next call appends a whole document instead of resetting the prefix.
-        YJson.writeJson(value, stream, options: JsonWriteOptions(maxOutputBytes: expected.size))
+        Json.writeJson(value, stream, options: JsonWriteOptions(maxOutputBytes: expected.size))
         @Expect(stream.text(), partial + expected)
 
         @Expect(stream.isClosed(), false)
@@ -235,11 +235,11 @@ class ApiDocumentationContractConsumerTest {
 
     @TestCase
     func materializeMustNotShareMutableStorage(): Unit {
-        let document = YJson.parseDocument("{\"active\":false}")
+        let document = Json.parseDocument("{\"active\":false}")
         let copy = document.materialize().asObject()
         copy.put("active", JsonNode.boolean(true))
         @Expect(document.root().member("active").getOrThrow().asBool(), false)
-        @Expect(YJson.fromJson(copy.get("active").getOrThrow().toJson(),
+        @Expect(Json.fromJson(copy.get("active").getOrThrow().toJson(),
             codec: JsonCodecs.bool), true)
     }
 }

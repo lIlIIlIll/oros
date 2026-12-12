@@ -5,7 +5,7 @@ package oros.json
 import std.collection.*
 import std.convert.Parsable
 import std.deriving.Derive
-import oros.io.{Writer}
+import oros.io.Writer
 import oros.serialization.number_lexing.isNumberLiteral
 
 /**
@@ -576,7 +576,7 @@ public interface JsonValueView {
      *
      * @example 调用并检查结果 {run}
      * ```cangjie
-     * let value: JsonValueView = YJson.parseDocument("[1]").root()
+     * let value: JsonValueView = Json.parseDocument("[1]").root()
      * println(value.kind() == JsonKind.Array)
      * ```
      * ```output
@@ -593,7 +593,7 @@ public interface JsonValueView {
      *
      * @example 调用并检查结果 {run}
      * ```cangjie
-     * let value: JsonValueView = YJson.parseDocument("[1,2]").root()
+     * let value: JsonValueView = Json.parseDocument("[1,2]").root()
      * println(value.size())
      * ```
      * ```output
@@ -612,7 +612,7 @@ public interface JsonValueView {
      *
      * @example 调用并检查结果 {run}
      * ```cangjie
-     * let value: JsonValueView = YJson.parseDocument("[7]").root()
+     * let value: JsonValueView = Json.parseDocument("[7]").root()
      * println(value.element(0).getOrThrow().asInt64() == 7 && value.element(1).isNone())
      * ```
      * ```output
@@ -631,7 +631,7 @@ public interface JsonValueView {
      *
      * @example 调用并检查结果 {run}
      * ```cangjie
-     * let value: JsonValueView = YJson.parseDocument("{\"id\":7}").root()
+     * let value: JsonValueView = Json.parseDocument("{\"id\":7}").root()
      * println(value.member("id").getOrThrow().asInt64() == 7 && value.member("absent").isNone())
      * ```
      * ```output
@@ -650,7 +650,7 @@ public interface JsonValueView {
      *
      * @example 调用并检查结果 {run}
      * ```cangjie
-     * let value: JsonValueView = YJson.parseDocument("{\"id\":7}").root()
+     * let value: JsonValueView = Json.parseDocument("{\"id\":7}").root()
      * println(value.memberName(0))
      * ```
      * ```output
@@ -669,7 +669,7 @@ public interface JsonValueView {
      *
      * @example 调用并检查结果 {run}
      * ```cangjie
-     * let value: JsonValueView = YJson.parseDocument("{\"id\":7}").root()
+     * let value: JsonValueView = Json.parseDocument("{\"id\":7}").root()
      * println(value.memberValue(0).asInt64())
      * ```
      * ```output
@@ -687,7 +687,7 @@ public interface JsonValueView {
      *
      * @example 调用并检查结果 {run}
      * ```cangjie
-     * let value: JsonValueView = YJson.parseDocument("true").root()
+     * let value: JsonValueView = Json.parseDocument("true").root()
      * println(value.asBool())
      * ```
      * ```output
@@ -705,7 +705,7 @@ public interface JsonValueView {
      *
      * @example 调用并检查结果 {run}
      * ```cangjie
-     * let value: JsonValueView = YJson.parseDocument("\"hello\"").root()
+     * let value: JsonValueView = Json.parseDocument("\"hello\"").root()
      * println(value.asString())
      * ```
      * ```output
@@ -723,7 +723,7 @@ public interface JsonValueView {
      *
      * @example 调用并检查结果 {run}
      * ```cangjie
-     * let value: JsonValueView = YJson.parseDocument("42").root()
+     * let value: JsonValueView = Json.parseDocument("42").root()
      * println(value.asInt64())
      * ```
      * ```output
@@ -741,7 +741,7 @@ public interface JsonValueView {
      *
      * @example 调用并检查结果 {run}
      * ```cangjie
-     * let value: JsonValueView = YJson.parseDocument("42").root()
+     * let value: JsonValueView = Json.parseDocument("42").root()
      * println(value.asUInt64())
      * ```
      * ```output
@@ -759,7 +759,7 @@ public interface JsonValueView {
      *
      * @example 调用并检查结果 {run}
      * ```cangjie
-     * let value: JsonValueView = YJson.parseDocument("1.5").root()
+     * let value: JsonValueView = Json.parseDocument("1.5").root()
      * println(value.asFloat64() == 1.5)
      * ```
      * ```output
@@ -777,7 +777,7 @@ public interface JsonValueView {
      *
      * @example 调用并检查结果 {run}
      * ```cangjie
-     * let value: JsonValueView = YJson.parseDocument("1.20e2").root()
+     * let value: JsonValueView = Json.parseDocument("1.20e2").root()
      * println(value.asNumberText())
      * ```
      * ```output
@@ -795,7 +795,7 @@ public interface JsonValueView {
      *
      * @example 调用并检查结果 {run}
      * ```cangjie
-     * let value: JsonValueView = YJson.parseDocument("{\"id\":1}").root()
+     * let value: JsonValueView = Json.parseDocument("{\"id\":1}").root()
      * let copy = value.materialize()
      * copy["id"] = 2
      * println(value.member("id").getOrThrow().asInt64() == 1 && copy["id"].asInt64() == 2)
@@ -817,7 +817,7 @@ public interface JsonValueView {
      *
      * @example 调用并检查结果 {run}
      * ```cangjie
-     * let value: JsonValueView = YJson.parseDocument("[1]").root()
+     * let value: JsonValueView = Json.parseDocument("[1]").root()
      * println(value.materialize(2).toJson())
      * ```
      * ```output
@@ -826,7 +826,7 @@ public interface JsonValueView {
      *
      * @example 检查拒绝路径 {run}
      * ```cangjie
-     * let value: JsonValueView = YJson.parseDocument("[1]").root()
+     * let value: JsonValueView = Json.parseDocument("[1]").root()
      * var code = ""
      * try { let _ = value.materialize(1) } catch (error: JsonException) { code = error.code }
      * println(code)
@@ -865,7 +865,7 @@ public abstract class JsonNode <: ToString & JsonValueView {
      */
     public static prop nullValue: JsonNode {
         get() {
-            freezeYJsonRuntime()
+            freezeJsonRuntime()
             JsonNullValue()
         }
     }
@@ -1121,7 +1121,7 @@ public abstract class JsonNode <: ToString & JsonValueView {
      * @tag value
      */
     public func toJson(options!: JsonWriteOptions = JsonWriteOptions.defaults): String {
-        freezeYJsonRuntime()
+        freezeJsonRuntime()
         writeJsonValueToString(this, options)
     }
 
@@ -1136,9 +1136,9 @@ public abstract class JsonNode <: ToString & JsonValueView {
      *
      * @example 调用并检查结果 {run}
      * ```cangjie
-     * let output = YJsonMemoryOutputStream()
+     * let output = MemoryStream()
      * JsonNode.parse("[1]").writeJson(output)
-     * println(output.toUtf8String())
+     * println(String.fromUtf8(output.toArray()))
      * ```
      * ```output
      * [1]
@@ -1148,7 +1148,7 @@ public abstract class JsonNode <: ToString & JsonValueView {
      */
     public func writeJson(output: Writer,
         options!: JsonWriteOptions = JsonWriteOptions.defaults): Unit {
-        freezeYJsonRuntime()
+        freezeJsonRuntime()
         writeJsonValueToStream(this, output, options)
     }
 
@@ -2066,7 +2066,7 @@ func jsonNodeValue(value: Rune): JsonNode { JsonStringValue(value.toString()) }
 func jsonNodeValue(value: String): JsonNode { JsonStringValue(value) }
 func jsonNodeValue(value: Array<JsonNode>): JsonNode { JsonArray(value) }
 func jsonNodeValue<T>(value: T): JsonNode where T <: GeneratedCodecProviderV1<T> {
-    JsonNode.parse(YJson.toJson(value))
+    JsonNode.parse(Json.toJson(value))
 }
 
 class JsonNullValue <: JsonNode {
@@ -2539,7 +2539,7 @@ public class JsonArray <: JsonNode {
      * @tag value
      */
     public func toString(): String {
-        freezeYJsonRuntime()
+        freezeJsonRuntime()
         writeJsonValueToString(this, JsonWriteOptions.compact)
     }
 
@@ -2562,7 +2562,7 @@ public class JsonArray <: JsonNode {
      * @tag value
      */
     public func toPrettyString(indent: String): String {
-        freezeYJsonRuntime()
+        freezeJsonRuntime()
         writeJsonValueToString(this, JsonWriteOptions.pretty(indent: indent))
     }
 }
@@ -2853,7 +2853,7 @@ public class JsonObject <: JsonNode {
      * @tag value
      */
     public func toString(): String {
-        freezeYJsonRuntime()
+        freezeJsonRuntime()
         writeJsonValueToString(this, JsonWriteOptions.compact)
     }
 
@@ -2876,7 +2876,7 @@ public class JsonObject <: JsonNode {
      * @tag value
      */
     public func toPrettyString(indent: String): String {
-        freezeYJsonRuntime()
+        freezeJsonRuntime()
         writeJsonValueToString(this, JsonWriteOptions.pretty(indent: indent))
     }
 }

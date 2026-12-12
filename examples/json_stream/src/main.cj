@@ -3,7 +3,7 @@ package oros_json_stream_example
 import oros.bytes.ByteView
 import oros.io.{Flusher, IOException, IOErrorKind, MemoryStream, Reader, Writer}
 import oros.json.{GeneratedSupportV1, JsonCodec, JsonDirectWriter, JsonDuplicateKeyPolicy, JsonError, JsonException, JsonFormat, JsonKind,
-    JsonLocation, JsonNode, JsonReadOptions, JsonReader, JsonShapeError, JsonWriter, ValueCodec, YJson, parse, parseFrom,
+    JsonLocation, JsonNode, JsonReadOptions, JsonReader, JsonShapeError, JsonWriter, ValueCodec, Json, parse, parseFrom,
     render, renderTo, toValue}
 import oros.serialization.{Field, LimitError, Limits, Map, MissingFieldError, StreamDecoder, StreamEncoder,
     TypeError, Value, ValueMapping, decodeMapped, encodeMapped, arrayOf}
@@ -493,9 +493,9 @@ func numberPrecedence(): Unit {
             "integer array preflight also accepts wide, fractional and nested values")
         let envelope = "{\"skip\":${text},\"tail\":9}"
         let codec = TailAfterSkip()
-        require(YJson.fromJson(envelope, codec: codec) == 9 &&
-            YJson.fromJson(ByteView(envelope).toArray(), codec: codec) == 9 &&
-            YJson.fromJson(ShortSource(ByteView(envelope), 1), codec: codec) == 9,
+        require(Json.fromJson(envelope, codec: codec) == 9 &&
+            Json.fromJson(ByteView(envelope).toArray(), codec: codec) == 9 &&
+            Json.fromJson(ShortSource(ByteView(envelope), 1), codec: codec) == 9,
             "skipping an integer prefix leaves the enclosing object at the next field")
     }
     for ((text, offset, code, options) in [
@@ -518,10 +518,10 @@ func numberPrecedence(): Unit {
 func valueCodecDuplicatePolicy(): Unit {
     let document = "{\"x\":1,\"x\":2}"
     let config = JsonReadOptions(duplicateKeyPolicy: JsonDuplicateKeyPolicy.LastWins)
-    let value = YJson.fromJson(document, codec: ValueCodec(), options: config)
+    let value = Json.fromJson(document, codec: ValueCodec(), options: config)
     require(value.asObject().get("x").getOrThrow().asInteger() == 2, "ValueCodec honors its reader's duplicate policy")
     var rejected = false
-    try { let _ = YJson.fromJson(document, codec: ValueCodec()) }
+    try { let _ = Json.fromJson(document, codec: ValueCodec()) }
     catch (error: JsonException) { rejected = error.code == "duplicate_key" }
     require(rejected, "the default duplicate policy still rejects")
 }
@@ -543,18 +543,18 @@ func codecBoundaries(): Unit {
     let restricted = ValueCodec(limits: Limits(maxTextBytes: 1))
     for ((text, boundary) in [("\"ab", 3), ("{\"ab", 4)]) {
         let source = ShortSource(ByteView(text), 1, failAt: boundary, failure: Some(forbidden))
-        expectLimit("text", { => let _ = YJson.fromJson(source, codec: restricted) })
+        expectLimit("text", { => let _ = Json.fromJson(source, codec: restricted) })
         require(source.observed == boundary, "the text limit is raised at the offending decoded byte")
     }
-    require(YJson.fromJson(ShortSource(ByteView("\"a\""), 1), codec: restricted).asText() == "a",
+    require(Json.fromJson(ShortSource(ByteView("\"a\""), 1), codec: restricted).asText() == "a",
         "exact codec text limit accepts")
 
     let over = ShortSource(ByteView("\"ab"), 1, failAt: 3, failure: Some(forbidden))
     var rejected = false
-    try { let _ = YJson.fromJson(over, codec: CapturedText(2)) }
+    try { let _ = Json.fromJson(over, codec: CapturedText(2)) }
     catch (error: JsonException) { rejected = error.code == "buffered_value_too_large" }
     require(rejected && over.observed == 3, "local replay limit precedes later source failure")
-    require(YJson.fromJson(ShortSource(ByteView("\"a\""), 1), codec: CapturedText(3)) == "a",
+    require(Json.fromJson(ShortSource(ByteView("\"a\""), 1), codec: CapturedText(3)) == "a",
         "capture accepts exactly its original byte budget")
 
     for (literal in ["-0", "0"]) {
@@ -641,13 +641,13 @@ class LateWriteFailure <: JsonCodec<Unit> {
 func peekKindRetainsValue(): Unit {
     let text = "[0,1.00]"
     let codec = PeekProbe()
-    require(YJson.fromJson(text, codec: codec) == "1.00", "memory peek must not consume the value")
-    require(YJson.fromJson(ShortSource(ByteView(text), 1), codec: codec) == "1.00", "stream peek preserves refill bytes")
+    require(Json.fromJson(text, codec: codec) == "1.00", "memory peek must not consume the value")
+    require(Json.fromJson(ShortSource(ByteView(text), 1), codec: codec) == "1.00", "stream peek preserves refill bytes")
 }
 
 func typedWritesDoNotFlush(): Unit {
     let written = ShortTarget(1)
-    YJson.writeJson("1.00", written, codec: PeekProbe())
+    Json.writeJson("1.00", written, codec: PeekProbe())
     require(String.fromUtf8(written.received.takeBytes()) == "[0,1.00]" && written.flushes == 0 &&
         !written.isClosed(), "typed writer drains JSON bytes but does not flush or close the caller")
     let direct = ShortTarget(1)
@@ -660,7 +660,7 @@ func typedWritesDoNotFlush(): Unit {
     let failure = IllegalStateException("late custom codec failure")
     let partial = ShortTarget(127)
     var original = false
-    try { YJson.writeJson((), partial, codec: LateWriteFailure(failure)) }
+    try { Json.writeJson((), partial, codec: LateWriteFailure(failure)) }
     catch (error: IllegalStateException) { original = refEq(error, failure) }
     let prefix = partial.received.takeBytes()
     require(original && prefix.size > 0 && prefix[0] == b'[' &&

@@ -2,7 +2,8 @@
  * Apache-2.0: see third_party/yjson/LICENSE in the source distribution. */
 package oros_json_native
 
-import oros.io.{Reader, Writer}
+import oros.bytes.ByteView
+import oros.io.{BytesReader, MemoryStream, Reader, Writer}
 import oros.json.*
 import oros_json_backends.*
 
@@ -20,7 +21,7 @@ private let CUSTOM_NATIVE_METADATA = JsonBackendMetadata(
  * 通过 `NativeBackends.customNative` 取得共享入口；入口本身不持有单份文档资源。
  * 解析返回的 `BackendJsonDocument` 必须关闭，文档和视图支持打开期间的并发只读访问。
  * 流解码读取到 EOF，流编码先缓存整份文档；输入输出流的所有权仍归调用方。
- * 该入口不会改变普通 `YJson` 的进程级加速状态。
+ * 该入口不会改变普通 `Json` 的进程级加速状态。
  * @group 10-application 应用 API
  * @tag native
  */
@@ -132,9 +133,9 @@ public class NativeBackendFacade {
      */
     public func toJson(value: JsonValueView,
         options!: JsonWriteOptions = JsonWriteOptions.defaults): String {
-        let output = YJsonMemoryOutputStream()
+        let output = MemoryStream()
         encodeNativeView(value, output, options)
-        output.toUtf8String()
+        String.fromUtf8(output.takeBytes())
     }
 
     /**
@@ -160,9 +161,9 @@ public class NativeBackendFacade {
      */
     public func toJsonBytes(value: JsonValueView,
         options!: JsonWriteOptions = JsonWriteOptions.defaults): Array<Byte> {
-        let output = YJsonMemoryOutputStream()
+        let output = MemoryStream()
         encodeNativeView(value, output, options)
-        output.toByteArray()
+        output.takeBytes()
     }
 
     /**
@@ -180,9 +181,9 @@ public class NativeBackendFacade {
      * ```cangjie
      * let json = NativeBackends.customNative
      * let value: JsonValueView = JsonNode.parse("[1,2]")
-     * let output = YJsonMemoryOutputStream()
+     * let output = MemoryStream()
      * json.writeJson(value, output, options: JsonWriteOptions.defaults)
-     * println(output.toUtf8String())
+     * println(String.fromUtf8(output.toArray()))
      * ```
      * ```output
      * [1,2]
@@ -248,9 +249,9 @@ public class NativeBackendFacade {
      */
     public func toJson<T>(value: T, codec!: JsonCodec<T>,
         options!: JsonWriteOptions = JsonWriteOptions.defaults): String {
-        let output = YJsonMemoryOutputStream()
+        let output = MemoryStream()
         encodeNativeBackend(codec, value, output, options)
-        output.toUtf8String()
+        String.fromUtf8(output.takeBytes())
     }
 
     /**
@@ -308,9 +309,9 @@ public class NativeBackendFacade {
      */
     public func toJsonBytes<T>(value: T, codec!: JsonCodec<T>,
         options!: JsonWriteOptions = JsonWriteOptions.defaults): Array<Byte> {
-        let output = YJsonMemoryOutputStream()
+        let output = MemoryStream()
         encodeNativeBackend(codec, value, output, options)
-        output.toByteArray()
+        output.takeBytes()
     }
 
     /**
@@ -329,9 +330,9 @@ public class NativeBackendFacade {
      * ```cangjie
      * let json = NativeBackends.customNative
      * let value: Int64 = 7
-     * let output = YJsonMemoryOutputStream()
+     * let output = MemoryStream()
      * json.writeJson<Int64>(value, output, options: JsonWriteOptions.defaults)
-     * println(output.toUtf8String())
+     * println(String.fromUtf8(output.toArray()))
      * ```
      * ```output
      * 7
@@ -362,9 +363,9 @@ public class NativeBackendFacade {
      * ```cangjie
      * let json = NativeBackends.customNative
      * let value: Int64 = 7
-     * let output = YJsonMemoryOutputStream()
+     * let output = MemoryStream()
      * json.writeJson<Int64>(value, output, codec: JsonCodecs.int64, options: JsonWriteOptions.defaults)
-     * println(output.toUtf8String())
+     * println(String.fromUtf8(output.toArray()))
      * ```
      * ```output
      * 7
@@ -430,7 +431,7 @@ public class NativeBackendFacade {
      */
     public func fromJson<T>(text: String, codec!: JsonCodec<T>,
         options!: JsonReadOptions = JsonReadOptions.defaults): T {
-        decodeNativeBackend(codec, YJsonByteArrayInputStream(text), options)
+        decodeNativeBackend(codec, BytesReader(ByteView(text)), options)
     }
 
     /**
@@ -486,14 +487,14 @@ public class NativeBackendFacade {
      */
     public func fromJson<T>(bytes: Array<Byte>, codec!: JsonCodec<T>,
         options!: JsonReadOptions = JsonReadOptions.defaults): T {
-        decodeNativeBackend(codec, YJsonByteArrayInputStream(bytes), options)
+        decodeNativeBackend(codec, BytesReader(ByteView(bytes)), options)
     }
 
     /**
      * 按类型 `T` 的生成提供方从输入流中的整份 JSON 文档解码值。
      *
      * 类型 `T` 必须提供匹配运行时的 `GeneratedCodecProviderV1<T>`。
-     * 先缓存输入到 EOF，再解析和解码；需要增量读取单份文档时，使用普通 `YJson` 流入口。
+     * 先缓存输入到 EOF，再解析和解码；需要增量读取单份文档时，使用普通 `Json` 流入口。
      *
      * @param input 调用方拥有的输入流；读取至 EOF，不关闭该流。
      * @param options 读取选项；默认 `JsonReadOptions.defaults`，包括重复键、数字和资源限制策略。
@@ -504,7 +505,7 @@ public class NativeBackendFacade {
      * @example 生成提供方读取输入流（profile: native） {run}
      * ```cangjie
      * let json = NativeBackends.customNative
-     * let input = YJsonByteArrayInputStream("7")
+     * let input = BytesReader(ByteView("7"))
      * println(json.fromJson<Int64>(input, options: JsonReadOptions.defaults))
      * ```
      * ```output
@@ -523,7 +524,7 @@ public class NativeBackendFacade {
      * 按显式 codec从输入流中的整份 JSON 文档解码值。
      *
      * 自定义 codec 的读取异常原样传播，不因 codec 失败切换到另一个后端。
-     * 先缓存输入到 EOF，再解析和解码；需要增量读取单份文档时，使用普通 `YJson` 流入口。
+     * 先缓存输入到 EOF，再解析和解码；需要增量读取单份文档时，使用普通 `Json` 流入口。
      *
      * @param input 调用方拥有的输入流；读取至 EOF，不关闭该流。
      * @param codec 定义 `T` 的读取规则的 codec；读完后仍校验整个输入已被消费。
@@ -535,7 +536,7 @@ public class NativeBackendFacade {
      * @example 显式 codec读取输入流（profile: native） {run}
      * ```cangjie
      * let json = NativeBackends.customNative
-     * let input = YJsonByteArrayInputStream("7")
+     * let input = BytesReader(ByteView("7"))
      * println(json.fromJson<Int64>(input, codec: JsonCodecs.int64, options: JsonReadOptions.defaults))
      * ```
      * ```output
@@ -566,7 +567,7 @@ public class NativeBackends {
     /**
      * 取得共享的 Custom Native 后端入口。
      *
-     * 取得入口不创建文档，也不改变普通 `YJson` 的加速配置。
+     * 取得入口不创建文档，也不改变普通 `Json` 的加速配置。
      *
      * @return 共享的 `NativeBackendFacade`，用于类型化读写和显式资源文档解析。
      *

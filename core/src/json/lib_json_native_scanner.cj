@@ -8,17 +8,17 @@ const YJ_JSON_SCAN_OK: Int32 = 0
 const YJ_JSON_SCAN_FALLBACK: Int32 = 1
 const YJ_JSON_SCAN_CAPACITY: Int32 = 2
 const YJ_JSON_SCAN_VALIDATE_STRINGS = 1u32
-const YJSON_NATIVE_FLOAT_MAX_TOKEN_BYTES: Int64 = 256
+const JSON_NATIVE_FLOAT_MAX_TOKEN_BYTES: Int64 = 256
 
-const YJSON_NATIVE_MIN_SKIP_BYTES = 32
-const YJSON_NATIVE_MIN_OBJECT_SCAN_BYTES = 1024
-const YJSON_NATIVE_MIN_ARRAY_SCAN_BYTES = 240
-const YJSON_NATIVE_MIN_DECODE_BYTES = 16
-const YJSON_NATIVE_MIN_READER_DECODE_BYTES = 256
-const YJSON_NATIVE_MIN_WRITER_ESCAPE_BYTES = 4096
-const YJSON_NATIVE_MIN_WRITER_INT64_COUNT = 256
-const YJSON_NATIVE_MIN_WRITER_FLOAT64_COUNT = 32
-const YJSON_NATIVE_MIN_ARRAY_ELEMENT_COUNT = 16
+const JSON_NATIVE_MIN_SKIP_BYTES = 32
+const JSON_NATIVE_MIN_OBJECT_SCAN_BYTES = 1024
+const JSON_NATIVE_MIN_ARRAY_SCAN_BYTES = 240
+const JSON_NATIVE_MIN_DECODE_BYTES = 16
+const JSON_NATIVE_MIN_READER_DECODE_BYTES = 256
+const JSON_NATIVE_MIN_WRITER_ESCAPE_BYTES = 4096
+const JSON_NATIVE_MIN_WRITER_INT64_COUNT = 256
+const JSON_NATIVE_MIN_WRITER_FLOAT64_COUNT = 32
+const JSON_NATIVE_MIN_ARRAY_ELEMENT_COUNT = 16
 
 // Cross-package seam used by the optional native package. The core package has
 // no foreign declarations and continues to work when no backend is installed.
@@ -348,7 +348,7 @@ func jsonNativeFormatFloat64Into(value: Float64, output: Array<Byte>,
 
 func jsonNativeFormatInt64ArrayInto(values: ArrayList<Int64>, output: Array<Byte>,
     outputOffset: Int64): Option<Int64> {
-    if (values.size < YJSON_NATIVE_MIN_WRITER_INT64_COUNT) {
+    if (values.size < JSON_NATIVE_MIN_WRITER_INT64_COUNT) {
         return None<Int64>
     }
     let backend = match (jsonNativeAccelerationPrimitives) {
@@ -391,7 +391,7 @@ func jsonNativeFormatInt64ArrayInto(values: ArrayList<Int64>, output: Array<Byte
 
 func jsonNativeFormatInt64ArrayInto(values: Array<Int64>, output: Array<Byte>,
     outputOffset: Int64): Option<Int64> {
-    if (values.size < YJSON_NATIVE_MIN_WRITER_INT64_COUNT) {
+    if (values.size < JSON_NATIVE_MIN_WRITER_INT64_COUNT) {
         return None<Int64>
     }
     let backend = match (jsonNativeAccelerationPrimitives) {
@@ -433,7 +433,7 @@ func jsonNativeFormatInt64ArrayInto(values: Array<Int64>, output: Array<Byte>,
 
 func jsonNativeFormatFloat64ArrayInto(values: Array<Float64>, output: Array<Byte>,
     outputOffset: Int64): Option<Int64> {
-    if (values.size < YJSON_NATIVE_MIN_WRITER_FLOAT64_COUNT) {
+    if (values.size < JSON_NATIVE_MIN_WRITER_FLOAT64_COUNT) {
         return None<Int64>
     }
     let backend = match (jsonNativeAccelerationPrimitives) {
@@ -487,7 +487,7 @@ internal func installJsonNativePrimitivesLocked(backend: JsonNativeAccelerationP
 }
 
 func jsonNativeEscapedStringSize(value: String, htmlSafe: Bool): Option<Int64> {
-    if (value.size < YJSON_NATIVE_MIN_WRITER_ESCAPE_BYTES) {
+    if (value.size < JSON_NATIVE_MIN_WRITER_ESCAPE_BYTES) {
         return None<Int64>
     }
     if (jsonNativeAccelerationPrimitives.isNone()) {
@@ -558,7 +558,7 @@ func jsonNativeFloatParserAvailable(): Bool {
 
 func jsonNativeParseFloat64(reader: JsonFastReader): Option<Float64> {
     let tokenLength = reader.currentRawTokenSize()
-    if (tokenLength <= 0 || tokenLength > YJSON_NATIVE_FLOAT_MAX_TOKEN_BYTES) {
+    if (tokenLength <= 0 || tokenLength > JSON_NATIVE_FLOAT_MAX_TOKEN_BYTES) {
         return None<Float64>
     }
     let backend = match (jsonNativeAccelerationPrimitives) {
@@ -858,7 +858,7 @@ func jsonNativeDecodeString(
     start: Int64,
     validateStrings: Bool
 ): Option<JsonNativeDecodedString> {
-    if (!nativeJsonScannerAvailable() || size - start < YJSON_NATIVE_MIN_DECODE_BYTES) {
+    if (!nativeJsonScannerAvailable() || size - start < JSON_NATIVE_MIN_DECODE_BYTES) {
         return None<JsonNativeDecodedString>
     }
     let stringEnd = jsonNativeScanString(data, size, start, validateStrings)

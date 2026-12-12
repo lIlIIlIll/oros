@@ -47,9 +47,9 @@ class GeneratedCodecContractRegressionTest {
     func stringMapFieldsApplyDecodedDuplicateKeyPolicy(): Unit {
         let text = "{\"entries\":{\"x\":\"first\",\"\\u0078\":\"last\"}}"
         let error = @AssertThrows[JsonException](
-            YJson.fromJson(text, codec: ContractStringMapJson))
+            Json.fromJson(text, codec: ContractStringMapJson))
         @Expect(error.code, "duplicate_key")
-        let accepted = YJson.fromJson(text, codec: ContractStringMapJson,
+        let accepted = Json.fromJson(text, codec: ContractStringMapJson,
             options: JsonReadOptions(duplicateKeyPolicy: JsonDuplicateKeyPolicy.LastWins))
         @Expect(accepted.entries["x"], "last")
     }
@@ -58,9 +58,9 @@ class GeneratedCodecContractRegressionTest {
     func collectionElementUnknownFieldsKeepDuplicateChecks(): Unit {
         let codec = JsonCodecs.array(ContractItemJson)
         let text = "[{\"value\":1,\"unknown\":{\"k\":2,\"\\u006b\":3}}]"
-        let error = @AssertThrows[JsonException](YJson.fromJson(text, codec: codec))
+        let error = @AssertThrows[JsonException](Json.fromJson(text, codec: codec))
         @Expect(error.code, "duplicate_key")
-        @Expect(YJson.fromJson(text, codec: codec,
+        @Expect(Json.fromJson(text, codec: codec,
             options: JsonReadOptions(duplicateKeyPolicy: JsonDuplicateKeyPolicy.LastWins))[0].value, 1)
     }
 
@@ -68,7 +68,7 @@ class GeneratedCodecContractRegressionTest {
     func escapedFieldExpansionDoesNotConsumeTheFollowingFieldBudget(): Unit {
         let a = String.fromUtf8(Array<Byte>(40, repeat: 1))
         let b = String.fromUtf8(Array<Byte>(200, repeat: b'x'))
-        let text = YJson.toJson(ContractStrings(a, b), codec: ContractStringsJson)
+        let text = Json.toJson(ContractStrings(a, b), codec: ContractStringsJson)
         let decoded = JsonNode.parse(text)
         @Expect(decoded["a"].asString(), a)
         @Expect(decoded["b"].asString(), b)
@@ -77,25 +77,25 @@ class GeneratedCodecContractRegressionTest {
     @TestCase
     func mutableHolderUsesAnotherFilesGeneratedProvider(): Unit {
         let input = "{\"record\":{\"record_id\":7,\"nickname\":null,\"active\":true}}"
-        let value = YJson.fromJson<ContractSplitRecord>(input)
+        let value = Json.fromJson<ContractSplitRecord>(input)
         @Expect(value.record.id, 7)
         @Expect(value.record.nickname.isNone())
         @Expect(value.record.active)
-        @Expect(YJson.toJson(value), input)
+        @Expect(Json.toJson(value), input)
     }
 
     @TestCase
     func interfaceOnlyModelHasNoInheritedObjectFields(): Unit {
-        let text = YJson.toJson(ContractTagged(8))
+        let text = Json.toJson(ContractTagged(8))
         @Expect(text, "{\"id\":8}")
-        @Expect(YJson.fromJson<ContractTagged>(text).id, 8)
+        @Expect(Json.fromJson<ContractTagged>(text).id, 8)
     }
 
     @TestCase
     func concreteStringReaderEnforcesTheDefaultBufferedValueLimit(): Unit {
         let text = String.fromUtf8(Array<Byte>(
             JsonReadOptions.defaults.maxBufferedValueBytes, repeat: b'x'))
-        let error = @AssertThrows[JsonException](YJson.fromJson(
+        let error = @AssertThrows[JsonException](Json.fromJson(
             "{\"a\":\"" + text + "\",\"b\":\"\"}", codec: ContractStringsJson))
         @Expect(error.code, "buffered_value_too_large")
     }

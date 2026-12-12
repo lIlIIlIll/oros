@@ -87,11 +87,11 @@ main(): Unit {
     let person = String.fromUtf8(File.readFrom(args[1]))
     let primitive = File.readFrom(args[2])
     for (_ in 0..64) {
-        let value = YJson.fromJson(person, codec: PersonJson)
+        let value = Json.fromJson(person, codec: PersonJson)
         println(@Json([$(value.id), $(value.name), $(value.age), $(value.tags),
             $(value.scores["math"]), $(value.scores["english"]), $(value.address.street),
             $(value.address.zipcode), $(value.nick.isNone())]).toJson())
-        let number = YJson.fromJson(primitive, codec: PrimitiveProbeJson)
+        let number = Json.fromJson(primitive, codec: PrimitiveProbeJson)
         println(@Json([$(number.i8), $(number.i16), $(number.i32), $(number.i64), $(number.f64),
             $(number.flag), $(number.text)]).toJson())
     }

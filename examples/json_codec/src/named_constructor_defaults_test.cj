@@ -21,15 +21,15 @@ class NamedDefaultRecord {
 
 @Test
 func namedConstructorDefaultsKeepTheDeclaringScope(): Unit {
-    let missing = YJson.fromJson<NamedDefaultRecord>("{}")
+    let missing = Json.fromJson<NamedDefaultRecord>("{}")
     @Expect(missing.first, 9)
     @Expect(missing.second, 10)
     @Expect(missing.label.getOrThrow(), "default")
-    let present = YJson.fromJson<NamedDefaultRecord>("{\"first\":20,\"label\":null}",
+    let present = Json.fromJson<NamedDefaultRecord>("{\"first\":20,\"label\":null}",
         options: JsonReadOptions(maxDepth: 32))
     @Expect(present.second, 21)
     @Expect(present.label.isNone())
-    let supplied = YJson.fromJson<NamedDefaultRecord>("{\"first\":3,\"second\":5,\"label\":\"x\"}")
+    let supplied = Json.fromJson<NamedDefaultRecord>("{\"first\":3,\"second\":5,\"label\":\"x\"}")
     @Expect(supplied.second, 5)
     @Expect(supplied.label.getOrThrow(), "x")
 }

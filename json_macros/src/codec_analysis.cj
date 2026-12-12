@@ -340,7 +340,7 @@ internal func analyzePolymorphicCodec(
     let genericText = genericDecl(generics)
     let targetType = name + genericText
     let constraints = renderedConstraints(decl, fields, generics)
-    let codecName = "__YJsonCodec_${name}"
+    let codecName = "__JsonCodec_${name}"
     let discriminatorArgs = annotationArguments(decl, "JsonPolymorphic")
     discriminatorArgs.add(all: wrappedDiscriminatorArguments)
     let discriminator = if (discriminatorArgs.isEmpty()) {

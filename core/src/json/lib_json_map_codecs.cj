@@ -105,7 +105,7 @@ internal class HashMapJsonCodec<T> <: GeneratedCodecV1<HashMap<String, T>> &
         context.enterValue()
         try {
             if (let Some(raw) <- rawInner) {
-                if (yJsonGeneratedWriterV1(writer).tryWriteCompactRawMap(value, raw)) {
+                if (jsonGeneratedWriterV1(writer).tryWriteCompactRawMap(value, raw)) {
                     return
                 }
             }

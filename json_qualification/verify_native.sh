@@ -31,7 +31,7 @@ flags=(-std=c17 -O1 -Wall -Wextra -Werror -I"$primitives" -I"$yyjson" -I"$vendor
 "$CC" "${flags[@]}" "$sources/test_json_compact.c" "$build/libol_json_custom.a" "$build/libol_json_primitives.a" -lm -o "$work/custom"
 "$CC" "${flags[@]}" -DOL_TESTING -c "$yyjson/ol_json_yyjson.c" -o "$work/yyjson-probed.o"
 "${OBJCOPY:-objcopy}" --redefine-syms="$build/yyjson-symbols.map" "$work/yyjson-probed.o"
-"$CC" "${flags[@]}" -DOL_TESTING "$sources/test_json_yjson.c" "$work/yyjson-probed.o" \
+"$CC" "${flags[@]}" -DOL_TESTING "$sources/test_json_yyjson.c" "$work/yyjson-probed.o" \
     "$build/libol_json_yyjson.a" "$build/libol_json_primitives.a" -lm -o "$work/yyjson"
 "$CC" "${flags[@]}" -DOL_FUZZ_STANDALONE -c "$sources/fuzz_json_semantics.c" -o "$work/fuzz.o"
 "${OBJCOPY:-objcopy}" --redefine-syms="$build/yyjson-symbols.map" "$work/fuzz.o"
@@ -49,7 +49,7 @@ for file in yyjson.c yyjson.h; do
 done
 "$CC" -std=c17 -O1 -c "$work/yyjson.c" -o "$work/prior-yyjson.o"
 "$CC" -std=c17 -O1 -Wall -Wextra -Werror -DOL_TESTING -I"$work" -I"$primitives" -I"$yyjson" \
-    "$sources/test_yjson_colink.c" "$work/prior-yyjson.o" "$work/yyjson-probed.o" "$build/libol_json_yyjson.a" \
+    "$sources/test_yyjson_colink.c" "$work/prior-yyjson.o" "$work/yyjson-probed.o" "$build/libol_json_yyjson.a" \
     "$build/libol_json_primitives.a" -lm -o "$work/colink"
 readelf --wide --symbols "$work/colink" > "$work/colink.symbols"
 grep -E '[[:space:]]yyjson_version$' "$work/colink.symbols" >/dev/null
@@ -68,7 +68,7 @@ for program in scanner custom yyjson; do
 done
 timeout 15s "$work/colink" 0x000c00 0x000b01 > "$work/colink.log" 2>&1
 printf 'PASS json-native-colink ASan+UBSan\n'
-YJSON_NUMERIC_FORCE_SCALAR=1 timeout 15s "$work/scanner" > "$work/scalar.log" 2>&1
+OL_JSON_NUMERIC_FORCE_SCALAR=1 timeout 15s "$work/scanner" > "$work/scalar.log" 2>&1
 printf 'PASS json-native-scalar ASan+UBSan\n'
 timeout 45s "$work/fuzz" 10000 > "$work/fuzz.log" 2>&1
 printf 'PASS json-native-differential ASan+UBSan seed=6a09e667f3bcc909 cases=10000\n'

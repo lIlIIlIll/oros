@@ -7,7 +7,7 @@ import std.sync.*
 /**
  * 定义第一方加速包的 V1 激活协议。
  *
- * 运行时先读取标识、协议和 ABI，再协调初始化与首次普通调用。应用通过 YJsonNativeAccel.initialize() 配置。
+ * 运行时先读取标识、协议和 ABI，再协调初始化与首次普通调用。应用通过 JsonNativeAccel.initialize() 配置。
  *
  * @group 30-first-party-internal 第一方内部接口
  */
@@ -38,7 +38,7 @@ public interface JsonAccelerationProviderV1 {
     /**
      * 验证并激活 provider 依赖的实现。
      *
-     * 运行时标记为初始化中后调用，执行时不持有运行时互斥锁。失败应抛出异常，运行时撤销本次初始化状态；回调不得递归初始化 provider 或使用普通 YJson 入口。
+     * 运行时标记为初始化中后调用，执行时不持有运行时互斥锁。失败应抛出异常，运行时撤销本次初始化状态；回调不得递归初始化 provider 或使用普通 Json 入口。
      *
      * @group 30-first-party-internal 第一方内部接口
      */
@@ -64,45 +64,45 @@ public interface JsonNativePrimitivesProviderV1 <: JsonAccelerationProviderV1 {
     func primitives(): JsonNativeAccelerationPrimitivesV1
 }
 
-private const YJSON_ACCEL_PROTOCOL_V1: Int64 = 1
-private const YJSON_ACCEL_ABI_V1: Int64 = 1
-private const YJSON_RUNTIME_UNCONFIGURED: Int64 = 0
-private const YJSON_RUNTIME_INITIALIZING: Int64 = 1
-private const YJSON_RUNTIME_PURE_FROZEN: Int64 = 2
-private const YJSON_RUNTIME_NATIVE_FROZEN: Int64 = 3
+private const JSON_ACCEL_PROTOCOL_V1: Int64 = 1
+private const JSON_ACCEL_ABI_V1: Int64 = 1
+private const JSON_RUNTIME_UNCONFIGURED: Int64 = 0
+private const JSON_RUNTIME_INITIALIZING: Int64 = 1
+private const JSON_RUNTIME_PURE_FROZEN: Int64 = 2
+private const JSON_RUNTIME_NATIVE_FROZEN: Int64 = 3
 
-private let yJsonRuntimeMutex = Mutex()
-private let yJsonRuntimeChanged = synchronized(yJsonRuntimeMutex) {
-    yJsonRuntimeMutex.condition()
+private let jsonRuntimeMutex = Mutex()
+private let jsonRuntimeChanged = synchronized(jsonRuntimeMutex) {
+    jsonRuntimeMutex.condition()
 }
 // Ordinary calls are overwhelmingly made after the process engine is frozen.
 // Publish that terminal state atomically so the hot path never enters Mutex.
-private let yJsonRuntimeFrozen = AtomicInt64(0)
+private let jsonRuntimeFrozen = AtomicInt64(0)
 // Package-visible test seam. The production path also updates the counter, so
 // product-only builds do not acquire an unused test-helper declaration.
-let yJsonRuntimeSlowFreezeEntriesForTest = AtomicInt64(0)
-private var yJsonRuntimeState: Int64 = YJSON_RUNTIME_UNCONFIGURED
-private var yJsonRuntimeProviderIdentity: String = ""
-private var yJsonRuntimeInitializationOwner: Int64 = 0
+let jsonRuntimeSlowFreezeEntriesForTest = AtomicInt64(0)
+private var jsonRuntimeState: Int64 = JSON_RUNTIME_UNCONFIGURED
+private var jsonRuntimeProviderIdentity: String = ""
+private var jsonRuntimeInitializationOwner: Int64 = 0
 
 /**
- * Freezes the portable engine on the first ordinary YJson call.
+ * Freezes the portable engine on the first ordinary Json call.
  */
-func freezeYJsonRuntime(): Unit {
-    if (yJsonRuntimeFrozen.load() != 0) { return }
-    yJsonRuntimeSlowFreezeEntriesForTest.fetchAdd(1)
-    synchronized(yJsonRuntimeMutex) {
-        while (yJsonRuntimeState == YJSON_RUNTIME_INITIALIZING) {
-            if (yJsonRuntimeInitializationOwner == Thread.currentThread.id) {
+func freezeJsonRuntime(): Unit {
+    if (jsonRuntimeFrozen.load() != 0) { return }
+    jsonRuntimeSlowFreezeEntriesForTest.fetchAdd(1)
+    synchronized(jsonRuntimeMutex) {
+        while (jsonRuntimeState == JSON_RUNTIME_INITIALIZING) {
+            if (jsonRuntimeInitializationOwner == Thread.currentThread.id) {
                 throw JsonException(
-                    "YJson cannot be used recursively while acceleration is initializing",
+                    "Json cannot be used recursively while acceleration is initializing",
                     code: "acceleration_reentrant_use")
             }
-            yJsonRuntimeChanged.wait()
+            jsonRuntimeChanged.wait()
         }
-        if (yJsonRuntimeState == YJSON_RUNTIME_UNCONFIGURED) {
-            yJsonRuntimeState = YJSON_RUNTIME_PURE_FROZEN
-            yJsonRuntimeFrozen.store(1)
+        if (jsonRuntimeState == JSON_RUNTIME_UNCONFIGURED) {
+            jsonRuntimeState = JSON_RUNTIME_PURE_FROZEN
+            jsonRuntimeFrozen.store(1)
         }
     }
 }
@@ -117,7 +117,7 @@ func freezeYJsonRuntime(): Unit {
  * @throws JsonException 标识为空、协议或 ABI 不符、Pure 已冻结、provider 冲突、递归初始化，或激活抛出 JsonException；其他激活异常包装为 acceleration_initialization_failed。
  * @throws Exception provider 元数据或 primitives 回调抛出的异常原样传播。
  */
-public func initializeYJsonAccelerationV1(provider: JsonAccelerationProviderV1): Unit {
+public func initializeJsonAccelerationV1(provider: JsonAccelerationProviderV1): Unit {
     // Provider methods are callbacks into another package. Resolve metadata
     // before taking the runtime lock and run activation without holding it.
     let identity = provider.identity()
@@ -127,41 +127,41 @@ public func initializeYJsonAccelerationV1(provider: JsonAccelerationProviderV1):
         throw JsonException("Acceleration provider identity must not be empty",
             code: "acceleration_provider_identity_invalid")
     }
-    if (protocol != YJSON_ACCEL_PROTOCOL_V1) {
+    if (protocol != JSON_ACCEL_PROTOCOL_V1) {
         throw JsonException(
             "Acceleration protocol mismatch: expected 1, got ${protocol}",
             code: "acceleration_protocol_mismatch")
     }
-    if (abi != YJSON_ACCEL_ABI_V1) {
+    if (abi != JSON_ACCEL_ABI_V1) {
         throw JsonException(
             "Acceleration ABI mismatch: expected 1, got ${abi}",
             code: "acceleration_abi_mismatch")
     }
 
-    synchronized(yJsonRuntimeMutex) {
-        while (yJsonRuntimeState == YJSON_RUNTIME_INITIALIZING) {
-            if (yJsonRuntimeInitializationOwner == Thread.currentThread.id) {
+    synchronized(jsonRuntimeMutex) {
+        while (jsonRuntimeState == JSON_RUNTIME_INITIALIZING) {
+            if (jsonRuntimeInitializationOwner == Thread.currentThread.id) {
                 throw JsonException(
                     "Acceleration initialization cannot recursively initialize a provider",
                     code: "acceleration_reentrant_initialization")
             }
-            yJsonRuntimeChanged.wait()
+            jsonRuntimeChanged.wait()
         }
-        if (yJsonRuntimeState == YJSON_RUNTIME_PURE_FROZEN) {
+        if (jsonRuntimeState == JSON_RUNTIME_PURE_FROZEN) {
             throw JsonException(
-                "YJson is already frozen in portable mode; initialize acceleration before the first YJson call",
+                "Json is already frozen in portable mode; initialize acceleration before the first Json call",
                 code: "acceleration_initialized_too_late")
         }
-        if (yJsonRuntimeState == YJSON_RUNTIME_NATIVE_FROZEN) {
-            if (yJsonRuntimeProviderIdentity != identity) {
+        if (jsonRuntimeState == JSON_RUNTIME_NATIVE_FROZEN) {
+            if (jsonRuntimeProviderIdentity != identity) {
                 throw JsonException(
                     "A different JSON acceleration provider is already active",
                     code: "acceleration_provider_conflict")
             }
             return
         }
-        yJsonRuntimeState = YJSON_RUNTIME_INITIALIZING
-        yJsonRuntimeInitializationOwner = Thread.currentThread.id
+        jsonRuntimeState = JSON_RUNTIME_INITIALIZING
+        jsonRuntimeInitializationOwner = Thread.currentThread.id
     }
 
     var published = false
@@ -180,27 +180,27 @@ public func initializeYJsonAccelerationV1(provider: JsonAccelerationProviderV1):
                 code: "acceleration_initialization_failed")
         }
 
-        synchronized(yJsonRuntimeMutex) {
+        synchronized(jsonRuntimeMutex) {
             // Readers observe either Pure or the complete, activated bundle.
             if (let Some(bundle) <- primitives) { installJsonNativePrimitivesLocked(bundle) }
-            yJsonRuntimeProviderIdentity = identity
-            yJsonRuntimeInitializationOwner = 0
-            yJsonRuntimeState = YJSON_RUNTIME_NATIVE_FROZEN
-            yJsonRuntimeFrozen.store(1)
+            jsonRuntimeProviderIdentity = identity
+            jsonRuntimeInitializationOwner = 0
+            jsonRuntimeState = JSON_RUNTIME_NATIVE_FROZEN
+            jsonRuntimeFrozen.store(1)
             published = true
-            yJsonRuntimeChanged.notifyAll()
+            jsonRuntimeChanged.notifyAll()
         }
     } finally {
-        if (!published) { rollbackYJsonAccelerationInitialization() }
+        if (!published) { rollbackJsonAccelerationInitialization() }
     }
 }
 
-private func rollbackYJsonAccelerationInitialization(): Unit {
-    synchronized(yJsonRuntimeMutex) {
-        yJsonRuntimeProviderIdentity = ""
-        yJsonRuntimeInitializationOwner = 0
-        yJsonRuntimeState = YJSON_RUNTIME_UNCONFIGURED
-        yJsonRuntimeChanged.notifyAll()
+private func rollbackJsonAccelerationInitialization(): Unit {
+    synchronized(jsonRuntimeMutex) {
+        jsonRuntimeProviderIdentity = ""
+        jsonRuntimeInitializationOwner = 0
+        jsonRuntimeState = JSON_RUNTIME_UNCONFIGURED
+        jsonRuntimeChanged.notifyAll()
     }
 }
 
@@ -212,4 +212,4 @@ private func rollbackYJsonAccelerationInitialization(): Unit {
  * @group 20-generated-spi 生成代码 SPI
  * @return 当前协议编号 1。
  */
-public func yJsonGeneratedProtocolVersion(): Int64 { 1 }
+public func jsonGeneratedProtocolVersion(): Int64 { 1 }

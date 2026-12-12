@@ -2,6 +2,8 @@
  * Apache-2.0: see third_party/yjson/LICENSE in the source distribution. */
 package oros.json
 
+import oros.io.{BytesReader, MemoryStream}
+import oros.bytes.ByteView
 import std.unittest.*
 import std.unittest.testmacro.*
 
@@ -72,7 +74,7 @@ class JsonInputStreamParseFunctionalityTest {
     @TestCase
     func parseFromMemoryStream(): Unit {
         let json = "{\"name\":\"test\",\"value\":42}"
-        let stream = ByteArrayInputStream(json)
+        let stream = BytesReader(ByteView(json))
         let value = parseJsonValueFromStream(stream)
         let obj = value.asObject()
         @Expect(obj.size() == 2)
@@ -84,7 +86,7 @@ class JsonInputStreamParseFunctionalityTest {
     @TestCase
     func parseArrayFromMemoryStream(): Unit {
         let json = "[1, 2, 3, 4, 5]"
-        let stream = ByteArrayInputStream(json)
+        let stream = BytesReader(ByteView(json))
         let value = parseJsonValueFromStream(stream)
         let arr = value.asArray()
         @Expect(arr.size() == 5)
@@ -96,7 +98,7 @@ class JsonInputStreamParseFunctionalityTest {
     @TestCase
     func parseLargeArrayFromMemoryStream(): Unit {
         let json = generateJsonArrayOfInts(1000)
-        let stream = ByteArrayInputStream(json)
+        let stream = BytesReader(ByteView(json))
         let value = parseJsonValueFromStream(stream)
         let arr = value.asArray()
         @Expect(arr.size() == 1000)
@@ -108,7 +110,7 @@ class JsonInputStreamParseFunctionalityTest {
     @TestCase
     func parseWideObjectFromMemoryStream(): Unit {
         let json = generateJsonWideObject(100)
-        let stream = ByteArrayInputStream(json)
+        let stream = BytesReader(ByteView(json))
         let value = parseJsonValueFromStream(stream)
         let obj = value.asObject()
         @Expect(obj.size() == 100)
@@ -120,7 +122,7 @@ class JsonInputStreamParseFunctionalityTest {
     @TestCase
     func parseDeepNestingFromMemoryStream(): Unit {
         let json = generateJsonDeepNesting(50)
-        let stream = ByteArrayInputStream(json)
+        let stream = BytesReader(ByteView(json))
         let value = parseJsonValueFromStream(stream)
 
         // 验证深度嵌套结构
@@ -137,7 +139,7 @@ class JsonInputStreamParseFunctionalityTest {
     @TestCase
     func parseLargeStringFromMemoryStream(): Unit {
         let json = generateJsonLargeString(10000)
-        let stream = ByteArrayInputStream(json)
+        let stream = BytesReader(ByteView(json))
         let value = parseJsonValueFromStream(stream)
         @Expect(value.asString().size == 10000)
     }
@@ -148,7 +150,7 @@ class JsonInputStreamParseFunctionalityTest {
         // 注意：空流应该抛出异常
         var caughtException = false
         try {
-            let stream = ByteArrayInputStream("")
+            let stream = BytesReader(ByteView(""))
             let _ = parseJsonValueFromStream(stream)
         } catch (_: JsonException) {
             caughtException = true
@@ -161,7 +163,7 @@ class JsonInputStreamParseFunctionalityTest {
     func parseFromWhitespaceOnlyStream(): Unit {
         var caughtException = false
         try {
-            let stream = ByteArrayInputStream("   \n\t  ")
+            let stream = BytesReader(ByteView("   \n\t  "))
             let _ = parseJsonValueFromStream(stream)
         } catch (_: JsonException) {
             caughtException = true
@@ -177,17 +179,17 @@ class JsonInputStreamParseFunctionalityTest {
 @Test
 class JsonOutputStreamWriteFunctionalityTest {
 
-    /// 测试写入到 MemoryOutputStream
+    /// 测试写入到 MemoryStream
     @TestCase
     func writeToMemoryStream(): Unit {
         let obj = JsonObject()
         obj.put("name", JsonStringValue("test"))
         obj.put("value", JsonIntValue(42))
 
-        let output = MemoryOutputStream()
+        let output = MemoryStream()
         writeJsonValueToStream(obj, output, JsonWriteOptions.compact)
 
-        let result = output.toUtf8String()
+        let result = String.fromUtf8(output.toArray())
         @Expect(result.contains("name"))
         @Expect(result.contains("test"))
         @Expect(result.contains("value"))
@@ -202,10 +204,10 @@ class JsonOutputStreamWriteFunctionalityTest {
         arr.add(JsonIntValue(2))
         arr.add(JsonIntValue(3))
 
-        let output = MemoryOutputStream()
+        let output = MemoryStream()
         writeJsonValueToStream(arr, output, JsonWriteOptions.compact)
 
-        let result = output.toUtf8String()
+        let result = String.fromUtf8(output.toArray())
         @Expect(result, "[1,2,3]")
     }
 
@@ -216,10 +218,10 @@ class JsonOutputStreamWriteFunctionalityTest {
         obj.put("a", JsonIntValue(1))
         obj.put("b", JsonIntValue(2))
 
-        let output = MemoryOutputStream()
+        let output = MemoryStream()
         writeJsonValueToStream(obj, output, JsonWriteOptions.pretty())
 
-        let result = output.toUtf8String()
+        let result = String.fromUtf8(output.toArray())
         @Expect(result.contains("\n"))
         @Expect(result.contains("  "))
     }
@@ -232,10 +234,10 @@ class JsonOutputStreamWriteFunctionalityTest {
             arr.add(JsonIntValue(i))
         }
 
-        let output = MemoryOutputStream()
+        let output = MemoryStream()
         writeJsonValueToStream(arr, output, JsonWriteOptions.compact)
 
-        let result = output.toUtf8String()
+        let result = String.fromUtf8(output.toArray())
         // 验证输出以 [ 开头，以 ] 结尾
         @Expect(result.startsWith("["))
         @Expect(result.endsWith("]"))
@@ -252,10 +254,10 @@ class JsonOutputStreamWriteFunctionalityTest {
         let largeString = builder.toString()
         let value = JsonStringValue(largeString)
 
-        let output = MemoryOutputStream()
+        let output = MemoryStream()
         writeJsonValueToStream(value, output, JsonWriteOptions.compact)
 
-        let result = output.toUtf8String()
+        let result = String.fromUtf8(output.toArray())
         @Expect(result.startsWith("\""))
         @Expect(result.endsWith("\""))
         @Expect(result.size == 10002) // 10000 字符 + 2 引号
@@ -266,10 +268,10 @@ class JsonOutputStreamWriteFunctionalityTest {
     func writeSpecialCharactersToMemoryStream(): Unit {
         let value = JsonStringValue("hello\nworld\t\"quoted\"")
 
-        let output = MemoryOutputStream()
+        let output = MemoryStream()
         writeJsonValueToStream(value, output, JsonWriteOptions.compact)
 
-        let result = output.toUtf8String()
+        let result = String.fromUtf8(output.toArray())
         @Expect(result.contains("\\n"))
         @Expect(result.contains("\\t"))
         @Expect(result.contains("\\\""))
@@ -280,10 +282,10 @@ class JsonOutputStreamWriteFunctionalityTest {
     func writeNullToMemoryStream(): Unit {
         let value = JsonNullValue()
 
-        let output = MemoryOutputStream()
+        let output = MemoryStream()
         writeJsonValueToStream(value, output, JsonWriteOptions.compact)
 
-        let result = output.toUtf8String()
+        let result = String.fromUtf8(output.toArray())
         @Expect(result, "null")
     }
 
@@ -293,13 +295,13 @@ class JsonOutputStreamWriteFunctionalityTest {
         let trueValue = JsonBoolValue(true)
         let falseValue = JsonBoolValue(false)
 
-        let output1 = MemoryOutputStream()
+        let output1 = MemoryStream()
         writeJsonValueToStream(trueValue, output1, JsonWriteOptions.compact)
-        @Expect(output1.toUtf8String(), "true")
+        @Expect(String.fromUtf8(output1.toArray()), "true")
 
-        let output2 = MemoryOutputStream()
+        let output2 = MemoryStream()
         writeJsonValueToStream(falseValue, output2, JsonWriteOptions.compact)
-        @Expect(output2.toUtf8String(), "false")
+        @Expect(String.fromUtf8(output2.toArray()), "false")
     }
 }
 
@@ -314,13 +316,13 @@ class JsonStreamRoundtripFunctionalityTest {
     @TestCase
     func roundtripPreservesSemantics(): Unit {
         let original = "{\"name\":\"test\",\"value\":42,\"enabled\":true}"
-        let stream1 = ByteArrayInputStream(original)
+        let stream1 = BytesReader(ByteView(original))
         let value = parseJsonValueFromStream(stream1)
 
-        let output = MemoryOutputStream()
+        let output = MemoryStream()
         writeJsonValueToStream(value, output, JsonWriteOptions.compact)
 
-        let reparsed = JsonNode.parse(output.toUtf8String())
+        let reparsed = JsonNode.parse(String.fromUtf8(output.toArray()))
         let obj = reparsed.asObject()
         @Expect(obj.size() == 3)
         @Expect(obj.get("name").getOrThrow().asString() == "test")
@@ -335,12 +337,12 @@ class JsonStreamRoundtripFunctionalityTest {
         var current = original
 
         for (_ in 0..5) {
-            let stream = ByteArrayInputStream(current)
+            let stream = BytesReader(ByteView(current))
             let value = parseJsonValueFromStream(stream)
 
-            let output = MemoryOutputStream()
+            let output = MemoryStream()
             writeJsonValueToStream(value, output, JsonWriteOptions.compact)
-            current = output.toUtf8String()
+            current = String.fromUtf8(output.toArray())
         }
 
         // 最终结果应该仍然有效
@@ -366,10 +368,10 @@ class JsonStreamRoundtripFunctionalityTest {
             arr.add(obj)
         }
 
-        let output = MemoryOutputStream()
+        let output = MemoryStream()
         writeJsonValueToStream(arr, output, JsonWriteOptions.compact)
 
-        let stream = ByteArrayInputStream(output.toUtf8String())
+        let stream = BytesReader(ByteView(String.fromUtf8(output.toArray())))
         let reparsed = parseJsonValueFromStream(stream)
 
         @Expect(reparsed.asArray().size() == 500)
@@ -399,7 +401,7 @@ class BufferedInputBoundarySmokeTest {
     func largeBufferSize(): Unit {
         // 创建一个较大的 JSON
         let json = generateJsonArrayOfInts(5000)
-        let stream = ByteArrayInputStream(json)
+        let stream = BytesReader(ByteView(json))
 
         let value = parseJsonValueFromStream(stream)
         @Expect(value.asArray().size() == 5000)
@@ -409,7 +411,7 @@ class BufferedInputBoundarySmokeTest {
     @TestCase
     func unicodeStreamProcessing(): Unit {
         let json = "{\"chinese\":\"你好世界\",\"emoji\":\"🎉\"}"
-        let stream = ByteArrayInputStream(json)
+        let stream = BytesReader(ByteView(json))
         let value = parseJsonValueFromStream(stream)
 
         let obj = value.asObject()

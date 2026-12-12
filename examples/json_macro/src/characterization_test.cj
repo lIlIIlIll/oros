@@ -7,6 +7,7 @@ import std.unittest.*
 import std.unittest.testmacro.*
 import oros.json.*
 import oros_json_macros.*
+import oros_json_macros.Json as JsonLiteral
 
 @JsonCodec
 class CharacterizedRecord {
@@ -119,12 +120,12 @@ private func expectJsonError(code: String, action: () -> Unit): Unit {
 class JsonCodecCharacterizationTest {
     @TestCase
     func objectRoundTripsAcrossPublicEntryPoints(): Unit {
-        let encoded = YJson.toJson(CharacterizedRecord(7, None))
+        let encoded = Json.toJson(CharacterizedRecord(7, None))
         @Expect(encoded, "{\"record_id\":7,\"nickname\":null,\"active\":false}")
 
-        let semantic = YJson.fromJson<CharacterizedRecord>(encoded)
-        let explicit = YJson.fromJson(encoded, codec: CharacterizedRecordJson)
-        let bytes = YJson.fromJson(unsafe { encoded.rawData() }, codec: CharacterizedRecordJson)
+        let semantic = Json.fromJson<CharacterizedRecord>(encoded)
+        let explicit = Json.fromJson(encoded, codec: CharacterizedRecordJson)
+        let bytes = Json.fromJson(unsafe { encoded.rawData() }, codec: CharacterizedRecordJson)
 
         @Expect(semantic.id, 7)
         @Expect(explicit.id, 7)
@@ -135,18 +136,18 @@ class JsonCodecCharacterizationTest {
 
     @TestCase
     func aliasesDefaultsAndReaderErrorsRemainStable(): Unit {
-        let decoded = YJson.fromJson<CharacterizedRecord>(
+        let decoded = Json.fromJson<CharacterizedRecord>(
             "{\"legacy_id\":8,\"nickname\":\"Ada\"}")
         @Expect(decoded.id, 8)
         @Expect(decoded.nickname.getOrThrow(), "Ada")
         @Expect(decoded.active, false)
 
         expectJsonError("duplicate_key", { =>
-            let _ = YJson.fromJson<CharacterizedRecord>(
+            let _ = Json.fromJson<CharacterizedRecord>(
                 "{\"record_id\":1,\"record_id\":2,\"nickname\":null}")
         })
         expectJsonError("unknown_field", { =>
-            let _ = YJson.fromJson(
+            let _ = Json.fromJson(
                 "{\"record_id\":1,\"nickname\":null,\"extra\":true}",
                 codec: CharacterizedRecordJson,
                 options: JsonReadOptions(unknownFieldPolicy: JsonUnknownFieldPolicy.Reject)
@@ -156,25 +157,25 @@ class JsonCodecCharacterizationTest {
 
     @TestCase
     func structGenericAndCustomCodecShapesRoundTrip(): Unit {
-        let point = YJson.fromJson<CharacterizedPoint>(
-            YJson.toJson(CharacterizedPoint(3, 4)))
+        let point = Json.fromJson<CharacterizedPoint>(
+            Json.toJson(CharacterizedPoint(3, 4)))
         @Expect(point.x, 3)
         @Expect(point.y, 4)
 
-        let box = YJson.fromJson<CharacterizedBox<String>>(
-            YJson.toJson(CharacterizedBox<String>("value")))
+        let box = Json.fromJson<CharacterizedBox<String>>(
+            Json.toJson(CharacterizedBox<String>("value")))
         @Expect(box.value, "value")
 
-        let custom = YJson.fromJson<CharacterizedCustomCodec>(
-            YJson.toJson(CharacterizedCustomCodec([1, 2, 3])))
+        let custom = Json.fromJson<CharacterizedCustomCodec>(
+            Json.toJson(CharacterizedCustomCodec([1, 2, 3])))
         @Expect(custom.values.size, 3)
         @Expect(custom.values[2], 3)
     }
 
     @TestCase
     func enumAndPolymorphicShapesRoundTrip(): Unit {
-        match (YJson.fromJson<CharacterizedEvent>(
-            YJson.toJson(CharacterizedEvent.Renamed("Ada", 9)))) {
+        match (Json.fromJson<CharacterizedEvent>(
+            Json.toJson(CharacterizedEvent.Renamed("Ada", 9)))) {
             case CharacterizedEvent.Renamed(name, revision) =>
                 @Expect(name, "Ada")
                 @Expect(revision, 9)
@@ -182,9 +183,9 @@ class JsonCodecCharacterizationTest {
         }
 
         let animal: CharacterizedAnimal = CharacterizedDog(41, "loud")
-        let encoded = YJson.toJson(animal)
+        let encoded = Json.toJson(animal)
         @Expect(encoded, "{\"kind\":\"dog\",\"id\":41,\"bark\":\"loud\"}")
-        match (YJson.fromJson<CharacterizedAnimal>(encoded)) {
+        match (Json.fromJson<CharacterizedAnimal>(encoded)) {
             case dog: CharacterizedDog =>
                 @Expect(dog.id, 41)
                 @Expect(dog.bark, "loud")
@@ -194,17 +195,17 @@ class JsonCodecCharacterizationTest {
 
     @TestCase
     func userDefinedJsonValueUsesItsGeneratedNestedCodec(): Unit {
-        let text = YJson.toJson(CharacterizedJsonValueHolder(JsonValue(42)))
+        let text = Json.toJson(CharacterizedJsonValueHolder(JsonValue(42)))
         @Expect(text, "{\"nested\":{\"number\":42}}")
-        let restored = YJson.fromJson<CharacterizedJsonValueHolder>(text)
+        let restored = Json.fromJson<CharacterizedJsonValueHolder>(text)
         @Expect(restored.nested.number, 42)
-        let explicit = YJson.fromJson(text, codec: CharacterizedJsonValueHolderJson)
+        let explicit = Json.fromJson(text, codec: CharacterizedJsonValueHolderJson)
         @Expect(explicit.nested.number, 42)
     }
 
     @TestCase
     func literalMatchesIndependentRuntimeParser(): Unit {
-        let literal = @Json({"null": null, "bool": true, "integer": -17, "real": 1.25,
+        let literal = @JsonLiteral({"null": null, "bool": true, "integer": -17, "real": 1.25,
             "text": "Ada", "empty": [], "nested": {"a": [1, 2]}})
         let parsed = JsonNode.parse("{\"null\":null,\"bool\":true,\"integer\":-17,\"real\":1.25,\"text\":\"Ada\",\"empty\":[],\"nested\":{\"a\":[1,2]}}")
         @Expect(literal.toJson(), parsed.toJson())
@@ -214,7 +215,7 @@ class JsonCodecCharacterizationTest {
     @TestCase
     func literalMacrosPreserveOrderingAndInterpolation(): Unit {
         let dynamicKey = "user"
-        let literal = @Json({
+        let literal = @JsonLiteral({
             "a": 1,
             $(dynamicKey): $(CharacterizedRecord(9, Some("Lin"))),
             "nested": [true, null, -3, 1.5],
@@ -224,7 +225,7 @@ class JsonCodecCharacterizationTest {
             "{\"a\":1,\"user\":{\"record_id\":9,\"nickname\":\"Lin\",\"active\":false},\"nested\":[true,null,-3,1.5]}"
         )
 
-        let explicitLiteral = @Json({"ok": true})
+        let explicitLiteral = @JsonLiteral({"ok": true})
         @Expect(explicitLiteral.asObject().get("ok").getOrThrow().asBool(), true)
     }
 }

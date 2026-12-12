@@ -14,7 +14,7 @@ bash validate_packaging.sh "$work/evidence"
 
 ### 显式选用 JSON 宏和格式中立映射
 
-- [`examples/json_codec`](json_codec/src/main.cj) 使用 `oros_json_macros` 的 `@JsonCodec` 和 `@Json`。宏动态库只在编译时加载；运行时调用 `oros.json` 的生成协议 V1。
+- [`examples/json_codec`](json_codec/src/main.cj) 使用 `oros_json_macros` 的 `@JsonCodec` 和 `@Json`；示例以导入别名 `@JsonLiteral` 调用字面量宏，避免与 `oros.json.Json` 冲突。宏动态库只在编译时加载；运行时调用 `oros.json` 的生成协议 V1。
 - [`examples/value_deriving`](value_deriving/src/main.cj) 只使用 `oros.serialization` 与同一编译期制品的 `@DeriveValue`。类或结构体按公开实例字段的声明顺序提供构造器；宏生成 `<Type>ValueMapping`。默认策略使用字段名并做精确整数／大数转换。浮点字段拒绝非有限值；浮点字段的消费方同时导入 `std.convert.Formattable`，以保留目标宽度的往返精度。可按字段顺序显式传入 `Field<T>` 选择线上名称、缺省值或自定义转换。生成映射的 `limits:` 控制缺省大数策略的转换预算。
 - 普通 JSON、手写 `ValueMapping`／`Field`、纯算法和显式 Native 后端都不要求宏制品。
 

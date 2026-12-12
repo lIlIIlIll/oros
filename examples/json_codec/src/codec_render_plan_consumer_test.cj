@@ -29,7 +29,7 @@ class CodecRenderPlanExternalConsumerTest {
     func compactEncodingPreservesNameOrderAndDefaultedMutableField(): Unit {
         let value = CodecRenderPlanExternalRecord(7, "Ada", None<String>)
 
-        @Expect(YJson.toJson(value),
+        @Expect(Json.toJson(value),
             "{\"record_id\":7,\"label\":\"Ada\",\"active\":true}")
     }
 
@@ -38,8 +38,8 @@ class CodecRenderPlanExternalConsumerTest {
         let value = CodecRenderPlanExternalRecord(7, "Ada", Some("memo"))
         value.active = false
 
-        let text = YJson.toJson(value, options: JsonWriteOptions.pretty())
-        let decoded = YJson.fromJson<CodecRenderPlanExternalRecord>(text)
+        let text = Json.toJson(value, options: JsonWriteOptions.pretty())
+        let decoded = Json.fromJson<CodecRenderPlanExternalRecord>(text)
 
         @Expect(decoded.id, 7)
         @Expect(decoded.label, "Ada")
@@ -49,7 +49,7 @@ class CodecRenderPlanExternalConsumerTest {
 
     @TestCase
     func aliasDecodingPreservesOptionalAndMutableFields(): Unit {
-        let decoded = YJson.fromJson<CodecRenderPlanExternalRecord>(
+        let decoded = Json.fromJson<CodecRenderPlanExternalRecord>(
             "{\"legacy_id\":8,\"label\":\"Grace\",\"note\":\"memo\",\"active\":false}")
 
         @Expect(decoded.id, 8)
@@ -60,7 +60,7 @@ class CodecRenderPlanExternalConsumerTest {
 
     @TestCase
     func rejectingUnknownFieldsStillAppliesMissingFieldDefaults(): Unit {
-        let decoded = YJson.fromJson<CodecRenderPlanExternalRecord>(
+        let decoded = Json.fromJson<CodecRenderPlanExternalRecord>(
             "{\"record_id\":9,\"label\":\"Lin\"}",
             options: JsonReadOptions(unknownFieldPolicy: JsonUnknownFieldPolicy.Reject))
 

@@ -153,25 +153,25 @@ class CrossPackageGeneratedRegressionTest {
         let values = ArrayList<Person>()
         values.add(person)
         let arrayCodec = JsonCodecs.arrayList(PersonJson)
-        let arrayText = YJson.toJson(values, codec: arrayCodec)
-        @Expect(YJson.fromJson(arrayText, codec: arrayCodec)[0].address.zipcode, person.address.zipcode)
+        let arrayText = Json.toJson(values, codec: arrayCodec)
+        @Expect(Json.fromJson(arrayText, codec: arrayCodec)[0].address.zipcode, person.address.zipcode)
         let valuesByName = HashMap<String, Person>()
         valuesByName["owner"] = person
         let mapCodec = JsonCodecs.stringMap(PersonJson)
-        let mapText = YJson.toJson(valuesByName, codec: mapCodec)
-        @Expect(YJson.fromJson(mapText, codec: mapCodec)["owner"].address.street, person.address.street)
+        let mapText = Json.toJson(valuesByName, codec: mapCodec)
+        @Expect(Json.fromJson(mapText, codec: mapCodec)["owner"].address.street, person.address.street)
     }
 
 
     @TestCase
     func concurrentTypedStreamCallsKeepIndependentState(): Unit {
-        let text = YJson.toJson(sampleLargeProfileRecords(count: 128))
+        let text = Json.toJson(sampleLargeProfileRecords(count: 128))
         let count: Int64 = 16
         let futures = ArrayList<Future<Int64>>()
         for (index in 0..count) {
             futures.add(spawn {
                 let chunk = index % 7 + 1
-                YJson.fromJson<ArrayList<ProfileRecord>>(
+                Json.fromJson<ArrayList<ProfileRecord>>(
                     FixedChunkInputStream(text, chunk)).size
             })
         }
@@ -183,26 +183,26 @@ class CrossPackageGeneratedRegressionTest {
     func directFastGeneratedContainersCoverEmptySmallLargeAndDuplicates(): Unit {
         let record = "{\"profile_id\":1,\"alias\":\"fast\",\"level\":3}"
         let arrayCodec = JsonCodecs.array(ProfileRecordJson)
-        @Expect(YJson.fromJson("[]", codec: arrayCodec).size, 0)
-        let smallArray = YJson.fromJson("[${record}]", codec: arrayCodec)
+        @Expect(Json.fromJson("[]", codec: arrayCodec).size, 0)
+        let smallArray = Json.fromJson("[${record}]", codec: arrayCodec)
         @Expect(smallArray.size, 1)
         @Expect(smallArray[0].alias, "fast")
         let largeArrayText = "[${record},${record},${record},${record},${record},${record}]"
-        @Expect(YJson.fromJson(largeArrayText, codec: arrayCodec).size, 6)
+        @Expect(Json.fromJson(largeArrayText, codec: arrayCodec).size, 6)
 
         let listCodec = JsonCodecs.arrayList(ProfileRecordJson)
-        @Expect(YJson.fromJson("[]", codec: listCodec).size, 0)
-        let list = YJson.fromJson("[${record},${record}]", codec: listCodec)
+        @Expect(Json.fromJson("[]", codec: listCodec).size, 0)
+        let list = Json.fromJson("[${record},${record}]", codec: listCodec)
         @Expect(list.size, 2)
         @Expect(list[1].id, 1)
 
         let mapCodec = JsonCodecs.stringMap(ProfileRecordJson)
-        @Expect(YJson.fromJson("{}", codec: mapCodec).size, 0)
-        let map = YJson.fromJson(
+        @Expect(Json.fromJson("{}", codec: mapCodec).size, 0)
+        let map = Json.fromJson(
             "{\"first\":${record},\"second\":${record}}", codec: mapCodec)
         @Expect(map.size, 2)
         @Expect(map["second"].level, 3)
-        let duplicateError = @AssertThrows[JsonException](YJson.fromJson(
+        let duplicateError = @AssertThrows[JsonException](Json.fromJson(
             "{\"first\":${record},\"first\":${record}}", codec: mapCodec))
         @Expect(duplicateError.code, "duplicate_key")
 
@@ -303,34 +303,34 @@ class CrossPackageGeneratedRegressionTest {
     @TestCase
     func generatedRecursiveContainersUseTheSameStreamSemantics(): Unit {
         let text = "[{\"team\":[{\"profile_id\":7,\"alias\":\"中🙂\",\"level\":3}]}]"
-        let expected = YJson.fromJson<ArrayList<HashMap<String, ArrayList<ProfileRecord>>>>(text)
+        let expected = Json.fromJson<ArrayList<HashMap<String, ArrayList<ProfileRecord>>>>(text)
         @Expect(expected.size, 1)
         assertProfileRecord(expected[0]["team"][0], 7, "中🙂", 3, "generated string")
 
         for (split in 1..text.size) {
-            let actual = YJson.fromJson<ArrayList<HashMap<String, ArrayList<ProfileRecord>>>>(
+            let actual = Json.fromJson<ArrayList<HashMap<String, ArrayList<ProfileRecord>>>>(
                 SplitPointInputStream(text, split))
             assertProfileRecord(actual[0]["team"][0], 7, "中🙂", 3,
                 "generated split ${split}")
         }
-        @Expect(YJson.toJson(expected), text)
+        @Expect(Json.toJson(expected), text)
     }
 
     @TestCase
     func temporalStatsCompactRatiosAndFallbackKeysKeepSemantics(): Unit {
-        let compact = YJson.fromJson(compactTemporalStatsText("{\"p50\":12.5,\"p99\":98.25}"), codec: TemporalStatsJson)
+        let compact = Json.fromJson(compactTemporalStatsText("{\"p50\":12.5,\"p99\":98.25}"), codec: TemporalStatsJson)
         @Expect(compact.checkpoints.size, 2)
         @Expect(compact.ratios["p50"], Decimal.parse("12.5"))
         @Expect(compact.ratios["p99"], Decimal.parse("98.25"))
 
-        let escapedKey = YJson.fromJson(compactTemporalStatsText("{\"p\\u00350\":12.5,\"p99\":98.25}"), codec: TemporalStatsJson)
+        let escapedKey = Json.fromJson(compactTemporalStatsText("{\"p\\u00350\":12.5,\"p99\":98.25}"), codec: TemporalStatsJson)
         @Expect(escapedKey.ratios["p50"], Decimal.parse("12.5"))
         @Expect(escapedKey.ratios["p99"], Decimal.parse("98.25"))
     }
 
     @TestCase
     func temporalStatsOrderedFieldHelpersFallbackForUncachedValues(): Unit {
-        let value = YJson.fromJson("{\"createdAt\":\"\\u0032024-06-20T14:42:33+08:00\"," +
+        let value = Json.fromJson("{\"createdAt\":\"\\u0032024-06-20T14:42:33+08:00\"," +
                 "\"totalEvents\":-42," +
                 "\"averageLatency\":12.50," +
                 "\"checkpoints\":[\"2024-06-20T14:42:33+08:00\",\"2024-06-20T15:12:33+08:00\"]," +
@@ -344,21 +344,21 @@ class CrossPackageGeneratedRegressionTest {
     @TestCase
     func temporalStatsCommonPayloadVariantsCreateFreshContainers(): Unit {
         let p50FirstText = compactTemporalStatsText("{\"p50\":12.5,\"p99\":98.25}")
-        let p50First = YJson.fromJson(p50FirstText, codec: TemporalStatsJson)
+        let p50First = Json.fromJson(p50FirstText, codec: TemporalStatsJson)
         assertTemporalStatsBenchmarkValue(p50First)
 
         p50First.checkpoints.add(DateTime.parse("2024-06-20T16:12:33+08:00", DateTimeFormat.RFC3339))
         p50First.ratios.add("p01", Decimal.parse("0.001"))
-        let p50FirstAgain = YJson.fromJson(p50FirstText, codec: TemporalStatsJson)
+        let p50FirstAgain = Json.fromJson(p50FirstText, codec: TemporalStatsJson)
         assertTemporalStatsBenchmarkValue(p50FirstAgain)
 
-        let p50Bytes = YJson.fromJson(bytes(p50FirstText), codec: TemporalStatsJson)
+        let p50Bytes = Json.fromJson(bytes(p50FirstText), codec: TemporalStatsJson)
         assertTemporalStatsBenchmarkValue(p50Bytes)
 
-        let p99First = YJson.fromJson(compactTemporalStatsText("{\"p99\":98.25,\"p50\":12.5}"), codec: TemporalStatsJson)
+        let p99First = Json.fromJson(compactTemporalStatsText("{\"p99\":98.25,\"p50\":12.5}"), codec: TemporalStatsJson)
         assertTemporalStatsBenchmarkValue(p99First)
 
-        let whitespaceFallback = YJson.fromJson(" " + p50FirstText, codec: TemporalStatsJson)
+        let whitespaceFallback = Json.fromJson(" " + p50FirstText, codec: TemporalStatsJson)
         assertTemporalStatsBenchmarkValue(whitespaceFallback)
     }
 }

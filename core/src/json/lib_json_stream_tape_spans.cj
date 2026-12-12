@@ -1,5 +1,7 @@
 package oros.json
 
+import oros.binary.{getU32LE, putU32LE}
+import oros.bytes.ByteView
 import std.collection.ArrayList
 
 struct JsonTapeSpanSegment {
@@ -18,7 +20,7 @@ class JsonStreamTapeSpanCursor {
     init(bytes: Array<Byte>) {
         this.bytes = bytes
         if (bytes.size <= headerBytes) { throw malformedSpanTape() }
-        let count = Int64(streamTapeUInt32(bytes, 4))
+        let count = Int64(getU32LE(ByteView(bytes), 4))
         if (count == 0 || count > (bytes.size - headerBytes - 1) / spanBytes) {
             throw malformedSpanTape()
         }
@@ -35,7 +37,7 @@ class JsonStreamTapeSpanCursor {
     func currentMark(): Int64 { offset - spanBytes }
 
     func sourceLength(): Int64 {
-        let length = Int64(streamTapeUInt32(bytes, offset - 4))
+        let length = Int64(getU32LE(ByteView(bytes), offset - 4))
         if (length == 0) { throw malformedSpanTape() }
         length
     }
@@ -71,28 +73,18 @@ class JsonStreamTapeSpanCursor {
             payloadOffset += payloadCount
         }
         // First segment is the original object header, not an object member.
-        writeTapeUInt32(output, objectStart + 1, UInt32(segments.size - 1))
+        putU32LE(output, objectStart + 1, UInt32(segments.size - 1))
         output
     }
 
     private func makeTape(spanSize: Int64, payloadSize: Int64): Array<Byte> {
         let output = Array<Byte>(headerBytes + spanSize + payloadSize, repeat: 0)
         output[0] = b'Y'; output[1] = b'J'; output[2] = b'T'; output[3] = b'3'
-        writeTapeUInt32(output, 4, UInt32(spanSize / spanBytes))
+        putU32LE(output, 4, UInt32(spanSize / spanBytes))
         output
     }
 }
 
 private func malformedSpanTape(): JsonException {
     JsonException("Invalid JSON stream tape source span table", code: "codec_contract")
-}
-
-func streamTapeUInt32(bytes: Array<Byte>, start: Int64): UInt32 {
-    var value = 0u32
-    for (shift in 0..4) { value |= UInt32(bytes[start + shift]) << (shift * 8) }
-    value
-}
-
-private func writeTapeUInt32(bytes: Array<Byte>, start: Int64, value: UInt32): Unit {
-    for (shift in 0..4) { bytes[start + shift] = UInt8(UInt64(value >> (shift * 8)) & 0xFFu64) }
 }

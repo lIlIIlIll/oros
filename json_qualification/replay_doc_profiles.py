@@ -9,7 +9,7 @@ import re
 import subprocess
 import sys
 
-from installed_probe import InstalledProbe, invoke, migrate
+from installed_probe import InstalledProbe, invoke, migrate, migrate_json_code
 
 
 NATIVE_DEPENDENCIES = {
@@ -34,7 +34,7 @@ def execute(work):
     built = invoke(project, 'build', ('cjpm', 'build', '-j1'), deadline=45)
     diagnostics = (built.stdout + built.stderr).decode(errors='replace')
     if example['mode'] == 'must-fail':
-        first = source[:source.index(example['code'])].count('\n') + 1
+        first = source[:source.index(migrate_json_code(example['code']))].count('\n') + 1
         last = first + example['code'].count('\n')
         numbers = map(int, re.findall(r'main\.cj:(\d+)(?::\d+)?', diagnostics))
         ok = (built.returncode != 0 and any(first <= line <= last for line in numbers)

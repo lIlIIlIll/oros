@@ -2,6 +2,7 @@
  * Apache-2.0: see third_party/yjson/LICENSE in the source distribution. */
 package oros.json
 
+import oros.io.MemoryStream
 import std.unittest.*
 import std.unittest.testmacro.*
 
@@ -139,11 +140,11 @@ class JsonSerializerComplianceTest {
         for (value in [Float64.NaN, Float64.Inf, -Float64.Inf]) {
             @AssertThrows[JsonException](JsonFloatValue(value).toString())
             @AssertThrows[JsonException](JsonFloatValue(value).toJson())
-            @AssertThrows[JsonException](YJson.toJson(value, codec: JsonCodecs.float64))
-            @AssertThrows[JsonException](YJson.toJsonBytes(value, codec: JsonCodecs.float64))
-            let output = MemoryOutputStream()
+            @AssertThrows[JsonException](Json.toJson(value, codec: JsonCodecs.float64))
+            @AssertThrows[JsonException](Json.toJsonBytes(value, codec: JsonCodecs.float64))
+            let output = MemoryStream()
             @AssertThrows[JsonException](
-                YJson.writeJson(value, output, codec: JsonCodecs.float64))
+                Json.writeJson(value, output, codec: JsonCodecs.float64))
             // 非有限值不允许进入容器写入。
             @AssertThrows[JsonException](JsonArray().add(JsonFloatValue(value)).toJson())
         }

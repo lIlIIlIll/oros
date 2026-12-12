@@ -5,6 +5,7 @@ package oros_json_codec_consumer
 import std.collection.*
 import oros.json.*
 import oros_json_macros.*
+import oros_json_macros.Json as JsonLiteral
 
 private func require(condition: Bool, message: String): Unit {
     if (!condition) { throw Exception(message) }
@@ -68,7 +69,7 @@ class ExternalCat <: ExternalAnimal {
 }
 
 main(): Unit {
-    let literal = @Json({
+    let literal = @JsonLiteral({
         "a": 1,
         "b": "2",
         "nested": [true, null, -3, 1.5],
@@ -85,7 +86,7 @@ main(): Unit {
     require(literal.toJson() == "{\"a\":1,\"b\":\"2\",\"nested\":[true,null,-3,1.5]}",
         "@Json tree serialization was not stable")
     let exponentWithPlus = JsonNode.number("1E+1000")
-    let exact = @Json([18446744073709551616, -9223372036854775809, 0.0100, 1E1000, $(exponentWithPlus)])
+    let exact = @JsonLiteral([18446744073709551616, -9223372036854775809, 0.0100, 1E1000, $(exponentWithPlus)])
     let requiredText = ["18446744073709551616", "-9223372036854775809", "0.0100", "1E1000", "1E+1000"]
     for (i in 0..requiredText.size) {
         require(exact.asArray()[i].asNumberText() == requiredText[i], "@Json preserves exact number ${i}")
@@ -94,18 +95,18 @@ main(): Unit {
     requireJsonError("generated_protocol_mismatch", { => GeneratedSupportV1.requireProtocolVersion(2) })
 
     let dynamicKey = "user"
-    let interpolated = @Json({
+    let interpolated = @JsonLiteral({
         $(dynamicKey): $(ExternalUser(8, "Bob")),
     })
     require(interpolated.asObject().get("user").getOrThrow().asObject()
         .get("name").getOrThrow().asString() == "Bob",
         "@Json interpolation was not converted")
-    let literalFlag = @Json({"enabled": true})
+    let literalFlag = @JsonLiteral({"enabled": true})
     require(literalFlag.asObject().get("enabled").getOrThrow().asBool(),
         "@Json boolean literal was not converted")
 
     let sameKey = "same"
-    let overwritten = @Json({
+    let overwritten = @JsonLiteral({
         $(sameKey): 1,
         $(sameKey): 2,
     })
@@ -113,67 +114,67 @@ main(): Unit {
         "@Json dynamic key did not use LastWins")
 
 
-    let userJson = YJson.toJson(ExternalUser(7, "Alice"))
-    let user = YJson.fromJson<ExternalUser>(userJson)
+    let userJson = Json.toJson(ExternalUser(7, "Alice"))
+    let user = Json.fromJson<ExternalUser>(userJson)
     require(userJson == "{\"id\":7,\"name\":\"Alice\"}", "unexpected user JSON")
     require(user.id == 7 && user.name == "Alice", "user roundtrip failed")
 
     let users = ArrayList<ExternalUser>([ExternalUser(8, "Bob"), ExternalUser(9, "Lin")])
-    let usersJson = YJson.toJson(users)
-    let nested = YJson.fromJson<ArrayList<HashMap<String, ArrayList<ExternalUser>>>>(
+    let usersJson = Json.toJson(users)
+    let nested = Json.fromJson<ArrayList<HashMap<String, ArrayList<ExternalUser>>>>(
         "[{\"team\":${usersJson}}]")
     let nestedUsers = nested[0].get("team")
     require(nestedUsers.isSome(), "recursive generated container key missing")
     require(nestedUsers.getOrThrow()[1].name == "Lin",
         "recursive generated container roundtrip failed")
 
-    let fastUser = YJson.fromJson(userJson, codec: ExternalUserJson)
-    let fastUserBytes = YJson.fromJson(unsafe { userJson.rawData() }, codec: ExternalUserJson)
+    let fastUser = Json.fromJson(userJson, codec: ExternalUserJson)
+    let fastUserBytes = Json.fromJson(unsafe { userJson.rawData() }, codec: ExternalUserJson)
     require(fastUser.id == 7 && fastUser.name == "Alice", "fast string decode failed")
     require(fastUserBytes.id == 7 && fastUserBytes.name == "Alice", "fast bytes decode failed")
     requireJsonError("unknown_field", { =>
-        let _ = YJson.fromJson(
+        let _ = Json.fromJson(
             "{\"id\":7,\"name\":\"Alice\",\"extra\":true}",
             codec: ExternalUserJson,
             options: JsonReadOptions(unknownFieldPolicy: JsonUnknownFieldPolicy.Reject)
         )
     })
 
-    let eventJson = YJson.toJson(ExternalEvent.Renamed("Alice", 8))
-    match (YJson.fromJson<ExternalEvent>(eventJson)) {
+    let eventJson = Json.toJson(ExternalEvent.Renamed("Alice", 8))
+    match (Json.fromJson<ExternalEvent>(eventJson)) {
         case ExternalEvent.Renamed(name, revision) =>
             require(name == "Alice" && revision == 8, "associated enum roundtrip failed")
         case _ => throw Exception("associated enum constructor was not preserved")
     }
 
     let animal: ExternalAnimal = ExternalDog(41, "loud")
-    let animalJson = YJson.toJson(animal)
+    let animalJson = Json.toJson(animal)
     require(animalJson == "{\"kind\":\"dog\",\"id\":41,\"bark\":\"loud\"}", "unexpected polymorphic JSON")
-    match (YJson.fromJson<ExternalAnimal>(animalJson)) {
+    match (Json.fromJson<ExternalAnimal>(animalJson)) {
         case dog: ExternalDog =>
             require(dog.id == 41 && dog.bark == "loud", "base-typed subtype data was not preserved")
         case _ => throw Exception("base-typed runtime subtype was not preserved")
     }
-    match (YJson.fromJson<ExternalAnimal>(animalJson, options: JsonReadOptions(maxDepth: 1))) {
+    match (Json.fromJson<ExternalAnimal>(animalJson, options: JsonReadOptions(maxDepth: 1))) {
         case dog: ExternalDog =>
             require(dog.id == 41 && dog.bark == "loud", "scalar subtype fields consumed container depth")
         case _ => throw Exception("maxDepth=1 polymorphic subtype was not preserved")
     }
 
-    let directDogJson = YJson.toJson(ExternalDog(42, "direct"))
+    let directDogJson = Json.toJson(ExternalDog(42, "direct"))
     require(directDogJson == "{\"id\":42,\"bark\":\"direct\"}",
         "concrete subtype did not include inherited fields")
-    let directDog = YJson.fromJson<ExternalDog>(directDogJson)
+    let directDog = Json.fromJson<ExternalDog>(directDogJson)
     require(directDog.id == 42 && directDog.bark == "direct", "concrete subtype direct API failed")
 
     requireJsonError("missing_discriminator", { =>
-        let _ = YJson.fromJson<ExternalAnimal>("{\"bark\":\"loud\"}")
+        let _ = Json.fromJson<ExternalAnimal>("{\"bark\":\"loud\"}")
     })
     requireJsonError("unknown_discriminator", { =>
-        let _ = YJson.fromJson<ExternalAnimal>("{\"kind\":\"bird\"}")
+        let _ = Json.fromJson<ExternalAnimal>("{\"kind\":\"bird\"}")
     })
     requireJsonError("buffered_value_too_large", { =>
-        let _ = YJson.fromJson<ExternalAnimal>(
+        let _ = Json.fromJson<ExternalAnimal>(
             "{\"kind\":\"dog\",\"bark\":\"too large\"}",
             options: JsonReadOptions(maxBufferedValueBytes: 8)
         )

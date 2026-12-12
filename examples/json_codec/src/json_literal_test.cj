@@ -6,21 +6,22 @@ import std.unittest.*
 import std.unittest.testmacro.*
 import oros.json.*
 import oros_json_macros.*
+import oros_json_macros.Json as JsonLiteral
 
 @Test
 class JsonLiteralConsumerTest {
     @TestCase
     func expressionMacroBuildsMutableJsonNode(): Unit {
         let dynamicKey = "user"
-        let tree = @Json({
+        let tree = @JsonLiteral({
             $(dynamicKey): "Ada",
             "items": [1, true],
         })
 
-        @Expect(YJson.toJson(tree), "{\"user\":\"Ada\",\"items\":[1,true]}")
+        @Expect(Json.toJson(tree), "{\"user\":\"Ada\",\"items\":[1,true]}")
 
         tree.asObject().put("active", JsonNode.boolean(true))
         @Expect(tree.asObject().get("active").getOrThrow().asBool(), true)
-        @Expect(YJson.toJson(tree), "{\"user\":\"Ada\",\"items\":[1,true],\"active\":true}")
+        @Expect(Json.toJson(tree), "{\"user\":\"Ada\",\"items\":[1,true],\"active\":true}")
     }
 }

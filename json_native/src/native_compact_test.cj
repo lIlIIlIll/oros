@@ -111,7 +111,7 @@ class NativeCompactDocumentTest {
         text += ",\"prefix_0\":9999}"
         let bytes = nativeCompactBytes(text)
         let lastWins = JsonReadOptions(duplicateKeyPolicy: JsonDuplicateKeyPolicy.LastWins)
-        let portable = YJson.parseDocument(bytes, config: lastWins)
+        let portable = Json.parseDocument(bytes, config: lastWins)
         try (native = NativeCompactJsonDocument.parse(bytes, config: lastWins)) {
             @Expect(native.root().size(), portable.root().size())
             @Expect(native.root().member("prefix_0").getOrThrow().asInt64(), 9999)

@@ -31,7 +31,7 @@ P1 为首期主线，P2 为工具开发链及纯库支撑，P3 为网络和应�
 | [oros.process](process.md) | 子进程、标准流、管线、捕获限额、退出结果和取消 | oros.path、oros.env、oros.bytes、oros.io、oros.time、oros.concurrent | P2 |
 | oros.encoding | hex／base64／URL 编码，内存和流式转换 | oros.bytes、oros.io | P2 |
 | oros.serialization | 格式无关的精确值、类型映射、字段策略和编码／解码协议 | oros.bytes、oros.io | P2 |
-| oros.json | 共享 Pure JSON 文法、类型化 codec、DOM、位置、限额和流式接入 | oros.serialization、oros.io（以及所用纯文本基础包） | P2 |
+| oros.json | 共享 Pure JSON 文法、类型化 codec、DOM、位置、限额和流式接入 | oros.serialization、oros.io、oros.bytes、oros.binary | P2 |
 | oros.cli | 子命令、类型化参数、帮助、错误和补全；参数输入可显式提供 | oros.text、oros.text.fmt、oros.text.parse | P2 |
 | oros.term | 终端样式、显示宽度、提示和进度；由应用选择启用 | oros.text、oros.text.fmt、oros.io | P2，可选 |
 | oros.net | 地址、DNS、TCP／UDP、连接策略、socket 选项；UDP 保留报文边界 | oros.io、oros.time、oros.concurrent | P3 |
@@ -91,7 +91,7 @@ P1 为首期主线，P2 为工具开发链及纯库支撑，P3 为网络和应�
 
 运行时主包不反向依赖宏包；定义宏的包不消费自身宏。普通派生宏可用不代表 stdx.effect 的编译器机制可由纯库替代。
 
-`oros_json_algorithms` 依赖 `oros.json`，在公开视图上提供 Schema、Path、Pointer、Patch 与 Merge Patch。`oros_json_backends` 定义高级后端契约，原生原语、显式加速安装、Custom Native、yyjson 和依赖 `libidn2` 的扩展格式为各自制品。任何选项都不由导入 `oros.json` 自动启用；它们不链接进 `oros_linux` 的文件／流引擎，也不把上游 yjson 包作为运行时依赖。具体支持由 Y05–Y08 独立验收。
+`oros_json_algorithms` 依赖 `oros.json`，在公开视图上提供 Schema、Path、Pointer、Patch 与 Merge Patch；Path 和 Pointer 的整数通过 `oros.text.parse` 读取。`oros_json_backends` 定义高级后端契约，原生原语、显式加速安装、Custom Native、yyjson 和依赖 `libidn2` 的扩展格式为各自制品。任何选项都不由导入 `oros.json` 自动启用；它们不链接进 `oros_linux` 的文件／流引擎，也不把上游 yjson 包作为运行时依赖。具体支持由 Y05–Y08 独立验收。
 
 ### 2.1 纯值操作的依赖成本
 

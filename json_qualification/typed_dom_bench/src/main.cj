@@ -1,6 +1,6 @@
 package oros_json_typed_dom_bench
 
-import oros.json.{JsonCodecs, JsonNode, YJson}
+import oros.json.{JsonCodecs, JsonNode, Json}
 import std.convert.Parsable
 import std.env.getCommandLine
 import std.fs.{File, OpenMode}
@@ -14,7 +14,7 @@ private func wrap(hash: UInt64, number: Int64): UInt64 {
 
 private func typed(text: String): UInt64 {
     var hash: UInt64 = 14695981039346656037
-    for (item in YJson.fromJson(text, codec: JsonCodecs.array(JsonCodecs.int64))) { hash = wrap(hash, item) }
+    for (item in Json.fromJson(text, codec: JsonCodecs.array(JsonCodecs.int64))) { hash = wrap(hash, item) }
     hash
 }
 
@@ -33,15 +33,15 @@ main(): Unit {
     try (file = File(args[2], OpenMode.Read)) { bytes = readToEnd(file) }
     let text = String.fromUtf8(bytes)
     let codec = JsonCodecs.array(JsonCodecs.int64)
-    let value = YJson.fromJson(text, codec: codec)
+    let value = Json.fromJson(text, codec: codec)
     let tree = JsonNode.parse(text)
     let input = typed(text)
-    if (YJson.toJson(value, codec: codec) != text || tree.toJson() != text || dom(text) != input) {
+    if (Json.toJson(value, codec: codec) != text || tree.toJson() != text || dom(text) != input) {
         throw IllegalStateException("baseline and candidate must perform equivalent verified work")
     }
     let operation: () -> UInt64 = match (args[1]) {
         case "typed-parse" => { => typed(text) }
-        case "typed-render" => { => UInt64(YJson.toJson(value, codec: codec).size) }
+        case "typed-render" => { => UInt64(Json.toJson(value, codec: codec).size) }
         case "dom-parse" => { => dom(text) }
         case "dom-render" => { => UInt64(tree.toJson().size) }
         case _ => throw IllegalArgumentException("unknown typed/DOM benchmark mode")

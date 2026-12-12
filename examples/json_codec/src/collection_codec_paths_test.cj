@@ -78,28 +78,28 @@ class CollectionCodecPathsTest {
         let array = JsonCodecs.array(ordinal)
         let list = JsonCodecs.arrayList(ordinal)
         let map = JsonCodecs.stringMap(ordinal)
-        @Expect(YJson.toJson(Some(6), codec: option), "7")
-        @Expect(YJson.fromJson("7", codec: option).getOrThrow(), 6)
-        @Expect(YJson.toJson([3, 6], codec: array), "[4,7]")
-        @Expect(YJson.fromJson("[4,7]", codec: array)[1], 6)
-        @Expect(String.fromUtf8(YJson.toJsonBytes(ArrayList<Int64>([3, 6]), codec: list)), "[4,7]")
-        @Expect(YJson.fromJson("[4,7]", codec: list)[0], 3)
+        @Expect(Json.toJson(Some(6), codec: option), "7")
+        @Expect(Json.fromJson("7", codec: option).getOrThrow(), 6)
+        @Expect(Json.toJson([3, 6], codec: array), "[4,7]")
+        @Expect(Json.fromJson("[4,7]", codec: array)[1], 6)
+        @Expect(String.fromUtf8(Json.toJsonBytes(ArrayList<Int64>([3, 6]), codec: list)), "[4,7]")
+        @Expect(Json.fromJson("[4,7]", codec: list)[0], 3)
         let values = HashMap<String, Int64>()
         values["code"] = 6
-        @Expect(YJson.toJson(values, codec: map), "{\"code\":7}")
-        @Expect(YJson.fromJson("{\"code\":7}", codec: map)["code"], 6)
+        @Expect(Json.toJson(values, codec: map), "{\"code\":7}")
+        @Expect(Json.fromJson("{\"code\":7}", codec: map)["code"], 6)
 
         let pretty = JsonWriteOptions.pretty(indent: "  ")
-        @Expect(YJson.toJson(Some(6), codec: option, options: pretty), "7")
-        @Expect(YJson.toJson([3, 6], codec: array, options: pretty), "[\n  4,\n  7\n]")
-        @Expect(YJson.toJson(ArrayList<Int64>([3, 6]), codec: list, options: pretty), "[\n  4,\n  7\n]")
-        @Expect(YJson.toJson(values, codec: map, options: pretty), "{\n  \"code\": 7\n}")
-        @Expect(YJson.toJson(Array<Int64>(), codec: array, options: pretty), "[]")
-        @Expect(YJson.toJson(ArrayList<Int64>(), codec: list, options: pretty), "[]")
-        @Expect(YJson.toJson(HashMap<String, Int64>(), codec: map, options: pretty), "{}")
-        @Expect(YJson.toJson(Array<Int64>(), codec: array), "[]")
-        @Expect(YJson.toJson(ArrayList<Int64>(), codec: list), "[]")
-        @Expect(YJson.toJson(HashMap<String, Int64>(), codec: map), "{}")
+        @Expect(Json.toJson(Some(6), codec: option, options: pretty), "7")
+        @Expect(Json.toJson([3, 6], codec: array, options: pretty), "[\n  4,\n  7\n]")
+        @Expect(Json.toJson(ArrayList<Int64>([3, 6]), codec: list, options: pretty), "[\n  4,\n  7\n]")
+        @Expect(Json.toJson(values, codec: map, options: pretty), "{\n  \"code\": 7\n}")
+        @Expect(Json.toJson(Array<Int64>(), codec: array, options: pretty), "[]")
+        @Expect(Json.toJson(ArrayList<Int64>(), codec: list, options: pretty), "[]")
+        @Expect(Json.toJson(HashMap<String, Int64>(), codec: map, options: pretty), "{}")
+        @Expect(Json.toJson(Array<Int64>(), codec: array), "[]")
+        @Expect(Json.toJson(ArrayList<Int64>(), codec: list), "[]")
+        @Expect(Json.toJson(HashMap<String, Int64>(), codec: map), "{}")
     }
 
     @TestCase
@@ -111,10 +111,10 @@ class CollectionCodecPathsTest {
         let values = HashMap<String, ArrayList<Option<Int64>>>()
         @Assert(stable.supportsStableCompactWrite())
         values["batch"] = ArrayList<Option<Int64>>([Some(4), None<Int64>])
-        @Expect(YJson.toJson(values, codec: map), "{\"batch\":[5,null]}")
+        @Expect(Json.toJson(values, codec: map), "{\"batch\":[5,null]}")
         values["batch"] = ArrayList<Option<Int64>>([Some(9)])
-        @Expect(YJson.toJson(values, codec: map), "{\"batch\":[10]}")
-        @Expect(YJson.fromJson("{\"batch\":[10]}", codec: map)["batch"][0].getOrThrow(), 9)
+        @Expect(Json.toJson(values, codec: map), "{\"batch\":[10]}")
+        @Expect(Json.fromJson("{\"batch\":[10]}", codec: map)["batch"][0].getOrThrow(), 9)
     }
 
     @TestCase
@@ -124,9 +124,9 @@ class CollectionCodecPathsTest {
         let values = HashMap<String, Int64>()
         values["batch"] = -7
         @Assert(!stable.supportsStableCompactWrite())
-        let output = YJson.toJson(values, codec: codec)
+        let output = Json.toJson(values, codec: codec)
         @Expect(output, "{\"batch\":-7}")
-        @Expect(YJson.fromJson(output, codec: codec)["batch"], -7)
+        @Expect(Json.fromJson(output, codec: codec)["batch"], -7)
     }
 
     @TestCase
@@ -136,7 +136,7 @@ class CollectionCodecPathsTest {
         writeJsonDirectWith(codec, ArrayList<Int64>([8, 2]), writer)
         let output = writer.finishString()
         @Assert(output, "[9,3]")
-        let decoded = YJson.fromJson(output, codec: codec)
+        let decoded = Json.fromJson(output, codec: codec)
         @Expect(decoded[0], 8)
         @Expect(decoded[1], 2)
     }
@@ -171,19 +171,19 @@ class CollectionCodecPathsTest {
         let array = JsonCodecs.array(ordinal)
         let list = JsonCodecs.arrayList(ordinal)
         let map = JsonCodecs.stringMap(ordinal)
-        let optionError = @AssertThrows[JsonException](YJson.fromJson("false", codec: option))
-        let arrayError = @AssertThrows[JsonException](YJson.fromJson("[4,false]", codec: array))
-        let listError = @AssertThrows[JsonException](YJson.fromJson("[4,false]", codec: list))
-        let mapError = @AssertThrows[JsonException](YJson.fromJson("{\"code\":false}", codec: map))
+        let optionError = @AssertThrows[JsonException](Json.fromJson("false", codec: option))
+        let arrayError = @AssertThrows[JsonException](Json.fromJson("[4,false]", codec: array))
+        let listError = @AssertThrows[JsonException](Json.fromJson("[4,false]", codec: list))
+        let mapError = @AssertThrows[JsonException](Json.fromJson("{\"code\":false}", codec: map))
         for (error in [optionError, arrayError, listError, mapError]) {
             @Expect(error.code, "parse_error")
         }
         let options = JsonReadOptions(maxDepth: 257)
         let duplicate = "{\"a/~\":4,\"a\\u002f~\":7}"
-        let semanticError = @AssertThrows[JsonException](YJson.fromJson(duplicate, codec: map, options: options))
+        let semanticError = @AssertThrows[JsonException](Json.fromJson(duplicate, codec: map, options: options))
         @Expect(semanticError.code, "duplicate_key")
         let lastWins = JsonReadOptions(duplicateKeyPolicy: JsonDuplicateKeyPolicy.LastWins)
-        @Expect(YJson.fromJson(duplicate, codec: map, options: lastWins)["a/~"], 6)
+        @Expect(Json.fromJson(duplicate, codec: map, options: lastWins)["a/~"], 6)
     }
 
     @TestCase
@@ -198,8 +198,8 @@ class CollectionCodecPathsTest {
         text.append("]")
         let item = JsonCodecs.option(CompactOrdinalCodec())
         let input = text.toString()
-        let array = YJson.fromJson(input, codec: JsonCodecs.array(item))
-        let list = YJson.fromJson(input, codec: JsonCodecs.arrayList(item))
+        let array = Json.fromJson(input, codec: JsonCodecs.array(item))
+        let list = Json.fromJson(input, codec: JsonCodecs.arrayList(item))
         @Assert(array.size, 256)
         @Assert(list.size, 256)
         for (i in 0..256) {
@@ -227,15 +227,15 @@ class CollectionCodecPathsTest {
     @TestCase
     func directNestedMapRejectsDuplicateObjectAfterDecodingValue(): Unit {
         let codec = JsonCodecs.stringMap(JsonCodecs.stringMap(JsonCodecs.bool))
-        let valid = YJson.fromJson("{\"x\":{}}", codec: codec)
+        let valid = Json.fromJson("{\"x\":{}}", codec: codec)
         @Assert(valid.size, 1)
         @Expect(valid["x"].isEmpty())
         let duplicate = "{\"x\":{\"enabled\":true},\"\\u0078\":{\"enabled\":false}}"
-        let error = @AssertThrows[JsonException](YJson.fromJson(duplicate, codec: codec))
+        let error = @AssertThrows[JsonException](Json.fromJson(duplicate, codec: codec))
         @Expect(error.code, "duplicate_key")
         @Expect(error.path, "/x")
         let malformed = "{\"x\":{\"enabled\":true},\"\\u0078\":{\"enabled\":0}}"
-        let badValue = @AssertThrows[JsonException](YJson.fromJson(malformed, codec: codec))
+        let badValue = @AssertThrows[JsonException](Json.fromJson(malformed, codec: codec))
         @Expect(badValue.code, "parse_error")
     }
 
@@ -250,11 +250,11 @@ class CollectionCodecPathsTest {
         let badMap = HashMap<String, Int64>()
         badMap["code"] = Int64.Max
         let optionError = @AssertThrows[JsonException](option.write(Some(-1), BackendTapeWriterV1()))
-        let arrayError = @AssertThrows[JsonException](YJson.toJson([4, -1], codec: array, options: pretty))
+        let arrayError = @AssertThrows[JsonException](Json.toJson([4, -1], codec: array, options: pretty))
         let listError = @AssertThrows[JsonException](
-            YJson.toJson(ArrayList<Int64>([4, -1]), codec: list, options: pretty))
-        let mapError = @AssertThrows[JsonException](YJson.toJson(badMap, codec: map, options: pretty))
-        let compactError = @AssertThrows[JsonException](YJson.toJson(badMap, codec: map))
+            Json.toJson(ArrayList<Int64>([4, -1]), codec: list, options: pretty))
+        let mapError = @AssertThrows[JsonException](Json.toJson(badMap, codec: map, options: pretty))
+        let compactError = @AssertThrows[JsonException](Json.toJson(badMap, codec: map))
         for (error in [optionError, arrayError, listError, mapError, compactError]) {
             @Expect(error.code, "ordinal_range")
         }
@@ -291,11 +291,11 @@ class CollectionCodecPathsTest {
         intReader.endArray()
         let intMap = JsonCodecs.stringMap(JsonCodecs.int64)
         let duplicate = "{\"a/~\":4,\"a\\u002f~\":7}"
-        let err = @AssertThrows[JsonException](YJson.fromJson(duplicate, codec: intMap))
+        let err = @AssertThrows[JsonException](Json.fromJson(duplicate, codec: intMap))
         @Expect(err.code, "duplicate_key")
         @Expect(err.path, "/a~1~0")
         let last = JsonReadOptions(duplicateKeyPolicy: JsonDuplicateKeyPolicy.LastWins)
-        @Expect(YJson.fromJson(duplicate, codec: intMap, options: last)["a/~"], 7)
+        @Expect(Json.fromJson(duplicate, codec: intMap, options: last)["a/~"], 7)
     }
 
     @TestCase

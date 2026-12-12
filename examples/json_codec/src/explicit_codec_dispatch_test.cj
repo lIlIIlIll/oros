@@ -43,10 +43,10 @@ private class ShiftedDispatchCodec <: GeneratedCompactCursorWriteCodecV1<Explici
 func explicitCompactCodecChangesTheRepresentation(): Unit {
     let codec: GeneratedCompactCursorWriteCodecV1<ExplicitDispatchValue> = ShiftedDispatchCodec()
     let text = "{\"value\":7}"
-    @Expect(YJson.fromJson(text, codec: codec).value, 8)
-    @Expect(YJson.fromJson(text, codec: codec, options: JsonReadOptions(maxDepth: 32)).value, 8)
-    @Expect(YJson.toJson(ExplicitDispatchValue(8), codec: codec), text)
+    @Expect(Json.fromJson(text, codec: codec).value, 8)
+    @Expect(Json.fromJson(text, codec: codec, options: JsonReadOptions(maxDepth: 32)).value, 8)
+    @Expect(Json.toJson(ExplicitDispatchValue(8), codec: codec), text)
     let semantic: JsonCodec<ExplicitDispatchValue> = codec
-    @Expect(YJson.fromJson<ExplicitDispatchValue>(text, codec: semantic).value, 8)
-    @Expect(YJson.toJson<ExplicitDispatchValue>(ExplicitDispatchValue(8), codec: semantic), text)
+    @Expect(Json.fromJson<ExplicitDispatchValue>(text, codec: semantic).value, 8)
+    @Expect(Json.toJson<ExplicitDispatchValue>(ExplicitDispatchValue(8), codec: semantic), text)
 }

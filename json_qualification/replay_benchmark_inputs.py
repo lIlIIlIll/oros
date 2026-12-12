@@ -30,25 +30,23 @@ LIFECYCLE_SUPPORT = ('bench_fixtures.cj', 'bench_fixed_work.cj', 'bench_pure_dir
 IO_BRIDGES = '''package qualification_benchmarks
 
 import oros.bytes.ByteView
-import oros.json.{YJsonByteArrayInputStream, YJsonMemoryOutputStream}
-import oros.io.{Reader, Writer}
+import oros.io.{BytesReader, MemoryStream, Reader, Writer}
 import std.io.{InputStream, OutputStream}
 
 // Only the independent stdx comparator receives std.io endpoints.
 class StdxProbeInput <: InputStream {
     let input: Reader
     init(input: Reader) { this.input = input }
-    init(text: String) { input = YJsonByteArrayInputStream(text) }
-    init(bytes: Array<Byte>) { input = YJsonByteArrayInputStream(bytes) }
+    init(text: String) { input = BytesReader(ByteView(text)) }
+    init(bytes: Array<Byte>) { input = BytesReader(ByteView(bytes)) }
     public func read(buffer: Array<Byte>): Int64 { input.read(buffer) }
 }
 
 class StdxProbeOutput <: OutputStream {
-    let output = YJsonMemoryOutputStream()
+    let output = MemoryStream()
     public func write(bytes: Array<Byte>): Unit { let _ = output.write(ByteView(bytes)) }
     public func flush(): Unit { output.flush() }
-    func toByteArray(): Array<Byte> { output.toByteArray() }
-    func toUtf8String(): String { output.toUtf8String() }
+    func toArray(): Array<Byte> { output.toArray() }
 }
 
 class StdxBorrowedOutput <: OutputStream {
@@ -66,8 +64,9 @@ class StdxBorrowedOutput <: OutputStream {
 
 def migrate_io(filename, text):
     if filename in ('bench_stdx_compare.cj', 'bench_json_comprehensive.cj'):
-        text = re.sub(r'(decodeStdxFromStream<[^\n]+?\()YJsonByteArrayInputStream\(', r'\1StdxProbeInput(', text)
-        text = re.sub(r'let out = YJsonMemoryOutputStream\(\)(\n\s*encodeStdxToStream)', r'let out = StdxProbeOutput()\1', text)
+        text = re.sub(r'(decodeStdxFromStream<[^\n]+?\()BytesReader\(ByteView\(([^()]+)\)\)',
+                      r'\1StdxProbeInput(\2)', text)
+        text = re.sub(r'let out = MemoryStream\(\)(\n\s*encodeStdxToStream)', r'let out = StdxProbeOutput()\1', text)
     if filename != 'bench_stream_protocol.cj':
         return text
     text = text.replace('import oros.json.*', 'import oros.json.*\nimport oros.bytes.ByteView\nimport oros.io.{Reader, Writer}')
@@ -171,7 +170,7 @@ import std.fs.File
 main(): Unit {
     let destination = getCommandLine()[1]
     for ((label, count) in [("records-64k", 1024i64), ("records-1m", 16384i64)]) {
-        let text = YJson.toJson(sampleLargeProfileRecords(count: count))
+        let text = Json.toJson(sampleLargeProfileRecords(count: count))
         File.writeTo(destination + "/" + label + ".json", unsafe { text.rawData() })
     }
 }

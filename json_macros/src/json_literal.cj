@@ -335,7 +335,7 @@ private class JsonLiteralParser {
         if (depth != 0) { fail("unterminated $() interpolation") }
         let expression = expressionTokens.toString().trimAscii()
         if (expression.isEmpty()) { fail("$() interpolation cannot be empty") }
-        let name = "__yjson_literal_binding_${bindingIndex}"
+        let name = "__json_literal_binding_${bindingIndex}"
         bindingIndex++
         let binding = JsonLiteralBinding(name, expression, keyBinding)
         bindings.add(binding)
@@ -353,7 +353,7 @@ private class JsonLiteralRenderer {
     private var localIndex: Int64 = 0
 
     private func localName(prefix: String): String {
-        let result = "__yjson_literal_${prefix}_${localIndex}"
+        let result = "__json_literal_${prefix}_${localIndex}"
         localIndex++
         result
     }
@@ -381,7 +381,7 @@ private class JsonLiteralRenderer {
     private func renderObjectSlots(node: JsonLiteralNode, builder: StringBuilder, level: Int64): String {
         if (!objectNeedsSlots(node)) { return "" }
         let slots = localName("slots")
-        jsonLiteralAppendLine(builder, level, "let ${slots} = YJsonHashMap<String, Int64>()")
+        jsonLiteralAppendLine(builder, level, "let ${slots} = JsonHashMap<String, Int64>()")
         for (index in 0..node.fields.size) {
             jsonLiteralAppendLine(builder, level,
                 "${slots}[${node.fields[index].keyExpression}] = ${index}")
@@ -466,9 +466,10 @@ private func parseJsonLiteral(input: Tokens): JsonLiteralDocument {
  * @throws Exception 静态 JSON 语法、数字、键或插值语法无效时，在宏展开阶段抛出。
  * @example 对象和运行时插值 {run}
  * 完整前置模型和运行命令见 `tests/doc_examples/README.md`。
+ * 如同时导入 `oros.json.Json`，用 `import oros_json_macros.Json as JsonLiteral` 区分宏和类型。
  * ```cangjie
  * let key = "score"
- * let value = @Json({"name": "Ada", $(key): $(7), "flags": [true, null]})
+ * let value = @JsonLiteral({"name": "Ada", $(key): $(7), "flags": [true, null]})
  * if (value.toJson() != "{\"name\":\"Ada\",\"score\":7,\"flags\":[true,null]}") {
  *     throw Exception("JSON literal result mismatch")
  * }

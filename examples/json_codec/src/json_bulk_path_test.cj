@@ -2,6 +2,8 @@
  * Apache-2.0: see third_party/yjson/LICENSE in the source distribution. */
 package oros_json_codec_consumer
 
+import oros.io.{BytesReader, MemoryStream}
+import oros.bytes.ByteView
 import oros.json.*
 
 import oros_json_macros.*
@@ -160,22 +162,22 @@ class GeneratedBulkPathRegressionTest {
         let listFloat64 = ArrayList<Float64>(); listFloat64.add(1.5); value.mapListFloat64.add("items", listFloat64)
         let listString = ArrayList<String>(); listString.add("value"); value.mapListString.add("items", listString)
 
-        let text = YJson.toJson(value, codec: PrimitiveContainerBulkMatrixJson)
-        let decoded = YJson.fromJson(text, codec: PrimitiveContainerBulkMatrixJson)
-        @Expect(YJson.toJson(decoded, codec: PrimitiveContainerBulkMatrixJson), text)
+        let text = Json.toJson(value, codec: PrimitiveContainerBulkMatrixJson)
+        let decoded = Json.fromJson(text, codec: PrimitiveContainerBulkMatrixJson)
+        @Expect(Json.toJson(decoded, codec: PrimitiveContainerBulkMatrixJson), text)
 
-        let bytes = YJson.toJsonBytes(value, codec: PrimitiveContainerBulkMatrixJson)
+        let bytes = Json.toJsonBytes(value, codec: PrimitiveContainerBulkMatrixJson)
         @Expect(String.fromUtf8(bytes), text)
-        let decodedBytes = YJson.fromJson(bytes, codec: PrimitiveContainerBulkMatrixJson)
-        @Expect(YJson.toJson(decodedBytes, codec: PrimitiveContainerBulkMatrixJson), text)
+        let decodedBytes = Json.fromJson(bytes, codec: PrimitiveContainerBulkMatrixJson)
+        @Expect(Json.toJson(decodedBytes, codec: PrimitiveContainerBulkMatrixJson), text)
 
-        let input = YJsonByteArrayInputStream(bytes)
-        let decodedStream = YJson.fromJson(input, codec: PrimitiveContainerBulkMatrixJson)
-        @Expect(YJson.toJson(decodedStream, codec: PrimitiveContainerBulkMatrixJson), text)
+        let input = BytesReader(ByteView(bytes))
+        let decodedStream = Json.fromJson(input, codec: PrimitiveContainerBulkMatrixJson)
+        @Expect(Json.toJson(decodedStream, codec: PrimitiveContainerBulkMatrixJson), text)
 
-        let output = YJsonMemoryOutputStream()
-        YJson.writeJson(value, output, codec: PrimitiveContainerBulkMatrixJson)
-        @Expect(output.toUtf8String(), text)
+        let output = MemoryStream()
+        Json.writeJson(value, output, codec: PrimitiveContainerBulkMatrixJson)
+        @Expect(String.fromUtf8(output.toArray()), text)
     }
 }
 
@@ -194,7 +196,7 @@ class GeneratedMapInputRegressionTest {
             "  \"ints\" : { \"escaped\\\"key\" : -7, \"line\\nkey\" : 2 },\n" +
             "  \"arrays\" : { \"a\\u0062\" : [ 1 , 2 ], \"empty\" : [ ] }\n" +
             "}"
-        let decoded = YJson.fromJson(text, codec: GeneratedMapInputMatrixJson)
+        let decoded = Json.fromJson(text, codec: GeneratedMapInputMatrixJson)
         @Expect(decoded.ints["escaped\"key"], -7)
         @Expect(decoded.ints["line\nkey"], 2)
         @Expect(decoded.arrays["ab"][1], 2)
@@ -315,22 +317,22 @@ class ExtendedGeneratedCursorPathTest {
     @TestCase
     func allRemainingLeafAndRecursiveShapesRoundTripAcrossEntrypoints(): Unit {
         let value = sample()
-        let text = YJson.toJson(value)
-        assertValue(YJson.fromJson<ExtendedCursorContainerMatrix>(text))
+        let text = Json.toJson(value)
+        assertValue(Json.fromJson<ExtendedCursorContainerMatrix>(text))
 
-        let bytes = YJson.toJsonBytes(value)
+        let bytes = Json.toJsonBytes(value)
         @Expect(String.fromUtf8(bytes), text)
-        assertValue(YJson.fromJson<ExtendedCursorContainerMatrix>(bytes))
+        assertValue(Json.fromJson<ExtendedCursorContainerMatrix>(bytes))
 
-        let input = YJsonByteArrayInputStream(bytes)
-        assertValue(YJson.fromJson<ExtendedCursorContainerMatrix>(input))
+        let input = BytesReader(ByteView(bytes))
+        assertValue(Json.fromJson<ExtendedCursorContainerMatrix>(input))
 
-        let output = YJsonMemoryOutputStream()
-        YJson.writeJson(value, output)
-        @Expect(output.toUtf8String(), text)
+        let output = MemoryStream()
+        Json.writeJson(value, output)
+        @Expect(String.fromUtf8(output.toArray()), text)
 
-        let pretty = YJson.toJson(value, options: JsonWriteOptions.pretty())
-        assertValue(YJson.fromJson<ExtendedCursorContainerMatrix>(pretty))
+        let pretty = Json.toJson(value, options: JsonWriteOptions.pretty())
+        assertValue(Json.fromJson<ExtendedCursorContainerMatrix>(pretty))
     }
 
     @TestCase

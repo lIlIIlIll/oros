@@ -8,7 +8,7 @@ import std.unittest.*
 import std.unittest.testmacro.*
 
 @Test
-class YJsonPathTest {
+class JsonPathTest {
     private let store = JsonNode.parse("""
     {"store":{"book":[{"title":"A","price":8},{"title":"B","price":12}],"bicycle":{"price":19}},"odd key":1}
     """)
@@ -98,7 +98,7 @@ class YJsonPathTest {
 
     @TestCase
     func unicodeFilterSubqueriesKeepQuotedNamesAndWhitespace(): Unit {
-        let root = YJson.parseDocument("""
+        let root = Json.parseDocument("""
         [{"é 中":"值 🌿","id":7},{"é中":"值 🌿","id":8},{"é 中":"值🌿","id":9}]
         """)
         for (expression in ["$[?@ [ 'é 中' ] == '值 🌿'].id", "$[?@ [ \"é 中\" ] == \"值 🌿\"].id"]) {
@@ -126,7 +126,7 @@ class YJsonPathTest {
         let matches = path.collect(JsonNode.parse(text), limits: limits)
         @Assert(matches.size, 1)
         @Expect(matches[0].normalizedPath, "$['groups'][0]")
-        let values = path.collectValues(YJson.parseDocument(text), limits: limits)
+        let values = path.collectValues(Json.parseDocument(text), limits: limits)
         @Assert(values.size, 1)
         @Expect(values[0].member("limit").getOrThrow().asInt64(), 100)
     }

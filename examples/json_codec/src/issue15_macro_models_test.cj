@@ -2,6 +2,7 @@
  * Apache-2.0: see third_party/yjson/LICENSE in the source distribution. */
 package oros_json_codec_consumer
 
+import oros.io.MemoryStream
 import std.collection.*
 import std.sync.AtomicBool
 import std.unittest.*
@@ -49,15 +50,15 @@ class Issue15GenericTagged<T> <: ToString {
 class Issue15MacroInterfaceOnlyModelTest {
     @TestCase
     func interfaceOnlyModelRoundTripsThroughEveryEntry(): Unit {
-        let text = YJson.toJson(Issue15SplitTagged(7))
+        let text = Json.toJson(Issue15SplitTagged(7))
         @Expect(text, "{\"id\":7}")
-        @Expect(YJson.fromJson<Issue15SplitTagged>(text).id, 7)
+        @Expect(Json.fromJson<Issue15SplitTagged>(text).id, 7)
         let erased: JsonCodec<Issue15SplitTagged> = Issue15SplitTaggedJson
-        @Expect(YJson.fromJson(text, codec: Issue15SplitTaggedJson).id, 7)
-        @Expect(YJson.fromJson(text, codec: erased).id, 7)
-        @Expect(YJson.fromJson(unsafe { text.rawData() },
+        @Expect(Json.fromJson(text, codec: Issue15SplitTaggedJson).id, 7)
+        @Expect(Json.fromJson(text, codec: erased).id, 7)
+        @Expect(Json.fromJson(unsafe { text.rawData() },
             codec: Issue15SplitTaggedJson).id, 7)
-        @Expect(YJson.toJson(Issue15SplitTagged(7),
+        @Expect(Json.toJson(Issue15SplitTagged(7),
             codec: Issue15SplitTaggedJson), "{\"id\":7}")
     }
 }
@@ -67,11 +68,11 @@ class Issue15MacroSelfReferenceTest {
     @TestCase
     func optionalSelfReferenceUsesTheTypedProtocol(): Unit {
         let text = "{\"child\":{\"child\":null,\"value\":2},\"value\":1}"
-        let value = YJson.fromJson<Issue15SplitSelfReferential>(text)
+        let value = Json.fromJson<Issue15SplitSelfReferential>(text)
         @Expect(value.value, 1)
         @Expect(value.child.getOrThrow().value, 2)
         @Expect(value.child.getOrThrow().child.isNone())
-        @Expect(YJson.toJson(value), text)
+        @Expect(Json.toJson(value), text)
     }
 
     @TestCase
@@ -79,11 +80,11 @@ class Issue15MacroSelfReferenceTest {
         let cycle = Issue15SplitSelfReferential()
         cycle.child = Some(cycle)
         let error = @AssertThrows[JsonException](
-            YJson.toJson(cycle, options: JsonWriteOptions(maxDepth: 3)))
+            Json.toJson(cycle, options: JsonWriteOptions(maxDepth: 3)))
         @Expect(error.code, "max_depth")
         let value = Issue15SplitSelfReferential()
         value.value = 7
-        @Expect(YJson.toJson(value), "{\"child\":null,\"value\":7}")
+        @Expect(Json.toJson(value), "{\"child\":null,\"value\":7}")
     }
 }
 
@@ -152,14 +153,14 @@ class Issue15DynamicCompactCapabilityTest {
             for (enabled in [true, false, true]) {
                 issue15DynamicCompactCodec.setEnabled(enabled)
                 @Expect(compact.supportsCompactCursorWrite(), enabled)
-                @Expect(YJson.toJson(value), expected)
-                @Expect(YJson.toJson(value, codec: Issue15DynamicCompactEnvelopeJson), expected)
-                @Expect(YJson.toJson(value, codec: erased), expected)
-                @Expect(String.fromUtf8(YJson.toJsonBytes(value)), expected)
-                let output = YJsonMemoryOutputStream()
-                YJson.writeJson(value, output)
-                @Expect(output.toUtf8String(), expected)
-                let decoded = YJson.fromJson<Issue15DynamicCompactEnvelope>(expected)
+                @Expect(Json.toJson(value), expected)
+                @Expect(Json.toJson(value, codec: Issue15DynamicCompactEnvelopeJson), expected)
+                @Expect(Json.toJson(value, codec: erased), expected)
+                @Expect(String.fromUtf8(Json.toJsonBytes(value)), expected)
+                let output = MemoryStream()
+                Json.writeJson(value, output)
+                @Expect(String.fromUtf8(output.toArray()), expected)
+                let decoded = Json.fromJson<Issue15DynamicCompactEnvelope>(expected)
                 @Expect(decoded.items["group"][0].getOrThrow().value, 7)
                 @Expect(decoded.items["group"][1].isNone())
                 @Expect(decoded.others[0].value, 9)

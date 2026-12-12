@@ -2,6 +2,7 @@
  * Apache-2.0: see third_party/yjson/LICENSE in the source distribution. */
 package oros.json
 
+import oros.io.MemoryStream
 import std.runtime.*
 import std.unittest.*
 import std.unittest.testmacro.*
@@ -342,7 +343,7 @@ class JsonHeapChangeObservationTest {
 
         let before = getAllocatedHeapSize()
 
-        let output = MemoryOutputStream()
+        let output = MemoryStream()
         writeJsonValueToStream(obj, output, JsonWriteOptions.compact)
 
         let peak = getAllocatedHeapSize()

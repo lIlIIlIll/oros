@@ -332,31 +332,31 @@ class Issue15MacroSplitFileNestingTest {
         holder.leaf = Issue15SplitLeaf()
         holder.leaf.x = 4
         holder.tag = Issue15SplitTagged(9)
-        let text = YJson.toJson(holder)
+        let text = Json.toJson(holder)
         @Expect(text, "{\"leaf\":{\"x\":4},\"tag\":{\"id\":9}}")
-        let decoded = YJson.fromJson<Issue15SplitHolder>(text)
+        let decoded = Json.fromJson<Issue15SplitHolder>(text)
         @Expect(decoded.leaf.x, 4)
         @Expect(decoded.tag.id, 9)
         // The concrete and erased entry points must agree.
-        @Expect(YJson.toJson(decoded, codec: Issue15SplitHolderJson), text)
-        @Expect(YJson.toJson<Issue15SplitHolder>(decoded,
+        @Expect(Json.toJson(decoded, codec: Issue15SplitHolderJson), text)
+        @Expect(Json.toJson<Issue15SplitHolder>(decoded,
             codec: Issue15SplitHolderJson), text)
-        @Expect(String.fromUtf8(YJson.toJsonBytes(decoded,
+        @Expect(String.fromUtf8(Json.toJsonBytes(decoded,
             codec: Issue15SplitHolderJson)), text)
         let erased: JsonCodec<Issue15SplitHolder> = Issue15SplitHolderJson
-        @Expect(YJson.fromJson(text, codec: erased).leaf.x, 4)
-        @Expect(YJson.fromJson(unsafe { text.rawData() },
+        @Expect(Json.fromJson(text, codec: erased).leaf.x, 4)
+        @Expect(Json.fromJson(unsafe { text.rawData() },
             codec: Issue15SplitHolderJson).tag.id, 9)
     }
 
     @TestCase
     func openSplitFileModelUsesTheExplicitRuntimeOverload(): Unit {
-        // Open models have no implicit provider or concrete YJson overload.
+        // Open models have no implicit provider or concrete Json overload.
         let text = "{\"leaf\":{\"x\":3},\"tag\":{\"id\":8}}"
-        let value = YJson.fromJson(text, codec: Issue15OpenSplitHolderJson)
+        let value = Json.fromJson(text, codec: Issue15OpenSplitHolderJson)
         @Expect(value.leaf.x, 3)
         @Expect(value.tag.id, 8)
-        @Expect(YJson.toJson(value, codec: Issue15OpenSplitHolderJson), text)
+        @Expect(Json.toJson(value, codec: Issue15OpenSplitHolderJson), text)
     }
 
     @TestCase
@@ -370,11 +370,11 @@ class Issue15MacroSplitFileNestingTest {
                     let text = "{\"leaf\":{\"x\":${index}},\"tag\":{\"id\":${index + 1}}}"
                     var encoded = ""
                     for (_ in 0..64) {
-                        let value = YJson.fromJson<Issue15ConcurrentHolder>(text)
+                        let value = Json.fromJson<Issue15ConcurrentHolder>(text)
                         if (value.leaf.x != index || value.tag.id != index + 1) {
                             throw Exception("concurrent decode returned another worker's values")
                         }
-                        encoded = YJson.toJson(value)
+                        encoded = Json.toJson(value)
                         if (encoded != text) {
                             throw Exception("concurrent encode did not preserve the nested fields")
                         }
@@ -397,9 +397,9 @@ class Issue15MacroSplitFileNestingTest {
         let second = Issue15SplitLeaf()
         second.x = 2
         holder.leaves = [first, second]
-        let text = YJson.toJson(holder)
+        let text = Json.toJson(holder)
         @Expect(text, "{\"leaves\":[{\"x\":1},{\"x\":2}]}")
-        let decoded = YJson.fromJson<Issue15SplitArrayHolder>(text)
+        let decoded = Json.fromJson<Issue15SplitArrayHolder>(text)
         @Expect(decoded.leaves.size, 2)
         @Expect(decoded.leaves[1].x, 2)
     }
@@ -407,7 +407,7 @@ class Issue15MacroSplitFileNestingTest {
     @TestCase
     func splitFileNestingKeepsErrorPaths(): Unit {
         let error = @AssertThrows[JsonException](
-            YJson.fromJson<Issue15SplitHolder>("{\"leaf\":{\"x\":1,\"\\u0078\":2}}"))
+            Json.fromJson<Issue15SplitHolder>("{\"leaf\":{\"x\":1,\"\\u0078\":2}}"))
         @Expect(error.code, "duplicate_key")
         @Expect(error.path, "/leaf/x")
     }
@@ -418,28 +418,28 @@ class Issue15MacroInheritedFieldsTest {
     @TestCase
     func generatedChildComposesInheritedBaseFields(): Unit {
         let child = Issue15InheritedChild(3, "base", "child")
-        let text = YJson.toJson(child)
+        let text = Json.toJson(child)
         @Expect(text, "{\"baseId\":3,\"baseLabel\":\"base\",\"childLabel\":\"child\"}")
-        let decoded = YJson.fromJson<Issue15InheritedChild>(text)
+        let decoded = Json.fromJson<Issue15InheritedChild>(text)
         @Expect(decoded.baseId, 3)
         @Expect(decoded.baseLabel, "base")
         @Expect(decoded.childLabel, "child")
         // Every entry point must produce the same document.
-        @Expect(YJson.toJson(decoded, codec: Issue15InheritedChildJson), text)
+        @Expect(Json.toJson(decoded, codec: Issue15InheritedChildJson), text)
         let erased: JsonCodec<Issue15InheritedChild> = Issue15InheritedChildJson
-        @Expect(YJson.toJson(decoded, codec: erased), text)
-        @Expect(YJson.fromJson(text, codec: erased).baseLabel, "base")
-        @Expect(YJson.fromJson(unsafe { text.rawData() },
+        @Expect(Json.toJson(decoded, codec: erased), text)
+        @Expect(Json.fromJson(text, codec: erased).baseLabel, "base")
+        @Expect(Json.fromJson(unsafe { text.rawData() },
             codec: Issue15InheritedChildJson).childLabel, "child")
     }
 
     @TestCase
     func threeLevelInheritanceComposesEachLevelOnce(): Unit {
         let value = Issue15InheritedGrandChild(1, "b", "c", 2)
-        let text = YJson.toJson(value)
+        let text = Json.toJson(value)
         @Expect(text,
             "{\"baseId\":1,\"baseLabel\":\"b\",\"childLabel\":\"c\",\"depth\":2}")
-        let decoded = YJson.fromJson<Issue15InheritedGrandChild>(text)
+        let decoded = Json.fromJson<Issue15InheritedGrandChild>(text)
         @Expect(decoded.baseId, 1)
         @Expect(decoded.childLabel, "c")
         @Expect(decoded.depth, 2)
@@ -449,17 +449,17 @@ class Issue15MacroInheritedFieldsTest {
     func inheritedFieldsSurviveImplicitBaseConstructor(): Unit {
         let child = Issue15ImplicitChild()
         child.extra = "e"
-        @Expect(YJson.toJson(child), "{\"baseId\":5,\"extra\":\"e\"}")
-        let decoded = YJson.fromJson<Issue15ImplicitChild>("{\"extra\":\"e\"}")
+        @Expect(Json.toJson(child), "{\"baseId\":5,\"extra\":\"e\"}")
+        let decoded = Json.fromJson<Issue15ImplicitChild>("{\"extra\":\"e\"}")
         @Expect(decoded.baseId, 5)
         @Expect(decoded.extra, "e")
     }
 
     @TestCase
     func genericInterfaceModelInAnotherFileRoundTrips(): Unit {
-        let text = YJson.toJson(Issue15GenericTagged<Int64>(4))
+        let text = Json.toJson(Issue15GenericTagged<Int64>(4))
         @Expect(text, "{\"value\":4}")
-        @Expect(YJson.fromJson<Issue15GenericTagged<Int64>>(text).value, 4)
+        @Expect(Json.fromJson<Issue15GenericTagged<Int64>>(text).value, 4)
     }
 
     @TestCase
@@ -471,17 +471,17 @@ class Issue15MacroInheritedFieldsTest {
         // silent data loss, and accepting them would emit fields the base
         // codec does not own.
         issue15SplitRejects("codec_contract", { =>
-            let _ = YJson.toJson(child)
+            let _ = Json.toJson(child)
         })
         issue15SplitRejects("codec_contract", { =>
-            let _ = YJson.toJson(child, codec: Issue15PlainChildJson)
+            let _ = Json.toJson(child, codec: Issue15PlainChildJson)
         })
         issue15SplitRejects("codec_contract", { =>
-            let _ = YJson.fromJson<Issue15PlainChild>(
+            let _ = Json.fromJson<Issue15PlainChild>(
                 "{\"baseValue\":1,\"childValue\":2}")
         })
         issue15SplitRejects("codec_contract", { =>
-            let _ = YJson.fromJson("{\"baseValue\":1,\"childValue\":2}",
+            let _ = Json.fromJson("{\"baseValue\":1,\"childValue\":2}",
                 codec: Issue15PlainChildJson)
         })
     }
@@ -489,14 +489,14 @@ class Issue15MacroInheritedFieldsTest {
     @TestCase
     func classFollowedByInterfacesComposesOnlyTheBaseFields(): Unit {
         let child = Issue15MixedChild(11, "e")
-        let text = YJson.toJson(child)
+        let text = Json.toJson(child)
         @Expect(text, "{\"mixedId\":11,\"mixedExtra\":\"e\"}")
-        let decoded = YJson.fromJson<Issue15MixedChild>(text)
+        let decoded = Json.fromJson<Issue15MixedChild>(text)
         @Expect(decoded.mixedId, 11)
         @Expect(decoded.mixedExtra, "e")
         let base = Issue15MixedBase(12)
-        @Expect(YJson.toJson(base, codec: Issue15MixedBaseJson), "{\"mixedId\":12}")
-        @Expect(YJson.fromJson("{\"mixedId\":12}", codec: Issue15MixedBaseJson).mixedId, 12)
+        @Expect(Json.toJson(base, codec: Issue15MixedBaseJson), "{\"mixedId\":12}")
+        @Expect(Json.fromJson("{\"mixedId\":12}", codec: Issue15MixedBaseJson).mixedId, 12)
     }
 
     // Regression: a subclass used to write inherited fields with the base's
@@ -506,30 +506,30 @@ class Issue15MacroInheritedFieldsTest {
         let value = Issue15RenamedLeaf(7, "m", "leaf")
         value.trailing = "t"
         value.baseValues = [1, 2, 3]
-        let text = YJson.toJson(value)
+        let text = Json.toJson(value)
         @Expect(text,
             "{\"base_id\":7,\"base_values\":[1,2,3],\"trailing\":\"t\",\"middle_tag\":\"m\",\"leaf_note\":\"leaf\"}")
-        let decoded = YJson.fromJson<Issue15RenamedLeaf>(text)
+        let decoded = Json.fromJson<Issue15RenamedLeaf>(text)
         @Expect(decoded.baseId, 7)
         @Expect(decoded.baseValues, [1, 2, 3])
         @Expect(decoded.trailing, "t")
         @Expect(decoded.middleTag, "m")
         @Expect(decoded.leafNote, "leaf")
-        @Expect(YJson.toJson(decoded), text)
+        @Expect(Json.toJson(decoded), text)
     }
 
     @TestCase
     func inheritedAliasAndAdapterDecodeThroughBaseCodec(): Unit {
         let text = "{\"legacy_base_id\":9,\"base_values\":[4],\"trailing\":\"x\"," +
             "\"middle_tag\":\"m\",\"leaf_note\":\"n\"}"
-        let decoded = YJson.fromJson<Issue15RenamedLeaf>(text)
+        let decoded = Json.fromJson<Issue15RenamedLeaf>(text)
         @Expect(decoded.baseId, 9)
         @Expect(decoded.baseValues, [4])
         @Expect(decoded.trailing, "x")
         @Expect(decoded.middleTag, "m")
         @Expect(decoded.leafNote, "n")
         // The adapter must still enforce the base field's own codec.
-        let bad = @AssertThrows[JsonException](YJson.fromJson<Issue15RenamedLeaf>(
+        let bad = @AssertThrows[JsonException](Json.fromJson<Issue15RenamedLeaf>(
             "{\"base_id\":9,\"base_values\":\"nope\",\"middle_tag\":\"m\",\"leaf_note\":\"n\"}"))
         @Expect(bad.code, "parse_error")
     }
@@ -537,9 +537,9 @@ class Issue15MacroInheritedFieldsTest {
     @TestCase
     func inheritedDuplicateKeyPolicyComesFromTheBaseField(): Unit {
         let text = "{\"base_id\":1,\"base_id\":2,\"middle_tag\":\"m\",\"leaf_note\":\"n\"}"
-        let rejected = @AssertThrows[JsonException](YJson.fromJson<Issue15RenamedLeaf>(text))
+        let rejected = @AssertThrows[JsonException](Json.fromJson<Issue15RenamedLeaf>(text))
         @Expect(rejected.code, "duplicate_key")
-        let accepted = YJson.fromJson<Issue15RenamedLeaf>(text,
+        let accepted = Json.fromJson<Issue15RenamedLeaf>(text,
             options: JsonReadOptions(duplicateKeyPolicy: JsonDuplicateKeyPolicy.LastWins))
         @Expect(accepted.baseId, 2)
     }
@@ -549,8 +549,8 @@ class Issue15MacroInheritedFieldsTest {
         let input = "{\"base_id\":1,\"middle_tag\":\"m\",\"leaf_note\":\"n\",\"ghost\":1}"
         // Default policy ignores unknown names, so an inherited model must not
         // turn a top-level unknown into a base-field rejection.
-        @Expect(YJson.fromJson<Issue15RenamedLeaf>(input).baseId, 1)
-        let error = @AssertThrows[JsonException](YJson.fromJson<Issue15RenamedLeaf>(
+        @Expect(Json.fromJson<Issue15RenamedLeaf>(input).baseId, 1)
+        let error = @AssertThrows[JsonException](Json.fromJson<Issue15RenamedLeaf>(
             input, options: JsonReadOptions(unknownFieldPolicy: JsonUnknownFieldPolicy.Reject)))
         @Expect(error.code, "unknown_field")
     }
@@ -558,7 +558,7 @@ class Issue15MacroInheritedFieldsTest {
     @TestCase
     func threeLevelDecodeConstructsEachAncestorOnce(): Unit {
         issue15BaseConstructions = 0
-        let decoded = YJson.fromJson<Issue15CountedLeaf>(
+        let decoded = Json.fromJson<Issue15CountedLeaf>(
             "{\"countedId\":5,\"countedTag\":\"t\",\"countedNote\":\"n\"}")
         @Expect(decoded.countedId, 5)
         @Expect(decoded.countedTag, "t")
@@ -566,7 +566,7 @@ class Issue15MacroInheritedFieldsTest {
         // One construction is the child constructor's own `super` chain.
         @Expect(issue15BaseConstructions, 1)
         issue15BaseConstructions = 0
-        let encoded = YJson.toJson(Issue15CountedLeaf(6, "a", "b"))
+        let encoded = Json.toJson(Issue15CountedLeaf(6, "a", "b"))
         @Expect(encoded, "{\"countedId\":6,\"countedTag\":\"a\",\"countedNote\":\"b\"}")
         @Expect(issue15BaseConstructions, 1)
     }
@@ -578,12 +578,12 @@ class Issue15MacroInheritedFieldsTest {
     // typed codec.
     @TestCase
     func inheritedAdapterCodecUsesTheBoundBinding(): Unit {
-        let holder = YJson.fromJson<Issue15AdaptedHolder>("{\"value\":\"9\"}")
+        let holder = Json.fromJson<Issue15AdaptedHolder>("{\"value\":\"9\"}")
         @Expect(holder.value, 9)
-        @Expect(YJson.toJson(holder), "{\"value\":\"9\"}")
-        let encoded = YJson.toJson(Issue15AdaptedChild(7))
+        @Expect(Json.toJson(holder), "{\"value\":\"9\"}")
+        let encoded = Json.toJson(Issue15AdaptedChild(7))
         @Expect(encoded, "{\"adaptedId\":\"7\"}")
-        @Expect(YJson.fromJson<Issue15AdaptedChild>(encoded).adaptedId, 7)
+        @Expect(Json.fromJson<Issue15AdaptedChild>(encoded).adaptedId, 7)
     }
 
     @TestCase
@@ -593,16 +593,16 @@ class Issue15MacroInheritedFieldsTest {
         // name; the error keeps the offending field's path.
         let canonicalThenAlias = "{\"adaptedId\":\"1\",\"legacy_id\":\"2\"}"
         let aliasThenCanonical = "{\"legacy_id\":\"1\",\"adaptedId\":\"2\"}"
-        let first = @AssertThrows[JsonException](YJson.fromJson<Issue15AdaptedChild>(canonicalThenAlias))
+        let first = @AssertThrows[JsonException](Json.fromJson<Issue15AdaptedChild>(canonicalThenAlias))
         @Expect(first.code, "duplicate_key")
         @Expect(first.path, "/legacy_id")
-        let second = @AssertThrows[JsonException](YJson.fromJson<Issue15AdaptedChild>(aliasThenCanonical))
+        let second = @AssertThrows[JsonException](Json.fromJson<Issue15AdaptedChild>(aliasThenCanonical))
         @Expect(second.code, "duplicate_key")
         @Expect(second.path, "/adaptedId")
-        let lastWinsA = YJson.fromJson<Issue15AdaptedChild>(canonicalThenAlias,
+        let lastWinsA = Json.fromJson<Issue15AdaptedChild>(canonicalThenAlias,
             options: JsonReadOptions(duplicateKeyPolicy: JsonDuplicateKeyPolicy.LastWins))
         @Expect(lastWinsA.adaptedId, 2)
-        let lastWinsB = YJson.fromJson<Issue15AdaptedChild>(aliasThenCanonical,
+        let lastWinsB = Json.fromJson<Issue15AdaptedChild>(aliasThenCanonical,
             options: JsonReadOptions(duplicateKeyPolicy: JsonDuplicateKeyPolicy.LastWins))
         @Expect(lastWinsB.adaptedId, 2)
     }
@@ -611,7 +611,7 @@ class Issue15MacroInheritedFieldsTest {
     func inheritedFastEntryKeepsTheOwnFieldAliasPath(): Unit {
         let text = "{\"baseId\":1,\"baseLabel\":\"base\",\"childLabel\":\"first\",\"legacy_child_label\":\"last\"}"
         let error = @AssertThrows[JsonException](
-            YJson.fromJson(text, codec: Issue15InheritedMiddleJson))
+            Json.fromJson(text, codec: Issue15InheritedMiddleJson))
         @Expect(error.code, "duplicate_key")
         @Expect(error.path, "/legacy_child_label")
     }
@@ -620,7 +620,7 @@ class Issue15MacroInheritedFieldsTest {
     func inheritedFastEntryKeepsTheRepeatedFieldPath(): Unit {
         let text = "{\"baseId\":1,\"baseLabel\":\"base\",\"childLabel\":\"first\",\"childLabel\":\"last\"}"
         let error = @AssertThrows[JsonException](
-            YJson.fromJson(text, codec: Issue15InheritedMiddleJson))
+            Json.fromJson(text, codec: Issue15InheritedMiddleJson))
         @Expect(error.code, "duplicate_key")
         @Expect(error.path, "/childLabel")
     }
@@ -628,7 +628,7 @@ class Issue15MacroInheritedFieldsTest {
     @TestCase
     func inheritedFastAdapterParseErrorKeepsAliasAndOffset(): Unit {
         let error = @AssertThrows[JsonException](
-            YJson.fromJson("{\"legacy_id\":7}", codec: Issue15OpenAdaptedChildJson))
+            Json.fromJson("{\"legacy_id\":7}", codec: Issue15OpenAdaptedChildJson))
         @Expect(error.code, "parse_error")
         @Expect(error.path, "/legacy_id")
         @Expect(error.location.getOrThrow().byteOffset, 13)
@@ -636,25 +636,25 @@ class Issue15MacroInheritedFieldsTest {
 
     @TestCase
     func inheritedFieldUsesChildTypeWhenConstructorNarrowsIt(): Unit {
-        @Expect(YJson.fromJson<Issue15NarrowedChild>("{\"adaptedId\":7}").adaptedId, 7)
-        @Expect(YJson.fromJson<Issue15NarrowedChild>("{\"legacy_id\":8}").adaptedId, 8)
+        @Expect(Json.fromJson<Issue15NarrowedChild>("{\"adaptedId\":7}").adaptedId, 7)
+        @Expect(Json.fromJson<Issue15NarrowedChild>("{\"legacy_id\":8}").adaptedId, 8)
         let outside = @AssertThrows[JsonException](
-            YJson.fromJson<Issue15NarrowedChild>("{\"legacy_id\":2147483648}"))
+            Json.fromJson<Issue15NarrowedChild>("{\"legacy_id\":2147483648}"))
         @Expect(outside.code, "number_out_of_range")
     }
 
     @TestCase
     func inheritedGenericAdapterIsBoundOnlyOnMatchAndOncePerObject(): Unit {
         let before = issue15GenericCodecConstructions.load()
-        let value = YJson.fromJson<Issue15GenericAdapterChild>(
+        let value = Json.fromJson<Issue15GenericAdapterChild>(
             "{\"unknown\":0,\"measured\":7,\"another\":false,\"measured\":8}",
             options: JsonReadOptions(duplicateKeyPolicy: JsonDuplicateKeyPolicy.LastWins))
         @Expect(value.measured, 10)
         @Expect(issue15GenericCodecConstructions.load() - before, 1)
-        let second = YJson.fromJson<Issue15GenericAdapterChild>("{\"measured\":8}")
+        let second = Json.fromJson<Issue15GenericAdapterChild>("{\"measured\":8}")
         @Expect(second.measured, 9)
         @Expect(issue15GenericCodecConstructions.load() - before, 2)
-        let unrelated = YJson.fromJson<Issue15GenericAdapterChild>("{\"unknown\":0}")
+        let unrelated = Json.fromJson<Issue15GenericAdapterChild>("{\"unknown\":0}")
         @Expect(unrelated.measured, 0)
         @Expect(issue15GenericCodecConstructions.load() - before, 2)
     }
@@ -663,11 +663,11 @@ class Issue15MacroInheritedFieldsTest {
     // the child constructor had already normalized.
     @TestCase
     func inheritedMutableFieldConsumedByChildConstructorKeepsClamp(): Unit {
-        @Expect(YJson.fromJson<Issue15ClampChild>("{\"base_level\":-1}").level, 0)
-        @Expect(YJson.toJson(Issue15ClampChild(level: 5)), "{\"base_level\":5}")
-        @Expect(YJson.fromJson<Issue15ClampChild>("{\"base_level\":5}").level, 5)
-        @Expect(YJson.fromJson<Issue15ClampChild>("{}").level, 0)
-        @Expect(YJson.fromJson<Issue15ClampChild>("{\"level\":5}").level, 5)
+        @Expect(Json.fromJson<Issue15ClampChild>("{\"base_level\":-1}").level, 0)
+        @Expect(Json.toJson(Issue15ClampChild(level: 5)), "{\"base_level\":5}")
+        @Expect(Json.fromJson<Issue15ClampChild>("{\"base_level\":5}").level, 5)
+        @Expect(Json.fromJson<Issue15ClampChild>("{}").level, 0)
+        @Expect(Json.fromJson<Issue15ClampChild>("{\"level\":5}").level, 5)
     }
 
     // Regression: apply used to skip every field named in the *declaring*
@@ -675,7 +675,7 @@ class Issue15MacroInheritedFieldsTest {
     // constructor the subclass calls with a constant.
     @TestCase
     func inheritedMutableFieldNotConsumedReachesInstance(): Unit {
-        @Expect(YJson.fromJson<Issue15ConstantChild>("{\"retries\":9}").retries, 9)
-        @Expect(YJson.fromJson<Issue15ConstantChild>("{}").retries, 3)
+        @Expect(Json.fromJson<Issue15ConstantChild>("{\"retries\":9}").retries, 9)
+        @Expect(Json.fromJson<Issue15ConstantChild>("{}").retries, 3)
     }
 }

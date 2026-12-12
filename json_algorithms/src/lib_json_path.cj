@@ -5,7 +5,7 @@ package oros_json_algorithms
 import oros.json.*
 
 import std.collection.*
-import std.convert.Parsable
+import oros.text.parse.integer
 
 func jsonPathError(message: String, expression: String,
     expressionOffset!: Int64 = -1): JsonException {
@@ -157,7 +157,7 @@ public class JsonPath {
      * ```cangjie
      * let path = JsonPath.parse("$[*]")
      * let root = JsonNode.parse("[7,8]")
-     * let document = YJson.parseDocument("[7,8]")
+     * let document = Json.parseDocument("[7,8]")
      * println(path.matches(root).next().getOrThrow().value.asInt64())
      * println(path.matches(document).next().getOrThrow().value.asInt64())
      * ```
@@ -185,7 +185,7 @@ public class JsonPath {
      * ```cangjie
      * let path = JsonPath.parse("$[*]")
      * let root = JsonNode.parse("[7,8]")
-     * let document = YJson.parseDocument("[7,8]")
+     * let document = Json.parseDocument("[7,8]")
      * println(path.matches(root).next().getOrThrow().value.asInt64())
      * println(path.matches(document).next().getOrThrow().value.asInt64())
      * ```
@@ -213,7 +213,7 @@ public class JsonPath {
      * ```cangjie
      * let path = JsonPath.parse("$[*]")
      * let root = JsonNode.parse("[7,8]")
-     * let document = YJson.parseDocument("[7,8]")
+     * let document = Json.parseDocument("[7,8]")
      * println(path.collect(root).size)
      * println(path.collect(document).size)
      * ```
@@ -241,7 +241,7 @@ public class JsonPath {
      * ```cangjie
      * let path = JsonPath.parse("$[*]")
      * let root = JsonNode.parse("[7,8]")
-     * let document = YJson.parseDocument("[7,8]")
+     * let document = Json.parseDocument("[7,8]")
      * println(path.collect(root).size)
      * println(path.collect(document).size)
      * ```
@@ -276,7 +276,7 @@ public class JsonPath {
      * ```cangjie
      * let path = JsonPath.parse("$[*]")
      * let root = JsonNode.parse("[7,8]")
-     * let document = YJson.parseDocument("[7,8]")
+     * let document = Json.parseDocument("[7,8]")
      * println(path.collectValues(root)[1].asInt64())
      * println(path.collectValues(document)[1].asInt64())
      * ```
@@ -304,7 +304,7 @@ public class JsonPath {
      * ```cangjie
      * let path = JsonPath.parse("$[*]")
      * let root = JsonNode.parse("[7,8]")
-     * let document = YJson.parseDocument("[7,8]")
+     * let document = Json.parseDocument("[7,8]")
      * println(path.collectValues(root)[1].asInt64())
      * println(path.collectValues(document)[1].asInt64())
      * ```
@@ -339,7 +339,7 @@ public class JsonPath {
      * ```cangjie
      * let path = JsonPath.parse("$[*]")
      * let root = JsonNode.parse("[7,8]")
-     * let document = YJson.parseDocument("[7,8]")
+     * let document = Json.parseDocument("[7,8]")
      * println(path.first(root).getOrThrow().value.asInt64())
      * println(path.first(document).getOrThrow().value.asInt64())
      * ```
@@ -366,7 +366,7 @@ public class JsonPath {
      * ```cangjie
      * let path = JsonPath.parse("$[*]")
      * let root = JsonNode.parse("[7,8]")
-     * let document = YJson.parseDocument("[7,8]")
+     * let document = Json.parseDocument("[7,8]")
      * println(path.first(root).getOrThrow().value.asInt64())
      * println(path.first(document).getOrThrow().value.asInt64())
      * ```
@@ -1008,12 +1008,13 @@ private func parseJsonPathInteger(text: String, position: Int64): Int64 {
         (text.size > 1 && text.startsWith("0")) || (text.size > 2 && text.startsWith("-0"))) {
         throw jsonPathError("Invalid integer '${text}'", text, expressionOffset: position)
     }
-    let value = Int64.parse(text)
-    if (value < -JSON_PATH_EXACT_INTEGER_MAX || value > JSON_PATH_EXACT_INTEGER_MAX) {
+    let parsed = integer(text)
+    if (parsed.next != text.size || parsed.value < -JSON_PATH_EXACT_INTEGER_MAX ||
+        parsed.value > JSON_PATH_EXACT_INTEGER_MAX) {
         throw jsonPathError("Integer '${text}' exceeds the interoperable exact range", text,
             expressionOffset: position)
     }
-    value
+    parsed.value
 }
 
 

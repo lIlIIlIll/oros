@@ -149,8 +149,8 @@ class JsonAlgorithmWorkLimitsTest {
         let schema = JsonSchema.parse("""
             {"const":{"a":{"x":[{"i":1,"j":2}],"y":true},"b":7}}
         """, config: JsonSchemaConfig(limits: JsonSchemaLimits(maxEvaluations: 32, maxDepth: 5)))
-        let equal = YJson.parseDocument("{\"b\":7,\"a\":{\"y\":true,\"x\":[{\"j\":2,\"i\":1.00}]}}")
-        let unequal = YJson.parseDocument("{\"b\":7,\"a\":{\"y\":true,\"x\":[{\"j\":1,\"i\":2}]}}")
+        let equal = Json.parseDocument("{\"b\":7,\"a\":{\"y\":true,\"x\":[{\"j\":2,\"i\":1.00}]}}")
+        let unequal = Json.parseDocument("{\"b\":7,\"a\":{\"y\":true,\"x\":[{\"j\":1,\"i\":2}]}}")
         @Expect(schema.isValid(equal))
         @Expect(!schema.isValid(unequal))
     }

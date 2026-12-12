@@ -126,15 +126,15 @@ private func defaultFieldCodec(typeText: String): (String, Bool) {
 }
 
 private func cachedFieldCodecName(field: CodecField): String {
-    "__yJsonFieldCodec_${field.name}"
+    "__jsonFieldCodec_${field.name}"
 }
 
 private func cachedFastFieldCodecName(field: CodecField): String {
-    "__yJsonFastFieldCodec_${field.name}"
+    "__jsonFastFieldCodec_${field.name}"
 }
 
 private func cachedCursorFastFieldCodecName(field: CodecField): String {
-    "__yJsonCursorFastFieldCodec_${field.name}"
+    "__jsonCursorFastFieldCodec_${field.name}"
 }
 
 
@@ -188,16 +188,16 @@ private func appendDeferredFieldCodecs(
     }
     appendLine(sb, 0, "}")
     // Keep the state concrete; the nongeneric gate only publishes initialization.
-    appendLine(members, 1, "private var __yJsonFields: Option<${stateName}${genericText}> = None")
-    appendLine(members, 1, "private let __yJsonFieldInitialization = GeneratedCodecInitializationV1()")
-    appendLine(members, 1, "private func __yJsonResolveFields(): ${stateName}${genericText} {")
-    appendLine(members, 2, "if (!__yJsonFieldInitialization.isInitialized()) {")
-    appendLine(members, 3, "__yJsonFieldInitialization.initialize({ => __yJsonFields = Some(${stateName}${genericText}()) })")
+    appendLine(members, 1, "private var __jsonFields: Option<${stateName}${genericText}> = None")
+    appendLine(members, 1, "private let __jsonFieldInitialization = GeneratedCodecInitializationV1()")
+    appendLine(members, 1, "private func __jsonResolveFields(): ${stateName}${genericText} {")
+    appendLine(members, 2, "if (!__jsonFieldInitialization.isInitialized()) {")
+    appendLine(members, 3, "__jsonFieldInitialization.initialize({ => __jsonFields = Some(${stateName}${genericText}()) })")
     appendLine(members, 2, "}")
-    appendLine(members, 2, "__yJsonFields.getOrThrow()")
+    appendLine(members, 2, "__jsonFields.getOrThrow()")
     appendLine(members, 1, "}")
     for ((name, typeText, _) in deferred) {
-        appendLine(members, 1, "private prop ${name}: ${typeText} { get() { __yJsonResolveFields().${name} } }")
+        appendLine(members, 1, "private prop ${name}: ${typeText} { get() { __jsonResolveFields().${name} } }")
     }
 }
 
@@ -233,8 +233,8 @@ private func directScalarWrite(field: CodecField, value: String): String {
             "context.enterValue(); try { if (!jsonTryWriteCompactStringMap(writer, ${value})) { writer.startObject(); for ((__fastName, __fastItem) in ${value}) { writer.writeName(__fastName); writer.writeString(__fastItem) }; writer.endObject() } } finally { context.leaveValue() }"
         case "HashMap<String,Array<Int64>>" =>
             "context.enterValue(); try { if (!jsonTryWriteCompactInt64ArrayMap(writer, ${value})) { writer.startObject(); for ((__fastName, __fastItems) in ${value}) { writer.writeName(__fastName); writer.startArray(); for (__fastItem in __fastItems) { writer.writeInt64(__fastItem) }; writer.endArray() }; writer.endObject() } } finally { context.leaveValue() }"
-        case "Option<String>" => "__yJsonWriteStringOption(${value}, writer)"
-        case "Option<Int64>" => "__yJsonWriteInt64Option(${value}, writer)"
+        case "Option<String>" => "__jsonWriteStringOption(${value}, writer)"
+        case "Option<Int64>" => "__jsonWriteInt64Option(${value}, writer)"
         case _ => ""
     }
 }
@@ -578,7 +578,7 @@ private func appendMutableObjectFastRead(
         for (plan in readPlans) {
             let field = plan.field
             if (field.writeField) {
-                appendLine(sb, 4, "if (!__reader.tryReadRawCompactNameTokenBytes(__first, __yJsonFastFieldNames[${canonicalLabelIndex}])) { break }")
+                appendLine(sb, 4, "if (!__reader.tryReadRawCompactNameTokenBytes(__first, __jsonFastFieldNames[${canonicalLabelIndex}])) { break }")
                 appendMutableObjectFastFieldAssignment(
                     sb, 4, plan, field.jsonNameExpr, false)
                 appendLine(sb, 4, "__first = false")
@@ -598,7 +598,7 @@ private func appendMutableObjectFastRead(
     }
 
     appendLine(sb, 3, "while (__reader.hasRawObjectField(__first)) {")
-    appendLine(sb, 4, "let __nameId = __reader.readRawNameIdBytes(__first, __yJsonFastFieldNames)")
+    appendLine(sb, 4, "let __nameId = __reader.readRawNameIdBytes(__first, __jsonFastFieldNames)")
     appendLine(sb, 4, "match (__nameId) {")
     var labelIndex: Int64 = 0
     for (plan in readPlans) {
@@ -661,7 +661,7 @@ private func appendDirectFastObjectRead(
         for (plan in readPlans) {
             let field = plan.field
             if (field.writeField) {
-                appendLine(sb, 4, "if (!reader.tryReadRawCompactNameTokenBytes(__first, __yJsonFastFieldNames[${canonicalLabelIndex}])) { break }")
+                appendLine(sb, 4, "if (!reader.tryReadRawCompactNameTokenBytes(__first, __jsonFastFieldNames[${canonicalLabelIndex}])) { break }")
                 appendDirectFastFieldAssignment(sb, 4, plan, field.jsonNameExpr, false, fastReaderName)
                 appendLine(sb, 4, "__first = false")
             }
@@ -679,7 +679,7 @@ private func appendDirectFastObjectRead(
         }
     }
     appendLine(sb, 3, "while (reader.hasRawObjectField(__first)) {")
-    appendLine(sb, 4, "let __nameId = reader.readRawNameIdBytes(__first, __yJsonFastFieldNames)")
+    appendLine(sb, 4, "let __nameId = reader.readRawNameIdBytes(__first, __jsonFastFieldNames)")
     appendLine(sb, 4, "match (__nameId) {")
     for (labelIndex in 0..fastLabels.size) {
         let (plan, label) = fastLabels[labelIndex]
@@ -858,7 +858,7 @@ private func appendObjectReadMethods(sb: StringBuilder, model: ObjectCodecModel)
             for (plan in readPlans) {
                 let field = plan.field
                 if (field.writeField) {
-                    appendLine(sb, 4, "if (!__reader.tryReadRawCompactNameTokenBytes(__first, __yJsonFastFieldNames[${canonicalLabelIndex}])) { break }")
+                    appendLine(sb, 4, "if (!__reader.tryReadRawCompactNameTokenBytes(__first, __jsonFastFieldNames[${canonicalLabelIndex}])) { break }")
                     appendFastFieldAssignment(sb, 4, plan, field.jsonNameExpr, false)
                     appendLine(sb, 4, "__first = false")
                 }
@@ -876,7 +876,7 @@ private func appendObjectReadMethods(sb: StringBuilder, model: ObjectCodecModel)
             }
         }
         appendLine(sb, 3, "while (__reader.hasRawObjectField(__first)) {")
-        appendLine(sb, 4, "let __nameId = __reader.readRawNameIdBytes(__first, __yJsonFastFieldNames)")
+        appendLine(sb, 4, "let __nameId = __reader.readRawNameIdBytes(__first, __jsonFastFieldNames)")
         appendLine(sb, 4, "match (__nameId) {")
         for (labelIndex in 0..fastLabels.size) {
             let (plan, label) = fastLabels[labelIndex]
@@ -970,7 +970,7 @@ private func analyzeObjectCodec(decl: Decl, body: Body, isClass: Bool): ObjectCo
     let genericText = genericDecl(generics)
     let targetType = name + genericText
     let constraints = renderedConstraints(decl, fields, generics)
-    let codecName = "__YJsonCodec_${name}"
+    let codecName = "__JsonCodec_${name}"
     ObjectCodecModel(decl, name, fields, params, generics, genericText, targetType,
         constraints, codecName, declaredSuperTypes, isClass, supportsStaticCompactRawWrite(fields))
 }
@@ -1035,7 +1035,7 @@ private func appendObjectCodecPrelude(sb: StringBuilder, model: ObjectCodecModel
     appendDeferredFieldCodecs(sb, members, deferred, codecName, genericText, constraints)
     appendLine(sb, 0, "private class ${codecName}${genericText} <: ${codecInterfaces}${constraints} {")
     sb.append(members.toString())
-    appendLine(sb, 1, "private let __yJsonFastFieldNames: Array<Array<Byte>> = unsafe { [" +
+    appendLine(sb, 1, "private let __jsonFastFieldNames: Array<Array<Byte>> = unsafe { [" +
         joinStrings(fastLabelBytes, ", ") + "] }")
     hasGeneratedWriteDependency
 }
@@ -1127,14 +1127,14 @@ private func appendObjectCompactCursorWriteMethods(
     let capability = if (rawChecks.isEmpty()) { "true" } else { joinStrings(rawChecks, " && ") }
     let stableCapability = if (stableChecks.isEmpty()) { "true" } else { joinStrings(stableChecks, " && ") }
     if (hasGeneratedDependency) {
-        appendLine(sb, 1, "private let __yJsonCompactProof = GeneratedCompactCapabilityCacheV1()")
-        appendLine(sb, 1, "public func supportsStableCompactWrite(): Bool { __yJsonCompactProof.isSupported() }")
+        appendLine(sb, 1, "private let __jsonCompactProof = GeneratedCompactCapabilityCacheV1()")
+        appendLine(sb, 1, "public func supportsStableCompactWrite(): Bool { __jsonCompactProof.isSupported() }")
         appendLine(sb, 1, "public func supportsCompactRaw(): Bool {")
-        appendLine(sb, 2, "if (__yJsonCompactProof.isSupported()) { return true }")
+        appendLine(sb, 2, "if (__jsonCompactProof.isSupported()) { return true }")
         appendLine(sb, 2, "if (!GeneratedSupportV1.enterCompactCapabilityCheck<${targetType}>(this)) { return false }")
         appendLine(sb, 2, "try {")
         appendLine(sb, 3, "let __supported = ${capability}")
-        appendLine(sb, 3, "if (__supported && (${stableCapability})) { __yJsonCompactProof.markSupported() }")
+        appendLine(sb, 3, "if (__supported && (${stableCapability})) { __jsonCompactProof.markSupported() }")
         appendLine(sb, 3, "__supported")
         appendLine(sb, 2, "} finally { GeneratedSupportV1.leaveCompactCapabilityCheck() }")
         appendLine(sb, 1, "}")
@@ -1252,7 +1252,7 @@ private func appendObjectCompactWriterMethod(sb: StringBuilder, model: ObjectCod
 
 private func appendObjectCompactArrayListWriteMethod(sb: StringBuilder, model: ObjectCodecModel): Unit {
     let targetType = model.targetType
-    appendLine(sb, 1, "public func writeCompactRawArrayList(value: YJsonArrayList<${targetType}>, writer: GeneratedSupportV1Writer): Unit {")
+    appendLine(sb, 1, "public func writeCompactRawArrayList(value: JsonArrayList<${targetType}>, writer: GeneratedSupportV1Writer): Unit {")
     appendLine(sb, 2, "let context = GeneratedSupportV1.writeState(writer)")
     appendLine(sb, 2, "context.enterValue()")
     appendLine(sb, 2, "try {")
@@ -1309,7 +1309,7 @@ private func renderEnumCodec(decl: EnumDecl): Tokens {
     let genericText = genericDecl(generics)
     let targetType = name + genericText
     let constraints = renderedEnumConstraints(decl, generics)
-    let codecName = "__YJsonCodec_${name}"
+    let codecName = "__JsonCodec_${name}"
     let seenNames = HashSet<String>()
     for (constructor in decl.constructors) {
         let wireName = enumWireName(constructor)
@@ -1323,7 +1323,7 @@ private func renderEnumCodec(decl: EnumDecl): Tokens {
         let constructorName = constructor.identifier.value
         for (index in 0..constructor.typeArguments.size) {
             let typeText = constructor.typeArguments[index].toTokens().toString().trimAscii()
-            let codecField = "__yJsonEnumCodec_${constructorName}_${index}"
+            let codecField = "__jsonEnumCodec_${constructorName}_${index}"
             appendLine(sb, 1, "private let ${codecField}: JsonCodec<${typeText}> = generatedCodecV1Of<${typeText}>()")
             appendLine(sb, 1, "private let ${codecField}CursorRead: Option<GeneratedCursorReadCodecV1<${typeText}>> = match (${codecField}) { case __cursor: GeneratedCursorReadCodecV1<${typeText}> => Some(__cursor); case _ => None<GeneratedCursorReadCodecV1<${typeText}>> }")
             appendLine(sb, 1, "private let ${codecField}FastRead: Option<GeneratedCodecV1<${typeText}>> = match (${codecField}) { case __fast: GeneratedCodecV1<${typeText}> => Some(__fast); case _ => None<GeneratedCodecV1<${typeText}>> }")
@@ -1349,7 +1349,7 @@ private func renderEnumCodec(decl: EnumDecl): Tokens {
         appendLine(sb, 5, "writer.writeString(${enumWireName(constructor)})")
         for (index in 0..constructor.typeArguments.size) {
             appendLine(sb, 5, "context.pushIndex(${index})")
-            appendLine(sb, 5, "try { __yJsonEnumCodec_${constructorName}_${index}.write(__item${index}, writer) } finally { context.popPath() }")
+            appendLine(sb, 5, "try { __jsonEnumCodec_${constructorName}_${index}.write(__item${index}, writer) } finally { context.popPath() }")
         }
         appendLine(sb, 5, "writer.endArray()")
     }
@@ -1360,7 +1360,7 @@ private func renderEnumCodec(decl: EnumDecl): Tokens {
     for (constructor in decl.constructors) {
         let constructorName = constructor.identifier.value
         for (index in 0..constructor.typeArguments.size) {
-            enumWriteChecks.add("match (__yJsonEnumCodec_${constructorName}_${index}CursorWrite) { case Some(__cursor) => __cursor.supportsCompactCursorWrite(); case None => false }")
+            enumWriteChecks.add("match (__jsonEnumCodec_${constructorName}_${index}CursorWrite) { case Some(__cursor) => __cursor.supportsCompactCursorWrite(); case None => false }")
         }
     }
     appendLine(sb, 1, "public func supportsCompactCursorWrite(): Bool { " +
@@ -1383,7 +1383,7 @@ private func renderEnumCodec(decl: EnumDecl): Tokens {
         for (index in 0..constructor.typeArguments.size) {
             appendLine(sb, 5, "__writer.writeRawByte(b',')")
             appendLine(sb, 5, "context.pushIndex(${index})")
-            appendLine(sb, 5, "try { __yJsonEnumCodec_${constructorName}_${index}CursorWrite.getOrThrow().writeCompactWithCursor(__item${index}, writer, __writer) } finally { context.popPath() }")
+            appendLine(sb, 5, "try { __jsonEnumCodec_${constructorName}_${index}CursorWrite.getOrThrow().writeCompactWithCursor(__item${index}, writer, __writer) } finally { context.popPath() }")
         }
     }
     appendLine(sb, 3, "}")
@@ -1405,7 +1405,7 @@ private func renderEnumCodec(decl: EnumDecl): Tokens {
         for (index in 0..constructor.typeArguments.size) {
             appendLine(sb, 5, "if (!reader.hasArrayItem()) { throw JsonException(\"Missing enum payload at index ${index}\", code: \"invalid_enum\", path: context.currentPath()) }")
             appendLine(sb, 5, "context.pushIndex(${index})")
-            appendLine(sb, 5, "let __item${index} = try { __yJsonEnumCodec_${constructorName}_${index}.read(reader) } finally { context.popPath() }")
+            appendLine(sb, 5, "let __item${index} = try { __jsonEnumCodec_${constructorName}_${index}.read(reader) } finally { context.popPath() }")
             values.add("__item${index}")
         }
         appendLine(sb, 5, "${targetType}.${constructorName}" + (if (values.isEmpty()) { "" } else { "(" + joinStrings(values, ", ") + ")" }))
@@ -1435,7 +1435,7 @@ private func renderEnumCodec(decl: EnumDecl): Tokens {
             appendLine(sb, 5, "if (!__reader.hasRawArrayItem(false)) { throw JsonException(\"Missing enum payload at index ${index}\", code: \"invalid_enum\", path: context.currentPath()) }")
             appendLine(sb, 5, "__reader.beforeRawArrayItem(false)")
             appendLine(sb, 5, "context.pushIndex(${index})")
-            appendLine(sb, 5, "let __item${index} = try { GeneratedSupportV1.readWithCursorCached(__yJsonEnumCodec_${constructorName}_${index}CursorRead, __yJsonEnumCodec_${constructorName}_${index}FastRead, __yJsonEnumCodec_${constructorName}_${index}, reader, __reader) } finally { context.popPath() }")
+            appendLine(sb, 5, "let __item${index} = try { GeneratedSupportV1.readWithCursorCached(__jsonEnumCodec_${constructorName}_${index}CursorRead, __jsonEnumCodec_${constructorName}_${index}FastRead, __jsonEnumCodec_${constructorName}_${index}, reader, __reader) } finally { context.popPath() }")
             values.add("__item${index}")
         }
         appendLine(sb, 5, "${targetType}.${constructorName}" + (if (values.isEmpty()) { "" } else { "(" + joinStrings(values, ", ") + ")" }))
@@ -1563,11 +1563,11 @@ private func renderPolymorphicCodec(model: PolymorphicCodecModel): Tokens {
     appendLine(sb, 0, "}")
 
     if (generics.isEmpty()) {
-        appendLine(sb, 0, "private let __yJsonConcrete_${name} = ${codecName}()")
-        appendLine(sb, 0, "${visibility}let ${codecProviderName}: JsonCodec<${name}> = __yJsonConcrete_${name}")
+        appendLine(sb, 0, "private let __jsonConcrete_${name} = ${codecName}()")
+        appendLine(sb, 0, "${visibility}let ${codecProviderName}: JsonCodec<${name}> = __jsonConcrete_${name}")
         appendLine(sb, 0, "extend ${name} <: GeneratedCodecProviderV1<${name}> & GeneratedObjectCodecProviderV1<${name}> {")
             appendLine(sb, 1, "public static func generatedCodecV1(_: GeneratedCodecTokenV1<${name}>): JsonCodec<${name}> { GeneratedSupportV1.requireProtocolVersion(1); ${codecProviderName} }")
-            appendLine(sb, 1, "public static func generatedObjectCodecV1(_: GeneratedCodecTokenV1<${name}>): GeneratedObjectCodecV1<${name}> { GeneratedSupportV1.requireProtocolVersion(1); __yJsonConcrete_${name} }")
+            appendLine(sb, 1, "public static func generatedObjectCodecV1(_: GeneratedCodecTokenV1<${name}>): GeneratedObjectCodecV1<${name}> { GeneratedSupportV1.requireProtocolVersion(1); __jsonConcrete_${name} }")
         appendLine(sb, 0, "}")
     } else {
         appendLine(sb, 0, "${visibility}func ${codecProviderName}${genericText}(): JsonCodec<${targetType}>${constraints} { ${codecName}${genericText}() }")
@@ -1597,8 +1597,8 @@ private func renderPolymorphicCodec(model: PolymorphicCodecModel): Tokens {
  * @example 生成对象 codec 并往返转换 {run}
  * 完整前置模型和运行命令见 `tests/doc_examples/README.md`；`DocRecord` 已标注 `@JsonCodec`。
  * ```cangjie
- * let text = YJson.toJson(DocRecord(7, "Ada"))
- * let value = YJson.fromJson(text, codec: DocRecordJson)
+ * let text = Json.toJson(DocRecord(7, "Ada"))
+ * let value = Json.fromJson(text, codec: DocRecordJson)
  * if (value.id != 7 || value.name != "Ada") { throw Exception("codec round trip mismatch") }
  * println(text)
  * ```
@@ -1671,8 +1671,8 @@ public macro JsonCodec(input: Tokens): Tokens {
  * @example 为数组字段选择 codec {run}
  * 完整前置模型和运行命令见 `tests/doc_examples/README.md`；`DocCustomCodec.values` 使用 `@JsonUsing`。
  * ```cangjie
- * let text = YJson.toJson(DocCustomCodec([1, 2, 3]))
- * let value = YJson.fromJson<DocCustomCodec>(text)
+ * let text = Json.toJson(DocCustomCodec([1, 2, 3]))
+ * let value = Json.fromJson<DocCustomCodec>(text)
  * if (value.values.size != 3 || value.values[2] != 3) { throw Exception("custom codec mismatch") }
  * println(text)
  * ```
@@ -1706,8 +1706,8 @@ public macro JsonUsing(attrs: Tokens, input: Tokens): Tokens {
  * 完整前置模型和运行命令见 `tests/doc_examples/README.md`；`DocAnimal` 使用 `@JsonSubtype["dog", DocDog]`。
  * ```cangjie
  * let animal: DocAnimal = DocDog(5, "woof")
- * let text = YJson.toJson(animal)
- * match (YJson.fromJson<DocAnimal>(text)) {
+ * let text = Json.toJson(animal)
+ * match (Json.fromJson<DocAnimal>(text)) {
  *     case dog: DocDog =>
  *         if (dog.id != 5 || dog.bark != "woof") { throw Exception("subtype value mismatch") }
  *     case _ => throw Exception("subtype not restored")

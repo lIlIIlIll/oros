@@ -9,7 +9,7 @@ import std.unittest.*
 import std.unittest.testmacro.*
 
 @Test
-class YJsonTemporalNumberFastTest {
+class JsonTemporalNumberFastTest {
     private func bytes(text: String): Array<Byte> {
         unsafe {
             text.rawData()
@@ -27,7 +27,7 @@ class YJsonTemporalNumberFastTest {
 
     private func datetimeDecodeThrows(text: String): Bool {
         try {
-            let _ = YJson.fromJson(text, codec: JsonCodecs.rfc3339DateTime)
+            let _ = Json.fromJson(text, codec: JsonCodecs.rfc3339DateTime)
             return false
         } catch (_: Exception) {
             return true
@@ -37,7 +37,7 @@ class YJsonTemporalNumberFastTest {
     private func assertRfc3339DecodeMatchesStdlib(text: String): Unit {
         let expected = DateTime.parse(text, DateTimeFormat.RFC3339)
         @Expect(jsonFastParseRfc3339DateTime(text), expected)
-        @Expect(YJson.fromJson("\"" + text + "\"", codec: JsonCodecs.rfc3339DateTime), expected)
+        @Expect(Json.fromJson("\"" + text + "\"", codec: JsonCodecs.rfc3339DateTime), expected)
 
         let reader = JsonFastReader(bytes("\"" + text + "\""))
         @Expect(jsonFastReadRfc3339DateTime(reader), expected)
@@ -65,22 +65,22 @@ class YJsonTemporalNumberFastTest {
     @TestCase
     func datetimeFastPathParsesBenchmarkOffsetShape(): Unit {
         let text = "\"2024-06-20T14:42:33+08:00\""
-        let decoded = YJson.fromJson(text, codec: JsonCodecs.rfc3339DateTime)
+        let decoded = Json.fromJson(text, codec: JsonCodecs.rfc3339DateTime)
         @Expect(decoded, DateTime.parse("2024-06-20T14:42:33+08:00", DateTimeFormat.RFC3339))
-        @Expect(YJson.toJson(decoded, codec: JsonCodecs.rfc3339DateTime), text)
+        @Expect(Json.toJson(decoded, codec: JsonCodecs.rfc3339DateTime), text)
     }
 
     @TestCase
     func datetimeFastPathKeepsStdlibResults(): Unit {
         let createdAtText = "2024-06-20T14:42:33+08:00"
         let checkpointText = "2024-06-20T15:12:33+08:00"
-        let createdAt = YJson.fromJson("\"" + createdAtText + "\"", codec: JsonCodecs.rfc3339DateTime)
-        let checkpoint = YJson.fromJson("\"" + checkpointText + "\"", codec: JsonCodecs.rfc3339DateTime)
+        let createdAt = Json.fromJson("\"" + createdAtText + "\"", codec: JsonCodecs.rfc3339DateTime)
+        let checkpoint = Json.fromJson("\"" + checkpointText + "\"", codec: JsonCodecs.rfc3339DateTime)
 
         @Expect(createdAt, DateTime.parse(createdAtText, DateTimeFormat.RFC3339))
         @Expect(checkpoint, DateTime.parse(checkpointText, DateTimeFormat.RFC3339))
-        @Expect(YJson.toJson(createdAt, codec: JsonCodecs.rfc3339DateTime), "\"" + createdAtText + "\"")
-        @Expect(YJson.toJson(checkpoint, codec: JsonCodecs.rfc3339DateTime), "\"" + checkpointText + "\"")
+        @Expect(Json.toJson(createdAt, codec: JsonCodecs.rfc3339DateTime), "\"" + createdAtText + "\"")
+        @Expect(Json.toJson(checkpoint, codec: JsonCodecs.rfc3339DateTime), "\"" + checkpointText + "\"")
     }
 
     @TestCase
@@ -133,14 +133,14 @@ class YJsonTemporalNumberFastTest {
 
     @TestCase
     func datetimeFastPathParsesDifferentOffsets(): Unit {
-        let east = YJson.fromJson("\"2024-06-20T14:42:33+05:30\"", codec: JsonCodecs.rfc3339DateTime)
-        let west = YJson.fromJson("\"2024-06-20T01:12:33-04:00\"", codec: JsonCodecs.rfc3339DateTime)
-        let utc = YJson.fromJson("\"2024-06-20T06:42:33Z\"", codec: JsonCodecs.rfc3339DateTime)
+        let east = Json.fromJson("\"2024-06-20T14:42:33+05:30\"", codec: JsonCodecs.rfc3339DateTime)
+        let west = Json.fromJson("\"2024-06-20T01:12:33-04:00\"", codec: JsonCodecs.rfc3339DateTime)
+        let utc = Json.fromJson("\"2024-06-20T06:42:33Z\"", codec: JsonCodecs.rfc3339DateTime)
 
         @Expect(east, DateTime.parse("2024-06-20T14:42:33+05:30", DateTimeFormat.RFC3339))
         @Expect(west, DateTime.parse("2024-06-20T01:12:33-04:00", DateTimeFormat.RFC3339))
         @Expect(utc, DateTime.parse("2024-06-20T06:42:33Z", DateTimeFormat.RFC3339))
-        @Expect(YJson.toJson(utc, codec: JsonCodecs.rfc3339DateTime), "\"2024-06-20T06:42:33Z\"")
+        @Expect(Json.toJson(utc, codec: JsonCodecs.rfc3339DateTime), "\"2024-06-20T06:42:33Z\"")
     }
 
     @TestCase
@@ -199,15 +199,15 @@ class YJsonTemporalNumberFastTest {
 
     @TestCase
     func bigIntFastPathPreservesPositiveNegativeAndFallbackValues(): Unit {
-        let positive = YJson.fromJson("123456789012345678901234567890", codec: JsonCodecs.bigInt)
-        let negative = YJson.fromJson("-123456789012345678901234567890", codec: JsonCodecs.bigInt)
-        let fallback = YJson.fromJson("42", codec: JsonCodecs.bigInt)
+        let positive = Json.fromJson("123456789012345678901234567890", codec: JsonCodecs.bigInt)
+        let negative = Json.fromJson("-123456789012345678901234567890", codec: JsonCodecs.bigInt)
+        let fallback = Json.fromJson("42", codec: JsonCodecs.bigInt)
 
         @Expect(positive, BigInt.parse("123456789012345678901234567890"))
         @Expect(negative, BigInt.parse("-123456789012345678901234567890"))
         @Expect(fallback, BigInt.parse("42"))
-        @Expect(YJson.toJson(positive, codec: JsonCodecs.bigInt), "123456789012345678901234567890")
-        @Expect(YJson.toJson(negative, codec: JsonCodecs.bigInt), "-123456789012345678901234567890")
+        @Expect(Json.toJson(positive, codec: JsonCodecs.bigInt), "123456789012345678901234567890")
+        @Expect(Json.toJson(negative, codec: JsonCodecs.bigInt), "-123456789012345678901234567890")
     }
 
     @TestCase
@@ -223,19 +223,19 @@ class YJsonTemporalNumberFastTest {
 
     @TestCase
     func decimalFastPathPreservesPositiveNegativeAndSmallValues(): Unit {
-        let average = YJson.fromJson("12.375", codec: JsonCodecs.decimal)
-        let p99 = YJson.fromJson("98.25", codec: JsonCodecs.decimal)
-        let negative = YJson.fromJson("-12.5", codec: JsonCodecs.decimal)
-        let small = YJson.fromJson("0.001", codec: JsonCodecs.decimal)
+        let average = Json.fromJson("12.375", codec: JsonCodecs.decimal)
+        let p99 = Json.fromJson("98.25", codec: JsonCodecs.decimal)
+        let negative = Json.fromJson("-12.5", codec: JsonCodecs.decimal)
+        let small = Json.fromJson("0.001", codec: JsonCodecs.decimal)
 
         @Expect(average, Decimal.parse("12.375"))
         @Expect(p99, Decimal.parse("98.25"))
         @Expect(negative, Decimal.parse("-12.5"))
         @Expect(small, Decimal.parse("0.001"))
-        @Expect(YJson.toJson(average, codec: JsonCodecs.decimal), "12.375")
-        @Expect(YJson.toJson(p99, codec: JsonCodecs.decimal), "98.25")
-        @Expect(YJson.toJson(negative, codec: JsonCodecs.decimal), "-12.5")
-        @Expect(YJson.toJson(small, codec: JsonCodecs.decimal), "0.001")
+        @Expect(Json.toJson(average, codec: JsonCodecs.decimal), "12.375")
+        @Expect(Json.toJson(p99, codec: JsonCodecs.decimal), "98.25")
+        @Expect(Json.toJson(negative, codec: JsonCodecs.decimal), "-12.5")
+        @Expect(Json.toJson(small, codec: JsonCodecs.decimal), "0.001")
     }
 
     @TestCase

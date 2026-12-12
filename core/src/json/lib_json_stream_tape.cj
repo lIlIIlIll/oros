@@ -2,7 +2,9 @@
  * Apache-2.0: see third_party/yjson/LICENSE in the source distribution. */
 package oros.json
 
-import std.collection.*
+import oros.binary.{getU32LE, getU64LE}
+import oros.bytes.ByteView
+import std.collection.{ArrayList, HashMap}
 import std.convert.Parsable
 import std.math.numeric.*
 
@@ -1320,15 +1322,14 @@ public class BackendTapeReaderV1 <: JsonReader & GeneratedReadStateV1Owner {
 
     private func readUInt64Raw(): UInt64 {
         requireRange(position, 8)
-        var value = 0u64
-        for (shift in 0..8) { value |= UInt64(bytes[position + shift]) << (shift * 8) }
+        let value = getU64LE(ByteView(bytes), position)
         position += 8
         value
     }
 
     private func uint32At(start: Int64): UInt32 {
         requireRange(start, 4)
-        streamTapeUInt32(bytes, start)
+        getU32LE(ByteView(bytes), start)
     }
 
     private func byteAt(index: Int64): Byte {

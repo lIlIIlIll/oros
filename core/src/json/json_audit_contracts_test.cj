@@ -2,6 +2,8 @@
  * Apache-2.0: see third_party/yjson/LICENSE in the source distribution. */
 package oros.json
 
+import oros.io.{BytesReader, MemoryStream}
+import oros.bytes.ByteView
 import std.collection.*
 import std.unittest.*
 import std.unittest.testmacro.*
@@ -63,14 +65,14 @@ class JsonAuditContractRegressionTest {
         @Expect(scalar.finishString(), "1")
         @Expect(scalar.finishString(), "1")
 
-        let output = MemoryOutputStream()
+        let output = MemoryStream()
         let stream = JsonDirectWriter(output)
         stream.startArray()
         stream.endArray()
         let streamError = @AssertThrows[JsonException](stream.startObject())
         @Expect(streamError.code, "writer_state")
         stream.finish()
-        @Expect(output.toUtf8String(), "[]")
+        @Expect(String.fromUtf8(output.toArray()), "[]")
     }
 
     @TestCase
@@ -88,7 +90,7 @@ class JsonAuditContractRegressionTest {
         let astError = @AssertThrows[JsonException]((ast).toJson(options: config))
         @Expect(astError.code, "max_depth")
 
-        let output = MemoryOutputStream()
+        let output = MemoryStream()
         let stream = JsonDirectWriter(output, config: config)
         stream.startObject()
         stream.writeName("nested")
@@ -99,33 +101,33 @@ class JsonAuditContractRegressionTest {
     @TestCase
     func streamByteLimitFailsBeforeCommittingBeyondTheBoundary(): Unit {
         let limited = JsonWriteOptions(maxOutputBytes: 3)
-        let output = MemoryOutputStream()
+        let output = MemoryStream()
         let writer = JsonDirectWriter(output, config: limited)
         let error = @AssertThrows[JsonException](writer.writeString("long"))
         @Expect(error.code, "output_too_large")
-        @Expect(output.toByteArray().size <= 3)
+        @Expect(output.toArray().size <= 3)
         let terminalError = @AssertThrows[JsonException](writer.finish())
         @Expect(terminalError.code, "output_too_large")
-        @Expect(output.toByteArray().size <= 3)
+        @Expect(output.toArray().size <= 3)
 
-        let exact = MemoryOutputStream()
+        let exact = MemoryStream()
         let exactWriter = JsonDirectWriter(exact, config: JsonWriteOptions(maxOutputBytes: 6))
         exactWriter.writeString("long")
         exactWriter.finish()
-        @Expect(exact.toUtf8String(), "\"long\"")
+        @Expect(String.fromUtf8(exact.toArray()), "\"long\"")
     }
 
     @TestCase
     func runeCodecRequiresExactlyOneUnicodeScalarAcrossInputs(): Unit {
-        @Expect(YJson.fromJson("\"a\"", codec: JsonCodecs.rune).toString(), "a")
-        @Expect(YJson.fromJson("\"仓\"", codec: JsonCodecs.rune).toString(), "仓")
-        @Expect(YJson.fromJson("\"😀\"", codec: JsonCodecs.rune).toString(), "😀")
-        @Expect(YJson.fromJson("\"\\uD83D\\uDE00\"", codec: JsonCodecs.rune).toString(), "😀")
+        @Expect(Json.fromJson("\"a\"", codec: JsonCodecs.rune).toString(), "a")
+        @Expect(Json.fromJson("\"仓\"", codec: JsonCodecs.rune).toString(), "仓")
+        @Expect(Json.fromJson("\"😀\"", codec: JsonCodecs.rune).toString(), "😀")
+        @Expect(Json.fromJson("\"\\uD83D\\uDE00\"", codec: JsonCodecs.rune).toString(), "😀")
         for (text in ["\"\"", "\"ab\"", "\"é\"", "\"😀😀\"", "\"a\\u4ed3\""]) {
-            let error = @AssertThrows[JsonException](YJson.fromJson(text, codec: JsonCodecs.rune))
+            let error = @AssertThrows[JsonException](Json.fromJson(text, codec: JsonCodecs.rune))
             @Expect(error.code, "invalid_value")
         }
-        let streamError = @AssertThrows[JsonException](YJson.fromJson(ByteArrayInputStream("\"ab\""), codec: JsonCodecs.rune))
+        let streamError = @AssertThrows[JsonException](Json.fromJson(BytesReader(ByteView("\"ab\"")), codec: JsonCodecs.rune))
         @Expect(streamError.code, "invalid_value")
     }
 
@@ -137,7 +139,7 @@ class JsonAuditContractRegressionTest {
             text += "\"key${index}\":${index}"
         }
         text += "}"
-        let root = YJson.parseDocument(text).root()
+        let root = Json.parseDocument(text).root()
         for (index in 0..10000) {
             @Expect(root.member("missing-${index}").isNone())
         }
@@ -149,24 +151,24 @@ class JsonAuditContractRegressionTest {
     func genericCompactMapHandlesEmptyPlainAndEscapedKeys(): Unit {
         let codec = JsonCodecs.stringMap(JsonCodecs.string)
         let empty = HashMap<String, String>()
-        @Expect(YJson.toJson(empty, codec: codec), "{}")
+        @Expect(Json.toJson(empty, codec: codec), "{}")
 
         let single = HashMap<String, String>()
         single["only"] = "value"
-        @Expect(YJson.fromJson(YJson.toJson(single, codec: codec), codec: codec)["only"], "value")
+        @Expect(Json.fromJson(Json.toJson(single, codec: codec), codec: codec)["only"], "value")
 
         let values = HashMap<String, String>()
         values["plain"] = "first"
         values["line\nkey"] = "second"
-        let encoded = YJson.toJson(values, codec: codec)
-        let decoded = YJson.fromJson(encoded, codec: codec)
+        let encoded = Json.toJson(values, codec: codec)
+        let decoded = Json.fromJson(encoded, codec: codec)
         @Expect(decoded.size, 2)
         @Expect(decoded["plain"], "first")
         @Expect(decoded["line\nkey"], "second")
 
         let many = HashMap<String, String>()
         for (index in 0..16) { many["key-${index}"] = "value-${index}" }
-        let decodedMany = YJson.fromJson(YJson.toJson(many, codec: codec), codec: codec)
+        let decodedMany = Json.fromJson(Json.toJson(many, codec: codec), codec: codec)
         @Expect(decodedMany.size, 16)
         @Expect(decodedMany["key-15"], "value-15")
     }
@@ -177,60 +179,60 @@ class JsonAuditContractRegressionTest {
         for (_ in 0..10000) { builder.append("x") }
         let large = builder.toString()
 
-        let exactOutput = MemoryOutputStream()
+        let exactOutput = MemoryStream()
         let exact = JsonDirectWriter(exactOutput, config: JsonWriteOptions(maxOutputBytes: 10002))
         exact.writeString(large)
         exact.finish()
-        @Expect(exactOutput.toByteArray().size, 10002)
+        @Expect(exactOutput.toArray().size, 10002)
 
-        let limitedOutput = MemoryOutputStream()
+        let limitedOutput = MemoryStream()
         let limited = JsonDirectWriter(limitedOutput, config: JsonWriteOptions(maxOutputBytes: 10001))
         let first = @AssertThrows[JsonException](limited.writeString(large))
         @Expect(first.code, "output_too_large")
         @Expect(first.location.isNone())
         let repeated = @AssertThrows[JsonException](limited.finish())
         @Expect(repeated.code, "output_too_large")
-        @Expect(limitedOutput.toByteArray().size <= 10001)
+        @Expect(limitedOutput.toArray().size <= 10001)
 
         let exactBufferBuilder = StringBuilder()
         for (_ in 0..8190) { exactBufferBuilder.append("y") }
-        let exactBufferOutput = MemoryOutputStream()
+        let exactBufferOutput = MemoryStream()
         let exactBuffer = JsonDirectWriter(exactBufferOutput)
         exactBuffer.writeString(exactBufferBuilder.toString())
         exactBuffer.finish()
-        @Expect(exactBufferOutput.toByteArray().size, 8192)
+        @Expect(exactBufferOutput.toArray().size, 8192)
 
         let bytes = Array<Byte>(9002, repeat: b'z')
-        let bytesOutput = MemoryOutputStream()
+        let bytesOutput = MemoryStream()
         let bytesTarget = DirectStreamWriterTarget(bytesOutput, JsonWriteOptions.compact)
         bytesTarget.writeBytes(bytes[1..9001])
         bytesTarget.finish()
-        @Expect(bytesOutput.toByteArray().size, 9000)
+        @Expect(bytesOutput.toArray().size, 9000)
 
-        let rangeOutput = MemoryOutputStream()
+        let rangeOutput = MemoryStream()
         let rangeTarget = DirectStreamWriterTarget(rangeOutput, JsonWriteOptions.compact)
         rangeTarget.writeBytesRange(bytes, 1, 9001)
         rangeTarget.finish()
-        @Expect(rangeOutput.toByteArray().size, 9000)
+        @Expect(rangeOutput.toArray().size, 9000)
 
-        let byteLimitTarget = DirectStreamWriterTarget(MemoryOutputStream(), JsonWriteOptions(maxOutputBytes: 1))
+        let byteLimitTarget = DirectStreamWriterTarget(MemoryStream(), JsonWriteOptions(maxOutputBytes: 1))
         let byteLimitError = @AssertThrows[JsonException](byteLimitTarget.writeBytes([b'a', b'b']))
         @Expect(byteLimitError.code, "output_too_large")
         @Expect(byteLimitError.location.isNone())
         let repeatedByteLimitError = @AssertThrows[JsonException](byteLimitTarget.writeByte(b'a'))
         @Expect(repeatedByteLimitError.code, "output_too_large")
 
-        let byteByByteOutput = MemoryOutputStream()
+        let byteByByteOutput = MemoryStream()
         let byteByByteTarget = DirectStreamWriterTarget(byteByByteOutput, JsonWriteOptions.compact)
         for (_ in 0..8192) { byteByByteTarget.writeByte(b'a') }
         byteByByteTarget.finish()
-        @Expect(byteByByteOutput.toByteArray().size, 8192)
+        @Expect(byteByByteOutput.toArray().size, 8192)
 
-        let digitOutput = MemoryOutputStream()
+        let digitOutput = MemoryStream()
         let digitTarget = DirectStreamWriterTarget(digitOutput, JsonWriteOptions.compact)
         for (_ in 0..4096) { digitTarget.writeInt64Text(1) }
         digitTarget.finish()
-        @Expect(digitOutput.toByteArray().size, 4096)
+        @Expect(digitOutput.toArray().size, 4096)
 
         let arrayCases = ArrayList<ArrayList<Int64>>()
         arrayCases.add(ArrayList<Int64>())
@@ -243,7 +245,7 @@ class JsonAuditContractRegressionTest {
             let arrayWriter = JsonDirectWriter()
             @Expect(arrayWriter.tryWriteCompactInt64ArrayList(values))
             let encoded = arrayWriter.finishString()
-            @Expect(YJson.fromJson(encoded, codec: JsonCodecs.arrayList(JsonCodecs.int64)), values)
+            @Expect(Json.fromJson(encoded, codec: JsonCodecs.arrayList(JsonCodecs.int64)), values)
         }
     }
 

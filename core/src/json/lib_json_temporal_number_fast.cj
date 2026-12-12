@@ -720,7 +720,7 @@ func jsonFastReadHashMapStringDecimal(reader: JsonFastReader): HashMap<String, D
 // bridges.  The raw helpers above intentionally do not know about decode-path
 // depth; these wrappers preserve the same max-depth accounting as the existing
 // generated String/Int64 container helpers.
-func __yJsonReadFastArrayListBigInt(
+func __jsonReadFastArrayListBigInt(
     reader: JsonFastReader
 ): ArrayList<BigInt> {
     let context = GeneratedSupportV1.readState(reader)
@@ -728,7 +728,7 @@ func __yJsonReadFastArrayListBigInt(
     try { jsonFastReadArrayListBigInt(reader) } finally { context.leaveValue() }
 }
 
-func __yJsonReadFastHashMapStringBigInt(
+func __jsonReadFastHashMapStringBigInt(
     reader: JsonFastReader
 ): HashMap<String, BigInt> {
     let context = GeneratedSupportV1.readState(reader)
@@ -736,7 +736,7 @@ func __yJsonReadFastHashMapStringBigInt(
     try { jsonFastReadHashMapStringBigInt(reader) } finally { context.leaveValue() }
 }
 
-func __yJsonReadFastArrayListDecimal(
+func __jsonReadFastArrayListDecimal(
     reader: JsonFastReader
 ): ArrayList<Decimal> {
     let context = GeneratedSupportV1.readState(reader)
@@ -744,7 +744,7 @@ func __yJsonReadFastArrayListDecimal(
     try { jsonFastReadArrayListDecimal(reader) } finally { context.leaveValue() }
 }
 
-func __yJsonReadFastHashMapStringDecimal(
+func __jsonReadFastHashMapStringDecimal(
     reader: JsonFastReader
 ): HashMap<String, Decimal> {
     let context = GeneratedSupportV1.readState(reader)
@@ -763,7 +763,7 @@ func __yJsonReadFastHashMapStringDecimal(
  * @throws JsonException 读取器实现不匹配（generated_protocol_mismatch）、数字语法或预算不符，或数值转换失败（invalid_value）。
  */
 public func jsonFastReadBigInt(reader: GeneratedSupportV1Reader): BigInt {
-    jsonFastReadBigInt(yJsonGeneratedReaderV1(reader))
+    jsonFastReadBigInt(jsonGeneratedReaderV1(reader))
 }
 
 /**
@@ -777,7 +777,7 @@ public func jsonFastReadBigInt(reader: GeneratedSupportV1Reader): BigInt {
  * @throws JsonException 读取器实现不匹配（generated_protocol_mismatch）、数字语法或预算不符，或数值转换失败（invalid_value）。
  */
 public func jsonFastReadDecimal(reader: GeneratedSupportV1Reader): Decimal {
-    jsonFastReadDecimal(yJsonGeneratedReaderV1(reader))
+    jsonFastReadDecimal(jsonGeneratedReaderV1(reader))
 }
 
 /**
@@ -790,10 +790,10 @@ public func jsonFastReadDecimal(reader: GeneratedSupportV1Reader): Decimal {
  * @return 新构造的 ArrayList<BigInt>。
  * @throws JsonException 读取器不匹配、深度超限（max_depth）、容器或数字语法错误，或转换失败（invalid_value）。
  */
-public func __yJsonReadFastArrayListBigInt(
+public func __jsonReadFastArrayListBigInt(
     reader: GeneratedSupportV1Reader
 ): ArrayList<BigInt> {
-    __yJsonReadFastArrayListBigInt(yJsonGeneratedReaderV1(reader))
+    __jsonReadFastArrayListBigInt(jsonGeneratedReaderV1(reader))
 }
 
 /**
@@ -806,10 +806,10 @@ public func __yJsonReadFastArrayListBigInt(
  * @return 新构造的 HashMap<String, BigInt>。
  * @throws JsonException 读取器不匹配、深度超限（max_depth）、容器或数字语法错误，或转换失败（invalid_value）。
  */
-public func __yJsonReadFastHashMapStringBigInt(
+public func __jsonReadFastHashMapStringBigInt(
     reader: GeneratedSupportV1Reader
 ): HashMap<String, BigInt> {
-    __yJsonReadFastHashMapStringBigInt(yJsonGeneratedReaderV1(reader))
+    __jsonReadFastHashMapStringBigInt(jsonGeneratedReaderV1(reader))
 }
 
 /**
@@ -822,10 +822,10 @@ public func __yJsonReadFastHashMapStringBigInt(
  * @return 新构造的 ArrayList<Decimal>。
  * @throws JsonException 读取器不匹配、深度超限（max_depth）、容器或数字语法错误，或转换失败（invalid_value）。
  */
-public func __yJsonReadFastArrayListDecimal(
+public func __jsonReadFastArrayListDecimal(
     reader: GeneratedSupportV1Reader
 ): ArrayList<Decimal> {
-    __yJsonReadFastArrayListDecimal(yJsonGeneratedReaderV1(reader))
+    __jsonReadFastArrayListDecimal(jsonGeneratedReaderV1(reader))
 }
 
 /**
@@ -838,10 +838,10 @@ public func __yJsonReadFastArrayListDecimal(
  * @return 新构造的 HashMap<String, Decimal>。
  * @throws JsonException 读取器不匹配、深度超限（max_depth）、容器或数字语法错误，或转换失败（invalid_value）。
  */
-public func __yJsonReadFastHashMapStringDecimal(
+public func __jsonReadFastHashMapStringDecimal(
     reader: GeneratedSupportV1Reader
 ): HashMap<String, Decimal> {
-    __yJsonReadFastHashMapStringDecimal(yJsonGeneratedReaderV1(reader))
+    __jsonReadFastHashMapStringDecimal(jsonGeneratedReaderV1(reader))
 }
 
 func jsonFastFormatDecimal(value: Decimal): String {

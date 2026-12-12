@@ -7,8 +7,8 @@ import std.convert.Parsable
 import std.math.numeric.*
 import std.time.*
 
-private let YJSON_NATIVE_SKIP_MIN_REMAINING_BYTES: Int64 = 128
-private let YJSON_RAW_NUMBER_SMALL_DIGITS: Int64 = 18
+private let JSON_NATIVE_SKIP_MIN_REMAINING_BYTES: Int64 = 128
+private let JSON_RAW_NUMBER_SMALL_DIGITS: Int64 = 18
 
 // Package-internal object-key representation used by CompactJsonDocument.
 // A no-escape key retains only its validated source range; escaped keys keep
@@ -1727,7 +1727,7 @@ public class JsonFastReader <: GeneratedSupportV1Reader & GeneratedReadStateV1Ow
         if (digit != 0) {
             rawTokenNumberHasNonZero = true
         }
-        if (rawTokenNumberSmallUnscaledValid && rawTokenNumberDigitCount <= YJSON_RAW_NUMBER_SMALL_DIGITS) {
+        if (rawTokenNumberSmallUnscaledValid && rawTokenNumberDigitCount <= JSON_RAW_NUMBER_SMALL_DIGITS) {
             rawTokenNumberSmallUnscaled = rawTokenNumberSmallUnscaled * 10 + digit
         } else {
             rawTokenNumberSmallUnscaledValid = false
@@ -1965,7 +1965,7 @@ public class JsonFastReader <: GeneratedSupportV1Reader & GeneratedReadStateV1Ow
     }
 
     private func shouldUseNativeSkip(current: Byte): Bool {
-        (current == b'{' || current == b'[') && size - index >= YJSON_NATIVE_SKIP_MIN_REMAINING_BYTES
+        (current == b'{' || current == b'[') && size - index >= JSON_NATIVE_SKIP_MIN_REMAINING_BYTES
     }
 
     private func skipRawArrayBounded(depth: Int64, maxDepth: Int64): Unit {
@@ -2316,7 +2316,7 @@ public class JsonFastReader <: GeneratedSupportV1Reader & GeneratedReadStateV1Ow
         if (!validateStrings) {
             return decodeEscapedStringToUtf8(start)
         } else {
-            if (size - quoteStart >= YJSON_NATIVE_MIN_READER_DECODE_BYTES) {
+            if (size - quoteStart >= JSON_NATIVE_MIN_READER_DECODE_BYTES) {
                 if (let Some(decoded) <- jsonNativeDecodeString(data, size, quoteStart, validateStrings)) {
                     enforceDecodedStringBytes(quoteStart, decoded.value.size)
                     index = decoded.end

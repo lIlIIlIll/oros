@@ -7,7 +7,7 @@ import std.collection.*
 
 private func semanticReadTemplate(field: CodecField): String {
     if (field.capabilities.usesCustomCodec) { return "" }
-    let reader = "__YJSON_FIELD_READER__"
+    let reader = "__JSON_FIELD_READER__"
     let primitiveRead = match (field.capabilities.typeShape.primitive) {
         case PrimitiveFieldKind.BoolValue => "${reader}.readBool()"
         case PrimitiveFieldKind.Int64Value => "${reader}.readInt64()"
@@ -20,17 +20,17 @@ private func semanticReadTemplate(field: CodecField): String {
     }
     if (!primitiveRead.isEmpty()) { return primitiveRead }
     match (field.capabilities.typeShape.normalized) {
-        case "ArrayList<String>" => "__yJsonReadStringArrayList(${reader})"
-        case "HashMap<String,Int64>" => "__yJsonReadInt64HashMap(${reader})"
-        case "Option<String>" => "__yJsonReadStringOption(${reader})"
-        case "Option<Int64>" => "__yJsonReadInt64Option(${reader})"
+        case "ArrayList<String>" => "__jsonReadStringArrayList(${reader})"
+        case "HashMap<String,Int64>" => "__jsonReadInt64HashMap(${reader})"
+        case "Option<String>" => "__jsonReadStringOption(${reader})"
+        case "Option<Int64>" => "__jsonReadInt64Option(${reader})"
         case _ => ""
     }
 }
 
 private func directFastReadTemplate(field: CodecField): String {
     if (field.capabilities.usesCustomCodec) { return "" }
-    let reader = "__YJSON_FIELD_READER__"
+    let reader = "__JSON_FIELD_READER__"
     let primitiveRead = match (field.capabilities.typeShape.primitive) {
         case PrimitiveFieldKind.BoolValue => "${reader}.readRawBool()"
         case PrimitiveFieldKind.Int64Value => "${reader}.readRawInt64()"
@@ -50,14 +50,14 @@ private func directFastReadTemplate(field: CodecField): String {
     }
     if (!primitiveRead.isEmpty()) { return primitiveRead }
     match (field.capabilities.typeShape.normalized) {
-        case "ArrayList<String>" => "__yJsonReadFastStringArrayList(${reader})"
-        case "HashMap<String,Int64>" => "__yJsonReadFastInt64HashMap(${reader})"
-        case "Option<String>" => "__yJsonReadFastStringOption(${reader})"
-        case "Option<Int64>" => "__yJsonReadFastInt64Option(${reader})"
-        case "ArrayList<BigInt>" => "__yJsonReadFastArrayListBigInt(${reader})"
-        case "HashMap<String,BigInt>" => "__yJsonReadFastHashMapStringBigInt(${reader})"
-        case "ArrayList<Decimal>" => "__yJsonReadFastArrayListDecimal(${reader})"
-        case "HashMap<String,Decimal>" => "__yJsonReadFastHashMapStringDecimal(${reader})"
+        case "ArrayList<String>" => "__jsonReadFastStringArrayList(${reader})"
+        case "HashMap<String,Int64>" => "__jsonReadFastInt64HashMap(${reader})"
+        case "Option<String>" => "__jsonReadFastStringOption(${reader})"
+        case "Option<Int64>" => "__jsonReadFastInt64Option(${reader})"
+        case "ArrayList<BigInt>" => "__jsonReadFastArrayListBigInt(${reader})"
+        case "HashMap<String,BigInt>" => "__jsonReadFastHashMapStringBigInt(${reader})"
+        case "ArrayList<Decimal>" => "__jsonReadFastArrayListDecimal(${reader})"
+        case "HashMap<String,Decimal>" => "__jsonReadFastHashMapStringDecimal(${reader})"
         case _ => ""
     }
 }
@@ -131,15 +131,15 @@ internal class FieldReadPlan {
     }
 
     func semanticRead(reader: String): String {
-        semanticTemplate.replace("__YJSON_FIELD_READER__", reader)
+        semanticTemplate.replace("__JSON_FIELD_READER__", reader)
     }
 
     func directFastRead(reader: String): String {
-        directFastTemplate.replace("__YJSON_FIELD_READER__", reader)
+        directFastTemplate.replace("__JSON_FIELD_READER__", reader)
     }
 
     func cursorFastRead(): String {
-        cursorFastTemplate.replace("__YJSON_FIELD_READER__", "reader")
+        cursorFastTemplate.replace("__JSON_FIELD_READER__", "reader")
     }
 
     func hasDirectSemanticRead(): Bool { !semanticTemplate.isEmpty() }
@@ -282,7 +282,7 @@ internal func appendConstructorDefaultHelpers(input: Tokens, params: ArrayList<C
     let preceding = ArrayList<String>()
     for (param in params) {
         if (param.hasDefault) {
-            appendLine(source, 1, "internal static func __yJsonDefault_${param.name}(" +
+            appendLine(source, 1, "internal static func __jsonDefault_${param.name}(" +
                 joinStrings(preceding, ", ") + "): ${param.typeText} { ${param.defaultExpr} }")
         }
         preceding.add("${param.name}: ${param.typeText}")
@@ -307,11 +307,11 @@ private func appendConstructorCall(
     let resolveLocals = params.any({ param => param.hasDefault })
     for (param in params) {
         let fallback = if (param.hasDefault) {
-            "${targetType}.__yJsonDefault_${param.name}(" + joinStrings(resolved, ", ") + ")"
+            "${targetType}.__jsonDefault_${param.name}(" + joinStrings(resolved, ", ") + ")"
         } else { "" }
         let expression = decodedConstructorArgument(param, fields, allFieldsSeen, fallback)
         let value = if (resolveLocals) {
-            let localName = "__yJsonArg_${param.name}"
+            let localName = "__jsonArg_${param.name}"
             appendLine(sb, level, "let ${localName} = ${expression}")
             resolved.add(localName)
             localName

@@ -396,7 +396,7 @@ public class JsonSchemaFormatRegistry {
 }
 
 /**
- * 模式构建期间使用的资源解析器；可以读取内存、磁盘或应用缓存，yjson 自身不执行网络 I/O。构建完成后验证器不再持有解析器。
+ * 模式构建期间使用的资源解析器；可以读取内存、磁盘或应用缓存，oros.json 自身不执行网络 I/O。构建完成后验证器不再持有解析器。
  *
  * @group 10-application 应用 API
  * @tag schema
@@ -827,7 +827,7 @@ public class JsonSchema {
      * ```cangjie
      * let schema = JsonSchema.parse("{\"type\":\"integer\"}")
      * let root = JsonNode.int64(7)
-     * let document = YJson.parseDocument("7")
+     * let document = Json.parseDocument("7")
      * println(schema.validate(root).valid)
      * println(schema.validate(document).valid)
      * ```
@@ -853,7 +853,7 @@ public class JsonSchema {
      * ```cangjie
      * let schema = JsonSchema.parse("{\"type\":\"integer\"}")
      * let root = JsonNode.int64(7)
-     * let document = YJson.parseDocument("7")
+     * let document = Json.parseDocument("7")
      * println(schema.validate(root).valid)
      * println(schema.validate(document).valid)
      * ```
@@ -879,7 +879,7 @@ public class JsonSchema {
      * ```cangjie
      * let schema = JsonSchema.parse("{\"type\":\"integer\"}")
      * let root = JsonNode.int64(7)
-     * let document = YJson.parseDocument("7")
+     * let document = Json.parseDocument("7")
      * println(schema.isValid(root))
      * println(schema.isValid(document))
      * ```
@@ -903,7 +903,7 @@ public class JsonSchema {
      * ```cangjie
      * let schema = JsonSchema.parse("{\"type\":\"integer\"}")
      * let root = JsonNode.int64(7)
-     * let document = YJson.parseDocument("7")
+     * let document = Json.parseDocument("7")
      * println(schema.isValid(root))
      * println(schema.isValid(document))
      * ```
@@ -1039,7 +1039,7 @@ public class JsonSchemaValidator {
      * ```cangjie
      * let validator = JsonSchema.parse("{\"type\":\"integer\"}").validator()
      * let root = JsonNode.int64(7)
-     * let document = YJson.parseDocument("7")
+     * let document = Json.parseDocument("7")
      * println(validator.validate(root).valid)
      * println(validator.validate(document).valid)
      * ```
@@ -1079,7 +1079,7 @@ public class JsonSchemaValidator {
      * ```cangjie
      * let validator = JsonSchema.parse("{\"type\":\"integer\"}").validator()
      * let root = JsonNode.int64(7)
-     * let document = YJson.parseDocument("7")
+     * let document = Json.parseDocument("7")
      * println(validator.isValid(root))
      * println(validator.isValid(document))
      * ```
@@ -1110,7 +1110,7 @@ public class JsonSchemaValidator {
      * ```cangjie
      * let validator = JsonSchema.parse("{\"type\":\"integer\"}").validator()
      * let root = JsonNode.int64(7)
-     * let document = YJson.parseDocument("7")
+     * let document = Json.parseDocument("7")
      * println(validator.validate(root).valid)
      * println(validator.validate(document).valid)
      * ```
@@ -1136,7 +1136,7 @@ public class JsonSchemaValidator {
      * ```cangjie
      * let validator = JsonSchema.parse("{\"type\":\"integer\"}").validator()
      * let root = JsonNode.int64(7)
-     * let document = YJson.parseDocument("7")
+     * let document = Json.parseDocument("7")
      * println(validator.isValid(root))
      * println(validator.isValid(document))
      * ```
@@ -2546,7 +2546,7 @@ private let JSON_SCHEMA_STRING_REFERENCE_KEYWORDS: Array<String> = [
  *
  * Every keyword the validator reads is checked here with the same shape and
  * value constraints the validator would otherwise rely on, including keywords
- * in child schemas that a particular instance never reaches. Keywords yjson
+ * in child schemas that a particular instance never reaches. Keywords Oros JSON
  * does not interpret (`$comment`, `deprecated`, `readOnly`, extensions such as
  * `x-*`) are deliberately left untouched.
  */
@@ -2561,7 +2561,7 @@ func validateJsonSchemaDocument(schemaValue: JsonNode, schemaPath: String): Unit
             validateJsonSchemaDocumentReferenceKeywords(objectValue, schemaPath)
             // `$comment`, `title`, `description`, `default`, `deprecated`,
             // `readOnly`, `writeOnly`, `contentMediaType`, `contentEncoding` and
-            // unknown extensions are annotations: yjson never interprets them,
+            // unknown extensions are annotations: Oros JSON never interprets them,
             // so no shape is enforced and they stay accepted verbatim.
             // Recognized child-schema locations are traversed through the same
             // groups compilation and anchor lookup use, so a location can never

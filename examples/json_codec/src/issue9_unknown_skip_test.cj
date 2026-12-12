@@ -53,10 +53,10 @@ class Issue9ExternalUnknownSkipTest {
             let text = "{\"items\":[{\"unknown\":${unknown},\"result\":9},{\"result\":10}]," +
                 "\"entries\":{\"first\":{\"unknown\":${unknown},\"result\":19}," +
                 "\"second\":{\"result\":20}},\"tail\":21}"
-            let fromText = YJson.fromJson<Issue9ExternalSkipCollections>(text, options: options)
-            let fromBytes = YJson.fromJson<Issue9ExternalSkipCollections>(
+            let fromText = Json.fromJson<Issue9ExternalSkipCollections>(text, options: options)
+            let fromBytes = Json.fromJson<Issue9ExternalSkipCollections>(
                 unsafe { text.rawData().clone() }, options: options)
-            let fromStream = YJson.fromJson<Issue9ExternalSkipCollections>(
+            let fromStream = Json.fromJson<Issue9ExternalSkipCollections>(
                 Issue9ExternalChunkStream(text), options: options)
             for (value in [fromText, fromBytes, fromStream]) {
                 @Expect(value.items[0].result, 9)
@@ -76,10 +76,10 @@ class Issue9ExternalUnknownSkipTest {
             JsonReadOptions(duplicateKeyPolicy: JsonDuplicateKeyPolicy.LastWins)]) {
             for (space in [" ", "\t", "\r", "\n", " \t\r\n"]) {
                 let text = "{\"unknown\":[{\"a\":1,${space}\"b\":2}],\"result\":9}"
-                @Expect(YJson.fromJson<Issue9ExternalSkipRecord>(text, options: options).result, 9)
-                @Expect(YJson.fromJson<Issue9ExternalSkipRecord>(unsafe { text.rawData().clone() },
+                @Expect(Json.fromJson<Issue9ExternalSkipRecord>(text, options: options).result, 9)
+                @Expect(Json.fromJson<Issue9ExternalSkipRecord>(unsafe { text.rawData().clone() },
                     options: options).result, 9)
-                @Expect(YJson.fromJson<Issue9ExternalSkipRecord>(Issue9ExternalChunkStream(text),
+                @Expect(Json.fromJson<Issue9ExternalSkipRecord>(Issue9ExternalChunkStream(text),
                     options: options).result, 9)
             }
         }
@@ -91,32 +91,32 @@ class Issue9ExternalUnknownSkipTest {
             JsonReadOptions(maxInputBytes: 128, maxStringBytes: 32,
                 maxBufferedValueBytes: 96, maxDepth: 4)]) {
             let bad = "{\"unknown\":{\"a\":1,\"\\u0061\":2},\"result\":9}"
-            @Expect(@AssertThrows[JsonException](YJson.fromJson<Issue9ExternalSkipRecord>(bad,
+            @Expect(@AssertThrows[JsonException](Json.fromJson<Issue9ExternalSkipRecord>(bad,
                 options: options)).code, "duplicate_key")
-            @Expect(@AssertThrows[JsonException](YJson.fromJson<Issue9ExternalSkipRecord>(
+            @Expect(@AssertThrows[JsonException](Json.fromJson<Issue9ExternalSkipRecord>(
                 unsafe { bad.rawData().clone() }, options: options)).code, "duplicate_key")
-            @Expect(@AssertThrows[JsonException](YJson.fromJson<Issue9ExternalSkipRecord>(
+            @Expect(@AssertThrows[JsonException](Json.fromJson<Issue9ExternalSkipRecord>(
                 Issue9ExternalChunkStream(bad), options: options)).code, "duplicate_key")
             let scoped = "{\"unknown\":{\"a\":{\"a\":1},\"b\":{\"a\":2}},\"result\":9}"
-            @Expect(YJson.fromJson<Issue9ExternalSkipRecord>(scoped, options: options).result, 9)
-            @Expect(YJson.fromJson<Issue9ExternalSkipRecord>(unsafe { scoped.rawData().clone() },
+            @Expect(Json.fromJson<Issue9ExternalSkipRecord>(scoped, options: options).result, 9)
+            @Expect(Json.fromJson<Issue9ExternalSkipRecord>(unsafe { scoped.rawData().clone() },
                 options: options).result, 9)
-            @Expect(YJson.fromJson<Issue9ExternalSkipRecord>(Issue9ExternalChunkStream(scoped),
+            @Expect(Json.fromJson<Issue9ExternalSkipRecord>(Issue9ExternalChunkStream(scoped),
                 options: options).result, 9)
         }
         let lastWins = JsonReadOptions(duplicateKeyPolicy: JsonDuplicateKeyPolicy.LastWins)
         let repeated = "{\"unknown\":{\"a\":1, \"\\u0061\":2},\"result\":9}"
-        @Expect(YJson.fromJson<Issue9ExternalSkipRecord>(repeated, options: lastWins).result, 9)
-        @Expect(YJson.fromJson<Issue9ExternalSkipRecord>(unsafe { repeated.rawData().clone() },
+        @Expect(Json.fromJson<Issue9ExternalSkipRecord>(repeated, options: lastWins).result, 9)
+        @Expect(Json.fromJson<Issue9ExternalSkipRecord>(unsafe { repeated.rawData().clone() },
             options: lastWins).result, 9)
-        @Expect(YJson.fromJson<Issue9ExternalSkipRecord>(Issue9ExternalChunkStream(repeated),
+        @Expect(Json.fromJson<Issue9ExternalSkipRecord>(Issue9ExternalChunkStream(repeated),
             options: lastWins).result, 9)
         let trailing = "{\"unknown\":{\"a\":1, \n},\"result\":9}"
-        @Expect(@AssertThrows[JsonException](YJson.fromJson<Issue9ExternalSkipRecord>(trailing)).code,
+        @Expect(@AssertThrows[JsonException](Json.fromJson<Issue9ExternalSkipRecord>(trailing)).code,
             "parse_error")
-        @Expect(@AssertThrows[JsonException](YJson.fromJson<Issue9ExternalSkipRecord>(
+        @Expect(@AssertThrows[JsonException](Json.fromJson<Issue9ExternalSkipRecord>(
             unsafe { trailing.rawData().clone() })).code, "parse_error")
-        @Expect(@AssertThrows[JsonException](YJson.fromJson<Issue9ExternalSkipRecord>(
+        @Expect(@AssertThrows[JsonException](Json.fromJson<Issue9ExternalSkipRecord>(
             Issue9ExternalChunkStream(trailing))).code, "parse_error")
     }
 }

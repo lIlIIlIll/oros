@@ -5,7 +5,7 @@ package oros_json_algorithms
 import oros.json.*
 
 import std.collection.*
-import std.convert.Parsable
+import oros.text.parse.{ParseError, integer}
 
 func jsonPointerError(message: String, pointer: String,
     code!: String = "invalid_json_pointer"): JsonException {
@@ -178,7 +178,7 @@ public class JsonPointer <: ToString {
      * ```cangjie
      * let pointer = JsonPointer.parse("/items/0")
      * let root = JsonNode.parse("{\"items\":[7]}")
-     * let document = YJson.parseDocument("{\"items\":[7]}")
+     * let document = Json.parseDocument("{\"items\":[7]}")
      * println(pointer.find(root).getOrThrow().asInt64())
      * println(pointer.find(document).getOrThrow().asInt64())
      * ```
@@ -219,7 +219,7 @@ public class JsonPointer <: ToString {
      * ```cangjie
      * let pointer = JsonPointer.parse("/items/0")
      * let root = JsonNode.parse("{\"items\":[7]}")
-     * let document = YJson.parseDocument("{\"items\":[7]}")
+     * let document = Json.parseDocument("{\"items\":[7]}")
      * println(pointer.find(root).getOrThrow().asInt64())
      * println(pointer.find(document).getOrThrow().asInt64())
      * ```
@@ -243,7 +243,7 @@ public class JsonPointer <: ToString {
      * ```cangjie
      * let pointer = JsonPointer.parse("/items/0")
      * let root = JsonNode.parse("{\"items\":[7]}")
-     * let document = YJson.parseDocument("{\"items\":[7]}")
+     * let document = Json.parseDocument("{\"items\":[7]}")
      * println(pointer.evaluate(root).asInt64())
      * println(pointer.evaluate(document).asInt64())
      * ```
@@ -272,7 +272,7 @@ public class JsonPointer <: ToString {
      * ```cangjie
      * let pointer = JsonPointer.parse("/items/0")
      * let root = JsonNode.parse("{\"items\":[7]}")
-     * let document = YJson.parseDocument("{\"items\":[7]}")
+     * let document = Json.parseDocument("{\"items\":[7]}")
      * println(pointer.evaluate(root).asInt64())
      * println(pointer.evaluate(document).asInt64())
      * ```
@@ -381,17 +381,14 @@ private func jsonPointerUriByteIsUnreserved(value: UInt8): Bool {
 func parseJsonPointerArrayIndex(token: String, size: Int64, allowAppend: Bool): Option<Int64> {
     if (allowAppend && token == "-") { return Some(size) }
     if (token.isEmpty() || (token.size > 1 && token[0] == b'0')) { return None<Int64> }
-    for (byte in unsafe { token.rawData() }) {
-        if (byte < b'0' || byte > b'9') { return None<Int64> }
-    }
+    if (token[0] < b'0' || token[0] > b'9') { return None }
     try {
-        let index = Int64.parse(token)
-        if (index < 0 || index >= size + (if (allowAppend) { 1 } else { 0 })) {
-            None<Int64>
-        } else {
-            Some(index)
+        let index = integer(token)
+        if (index.next != token.size || index.value > size || (index.value == size && !allowAppend)) {
+            return None
         }
-    } catch (_: Exception) {
+        Some(index.value)
+    } catch (_: ParseError) {
         None<Int64>
     }
 }

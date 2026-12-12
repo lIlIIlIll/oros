@@ -169,9 +169,9 @@ class Issue9WriterDocumentTest {
         let limit: Int64 = 8
         let options = JsonReadOptions(maxInputBytes: limit)
         for (text in ["null   ", "null    "]) {
-            @Expect(YJson.parseDocument(issue9OwnedBytes(text), config: options).root().kind(), JsonKind.Null)
+            @Expect(Json.parseDocument(issue9OwnedBytes(text), config: options).root().kind(), JsonKind.Null)
         }
-        let rejected = @AssertThrows[JsonException](YJson.parseDocument(issue9OwnedBytes("null     "), config: options))
+        let rejected = @AssertThrows[JsonException](Json.parseDocument(issue9OwnedBytes("null     "), config: options))
         @Expect(rejected.code, "document_too_large")
         @Expect(rejected.location.getOrThrow().byteOffset, limit)
     }
@@ -179,7 +179,7 @@ class Issue9WriterDocumentTest {
     @TestCase
     func acceptedOwnedDocumentKeepsDetachedStringsAndKeys(): Unit {
         let bytes = issue9OwnedBytes("{\"name\":\"Alice\"}")
-        let document = YJson.parseDocument(bytes, config: JsonReadOptions(maxInputBytes: bytes.size))
+        let document = Json.parseDocument(bytes, config: JsonReadOptions(maxInputBytes: bytes.size))
         for (index in 0..bytes.size) { bytes[index] = b' ' }
         @Expect(document.root().member("name").getOrThrow().asString(), "Alice")
         @Expect(document.toString(), "{\"name\":\"Alice\"}")
@@ -191,12 +191,12 @@ class Issue9WriterDocumentTest {
         let options = JsonReadOptions(maxInputBytes: 64)
         // Warm the facade and exception path before measuring. Heap metrics
         // cover this process; freed bytes account for any GC in the interval.
-        @AssertThrows[JsonException](YJson.parseDocument([b' ', b' '],
+        @AssertThrows[JsonException](Json.parseDocument([b' ', b' '],
             config: JsonReadOptions(maxInputBytes: 1)))
         let before = getAllocatedHeapSize()
         let freedBefore = getGCFreedSize()
         let gcBefore = getGCCount()
-        let error = @AssertThrows[JsonException](YJson.parseDocument(input, config: options))
+        let error = @AssertThrows[JsonException](Json.parseDocument(input, config: options))
         let after = getAllocatedHeapSize()
         let freedAfter = getGCFreedSize()
         let gcAfter = getGCCount()

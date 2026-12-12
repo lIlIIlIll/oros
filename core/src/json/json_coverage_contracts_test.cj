@@ -2,6 +2,8 @@
  * Apache-2.0: see third_party/yjson/LICENSE in the source distribution. */
 package oros.json
 
+import oros.io.{BytesReader, MemoryStream}
+import oros.bytes.ByteView
 import oros.serialization.{LimitError, Limits}
 import std.collection.*
 import std.math.numeric.*
@@ -180,52 +182,52 @@ class JsonCoverageContractsTest {
 
         // DirectWriter with a semantic-only element codec covers the narrow
         // SPI fallback used by custom codecs, including nested path tracking.
-        @Expect(YJson.toJson(Some(7), codec: optionCodec), "7")
-        @Expect(YJson.toJson(None<Int64>, codec: optionCodec), "null")
-        @Expect(YJson.toJson([8, 9], codec: arrayCodec), "[8,9]")
+        @Expect(Json.toJson(Some(7), codec: optionCodec), "7")
+        @Expect(Json.toJson(None<Int64>, codec: optionCodec), "null")
+        @Expect(Json.toJson([8, 9], codec: arrayCodec), "[8,9]")
         let directList = ArrayList<Int64>(); directList.add(10); directList.add(11)
-        @Expect(YJson.toJson(directList, codec: listCodec), "[10,11]")
+        @Expect(Json.toJson(directList, codec: listCodec), "[10,11]")
         let directMap = HashMap<String, Int64>(); directMap["x"] = 12
-        @Expect(JsonNode.parse(YJson.toJson(directMap, codec: mapCodec)).asObject()["x"].asInt64(), 12)
+        @Expect(JsonNode.parse(Json.toJson(directMap, codec: mapCodec)).asObject()["x"].asInt64(), 12)
 
         // Fast generic containers cover empty, small, and capacity-hinted
         // collection loops. Configured reads force the semantic reader path.
         let fastArray = JsonCodecs.array(JsonCodecs.int64)
-        @Expect(YJson.fromJson("[]", codec: fastArray).size, 0)
-        @Expect(YJson.fromJson("[1,2,3,4,5,6]", codec: fastArray).size, 6)
-        @Expect(YJson.fromJson("[1,2]", codec: fastArray, options: JsonReadOptions(maxDepth: 257))[1], 2)
+        @Expect(Json.fromJson("[]", codec: fastArray).size, 0)
+        @Expect(Json.fromJson("[1,2,3,4,5,6]", codec: fastArray).size, 6)
+        @Expect(Json.fromJson("[1,2]", codec: fastArray, options: JsonReadOptions(maxDepth: 257))[1], 2)
         let fastList = JsonCodecs.arrayList(JsonCodecs.int64)
-        @Expect(YJson.fromJson("[]", codec: fastList).size, 0)
-        @Expect(YJson.fromJson("[1,2,3,4,5,6]", codec: fastList).size, 6)
+        @Expect(Json.fromJson("[]", codec: fastList).size, 0)
+        @Expect(Json.fromJson("[1,2,3,4,5,6]", codec: fastList).size, 6)
         let fastMap = JsonCodecs.stringMap(JsonCodecs.int64)
-        @Expect(YJson.fromJson("{}", codec: fastMap).size, 0)
-        @Expect(YJson.fromJson("{\"a\":1,\"b\":2}", codec: fastMap)["b"], 2)
+        @Expect(Json.fromJson("{}", codec: fastMap).size, 0)
+        @Expect(Json.fromJson("{\"a\":1,\"b\":2}", codec: fastMap)["b"], 2)
 
         let stringOption = JsonCodecs.option(JsonCodecs.string)
-        @Expect(YJson.fromJson("null", codec: stringOption).isNone())
-        @Expect(YJson.fromJson("\"x\"", codec: stringOption).getOrThrow(), "x")
-        @Expect(YJson.toJson(None<String>, codec: stringOption), "null")
-        @Expect(YJson.toJson(Some("x"), codec: stringOption), "\"x\"")
+        @Expect(Json.fromJson("null", codec: stringOption).isNone())
+        @Expect(Json.fromJson("\"x\"", codec: stringOption).getOrThrow(), "x")
+        @Expect(Json.toJson(None<String>, codec: stringOption), "null")
+        @Expect(Json.toJson(Some("x"), codec: stringOption), "\"x\"")
 
         let compactInts = JsonCodecs.arrayList(JsonCodecs.int64)
-        @Expect(YJson.toJson(directList, codec: compactInts), "[10,11]")
-        @Expect(YJson.toJson(directList, codec: compactInts, options: JsonWriteOptions.pretty()).contains("\n"))
-        @Expect(YJson.fromJson("[]", codec: compactInts).size, 0)
-        @Expect(YJson.fromJson("[10,11]", codec: compactInts)[1], 11)
+        @Expect(Json.toJson(directList, codec: compactInts), "[10,11]")
+        @Expect(Json.toJson(directList, codec: compactInts, options: JsonWriteOptions.pretty()).contains("\n"))
+        @Expect(Json.fromJson("[]", codec: compactInts).size, 0)
+        @Expect(Json.fromJson("[10,11]", codec: compactInts)[1], 11)
 
         let strings = ArrayList<String>(); strings.add("a"); strings.add("b")
         let compactStrings = JsonCodecs.arrayList(JsonCodecs.string)
-        @Expect(YJson.toJson(strings, codec: compactStrings), "[\"a\",\"b\"]")
-        @Expect(YJson.toJson(strings, codec: compactStrings, options: JsonWriteOptions.pretty()).contains("\n"))
-        @Expect(YJson.fromJson("[]", codec: compactStrings).size, 0)
-        @Expect(YJson.fromJson("[\"a\",\"b\"]", codec: compactStrings)[1], "b")
+        @Expect(Json.toJson(strings, codec: compactStrings), "[\"a\",\"b\"]")
+        @Expect(Json.toJson(strings, codec: compactStrings, options: JsonWriteOptions.pretty()).contains("\n"))
+        @Expect(Json.fromJson("[]", codec: compactStrings).size, 0)
+        @Expect(Json.fromJson("[\"a\",\"b\"]", codec: compactStrings)[1], "b")
 
         let intsMap = HashMap<String, Int64>(); intsMap["a"] = 13; intsMap["b"] = 14
         let compactMap = JsonCodecs.stringMap(JsonCodecs.int64)
-        @Expect(JsonNode.parse(YJson.toJson(intsMap, codec: compactMap)).asObject()["a"].asInt64(), 13)
-        @Expect(YJson.toJson(intsMap, codec: compactMap, options: JsonWriteOptions.pretty()).contains("\n"))
-        @Expect(YJson.fromJson("{}", codec: compactMap).size, 0)
-        @Expect(YJson.fromJson("{\"a\":13,\"b\":14}", codec: compactMap)["b"], 14)
+        @Expect(JsonNode.parse(Json.toJson(intsMap, codec: compactMap)).asObject()["a"].asInt64(), 13)
+        @Expect(Json.toJson(intsMap, codec: compactMap, options: JsonWriteOptions.pretty()).contains("\n"))
+        @Expect(Json.fromJson("{}", codec: compactMap).size, 0)
+        @Expect(Json.fromJson("{\"a\":13,\"b\":14}", codec: compactMap)["b"], 14)
     }
 
     @TestCase
@@ -235,27 +237,27 @@ class JsonCoverageContractsTest {
         @Expect(JsonStringValue("a\n").toJson(), "\"a\\n\"")
         @Expect(JsonNode.parse("{\"a\":1}").toJson(
             options: JsonWriteOptions.pretty(indent: "\t")).contains("\n\t\"a\""))
-        @Expect(YJson.toJson(5, codec: JsonCodecs.int64), "5")
-        @Expect(YJson.fromJson("6", codec: JsonCodecs.int64), 6)
+        @Expect(Json.toJson(5, codec: JsonCodecs.int64), "5")
+        @Expect(Json.fromJson("6", codec: JsonCodecs.int64), 6)
 
-        let output = YJsonMemoryOutputStream()
-        YJson.writeJson(7, output, codec: JsonCodecs.int64)
-        @Expect(output.toUtf8String(), "7")
-        @Expect(YJson.fromJson(YJsonByteArrayInputStream("8"), codec: JsonCodecs.int64), 8)
+        let output = MemoryStream()
+        Json.writeJson(7, output, codec: JsonCodecs.int64)
+        @Expect(String.fromUtf8(output.toArray()), "7")
+        @Expect(Json.fromJson(BytesReader(ByteView("8")), codec: JsonCodecs.int64), 8)
 
         let option = JsonCodecs.option(JsonCodecs.int64)
-        @Expect(YJson.toJson(Some(9), codec: option), "9")
-        @Expect(YJson.toJson(None<Int64>, codec: option), "null")
-        @Expect(YJson.fromJson("null", codec: option).isNone())
+        @Expect(Json.toJson(Some(9), codec: option), "9")
+        @Expect(Json.toJson(None<Int64>, codec: option), "null")
+        @Expect(Json.fromJson("null", codec: option).isNone())
 
         let array = JsonCodecs.array(JsonCodecs.int64)
-        @Expect(YJson.fromJson(YJson.toJson([1, 2], codec: array), codec: array)[1], 2)
+        @Expect(Json.fromJson(Json.toJson([1, 2], codec: array), codec: array)[1], 2)
         let list = ArrayList<Int64>(); list.add(3); list.add(4)
         let listCodec = JsonCodecs.arrayList(JsonCodecs.int64)
-        @Expect(YJson.fromJson(YJson.toJson(list, codec: listCodec), codec: listCodec)[0], 3)
+        @Expect(Json.fromJson(Json.toJson(list, codec: listCodec), codec: listCodec)[0], 3)
         let map = HashMap<String, Int64>(); map.add("a", 11); map.add("b", 12)
         let mapCodec = JsonCodecs.stringMap(JsonCodecs.int64)
-        @Expect(YJson.fromJson(YJson.toJson(map, codec: mapCodec), codec: mapCodec)["b"], 12)
+        @Expect(Json.fromJson(Json.toJson(map, codec: mapCodec), codec: mapCodec)["b"], 12)
     }
 
     @TestCase
@@ -760,12 +762,12 @@ class JsonCoverageContractsTest {
         @Expect(readJsonFastWith(typedFast, GeneratedSupportV1.newFastReader("8")), 8)
 
         let value = CoverageReifiedValue(9)
-        @Expect(YJson.toJson(value), "9")
-        @Expect(YJson.fromJson<CoverageReifiedValue>("10").value, 10)
-        @Expect(YJson.fromJson<CoverageReifiedValue>(coverageBytes("11")).value, 11)
-        @Expect(YJson.fromJson<CoverageReifiedValue>(YJsonByteArrayInputStream("12")).value, 12)
+        @Expect(Json.toJson(value), "9")
+        @Expect(Json.fromJson<CoverageReifiedValue>("10").value, 10)
+        @Expect(Json.fromJson<CoverageReifiedValue>(coverageBytes("11")).value, 11)
+        @Expect(Json.fromJson<CoverageReifiedValue>(BytesReader(ByteView("12"))).value, 12)
         @Expect(coverageJsonErrorCode({ =>
-            let _ = YJson.fromJson<CoverageReifiedValue>("-1")
+            let _ = Json.fromJson<CoverageReifiedValue>("-1")
         }), "coverage_value_rejected")
 
         let reified = generatedCodecV1Of<CoverageReifiedValue>()
@@ -952,10 +954,10 @@ class JsonCoverageContractsTest {
 
     @TestCase
     func builtInScalarCodecsCoverRangeAndAlternateNumberForms(): Unit {
-        @Expect(YJson.fromJson("127", codec: JsonCodecs.int8), 127i8)
-        @AssertThrows[JsonException](YJson.fromJson("128", codec: JsonCodecs.int8))
-        @Expect(YJson.fromJson("255", codec: JsonCodecs.uint8), 255u8)
-        @AssertThrows[JsonException](YJson.fromJson("256", codec: JsonCodecs.uint8))
+        @Expect(Json.fromJson("127", codec: JsonCodecs.int8), 127i8)
+        @AssertThrows[JsonException](Json.fromJson("128", codec: JsonCodecs.int8))
+        @Expect(Json.fromJson("255", codec: JsonCodecs.uint8), 255u8)
+        @AssertThrows[JsonException](Json.fromJson("256", codec: JsonCodecs.uint8))
         @Expect(decodeBigIntLike(JsonStringValue("123")), BigInt.parse("123"))
         @Expect(decodeBigIntLike(JsonNumberLiteralValue("9223372036854775808")),
             BigInt.parse("9223372036854775808"))
@@ -969,38 +971,38 @@ class JsonCoverageContractsTest {
     @TestCase
     func builtInProvidersCoverFastAndConfiguredSemanticPaths(): Unit {
         let configured = JsonReadOptions(maxDepth: 257)
-        @Expect(YJson.fromJson("true", codec: JsonCodecs.bool, options: configured), true)
-        @Expect(YJson.fromJson("-9223372036854775808", codec: JsonCodecs.int64, options: configured), Int64.Min)
-        @Expect(YJson.fromJson("2147483647", codec: JsonCodecs.int32, options: configured), Int32.Max)
-        @Expect(YJson.fromJson("-32768", codec: JsonCodecs.int16, options: configured), Int16.Min)
-        @Expect(YJson.fromJson("-128", codec: JsonCodecs.int8, options: configured), Int8.Min)
-        @Expect(YJson.fromJson("18446744073709551615", codec: JsonCodecs.uint64, options: configured), UInt64.Max)
-        @Expect(YJson.fromJson("4294967295", codec: JsonCodecs.uint32, options: configured), UInt32.Max)
-        @Expect(YJson.fromJson("65535", codec: JsonCodecs.uint16, options: configured), UInt16.Max)
-        @Expect(YJson.fromJson("255", codec: JsonCodecs.uint8, options: configured), UInt8.Max)
-        @Expect(YJson.fromJson("1.25", codec: JsonCodecs.float64, options: configured), 1.25)
-        @Expect(Float64(YJson.fromJson("1.5", codec: JsonCodecs.float32, options: configured)), 1.5)
-        @Expect(Float64(YJson.fromJson("2.0", codec: JsonCodecs.float16, options: configured)), 2.0)
-        @Expect(YJson.fromJson("\"x\"", codec: JsonCodecs.string, options: configured), "x")
-        @Expect(YJson.fromJson("\"仓\"", codec: JsonCodecs.rune, options: configured).toString(), "仓")
-        @Expect(YJson.fromJson("9223372036854775808", codec: JsonCodecs.bigInt, options: configured),
+        @Expect(Json.fromJson("true", codec: JsonCodecs.bool, options: configured), true)
+        @Expect(Json.fromJson("-9223372036854775808", codec: JsonCodecs.int64, options: configured), Int64.Min)
+        @Expect(Json.fromJson("2147483647", codec: JsonCodecs.int32, options: configured), Int32.Max)
+        @Expect(Json.fromJson("-32768", codec: JsonCodecs.int16, options: configured), Int16.Min)
+        @Expect(Json.fromJson("-128", codec: JsonCodecs.int8, options: configured), Int8.Min)
+        @Expect(Json.fromJson("18446744073709551615", codec: JsonCodecs.uint64, options: configured), UInt64.Max)
+        @Expect(Json.fromJson("4294967295", codec: JsonCodecs.uint32, options: configured), UInt32.Max)
+        @Expect(Json.fromJson("65535", codec: JsonCodecs.uint16, options: configured), UInt16.Max)
+        @Expect(Json.fromJson("255", codec: JsonCodecs.uint8, options: configured), UInt8.Max)
+        @Expect(Json.fromJson("1.25", codec: JsonCodecs.float64, options: configured), 1.25)
+        @Expect(Float64(Json.fromJson("1.5", codec: JsonCodecs.float32, options: configured)), 1.5)
+        @Expect(Float64(Json.fromJson("2.0", codec: JsonCodecs.float16, options: configured)), 2.0)
+        @Expect(Json.fromJson("\"x\"", codec: JsonCodecs.string, options: configured), "x")
+        @Expect(Json.fromJson("\"仓\"", codec: JsonCodecs.rune, options: configured).toString(), "仓")
+        @Expect(Json.fromJson("9223372036854775808", codec: JsonCodecs.bigInt, options: configured),
             BigInt.parse("9223372036854775808"))
-        @Expect(YJson.fromJson("1.25", codec: JsonCodecs.decimal, options: configured), Decimal.parse("1.25"))
-        let date = YJson.fromJson("\"2024-01-02T03:04:05Z\"", codec: JsonCodecs.rfc3339DateTime, options: configured)
-        @Expect(YJson.toJson(date, codec: JsonCodecs.rfc3339DateTime, options: JsonWriteOptions.pretty()),
+        @Expect(Json.fromJson("1.25", codec: JsonCodecs.decimal, options: configured), Decimal.parse("1.25"))
+        let date = Json.fromJson("\"2024-01-02T03:04:05Z\"", codec: JsonCodecs.rfc3339DateTime, options: configured)
+        @Expect(Json.toJson(date, codec: JsonCodecs.rfc3339DateTime, options: JsonWriteOptions.pretty()),
             "\"2024-01-02T03:04:05Z\"")
 
-        @Expect(YJson.toJson(1i32), "1")
-        @Expect(YJson.fromJson<Int16>("2"), 2i16)
-        @Expect(YJson.toJson(3u8), "3")
-        @Expect(YJson.fromJson<Float32>("4.5"), 4.5f32)
-        @Expect(YJson.toJson("text"), "\"text\"")
-        @Expect(YJson.fromJson<Rune>("\"界\"").toString(), "界")
+        @Expect(Json.toJson(1i32), "1")
+        @Expect(Json.fromJson<Int16>("2"), 2i16)
+        @Expect(Json.toJson(3u8), "3")
+        @Expect(Json.fromJson<Float32>("4.5"), 4.5f32)
+        @Expect(Json.toJson("text"), "\"text\"")
+        @Expect(Json.fromJson<Rune>("\"界\"").toString(), "界")
 
-        @AssertThrows[JsonException](YJson.fromJson("2147483648", codec: JsonCodecs.int32, options: configured))
-        @AssertThrows[JsonException](YJson.fromJson("32768", codec: JsonCodecs.int16, options: configured))
-        @AssertThrows[JsonException](YJson.fromJson("4294967296", codec: JsonCodecs.uint32, options: configured))
-        @AssertThrows[JsonException](YJson.fromJson("65536", codec: JsonCodecs.uint16, options: configured))
+        @AssertThrows[JsonException](Json.fromJson("2147483648", codec: JsonCodecs.int32, options: configured))
+        @AssertThrows[JsonException](Json.fromJson("32768", codec: JsonCodecs.int16, options: configured))
+        @AssertThrows[JsonException](Json.fromJson("4294967296", codec: JsonCodecs.uint32, options: configured))
+        @AssertThrows[JsonException](Json.fromJson("65536", codec: JsonCodecs.uint16, options: configured))
     }
 
     @TestCase
@@ -1090,13 +1092,13 @@ class JsonCoverageContractsTest {
         stringValues.add("a")
         stringValues.add("b")
         let stringListWriter = JsonDirectWriter()
-        __yJsonWriteStringArrayList(stringValues, stringListWriter)
+        __jsonWriteStringArrayList(stringValues, stringListWriter)
         @Expect(stringListWriter.finishString(), "[\"a\",\"b\"]")
 
         let intValues = HashMap<String, Int64>()
         intValues["value"] = 7
         let intMapWriter = JsonDirectWriter()
-        __yJsonWriteInt64HashMap(intValues, intMapWriter)
+        __jsonWriteInt64HashMap(intValues, intMapWriter)
         @Expect(JsonNode.parse(intMapWriter.finishString()).asObject()["value"].asInt64(), 7)
 
         let cursorWriter = GeneratedSupportV1.newWriter()
@@ -1176,7 +1178,7 @@ class JsonCoverageContractsTest {
         @Expect(jsonColumnFromUtf8Bytes(locationBytes, -1), -1)
         @Expect(jsonLineFromUtf8Bytes(locationBytes, 99), 3)
         @Expect(jsonColumnFromUtf8Bytes(locationBytes, 4), 3)
-        let cursor = InputCursor(YJsonByteArrayInputStream(locationBytes), bufferSize: 1)
+        let cursor = InputCursor(BytesReader(ByteView(locationBytes)), bufferSize: 1)
         for (_ in 0..5) {
             @Assert(cursor.hasMore())
             let _ = cursor.consume()
@@ -1185,7 +1187,7 @@ class JsonCoverageContractsTest {
         @Expect(cursor.lineAt(4), 2)
         @Expect(cursor.columnAt(-1), -1)
         @Expect(cursor.columnAt(4), 3)
-        let plain = InputCursor(YJsonByteArrayInputStream("abcd"))
+        let plain = InputCursor(BytesReader(ByteView("abcd")))
         @Assert(plain.hasMore())
         @Expect(plain.columnAt(4), 5)
 
@@ -1249,31 +1251,31 @@ class JsonCoverageContractsTest {
         let signed = ["0", "-0", "7", "-7", "9223372036854775807", "-9223372036854775808"]
         let signedExpected: Array<Int64> = [0, 0, 7, -7, Int64.Max, Int64.Min]
         for (index in 0..signed.size) {
-            let reader = JsonDirectReader(YJsonByteArrayInputStream(signed[index]))
+            let reader = JsonDirectReader(BytesReader(ByteView(signed[index])))
             @Expect(reader.readInt64(), signedExpected[index])
             reader.expectEnd()
         }
         for (invalid in ["", "-", "01", "1.0", "1e2", "9223372036854775808", "-9223372036854775809"]) {
             @AssertThrows[JsonException](JsonDirectReader(
-                YJsonByteArrayInputStream(invalid)).readInt64())
+                BytesReader(ByteView(invalid))).readInt64())
         }
 
         let unsigned = ["0", "7", "18446744073709551615"]
         let unsignedExpected: Array<UInt64> = [0u64, 7u64, UInt64.Max]
         for (index in 0..unsigned.size) {
-            let reader = JsonDirectReader(YJsonByteArrayInputStream(unsigned[index]))
+            let reader = JsonDirectReader(BytesReader(ByteView(unsigned[index])))
             @Expect(reader.readUInt64(), unsignedExpected[index])
             reader.expectEnd()
         }
         for (invalid in ["-1", "01", "1.0", "18446744073709551616"]) {
             @AssertThrows[JsonException](JsonDirectReader(
-                YJsonByteArrayInputStream(invalid)).readUInt64())
+                BytesReader(ByteView(invalid))).readUInt64())
         }
 
         let manyNames = Array<String>(64, repeat: "")
         for (index in 0..64) { manyNames[index] = "field_${index}" }
         manyNames[63] = "仓"
-        let many = JsonDirectReader(YJsonByteArrayInputStream("{\"field_62\":1,\"仓\":2,\"unknown\":3}"))
+        let many = JsonDirectReader(BytesReader(ByteView("{\"field_62\":1,\"仓\":2,\"unknown\":3}")))
         many.startObject()
         @Expect(many.readNameId(manyNames), 62); @Expect(many.readInt64(), 1)
         @Expect(many.readNameId(manyNames), 63); @Expect(many.readInt64(), 2)
@@ -1281,8 +1283,7 @@ class JsonCoverageContractsTest {
         many.endObject(); many.expectEnd()
 
         let escapedCandidates = ["quote\"", "slash\\", "line\n", "tab\t", "仓"]
-        let escaped = JsonDirectReader(YJsonByteArrayInputStream(
-            "{\"quote\\\"\":1,\"slash\\\\\":2,\"line\\n\":3,\"tab\\t\":4,\"\\u4ed3\":5}"))
+        let escaped = JsonDirectReader(BytesReader(ByteView("{\"quote\\\"\":1,\"slash\\\\\":2,\"line\\n\":3,\"tab\\t\":4,\"\\u4ed3\":5}")))
         escaped.startObject()
         for (index in 0..escapedCandidates.size) {
             @Expect(escaped.readNameId(escapedCandidates), index)
@@ -1298,7 +1299,7 @@ class JsonCoverageContractsTest {
         let escapedAsciiObject = "{\"quote\\\"\":1,\"slash\\\\\":2,\"solidus\\/\":3," +
             "\"back\\b\":4,\"form\\f\":5,\"line\\n\":6,\"return\\r\":7," +
             "\"tab\\t\":8,\"unicode\\u0041\":9,\"unicode\\u4ed3\":10}"
-        let incrementalNames = JsonDirectReader(YJsonByteArrayInputStream(escapedAsciiObject))
+        let incrementalNames = JsonDirectReader(BytesReader(ByteView(escapedAsciiObject)))
         incrementalNames.startObject()
         for (index in 0..asciiCandidates.size) {
             @Expect(incrementalNames.readNameId(asciiCandidates), index)
@@ -1338,24 +1339,23 @@ class JsonCoverageContractsTest {
 
         let duplicateConfig = JsonReadOptions(duplicateKeyPolicy: JsonDuplicateKeyPolicy.Reject)
         @AssertThrows[JsonException](parseJsonValueFromStream(
-            YJsonByteArrayInputStream("{\"a\":1,\"a\":2}"), config: duplicateConfig))
+            BytesReader(ByteView("{\"a\":1,\"a\":2}")), config: duplicateConfig))
 
-        let limited = JsonDirectReader(YJsonByteArrayInputStream("\"abcd\""),
+        let limited = JsonDirectReader(BytesReader(ByteView("\"abcd\"")),
             config: JsonReadOptions(maxStringBytes: 3))
         @AssertThrows[JsonException](limited.readString())
         for (text in ["null", "false", "\"x\"", "1.25", "[1,true]", "{\"x\":null}"]) {
-            let reader = JsonDirectReader(YJsonByteArrayInputStream(text))
+            let reader = JsonDirectReader(BytesReader(ByteView(text)))
             @Expect((reader.readBoundedValue(64)).toJson(), (JsonNode.parse(text)).toJson())
             reader.expectEnd()
         }
         @AssertThrows[JsonException](JsonDirectReader(
-            YJsonByteArrayInputStream("[1,2,3]")).readBoundedValue(4))
+            BytesReader(ByteView("[1,2,3]"))).readBoundedValue(4))
     }
 
     @TestCase
     func streamWindowFastPathsPreserveTypedSemanticsAndFallbacks(): Unit {
-        let arrayReader = JsonDirectReader(YJsonByteArrayInputStream(
-            " \n\r\t [0,-7,9223372036854775807,-9223372036854775808] \t"))
+        let arrayReader = JsonDirectReader(BytesReader(ByteView(" \n\r\t [0,-7,9223372036854775807,-9223372036854775808] \t")))
         let expected: Array<Int64> = [0, -7, Int64.Max, Int64.Min]
         arrayReader.startArray()
         for (value in expected) {
@@ -1368,23 +1368,23 @@ class JsonCoverageContractsTest {
 
         let whitespaceTerminated = ["1 ", "2\n", "3\r", "4\t"]
         for (index in 0..whitespaceTerminated.size) {
-            let reader = JsonDirectReader(YJsonByteArrayInputStream(whitespaceTerminated[index]))
+            let reader = JsonDirectReader(BytesReader(ByteView(whitespaceTerminated[index])))
             @Expect(reader.readInt64(), index + 1)
             reader.expectEnd()
         }
         for (invalid in ["01,", "9223372036854775808 ",
             "-9223372036854775809 ", "1.0 ", "- "]) {
             @AssertThrows[JsonException](JsonDirectReader(
-                YJsonByteArrayInputStream(invalid)).readInt64())
+                BytesReader(ByteView(invalid))).readInt64())
         }
 
-        let simpleString = JsonDirectReader(YJsonByteArrayInputStream("\"plain ascii\""))
+        let simpleString = JsonDirectReader(BytesReader(ByteView("\"plain ascii\"")))
         @Expect(simpleString.readString(), "plain ascii")
         simpleString.expectEnd()
-        let escapedString = JsonDirectReader(YJsonByteArrayInputStream("\"line\\nfeed\""))
+        let escapedString = JsonDirectReader(BytesReader(ByteView("\"line\\nfeed\"")))
         @Expect(escapedString.readString(), "line\nfeed")
         escapedString.expectEnd()
-        let utf8String = JsonDirectReader(YJsonByteArrayInputStream("\"仓颉\""))
+        let utf8String = JsonDirectReader(BytesReader(ByteView("\"仓颉\"")))
         @Expect(utf8String.readString(), "仓颉")
         utf8String.expectEnd()
         let splitString = JsonDirectReader(FixedChunkInputStream("\"chunk boundary\"", 2))
@@ -1392,8 +1392,7 @@ class JsonCoverageContractsTest {
         splitString.expectEnd()
 
         let candidates = ["tiny", "target", "longer"]
-        let names = JsonDirectReader(YJsonByteArrayInputStream(
-            "{\"target\":1,\"targex\":2,\"unknown\":3,\"tar\\u0067et\":4}"),
+        let names = JsonDirectReader(BytesReader(ByteView("{\"target\":1,\"targex\":2,\"unknown\":3,\"tar\\u0067et\":4}")),
             config: JsonReadOptions(duplicateKeyPolicy: LastWins))
         names.startObject()
         @Expect(names.readNameId(candidates), 1); @Expect(names.readInt64(), 1)
@@ -1408,13 +1407,13 @@ class JsonCoverageContractsTest {
         @Expect(splitName.readInt64(), 5)
         splitName.endObject(); splitName.expectEnd()
 
-        let defaultDuplicate = JsonDirectReader(YJsonByteArrayInputStream("{\"a\":1,\"a\":2}"))
+        let defaultDuplicate = JsonDirectReader(BytesReader(ByteView("{\"a\":1,\"a\":2}")))
         defaultDuplicate.startObject()
         @Expect(defaultDuplicate.readName(), "a"); @Expect(defaultDuplicate.readInt64(), 1)
         let defaultError = @AssertThrows[JsonException](defaultDuplicate.readName())
         @Expect(defaultError.code, "duplicate_key")
 
-        let lastWins = JsonDirectReader(YJsonByteArrayInputStream("{\"a\":1,\"a\":2}"),
+        let lastWins = JsonDirectReader(BytesReader(ByteView("{\"a\":1,\"a\":2}")),
             config: JsonReadOptions(duplicateKeyPolicy: LastWins))
         lastWins.startObject()
         @Expect(lastWins.readName(), "a"); @Expect(lastWins.readInt64(), 1)
@@ -1483,11 +1482,11 @@ class JsonCoverageContractsTest {
             bytesWriter.writeName("b"); bytesWriter.writeNull(); bytesWriter.endObject()
             @Expect(JsonNode.parse(String.fromUtf8(bytesWriter.finishBytes())).asObject().size(), 2)
 
-            let output = YJsonMemoryOutputStream()
+            let output = MemoryStream()
             let streamWriter = JsonDirectWriter(output, config: config)
             streamWriter.startArray(); streamWriter.writeFloat64(-1.25); streamWriter.endArray()
             streamWriter.finish()
-            @Expect(JsonNode.parse(output.toUtf8String()).asArray()[0].asFloat64(), -1.25)
+            @Expect(JsonNode.parse(String.fromUtf8(output.toArray())).asArray()[0].asFloat64(), -1.25)
         }
 
         let ints = ArrayList<Int64>(); let strings = ArrayList<String>(); let map = HashMap<String, Int64>()
@@ -1525,7 +1524,7 @@ class JsonCoverageContractsTest {
         let source = "{\"null\":null,\"bool\":true,\"int\":-7,\"number\":9223372036854775808," +
             "\"float\":1.5,\"text\":\"仓颉\",\"array\":[false,2,\"x\"]," +
             "\"object\":{\"x\":\"y\"},\"${longKey}\":\"long\"}"
-        let document = YJson.parseDocument(source)
+        let document = Json.parseDocument(source)
         let root = document.root()
         @Expect(root.kind(), JsonKind.Object)
         @Expect(root.member(longKey).getOrThrow().asString(), "long")
@@ -1534,41 +1533,41 @@ class JsonCoverageContractsTest {
         @Expect(root.member("array").getOrThrow().element(99).isNone())
 
         let expected = JsonNode.parse(source)
-        @Expect(jsonNodesEquivalent(JsonNode.parse(YJson.toJson(root)), expected))
-        @Expect(jsonNodesEquivalent(JsonNode.parse(YJson.toJsonBytes(root)), expected))
-        let output = YJsonMemoryOutputStream()
-        YJson.writeJson(root, output)
-        @Expect(jsonNodesEquivalent(JsonNode.parse(output.toUtf8String()), expected))
+        @Expect(jsonNodesEquivalent(JsonNode.parse(Json.toJson(root)), expected))
+        @Expect(jsonNodesEquivalent(JsonNode.parse(Json.toJsonBytes(root)), expected))
+        let output = MemoryStream()
+        Json.writeJson(root, output)
+        @Expect(jsonNodesEquivalent(JsonNode.parse(String.fromUtf8(output.toArray())), expected))
         @Expect(jsonNodesEquivalent(document.materialize(64), expected))
 
-        let bytesDocument = YJson.parseDocument(coverageBytes(source))
+        let bytesDocument = Json.parseDocument(coverageBytes(source))
         @Expect(bytesDocument.root().member(longKey).getOrThrow().asString(), "long")
         let nodeView: JsonValueView = expected
-        @Expect(jsonNodesEquivalent(JsonNode.parse(YJson.toJson(nodeView)), expected))
+        @Expect(jsonNodesEquivalent(JsonNode.parse(Json.toJson(nodeView)), expected))
     }
 
     @TestCase
     func genericBuiltInProvidersRoundtripAllNumericWidths(): Unit {
-        @Expect(YJson.fromJson<Bool>(YJson.toJson(true)), true)
-        @Expect(YJson.fromJson<Int8>(YJson.toJson(-8i8)), -8i8)
-        @Expect(YJson.fromJson<Int16>(YJson.toJson(-16i16)), -16i16)
-        @Expect(YJson.fromJson<Int32>(YJson.toJson(-32i32)), -32i32)
-        @Expect(YJson.fromJson<Int64>(YJson.toJson(Int64.Min)), Int64.Min)
-        @Expect(YJson.fromJson<UInt8>(YJson.toJson(8u8)), 8u8)
-        @Expect(YJson.fromJson<UInt16>(YJson.toJson(UInt16.Max)), UInt16.Max)
-        @Expect(YJson.fromJson<UInt32>(YJson.toJson(UInt32.Max)), UInt32.Max)
-        @Expect(YJson.fromJson<UInt64>(YJson.toJson(UInt64.Max)), UInt64.Max)
-        @Expect(Float64(YJson.fromJson<Float16>(YJson.toJson(Float16(1.5)))), 1.5)
-        @Expect(Float64(YJson.fromJson<Float32>(YJson.toJson(2.5f32))), 2.5)
-        @Expect(YJson.fromJson<Float64>(YJson.toJson(3.5)), 3.5)
-        @Expect(YJson.fromJson<String>(YJson.toJson("text")), "text")
-        @Expect(YJson.fromJson<Rune>(YJson.toJson(r'界')).toString(), "界")
+        @Expect(Json.fromJson<Bool>(Json.toJson(true)), true)
+        @Expect(Json.fromJson<Int8>(Json.toJson(-8i8)), -8i8)
+        @Expect(Json.fromJson<Int16>(Json.toJson(-16i16)), -16i16)
+        @Expect(Json.fromJson<Int32>(Json.toJson(-32i32)), -32i32)
+        @Expect(Json.fromJson<Int64>(Json.toJson(Int64.Min)), Int64.Min)
+        @Expect(Json.fromJson<UInt8>(Json.toJson(8u8)), 8u8)
+        @Expect(Json.fromJson<UInt16>(Json.toJson(UInt16.Max)), UInt16.Max)
+        @Expect(Json.fromJson<UInt32>(Json.toJson(UInt32.Max)), UInt32.Max)
+        @Expect(Json.fromJson<UInt64>(Json.toJson(UInt64.Max)), UInt64.Max)
+        @Expect(Float64(Json.fromJson<Float16>(Json.toJson(Float16(1.5)))), 1.5)
+        @Expect(Float64(Json.fromJson<Float32>(Json.toJson(2.5f32))), 2.5)
+        @Expect(Json.fromJson<Float64>(Json.toJson(3.5)), 3.5)
+        @Expect(Json.fromJson<String>(Json.toJson("text")), "text")
+        @Expect(Json.fromJson<Rune>(Json.toJson(r'界')).toString(), "界")
 
         let big = BigInt.parse("123456789012345678901234567890")
-        @Expect(YJson.fromJson<BigInt>(YJson.toJson(big)), big)
+        @Expect(Json.fromJson<BigInt>(Json.toJson(big)), big)
         let decimal = Decimal.parse("1234567890.0123456789")
-        @Expect(YJson.fromJson<Decimal>(YJson.toJson(decimal)), decimal)
-        @Expect(YJson.fromJson<Int8>(YJson.toJsonBytes(-17i8)), -17i8)
+        @Expect(Json.fromJson<Decimal>(Json.toJson(decimal)), decimal)
+        @Expect(Json.fromJson<Int8>(Json.toJsonBytes(-17i8)), -17i8)
     }
 
     @TestCase
@@ -1584,7 +1583,7 @@ class JsonCoverageContractsTest {
         let largeBuilder = StringBuilder()
         for (_ in 0..3000) { largeBuilder.append("z") }
         let large = largeBuilder.toString()
-        let output = YJsonMemoryOutputStream()
+        let output = MemoryStream()
         let stream = DirectStreamWriterTarget(output, JsonWriteOptions.defaults)
         stream.writeBytes([])
         stream.writeBytesRange([b'x'], 0, 0)
@@ -1596,9 +1595,9 @@ class JsonCoverageContractsTest {
         @Expect(!stream.tryWriteNativeInt64Array(ArrayList<Int64>()))
         stream.writeText(large)
         stream.finish()
-        @Expect(output.toUtf8String(), "prefixab12:\"v\"10000" + large)
+        @Expect(String.fromUtf8(output.toArray()), "prefixab12:\"v\"10000" + large)
 
-        let streamWriter = JsonDirectWriter(YJsonMemoryOutputStream())
+        let streamWriter = JsonDirectWriter(MemoryStream())
         @Expect(streamWriter.tryBeginGeneratedCompactRawValue())
         streamWriter.writeRawNull()
         @AssertThrows[JsonException](streamWriter.finishString())
@@ -1621,29 +1620,29 @@ class JsonCoverageContractsTest {
     func arbitraryPrecisionGeneratedBridgesCoverCompactAndFallbackContainers(): Unit {
         let bigCompact = GeneratedSupportV1.newFastReader(
             "[123456789012345678901234567890,-99999999999999999999999999999]")
-        let bigs = __yJsonReadFastArrayListBigInt(bigCompact)
+        let bigs = __jsonReadFastArrayListBigInt(bigCompact)
         bigCompact.expectEnd()
         @Expect(bigs[0], BigInt.parse("123456789012345678901234567890"))
         @Expect(bigs[1], BigInt.parse("-99999999999999999999999999999"))
 
         let bigFallback = GeneratedSupportV1.newFastReader("[ 1 , -2 ]")
-        @Expect(__yJsonReadFastArrayListBigInt(bigFallback)[1], BigInt(-2))
+        @Expect(__jsonReadFastArrayListBigInt(bigFallback)[1], BigInt(-2))
         bigFallback.expectEnd()
         let bigMap = GeneratedSupportV1.newFastReader(
             "{\"a\":12345678901234567890, \"b\":-2}")
-        @Expect(__yJsonReadFastHashMapStringBigInt(bigMap)["b"], BigInt(-2))
+        @Expect(__jsonReadFastHashMapStringBigInt(bigMap)["b"], BigInt(-2))
         bigMap.expectEnd()
 
         let decimalCompact = GeneratedSupportV1.newFastReader("[1.25,-2.5,3e2]")
-        let decimals = __yJsonReadFastArrayListDecimal(decimalCompact)
+        let decimals = __jsonReadFastArrayListDecimal(decimalCompact)
         decimalCompact.expectEnd()
         @Expect(decimals[0], Decimal.parse("1.25"))
         @Expect(decimals[2], Decimal.parse("3e2"))
         let decimalFallback = GeneratedSupportV1.newFastReader("[ 0.125 , -4.5 ]")
-        @Expect(__yJsonReadFastArrayListDecimal(decimalFallback)[1], Decimal.parse("-4.5"))
+        @Expect(__jsonReadFastArrayListDecimal(decimalFallback)[1], Decimal.parse("-4.5"))
         decimalFallback.expectEnd()
         let decimalMap = GeneratedSupportV1.newFastReader("{\"a\":1.25, \"b\":2e3}")
-        @Expect(__yJsonReadFastHashMapStringDecimal(decimalMap)["b"], Decimal.parse("2e3"))
+        @Expect(__jsonReadFastHashMapStringDecimal(decimalMap)["b"], Decimal.parse("2e3"))
         decimalMap.expectEnd()
 
         let scalarBig = GeneratedSupportV1.newFastReader("123456789012345678901")
@@ -1689,13 +1688,13 @@ class JsonCoverageContractsTest {
 
         let copied = object.materialize(64)
         @Expect(jsonNodesEquivalent(copied, object))
-        let output = YJsonMemoryOutputStream()
+        let output = MemoryStream()
         object.writeJson(output)
-        @Expect(jsonNodesEquivalent(JsonNode.parse(output.toUtf8String()), object))
+        @Expect(jsonNodesEquivalent(JsonNode.parse(String.fromUtf8(output.toArray())), object))
         let emptyObject = JsonObject()
-        let emptyOutput = YJsonMemoryOutputStream()
+        let emptyOutput = MemoryStream()
         emptyObject.writeJson(emptyOutput)
-        @Expect(emptyOutput.toUtf8String(), "{}")
+        @Expect(String.fromUtf8(emptyOutput.toArray()), "{}")
         @Expect(JsonUIntValue(3u64).toPrettyString("  "), "3")
         @Expect(JsonFloatValue(1.5).toPrettyString("  "), "1.500000")
         @Expect(JsonNumberLiteralValue("1e2").toPrettyString("  "), "1e2")
@@ -1887,46 +1886,46 @@ class JsonCoverageContractsTest {
         @AssertThrows[IllegalArgumentException](JsonLocation(0, 0, 1))
         @AssertThrows[IllegalArgumentException](JsonLocation(0, 1, 0))
 
-        let invalidOutput = YJsonMemoryOutputStream()
+        let invalidOutput = MemoryStream()
         let directWriter = JsonDirectWriter(invalidOutput)
         let numberError = @AssertThrows[JsonException](directWriter.writeNumberLiteral("01"))
         @Expect(numberError.code, "invalid_number")
-        let validOutput = YJsonMemoryOutputStream()
+        let validOutput = MemoryStream()
         let validWriter = JsonDirectWriter(validOutput)
         validWriter.writeNumberLiteral("1.25")
         validWriter.finish()
-        @Expect(validOutput.toUtf8String(), "1.25")
+        @Expect(String.fromUtf8(validOutput.toArray()), "1.25")
         let nestedIntWriter = JsonDirectWriter()
         let nestedInts = ArrayList<Int64>(); nestedInts.add(1)
         nestedIntWriter.writeRawBeginArray()
         @Expect(nestedIntWriter.tryWriteCompactInt64ArrayList(nestedInts), true)
         nestedIntWriter.writeRawEndArray()
         @Expect(nestedIntWriter.finishString(), "[[1]]")
-        let limitedWriter = JsonDirectWriter(YJsonMemoryOutputStream(),
+        let limitedWriter = JsonDirectWriter(MemoryStream(),
             config: JsonWriteOptions(maxOutputBytes: 3))
         let outputError = @AssertThrows[JsonException](limitedWriter.writeString("long"))
         @Expect(outputError.code, "output_too_large")
 
-        let trueReader = JsonDirectReader(YJsonByteArrayInputStream("true"))
+        let trueReader = JsonDirectReader(BytesReader(ByteView("true")))
         @Expect(trueReader.readBool(), true)
         trueReader.expectEnd()
-        let falseReader = JsonDirectReader(YJsonByteArrayInputStream("false"))
+        let falseReader = JsonDirectReader(BytesReader(ByteView("false")))
         @Expect(falseReader.readBool(), false)
         falseReader.expectEnd()
 
-        let rejecting = JsonDirectReader(YJsonByteArrayInputStream("{\"unknown\":1}"),
+        let rejecting = JsonDirectReader(BytesReader(ByteView("{\"unknown\":1}")),
             config: JsonReadOptions(unknownFieldPolicy: JsonUnknownFieldPolicy.Reject))
         rejecting.startObject()
         let unknownError = @AssertThrows[JsonException](rejecting.readNameId(["known"]))
         @Expect(unknownError.code, "unknown_field")
 
-        let scalarSkip = JsonDirectReader(YJsonByteArrayInputStream("1"))
+        let scalarSkip = JsonDirectReader(BytesReader(ByteView("1")))
         scalarSkip.skipValueWithDepth(0)
         scalarSkip.expectEnd()
-        let arraySkip = JsonDirectReader(YJsonByteArrayInputStream("[1]"))
+        let arraySkip = JsonDirectReader(BytesReader(ByteView("[1]")))
         arraySkip.skipValueWithDepth(1)
         arraySkip.expectEnd()
-        @AssertThrows[JsonException](JsonDirectReader(YJsonByteArrayInputStream("")).skipValueWithDepth(0))
+        @AssertThrows[JsonException](JsonDirectReader(BytesReader(ByteView(""))).skipValueWithDepth(0))
     }
 
     @TestCase

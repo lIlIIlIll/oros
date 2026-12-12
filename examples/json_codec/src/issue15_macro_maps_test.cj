@@ -48,28 +48,28 @@ class Issue15MacroMapPolicyTest {
         let erased: JsonCodec<Issue15MacroIntMap> = Issue15MacroIntMapJson
         for (text in [duplicate, escapedDuplicate]) {
             issue15MacroRejects("duplicate_key", { =>
-                let _ = YJson.fromJson<Issue15MacroIntMap>(text)
+                let _ = Json.fromJson<Issue15MacroIntMap>(text)
             })
             issue15MacroRejects("duplicate_key", { =>
-                let _ = YJson.fromJson(text, codec: Issue15MacroIntMapJson)
+                let _ = Json.fromJson(text, codec: Issue15MacroIntMapJson)
             })
             issue15MacroRejects("duplicate_key", { =>
-                let _ = YJson.fromJson(text, codec: erased)
+                let _ = Json.fromJson(text, codec: erased)
             })
             issue15MacroRejects("duplicate_key", { =>
-                let _ = YJson.fromJson(unsafe { text.rawData() },
+                let _ = Json.fromJson(unsafe { text.rawData() },
                     codec: Issue15MacroIntMapJson)
             })
             // Non-default budgets also keep the default duplicate policy.
             issue15MacroRejects("duplicate_key", { =>
-                let _ = YJson.fromJson(text, codec: Issue15MacroIntMapJson,
+                let _ = Json.fromJson(text, codec: Issue15MacroIntMapJson,
                     options: JsonReadOptions(maxDepth: 257))
             })
-            @Expect(YJson.fromJson<Issue15MacroIntMap>(text, options: lastWins).entries["x"], 2)
-            @Expect(YJson.fromJson(text, codec: Issue15MacroIntMapJson,
+            @Expect(Json.fromJson<Issue15MacroIntMap>(text, options: lastWins).entries["x"], 2)
+            @Expect(Json.fromJson(text, codec: Issue15MacroIntMapJson,
                 options: lastWins).entries["x"], 2)
-            @Expect(YJson.fromJson(text, codec: erased, options: lastWins).entries["x"], 2)
-            @Expect(YJson.fromJson(unsafe { text.rawData() },
+            @Expect(Json.fromJson(text, codec: erased, options: lastWins).entries["x"], 2)
+            @Expect(Json.fromJson(unsafe { text.rawData() },
                 codec: Issue15MacroIntMapJson, options: lastWins).entries["x"], 2)
         }
     }
@@ -82,25 +82,25 @@ class Issue15MacroMapPolicyTest {
         let erased: JsonCodec<Issue15MacroArrayMap> = Issue15MacroArrayMapJson
         for (text in [duplicate, escapedDuplicate]) {
             issue15MacroRejects("duplicate_key", { =>
-                let _ = YJson.fromJson<Issue15MacroArrayMap>(text)
+                let _ = Json.fromJson<Issue15MacroArrayMap>(text)
             })
             issue15MacroRejects("duplicate_key", { =>
-                let _ = YJson.fromJson(text, codec: Issue15MacroArrayMapJson)
+                let _ = Json.fromJson(text, codec: Issue15MacroArrayMapJson)
             })
             issue15MacroRejects("duplicate_key", { =>
-                let _ = YJson.fromJson(text, codec: erased)
+                let _ = Json.fromJson(text, codec: erased)
             })
             issue15MacroRejects("duplicate_key", { =>
-                let _ = YJson.fromJson(unsafe { text.rawData() },
+                let _ = Json.fromJson(unsafe { text.rawData() },
                     codec: Issue15MacroArrayMapJson)
             })
-            @Expect(YJson.fromJson<Issue15MacroArrayMap>(text, options: lastWins).entries["x"][0], 2)
-            @Expect(YJson.fromJson(text, codec: Issue15MacroArrayMapJson,
+            @Expect(Json.fromJson<Issue15MacroArrayMap>(text, options: lastWins).entries["x"][0], 2)
+            @Expect(Json.fromJson(text, codec: Issue15MacroArrayMapJson,
                 options: lastWins).entries["x"][0], 2)
-            @Expect(YJson.fromJson(text, codec: erased, options: lastWins).entries["x"][0], 2)
+            @Expect(Json.fromJson(text, codec: erased, options: lastWins).entries["x"][0], 2)
         }
         // Distinct names still decode every entry.
-        let distinct = YJson.fromJson<Issue15MacroArrayMap>(
+        let distinct = Json.fromJson<Issue15MacroArrayMap>(
             "{\"entries\":{\"x\":[1],\"y\":[2,3]}}")
         @Expect(distinct.entries["x"][0], 1)
         @Expect(distinct.entries["y"][1], 3)
@@ -112,11 +112,11 @@ class Issue15MacroMapPolicyTest {
         // decoding keeps the last value and re-encoding never resurrects the
         // first one.
         let lastWins = JsonReadOptions(duplicateKeyPolicy: JsonDuplicateKeyPolicy.LastWins)
-        let values = YJson.fromJson<Issue15MacroIntMap>(
+        let values = Json.fromJson<Issue15MacroIntMap>(
             "{\"entries\":{\"x\":1,\"x\":2,\"y\":3}}", options: lastWins)
         @Expect(values.entries.size, 2)
         @Expect(values.entries["x"], 2)
-        let encoded = JsonNode.parse(YJson.toJson(values))
+        let encoded = JsonNode.parse(Json.toJson(values))
         @Expect(encoded["entries"].asObject().size(), 2)
         @Expect(encoded["entries"]["x"].asInt64(), 2)
         @Expect(encoded["entries"]["y"].asInt64(), 3)
@@ -134,18 +134,18 @@ class Issue15MacroUnknownFieldPolicyTest {
         let text = itemText()
         let codec = JsonCodecs.array<Issue15MacroSkipItem>(Issue15MacroSkipItemJson)
         issue15MacroRejects("duplicate_key", { =>
-            let _ = YJson.fromJson<Issue15MacroSkipItem>(text)
+            let _ = Json.fromJson<Issue15MacroSkipItem>(text)
         })
         issue15MacroRejects("duplicate_key", { =>
-            let _ = YJson.fromJson("[" + text + "]", codec: codec)
+            let _ = Json.fromJson("[" + text + "]", codec: codec)
         })
         issue15MacroRejects("duplicate_key", { =>
-            let _ = YJson.fromJson(unsafe { ("[" + text + "]").rawData() }, codec: codec)
+            let _ = Json.fromJson(unsafe { ("[" + text + "]").rawData() }, codec: codec)
         })
 
         let lastWins = JsonReadOptions(duplicateKeyPolicy: JsonDuplicateKeyPolicy.LastWins)
-        @Expect(YJson.fromJson("[" + text + "]", codec: codec, options: lastWins)[0].x, 1)
-        @Expect(YJson.fromJson<Issue15MacroSkipItem>(text, options: lastWins).x, 1)
+        @Expect(Json.fromJson("[" + text + "]", codec: codec, options: lastWins)[0].x, 1)
+        @Expect(Json.fromJson<Issue15MacroSkipItem>(text, options: lastWins).x, 1)
     }
 
     @TestCase
@@ -155,18 +155,18 @@ class Issue15MacroUnknownFieldPolicyTest {
         for (_ in 0..JsonReadOptions.defaults.maxDepth) { nested = "[" + nested + "]" }
         let deep = "{\"x\":1,\"junk\":" + nested + "}"
         issue15MacroRejects("max_depth", { =>
-            let _ = YJson.fromJson<Issue15MacroSkipItem>(deep)
+            let _ = Json.fromJson<Issue15MacroSkipItem>(deep)
         })
         issue15MacroRejects("max_depth", { =>
-            let _ = YJson.fromJson("[" + deep + "]", codec: codec)
+            let _ = Json.fromJson("[" + deep + "]", codec: codec)
         })
         for (broken in ["{\"x\":1,\"junk\":}", "{\"x\":1,\"junk\":[1,]}",
                         "{\"x\":1,\"junk\":tru}"]) {
             issue15MacroRejects("parse_error", { =>
-                let _ = YJson.fromJson<Issue15MacroSkipItem>(broken)
+                let _ = Json.fromJson<Issue15MacroSkipItem>(broken)
             })
             issue15MacroRejects("parse_error", { =>
-                let _ = YJson.fromJson("[" + broken + "]", codec: codec)
+                let _ = Json.fromJson("[" + broken + "]", codec: codec)
             })
         }
     }

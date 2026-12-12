@@ -1,7 +1,7 @@
 package oros_installed_accel
 
 import oros.json.*
-import oros_json_native_accel.YJsonNativeAccel
+import oros_json_native_accel.JsonNativeAccel
 
 private class FailingPrimitivesProvider <: JsonNativePrimitivesProviderV1 {
     FailingPrimitivesProvider(private let failure: OutOfMemoryError) {}
@@ -22,13 +22,13 @@ main(): Unit {
     } catch (error: OutOfMemoryError) { error }
     var sawFailure = false
     try {
-        initializeYJsonAccelerationV1(FailingPrimitivesProvider(failure))
+        initializeJsonAccelerationV1(FailingPrimitivesProvider(failure))
     } catch (error: Error) {
         sawFailure = refEq(error, failure)
     }
     if (!sawFailure) { throw Exception("provider failure must propagate unchanged") }
-    YJsonNativeAccel.initialize()
-    if (YJson.fromJson<UInt64>("18446744073709551615") != UInt64.Max) {
+    JsonNativeAccel.initialize()
+    if (Json.fromJson<UInt64>("18446744073709551615") != UInt64.Max) {
         throw Exception("standalone acceleration changed UInt64.Max")
     }
     println("PASS json-standalone-accel")

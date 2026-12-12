@@ -165,22 +165,23 @@ public class JsonWriteOptions {
 }
 
 private func validateJsonIndent(indent: String): Unit {
-    for (value in indent.toRuneArray()) {
-        if (value != r' ' && value != r'\t') {
+    for (offset in 0..indent.size) {
+        let byte = indent[offset]
+        if (byte != b' ' && byte != b'\t') {
             throw IllegalArgumentException("indent may contain only spaces or tabs")
         }
     }
 }
 
 func writeJsonValueToString(value: JsonNode, options: JsonWriteOptions): String {
-    freezeYJsonRuntime()
+    freezeJsonRuntime()
     let writer = JsonDirectWriter(options)
     writeJsonNodeToCodecWriter(writer, value)
     writer.finishString()
 }
 
 func writeJsonValueToStream(value: JsonNode, out: Writer, options: JsonWriteOptions): Unit {
-    freezeYJsonRuntime()
+    freezeJsonRuntime()
     let writer = JsonDirectWriter(out, config: options)
     writeJsonNodeToCodecWriter(writer, value)
     writer.finish()

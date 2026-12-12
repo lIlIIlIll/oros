@@ -2,26 +2,25 @@
  * Apache-2.0: see third_party/yjson/LICENSE in the source distribution. */
 package oros.json
 
-import std.ast.*
-import std.collection.*
+import std.collection.{ArrayList, HashMap}
 
 // 供调用方宏展开使用的集合别名，使生成的辅助函数不依赖调用方的集合导入。
 /**
  * 为宏展开代码提供 ArrayList 类型别名。
  *
- * 生成辅助函数通过 yjson 引用集合类型，不要求使用方额外导入 std.collection。
+ * 生成辅助函数通过 oros.json 引用集合类型，不要求使用方额外导入 std.collection。
  *
  * @group 20-generated-spi 生成代码 SPI
  */
-public type YJsonArrayList<T> = ArrayList<T>
+public type JsonArrayList<T> = ArrayList<T>
 /**
  * 为宏展开代码提供 HashMap 类型别名。
  *
- * 生成辅助函数通过 yjson 引用集合类型，不要求使用方额外导入 std.collection。
+ * 生成辅助函数通过 oros.json 引用集合类型，不要求使用方额外导入 std.collection。
  *
  * @group 20-generated-spi 生成代码 SPI
  */
-public type YJsonHashMap<K, V> = HashMap<K, V>
+public type JsonHashMap<K, V> = HashMap<K, V>
 
 /**
  * 指定生成 codec 字段或枚举构造项的 JSON 名称。
@@ -78,8 +77,8 @@ public class JsonIgnore {
      * @example 注解效果（core-codec） {run}
      * ```cangjie
      * let _ = JsonIgnore()
-     * let text = YJson.toJson<DocIgnoredField>(DocIgnoredField())
-     * let decoded = YJson.fromJson<DocIgnoredField>("{\"visible\":8,\"secret\":99}")
+     * let text = Json.toJson<DocIgnoredField>(DocIgnoredField())
+     * let decoded = Json.fromJson<DocIgnoredField>("{\"visible\":8,\"secret\":99}")
      * docRequire(text == "{\"visible\":7}" && decoded.visible == 8 && decoded.secret == 9)
      * println("ok")
      * ```
@@ -107,9 +106,9 @@ public class JsonIncludeNull {
      * @example 注解效果（core-codec） {run}
      * ```cangjie
      * let _ = JsonIncludeNull()
-     * let text = YJson.toJson<DocNullField>(DocNullField())
+     * let text = Json.toJson<DocNullField>(DocNullField())
      * docRequire(text == "{\"optional\":null}")
-     * docRequire(YJson.fromJson<DocNullField>(text).optional.isNone())
+     * docRequire(Json.fromJson<DocNullField>(text).optional.isNone())
      * println("ok")
      * ```
      * ```output

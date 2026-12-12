@@ -4,7 +4,7 @@ package oros_json_native
 
 import std.collection.*
 import oros.bytes.ByteView
-import oros.io.{Reader, Writer}
+import oros.io.{BytesReader, Reader, Writer}
 import std.unittest.*
 import std.unittest.testmacro.*
 import oros.json.*
@@ -130,7 +130,7 @@ class NativeStreamBackendTest {
                 ("-0", 0x80000000u32), ("-0.0", 0x80000000u32),
                 ("-0e0", 0x80000000u32), ("-1e-1000", 0x80000000u32)]) {
                 for (codec in [JsonCodecs.float32, NativeTargetFloat32Codec()]) {
-                    @Expect(YJson.fromJson(text, codec: codec, options: options).toBits(), bits)
+                    @Expect(Json.fromJson(text, codec: codec, options: options).toBits(), bits)
                     @Expect(json.fromJson(text, codec: codec, options: options).toBits(), bits)
                     @Expect(json.fromJson(unsafe { text.rawData().clone() }, codec: codec,
                         options: options).toBits(), bits)
@@ -145,7 +145,7 @@ class NativeStreamBackendTest {
                 ("-0", 0x8000u16), ("-0.0", 0x8000u16),
                 ("-0e0", 0x8000u16), ("-1e-1000", 0x8000u16)]) {
                 for (codec in [JsonCodecs.float16, NativeTargetFloat16Codec()]) {
-                    @Expect(YJson.fromJson(text, codec: codec, options: options).toBits(), bits)
+                    @Expect(Json.fromJson(text, codec: codec, options: options).toBits(), bits)
                     @Expect(json.fromJson(text, codec: codec, options: options).toBits(), bits)
                     @Expect(json.fromJson(unsafe { text.rawData().clone() }, codec: codec,
                         options: options).toBits(), bits)
@@ -166,7 +166,7 @@ class NativeStreamBackendTest {
             JsonWriteOptions(indent: "  ", htmlSafe: true)]) {
             let pure = NativeBackendTestOutput()
             let native = NativeBackendTestOutput()
-            YJson.writeJson(value, pure, codec: codec, options: config)
+            Json.writeJson(value, pure, codec: codec, options: config)
             json.writeJson(value, native, codec: codec, options: config)
             @Expect(native.toString(), pure.toString())
         }
@@ -176,14 +176,14 @@ class NativeStreamBackendTest {
     func decodeUsesTypedCodecAndEnforcesInputLimit(): Unit {
         let codec = JsonCodecs.array(JsonCodecs.int64)
         let json = NativeBackends.customNative
-        let value = json.fromJson(YJsonByteArrayInputStream("[1,2,3]"), codec: codec)
+        let value = json.fromJson(BytesReader(ByteView("[1,2,3]")), codec: codec)
         @Expect(value.size, 3)
         @Expect(value[2], 3)
         let typeError = @AssertThrows[JsonException](json.fromJson(
-            YJsonByteArrayInputStream("1.25"), codec: JsonCodecs.int64))
+            BytesReader(ByteView("1.25")), codec: JsonCodecs.int64))
         @Expect(typeError.code, "parse_error")
         let error = @AssertThrows[JsonException](json.fromJson(
-            YJsonByteArrayInputStream("[1,2,3]"), codec: codec,
+            BytesReader(ByteView("[1,2,3]")), codec: codec,
             options: JsonReadOptions(maxInputBytes: 4)))
         @Expect(error.code, "document_too_large")
     }
@@ -233,9 +233,9 @@ class NativeStreamBackendTest {
     func filteredReplayUsesTheNestedOriginalByteSpan(): Unit {
         let backend = NativeBackends.customNative
         let text = "{\"kind\":\"cat\",\"v\":{\"x\" : 7}}"
-        @Expect(backend.fromJson(YJsonByteArrayInputStream(text), codec: FilteredSpanCodec(9)), 7)
+        @Expect(backend.fromJson(BytesReader(ByteView(text)), codec: FilteredSpanCodec(9)), 7)
         @Expect(@AssertThrows[JsonException](
-            backend.fromJson(YJsonByteArrayInputStream(text), codec: FilteredSpanCodec(8))).code,
+            backend.fromJson(BytesReader(ByteView(text)), codec: FilteredSpanCodec(8))).code,
             "buffered_value_too_large")
     }
 
@@ -244,8 +244,8 @@ class NativeStreamBackendTest {
         let backend = NativeBackends.customNative
         let text = "{\"kind\":\"cat\",\"v\":{\"x\":11},\"\\u0076\":{\"x\" : 7}}"
         let options = JsonReadOptions(duplicateKeyPolicy: JsonDuplicateKeyPolicy.LastWins)
-        @Expect(backend.fromJson(YJsonByteArrayInputStream(text), codec: FilteredSpanCodec(9), options: options), 7)
-        @Expect(@AssertThrows[JsonException](backend.fromJson(YJsonByteArrayInputStream(text),
+        @Expect(backend.fromJson(BytesReader(ByteView(text)), codec: FilteredSpanCodec(9), options: options), 7)
+        @Expect(@AssertThrows[JsonException](backend.fromJson(BytesReader(ByteView(text)),
             codec: FilteredSpanCodec(8), options: options)).code, "buffered_value_too_large")
     }
 

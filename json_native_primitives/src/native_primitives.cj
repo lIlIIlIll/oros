@@ -57,7 +57,7 @@ foreign func ol_json_parse_int64_array(input: CPointer<UInt8>, len: Int64, start
     values: CPointer<Int64>, valueCap: Int64, outEnd: CPointer<Int64>,
     outCount: CPointer<Int64>, outError: CPointer<Int64>): Int32
 
-const YJSON_NATIVE_FLOAT_MAX_SAFE_TOKEN_BYTES: Int64 = 16
+const JSON_NATIVE_FLOAT_MAX_SAFE_TOKEN_BYTES: Int64 = 16
 
 private class CJsonNativeScannerBackend <: JsonNativeAccelerationPrimitivesV1 {
     public func simdCaps(): UInt32 { unsafe { ol_json_simd_caps() } }
@@ -65,7 +65,7 @@ private class CJsonNativeScannerBackend <: JsonNativeAccelerationPrimitivesV1 {
     public func parseFloat64(input: CPointer<UInt8>, len: Int64, start: Int64, tokenLength: Int64): Float64 {
         // libc and STS may choose adjacent values for long decimal tokens;
         // let the core Float64 parser remain the semantic authority.
-        if (tokenLength <= 0 || tokenLength > YJSON_NATIVE_FLOAT_MAX_SAFE_TOKEN_BYTES) {
+        if (tokenLength <= 0 || tokenLength > JSON_NATIVE_FLOAT_MAX_SAFE_TOKEN_BYTES) {
             return Float64.NaN
         }
         unsafe { ol_json_parse_double(input, len, start, tokenLength) }
@@ -132,13 +132,13 @@ private class CJsonNativeScannerBackend <: JsonNativeAccelerationPrimitivesV1 {
 
 // Package-local test support. Keeping this out of the public surface lets the
 // optional package verify that the linked scanner archive is callable without
-// making the low-level C ABI part of yjson's API.
+// making the low-level C ABI part of the Oros JSON API.
 func nativeScannerCapabilitiesForTesting(): UInt32 {
     unsafe { ol_json_simd_caps() }
 }
 
 private class CustomNativeAccelerationProviderV1 <: JsonNativePrimitivesProviderV1 {
-    public func identity(): String { "yjson-custom-native-v1" }
+    public func identity(): String { "oros-json-custom-native-v1" }
     public func protocolVersion(): Int64 { 1 }
     public func abiVersion(): Int64 { 1 }
     public func primitives(): JsonNativeAccelerationPrimitivesV1 {
@@ -166,6 +166,6 @@ private class CustomNativeAccelerationProviderV1 <: JsonNativePrimitivesProvider
  * @group 30-first-party-internal 第一方内部接口
  * @throws JsonException 初始化过晚、provider 冲突、协议或 ABI 不符、探针不匹配、CPU 不支持、递归初始化或激活失败。
  */
-public func initializeYJsonNativePrimitivesV1(): Unit {
-    initializeYJsonAccelerationV1(CustomNativeAccelerationProviderV1())
+public func initializeJsonNativePrimitivesV1(): Unit {
+    initializeJsonAccelerationV1(CustomNativeAccelerationProviderV1())
 }

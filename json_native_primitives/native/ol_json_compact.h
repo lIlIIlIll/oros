@@ -1,7 +1,7 @@
 /* Adapted for Oros from yjson 419990fa8978f45ae2537c06b598bccb61e960e0.
  * Apache-2.0: see third_party/yjson/LICENSE in the source distribution. */
-#ifndef YJSON_COMPACT_H
-#define YJSON_COMPACT_H
+#ifndef OL_JSON_COMPACT_H
+#define OL_JSON_COMPACT_H
 
 #include <stdint.h>
 

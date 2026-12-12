@@ -26,7 +26,7 @@ internal func appendObjectProviders(sb: StringBuilder, model: ObjectCodecModel):
     } else {
         "JsonCodec<${targetType}>"
     }
-    let completeCodecName = "__YJsonCompleteCodec_${name}"
+    let completeCodecName = "__JsonCompleteCodec_${name}"
     if (canProvideCodec && hasSuperType) {
         appendLine(sb, 0, "private class ${completeCodecName}${genericText} <: JsonCodec<${targetType}>${constraints} {")
         appendLine(sb, 1, "private let own: GeneratedObjectCodecV1<${targetType}>")
@@ -56,11 +56,11 @@ internal func appendObjectProviders(sb: StringBuilder, model: ObjectCodecModel):
         appendLine(sb, 0, "}")
     }
     if (generics.isEmpty()) {
-        appendLine(sb, 0, "private let __yJsonConcrete_${name} = ${codecName}()")
+        appendLine(sb, 0, "private let __jsonConcrete_${name} = ${codecName}()")
         if (canProvideCodec && hasSuperType) {
-            appendLine(sb, 0, "${visibility}let ${name}Json: JsonCodec<${name}> = ${completeCodecName}(__yJsonConcrete_${name})")
+            appendLine(sb, 0, "${visibility}let ${name}Json: JsonCodec<${name}> = ${completeCodecName}(__jsonConcrete_${name})")
         } else {
-            appendLine(sb, 0, "${visibility}let ${name}Json: ${exposedCodecType} = __yJsonConcrete_${name}")
+            appendLine(sb, 0, "${visibility}let ${name}Json: ${exposedCodecType} = __jsonConcrete_${name}")
         }
         if (canProvideCodec) {
             let compactProvider = if (canProvideCompact) {
@@ -68,16 +68,16 @@ internal func appendObjectProviders(sb: StringBuilder, model: ObjectCodecModel):
             } else { "" }
             appendLine(sb, 0, "extend ${name} <: GeneratedCodecProviderV1<${name}> & GeneratedObjectCodecProviderV1<${name}>${compactProvider} {")
             appendLine(sb, 1, "public static func generatedCodecV1(_: GeneratedCodecTokenV1<${name}>): JsonCodec<${name}> { GeneratedSupportV1.requireProtocolVersion(1); ${name}Json }")
-            appendLine(sb, 1, "public static func generatedObjectCodecV1(_: GeneratedCodecTokenV1<${name}>): GeneratedObjectCodecV1<${name}> { GeneratedSupportV1.requireProtocolVersion(1); __yJsonConcrete_${name} }")
+            appendLine(sb, 1, "public static func generatedObjectCodecV1(_: GeneratedCodecTokenV1<${name}>): GeneratedObjectCodecV1<${name}> { GeneratedSupportV1.requireProtocolVersion(1); __jsonConcrete_${name} }")
             if (canProvideCompact) {
-                appendLine(sb, 1, "public static func generatedCompactRawV1(value: ${name}, writer: JsonDirectWriter): Unit { GeneratedSupportV1.enterGeneratedEntry(); __yJsonConcrete_${name}.writeCompactRawWithWriter(value, writer) }")
+                appendLine(sb, 1, "public static func generatedCompactRawV1(value: ${name}, writer: JsonDirectWriter): Unit { GeneratedSupportV1.enterGeneratedEntry(); __jsonConcrete_${name}.writeCompactRawWithWriter(value, writer) }")
             }
             appendLine(sb, 0, "}")
             if (canProvideCompact) {
-                appendLine(sb, 0, "extend YJson {")
+                appendLine(sb, 0, "extend Json {")
                 appendLine(sb, 1, "public static func toJson(value: ${name}, codec!: GeneratedCompactCursorWriteCodecV1<${name}>, options!: JsonWriteOptions = JsonWriteOptions.defaults): String {")
                 appendLine(sb, 2, "GeneratedSupportV1.enterGeneratedEntry()")
-                appendLine(sb, 2, "let writer = YJson.acquireGeneratedCompactStringWriter(options)")
+                appendLine(sb, 2, "let writer = Json.acquireGeneratedCompactStringWriter(options)")
                 appendLine(sb, 2, "try {")
                 appendLine(sb, 3, "if (codec.supportsCompactRaw() && writer.tryBeginGeneratedCompactRawValue()) {")
                 appendLine(sb, 4, "codec.writeCompactRawWithWriter(value, writer)")
@@ -85,7 +85,7 @@ internal func appendObjectProviders(sb: StringBuilder, model: ObjectCodecModel):
                 appendLine(sb, 3, "}")
                 appendLine(sb, 3, "codec.write(value, writer)")
                 appendLine(sb, 3, "writer.finishString()")
-                appendLine(sb, 2, "} finally { YJson.releaseGeneratedCompactStringWriter(writer) }")
+                appendLine(sb, 2, "} finally { Json.releaseGeneratedCompactStringWriter(writer) }")
                 appendLine(sb, 1, "}")
                 appendLine(sb, 1, "public static func fromJson(text: String, codec!: GeneratedCompactCursorWriteCodecV1<${name}>, options!: JsonReadOptions = JsonReadOptions.defaults): ${name} {")
                 appendLine(sb, 2, "GeneratedSupportV1.enterGeneratedEntry()")
@@ -104,7 +104,7 @@ internal func appendObjectProviders(sb: StringBuilder, model: ObjectCodecModel):
             }
         } else {
             appendLine(sb, 0, "extend ${name} <: GeneratedObjectCodecProviderV1<${name}> {")
-            appendLine(sb, 1, "public static func generatedObjectCodecV1(_: GeneratedCodecTokenV1<${name}>): GeneratedObjectCodecV1<${name}> { GeneratedSupportV1.requireProtocolVersion(1); __yJsonConcrete_${name} }")
+            appendLine(sb, 1, "public static func generatedObjectCodecV1(_: GeneratedCodecTokenV1<${name}>): GeneratedObjectCodecV1<${name}> { GeneratedSupportV1.requireProtocolVersion(1); __jsonConcrete_${name} }")
             appendLine(sb, 0, "}")
         }
         if (isClass) {
@@ -180,7 +180,7 @@ internal func appendInheritedDecodeProvider(
 ): Unit {
     appendLine(sb, 0, "extend${genericText} ${targetType} <: GeneratedInheritedObjectDecodeV1<${targetType}>${constraints} {")
     appendLine(sb, 1, "public static func tryReadInheritedObjectFieldV1(_: GeneratedCodecTokenV1<${targetType}>, wireName: String, reader: JsonReader, fields: GeneratedInheritedFieldValuesV1): Bool {")
-    let bound = if (genericText.isEmpty()) { ", __yJsonConcrete_${targetType}" } else { "" }
+    let bound = if (genericText.isEmpty()) { ", __jsonConcrete_${targetType}" } else { "" }
     appendLine(sb, 2, "${codecName}${genericText}.readInheritedField(wireName, reader, fields${bound})")
     appendLine(sb, 1, "}")
     appendLine(sb, 1, "public static func applyInheritedObjectFieldsV1(_: GeneratedCodecTokenV1<${targetType}>, fields: GeneratedInheritedFieldValuesV1, target: ${targetType}): Unit {")

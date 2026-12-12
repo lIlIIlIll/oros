@@ -14,16 +14,16 @@ class Person {
 main(): Unit {
     let arrays = HashMap<String, Array<Int64>>()
     arrays.add("team", [1, 2])
-    let arraysText = YJson.toJson(arrays)
+    let arraysText = Json.toJson(arrays)
     if (arraysText != "{\"team\":[1,2]}") { throw Exception("macro nested compact") }
-    let arraysRoundTrip = YJson.fromJson<HashMap<String, Array<Int64>>>(arraysText)
+    let arraysRoundTrip = Json.fromJson<HashMap<String, Array<Int64>>>(arraysText)
     if (arraysRoundTrip["team"][1] != 2) { throw Exception("macro nested roundtrip") }
-    let text = YJson.toJson(Person(7, "Alice"))
-    let value = YJson.fromJson<Person>(text)
+    let text = Json.toJson(Person(7, "Alice"))
+    let value = Json.fromJson<Person>(text)
     if (value.id != 7 || value.name != "Alice") { throw Exception("macro") }
     let output = MemoryStream()
-    YJson.writeJson(Person(9, "Stream"), output)
-    let streamed = YJson.fromJson<Person>(BytesReader(ByteView(output.takeBytes())))
+    Json.writeJson(Person(9, "Stream"), output)
+    let streamed = Json.fromJson<Person>(BytesReader(ByteView(output.takeBytes())))
     if (streamed.id != 9 || streamed.name != "Stream") { throw Exception("macro stream") }
     println("macro consumer passed")
 }

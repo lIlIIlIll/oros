@@ -28,25 +28,25 @@ private class Issue9SkipEnvelopeCodec <: JsonCodec<Int64> {
 
 private func issue9AssertSkipInputs(text: String, codec: JsonCodec<Int64>,
     expected: Int64, options: JsonReadOptions): Unit {
-    @Expect(YJson.fromJson(text, codec: codec, options: options), expected)
+    @Expect(Json.fromJson(text, codec: codec, options: options), expected)
     let bytes = unsafe { text.rawData().clone() }
-    @Expect(YJson.fromJson(bytes, codec: codec, options: options), expected)
-    @Expect(YJson.fromJson(FixedChunkInputStream(text, 1), codec: codec, options: options), expected)
+    @Expect(Json.fromJson(bytes, codec: codec, options: options), expected)
+    @Expect(Json.fromJson(FixedChunkInputStream(text, 1), codec: codec, options: options), expected)
     for (split in 0..bytes.size) {
-        @Expect(YJson.fromJson(SplitPointInputStream(bytes, split), codec: codec, options: options), expected)
+        @Expect(Json.fromJson(SplitPointInputStream(bytes, split), codec: codec, options: options), expected)
     }
 }
 
 private func issue9AssertSkipErrors(text: String, options: JsonReadOptions,
     expectedCode: String): Unit {
     let codec = Issue9SkipRootCodec()
-    @Expect(@AssertThrows[JsonException](YJson.fromJson(text, codec: codec,
+    @Expect(@AssertThrows[JsonException](Json.fromJson(text, codec: codec,
         options: options)).code, expectedCode)
     let bytes = unsafe { text.rawData().clone() }
-    @Expect(@AssertThrows[JsonException](YJson.fromJson(bytes, codec: codec,
+    @Expect(@AssertThrows[JsonException](Json.fromJson(bytes, codec: codec,
         options: options)).code, expectedCode)
     for (split in 0..bytes.size) {
-        @Expect(@AssertThrows[JsonException](YJson.fromJson(SplitPointInputStream(bytes, split),
+        @Expect(@AssertThrows[JsonException](Json.fromJson(SplitPointInputStream(bytes, split),
             codec: codec, options: options)).code, expectedCode)
     }
 }
@@ -113,19 +113,19 @@ class JsonIssue9SkipTest {
         for (count in [128, 256, 512]) {
             let text = issue9WideSkippedObject(count)
             let codec = Issue9SkipRootCodec()
-            @Expect(YJson.fromJson(text, codec: codec), 7)
-            @Expect(YJson.fromJson(unsafe { text.rawData().clone() }, codec: codec), 7)
-            @Expect(YJson.fromJson(FixedChunkInputStream(text, 7), codec: codec), 7)
+            @Expect(Json.fromJson(text, codec: codec), 7)
+            @Expect(Json.fromJson(unsafe { text.rawData().clone() }, codec: codec), 7)
+            @Expect(Json.fromJson(FixedChunkInputStream(text, 7), codec: codec), 7)
             let fast = JsonFastReader(text)
             fast.skipValue(256)
             fast.expectEnd()
             let repeated = text[..text.size - 1] + ",\"field_0\":0}"
-            @Expect(@AssertThrows[JsonException](YJson.fromJson(repeated, codec: codec)).code,
+            @Expect(@AssertThrows[JsonException](Json.fromJson(repeated, codec: codec)).code,
                 "duplicate_key")
-            @Expect(@AssertThrows[JsonException](YJson.fromJson(
+            @Expect(@AssertThrows[JsonException](Json.fromJson(
                 unsafe { repeated.rawData().clone() }, codec: codec)).code, "duplicate_key")
             for (chunk in [1, 7, 4096]) {
-                @Expect(@AssertThrows[JsonException](YJson.fromJson(
+                @Expect(@AssertThrows[JsonException](Json.fromJson(
                     FixedChunkInputStream(repeated, chunk), codec: codec)).code, "duplicate_key")
             }
             let repeatedBytes = unsafe { repeated.rawData().clone() }
@@ -134,10 +134,10 @@ class JsonIssue9SkipTest {
             let envelope = "{\"unknown\":${repeated},\"result\":9}"
             let lastWins = JsonReadOptions(duplicateKeyPolicy: JsonDuplicateKeyPolicy.LastWins)
             let envelopeCodec = Issue9SkipEnvelopeCodec()
-            @Expect(YJson.fromJson(envelope, codec: envelopeCodec, options: lastWins), 9)
-            @Expect(YJson.fromJson(unsafe { envelope.rawData().clone() },
+            @Expect(Json.fromJson(envelope, codec: envelopeCodec, options: lastWins), 9)
+            @Expect(Json.fromJson(unsafe { envelope.rawData().clone() },
                 codec: envelopeCodec, options: lastWins), 9)
-            @Expect(YJson.fromJson(FixedChunkInputStream(envelope, 7),
+            @Expect(Json.fromJson(FixedChunkInputStream(envelope, 7),
                 codec: envelopeCodec, options: lastWins), 9)
             let duplicateFast = JsonFastReader(repeated)
             @Expect(@AssertThrows[JsonException](duplicateFast.skipValue(256)).code, "duplicate_key")
