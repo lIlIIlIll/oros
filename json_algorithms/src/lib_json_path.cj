@@ -881,6 +881,7 @@ class JsonPathParser {
                     offset++
                     segments.add(JsonPathSegment([JsonPathSelector(JsonPathSelectorKind.Wildcard)], descendant: descendant))
                 } else if (source[offset] == b'[') {
+                    if (!descendant) { fail("A bracketed selection cannot follow a single dot") }
                     segments.add(parseBracketSegment(descendant))
                 } else {
                     let start = offset
