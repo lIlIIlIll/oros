@@ -14,7 +14,7 @@
  *     `worker_count` bounds concurrent `getaddrinfo` calls. The engine never
  *     claims a total native-allocation bound for the system resolver's own
  *     internal allocations; it only bounds how many lookups can run at once.
- *   - A request is admitted by ol_resolver_prepare(), receives its owned host
+ *   - A request is admitted by ol_resolver_prepare_query(), receives its owned host
  *     copy and port before submission, and is decided exactly once. Every
  *     admitted request produces exactly one completion record, including one
  *     stopped before its worker claimed it.
@@ -62,7 +62,8 @@ extern "C" {
 /* Addresses retained for one request, at most. */
 #define OL_RESOLVER_MAX_ADDRESSES 32
 
-/* Address family selectors for ol_resolver_result_address(). */
+/* Stable selectors; ANY is only a request selector, never a result family. */
+#define OL_RESOLVER_FAMILY_ANY 0
 #define OL_RESOLVER_FAMILY_INET 4
 #define OL_RESOLVER_FAMILY_INET6 6
 
@@ -76,6 +77,16 @@ extern "C" {
 
 /* The name did not resolve; the raw EAI_* code is in result_native(). */
 #define OL_RESOLVER_UNRESOLVED (-5)
+
+/* Stable classes for decided unresolved lookups, independent of libc codes. */
+enum {
+    OL_RESOLVER_ERROR_UNCLASSIFIED = 0,
+    OL_RESOLVER_ERROR_TEMPORARY = 1,
+    OL_RESOLVER_ERROR_NAME_NOT_FOUND = 2,
+    OL_RESOLVER_ERROR_NO_DATA = 3,
+    OL_RESOLVER_ERROR_FAMILY = 4,
+    OL_RESOLVER_ERROR_SYSTEM = 5
+};
 
 /* Staging refusal for a request beyond the engine's whole address budget;
  * numerically E2BIG so the header needs no system include. */
@@ -115,16 +126,16 @@ int64_t ol_resolver_request_overhead(void);
 void ol_resolver_trace_set(int level);
 
 /*
- * Stages one request and reserves its slot. `max_addresses` must be in
- * 1..address_limit. The exact refusal is reported through *error:
- *   -EINVAL    malformed request (bad max_addresses) or a NULL engine
+ * Stages one request and reserves its slot. `family` is a stable selector,
+ * and `max_addresses` must be in 1..address_limit. Refusals through *error:
+ *   -EINVAL    invalid address limit or family
  *   -EBUSY     the request capacity is full; waiting can resolve it
  *   -E2BIG     max_addresses is larger than the whole engine address budget
  *   -ECANCELED admission fenced by ol_resolver_stop or engine closure
  *   -EBADF     closed engine; -ENOMEM native allocation failure.
  * On any failure the caller owns nothing.
  */
-void *ol_resolver_prepare(void *engine, int64_t key, int32_t max_addresses, int32_t *error);
+void *ol_resolver_prepare_query(void *engine, int64_t key, int32_t max_addresses, int32_t family, int32_t *error);
 
 /*
  * Copies the caller's host bytes into the request. Only valid before
@@ -167,11 +178,20 @@ int32_t ol_resolver_take_fault(void *engine);
 /* Decided status in the domain documented above. */
 int32_t ol_resolver_result_status(void *request);
 
-/* The raw EAI_* value for OL_RESOLVER_UNRESOLVED, otherwise 0. */
+/* The raw EAI_* value or native errno retained in the decided record, otherwise 0. */
 int32_t ol_resolver_result_native(void *request);
+
+/* A winning stop, pending request, or unknown result has no lookup class. */
+int32_t ol_resolver_result_error_class(void *request);
+
+/* errno captured with EAI_SYSTEM, separate from the raw EAI_* status. */
+int32_t ol_resolver_result_system_errno(void *request);
 
 /* Number of readable addresses for a successful request, 0 otherwise. */
 int64_t ol_resolver_result_count(void *request);
+
+/* Duplicates skipped while forming the bounded successful prefix. */
+int64_t ol_resolver_result_duplicates(void *request);
 
 /*
  * Copies address `index` (0-based, below result_count) as raw IP octets plus

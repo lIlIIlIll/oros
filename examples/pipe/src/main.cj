@@ -649,6 +649,59 @@ func expiredDeadline(): Unit {
     directReader.close()
 }
 
+func consumedPrefix(): Unit {
+    for (discarded in [false, true]) {
+        let (reader, writer) = pipeDirect(2)
+        try {
+            require(writer.write(ByteView("ab")) == 2, "pipe did not accept the exact prefix")
+            writer.flush()
+            require(writer.queuedBytes == 2, "visibility flush must not consume")
+            writer.shutdownWrite()
+            if (discarded) {
+                reader.abort()
+                require(writer.queuedBytes == 0, "abort did not discard unread bytes")
+                expectIO(IOErrorKind.BrokenPipe, 0, { => writer.awaitConsumed() })
+            } else {
+                let worker = spawnScoped {
+                    let data = Array<Byte>(2, repeat: 0)
+                    readExactDirect(reader, data)
+                    requireBytes(data, [0x61u8, 0x62u8], "drain changed the published bytes")
+                    require(reader.readByte().isNone(), "successful shutdown did not end with EOF")
+                }
+                writer.awaitConsumed()
+                worker.await()
+                require(writer.queuedBytes == 0, "verified consumption left unread bytes")
+            }
+        } finally {
+            reader.abort()
+            writer.abort()
+        }
+    }
+    println("[pipe] visibility=2 consumed=0/EOF discarded=0/BrokenPipe(0)")
+}
+
+func explicitPipeClock(): Unit {
+    let clock = ManualClock()
+    let (reader, writer) = pipeDirectOnClock(1, clock)
+    try {
+        require(refEq((reader.clock as ManualClock).getOrThrow(), clock) &&
+            refEq((writer.clock as ManualClock).getOrThrow(), clock), "bound clock not shared")
+        let due = clock.now() + Duration.second
+        let options = IOOptions(deadline: Some(due))
+        require(writer.write(ByteView("a"), options: options) == 1, "first bound write failed")
+        clock.advance(Duration.second)
+        expectIO(IOErrorKind.TimedOut, 0, { => reader.readByte(options: options); () })
+        require(writer.queuedBytes == 1 && reader.readByte().getOrThrow() == 0x61u8, "elapsed read moved data")
+        writer.shutdownWrite()
+        writer.awaitConsumed()
+        require(reader.readByte().isNone() && clock.pending == 0, "clock pipe did not retire after drain")
+    } finally {
+        reader.abort()
+        writer.abort()
+    }
+    println("[pipe] bound-clock=shared deadline-equal=TimedOut(0) pending=0")
+}
+
 /*
  * Unsettled operations may only be observed while a host scope is registered:
  * the scope is what guarantees the request retires before the task ends.
@@ -672,6 +725,8 @@ func runAll(): Unit {
     blockedReadAcrossClose()
     expiredDeadline()
     finishedDirection()
+    consumedPrefix()
+    explicitPipeClock()
     zeroConsumeAfterAbort()
     closingRejectsData()
     abortAfterClose()

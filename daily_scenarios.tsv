@@ -12,6 +12,7 @@ consumer	net-close-staged	net-close-staged.log
 consumer	net-settlement	net-settlement.log
 consumer	net-retiring-credit	net-retiring-credit.log
 consumer	net-cleanup	net-cleanup.log
+consumer	net-scope-admission	net-scope-admission.log
 consumer	net-shutdown-fence	net-shutdown-fence.log
 consumer	net-completion-fault	net-completion-fault.log
 consumer	net-decided-errno	net-decided-errno.log
@@ -40,6 +41,7 @@ consumer	process-observers	process-observers.log
 consumer	process-exit-windows	process-exit-windows.log
 consumer	process-wait-fence	process-wait-fence.log
 consumer	resolver-notify-fault	resolver-notify-fault.log
+consumer	resolver-result-status	resolver-result-status.log
 consumer	smoke	smoke.log
 consumer	stop-order	stop-order.log
 consumer	unscoped	unscoped.log
@@ -104,6 +106,7 @@ consumer	m36-reissue	m36-reissue.log
 consumer	stream-bind	stream-bind.log
 consumer	stream-mixed-bytes	stream-mixed-bytes.log
 consumer	stream-mixed-credit	stream-mixed-credit.log
+consumer	stream-rooted-file-tcp	stream-rooted-file-tcp.log
 consumer	stream-mixed-slack	stream-mixed-slack.log
 consumer	stream-mixed-bind	stream-mixed-bind.log
 consumer	stream-mixed-exit	stream-mixed-exit.log
@@ -172,14 +175,21 @@ gate	process-wait	process-wait.log
 gate	process-retirement	process-retirement.log
 gate	process-inheritance	process-inheritance.log
 gate	network-kernel	network-kernel.log
+gate	unix-kernel	unix-kernel.log
+gate	unix-datagram-kernel	unix-datagram-kernel.log
 gate	resolver-kernel	resolver-kernel.log
+gate	resolver-late-temporary	resolver-late-temporary.log
+gate	resolver-late-candidates	resolver-late-candidates.log
 gate	managed-pipe	managed-pipe.log
 gate	stream-lane	stream-lane.log
 gate	tcp-lane	tcp-lane.log
+gate	tcp-options-lane	tcp-options-lane.log
+gate	tcp-listener-options-lane	tcp-listener-options-lane.log
 gate	pipe-lane	pipe-lane.log
 gate	notify-lane	notify-lane.log
 gate	exit-lane	exit-lane.log
 gate	pipe-factory-clock-negative	pipe-factory-clock.log
 gate	budget-negative	budget-negative.log
 gate	stream-surface-negative	stream-surface-negative.log
+gate	rooted-file-surface-negative	rooted-file-surface-negative.log
 gate	probe-surface	probe-surface.log

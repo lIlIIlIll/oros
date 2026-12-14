@@ -8,8 +8,32 @@
 | 编写可控时钟或短 I/O 测试 | 静态源码，显式 `import oros.testing` | 测试支持不是普通库的依赖，不在 combined 中。它不同于只在验收时替换的原生资格钩子。 |
 | 已存在文件、TCP、OS pipe、UDP、进程或系统解析 | 静态 `oros` + `oros_linux`，显式选择所需能力，并链接所附 native 归档 | 安装及重定位命令见制品 `README.txt`。文件的 M1–M36 不授予流、网络、进程或解析器。已打开端点见[移交已有描述符](#移交已有描述符-adopt-与-adoptstream)。 |
 
+### 协议字段和可选能力
+
+- `oros.text` 的 `asciiLower`、`asciiUpper` 只转换 ASCII 字母；`isAsciiLetter`、`isAsciiDigit`、`isAsciiAlphanumeric` 按单字节判定，`asciiHexValue` 对非十六进制字节返回 `None`。`asciiCasePrefix` 和 `asciiCaseEquals` 不做 Unicode 折叠；`asciiCaseEquals(text, start, end, literal)` 比较半开字节区间，越界抛 `IndexOutOfBoundsException`。
+- `oros.text.parse.unsignedExact(text, start, end, maximum: UInt64.Max)` 只接受非空十进制数字，允许前导零，拒绝符号、空白和尾随字符。`ParseError.position` 是原串字节偏移；超过含端点上限时指向首个会溢出的数字。
+- `oros.binary.getU24`／`putU24` 显式指定 `Endian`，值为 `UInt32`，范围 `0..=0xffffff`。`ByteCursor.u24` 和 `ByteWriter.u24` 默认大端。`appendU16BE` 和 `appendU24` 直接追加到调用方的 `ByteBuffer`。字段越界或值过大抛 `BinaryRangeError`，不推进游标或部分写入。
+- `oros.encoding.isCanonicalBase64` 原地扫描标准 RFC 4648 字母表、必要填充和未使用的尾位；空串有效，不忽略空白，不生成解码数组。`oros.hash.Crc32` 使用 IEEE 多项式，`update` 接受单字节或借用的 `ByteView`，读取 `value` 不终结，`reset()` 恢复空输入的零值。并发修改须自行同步。
+- `CookieJar(clock: ...)` 借用 `oros.time.UtcClock`。`nowUTC()` 返回 `DateTime`，默认由 `SystemClock` 提供；共享实现须支持并发读取。到期时刻即失效，`Max-Age` 优先于 `Expires`。I/O 截止仍用单调时钟。
+- `oros.crypto.SecureRandom.randomBytes(size)` 成功时返回独占的等长数组。`oros_linux.net.LinuxSecureRandom` 接受 0 至 256 字节，越界抛 `IllegalArgumentException`；非空请求同步读取系统设备，短读失败，不回退到伪随机。`TlsProvider` 复用 `fillSecureRandom`，关闭后拒绝请求。`WebSocketCrypto` 同时提供 `Sha1Base64Digest.sha1Base64`，仅用于 RFC 6455。选择 AWS-LC 的调用方可将 provider 匹配为 `Sha256Digest`，`sha256` 借用输入并返回独占的 32 字节，失败抛 `TlsException`。接口变更后请同版重编 provider 和使用者。
+
+### DNS 与 TCP 观测
+
+- `TcpConnector(dialer, resolver: …, timeouts: …, observer: …, race: …).connect(host, port, options: …)` 是已配置的 DNS＋TCP 路由；明文和认证 HTTP 装配共用它。只对主机名调用显式 resolver，DNS 与 TCP 阶段各从同一调用选项收紧，互不消耗对方的阶段限额。停用或异域选项在解析、拨号及观测前拒绝；竞速及要求作用域的底层 dialer 必须在调用方的 `spawnScoped` 内使用。
+- `connector.withResolver(resolver)` 返回只替换解析器的新 `TcpConnector`；原连接器的解析器及两者的拨号、超时、竞速和观察者配置不变。它不会修改运行中 HTTP 池的配置。
+- `connector.withDialCancellation(owner)` 照常报告 DNS 与 TCP 结果；每个顺序或竞速候选真正提交给 dialer 前直接检查 `owner`，拒绝为 `Cancelled(0)`。这不通知或等待已经启动的操作；调用方通过 `IOOptions` 传递普通停止并汇合原工作。需要跨层保留竞速清理证据时，为那一次 `connector.connect(host, port, TcpDialRetirement(), options: …)` 保留凭据引用：调用结束后若 `hasUnconfirmedDisposal` 为真，不得将相应开口计为已退役。该凭据不持有 socket，不能用于恢复或重试关闭。
+- 退役拥有者可用同一个凭据的 `isCurrentDialWorker()` 在等待前识别该竞速的当前工作线程；不能从同一工作线程等待它自己的开口退役。此检查不涵盖互不相干的开口或应用自行建立的等待环。
+- 显式传入 `NetworkObserver` 才发事件。`TcpConnector` 的 `connectionId` 在入场后为本次路由保留，贯穿 DNS、候选尝试及交付；它是观察者内的关联标识，直到 `TcpConnected` 之前不表示有可用连接。`attemptId` 区分 DNS 与各候选；胜出候选使用从 1 开始的序号，竞速落选先退役。不经 `TcpConnector` 而直接对已解析候选拨号时，只在交付事件上分配 `connectionId`。
+- 胜者交付前，尚未创建拨号任务的竞速候选按序报告 `ConnectAttemptCompleted(NotExecuted)`，携带候选序号而不附错误码。失败或停止的竞速不产生这类成功路由的跳过事件。
+- 数值路由只发 `DnsCompleted(NotExecuted)`，时间取拨号器的时钟，不调用 resolver 或应用 DNS 阶段预算。单独调用 `resolveEndpoints` 时，数值地址的跳过事件仅在同时提供 resolver 与观察者时生成；不为纯数值投影隐式创建时钟。
+
+- 显式 Linux `LinuxSystemResolver` 在原任务退役后报告已决定的系统解析错误。`NetworkIOException` 的阶段为 `Dns`，分类包括 `TemporaryFailure`、`NameNotFound`、`NoData`、`UnsupportedFamily`、`SystemFailure`；`nativeStatus` 保留 libc 的原始 EAI 结果。`EAI_SYSTEM` 的独立 syscall `errno` 作为 I/O 原因保留。未知结果没有可重投分类；取消或到期已经胜出时，晚到的 EAI 不会改写停止或授权重投。
+- `LinuxSystemResolver.resolveDetailed(host, port, family: …, maxResults: …, options: …)` 沿用 `resolve` 的任务作用域和退役。默认任意地址族，结果上限继承构造配置；单次选项可收紧为 1–32 项，超过实例上限报告 `LimitExceeded`。`SystemResolverResult` 保留原查询名和首见顺序，按地址族、地址、端口及 IPv6 scope 去重；`duplicatesRemoved` 只计形成返回前缀时跳过的重复。`addresses` 返回独立快照，`expiresAt` 为 `None`，因为 libc 不提供 TTL。
+- `BoundedNetworkEventSink(exporter, config: …)` 显式启动有界后台导出。`emit` 不等待导出；队列满时丢弃新事件。失败批次单独计数，不重试、不保留异常文本。`flush` 等待已接纳事件结算；`close` 停止接纳，成功表示 worker、取消派发及其作用域的工作已退出。等待和导出预算使用系统时钟；只需内存缓冲时用 `NetworkEventBuffer`。
+
 ### I/O 生命周期与错误
 
+- 需在持有资源锁时发布取消、在门外通知时，先用 `CancellationSource.preparePublication()` 分配凭据。在门内 `publish()`；仅当返回 `true` 时在门外负责编排一次 `deliver()`。二者沿用[原取消注册与注销](foundations.md#4-cancellationsource)，不是清理或退役凭据。
 - `ByteBuffer.takeArray()` 移交当前有效区间并清空缓冲；不再从缓冲借用这段存储。调用前取得的 view 仍可能指向同一数据；需要隔离时显式复制。
 - `ByteView.byteAt(i)` 用视图相对下标读取：负数及越界返回 `None`，合法零字节返回 `Some(0)`；与 `view[i]` 的抛错语义不同。它不改变游标，也不产生数据快照。
 - 同步 UTF-8 读取以 `BufferedRead` 接入。直接使用 `readRune`、`readLine`，不再要求实验期的 `ByteSource`、`RuneTaker`、`LineTaker` 标记。包装器发生真实的部分读写失败后，后续调用报告故障，不返回臆测进度。
@@ -18,15 +42,200 @@
 - 首次终结的时钟登记还有一个保守边界：若宿主尚未记录同绑定读写的决定，该请求还可能收到本次 `Closed`，即便 provider 将在别处完成它，也不能在该回调内同步等待。返回回调后，仍可在独立任务观察原读写。已封存而仅待权威归还的请求不受此限制。
 - Linux 文件选择 `ReadWrite` 打开既有文件；其余模式不能以读写打开代替。失败的 `IOException.nativeStatus` 来自原生入口，未转移数据时 `transferred == 0`。停止整个引擎只调用 `shutdown()`；引擎关闭后指标为终态快照。
 - 对 `IOException.kind: IOErrorKind` 用枚举匹配；取消、超时、关闭、忙和其他失败不是任意整数。`transferred` 是本操作已交付的准确进度；`nativeStatus` 是独立原生诊断，不能用它与枚举值直接比较。`IOException(IOErrorKind.Closed, 0)` 可构造，`IOException(-3, 0)` 不可构造。
+- `IOFailureReason.LocalReadRetired` 只随 `Closed(0)` 表达由资源自身优雅收尾退役的应用读。它不是对端 EOF、TCP reset 或 TLS 密文进度，也不证明完整资源已经退役。
+- `IOFailureReason.FileAcquisition` 区分 provider 的路径获取结果与调用方回调失败；HTTP 文件门面只转换前者，时钟异常保持原对象。
+- `NetworkIOException.endpoints` 若有值，分别报告进入内核的 `attemptedLocal`／`attemptedRemote` 和实际取得的 `observedLocal`／`observedRemote`；`None` 不表示通配或 Unix `Unnamed`。Internet 保留原地址、端口及 scope，Unix 保留原始名称字节。Linux 已分类的 TCP 拒接等失败保留实际尝试的远端，不把它当成已建立连接的对端；停止仍使用原 `IOException` 分类，流错误不为增加端点而重包。顺序多次拨号的外层证据取末错，具体各次在原 `causes` 项中；单次仍抛原异常对象。
+- `options.withAdditionalBudget(other, clock, body)` 在 `body` 内叠加两个预算：保留两路停止，使用同域较早的绝对期限，不重开计时。不同域在进入 `body` 前拒绝。合成选项仅在回调期间有效；不返回或保存给之后的操作。
+- `options.withAdditionalCancellation(owner, body, duringNotify: guard)` 保留原父停止、任务作用域和绝对期限。两个令牌都经同一个合成令牌转发；任一路可能在登记时同步通知，两个 `guard` 调用可并发。`guard` 每次必须同步执行传入动作恰一次，不得保存动作、吞掉或改写其失败、等待依赖本通知退出的工作。退出 `body` 时注销并汇合两路通知。省略 `duringNotify` 时直接执行动作。
+- 安全装配的 `HttpClientSecurityPins` 只仲裁客户端配置 pin：`reserve()` 不授权连接，`activate()` 才允许 `requireActive()` 通过；放弃保留不封候选。`seal()`、归还最后一个已激活 pin 均永久封口；`release()` 幂等。`retirementReady()` 只表示所有配置 pin 已还，提供者仍须等待自己承认的实际引擎／传输使用才能清除凭据。该入口不装配 TLS 或 TCP。
+- 对尚无 `AdmittedRequest` 的 provider 获取，`opts.registerInheritedStop(offer, notify)` 只连接已有父停止，无父返回 `None`。两路回调须线程安全、不抛，可在登记返回前执行，也可能重复。`offer(kind)` 可在父锁内执行，只能有界地向本请求提出停止，禁止等待、I/O、读父状态或重入；`notify(kind)` 在父仲裁外按同一规则重采有效类别并唤醒，不能等待依赖本回调退出的工作。没有同步提议能力的父仅经 `notify`。取得的 `InheritedStopRegistration` 由一个所有者在原获取退出后、且不持请求锁时 `unregister()`；它汇合已进入的回调，不得从回调自身调用。调用 scope、token 和 deadline 仍分别由原获取登记与归还。
+- 协议组合可用 `opts.trackingDeadline()` 标识当前期限，随后用 `opts.deadlineCaused(error)` 检查该期限是否赢得一次 `checkActive` 或受管普通 I/O 决定。不根据错误种类或时钟已经走过期限猜测；关闭、任意第三方实现的底层超时、次要原因不自动归因。保留期限的选项组合也保留标识；不同的更早期限替代它，相等时保留调用方。`error.rebasedTransfer(count, causes)` 在新边界报告精确进度，保留主错误的期限归因，不从传入原因提升归因。
+- `opts.scheduleTrackedDeadline(clock, onExpiry)` 为已标识期限登记一次唤醒；从登记方捕获任务作用域，不使用唤醒线程的作用域。调用方负责取消并汇合返回的 `WakeToken`，不能在回调中等待该令牌或依赖回调退出的操作。没有标识时返回 `None`，不登记。
+- 提供者侧 `opts.scheduleProviderDeadline(clock, onDue)` 只登记原期限的闹钟，不在回调中重新读时钟。回调收到的可选见证只是停止提议；确认该提议在原生决定或对象交付中胜出后，才用 `opts.projectDeadlineFailure(proof, result)` 将见证与精确进度、native status 及原因合并。原生 `ETIMEDOUT`、后到唤醒及父停止均不得借用该见证。
+- `spawnScopedAfterDrain(body, notify)` 在本任务的登记全部退役后、任务结果可 join 前调用一次 `notify`。通知必须有界、不抛异常且不等待本任务；它不能代替 `await()` 的汇合或覆盖 `body` 的失败。
 - 仅在对接 provider 状态协议时用 `kind.statusCode` 与 `IOErrorKind.fromStatusCode(status)`；0 表示成功，不能转换成错误，非零未知状态归 `Other`。`RequestAuthority.install` 以 `None` 表示尚无停止，`offerStop` 接收 `IOErrorKind`。外部穷举见 `examples/sync/src/typed_errors.cj`。
 - `Completion.forIOFailure` 要求首因及每个已提供的后因均为非零状态，进度非负，后因不得超过总进度。未知的非零码（包括 `Int32.Min`）是 `Other`；只有 `Completion.seekOutOfRange()` 表达动态 seek 参数越界。普通成功仍用 `Completion(0, ...)`。
 - `Completion.laterCauseCount` 只计实际填写的后因，可用 `0..laterCauseCount` 迭代 `laterCause(i)`。负数、未填写位置和超大下标一律抛 `IndexOutOfBoundsException`，不会返回空槽或重复最后一项。
 
 ### HTTP/1.1 连接的使用与归还
 
-服务端收到请求后，用 `sendInformational(response, options: …)` 写入无正文的 `100` 或 `103` 等中间响应，再用 `sendResponse` 发一次最终响应。中间响应不消费当前请求，也不决定复用；`101` 协议升级未实现。最终响应不是独立于请求正文的后台任务：正文回调可以同步读取该请求体。
+源码消费可在构造 `HttpCleartextAssembly(dialer, timeouts, resolver: …)` 时传入 `oros.net.NetworkTimeoutPolicy`。`dns` 限额仅对实际解析生效；`tcpConnect` 限额覆盖整组地址，不会因一次拒绝连接而重置。两者都是可选的正时长，不能延长调用者 `IOOptions.deadline`。单次拨号失败保留原异常；多次失败以最后的类别和实计量报告，`causes` 先列末错，再列此前按尝试顺序出现的异常。该入口是顺序尝试，不是 Happy Eyeballs。
+
+`client.request(url, req)` 只进行一跳，3xx 正文仍由调用方读取并 `release()`。显式 `client.requestFollowingRedirects(url, req, policy: HttpRedirectPolicy(...), options: ...)` 才跟随。各跳沿用同一份 `IOOptions`；前一响应在可设的载荷预算内排空，未证明消息边界的连接不复用。307/308 不重放一次性正文；跨源不转发认证和 Cookie；未配安全路由不明文重试 HTTPS。`examples/http_loopback --url <url> --follow-redirects` 为 Linux 数值端点的消费入口。
+
+`HttpCleartextAssembly(connector)` 复用调用方已有的 `TcpConnector`。在 `HttpRoute(..., proxy: …, proxyTransport: …)` 中显式提供同一时钟域的代理装配，就能让代理和直连分别使用各自的解析、拨号和超时策略；`NO_PROXY` 只走直连。选中的代理装配适用于转发请求及 CONNECT，包括 TLS 或 HTTP/2 的底层 CONNECT。省略时继续使用原直连装配拨代理。
+
+`client.connect(url, headers: …, options: …)` 发起一次独立的 HTTP/1.1 CONNECT；不借用可复用连接。选择代理时只向代理发一次目标 authority，无需 HTTPS 装配；代理的 `connectTimeout` 限制这次写头和读头。2xx 移交保留预读字节的 `HttpUpgradedDuplex`；非 2xx（包括代理 407）返回可读响应，该连接不可复用。如果取消或截止先于移交，调用方不会收到隧道。移交后，原配额保留到隧道物理退役；客户端关闭不收回它，每次隧道读写由调用方独立传入 `IOOptions`。
+
+服务端收到请求后，用 `sendInformational(response, options: …)` 写入无正文的 `100` 或 `103` 等中间响应，再用 `sendResponse` 发一次最终响应。`101` 不走此入口：发出有效切换响应之后，由 `completeUpgrade` 移交双向传输。最终响应不是独立于请求正文的后台任务：正文回调可以同步读取该请求体。
+
+`Http1ServerConnection.sealRequests()` 停止接纳新请求，并唤醒正在等下一请求头的读取；被中断的读取保留原 I/O 错误。已经接纳的请求仍能发完响应；若许可发头时已封口，响应会声明 `Connection: close`。更晚封口不改写已许可的头。调用方仍负责空闲连接的 `close()`；借用或已移交的传输不会被该入口接管。
 
 连接终结先停止该交换和在途正文读写，再等待它们归还借用。`Owned` 负责终结所拥有的传输；`Borrowed` 不关闭调用方的端点，原所有者在归还后可继续读写。旧正文视图不能在归还后使用，包括空读。不要从活跃正文回调同步等待自己退役。
+
+### Linux TCP 创建选项
+
+`LinuxNetworkEngine.connect(peer, TcpSocketOptions(...), options: …)` 在第一次 `connect` 前配置新 socket。启用该重载默认 no-delay 开、keepalive 关；显式启用 keepalive 使用空闲 45 秒、间隔 5 秒、5 次探测。收发缓冲区分别接受 `1..Int32.Max` 字节的内核请求值，不承诺内核的有效值等于请求值。
+
+`LinuxNetworkEngine.listen(local, TcpListenOptions(...), backlog: …)` 在 bind 前应用地址复用、端口复用、IPv6-only 和缓冲区设置，`accepted` 可提供独立的 TCP 选项。显式 IPv6-only 在 IPv4 上以 `IOException` 的 Linux `EOPNOTSUPP`（95）拒绝。若在新连接移交前配置失败，失败返回原错误，描述符不交给调用者；若关闭监听先于移交，接受者得到 `Closed(0)`。移交后的连接不会被监听关闭撤回。省略选项的入口保持以往行为。
+
+已显式装配的 Internet TCP 连接（拨号或接受）通过 `TcpConnection.socketOptions` 提供 `TcpStreamOptions`。`get` 返回 no-delay／keepalive 的实际 0 或 1，以及内核有效缓冲字节数；`configure` 先校验整批和重复项，再按顺序应用，停止或内核错误不撤销已生效的前缀。选项调用仍由连接的 `IOOptions`、任务作用域与绑定所有者管理；与在途非空 I/O 或首次写半关闭竞争返回 `Busy(0)`，已完成的写半关闭不影响选项查询或配置。普通流装配不提供这个能力。
+
+`LinuxTcpListener.getOption(name, options: …)` 在活跃作用域查询监听器的地址／端口复用、两个缓冲和 IPv6-only；后者只适用于 IPv6 监听器。查询与该端点的 accept pin 互斥，不读取或改变已移交的 TCP 流选项。布尔值是实际 `0`／`1`，缓冲值以字节计；IPv4 的 IPv6-only 查询无系统调用，以 `UnsupportedFamily(0)` 拒绝。
+
+### Linux UDP 控制和数据报
+
+`LinuxNetworkEngine.bindUdp(local, settings: UdpBindOptions(…), options: …)` 返回 `LinuxUdpSocket`。`connect` 只选择同地址族、非零端口的内核默认对端并筛选新到的报文，不进行对端握手；`remoteAddress` 反映实际内核选择。`send` 使用默认对端，未连接返回 `NotConnected(0)`；`sendTo` 指定本次目的地，不改变默认选择。`disconnect` 清除对端、保留原绑定；控制尚未发出时停止不改变状态，已发出而结果无法确认时退役 socket。
+
+收与发可独立占用各自的 Direct lane；同方向或与 socket 控制竞争返回 `Busy(0)`。`receiveFrom` 到调用方存储，`receive(capacity)` 返回独立拥有的只读正文前缀。容量单位为字节，允许零；每次只消费一个报文，超出容量的尾部不留给下一次读取。`configure` 先核对整批静态参数；内核拒绝只保留此前成功应用的前缀。`getOption` 返回内核有效值，IPv4 组播接口只能设。组播按组地址和接口键控，最多 16 项；接口 `0` 表示默认接口，不能与同组的显式接口并用。`close()` 收拢本 socket，不停止共享 engine。
+
+### Linux Unix 流
+
+`oros.net.UnixEndpoint.pathname(path)` 接受 `String` 或 `ByteView`。保留原始拼写或快照精确字节（包括非 UTF-8），长度为 1～107 字节，不接受 NUL；不访问文件系统或做词法归一化。`abstractName(ByteView(...))` 快照 1～107 个任意字节，保留内嵌和尾随 NUL，不含内核命名空间的开头标识。`unnamed()` 是可观测值，不是主动绑定或拨号的目标。`kind` 和只读 `name` 区分地址形态；比较按形态和精确字节。
+
+`LinuxNetworkEngine.connectUnix(peer, options: …)` 接受已命名的 Unix 端点，须在活跃的 `spawnScoped` 内执行。它不解析主机名或自动清理 pathname；停止、期限及引擎关闭均由原获取记录仲裁。成功的 `UnixConnection` 保留内核报告的 `localAddress`、`remoteAddress`（可能 unnamed）和由同一流宿主接管的 `views`。失败不交付描述符，获取没有数据传输量，实际原生错误仍携带 errno。对 pathname 的关闭和停止不 unlink，即使 bind 已完成但端点未交付也由路径所有者清理。交付资格以 [D-011 证据矩阵](wirestack-matrix.md) 为准。
+
+`LinuxNetworkEngine.listenUnix(address, backlog: 128, options: …)` 同样需要活跃作用域；backlog 为 `1..65535`，不接受 unnamed。Linux pathname 查找可在内核等待：绑定与 pathname 拨号共享单个 worker 槽；槽正在使用时返回 `Busy(0)`，不排入第二项。取消会阻止尚未获得执行许可的绑定；如果 VFS 已接纳，等待同一调用的真实返回，收回晚到的描述符，不撤销内核已创建的节点。`LinuxUnixListener.accept(options:)` 返回 `UnixConnection`，原生 stop／移交和其它流相同。`close()` 拒绝并退役未移交的获取；已接管的连接独立关闭。
+
+### Linux Unix 数据报
+
+`LinuxNetworkEngine.bindUnixDatagram(address, options:)` 绑定同一 Linux 网络宿主中的 `LinuxUnixDatagramSocket`。只允许已命名地址，路径仍由调用方拥有。每个 `send`／`sendTo`／`receiveFrom`／`receive` 处理一条报文；空报文不是 EOF，零容量读取也消耗一条。`UnixDatagram` 分开报告实际源（含 unnamed）、已复制字节、原报文长度和是否截断；`receive(capacity:)` 返回限额内自有的只读前缀。容量上限来自宿主配置；native 仍可拒绝超出该 socket 能力的发送。
+
+`connect(peer:)` 安装内核接收过滤并选择内核默认发送对端。`send` 未连接时拒绝，已连接时不按缓存路径重新解析；`sendTo` 不改变默认对端。`remoteAddress` 是最后成功交付的内核观察；已确认没有副作用的失败保留它，已改变内核选择但无法交付的失败则封闭并退役该端点。收发各占一槽，peer 变更独占二者；`close` 不需要数据额度，不 unlink，等待原生退役。报文操作须在活跃作用域中执行，停止保留本条报文的已确认进度。
+
+若自定义时钟在登记 wake 时同步调用会等待其原请求 pin 的 `close`／`shutdown`，或在清理 wake 时同步等待尚欠该调用的引擎额度，API 在改动关闭状态前拒绝自等；不延迟或伪造原生退役。
+
+### HTTP/1.1 `Expect: 100-continue`
+
+带 `Expect: 100-continue` 且正文非空或分块时，客户端先只写头；收到 `100` 或短等待到期才可打开正文。使用 `Http1ClientRequest(method, continueWait, headers: …, body: …)` 指定正的等待时长，省略时为 1 秒。短等待到期不取消接收，也不延长 `IOOptions` 的截止时间。最终响应先于正文提交时，正文不被打开，响应仍可读取，但该连接在归还时不复用。已接纳的上载没有自动重放。自定义 HTTP 双工能力须能同时挂起一个读和一个写。
+
+在 `Http1ClientRequest(method, timeouts, continueWait: …)` 上可显式用 `NetworkTimeoutPolicy` 限制 `requestWrite` 与 `responseHeaders`。HTTP/1 中，前者从写请求头起算，用同一绝对期限约束之后需要发送的正文；后者从普通上传完成或 `Expect` 请求头提交后起算，跨全部临时响应及软等待，不限制最终响应的正文。阶段期限不延长调用预算；与调用期限相等时仍归调用方。
+
+阶段胜出抛 `Http1StageTimeout`，`stage` 为 `RequestWrite` 或 `ResponseHeaders`。`transferred` 是该阶段的 HTTP 正文进度，不计首部、成帧、TLS 密文或 TCP 字节；响应头失败为零。响应头限额触发时并行上传先退役，再报告其可证实的精确接受前缀 `interruptedUploadBytes`；未进入写入时为 `None`。独立传输超时和取消保留原身份。借用的正文源不关闭；异域正文源不接收派生的写期限，仅接受其取消通知，原调用选项的时钟约束不变。
+
+服务端只在读取正文确实需要从双工传输入读时自动发出 `100`；空读和完全已经缓冲的正文不触发。同一请求的显式 `100` 满足这一条件，`103` 不满足。不读取正文就发最终响应时，不另发 `100`。部分写出的 `100` 会终止连接，请求读取报告零正文进度，实际写前缀保留为下层原因。
+
+### TLS 外部私钥操作
+
+用 `TlsPrivateKey.external(provider, spkiDer, algorithms, signer, decryptor: …)` 构造引用，再与证书链组成 `TlsLocalIdentity`。有序签名列表须非空、无重复；构造 `TlsLocalIdentity` 时，实际 provider 校验 SPKI 与叶证书一致，不等待拨号或握手。上下文保留该绑定；关闭构造它的引用不会关闭调用方拥有的服务。固定上下文不允许以握手参数替换服务，SNI 使用所选上下文的绑定。`withPkcs8` 不导出外部密钥。
+
+`TlsSignatureRequest.inputBytes()` 返回确切待签字节的独立副本，取代可变数组字段；输入 1～65,536 字节，签名结果 1～16,384 字节。`TlsDecryptionRequest` 只表示 `RSA_RAW`，密文为 1～1,024 字节；`ciphertextBytes()` 返回副本。解密仅用于显式配置 raw RSA、允许 TLS 1.2 且声明 RSA 签名方案的服务器。解密方交还等长的模数块并移交数组所有权；provider 必须同步消费或复制它，随后原数组会被覆盖。填充验证及去除由 provider 负责。
+
+回调在握手所有者任务运行，不持有 provider 或传输锁；`sign` 和 `decrypt` 直接接收原 `IOOptions`。取消不强行停止回调，也不证明借用已归还。提交前观察到停止便拒绝待决操作；提交成功后的停止阻止会话移交，但不撤销已完成的操作。停止类别依 `IOOptions` 的检查优先级。没有停止时，回调的 `Exception` 以 `TlsException(PrivateKeyFailure)` 携带原原因，仓颉 `Error` 原样传播；原生失败保留 `providerStatus`。仅配置签名的 RSA 身份若遇到需要解密的静态 RSA 握手，握手拒绝，不用另一条连接回退。
+
+### HTTP/2 逻辑流与安全装配
+
+源码模式用 `Http2Client(HttpRoute(...))` 打开受池保护的逻辑流，或用 `Http2Connection.client(duplex)` 接管一条已组装的连接。每条流须显式关闭；一次流关闭不转移、不结束仍由兄弟流使用的 TCP。池的 `retire()` 停止借出并允许当前流结束，`close()` 强制收拢剩余所有者。`Http2HealthPolicy` 显式选择；`pollHealth()` 评估一次，不启动后台定时器。
+
+`Http2Connection.awaitReady()` 等待对端首组 SETTINGS 应用且 ACK 已排队。在线路读失败先于首组设置时，它保留原 `IOException`（包括 TLS 告警及原来的进度），不把真实错误改写为普通 `Closed`。调用者取消／到期、已观察到的 GOAWAY 或本地排空仍依原优先级处理；该规则不改变就绪后的逻辑流终结。
+
+`connect(Http2ConnectTarget.Authority("host:port"), …)` 只发送普通 CONNECT 的 `:method` 和 `:authority`；IPv6 端点写作 `[address]:port`。`Extended(url, protocol)` 按 RFC 8441 提交，必须已有对端启用设置；`Http2Client.connect(url, target, …)` 的 `url` 是物理连接源站，扩展目标必须同源。服务端通过 `Http2ServerConfiguration(allowExtendedConnect: true)` 显式开启，明文 `.server` 与 `acceptHttp2Tls` 使用同一配置。
+
+`Http2ConnectResult.Connected` 和 `Rejected` 都持有同一个种类的 `Http2Stream`。前者的 `reader()`、`output()` 和 `endLocalStream()` 操作隧道；后者保留可读响应、正文及 trailers，不可再向请求方向写数据。等待结果使用原 `IOOptions`；移交后每次读写用调用方新给的选项。服务端先提交最终响应头再发送隧道字节，不把 TLS 密文或 HTTP/2 帧头算为明文进度。
+
+`Http2TlsConnector` 只接受经过认证的 `h2`。另一个显式入口 `HttpTlsProtocolSelector` 使用 `TlsClientContext.builder(...).alpn(["h2", "http/1.1"]).optionalAlpnSelection()`，一条 TLS 会话只选择一次，再移交给 `intoHttp1()` 或 `intoHttp2()`。只有未选 ALPN 的成功认证可走 HTTP/1.1；任何告警、身份拒绝或未支持的选值不触发第二次拨号。选配制品见 [AWS-LC 构建与证据](wirestack-tls-native.md)。
+
+服务端用 `oros.http.secure.acceptHttpTls(provider, context, wire)` 接管已接受的双工传输。上下文负责客户端证书策略；一次认证握手后返回已拥有的 `Http11(Http1ServerConnection)` 或尚未启动的 `Http2(Http2Connection)`。设置空的服务端 ALPN 列表即选择传统 HTTP/1.1；非空列表要求实际协商出其中的协议。告警、身份失败及未启用的选值不回退。`acceptHttp2Tls` 保持只接受上下文与实际协商均为 `h2` 的严格契约。
+
+`oros.http.secure.HttpServer(listener, handlers, tls: …)` 成功后接管已绑定监听器并拥有凭据副本，借用显式 TLS provider。省略 TLS 只接纳明文 HTTP/1.1。`serve` 在调用方的 Oros 作用域中运行；无作用域的 `rotateTls`／`close` 使用一个内部作用域执行终结，不得从依赖这次汇合的协议或处理器回调调用。`serve` 保留监听器已经裁定的失败；由并发关闭唤醒时也可能报告 `Closed`，`close` 单独报告终结结果。`maximumConnections` 为 1–4,096，同时计入尚未证实退役的端点。`resourceSnapshot()` 返回连接、运行中处理器及保留凭据代次的计数，不接管任何资源。
+
+`rotateTls(candidate, policy: …)` 先独立验证候选再发布，同一监听器继续工作；成功返回新代次，不表示旧代已退役。优雅替换允许已接受的 TCP 端完成原 TLS 握手，已经接纳的 HTTP 工作可完成，不允许旧连接再接纳交换；H2 使用 GOAWAY。安全替换撤销所有旧代并取消在途处理，不能撤回已认领的线缆写入。保留代次上限为 64。`close()` 停止接纳、撤销会话并汇合受管协议工作；物理退役未确认时不报告成功。
+
+安全装配可用 `TlsConnectRetirement(claimEngine)` 在客户端、固定上下文服务端或 SNI 路由服务端的 TLS 工厂前执行一次有界同步接纳。先校验本次期限和停止；接纳抛出则不创建引擎，已接管的原始双工仍须退役。接纳成功只允许进入工厂，不保证后续握手或公开交付。HTTP/2 外层所有者在发起外部终结前用 `checkRetirementWaitAllowed()` 拒绝自等，用 `retirementConfirmed()` 检查原协议任务及启动已汇合，另检查实际传输的退役凭据。
+
+`Http2ConnectionStateMachine.tryBeginDrain()` 在原状态机仲裁点发起默认 `NO_ERROR` GOAWAY；终态已发布时返回 `None`，不产生帧、不改变原终结结果。需要指定流号、错误码或调试数据时用 `beginDrain`。
+
+`Http2PoolPolicy(outboundLimits: …)` 作用于一个严格或自适应客户端的全部 HTTP/2 连接。`Http2ServerConfiguration(outboundLimits: …)` 在使用 `HttpServer` 时作用于同一监听器的所有代次；直接使用 `Http2ServerAdmission` 时传入同名选项。`Http2OutboundLimits(dataBytes!: UInt64, ordinaryControlBytes!: UInt64, dataBytesPerOwner!: UInt64, maximumOwners!: Int64)` 的客户端默认分别为 119 MiB、1 MiB、32 MiB、8192；监听器默认为 63 MiB、1 MiB、16 MiB、8192。额度为正，单一所有者的 DATA 不得超过总 DATA，DATA 与普通控制额度之和不得溢出 `UInt64`，所有者数量须在 1–65536。
+
+`Http2OutboundLimits(managedData: Some(Http2ManagedDataLimits(receiveBytes: …, bytesPerRoute: …, bytesPerOrigin: …)))` 可配置受管 H2 的接收及双向 DATA 限额。缺省：客户端接收 8,388,480 B、每路由／每源 32／64 MiB；监听器接收 67,107,840 B、每路由／每源 16／32 MiB。三个值必须为正，每源不小于每路由。双向限额不替代原出站、普通控制或连接终结额度。客户端路由为实际直连或选用的 CONNECT 代理；服务端按验证后的 authority，旧代和新代共用额度。接收按整帧 payload（含填充）计费，部分读取仍保留整块；协议流量信用独立。合法且需保留的 DATA 超出接收或双向限额时仅终止该流，返还已计入的线信用；先报告原协议或消息错误，不授权重投。独立 `Http2Connection` 不使用共享账本。
+
+出站 DATA 按含 9 字节帧头的已接纳帧字节收费，直至该写入确实退役。客户端按规范化源站收费，监听器按请求校验后的有效 authority 和接入 scheme 收费；跨连接、跨监听器代次不会重新获得同一所有者的额度。普通控制单独限额，出站容量不足时提交立即报 `Http2WriteQueueFullException`。受保护的有限退役控制不占普通控制额度。上述限额不统计 TLS 密文或 TCP 缓冲区。
+
+经代理或已有清晰路由时，`HttpRoute(..., adaptive: Some(HttpAdaptiveTlsAssembly(provider, context))).selectProtocol(url)` 由路由只获取一次传输，再对原始 HTTPS 源站认证。返回 `HttpAuthenticatedSelection.Http1` 或 `.Http2` 后调用方只移交一次，或直接关闭其 duplex。它不是自动连接池；既有 `HttpClient`／`Http2Client` 不会因配置该选项而改变协议。
+
+`HttpRoute.withResolver(resolver, side: HttpDnsRoute.Origin | HttpDnsRoute.Proxy)` 返回独立路由，原路由以及另一条腿不变。所选腿必须使用 Oros TCP 连接器并与 resolver 同时钟域；代理腿必须已有代理配置。替换直连 HTTPS 的 resolver 时，安全装配必须能在已打开的双工上传输，只在原始源站的认证完成后交付，保留原 TLS 配置。此方法不改变已建客户端或池的配置。
+
+`Http2Client.rotateResolver(resolver, side: …)` 和 `HttpAdaptiveClient.rotateResolver(resolver, side: …)` 在原客户池发布其中一条 DNS 腿。返回同一 `HttpResolverPublication` 形状：新代次及旧腿退役回执；发布后的清理由 `checkCleanup()` 报告。另一腿、TLS 配置、普通 I/O 配额和应用层时钟不变。已开始的旧交换可以完成；未开始的旧代理鉴权结果、等待或重投不切换到新腿，也不使用旧腿开始新传输。旧 H2 从已授权头批次之后优雅排空；自适应 H1 旧连接不回闲池。回执在实际归还旧计划、所有通知、物理和应用租约前保持未完成。本操作不等同 TLS 安全替换。
+
+`HttpClient.rotateResolver(resolver, side: …, options: …)` 在现有 HTTP/1.1 池内优雅发布一条 DNS 路由。新接纳使用新配置；已获启动资格的交换沿用旧配置，旧连接不能回到空闲池。旧连接、未退役开口及已移交 CONNECT／Upgrade 都保留原收费，容量不随代次重置。结果的 `previous` 是被替换路由的退役回执，`checkCleanup()` 单独报告发布后的清理失败。它不改变 TLS 凭据，不等同安全撤销，也不改变同台客户端的另一条腿。
+
+严格 HTTP/1.1 可显式传 `mode: HttpPoolRetirementMode.SecurityReplacement`。替换覆盖同一腿所有仍未退役的前置代，停止池拥有的旧工作；被撤销的正文不能开始新的读取。已经移交的 CONNECT／Upgrade 仍由调用方拥有，退役回执等其真实终结。原停止先于门外通知发布；发布不等于已归还槽位。若同步清理会等待调用线程自己的交换或正文回调，在发布前拒绝。自定义装配若不使用受管拨号／已打开传输接入，池只能拒绝旧结果交付，不能控制其内部拨号或握手。另一条腿、TLS 配置与调用方绝对截止时间不变。此模式尚不适用于 `Http2Client` 或 `HttpAdaptiveClient` 的 DNS 替换。
+
+`HttpClient.requestAttempt(origin, request, options: …)` 只执行一次。失败值保留原异常；只有对应原尝试已确认退役且没有覆盖该归因的清理失败，才附上可证实的阶段。缺少阶段不能作为重试依据。
+
+`HttpClient.request` 和 `requestFollowingRedirects` 可显式传 `retry: Some(HttpRetryPolicy(...))`。默认不重投；尝试数（1–10，含首次）在每个重定向跳分别计数，但继续使用原绝对期限，且不会切到已替换的 DNS 代。默认只允许幂等方法；`ExplicitlySafe` 是调用方对该操作及允许的保留方法重定向的重放保证。两种模式均拒绝重开 one-shot body。HTTP/1.1 重投要求原尝试已退役，并有暂时 DNS／结构化 TCP 建连失败，或请求头、正文写入、响应头阶段明确的 socket 失败或局部阶段到期。请求正文重投从第一个字节重新打开，不从失败偏移续传；已接受的正文与分块帧开销独立计数。`Expect: 100-continue` 必须先汇合原读写；已看到最终头的交换、应用正文生产失败、未分类错误、已交付响应及其后续失败不重投。该入口不改变 H2 流、CONNECT、Upgrade 或低层单次尝试行为。
+
+`Http2Client.request(url, request, options: …, retry: …)` 等待最终响应头后才移交 `Http2Stream`。显式策略在原始 DNS／TCP 建连失败有分类且原槽已归还时可以重试。已经接纳流后，必须是同一流被 GOAWAY 排除、尚无信息或最终响应头，且原发送和逻辑租约均已结算。若排除发生在正文打开前，不调用旧正文工厂；正在借用的正文正常返回后可丢弃尚未写出的内容，清理成功后从头打开新正文。生产者自身的失败及清理失败不授权重投。两类可重投失败共用尝试上限、物理池和原绝对期限。握手／证书／ALPN、代理拒绝、H2 启动失败、普通 RST_STREAM、停止及已移交的流也不授予重投。`openRequest` 仍只开一个由调用方直接管理的流。
+
+HTTP/2 每流最多接收 16 个信息响应，最终头的 `informational` 保留已接收个数。第 17 个在交付最终头前以 `PROTOCOL_ERROR` 重置该流，同一连接的其他流不受影响。`101` 不用于 HTTP/2。
+
+走 HTTP/2 的完整请求只允许一个与 URL 等效的 `Host`，校验后把原值写入 `:authority`，不再发送普通 `Host`；URL 仍用于拨号、SNI 及连接池。`Trailer` 的出站请求声明与入站首部声明必须是逗号分隔的非空字段 token，不可声明路由或成帧字段。入站语义失败只重置该流。
+
+`HttpAdaptiveClient.request(url, request, options: …, retry: …)` 默认一次。显式重投按首次及每个后续尝试的实际协议判定证据；绝对期限、HTTPS 源、认证配置及物理池均不变。新的成功 TLS 协商可以选中同一 offer 的另一个协议（含允许无选值的 HTTP/1.1），但握手／证书／ALPN 拒绝不能触发下一次拨号。仅在原请求的逻辑租约以及按阶段应退役的所有者归还后才尝试重投。
+
+这两个完整请求入口实际使用 HTTP/2 时，也接受 `Http1ClientRequest.timeouts` 的 `requestWrite` 与 `responseHeaders`。写入限额从提交 HEADERS 起，约束确认、正文和打开的发送方向的 END_STREAM。等响应最终头从原调用选项重新收紧，不沿用局部写入截止，也不影响已经移交的响应正文。写入／响应头局部到期返回 `IOException`（`TimedOut`），报告本请求已接受的 DATA 字节，不计帧头或 TLS/TCP 字节。它们不授权重投、不限制物理退役所需时间。低层 `openRequest`／`connect` 仍只接收调用方传入的 `IOOptions`。
+
+`oros.http.secure.HttpTlsRouteProfile.prepareHttp11`、`prepareHttp2` 和 `prepareAdaptive` 要求 provider 提供可选的 `oros.tls.TlsClientContextPreflight.validateClientContext(context: TlsClientContext): Unit`。未实现该接口时，在复制身份前报告 `TlsErrorCode.UnsupportedCapability`；普通 `TlsSession.connect` 不要求此接口。校验候选信任、身份、协议角色和 `TlsSecurityProfile` 时，同步借用上下文，并在正常返回或抛错前释放所有临时资源及借用。不解析、拨号、握手、调用外部签名／解密服务或访问会话票据。失败保留原诊断，只清理由这次准备创建的凭据副本。
+
+每份候选有新的会话代次，不能命中其它代次的 TLS ticket；同一代次仍可复用票据。`pin()` 返回租约；装配在连接发起前及取得传输后、进入 TLS 工厂前均检查原租约。租约失效先于工厂接纳时，不创建引擎，已经取得的传输照常退役。已进入工厂的工作仍持有该代凭据，不由租约释放强行回收。`retire()` 封闭接纳，并重试仍未确认退役的原传输；只有租约、使用和清理均归还才能返回 `true`。provider 和外部签名服务仍由调用方拥有。准备不会隐式替换现有客户端路由。
+
+将 `profile.prepareBinding()` 与只提供受管 TCP 的 `HttpRoute` 一起交给对应角色的 `HttpClient`（HTTP/1.1）、`Http2Client`（严格 H2）或 `HttpAdaptiveClient`。不能混用含既有 TLS 装配的路由。绑定固定凭据代次与角色，只能提交一次；未提交时用 `discard()` 归还预留，不能释放池已接纳的绑定。路由、选项时钟或发布前的自等校验若在接管前拒绝，绑定仍由调用方处置；接管后发布失败由池归还候选。AWS-LC 等提供方仍独立选配。
+
+三种客户端的 `rotateTls(binding, mode: …, options: …)` 在原池发布较新的对应角色绑定。默认优雅：旧连接不再接纳新交换，已获启动资格的旧交换可完成；H2 发 GOAWAY，已接纳的逻辑流仍可读写。安全替换撤销仍保留的所有较老 TLS 代：未进入工厂者不开引擎，已经进入者不得在撤销后提交新 HTTP 请求头或交付响应；仍归池的旧正文不得开始新读取。已经移交的 HTTP/1.1 升级双工仍由接收方关闭。明文 HTTP、明文代理 CONNECT、DNS 代次与连接容量不变。
+
+`HttpTlsPublication` 提供公布的池代次与 `contextVersion`。`checkCleanup()` 报告同步的发布后清理诊断，不撤销已经发生的发布；`previous` 等所选旧代的真实传输终结、租约和凭据绑定归还，`awaitRetired` 可报告该代的迟到清理诊断，不会把失败的清理登记为已退役。终结物理连接不等于归还尚由调用者持有的 H2 视图。
+
+[D-031](../../DECISIONS.md#d-031h2-整池退役回执包含已接纳的-tls-绑定)：严格 H2 和自适应客户端的 `retireGeneration` 停止整个池，不发布后继绑定。优雅模式保留已获授权的 HTTPS 工作使用的绑定；最后一个 TLS 持有者归还后，即可清理绑定，不必等无关的明文连接终结。安全模式也会归还从未打开连接的绑定。整池回执须等现有绑定、物理连接和应用视图实际退役；凭据清理失败时，`isRetired` 保持 `false`，`awaitRetired` 报告原失败。
+
+若装配失败且另有退役失败，`HttpProtocolAcquisitionFailure.primary` 保留装配错误；`checkTransportRetirement()` 和 `checkSecurityRetirement()` 分别重放各自清理失败。对保留的代理拒绝，`HttpProxyConnectException` 仍给出最终状态及正文排空错误，`checkTransportRetirement()` 单独报告传输清理失败。
+
+`TlsServerContext.prepareReplacement(provider)` 使用支持 `TlsServerContextPreflight` 的 provider 检查服务端候选，返回独立的上下文及票据代次。检查不握手、不接受 TCP、不发布配置；失败不改动调用方持有的上下文。
+
+`TlsSession.accept` 的 `retirement` 选项接收一次性 `TlsConnectRetirement`，支持固定或 SNI 路由上下文。成功交付的会话在真正终结前不会给出合并证明；失败也保留独立的 native 与原传输退役事实。`requireCombinedRetirement()` 核对两者；`retryCombinedRetirement()` 只重试仍被保留的原密文传输，不重新调用失败的 native 释放或签名服务。
+
+`HttpsAssembly` 为 HTTP/1 池登记直连 TLS 建立前的原 TCP 所有者。自定义直连安全装配可通过 `HttpGuardedDirectSecuringAssembly` 在握手前交给池核对；不能用逻辑关闭代替物理退役。`HttpPhysicalRetirementRecovery` 只重试此前未确认且仍保留的原所有者，不改写先前终结的诊断。
+
+对从未交付的失败装配，显式 `HttpClient.close()` 可重试尚未退役的原始传输；不会新拨号或重放 TLS 建立。若之前一次关闭已返回错误，重复调用仍重放原错误；物理退役成功后，独立的代次回执会推进。已移交的隧道不参与该清理。
+
+`HttpAdaptiveClient(HttpRoute(…, adaptive: Some(…)), policy: …).request(url, request, options: …)` 显式启用 HTTPS 自适应池。`HttpAdaptiveResponse.Http1` 持有最终 `Http1Response`，`.Http2` 持有已取得最终头的 `Http2Stream`；读完并关闭该响应或流，才归还对应的租约。连接还未选协议或尚未确认退役时，也占同一物理限额。快照的 `availableStreams` 每个可借的空闲 H1 连接计 1。
+
+该请求只尝试一次，普通交换不接受 CONNECT。使用 `Http1MessageBody` 描述任一协议的正文，不能另设 `Content-Length` 或 `Transfer-Encoding`。选定协议的校验先于打开正文；提供已知长度时只读取声明的字节，不探测后缀。零长度仍依正文规则认领，但不读取；未知长度读到 EOF。正文 reader 由调用方持有，不由客户端关闭。H2 上传中，完整应答后的 `RST_STREAM(NO_ERROR)` 结束本地发送并保留应答；其他复位仍是错误。接收方不根据零进度、复位或 ALPN 推断有资格重放请求。
+
+`Http1MessageBody.snapshot(source: ByteView)` 在构造时只复制该视图范围，长度按字节计。复制期间不得并发写入源；返回后可以复用原缓冲区。每次 `open()` 从该私有快照的第一个字节开始，不再次复制正文；可重开不自动授权客户端重投。`bytes(source, ownership: …)` 保持借用、默认一次性；使用不可变字符串视图或需要零复制时可沿用。`MultipartPart(name, bytes: …)` 复制数组，之后修改输入不会改变编码结果。
+
+### HTTP/2 内容与 WebSocket
+
+`SseHttp2Session.resumeFields(lastEventId: …)` 生成 `Accept` 和可选的 `Last-Event-ID`；调用方用它打开不带正文的 GET，再用 `SseHttp2Session.attach(stream, lastEventId: …)` 移交一个逻辑流。干净 EOF 和 `204` 先归还流，再公布终态。H2 不自动重投，应用可从已解析游标发起新请求。
+
+`SseWriter.sendHttp2Response(connection, stream, …)` 与 HTTP/1.1 共用有界生产者。服务端须先认领请求并消费完其正文；提交最终 HEADERS 后只移交这一条逻辑流。HEAD 只发最终头，不打开 SSE 正文。对端复位会唤醒正在等待下一事件的发送者，只终结这条流。正常返回时结束帧已写入；结束帧失败保留原始原因和此前已写正文的精确字节数，不计帧头。`sendHttp2StreamingResponse` 是通用入口，借用 `DirectReader` 而不关闭它；最终头提交前拒绝不会移交原流。
+
+`WebSocketUrl.parse` 接受 1–8192 个原始 ASCII 字节的 `ws`／`wss` URL；拒绝 userinfo、片段、非法目标及非规范数值地址。`host` 为不带 IPv6 括号的小写主机；`authority` 保留 IPv6 括号和显式端口（含 80／443）。`toString()` 原样保留路径转义和查询。`WebSocketHandshakeRequest(url, …)` 在 H1 `Host`、转发代理的 absolute-form 和 H2 `:authority` 使用这个 authority；TCP、TLS 和连接池仍使用 `url.origin`。从普通 `HttpOrigin` 构建握手时沿用普通 HTTP authority。
+
+`connectWebSocket(connectionOrClient, request, crypto, …)` 通过启用 RFC 8441 的现有 H2 连接或池创建一个逻辑所有者；未协商能力不回退 HTTP/1.1。`Http2WebSocketResult.Rejected` 保留非 2xx 的可读正文和 trailers；成功变体只公开 `WebSocketSession`。客户端随机源只用于掩码，不生成 HTTP/1.1 key 或摘要。服务端先 `acceptRequest()`，应用检查源站与身份政策，再 `acceptWebSocket(connection, stream, …)`；只可选择客户端明确提供的子协议，不协商压缩。优雅 Close 等双方的 END_STREAM 后释放该流；直接 abort 或等待停止取消该逻辑流。
+
+### HTTP/1.1 文件服务与 WebSocket 服务端握手
+
+`HttpFileHandler(mode, root, …)` 只有 `sendResponse(connection, request, options:) -> Http1Release` 这一个应答入口：处理器不返回响应值，因为下载会打开一条活的读流。连接按**请求身份**认领待答请求，然后在同一个 exchange lease 内先 `prepare`（获取文件、必要时读完上传正文），再写最终响应，最后 `retire` 读流；因此打开的流不会逃出处理器，也不需要第二次预留。上传首个正文读触发同线程 `100 Continue`，与最终正文开场走同一条既有规则。
+
+`Content-Length` 只由连接写入：下载把长度放进 `Http1MessageBody`，`201`／`400`／`404`／`405`／`413` 无正文，字段各出现一次。`HttpFileReader.content` 类型是 `HttpFileStream <: DirectReader & DirectResource`，所以拿到流的人一定能关闭它。`HttpFileRoot.openRead`／`beginUpload` 与 `HttpFileUpload.commit` 都接受 `options!`，用交换预算发起获取与提交；`abort()` 在成功发布后是无操作。
+
+Linux 选配：先用 `LinuxEngine.openDirectory(path)` 或 `LinuxCombined.openDirectory(path)` 打开可信配置目录，再把返回的 `LinuxDirectory` 交给 `LinuxHttpFileRoot(directory)`。显式为根、下载和 HTTP 流预留至少三个绑定；客户端和服务端若共用这一宿主，也要为客户端流预留一个绑定。`LinuxNetworkEngine(combined: …)` 借用组合宿主，先关闭网络获取引擎，再关闭组合宿主。配置根目录时会执行文件系统调用，不应置于请求热路径。
+
+`LinuxDirectory.openRead(relativePath, maximumBytes, options:)` 在 Oros 作用域内接纳普通文件操作，返回只含顺序读与终结的外观及打开时的字节长度。解析不跟随符号链接，拒绝超界和非普通文件；增长不扩大已声明长度，提前 EOF 报 `UnexpectedEof`。关闭根拒绝新获取并在真实租约释放后归还目录描述符，不终结已交付的读流或已独立暂存的上传。
+
+`LinuxDirectory.close()` 等待文件 dispatcher 观察到根退役；作用域外的调用会建立自己的作用域。该 dispatcher 调用 `WakeToken.cancelWake()` 时，同一线程发起依赖自身退休的根关闭会在封存之前抛出 `IllegalStateException`；外部调用仍可正常关闭。
+
+使用文件服务时显式依赖 `oros_linux_http_files`，链接 ABI 2 的 `liboros_http_files_native.a` 及同一发行批次的 Linux provider。挂在依赖闭包上的选择为 `--cfg=orosProcess=disabled,orosHttpFiles=enabled`；若同时使用进程则将 `orosProcess` 设为 `enabled`。纯 `oros.http` 不需要这些制品。
+
+对选配的 Linux 文件上传，同一个 staging 句柄一次只接纳一个 `write` 或 `commit`；在开放状态下的竞争调用立即返回 `Busy(0)`。`abort()` 封存新调用，等待在途动作及实际清理。已接纳的提交如果发布成功，之后的中止不删除已发布文件。
+
+`acceptWebSocket(connection, request, crypto, subProtocol: …)` 接受一条 H1 `Upgrade: websocket` 请求，整个握手是一次**按请求身份**认领的事务：在任何响应字节之前依序检查方法恰为 `GET`、版本恰为 `HTTP/1.1`、`Upgrade` 为 `websocket`、无请求正文、唯一的 `Sec-WebSocket-Version: 13`、唯一的规范 `Sec-WebSocket-Key`，并在此阶段完成 accept-key 摘要与子协议选择。因此一个过期或外来 head 不会产出带别人 key 的 `101`，也不会把 `400`／`426` 发给另一个请求；`101` 写失败前不会遗留半截应答。客户端合法提出的 `Sec-WebSocket-Extensions` **提议**被忽略（RFC 6455 §9.1：服务端只是不选择它），本实现从不选择扩展；对端在响应里带回扩展字段则属违规。要求客户端未提供的子协议是调用方错误，抛异常且不写字节。成功时连接被 detach，升级后的 duplex 归返回的 `WebSocketSession`；若会话构造在该点之后失败，该 duplex 被中止而不是泄漏。应用自己负责源站与身份政策；本入口不做鉴权。
+
+### HTTP/2 显式 Push
+
+默认不启用。服务端用 `Http2ServerConfiguration(allowPush: true)`，且对端必须允许；`pushHttp2(connection, parent, url, …)` 在已认领且仍可发送的非 CONNECT 父流上发布同源无正文 GET。`Http2OutgoingPush` 只拥有子流的响应发送方向；先 `sendHead`，再写正文并 `finish()` 或显式关闭。父流结束不会自动结束已发布的子流。
+
+直接客户端用 `Http2Connection.client(duplex, pushReception: Some(Http2PushReception(...)))`。`Http2Stream.pushes` 是请求独立的 `Http2PushSource`；逐项校验同源 GET 后，只在 `receive()` 的调用任务上运行策略，同一时刻只允许一个接收者。`receive()` 等最终头，受独立头部等待上限、调用预算和原请求绝对预算限制。关源只拒绝未接管的 offer；`Http2ReceivedPush` 是需单独关闭的只读响应，读取继续沿用原请求停止和绝对期限。普通池暂不提供自动 Push 接纳。每连接承诺总量、每请求累计承诺和待领 offer 分别有界。
 
 ### 同步转换与结构化数据
 
@@ -84,11 +293,9 @@
 
 `JsonReader.peekKind()` 可以跳过并计入值前空白，但不消费值或预扣节点额度。重复查看再读取仍得到同一值。`ValueCodec` 直接读写 `Value`；`toValue(JsonValueView, limits: ...)` 和 `toJsonNode(Value, limits: ...)` 才构造另一种表示。自定义 reader 需实现 `peekKind()` 并重新编译。默认 `JsonDocument` 由 GC 管理；高级后端的关闭契约和支持范围另列。
 
-选配 `oros_json_algorithms` 的 `JsonPath.parse` 在语法错误或过滤解析预算超限时抛出 `JsonException`，错误码为 `invalid_json_path`。诊断的 `location.byteOffset` 从原 JSONPath 表达式起点按 UTF-8 字节计（从 0 开始）；过滤器内嵌套子查询和求值期间重新解析子查询也沿用同一坐标。
-
 ### 移交已有描述符 adopt 与 adoptStream
 
-两个入口装配**调用方已经打开的**描述符：`adopt(fd: Int32, capabilities: CapabilitySet)` 走独立宿主，`LinuxCombined.adoptStream(fd, capabilities)` 走与文件共享的宿主；两者是同一个装配事务，成功返回即把描述符所有权移交给 provider。Oros 不建连、不监听、不打开文件。
+`LinuxStreamEngine.adopt(fd: Int32, capabilities: CapabilitySet)` 走独立宿主，`LinuxCombined.adoptStream(fd, capabilities)` 走与文件共享的宿主；两者装配调用方已打开的描述符，只有成功才转移所有权。需要明确的 Internet TCP 类型与 TCP 选项契约时，分别使用两者的 `adoptTcp`；普通 `adopt`／`adoptStream` 本身不建立连接。
 
 **支持的端点。** 只有两类：已 `connect`／`accept` 完成的 TCP 连接用双工剖面；OS pipe 的真实读端用只读剖面、真实写端用只写剖面。`socketpair(AF_UNIX, SOCK_STREAM)` 是资格夹具，不是公开支持范围。
 

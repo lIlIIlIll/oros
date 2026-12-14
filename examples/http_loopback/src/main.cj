@@ -139,6 +139,7 @@ func expectRefused(what: String, kind: IOErrorKind, action: () -> Unit): Unit {
  */
 func answerOne(connection: Http1ServerConnection, request: Http1ServerRequest, clock: Clock): Bool {
     let options = boundedOptions(clock)
+    if (request.head.target == "/seal") { connection.sealRequests() }
     if (request.head.method.value == "POST" && request.head.target == "/echo") {
         /* A chunked request body is read to its real end before answering. */
         let body = readAll(request.body, options)
@@ -388,8 +389,39 @@ main(args: Array<String>): Int64 {
 
 func run(args: Array<String>): Int64 {
     if (args.size == 0) { return selfTest() }
+    if (args.size == 2 && args[0] == "--gzip-interop") { return externalClient(args[1], false, gzipPeer: true) }
+    if (args.size == 3 && args[0] == "--sse-interop") { return qualifySse(args[1], args[2]) }
+    if (args.size == 2 && args[0] == "--sse-serve-interop") { return qualifySseServer(args[1]) }
+    if (args.size == 4 && args[0] == "--http1-pool-interop") { return qualifyHttpPool(args[1], args[2], args[3]) }
+    if (args.size == 3 && args[0] == "--forward-proxy-interop") { return qualifyHttpProxy(args[1], args[2]) }
+    if (args.size == 2 && args[0] == "--http1-connect-interop") { return qualifyHttpConnect(args[1]) }
+    if (args.size == 2 && args[0] == "--http1-connect-pool") { return qualifyPooledHttpConnect(args[1]) }
+    if (args.size == 3 && args[0] == "--http1-connect-pool") {
+        return qualifyPooledHttpConnect(args[1], proxy: Some(args[2]))
+    }
+    if (args.size == 2 && args[0] == "--http1-upgrade-interop") { return qualifyHttpUpgrade(args[1]) }
+    if (args.size == 2 && args[0] == "--http1-pooled-upgrade-interop") { return qualifyPooledHttpUpgrade(args[1]) }
+    if (args.size == 3 && args[0] == "--http1-generation-interop") { return qualifyHttpGeneration(args[1], args[2]) }
+    if (args.size == 4 && args[0] == "--http1-rotate-resolver") { return qualifyResolverRotation(args[1], args[2], args[3]) }
+    if (args.size == 2 && args[0] == "--http1-resolver-retained") { return qualifyResolverRetention(args[1]) }
+    if (args.size == 5 && args[0] == "--http1-resolver-security") {
+        return qualifyDnsSecurity(args[1..4], args[4] == "proxy")
+    }
+    if (args.size == 2 && args[0] == "--http1-resolver-transferred") { return qualifyTransferredDnsSecurity(args[1]) }
+    if (args.size == 4 && args[0] == "--http1-rotate-proxy-resolver") {
+        return qualifyProxyResolverRotation(args[1], args[2], args[3])
+    }
+    if (args.size == 4 && args[0] == "--http1-retry") { return qualifyHttpRetry(args[1], args[2], args[3]) }
+    if (args.size == 3 && args[0] == "--http1-retry-budget") { return qualifyRetryBudget(args[1], args[2]) }
+    if (args.size == 2 && args[0] == "--http1-continue-interop") {
+        let request = Http1ClientRequest(HttpMethod("POST"), 250 * Duration.millisecond,
+            headers: HttpHeaders.builder().add("Expect", "100-continue").build(),
+            body: Some(Http1MessageBody.bytes(ByteView("data"))))
+        return externalClient(args[1], false, request: request)
+    }
     var url: Option<String> = None
     var listenAddress: Option<String> = None
+    var followRedirects = false
     var requests: Int64 = 0
     var index: Int64 = 0
     while (index < args.size) {
@@ -397,6 +429,9 @@ func run(args: Array<String>): Int64 {
         if (flag == "--url" && index + 1 < args.size) {
             url = Some(args[index + 1])
             index += 2
+        } else if (flag == "--follow-redirects") {
+            followRedirects = true
+            index++
         } else if (flag == "--listen" && index + 1 < args.size) {
             listenAddress = Some(args[index + 1])
             index += 2
@@ -408,9 +443,9 @@ func run(args: Array<String>): Int64 {
         }
     }
     match ((url, listenAddress)) {
-        case (Some(target), None) => externalClient(target)
-        case (None, Some(address)) => externalServer(address, requests)
-        case _ => throw IllegalArgumentException("use --url <http-url> or --listen <ip:port> [--requests N]")
+        case (Some(target), None) => externalClient(target, followRedirects)
+        case (None, Some(address)) where !followRedirects => externalServer(address, requests)
+        case _ => throw IllegalArgumentException("use --url <http-url> [--follow-redirects] or --listen <ip:port> [--requests N]")
     }
 }
 
@@ -439,7 +474,8 @@ func splitEndpoint(text: String): (String, Int64) {
 
 /* ---- external invocation ---- */
 
-func externalClient(url: String): Int64 {
+func externalClient(url: String, followRedirects: Bool, gzipPeer!: Bool = false,
+    request!: Http1ClientRequest = clientRequest("GET")): Int64 {
     let streams = LinuxStreamEngine()
     try {
         let net = LinuxNetworkEngine(streams: streams)
@@ -449,7 +485,9 @@ func externalClient(url: String): Int64 {
             let client = HttpClient(route, readSize: 4096)
             let budget = boundedOptions(route.clock)
             try {
-                let response = client.request(url, clientRequest("GET"), options: budget)
+                if (gzipPeer) { qualifyGzip(client, url, budget, counters); return 0 }
+                let response = if (followRedirects) { client.requestFollowingRedirects(url, request, options: budget) }
+                    else { client.request(url, request, options: budget) }
                 let body = readAll(response.body, budget)
                 response.release(options: budget)
                 getStdOut().write(body)

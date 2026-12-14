@@ -1,0 +1,10 @@
+7b3b2e1d13a6767a7f55373cc31a115f7086ca775608bc483d608601e9450fec  core/cjpm.toml
+27e728995f4b7f1d5c4a4879d249350abde635d3bc77e9a7d90171ce088df44e  core/src/http/gzip/client.cj
+5b53dc0e966c99f7a17d457f0c81d926f91d628ca456df5cbd7f441b1d212941  core/src/http/gzip/client_test.cj
+275bba14226dfd4bd9a7aa3bfaefab8df1338f2ffeb890cd216b20d1c64a233f  core/src/http/gzip/codec_test.cj
+00f19a9b14d5d6fcfe3b5c4c583fdbed9de4e0c913cce838333def7f8fa51913  core/src/http/gzip/coding.cj
+42c8a351e5d18ff12d98a7763f76b162334a2ac810e78b1553a328fe5a9af57f  core/src/http/gzip/decoder.cj
+cdcaf490c71d8e6bca19fd20daa195b03ddbd57f1e7359cbc9f301eed5d1d6df  core/src/http/gzip/http2.cj
+8d3b8362dd4b55e96cadd1f509c5f6a25f426a60a443fc6e740716fcbfe86bab  core/src/http/gzip/http2_test.cj
+7f2cae9499aef2d784a3136e97353f23c56a551b6e11098c957db2195f93b595  core/src/http/gzip/model.cj
+d9c4d021a5956ec89481d8eca9ddffae8fe35881a3df15753b4027bc84f97a66  core/src/http/gzip/retirement_test.cj

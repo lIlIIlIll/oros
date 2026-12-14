@@ -100,6 +100,13 @@ public class DirectPipeWriter <: DirectByteWriter & DirectFlusher & DirectWriteS
 
     init(state: PipeState) { this.state = state }
 
+    /** Current unread bytes; an empty snapshot does not prove consumption. */
+    public prop queuedBytes: Int64 { get() { state.queuedBytes() } }
+
+    /** Waits for the currently published bytes to be consumed by the reader.
+     * Uses the ordinary write slot, including after `shutdownWrite`. */
+    public func awaitConsumed(options!: IOOptions = IOOptions()): Unit { state.submitConsumption(options).await() }
+
     public func write(source: ByteView, options!: IOOptions = IOOptions()): Int64 {
         state.submitWrite(source, options).await()
     }
@@ -127,5 +134,12 @@ public func pipeAsync(capacity: Int64): (AsyncPipeReader, AsyncPipeWriter) {
 
 public func pipeDirect(capacity: Int64): (DirectPipeReader, DirectPipeWriter) {
     let state = PipeState(capacity, SystemClock())
+    (DirectPipeReader(state), DirectPipeWriter(state))
+}
+
+/** Explicit clock binding for Direct composition; the ring and scope rules
+ * are the same as `pipeDirect`. Deadlines must belong to this clock. */
+public func pipeDirectOnClock(capacity: Int64, clock: Clock): (DirectPipeReader, DirectPipeWriter) {
+    let state = PipeState(capacity, clock, bindClock: true)
     (DirectPipeReader(state), DirectPipeWriter(state))
 }

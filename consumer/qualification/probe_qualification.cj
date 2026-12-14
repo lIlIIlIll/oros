@@ -4,6 +4,7 @@ import oros.io.{EngineLimits, FileViews, ProviderEngine, qualificationLogLine}
 import oros.time.{Clock, SystemClock}
 import std.collection.ArrayList
 import std.sync.Monitor
+import std.time.MonoTime
 
 /*
  * Source-bound qualification overlay.
@@ -114,7 +115,26 @@ public class LinuxProbe <: Instrumentation {
                         trace.append(streamEvents[i])
                     }
                     println("[stream] copy-trace events=${trace.toString()}")
+                    gate.notifyAll()
                 }
+            }
+        }
+    }
+
+    /* A caller can return from Operation.await before the provider's witness
+     * has been recorded. Serial trace scenarios must wait for the witness, not
+     * use the await timestamp as a surrogate for this callback. */
+    public func awaitStreamPublicCompletion(key: Int64): Unit {
+        let limit = MonoTime.now() + 5 * Duration.second
+        let prefix = "${key}:public-complete:"
+        synchronized(gate) {
+            while (true) {
+                for (event in streamEvents) {
+                    if (event.startsWith(prefix)) { return }
+                }
+                let remaining = limit - MonoTime.now()
+                if (remaining <= Duration.Zero) { throw IllegalStateException("Missing stream completion witness") }
+                gate.wait(timeout: remaining)
             }
         }
     }

@@ -29,7 +29,7 @@ package oros_linux.net.resolver
 import oros.concurrent.{CancellationRegistration, CancellationToken, RetirementRegistration, ScopeTask,
     TaskScope, spawnScoped}
 import oros.io.{CapabilitySet, EngineLimits, IOException, IOErrorKind, IOOptions, StreamViews}
-import oros.net.Resolver
+import oros.net.{DnsAddressFamily, NetworkErrorCode, NetworkIOException, NetworkPhase, Resolver}
 import oros.time.{Clock, MonotonicInstant, SystemClock, WakeToken}
 import oros_linux.LinuxStreamEngine
 import std.collection.HashMap
@@ -40,7 +40,7 @@ foreign {
     func ol_resolver_new(requestCapacity: Int64, workerCount: Int64, addressLimit: Int32,
         error: CPointer<Int32>): CPointer<Unit>
     func ol_resolver_take_wake_fd(engine: CPointer<Unit>): Int32
-    func ol_resolver_prepare(engine: CPointer<Unit>, key: Int64, maxAddresses: Int32,
+    func ol_resolver_prepare_query(engine: CPointer<Unit>, key: Int64, maxAddresses: Int32, family: Int32,
         error: CPointer<Int32>): CPointer<Unit>
     func ol_resolver_request_host(request: CPointer<Unit>, bytes: CPointer<UInt8>, size: Int32): Int32
     func ol_resolver_request_port(request: CPointer<Unit>, port: Int32): Int32
@@ -50,7 +50,10 @@ foreign {
     func ol_resolver_take_fault(engine: CPointer<Unit>): Int32
     func ol_resolver_result_status(request: CPointer<Unit>): Int32
     func ol_resolver_result_native(request: CPointer<Unit>): Int32
+    func ol_resolver_result_error_class(request: CPointer<Unit>): Int32
+    func ol_resolver_result_system_errno(request: CPointer<Unit>): Int32
     func ol_resolver_result_count(request: CPointer<Unit>): Int64
+    func ol_resolver_result_duplicates(request: CPointer<Unit>): Int64
     func ol_resolver_result_address(request: CPointer<Unit>, index: Int32, octets: CPointer<UInt8>,
         capacity: Int32, family: CPointer<Int32>, port: CPointer<Int32>,
         scopeId: CPointer<Int32>): Int32
@@ -75,9 +78,40 @@ class ResolverStatus {
     static let Unresolved: Int32 = -5
 }
 
+class ResolverFailureClass {
+    static let Temporary: Int32 = 1
+    static let NameNotFound: Int32 = 2
+    static let NoData: Int32 = 3
+    static let Family: Int32 = 4
+    static let System: Int32 = 5
+}
+
 class ResolverFamily {
+    static let Any: Int32 = 0
     static let IPv4: Int32 = 4
     static let IPv6: Int32 = 6
+}
+
+type SystemResolverAnswer = (Array<IPSocketAddress>, Int64)
+
+/** Result of one Linux system lookup in first-seen system order. */
+public struct SystemResolverResult {
+    public let queriedHost: String
+    public let duplicatesRemoved: Int64
+    private let endpoints: Array<IPSocketAddress>
+
+    init(host: String, answer: SystemResolverAnswer) {
+        let (values, duplicates) = answer
+        queriedHost = host
+        endpoints = values
+        duplicatesRemoved = duplicates
+    }
+
+    /** Owned snapshot of the resolved endpoints, including the supplied port. */
+    public prop addresses: Array<IPSocketAddress> { get() { endpoints.clone() } }
+
+    /** The system API supplies no DNS expiration. */
+    public prop expiresAt: ?MonotonicInstant { get() { None } }
 }
 
 /*
@@ -89,10 +123,17 @@ class ResolverFamily {
 class ResolveObservation {
     private let gate = Monitor()
     private var handle: ?CPointer<Unit> = None
-    private var addresses: ?Array<IPSocketAddress> = None
+    private var answer: ?SystemResolverAnswer = None
     private var failure: ?IOException = None
     private var fatal: ?Error = None
     private var stopCode: Int32 = 0
+    let addressLimit: Int32
+    let detailed: Bool
+
+    init(addressLimit: Int32, detailed: Bool) {
+        this.addressLimit = addressLimit
+        this.detailed = detailed
+    }
 
     func attach(request: CPointer<Unit>): Unit {
         synchronized(gate) { handle = Some(request) }
@@ -103,9 +144,9 @@ class ResolveObservation {
         synchronized(gate) { handle = None }
     }
 
-    func succeed(result: Array<IPSocketAddress>): Unit {
+    func succeed(result: SystemResolverAnswer): Unit {
         synchronized(gate) {
-            if (!decidedLocked()) { addresses = Some(result) }
+            if (!decidedLocked()) { answer = Some(result) }
             gate.notifyAll()
         }
     }
@@ -139,18 +180,18 @@ class ResolveObservation {
 
     func latchedKind(): Int32 { synchronized(gate) { stopCode } }
 
-    private func decidedLocked(): Bool { addresses.isSome() || failure.isSome() || fatal.isSome() }
+    private func decidedLocked(): Bool { answer.isSome() || failure.isSome() || fatal.isSome() }
 
     /*
      * Waits for the decided record. A stop must still wait for the original
      * record to be retired: returning earlier would leave a lookup nobody owns.
      */
-    func awaitDecided(): Array<IPSocketAddress> {
+    func awaitDecided(): SystemResolverAnswer {
         synchronized(gate) {
             while (!decidedLocked()) { gate.wait() }
             if (let Some(error) <- failure) { throw error }
             if (let Some(error) <- fatal) { throw error }
-            match (addresses) {
+            match (answer) {
                 case Some(result) => result
                 case None => throw IllegalStateException("Resolution settled without a result")
             }
@@ -204,6 +245,23 @@ func resolverFailure(status: Int32, native: Int32): IOException {
         causes = [IllegalStateException("System resolver returned no usable address")]
     }
     IOException(kind, 0, nativeStatus: code, causes: causes)
+}
+
+private func decidedResolverFailure(record: CPointer<Unit>, status: Int32, native: Int32): IOException {
+    let category = unsafe { ol_resolver_result_error_class(record) }
+    let code = match (category) {
+        case n where n == ResolverFailureClass.Temporary => NetworkErrorCode.TemporaryFailure
+        case n where n == ResolverFailureClass.NameNotFound => NetworkErrorCode.NameNotFound
+        case n where n == ResolverFailureClass.NoData => NetworkErrorCode.NoData
+        case n where n == ResolverFailureClass.Family => NetworkErrorCode.UnsupportedFamily
+        case n where n == ResolverFailureClass.System => NetworkErrorCode.SystemFailure
+        case _ => return resolverFailure(status, native)
+    }
+    let errno: Int32 = if (category == ResolverFailureClass.System) { unsafe { ol_resolver_result_system_errno(record) } }
+        else { 0 }
+    let causes: Array<Exception> = if (errno == 0) { [] }
+        else { [IOException(IOErrorKind.Other, 0, nativeStatus: errno)] }
+    NetworkIOException(NetworkPhase.Dns, code, IOErrorKind.Other, 0, nativeStatus: native, causes: causes)
 }
 
 /* A refused FFI call, never a lookup result. */
@@ -453,6 +511,25 @@ public class LinuxSystemResolver <: Resolver {
      * enters this object at all.
      */
     public func resolve(host: String, port: UInt16, options!: IOOptions): Array<IPSocketAddress> {
+        let (addresses, _) = resolveRequest(host, port, ResolverFamily.Any, maxAddresses, options, false)
+        addresses
+    }
+
+    /** Queries one family and an optional smaller result bound in the active task scope. */
+    public func resolveDetailed(host: String, port: UInt16, family!: DnsAddressFamily = DnsAddressFamily.Any,
+        maxResults!: ?Int32 = None, options!: IOOptions = IOOptions()): SystemResolverResult {
+        let limit = maxResults.getOrDefault { => maxAddresses }
+        if (limit <= 0 || limit > MaxAddresses) { throw IllegalArgumentException("Invalid system lookup result limit") }
+        let selector = match (family) {
+            case DnsAddressFamily.Any => ResolverFamily.Any
+            case DnsAddressFamily.Ipv4 => ResolverFamily.IPv4
+            case DnsAddressFamily.Ipv6 => ResolverFamily.IPv6
+        }
+        SystemResolverResult(host, resolveRequest(host, port, selector, limit, options, true))
+    }
+
+    private func resolveRequest(host: String, port: UInt16, family: Int32, limit: Int32, options: IOOptions,
+        detailed: Bool): SystemResolverAnswer {
         if (host.isEmpty() || host.contains("\u{0}")) {
             throw IllegalArgumentException("A resolver requires a nonempty host without NUL")
         }
@@ -474,7 +551,7 @@ public class LinuxSystemResolver <: Resolver {
                 throw IOException(IOErrorKind.TimedOut, 0)
             }
         }
-        let observation = ResolveObservation()
+        let observation = ResolveObservation(limit, detailed)
         let sources = ResolveStopSources()
         var retirement: ?RetirementRegistration = None
         var staged: ?CPointer<Unit> = None
@@ -495,7 +572,7 @@ public class LinuxSystemResolver <: Resolver {
                 let handle = unsafe {
                     let pin = acquireArrayRawData(error)
                     try {
-                        ol_resolver_prepare(native, key, maxAddresses, CPointer<Int32>(pin.pointer))
+                        ol_resolver_prepare_query(native, key, limit, family, CPointer<Int32>(pin.pointer))
                     } finally {
                         releaseArrayRawData(pin)
                     }
@@ -654,18 +731,24 @@ public class LinuxSystemResolver <: Resolver {
                 let nativeStatus = unsafe { ol_resolver_result_native(record) }
                 let count = unsafe { ol_resolver_result_count(record) }
                 var decided: ?IOException = None
-                var returned: ?Array<IPSocketAddress> = None
+                var returned: ?SystemResolverAnswer = None
                 try {
                     try {
                         if (status == ResolverStatus.NotDecided) { recordHardFault(-5) }
-                        if (count < 0 || count > Int64(maxAddresses)) {
+                        if (count < 0 || count > Int64(observation.addressLimit)) {
                             throw IllegalStateException("Native resolver count is outside the admitted bound")
                         }
                         if (status == 0) {
-                            returned = Some(Array<IPSocketAddress>(count, { index => readResolverAddress(record, Int32(index)) }))
+                            let addresses = Array<IPSocketAddress>(count, { index =>
+                                readResolverAddress(record, Int32(index))
+                            })
+                            let duplicates = if (observation.detailed) {
+                                unsafe { ol_resolver_result_duplicates(record) }
+                            } else { 0i64 }
+                            returned = Some((addresses, duplicates))
                         } else {
                             if (ObserveResolverStorage) { checkResolverDecisionStorage() }
-                            decided = Some(resolverFailure(status, nativeStatus))
+                            decided = Some(decidedResolverFailure(record, status, nativeStatus))
                         }
                     } catch (cause: Exception) {
                         decided = Some(IOException(IOErrorKind.Faulted, 0, causes: [cause]))

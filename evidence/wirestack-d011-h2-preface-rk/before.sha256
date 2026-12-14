@@ -1,0 +1,3 @@
+22225130a76892382f0a96d60d785b8d71c280f1c9bfe2d40556568b31ce2445  core/src/http/http2_connection.cj
+28f93a9663390b062479c019b716ae65fd667e399cbfb029d7482a4711430ff2  core/src/http/http2_configuration_fence_test.cj
+596cc8892716b919ee568d0865214e69dbf66d098c8a2ffb7852623e8e09d328  core/src/http/client_configuration_fence.cj

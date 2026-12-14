@@ -56,25 +56,25 @@ func requireStart(text: String, from: Int64): Unit {
 }
 
 /* Magnitude-only digits, with no sign of its own. */
-func digits(text: String, from: Int64, radix: Int64, operation: String,
+func digits(text: String, from: Int64, end: Int64, radix: Int64, operation: String,
     limit!: UInt64 = UInt64.Max): Parsed<UInt64> {
     var index = from
     var value: UInt64 = 0
     let base = UInt64(radix)
     let start = index
-    while (!atEnd(text, index)) {
+    while (index < end) {
         let digit = digitValue(text[index])
         if (digit < 0 || digit >= radix) { break }
         let wide = UInt64(digit)
         /* Overflow is decided before the multiply, so it reports, not traps. */
-        if (value > (limit - wide) / base) {
+        if (wide > limit || value > (limit - wide) / base) {
             throw ParseError(ParseProblem.Overflow, index, "${operation} overflow")
         }
         value = value * base + wide
         index++
     }
     if (index == start) {
-        if (atEnd(text, index)) {
+        if (index == end) {
             throw ParseError(ParseProblem.Empty, start, "no digits")
         }
         throw ParseError(ParseProblem.InvalidDigit, start, "invalid digit")
@@ -98,7 +98,21 @@ public func unsigned(text: String, from!: Int64 = 0, radix!: Int64 = 10): Parsed
     requireStart(text, from)
     var index = from
     if (!atEnd(text, index) && text[index] == 0x2B) { index++ }
-    digits(text, index, radix, "integer")
+    digits(text, index, text.size, radix, "integer")
+}
+
+/// Parse the entire nonempty byte interval [start, end) as unsigned decimal digits.
+/// No sign or whitespace is accepted. ParseError positions are absolute byte offsets.
+public func unsignedExact(text: String, start: Int64, end: Int64, maximum!: UInt64 = UInt64.Max): UInt64 {
+    requireStart(text, start)
+    if (end < start || end > text.size) {
+        throw ParseError(ParseProblem.OutOfRange, end, "end offset outside input range")
+    }
+    let number = digits(text, start, end, 10, "integer", limit: maximum)
+    if (number.next != end) {
+        throw ParseError(ParseProblem.TrailingGarbage, number.next, "expected decimal digit")
+    }
+    number.value
 }
 
 /* Signed integer in `radix`, accepting a single leading sign. */
@@ -117,7 +131,7 @@ public func integer(text: String, from!: Int64 = 0, radix!: Int64 = 10): Parsed<
     }
     /* Magnitude only: a second sign such as `++1` must not parse. */
     let limit = if (negative) { UInt64(Int64.Max) + 1 } else { UInt64(Int64.Max) }
-    let magnitude = digits(text, index, radix, "signed integer", limit: limit)
+    let magnitude = digits(text, index, text.size, radix, "signed integer", limit: limit)
     let value = if (!negative) { Int64(magnitude.value) } else if (magnitude.value == UInt64(Int64.Max) + 1) {
         Int64.Min
     } else { -Int64(magnitude.value) }
@@ -143,7 +157,7 @@ public func decimal(text: String, from!: Int64 = 0, scale!: Int64 = 100): Parsed
             index++
         }
     }
-    let whole = digits(text, index, 10, "decimal")
+    let whole = digits(text, index, text.size, 10, "decimal")
     var next = whole.next
     /* Bound the magnitude before scaling, so the multiply below cannot trap. */
     let limit = if (negative) { UInt64(Int64.Max) + 1 } else { UInt64(Int64.Max) }
@@ -155,7 +169,7 @@ public func decimal(text: String, from!: Int64 = 0, scale!: Int64 = 100): Parsed
     if (!atEnd(text, next) && text[next] == 0x2E) {
         next++
         let fractionStart = next
-        let fraction = digits(text, next, 10, "fraction")
+        let fraction = digits(text, next, text.size, 10, "fraction")
         next = fraction.next
         let digitCount = next - fractionStart
         if (digitCount > power) {

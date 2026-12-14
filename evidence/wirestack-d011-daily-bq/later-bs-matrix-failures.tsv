@@ -1,0 +1,3 @@
+id	status	runtime_logs	evidence_or_gap
+M5	fail	nm-m5-wake-merge.log	Two completion records merge; a producer runs on both sides of the disarm fence.
+SR-COPY	fail	stream-copy-records.log,core-tests.log	Expected event missing or duplicated in: stream-copy-records

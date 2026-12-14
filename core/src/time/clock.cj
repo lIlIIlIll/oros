@@ -2,7 +2,13 @@ package oros.time
 
 import std.core.Duration
 import std.sync.Monitor
-import std.time.MonoTime
+import std.time.{DateTime, MonoTime}
+
+/// Calendar time for absolute UTC dates, never for measuring elapsed time.
+/// Implementations shared by multiple callers must be safe for concurrent reads.
+public interface UtcClock {
+    func nowUTC(): DateTime
+}
 
 /*
  * Identity token for one monotonic clock domain. Two instants may be compared
@@ -118,8 +124,10 @@ class ClockAlarm <: WakeToken {
 }
 
 /* The real monotonic clock. Accepts only system-domain deadlines. */
-public class SystemClock <: Clock {
+public class SystemClock <: Clock & UtcClock {
     public init() {}
+
+    public func nowUTC(): DateTime { DateTime.nowUTC() }
 
     public func now(): MonotonicInstant { MonotonicInstant(MonoTime.now()) }
 

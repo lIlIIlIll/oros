@@ -20,7 +20,7 @@ package oros_resolver_example
 
 import oros.concurrent.{CancellationSource, spawnScoped}
 import oros.io.{IOErrorKind, IOException, IOOptions}
-import oros.net.resolveEndpoints
+import oros.net.{DnsAddressFamily, resolveEndpoints}
 import oros.time.{Clock, ClockDomain, MonotonicInstant, SystemClock, WakeToken}
 import oros_linux.net.resolver.LinuxSystemResolver
 import std.net.IPSocketAddress
@@ -70,6 +70,11 @@ func numericAndNamedSelection(): Unit {
         require(implicit, "a hostname acquired an implicit resolver")
 
         let local = spawnScoped {
+            let detailed = resolver.resolveDetailed("localhost", 8080, family: DnsAddressFamily.Ipv4, maxResults: Some(1))
+            require(detailed.queriedHost == "localhost" && detailed.expiresAt.isNone() &&
+                detailed.addresses == [IPSocketAddress("127.0.0.1", 8080)],
+                "detailed resolver lookup lost the selected family, bound or source metadata")
+            println("[resolver] detailed family=ipv4 endpoint=127.0.0.1:8080 expiration=absent")
             resolveEndpoints("localhost", 8080, Some(resolver))
         }.await()
         let count = loopbackCount(local, 8080)

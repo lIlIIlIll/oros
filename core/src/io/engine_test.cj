@@ -83,7 +83,7 @@ class TerminalSequenceTestAdapter <: AttachedProvider {
 }
 
 @When[test]
-private func terminalSequenceCapabilities(): CapabilitySet {
+func terminalSequenceCapabilities(): CapabilitySet {
     CapabilitySet(CapabilitySet.StreamDuplexOperations, 8, 4096)
 }
 @When[test]
@@ -269,12 +269,15 @@ func terminalClockFailureRetiresBeforeObservation(): Unit {
 
 @When[test]
 class AuthorityBoundaryTestBinding <: ProviderBinding {
+    private let acceptsStop: Bool
     private let gate = Monitor()
     private var dataCalls: Int64 = 0
     private var closeCalls: Int64 = 0
     private var shutdowns: Int64 = 0
     private var heldHost: Option<ProviderHost> = None
     private var heldAdmission: Option<Admission> = None
+
+    init(acceptsStop!: Bool = true) { this.acceptsStop = acceptsStop }
 
     public func attach(host: ProviderHost): AttachedProvider {
         AuthorityBoundaryTestAdapter(host, this)
@@ -293,11 +296,11 @@ class AuthorityBoundaryTestBinding <: ProviderBinding {
         }
     }
 
-    func publishFirst(): Unit {
+    func publishFirst(result!: Completion = Completion(0, transferred: 1, value: 1)): Unit {
         let (host, admission) = synchronized(gate) {
             (heldHost.getOrThrow(), heldAdmission.getOrThrow())
         }
-        host.publish(admission, Completion(0, transferred: 1, value: 1), true)
+        host.publish(admission, result, true)
     }
 
     func retireFirst(): Unit {
@@ -313,6 +316,7 @@ class AuthorityBoundaryTestBinding <: ProviderBinding {
     prop dataCallCount: Int64 { get() { synchronized(gate) { dataCalls } } }
     prop closeCount: Int64 { get() { synchronized(gate) { closeCalls } } }
     prop shutdownCount: Int64 { get() { synchronized(gate) { shutdowns } } }
+    func authority(): RequestAuthority { AuthorityBoundaryTestAuthority(acceptsStop) }
 }
 
 @When[test]
@@ -330,7 +334,7 @@ class AuthorityBoundaryTestAdapter <: AttachedProvider {
             case WriteSeq(source) =>
                 let first = owner.beginData(host, admitted.admission)
                 if (first) {
-                    host.delegate(admitted.admission, AuthorityBoundaryTestAuthority())
+                    host.delegate(admitted.admission, owner.authority())
                 } else {
                     host.publish(admitted.admission,
                         Completion(0, transferred: source.size, value: source.size), true)
@@ -348,8 +352,10 @@ class AuthorityBoundaryTestAdapter <: AttachedProvider {
 
 @When[test]
 class AuthorityBoundaryTestAuthority <: RequestAuthority {
+    private let acceptsStop: Bool
+    init(acceptsStop: Bool) { this.acceptsStop = acceptsStop }
     public func install(initialStop: Option<IOErrorKind>): Unit {}
-    public func offerStop(kind: IOErrorKind): Bool { true }
+    public func offerStop(kind: IOErrorKind): Bool { acceptsStop }
 }
 
 @When[test]

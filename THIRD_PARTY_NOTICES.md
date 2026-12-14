@@ -1,15 +1,56 @@
 # Third-party notices
 
-Oros DNS wire parsing and HTTP/1.1 framing include source and tests adapted
-from [Wirestack](https://github.com/lIlIIlIll/Wirestack/tree/d496a242fec98cc3271f8f71b5a79a3aba60feea),
+Oros DNS wire parsing, HTTP/1.1 framing and connection pools, Server-Sent Events,
+WebSocket and gzip conformance corpora, network stage budgets, structured network
+event values, Unix endpoint addresses, and bounded buffers include source or tests
+adapted from [Wirestack](https://github.com/lIlIIlIll/Wirestack/tree/d496a242fec98cc3271f8f71b5a79a3aba60feea),
 commit `d496a242fec98cc3271f8f71b5a79a3aba60feea`, licensed under the Apache
 License, Version 2.0. The full license is in [LICENSE](LICENSE). Modified files
 identify their original path; see the [source inventory](docs/oros/wirestack-intake.md)
 for exact source, test, and destination paths.
 
-This subset does not contain Wirestack's AWS-LC provider, Public Suffix List,
-or HTTP/2/HPACK tables. Their notices apply if those components are taken into
-additional deliveries.
+Wirestack is not a production dependency. The [full intake matrix](docs/oros/wirestack-matrix.md)
+distinguishes ported code from inventory. The AWS-LC license and notices,
+Public Suffix List MPL-2.0 terms, and IETF terms for RFC 7541 tables are
+separate from Wirestack's Apache license; listing an input in the intake
+inventory does not grant permission to redistribute it under different terms.
+
+## Optional AWS-LC provider
+
+`tls/native/aws_lc/oros_tls_provider.{c,h}` adapts the pinned Wirestack C
+provider; the shim is Apache-2.0. The separately built static provider contains
+[AWS-LC v5.5.0](https://github.com/aws/aws-lc/tree/991e67ff4cf04df4dd89e407f8b920c6936cb56a).
+Its delivery includes the upstream `LICENSE` and `NOTICE` verbatim under
+`licenses/aws-lc/`, in addition to the Oros license and notices under
+`licenses/`. The AWS-LC archive is not linked into cleartext HTTP or shipped
+in the plain Oros distribution.
+
+## Public Suffix List
+
+The CookieJar uses the [Public Suffix List](https://publicsuffix.org/list/),
+revision `3955e3ec29b94c3cca7bd4509c5f14a7c0959e26`, under MPL-2.0. The
+snapshot, license text, provenance and offline generator are supplied in
+`third_party/public_suffix/`; the corresponding generated source is
+`core/src/http/public_suffix_data.cj`. The standalone combined distribution
+includes both at the same relative paths under `mpl-source/`. Run
+`python3 third_party/public_suffix/generate.py --check` from that source root.
+The MPL applies to the covered files, not to the rest of Oros.
+
+## RFC 7541 tables
+
+`oros.http.h2` reproduces the [RFC 7541](https://www.rfc-editor.org/rfc/rfc7541.txt)
+(May 2015) Appendix A static table and Appendix B Huffman code, in
+`core/src/http/h2/hpack_core.cj` and `core/src/http/h2/hpack_huffman.cj`.
+These are IETF Code Components published after the current
+[IETF Trust Legal Provisions](https://trustee.ietf.org/documents/trust-legal-provisions/tlp-5/)
+took effect, so §4.c licenses them on the Revised BSD terms and §4.e requires
+the license text with the component. The full license, the attribution
+requested by §4.d, and the entry-by-entry verification of both tables against
+the RFC text are in [`third_party/rfc7541/LICENSE`](third_party/rfc7541/LICENSE).
+That license covers the two tables only; the rest of the same source files is
+Apache-2.0.
+
+Attribution: this code was derived from IETF RFC 7541.
 
 ## RFC 3986
 

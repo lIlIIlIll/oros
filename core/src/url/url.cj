@@ -15,6 +15,8 @@
  */
 package oros.url
 
+import oros.text.parse.{ParseError, ParseProblem, unsignedExact}
+import oros.text.{asciiHexValue, asciiLower, asciiUpper, isAsciiDigit, isAsciiLetter}
 import std.collection.ArrayList
 import std.net.{IPAddress, IPv6Address}
 
@@ -66,17 +68,13 @@ public struct Url {
     public prop isAbsolute: Bool { get() { scheme.isSome() } }
 }
 
-func isAlpha(byte: Byte): Bool { byte >= 0x41 && byte <= 0x5A || byte >= 0x61 && byte <= 0x7A }
-
-func isDigit(byte: Byte): Bool { byte >= 0x30 && byte <= 0x39 }
-
 func isSchemeChar(byte: Byte): Bool {
-    isAlpha(byte) || isDigit(byte) || byte == 0x2B || byte == 0x2D || byte == 0x2E
+    isAsciiLetter(byte) || isAsciiDigit(byte) || byte == 0x2B || byte == 0x2D || byte == 0x2E
 }
 
 /* RFC 3986 §2.3: ALPHA / DIGIT / "-" / "." / "_" / "~". */
 func isUnreserved(byte: Byte): Bool {
-    isAlpha(byte) || isDigit(byte) || byte == 0x2D || byte == 0x2E || byte == 0x5F || byte == 0x7E
+    isAsciiLetter(byte) || isAsciiDigit(byte) || byte == 0x2D || byte == 0x2E || byte == 0x5F || byte == 0x7E
 }
 
 private func isSubDelimiter(byte: Byte): Bool {
@@ -96,8 +94,8 @@ private func validateComponent(text: String, start: Int64, end: Int64, base: Int
         let byte = text[index]
         if (byte == 0x25) {
             if (end - index < 3) { fail("truncated percent escape", base + index) }
-            if (hexValue(text[index + 1]) < 0) { fail("invalid percent escape", base + index + 1) }
-            if (hexValue(text[index + 2]) < 0) { fail("invalid percent escape", base + index + 2) }
+            if (asciiHexValue(text[index + 1]).isNone()) { fail("invalid percent escape", base + index + 1) }
+            if (asciiHexValue(text[index + 2]).isNone()) { fail("invalid percent escape", base + index + 2) }
             index += 3
             continue
         }
@@ -134,7 +132,7 @@ public func parse(text: String): Url {
 
     /* Scheme: `ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ) ":"` */
     var scheme: Option<String> = None
-    if (size > 0 && isAlpha(text[0])) {
+    if (size > 0 && isAsciiLetter(text[0])) {
         var probe: Int64 = 1
         while (probe < size && isSchemeChar(text[probe])) { probe++ }
         if (probe < size && text[probe] == 0x3A) {
@@ -253,7 +251,7 @@ private func validateIpLiteral(text: String, close: Int64, base: Int64): Unit {
     if (close == 1) { fail("empty IP literal", base + 1) }
     if (text[1] == 0x76 || text[1] == 0x56) {
         var dot: Int64 = 2
-        while (dot < close && hexValue(text[dot]) >= 0) { dot++ }
+        while (dot < close && asciiHexValue(text[dot]).isSome()) { dot++ }
         if (dot == 2 || dot == close || text[dot] != 0x2E || dot + 1 == close) {
             fail("invalid IPvFuture literal", base + dot)
         }
@@ -267,7 +265,7 @@ private func validateIpLiteral(text: String, close: Int64, base: Int64): Unit {
     }
     for (index in 1..close) {
         let byte = text[index]
-        if (hexValue(byte) < 0 && byte != 0x3A && byte != 0x2E) { fail("invalid IPv6 literal", base + index) }
+        if (asciiHexValue(byte).isNone() && byte != 0x3A && byte != 0x2E) { fail("invalid IPv6 literal", base + index) }
     }
     if (let Some(address) <- IPAddress.tryParse(text[1..close])) {
         if (address is IPv6Address) { return }
@@ -279,13 +277,13 @@ private func validateIpLiteral(text: String, close: Int64, base: Int64): Unit {
  * while the written form retains the colon and any leading zeroes. */
 func portOf(text: String, base: Int64): Option<Int64> {
     if (text.size == 0) { return None }
-    var value: Int64 = 0
-    for (i in 0..text.size) {
-        let byte = text[i]
-        if (!isDigit(byte)) { fail("a port must be decimal", base + i) }
-        let digit = Int64(byte - 0x30)
-        if (value > (Int64.Max - digit) / 10) { fail("port out of range", base + i) }
-        value = value * 10 + digit
+    let value = try {
+        Int64(unsignedExact(text, 0, text.size, maximum: UInt64(Int64.Max)))
+    } catch (error: ParseError) {
+        match (error.problem) {
+            case ParseProblem.Overflow => fail("port out of range", base + error.position)
+            case _ => fail("a port must be decimal", base + error.position)
+        }
     }
     if (value > 65535) { fail("port out of range", base) }
     Some(value)
@@ -500,18 +498,6 @@ func normalizePart(value: Option<String>): Option<String> {
     Option<String>.None
 }
 
-func hexValue(byte: Byte): Int64 {
-    if (byte >= 0x30 && byte <= 0x39) { return Int64(byte - 0x30) }
-    if (byte >= 0x41 && byte <= 0x46) { return Int64(byte - 0x41) + 10 }
-    if (byte >= 0x61 && byte <= 0x66) { return Int64(byte - 0x61) + 10 }
-    -1
-}
-
-func upperHexDigit(value: Byte): Byte {
-    if (value < 10) { return value + 0x30 }
-    value + 0x37
-}
-
 /*
  * RFC 3986 §6.2.2.1–2 for one component: the two hex digits become uppercase
  * and escapes for unreserved characters are decoded. Escapes for reserved
@@ -528,16 +514,16 @@ func normalizePercent(text: String): String {
     while (index < size) {
         let byte = text[index]
         if (byte == 0x25 && index + 2 < size) {
-            let high = hexValue(text[index + 1])
-            let low = hexValue(text[index + 2])
+            let high = asciiHexValue(text[index + 1]) ?? -1
+            let low = asciiHexValue(text[index + 2]) ?? -1
             if (high >= 0 && low >= 0) {
                 let decoded = UInt8((high << 4) | low)
                 if (isUnreserved(decoded)) {
                     out.add(decoded)
                 } else {
                     out.add(0x25)
-                    out.add(upperHexDigit(UInt8(high)))
-                    out.add(upperHexDigit(UInt8(low)))
+                    out.add(asciiUpper(text[index + 1]))
+                    out.add(asciiUpper(text[index + 2]))
                 }
                 index += 3
                 continue
@@ -559,8 +545,8 @@ func percentNeedsRewrite(text: String): Bool {
             continue
         }
         if (index + 2 >= size) { return false }
-        let high = hexValue(text[index + 1])
-        let low = hexValue(text[index + 2])
+        let high = asciiHexValue(text[index + 1]) ?? -1
+        let low = asciiHexValue(text[index + 2]) ?? -1
         if (high < 0 || low < 0) {
             index++
             continue
@@ -574,19 +560,6 @@ func percentNeedsRewrite(text: String): Bool {
         index += 3
     }
     false
-}
-
-/* ASCII-only case folding; percent escapes are left for `normalizePercent`. */
-func asciiLower(text: String): String {
-    var index: Int64 = 0
-    while (index < text.size && !(text[index] >= 0x41 && text[index] <= 0x5A)) { index++ }
-    if (index == text.size) { return text }
-    let out = ArrayList<Byte>()
-    for (position in 0..text.size) {
-        let byte = text[position]
-        out.add(if (byte >= 0x41 && byte <= 0x5A) { byte + 0x20 } else { byte })
-    }
-    String.fromUtf8(out.toArray())
 }
 
 /* Lowercase a registered name but keep the hex digits of percent escapes. */
@@ -604,15 +577,15 @@ func lowerHost(text: String): String {
     index = 0
     while (index < size) {
         let byte = text[index]
-        if (byte == 0x25 && index + 2 < size && hexValue(text[index + 1]) >= 0 &&
-            hexValue(text[index + 2]) >= 0) {
+        if (byte == 0x25 && index + 2 < size && asciiHexValue(text[index + 1]).isSome() &&
+            asciiHexValue(text[index + 2]).isSome()) {
             out.add(byte)
             out.add(text[index + 1])
             out.add(text[index + 2])
             index += 3
             continue
         }
-        out.add(if (byte >= 0x41 && byte <= 0x5A) { byte + 0x20 } else { byte })
+        out.add(asciiLower(byte))
         index++
     }
     String.fromUtf8(out.toArray())

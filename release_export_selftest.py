@@ -28,10 +28,11 @@ def check_archive(path):
         required.update({'docs/oros/api.md', 'docs/oros/encoding-streams.md',
                          'examples/encoding_stream/cjpm.toml', 'examples/encoding_stream/src/main.cj',
                          'examples/json_stream/cjpm.toml', 'examples/json_stream/src/main.cj'})
-        required.add(exporter.inputs.PROCESS_SCAN_WRAPPER)
-        required.update(f'combined/{name}' for name in exporter.inputs.JSON_LICENSES[:2])
-        assert {name.removeprefix('json-delivery/') for name in names if name.startswith('json-delivery/')} == \
-            set(exporter.inputs.json_delivery_members())
+        required.add('linux/process-cfg/cjc')
+        for name in exporter.inputs.PSL_SOURCE:
+            embedded = 'combined/mpl-source/' + name
+            required.update((name, embedded))
+            assert archive.extractfile(name).read() == archive.extractfile(embedded).read()
         assert required <= set(names), required - set(names)
         assert not {'combined/oros/oros.testing.cjo', 'core/src/not_publish_test.cj', 'unexpected.log'} & set(names)
         assert not any(name.startswith(('consumer/', 'source/', 'qualification/')) for name in names)
@@ -44,8 +45,7 @@ def check_archive(path):
             checksums[name] = digest
         assert checksums.keys() == set(names) - {'SHA256SUMS'}
         for member in members:
-            executable = member.name.startswith('bin/') or member.name in (
-                'linux/build_native.sh', exporter.inputs.PROCESS_SCAN_WRAPPER)
+            executable = member.name.startswith('bin/') or member.name in ('linux/build_native.sh', 'linux/process-cfg/cjc')
             expected_mode = 0o755 if executable else 0o644
             assert member.mode == expected_mode
             assert (member.type, member.mtime, member.uid, member.gid, member.uname, member.gname) == (
@@ -73,6 +73,8 @@ def main():
     with tempfile.TemporaryDirectory(dir=base, prefix='oros-export-selftest.') as scratch:
         tmp = Path(scratch)
         source = fixture.build_fixture(tmp)
+        psl = (Path(__file__).resolve().parent / exporter.PSL_LIST).read_bytes()
+        (source / exporter.PSL_LIST).write_bytes(psl)
         for name in exporter.STATIC_EXAMPLES:
             fixture.write(source / f'examples/{name}/cjpm.toml', fixture.MANIFEST)
             fixture.write(source / f'examples/{name}/src/main.cj', '// illustrative external fixture\n')
@@ -87,6 +89,8 @@ def main():
         assert digest == exporter.export(*args, relocated)
         assert digest == exporter.inputs.sha256_file(destination) == exporter.inputs.sha256_file(relocated)
         check_archive(destination)
+        with tarfile.open(destination, 'r:') as archive:
+            assert archive.extractfile(exporter.PSL_LIST).read() == psl
         try:
             exporter.export(*args, destination)
         except ValueError as error:
@@ -103,6 +107,11 @@ def main():
         private_run = tmp / 'path-leak'
         private_anchor = fixture.build_evidence(source, private_run)
         expect_rejection(private_run, private_anchor, tmp / 'private.tar', 'private directory in exported payload')
+        fixture.write(source / 'core/src/x.cj', 'x\n')
+        (source / exporter.PSL_LIST).write_bytes(psl + b'\n// /root/example-user/release\n')
+        changed_psl = tmp / 'changed-psl'
+        changed_anchor = fixture.build_evidence(source, changed_psl)
+        expect_rejection(changed_psl, changed_anchor, tmp / 'private-psl.tar', 'private directory in exported payload')
     print('PASS release-export-selftest (synthetic verifier/packaging evidence only)')
 
 

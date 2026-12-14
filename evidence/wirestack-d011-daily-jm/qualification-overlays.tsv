@@ -1,0 +1,6 @@
+consumer/qualification/m23_completion_storage.cj:core/src/io/completion_storage.cj
+consumer/qualification/linux_exit.cj:linux/src/exit_qualification.cj
+consumer/qualification/process_qualification.cj:linux/src/process_qualification.cj
+consumer/qualification/network_qualification.cj:linux/src/net/network_qualification.cj
+consumer/qualification/resolver_qualification.cj:linux/src/net/resolver/resolver_qualification.cj
+consumer/qualification/probe_qualification.cj:linux/src/probe_qualification.cj

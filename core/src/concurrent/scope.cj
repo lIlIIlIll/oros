@@ -6,7 +6,7 @@ import std.sync.{AtomicInt64, Monitor}
 class CancellationEntry {
     private let gate = Monitor()
     private var callback: Option<() -> Unit>
-    private var running = false
+    private var runningOn: ?Thread = None
 
     init(callback: () -> Unit) { this.callback = Some(callback) }
 
@@ -14,18 +14,24 @@ class CancellationEntry {
         let action = synchronized(gate) {
             let saved = callback
             callback = None
-            running = saved.isSome()
+            if (saved.isSome()) { runningOn = Some(Thread.currentThread) }
             saved
         }
         if (let Some(f) <- action) {
-            try { f() } finally { synchronized(gate) { running = false; gate.notifyAll() } }
+            try { f() } finally { synchronized(gate) { runningOn = None; gate.notifyAll() } }
         }
     }
 
     func quiet(): Unit {
         synchronized(gate) {
             callback = None
-            while (running) { gate.wait() }
+            // A successful unsubscribe is a quiescence guarantee. Reject an
+            // attempt to wait on this very callback rather than returning a
+            // false guarantee or deadlocking the entire notification list.
+            if (let Some(owner) <- runningOn && owner.id == Thread.currentThread.id) {
+                throw IllegalStateException("Cancellation callback cannot unsubscribe itself")
+            }
+            while (runningOn.isSome()) { gate.wait() }
         }
     }
 }
@@ -59,15 +65,22 @@ class CancellationState {
         }
     }
 
-    func cancel(): Unit {
-        let pending = synchronized(gate) {
-            let saved = entries
-            entries = None
-            saved
+    private func detachLocked(): ?ArrayList<CancellationEntry> {
+        let saved = entries
+        entries = None
+        saved
+    }
+
+    func cancel(): Unit { deliverCancellation(synchronized(gate) { detachLocked() }) }
+
+    func publish(ticket: CancellationPublication): Bool {
+        synchronized(gate) {
+            if (let Some(saved) <- detachLocked()) { ticket.accept(saved); true } else { false }
         }
-        if (let Some(list) <- pending) {
-            for (entry in list) { entry.deliver() }
-        }
+    }
+
+    func take(ticket: CancellationPublication): ?ArrayList<CancellationEntry> {
+        synchronized(gate) { ticket.take() }
     }
 }
 
@@ -124,6 +137,10 @@ public class CancellationSource {
     public init() { token = CancellationToken(Some(state)) }
 
     public func cancel(): Unit { state.cancel() }
+
+    /** Preallocate a publication ticket without requesting cancellation.
+     * A true publish transfers delivery responsibility to its winning caller. */
+    public func preparePublication(): CancellationPublication { CancellationPublication(state) }
 }
 
 let installedScope = ThreadLocal<TaskScope>()
@@ -240,8 +257,8 @@ public class TaskScope {
 
     func drain(): Unit {
         synchronized(gate) { draining = true }
-        cancellation.cancel()
-        synchronized(gate) { while (remaining != 0) { gate.wait() } }
+        try { cancellation.cancel() }
+        finally { synchronized(gate) { while (remaining != 0) { gate.wait() } } }
     }
 
     func unregistered(): Unit {
@@ -273,31 +290,64 @@ public class RetirementRegistration {
     }
 }
 
+/* Crossing the SDK Future with an uncaught Error can replace its object and
+ * emit diagnostics. Carry the original outcome as data after scope drain. */
+private enum ScopedOutcome<T> {
+    | Value(T)
+    | Failed(Exception)
+    | Panicked(Error)
+
+    func value(): T {
+        match (this) {
+            case Value(result) => result
+            case Failed(problem) => throw problem
+            case Panicked(problem) => throw problem
+        }
+    }
+}
+
 public class ScopeTask<T> {
-    private let task: Future<T>
+    private let task: Future<ScopedOutcome<T>>
     private let owner: TaskScope
 
     /* The join handle exists before the SDK can start executing the body.
      * Once spawn returns, storing its Future cannot lose the task. */
-    init(owner: TaskScope, body: () -> T) {
+    init(owner: TaskScope, body: () -> T, drained!: ?() -> Unit = None) {
         this.owner = owner
         this.task = spawn {
-            installedScope.set(Some(owner))
-            try { body() }
-            finally {
-                owner.drain()
-                installedScope.set(None)
-            }
+            try {
+                installedScope.set(Some(owner))
+                let result = try { body() }
+                    finally {
+                        try { owner.drain() }
+                        finally {
+                            installedScope.set(None)
+                            if (let Some(notify) <- drained) { notify() }
+                        }
+                    }
+                ScopedOutcome<T>.Value(result)
+            } catch (failure: Exception) { ScopedOutcome<T>.Failed(failure) }
+              catch (failure: Error) { ScopedOutcome<T>.Panicked(failure) }
         }
     }
 
     public func requestCancel(): Unit { owner.requestCancel() }
 
-    public func await(): T { task.get() }
+    public func await(): T { task.get().value() }
+
+    /** Observes the SDK future without waiting. A value proves that the task
+     * returned and its owned retirements drained; propagates a task failure. */
+    public func tryAwait(): ?T { task.tryGet().map { result => result.value() } }
 }
 
 public func spawnScoped<T>(body: () -> T): ScopeTask<T> {
     ScopeTask<T>(TaskScope(), body)
+}
+
+/** Signals after the task's owned registrations drain, before the task
+ * becomes joinable. `notify` must not throw, block or join this task. */
+public func spawnScopedAfterDrain<T>(body: () -> T, notify: () -> Unit): ScopeTask<T> {
+    ScopeTask<T>(TaskScope(), body, drained: Some(notify))
 }
 
 /*

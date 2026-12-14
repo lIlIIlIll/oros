@@ -66,6 +66,60 @@ func cancellation(): Unit {
     require(unclaimed.value == 0, "none delivered")
 }
 
+func splitCancellationPublication(): Unit {
+    let source = CancellationSource()
+    let ticket: CancellationPublication = source.preparePublication()
+    let skipped = Delivered()
+    let retained = Delivered()
+    let entered = Latch()
+    let release = Latch()
+    let primary = IllegalStateException("known callback failure")
+    let old = source.token.subscribe({ => skipped.bump() })
+    let _ = source.token.subscribe({ =>
+        source.cancel()
+        ticket.deliver()
+        entered.set()
+        release.wait()
+        throw primary
+    })
+    let _ = source.token.subscribe({ => retained.bump() })
+    require(!source.token.isCancellationRequested, "preparation changed the original token")
+    require(ticket.publish(), "split publication did not win")
+    require(source.token.isCancellationRequested && skipped.value == 0 && !entered.isOpen(),
+        "publication failed to latch or ran pending callbacks under the publisher")
+    let late = source.token.subscribe({ => retained.bump() })
+    require(retained.value == 1, "late subscribe did not run inline")
+    late.unsubscribe()
+    old.unsubscribe()
+    source.cancel()
+    require(!ticket.publish() && retained.value == 1 && !entered.isOpen(), "rival stole or re-published delivery")
+    let owner = spawn {
+        try { ticket.deliver(); false }
+        catch (failure: IllegalStateException) { refEq(failure, primary) }
+    }
+    try {
+        require(entered.awaitOpen(), "original callback did not enter")
+        let joining = spawn { ticket.deliver() }
+        joining.get(Duration.second)
+        require(retained.value == 1, "later callback ran ahead of the original")
+    } finally { release.set() }
+    require(owner.get(Duration.second) && retained.value == 2 && skipped.value == 0,
+        "delivery lost its original failure, ran an unsubscribed callback or skipped a successor")
+}
+
+func ordinaryCancellationBeatsPreparedTicket(): Unit {
+    let source = CancellationSource()
+    let ticket = source.preparePublication()
+    let calls = Delivered()
+    let _ = source.token.subscribe({ => calls.bump() })
+    source.cancel()
+    require(!ticket.publish() && calls.value == 1, "an unused ticket interfered with ordinary cancellation")
+    var rejected = false
+    try { ticket.deliver() }
+    catch (_: IllegalStateException) { rejected = true }
+    require(rejected && calls.value == 1, "a losing ticket delivered or accepted delivery")
+}
+
 class Delivered {
     private let gate = Monitor()
     private var count: Int64 = 0
@@ -163,6 +217,8 @@ func channel(): Unit {
 main() {
     println("[stage] cancellation")
     cancellation()
+    splitCancellationPublication()
+    ordinaryCancellationBeatsPreparedTicket()
     println("[stage] scopes")
     scopes()
     println("[stage] limiter")

@@ -54,9 +54,11 @@ struct ol_resolver_request {
     int host_set;
     int port;
     int max_addresses;
+    int lookup_family; /* libc family fixed at admission */
 
     struct ol_resolver_addr addresses[OL_RESOLVER_MAX_ADDR];
     int64_t count;
+    int64_t duplicates;
 
     pthread_mutex_t mu;
     int stop_code;
@@ -64,6 +66,7 @@ struct ol_resolver_request {
     int decided;
     int status;
     int native; /* raw EAI_* on OL_RESOLVER_UNRESOLVED, or errno of a refusal */
+    int system_errno; /* errno captured at EAI_SYSTEM, not an EAI_* value */
 
     int submitted;
     int acked;
@@ -261,7 +264,7 @@ static void ol_resolver_post(struct ol_resolver_engine *e, struct ol_resolver_re
  * Decides a request the worker holds. A latched stop wins the class and the
  * address list is dropped; otherwise the real lookup result is published.
  */
-static void ol_resolver_seal(struct ol_resolver_request *r, int status, int native, int64_t count)
+static void ol_resolver_seal(struct ol_resolver_request *r, int status, int native, int64_t count, int system_errno)
 {
     struct ol_resolver_engine *e = r->engine;
 
@@ -276,6 +279,7 @@ static void ol_resolver_seal(struct ol_resolver_request *r, int status, int nati
     }
     r->status = status;
     r->native = native;
+    r->system_errno = system_errno;
     r->count = count;
     r->claimed = 0;
     r->decided = 1;
@@ -285,7 +289,7 @@ static void ol_resolver_seal(struct ol_resolver_request *r, int status, int nati
 
 static void ol_resolver_seal_closed(struct ol_resolver_request *r)
 {
-    ol_resolver_seal(r, OL_RESOLVER_CLOSED, 0, 0);
+    ol_resolver_seal(r, OL_RESOLVER_CLOSED, 0, 0, 0);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -297,15 +301,9 @@ static int64_t ol_resolver_lookup_calls;
 int64_t ol_resolver_test_lookup_calls(void) { return __atomic_load_n(&ol_resolver_lookup_calls, __ATOMIC_RELAXED); }
 #endif
 
-/* Copies family-appropriate sockaddr data into the request's retained list. */
-static int ol_resolver_record(struct ol_resolver_request *r, const struct addrinfo *ai, int64_t *kept)
+static int ol_resolver_decode_address(const struct addrinfo *ai, struct ol_resolver_addr *dst)
 {
-    struct ol_resolver_addr *dst;
-
-    if (*kept >= r->max_addresses || *kept >= OL_RESOLVER_MAX_ADDR) {
-        return 0;
-    }
-    dst = &r->addresses[*kept];
+    if (ai->ai_addr == NULL) { return 0; }
     if (ai->ai_family == AF_INET && ai->ai_addrlen >= (socklen_t)sizeof(struct sockaddr_in)) {
         const struct sockaddr_in *sa = (const struct sockaddr_in *)ai->ai_addr;
 
@@ -323,8 +321,28 @@ static int ol_resolver_record(struct ol_resolver_request *r, const struct addrin
     } else {
         return 0;
     }
-    (*kept)++;
     return 1;
+}
+
+static int ol_resolver_same_address(const struct ol_resolver_addr *left, const struct ol_resolver_addr *right)
+{
+    return left->family == right->family && left->port == right->port && left->scope_id == right->scope_id &&
+        memcmp(left->octets, right->octets, left->family == OL_RESOLVER_FAMILY_INET ? 4 : 16) == 0;
+}
+
+/* The worker alone fills the bounded list before it publishes the record. */
+static void ol_resolver_record(struct ol_resolver_request *r, const struct addrinfo *ai, int64_t *kept)
+{
+    if (r->lookup_family != AF_UNSPEC && ai->ai_family != r->lookup_family) { return; }
+    struct ol_resolver_addr decoded = {0};
+    if (!ol_resolver_decode_address(ai, &decoded)) { return; }
+    for (int64_t index = 0; index < *kept; ++index) {
+        if (ol_resolver_same_address(&decoded, &r->addresses[index])) {
+            ++r->duplicates;
+            return;
+        }
+    }
+    r->addresses[(*kept)++] = decoded;
 }
 
 #ifdef OL_TEST_PROBES
@@ -401,31 +419,32 @@ static void ol_resolver_work(struct ol_resolver_request *r, int stopping)
         return;
     }
     memset(&hints, 0, sizeof(hints));
-    hints.ai_family = AF_UNSPEC;
+    hints.ai_family = r->lookup_family;
     hints.ai_socktype = SOCK_STREAM;
     (void)snprintf(service, sizeof(service), "%d", r->port);
 #ifdef OL_TEST_PROBES
     __atomic_add_fetch(&ol_resolver_lookup_calls, 1, __ATOMIC_RELAXED);
 #endif
     rc = getaddrinfo(r->host, service, &hints, &result);
+    int system_errno = rc == EAI_SYSTEM ? errno : 0;
 #ifdef OL_TEST_PROBES
     ol_resolver_test_result_wait(e, r);
 #endif
     if (rc == 0) {
-        for (const struct addrinfo *ai = result; ai != NULL; ai = ai->ai_next) {
-            (void)ol_resolver_record(r, ai, &kept);
+        for (const struct addrinfo *ai = result; ai != NULL && kept < r->max_addresses; ai = ai->ai_next) {
+            ol_resolver_record(r, ai, &kept);
         }
     }
     if (result != NULL) {
         freeaddrinfo(result);
     }
     if (rc != 0) {
-        ol_resolver_seal(r, OL_RESOLVER_UNRESOLVED, rc, 0);
+        ol_resolver_seal(r, OL_RESOLVER_UNRESOLVED, rc, 0, system_errno);
     } else if (kept == 0) {
         /* A successful call with no INET/INET6 answer is still unresolved. */
-        ol_resolver_seal(r, OL_RESOLVER_UNRESOLVED, 0, 0);
+        ol_resolver_seal(r, OL_RESOLVER_UNRESOLVED, 0, 0, 0);
     } else {
-        ol_resolver_seal(r, 0, 0, kept);
+        ol_resolver_seal(r, 0, 0, kept, 0);
     }
 }
 
@@ -656,7 +675,7 @@ static void *ol_resolver_prepare_refuse(int32_t *error, int code)
     return NULL;
 }
 
-void *ol_resolver_prepare(void *engine, int64_t key, int32_t max_addresses, int32_t *error)
+void *ol_resolver_prepare_query(void *engine, int64_t key, int32_t max_addresses, int32_t family, int32_t *error)
 {
     struct ol_resolver_engine *e = engine;
     struct ol_resolver_request *r;
@@ -667,7 +686,14 @@ void *ol_resolver_prepare(void *engine, int64_t key, int32_t max_addresses, int3
     if (e == NULL || !ol_resolver_engine_enter(e)) {
         return ol_resolver_prepare_refuse(error, EBADF);
     }
-    if (max_addresses < 1 || max_addresses > OL_RESOLVER_MAX_ADDR) {
+    int lookup_family;
+    switch (family) {
+        case OL_RESOLVER_FAMILY_ANY: lookup_family = AF_UNSPEC; break;
+        case OL_RESOLVER_FAMILY_INET: lookup_family = AF_INET; break;
+        case OL_RESOLVER_FAMILY_INET6: lookup_family = AF_INET6; break;
+        default: lookup_family = -1; break;
+    }
+    if (max_addresses < 1 || max_addresses > OL_RESOLVER_MAX_ADDR || lookup_family < 0) {
         ol_resolver_engine_leave(e);
         return ol_resolver_prepare_refuse(error, EINVAL);
     }
@@ -694,6 +720,7 @@ void *ol_resolver_prepare(void *engine, int64_t key, int32_t max_addresses, int3
     r->engine = e;
     r->key = key;
     r->max_addresses = max_addresses;
+    r->lookup_family = lookup_family;
     e->live_count++;
     e->handles++;
     pthread_mutex_unlock(&e->mu);
@@ -887,6 +914,40 @@ int32_t ol_resolver_result_native(void *request)
     return native;
 }
 
+static int ol_resolver_classify_native(int native)
+{
+    if (native == EAI_AGAIN) { return OL_RESOLVER_ERROR_TEMPORARY; }
+    if (native == EAI_NONAME) { return OL_RESOLVER_ERROR_NAME_NOT_FOUND; }
+    if (native == EAI_FAMILY) { return OL_RESOLVER_ERROR_FAMILY; }
+    if (native == EAI_SYSTEM) { return OL_RESOLVER_ERROR_SYSTEM; }
+#if defined(EAI_NODATA) && EAI_NODATA != EAI_NONAME
+    if (native == EAI_NODATA) { return OL_RESOLVER_ERROR_NO_DATA; }
+#endif
+    if (native == 0) { return OL_RESOLVER_ERROR_NO_DATA; }
+    return OL_RESOLVER_ERROR_UNCLASSIFIED;
+}
+
+int32_t ol_resolver_result_error_class(void *request)
+{
+    struct ol_resolver_request *r = request;
+    if (r == NULL || r->tag != OL_RESOLVER_TAG_REQUEST) { return OL_RESOLVER_ERROR_UNCLASSIFIED; }
+    pthread_mutex_lock(&r->mu);
+    int category = r->decided && r->status == OL_RESOLVER_UNRESOLVED
+        ? ol_resolver_classify_native(r->native) : OL_RESOLVER_ERROR_UNCLASSIFIED;
+    pthread_mutex_unlock(&r->mu);
+    return category;
+}
+
+int32_t ol_resolver_result_system_errno(void *request)
+{
+    struct ol_resolver_request *r = request;
+    if (r == NULL || r->tag != OL_RESOLVER_TAG_REQUEST) { return 0; }
+    pthread_mutex_lock(&r->mu);
+    int error = r->decided ? r->system_errno : 0;
+    pthread_mutex_unlock(&r->mu);
+    return error;
+}
+
 int64_t ol_resolver_result_count(void *request)
 {
     struct ol_resolver_request *r = request;
@@ -899,6 +960,16 @@ int64_t ol_resolver_result_count(void *request)
     count = r->decided && r->status == 0 ? r->count : 0;
     pthread_mutex_unlock(&r->mu);
     return count;
+}
+
+int64_t ol_resolver_result_duplicates(void *request)
+{
+    struct ol_resolver_request *r = request;
+    if (r == NULL || r->tag != OL_RESOLVER_TAG_REQUEST) { return 0; }
+    pthread_mutex_lock(&r->mu);
+    int64_t duplicates = r->decided && r->status == 0 ? r->duplicates : 0;
+    pthread_mutex_unlock(&r->mu);
+    return duplicates;
 }
 
 int32_t ol_resolver_result_address(void *request, int32_t index, uint8_t *octets, int32_t capacity,

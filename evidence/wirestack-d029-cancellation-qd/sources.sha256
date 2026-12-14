@@ -1,0 +1,4 @@
+549c61947b855ee080227f30a61263e749c6131386cba9d3f22e818567e045b4  core/src/concurrent/scope.cj
+8e516917ba10b623305380f1c1b06b68ca4bcce1cf9ba101d20d199a570e2009  core/src/concurrent/cancellation_publication.cj
+d1128509561e208af1a8be85519c33b1e40125cf3021dd608d9d97e76c91cdf8  examples/concurrent/cjpm.toml
+0dddee85c9e0c9a0b49b69989b00c4b0feed6a86f0dc42a82051e4b457224738  examples/concurrent/src/main.cj

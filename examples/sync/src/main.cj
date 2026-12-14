@@ -473,8 +473,9 @@ main(args: Array<String>): Int64 {
     if (args.size == 3 && args[0] == "storage-growth") {
         return storageGrowth(args[1], args[2])
     }
+    if (args.size == 1 && args[0] == "net-export") { return verifyNetworkExport() }
     if (args.size > 0) {
-        println("usage: main [storage-growth control|capped bytebuffer|memorystream]")
+        println("usage: main [net-export | storage-growth control|capped bytebuffer|memorystream]")
         return 2
     }
 

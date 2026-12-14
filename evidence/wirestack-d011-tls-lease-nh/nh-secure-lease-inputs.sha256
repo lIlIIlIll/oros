@@ -1,0 +1,5 @@
+5a3b94231262fa1a1859c6e075962138436d91ab33a2e7fcfd4f8cdd3bda4cc4  core/src/http/secure/assembly.cj
+bdd684b8c520fc4c5e1cf43c0303f0565cb59f96cd3fb8c36c73154e2aceb7dc  core/src/http/secure/route_profile.cj
+47aea43bcd67ea1151b8bf6b786969fb3bf4e09e5d4681af7b4468a2ae1d5d1a  core/src/http/secure/assembly_test.cj
+21827dddec6eacd51bee6893093f67464898905e1bda54d45fac37cdb1085399  core/src/http/secure/route_profile_test.cj
+11d9cf8621a238bf385cf25601269b09312f3ac02058b0479042d44990329754  core/src/tls/connection.cj

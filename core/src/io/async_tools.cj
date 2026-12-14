@@ -62,7 +62,8 @@ func runToolReadExact(call: CompositeCall, destination: Array<Byte>, read: (Arra
         let count = try {
             read(target)
         } catch (error: IOException) {
-            throw call.failure(error, done + error.transferred)
+            requireToolPrefix(error.transferred, target.size, "Reader")
+            throw call.settledChildFailure(error, done + error.transferred)
         }
         requireToolCount(count, target.size, "Reader")
         done += count
@@ -102,7 +103,8 @@ func runToolWriteAll(call: CompositeCall, source: ByteView, write: (ByteView) ->
         let count = try {
             write(remaining)
         } catch (error: IOException) {
-            throw call.failure(error, done + error.transferred)
+            requireToolPrefix(error.transferred, remaining.size, "Writer")
+            throw call.settledChildFailure(error, done + error.transferred)
         }
         requireToolCount(count, remaining.size, "Writer")
         if (count == 0) {
@@ -152,7 +154,8 @@ func runToolReadToEnd(call: CompositeCall, maxBytes: Int64, read: (Array<Byte>) 
         let count = try {
             read(target)
         } catch (error: IOException) {
-            throw call.failure(error, out.length + error.transferred)
+            requireToolPrefix(error.transferred, want, "Reader")
+            throw call.settledChildFailure(error, out.length + error.transferred)
         }
         requireToolCount(count, want, "Reader")
         if (count == 0) {

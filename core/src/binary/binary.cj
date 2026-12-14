@@ -38,13 +38,10 @@ public func putU16BE(destination: Array<Byte>, offset: Int64, value: UInt16): Un
 
 public func putU32BE(destination: Array<Byte>, offset: Int64, value: UInt32): Unit {
     check(offset, destination.size, 4, "u32")
-    var index = offset
-    var shift = 24
-    while (shift >= 0) {
-        destination[index] = UInt8((value >> UInt64(shift)) & 0xFF)
-        index++
-        shift -= 8
-    }
+    destination[offset] = UInt8(value >> 24)
+    destination[offset + 1] = UInt8((value >> 16) & 0xff)
+    destination[offset + 2] = UInt8((value >> 8) & 0xff)
+    destination[offset + 3] = UInt8(value & 0xff)
 }
 
 public func putU64BE(destination: Array<Byte>, offset: Int64, value: UInt64): Unit {
@@ -60,16 +57,12 @@ public func putU64BE(destination: Array<Byte>, offset: Int64, value: UInt64): Un
 
 public func getU16BE(source: ByteView, offset: Int64): UInt16 {
     check(offset, source.size, 2, "u16")
-    return (UInt16(source[offset]) << 8) | UInt16(source[offset + 1])
+    u16BE(source[offset], source[offset + 1])
 }
 
 public func getU32BE(source: ByteView, offset: Int64): UInt32 {
     check(offset, source.size, 4, "u32")
-    var result: UInt32 = 0
-    for (i in 0..4) {
-        result = (result << 8) | UInt32(source[offset + i])
-    }
-    result
+    u32BE(source[offset], source[offset + 1], source[offset + 2], source[offset + 3])
 }
 
 public func getU64BE(source: ByteView, offset: Int64): UInt64 {
@@ -324,6 +317,13 @@ public class ByteCursor {
         value
     }
 
+    /// Read three bytes, advancing only after a successful range check.
+    public func u24(order!: Endian = Endian.Big): UInt32 {
+        let value = getU24(source, offset, order)
+        offset += 3
+        value
+    }
+
     public func u32(order!: Endian = Endian.Big): UInt32 {
         let value = match (order) {
             case Endian.Big => getU32BE(source, offset)
@@ -391,6 +391,15 @@ public class ByteWriter {
             case Endian.Little => putU16LE(scratch, 0, value)
         }
         for (b in scratch) { out.add(b) }
+    }
+
+    /// Append exactly three bytes; refuse out-of-range values before writing.
+    public func u24(value: UInt32, order!: Endian = Endian.Big): Unit {
+        checkU24(value)
+        let (a, b, c) = u24Bytes(value, order)
+        out.add(a)
+        out.add(b)
+        out.add(c)
     }
 
     public func u32(value: UInt32, order!: Endian = Endian.Big): Unit {

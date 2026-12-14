@@ -1,5 +1,6 @@
 package oros.http
 
+import oros.text.asciiCaseEquals
 import std.collection.ArrayList
 
 /*
@@ -115,6 +116,13 @@ public class HttpHeaders {
         ownedEntries = entries.clone()
     }
 
+    func hasListToken(name: String, token: String): Bool {
+        for (entry in ownedEntries) {
+            if (asciiCaseEquals(entry.name, name) && listHasToken(entry.value, token)) { return true }
+        }
+        false
+    }
+
     public func contains(name: String): Bool {
         validateHttpToken(name, "header name")
         for (entry in ownedEntries) {
@@ -138,6 +146,23 @@ public class HttpHeaders {
             if (asciiCaseEquals(entry.name, name)) { values.add(entry.value) }
         }
         values.toArray()
+    }
+
+    /** Whether the only Content-Type field has this case-insensitive media
+     * type and syntactically valid parameters. A missing or duplicate field
+     * is false; the two expected media tokens must be valid HTTP tokens. */
+    public func hasMediaType(primary: String, subtype: String): Bool {
+        validateHttpToken(primary, "media type")
+        validateHttpToken(subtype, "media subtype")
+        var media: ?String = None
+        for (entry in ownedEntries) {
+            if (asciiCaseEquals(entry.name, "Content-Type")) {
+                if (media.isSome()) { return false }
+                media = Some(entry.value)
+            }
+        }
+        if (let Some(value) <- media) { return matchesHttpMediaType(value, primary, subtype) }
+        false
     }
 
     public static func builder(limits!: HttpLimits = HttpLimits()): HttpHeadersBuilder {
@@ -218,16 +243,23 @@ public class HttpHeadersBuilder {
 public class HttpTrailer {
     public let headers: HttpHeaders
 
+    private static let forbiddenNames = [
+        "content-length", "transfer-encoding", "host", "connection",
+        "trailer", "upgrade", "proxy-connection", "keep-alive"
+    ]
+
     public init(headers!: HttpHeaders = HttpHeaders()) {
-        for (name in [
-            "content-length", "transfer-encoding", "host", "connection",
-            "trailer", "upgrade", "proxy-connection", "keep-alive"
-        ]) {
+        for (name in forbiddenNames) {
             if (headers.contains(name)) {
                 throw IllegalArgumentException("HTTP trailer contains a forbidden routing or framing field")
             }
         }
         this.headers = headers
+    }
+
+    internal static func forbids(name: String): Bool {
+        for (field in forbiddenNames) { if (asciiCaseEquals(name, field)) { return true } }
+        false
     }
 }
 
@@ -292,7 +324,7 @@ private func validateHttpToken(value: String, kind: String): Unit {
     }
 }
 
-private func isHttpTokenByte(value: Byte): Bool {
+func isHttpTokenByte(value: Byte): Bool {
     (value >= 0x30 && value <= 0x39) || (value >= 0x41 && value <= 0x5A) ||
         (value >= 0x61 && value <= 0x7A) || value == 0x21 || value == 0x23 ||
         value == 0x24 || value == 0x25 || value == 0x26 || value == 0x27 ||
@@ -300,24 +332,48 @@ private func isHttpTokenByte(value: Byte): Bool {
         value == 0x5E || value == 0x5F || value == 0x60 || value == 0x7C || value == 0x7E
 }
 
-/* ASCII case-insensitive equality; both sides are compared as bytes. */
-func asciiCaseEquals(left: String, right: String): Bool {
-    if (left.size != right.size) { return false }
-    for (index in 0..left.size) {
-        if (asciiLower(left[index]) != asciiLower(right[index])) { return false }
+/* Tests one already validated HTTP field value against a media type. The
+ * parameter grammar accepts HTTP tokens and quoted strings, including quoted
+ * semicolons and quoted pairs; a comma-separated list is never a media type. */
+private func matchesHttpMediaType(value: String, primary: String, subtype: String): Bool {
+    let start = skipMediaOws(value, 0)
+    let slash = start + primary.size
+    if (slash >= value.size || value[slash] != b'/' ||
+        !mediaTokenMatches(value, start, primary) || !mediaTokenMatches(value, slash + 1, subtype)) { return false }
+    var cursor = skipMediaOws(value, slash + 1 + subtype.size)
+    while (cursor < value.size) {
+        if (value[cursor] != b';') { return false }
+        cursor = skipMediaOws(value, cursor + 1)
+        if (cursor == value.size || value[cursor] == b';') { continue }
+        let name = cursor
+        while (cursor < value.size && isHttpTokenByte(value[cursor])) { cursor++ }
+        if (cursor == name || cursor == value.size || value[cursor] != b'=') { return false }
+        cursor++
+        if (cursor < value.size && value[cursor] == b'"') {
+            cursor++
+            while (cursor < value.size && value[cursor] != b'"') {
+                if (value[cursor] == b'\\') { cursor++ }
+                cursor++
+            }
+            if (cursor >= value.size) { return false }
+            cursor++
+        } else {
+            let content = cursor
+            while (cursor < value.size && isHttpTokenByte(value[cursor])) { cursor++ }
+            if (cursor == content) { return false }
+        }
+        cursor = skipMediaOws(value, cursor)
     }
     true
 }
 
-/* ASCII case-insensitive prefix test, used for scheme-prefixed request targets. */
-func asciiCasePrefix(text: String, prefix: String): Bool {
-    if (text.size < prefix.size) { return false }
-    for (index in 0..prefix.size) {
-        if (asciiLower(text[index]) != asciiLower(prefix[index])) { return false }
-    }
-    true
+private func mediaTokenMatches(value: String, start: Int64, token: String): Bool {
+    if (token.size > value.size - start) { return false }
+    asciiCaseEquals(value, start, start + token.size, token)
 }
 
-private func asciiLower(value: Byte): Byte {
-    if (value >= 0x41 && value <= 0x5A) { value + 32u8 } else { value }
+private func skipMediaOws(value: String, start: Int64): Int64 {
+    var cursor = start
+    while (cursor < value.size && (value[cursor] == b' ' || value[cursor] == b'\t')) { cursor++ }
+    cursor
 }

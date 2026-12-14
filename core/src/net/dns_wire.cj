@@ -1,6 +1,8 @@
 package oros.net
 
-import oros.bytes.{ByteBuffer, ByteView}
+import oros.binary.{getU32BE, putU16BE, u16BE}
+import oros.text.{asciiLower, isAsciiAlphanumeric}
+import oros.bytes.ByteView
 import std.collection.ArrayList
 
 /*
@@ -372,7 +374,7 @@ public func dnsCanonicalName(name: String): String {
                 if (!dnsAsciiLabelByte(value)) {
                     dnsInvalidName("DNS name contains a non-ASCII or unsupported label byte")
                 }
-                canonical[labelStart + offset] = dnsAsciiLower(value)
+                canonical[labelStart + offset] = asciiLower(value)
             }
             if (!dnsAsciiLabelEdge(canonical[labelStart]) ||
                 !dnsAsciiLabelEdge(canonical[index - 1])) {
@@ -400,29 +402,27 @@ public func dnsEncodeQuery(name: String, recordType: DnsRecordType, id: UInt16):
      * allocation.
      */
     let nameBytes = if (canonical == ".") { 1 } else { canonical.size + 2 }
-    let output = ByteBuffer(initialCapacity: DnsHeaderBytes + nameBytes + 4)
-    appendU16(output, Int64(id))
-    appendU16(output, 0x0100)
-    appendU16(output, 1)
-    appendU16(output, 0)
-    appendU16(output, 0)
-    appendU16(output, 0)
-    if (canonical == ".") {
-        output.append(0u8)
-    } else {
+    let questionTail = DnsHeaderBytes + nameBytes
+    let output = Array<Byte>(questionTail + 4, repeat: 0u8)
+    putU16BE(output, 0, id)
+    putU16BE(output, 2, 0x0100)
+    putU16BE(output, 4, 1)
+    // Each dot becomes the next length slot. The root terminator stays zero.
+    if (canonical != ".") {
         var start: Int64 = 0
-        while (start < canonical.size) {
-            var stop = start
-            while (stop < canonical.size && canonical[stop] != 0x2Eu8) { stop++ }
-            output.append(UInt8(UInt64(stop - start)))
-            for (index in start..stop) { output.append(canonical[index]) }
-            start = stop + 1
+        for (index in 0..canonical.size) {
+            if (canonical[index] == b'.') {
+                output[DnsHeaderBytes + start] = UInt8(index - start)
+                start = index + 1
+            } else {
+                output[DnsHeaderBytes + index + 1] = canonical[index]
+            }
         }
-        output.append(0u8)
+        output[DnsHeaderBytes + start] = UInt8(canonical.size - start)
     }
-    appendU16(output, typeCode)
-    appendU16(output, DnsClassInternet)
-    output.toArray()
+    putU16BE(output, questionTail, UInt16(typeCode))
+    putU16BE(output, questionTail + 2, UInt16(DnsClassInternet))
+    output
 }
 
 /* Numeric wire type code for a record type; unknown types keep their value. */
@@ -504,13 +504,18 @@ private class DnsReader {
         this.seenPointers = Array<Int64>(limits.maximumIndirections, repeat: 0)
     }
 
+    // The enclosing header, question or RR check owns the range and DNS diagnostic.
+    private func field16(offset: Int64): UInt16 {
+        u16BE(message[offset], message[offset + 1])
+    }
+
     func header(): ParsedDnsHeader {
-        let flags = readU16(2)
+        let flags = field16(2)
         if ((flags & 0x0040u16) != 0u16) { dnsMalformed("DNS header uses the reserved Z flag") }
-        let questionCount = Int64(readU16(4))
-        let answerCount = Int64(readU16(6))
-        let authorityCount = Int64(readU16(8))
-        let additionalCount = Int64(readU16(10))
+        let questionCount = Int64(field16(4))
+        let answerCount = Int64(field16(6))
+        let authorityCount = Int64(field16(8))
+        let additionalCount = Int64(field16(10))
         if (questionCount > limits.maximumQuestions) {
             dnsMalformed("DNS question count exceeds the configured limit")
         }
@@ -518,7 +523,7 @@ private class DnsReader {
             dnsMalformed("DNS record count exceeds the configured limit")
         }
         ParsedDnsHeader(
-            readU16(0),
+            field16(0),
             (flags & 0x8000u16) != 0u16,
             Int64((flags >> 11) & 0x000Fu16),
             (flags & 0x0200u16) != 0u16,
@@ -536,7 +541,7 @@ private class DnsReader {
         for (_ in 0..count) {
             let (name, afterName) = compressedName(offset)
             if (afterName > message.size - 4) { dnsMalformed("DNS question is truncated") }
-            parsed.add(DnsQuestion(name, recordTypeOf(Int64(readU16(afterName))), readU16(afterName + 2)))
+            parsed.add(DnsQuestion(name, recordTypeOf(Int64(field16(afterName))), field16(afterName + 2)))
             offset = afterName + 4
         }
         (parsed.toArray(), offset)
@@ -545,10 +550,10 @@ private class DnsReader {
     func resourceRecord(start: Int64): (DnsRecord, Int64) {
         let (name, afterName) = compressedName(start)
         if (afterName > message.size - 10) { dnsMalformed("DNS resource-record header is truncated") }
-        let recordType = recordTypeOf(Int64(readU16(afterName)))
-        let recordClass = readU16(afterName + 2)
-        let ttl = readU32(afterName + 4)
-        let dataLength = Int64(readU16(afterName + 8))
+        let recordType = recordTypeOf(Int64(field16(afterName)))
+        let recordClass = field16(afterName + 2)
+        let ttl = getU32BE(message, afterName + 4)
+        let dataLength = Int64(field16(afterName + 8))
         let dataStart = afterName + 10
         if (dataLength > message.size - dataStart) { dnsMalformed("DNS resource-record data is truncated") }
         let dataEnd = dataStart + dataLength
@@ -585,7 +590,7 @@ private class DnsReader {
                 if (afterMailbox > dataEnd || dataEnd - afterMailbox != 20) {
                     dnsMalformed("SOA RDATA must end with exactly five 32-bit fields")
                 }
-                soaMinimum = Some(readU32(afterMailbox + 16))
+                soaMinimum = Some(getU32BE(message, afterMailbox + 16))
             case DnsRecordType.Unknown(code) =>
                 /* RFC 1035 legacy name fields can be compression targets for later records. */
                 let nameCount = match (code) {
@@ -705,7 +710,7 @@ private class DnsReader {
         for (index in 0..length) {
             let value = message[source + index]
             if (!dnsAsciiLabelByte(value)) { dnsMalformed("DNS name contains an unsupported label byte") }
-            nameScratch[start + index] = dnsAsciiLower(value)
+            nameScratch[start + index] = asciiLower(value)
         }
         if (!dnsAsciiLabelEdge(nameScratch[start]) || !dnsAsciiLabelEdge(nameScratch[start + length - 1])) {
             dnsMalformed("DNS label may not start or end with a hyphen")
@@ -726,17 +731,6 @@ private class DnsReader {
     }
 
     private func mark(offset: Int64): Unit { knownOffsets[offset] = true }
-
-    private func readU16(offset: Int64): UInt16 {
-        (UInt16(message[offset]) << 8) | UInt16(message[offset + 1])
-    }
-
-    private func readU32(offset: Int64): UInt32 {
-        (UInt32(message[offset]) << 24) |
-            (UInt32(message[offset + 1]) << 16) |
-            (UInt32(message[offset + 2]) << 8) |
-            UInt32(message[offset + 3])
-    }
 
     private func validateTxt(start: Int64, end: Int64): Unit {
         if (start == end) { dnsMalformed("TXT RDATA must contain at least one length-prefixed segment") }
@@ -764,27 +758,12 @@ private func recordTypeOf(code: Int64): DnsRecordType {
     }
 }
 
-private func appendU16(output: ByteBuffer, value: Int64): Unit {
-    output.append(UInt8(UInt64((value >> 8) & 0xFF)))
-    output.append(UInt8(UInt64(value & 0xFF)))
-}
-
 private func dnsAsciiLabelByte(value: Byte): Bool {
-    dnsAsciiAlphaNumeric(value) || value == 0x2Du8 || value == 0x5Fu8
+    isAsciiAlphanumeric(value) || value == 0x2Du8 || value == 0x5Fu8
 }
 
 private func dnsAsciiLabelEdge(value: Byte): Bool {
-    dnsAsciiAlphaNumeric(value) || value == 0x5Fu8
-}
-
-private func dnsAsciiAlphaNumeric(value: Byte): Bool {
-    (value >= 0x61u8 && value <= 0x7Au8) ||
-        (value >= 0x41u8 && value <= 0x5Au8) ||
-        (value >= 0x30u8 && value <= 0x39u8)
-}
-
-private func dnsAsciiLower(value: Byte): Byte {
-    if (value >= 0x41u8 && value <= 0x5Au8) { value + 32u8 } else { value }
+    isAsciiAlphanumeric(value) || value == 0x5Fu8
 }
 
 private func validateSummaryCounts(

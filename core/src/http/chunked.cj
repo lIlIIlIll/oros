@@ -3,6 +3,8 @@
  */
 package oros.http
 
+import oros.text.asciiHexValue
+import oros.text.fmt.unsigned
 import std.collection.ArrayList
 import oros.bytes.{ByteBuffer, ByteView}
 
@@ -149,9 +151,28 @@ public class Http1ChunkedDecoder {
     /** Must be called when the transport reports EOF. */
     public func finish(): Unit {
         if (!isChunkComplete()) {
-            state = ChunkDecoderState.Failed
-            throw Http1ChunkException(Http1ChunkErrorCode.UnexpectedEof, "EOF arrived before the final chunk and trailers")
+            try {
+                let _ = validateBufferedAtCutoff()
+                throw Http1ChunkException(Http1ChunkErrorCode.UnexpectedEof, "EOF arrived before the final chunk and trailers")
+            } finally { state = ChunkDecoderState.Failed }
         }
+    }
+
+    internal func validateBufferedAtCutoff(): Bool {
+        match (state) {
+            case ChunkDecoderState.SizeLine =>
+                if (lineSawCr) { processSizeLine() }
+                else { validateSizePrefix() }
+            case ChunkDecoderState.Trailers =>
+                if (lineSawCr) { processTrailerLine() }
+                for (field in trailerFields) {
+                    if (HttpTrailer.forbids(field.name)) { invalidTrailer("trailer contains a forbidden field") }
+                }
+                /* No CR: the parser has not verified this field at all. */
+                if (!line.isEmpty()) { return false }
+            case _ => ()
+        }
+        true
     }
 
     private func consumeLineByte(value: Byte, maximum: Int64): Bool {
@@ -176,6 +197,20 @@ public class Http1ChunkedDecoder {
         false
     }
 
+    /* Digits already received can be rejected without assuming the rest of
+     * a partial extension. Once CR arrives, the complete line is validated. */
+    private func validateSizePrefix(): Unit {
+        if (line.isEmpty()) { return }
+        let bytes = line.toArray()
+        let separator = chunkFind(bytes, b';', 0)
+        let end = if (separator < 0) { bytes.size } else { separator }
+        let start = chunkTrimStart(bytes, 0, end)
+        if (start < end || separator >= 0) {
+            validateChunkSizeLimit(parseChunkSize(bytes, start, chunkTrimEnd(bytes, start, end)))
+        }
+        if (separator >= 0) { validateChunkExtensions(bytes, separator, bytes.size, prefix: true) }
+    }
+
     private func processSizeLine(): Unit {
         let bytes = takeLine()
         let semicolon = chunkFind(bytes, b';', 0)
@@ -184,16 +219,20 @@ public class Http1ChunkedDecoder {
         let right = chunkTrimEnd(bytes, left, sizeEnd)
         let size = parseChunkSize(bytes, left, right)
         if (semicolon >= 0) { validateChunkExtensions(bytes, semicolon, bytes.size) }
-        if (size > limits.maxBodyBytes ||
-            (enforceCumulativeBodyLimit && size > limits.maxBodyBytes - decodedBytes)) {
-            throw Http1ChunkException(Http1ChunkErrorCode.BodyTooLarge, "decoded chunked body exceeds configured limit")
-        }
+        validateChunkSizeLimit(size)
         if (enforceCumulativeBodyLimit) { decodedBytes += size }
         if (size == 0) {
             state = ChunkDecoderState.Trailers
         } else {
             chunkRemaining = size
             state = ChunkDecoderState.Data
+        }
+    }
+
+    private func validateChunkSizeLimit(size: Int64): Unit {
+        if (size > limits.maxBodyBytes ||
+            (enforceCumulativeBodyLimit && size > limits.maxBodyBytes - decodedBytes)) {
+            throw Http1ChunkException(Http1ChunkErrorCode.BodyTooLarge, "decoded chunked body exceeds configured limit")
         }
     }
 
@@ -261,7 +300,7 @@ public func encodeHttp1Chunk(
     if (data.size > limits.maxBodyBytes) {
         throw Http1ChunkException(Http1ChunkErrorCode.BodyTooLarge, "encoded chunk exceeds configured body limit")
     }
-    let size = ByteView(chunkHex(data.size))
+    let size = ByteView(unsigned(UInt64(data.size), radix: 16))
     let suffix = if (let Some(value) <- extension) {
         let text = ";" + value
         let bytes = unsafe { text.rawData() }
@@ -312,25 +351,28 @@ private func parseChunkSize(bytes: Array<Byte>, start: Int64, end: Int64): Int64
     if (start >= end || end - start > 16) { invalidChunkSize() }
     var result: Int64 = 0
     for (index in start..end) {
-        let digit = hexValue(bytes[index])
+        let digit = asciiHexValue(bytes[index]) ?? -1
         if (digit < 0 || result > (Int64.Max - digit) / 16) { invalidChunkSize() }
         result = result * 16 + digit
     }
     result
 }
 
-private func validateChunkExtensions(bytes: Array<Byte>, start: Int64, end: Int64): Unit {
+private func validateChunkExtensions(bytes: Array<Byte>, start: Int64, end: Int64, prefix!: Bool = false): Unit {
     var index = start
     while (index < end) {
         index = chunkSkipOws(bytes, index, end)
+        if (index == end && prefix) { return }
         if (index >= end || bytes[index] != b';') { invalidChunkExtension() }
         index = chunkSkipOws(bytes, index + 1, end)
+        if (index == end && prefix) { return }
         let nameStart = index
         while (index < end && isChunkToken(bytes[index])) { index += 1 }
         if (index == nameStart) { invalidChunkExtension() }
         index = chunkSkipOws(bytes, index, end)
         if (index < end && bytes[index] == b'=') {
             index = chunkSkipOws(bytes, index + 1, end)
+            if (index == end && prefix) { return }
             if (index >= end) { invalidChunkExtension() }
             if (bytes[index] == b'"') {
                 index += 1
@@ -340,6 +382,7 @@ private func validateChunkExtensions(bytes: Array<Byte>, start: Int64, end: Int6
                     if (value == b'"') { closed = true; index += 1; break }
                     if (value == b'\\') {
                         index += 1
+                        if (index == end && prefix) { return }
                         if (index >= end) { invalidChunkExtension() }
                         let escaped = bytes[index]
                         if ((escaped < 32u8 && escaped != 9u8) || escaped == 127u8) { invalidChunkExtension() }
@@ -348,7 +391,7 @@ private func validateChunkExtensions(bytes: Array<Byte>, start: Int64, end: Int6
                     }
                     index += 1
                 }
-                if (!closed) { invalidChunkExtension() }
+                if (!closed && !prefix) { invalidChunkExtension() }
             } else {
                 let valueStart = index
                 while (index < end && isChunkToken(bytes[index])) { index += 1 }
@@ -358,27 +401,6 @@ private func validateChunkExtensions(bytes: Array<Byte>, start: Int64, end: Int6
         }
         if (index < end && bytes[index] != b';') { invalidChunkExtension() }
     }
-}
-
-private func chunkHex(value: Int64): String {
-    let digits = "0123456789abcdef".toArray()
-    let reversed = ArrayList<Byte>()
-    var remaining = value
-    while (remaining > 0) {
-        reversed.add(digits[remaining % 16])
-        remaining /= 16
-    }
-    let output = ArrayList<Byte>()
-    var index = reversed.size
-    while (index > 0) { index -= 1; output.add(reversed[index]) }
-    String.fromUtf8(output.toArray())
-}
-
-private func hexValue(value: Byte): Int64 {
-    if (value >= b'0' && value <= b'9') { return Int64(value - b'0') }
-    if (value >= b'a' && value <= b'f') { return Int64(value - b'a') + 10 }
-    if (value >= b'A' && value <= b'F') { return Int64(value - b'A') + 10 }
-    -1
 }
 
 private func isChunkToken(value: Byte): Bool {

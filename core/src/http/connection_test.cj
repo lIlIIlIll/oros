@@ -22,7 +22,7 @@ import oros.bytes.{ByteBuffer, ByteView}
 import oros.concurrent.CancellationSource
 @When[test]
 import oros.io.{AdmittedRequest, AttachedProvider, CapabilitySet, Completion, DirectBufferedReader, DirectBytesReader, DirectReader,
-    DirectResource, DirectWriteShutdown, DirectWriter, EngineLimits, IOErrorKind, IOException, IOOptions,
+    DirectResource, DirectWriteShutdown, DirectWriter, EngineLimits, IOFailureReason, IOErrorKind, IOException, IOOptions,
     ProviderBinding, ProviderEngine, ProviderHost, pipeDirect}
 @When[test]
 import oros.concurrent.spawnScoped
@@ -37,7 +37,7 @@ import std.net.IPSocketAddress
 @When[test]
 import std.time.MonoTime
 @When[test]
-import std.sync.Monitor
+import std.sync.{AtomicBool, Monitor}
 @When[test]
 import std.unittest.*
 @When[test]
@@ -119,6 +119,7 @@ private class ConnScriptedReader <: DirectReader {
     private let perReadLimit: Int64
     private var offset: Int64 = 0
     var readCalls: Int64 = 0
+    var failure: ?IOException = None
 
     init(text: String, maxPerRead!: Int64 = 0) {
         this.data = text.toArray()
@@ -133,6 +134,7 @@ private class ConnScriptedReader <: DirectReader {
         fixtureChecks(options)
         if (destination.size == 0) { return 0 }
         readCalls++
+        if (let Some(error) <- failure) { throw error }
         var want = destination.size
         let available = data.size - offset
         if (want > available) { want = available }
@@ -400,6 +402,29 @@ class Http1ClientConnectionTest {
     }
 
     @TestCase
+    func responseHeaderEofAndMalformedSyntaxAreDifferentFailures(): Unit {
+        for (input in ["", "HTTP/1.1 200 OK\r\nContent-Len"]) {
+            let fixture = ConnFixture(input)
+            let connection = HttpClientConnection(HttpOrigin.parse("http://example.test/t"),
+                fixture.duplex(), ownership: Http1ConnectionOwnership.Owned)
+            let error = expectConnFailure(IOErrorKind.UnexpectedEof, "response ended inside the head", { =>
+                let _ = connection.sendRequest(Http1ClientRequest(HttpMethod("GET")))
+            })
+            @Expect(error is Http1TruncatedMessage)
+            @Expect(error.transferred, 0)
+            @Expect(fixture.terminal.abortCalls, 1)
+        }
+        for (ending in ["\r\n\r\n", "\r\n", "\r"]) {
+            let malformed = ConnFixture("HTTP/1.1 200 OK\r\nInvalid header" + ending)
+            let connection = HttpClientConnection(HttpOrigin.parse("http://example.test/t"),
+                malformed.duplex(), ownership: Http1ConnectionOwnership.Owned)
+            let error = @AssertThrows[Http1ParseException](connection.sendRequest(Http1ClientRequest(HttpMethod("GET"))))
+            @Expect(match (error.code) { case Http1ParseErrorCode.InvalidHeader => true; case _ => false })
+            @Expect(malformed.terminal.abortCalls, 1)
+        }
+    }
+
+    @TestCase
     func truncatedContentLengthDiscardsAndNeverReusesTheConnection(): Unit {
         let fixture = ConnFixture("HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabc")
         let connection = HttpClientConnection(HttpOrigin.parse("http://example.test/t"),
@@ -409,6 +434,7 @@ class Http1ClientConnectionTest {
             let _ = readConnBody(response.body)
             ()
         })
+        @Expect(error is Http1TruncatedMessage)
         expectConnCount("payload progress is the verified prefix", response.body.bodyBytesRead, 3)
         expectConnTrue("truncation is not completion", !response.body.isComplete)
         expectConnTrue("truncation is never reusable", !response.body.isReusable)
@@ -1251,6 +1277,67 @@ private open class ConnReturnGate {
 }
 
 @When[test]
+private class ConnHeldTerminal <: ConnReturnGate & DirectResource {
+    var reenter: () -> Unit = { => () }
+    var closeCalls: Int64 = 0
+    var abortCalls: Int64 = 0
+    private let afterClose: () -> Unit
+    private let afterAbort: () -> Unit
+
+    init(closeResult!: () -> Unit = { => () }, abortResult!: () -> Unit = { => () }) {
+        afterClose = closeResult
+        afterAbort = abortResult
+        arm()
+    }
+
+    public prop clock: Clock { get() { SystemClock() } }
+    public func close(options!: IOOptions = IOOptions()): Unit {
+        fixtureChecks(options)
+        closeCalls++
+        reenter()
+        hold({ => 0 })
+        afterClose()
+    }
+    public func abort(): Unit { abortCalls++; hold({ => 0 }); afterAbort() }
+    public func isClosed(): Bool { quiet }
+}
+
+@When[test]
+private class ConnHeldAssembly <: ConnReturnGate & HttpConnectionAssembly {
+    var reenter: () -> Unit = { => () }
+    var onStop: () -> Unit = { => () }
+    var calls: Int64 = 0
+    private let duplex: HttpDuplex
+    private let stopped = Monitor()
+    private var cancellationObserved = false
+
+    init(duplex: HttpDuplex) { this.duplex = duplex; arm() }
+    public prop clock: Clock { get() { duplex.reader.clock } }
+    public func assemble(_: HttpOrigin, options!: IOOptions = IOOptions()): HttpDuplex {
+        calls++
+        reenter()
+        let registration = options.token.subscribe({ =>
+            synchronized(stopped) { cancellationObserved = true; stopped.notifyAll() }
+            onStop()
+        })
+        try {
+            hold({ => 0 })
+            /* The provider already acquired a handle whose delivery can lose to close. */
+            duplex
+        } finally { registration.unsubscribe() }
+    }
+    func awaitCancellation(): Unit {
+        synchronized(stopped) {
+            while (!cancellationObserved) {
+                if (!stopped.wait(timeout: 5 * Duration.second)) {
+                    throw IllegalStateException("Pool did not stop its pending assembly")
+                }
+            }
+        }
+    }
+}
+
+@When[test]
 private class ConnHeldPipeReturn <: ConnReturnGate & DirectReader {
     private let source: DirectReader
     init(source: DirectReader) { this.source = source }
@@ -1577,6 +1664,251 @@ class HttpReviewRegressionTest {
     }
 
     @TestCase
+    func aFailedAbortWithholdsTheRetryablePrimaryOfAnUnfinishedExchange(): Unit {
+        for (abortFails in [false, true]) {
+            let primary = IOException(IOErrorKind.Other, 0, IOFailureReason.SocketReset, nativeStatus: 104)
+            let secondary = IOException(IOErrorKind.Other, 0, nativeStatus: 9)
+            let input = ConnScriptedReader("")
+            input.failure = Some(primary)
+            let writer = ConnRecordingWriter()
+            let terminal = ConnRecordingTerminal(failure: if (abortFails) { Some(secondary) } else { None })
+            let route = ConnQueuedAssembly([HttpDuplex(input, writer, terminal)])
+            let client = HttpClient(HttpRoute(route))
+            let request = { => client.request("http://example.test/events", Http1ClientRequest(HttpMethod("GET"))) }
+            if (abortFails) {
+                let failure = @AssertThrows[Http1ExchangeRetirementFailure](request())
+                @Expect(refEq(failure.primary, primary))
+                let abortFailure = @AssertThrows[IOException](failure.rethrowRetirement())
+                @Expect(refEq(abortFailure, secondary))
+            } else {
+                let failure = @AssertThrows[IOException](request())
+                @Expect(refEq(failure, primary))
+            }
+            if (abortFails) {
+                let _ = @AssertThrows[HttpAssemblyException](request())
+                @Expect(refEq(@AssertThrows[IOException](client.close()), secondary))
+            } else { client.close() }
+            @Expect(route.assembleCalls, 1)
+            @Expect(terminal.abortCalls, 1)
+            @Expect(terminal.closeCalls, 0)
+            @Expect(writer.text(), "GET /events HTTP/1.1\r\nHost: example.test\r\n\r\n")
+        }
+    }
+
+    @TestCase
+    func poolCloseAndCompetingRequestsCannotSpendThePendingAssemblyReservation(): Unit {
+        spawnScoped {
+            let terminal = ConnHeldTerminal()
+            let writer = ConnRecordingWriter()
+            let assembly = ConnHeldAssembly(HttpDuplex(ConnScriptedReader(""), writer, terminal))
+            let client = HttpClient(HttpRoute(assembly))
+            let get = Http1ClientRequest(HttpMethod("GET"))
+            let closeReturned = AtomicBool(false)
+            let notificationFailure = IllegalArgumentException("stop observer failure after waking assembly")
+            assembly.onStop = { =>
+                let _ = @AssertThrows[IllegalStateException](client.close())
+                throw notificationFailure
+            }
+            assembly.reenter = { => let _ = @AssertThrows[IllegalStateException](client.close()) }
+            let pending = spawnScoped {
+                @AssertThrows[HttpAssemblyException](client.request("http://example.test/first", get))
+            }
+            try {
+                assembly.awaitBoundary(2)
+                let _ = @AssertThrows[HttpAssemblyException](client.request("http://other.example.test/", get))
+                @Expect(assembly.calls, 1)
+                let closing = spawnScoped {
+                    try { @AssertThrows[IllegalArgumentException](client.close()) }
+                    finally { closeReturned.store(true) }
+                }
+                assembly.awaitCancellation()
+                @Expect(!closeReturned.load())
+                let stopJoin = CancellationSource()
+                stopJoin.cancel()
+                let withdrawn = @AssertThrows[IOException](client.close(options: IOOptions(token: stopJoin.token)))
+                @Expect(withdrawn.kind == IOErrorKind.Cancelled && withdrawn.transferred == 0)
+                let timed = IOOptions(deadline: Some(client.clock.now() - Duration.second))
+                let expired = @AssertThrows[IOException](client.close(options: timed))
+                @Expect(expired.kind == IOErrorKind.TimedOut && expired.transferred == 0)
+                @Expect(!closeReturned.load())
+                assembly.resume()
+                terminal.awaitBoundary(2)
+                @Expect(!closeReturned.load() && writer.length == 0 && terminal.abortCalls == 1)
+                terminal.resume()
+                let failure = pending.await()
+                @Expect(failure.code == HttpAssemblyErrorCode.MessageFailed)
+                @Expect(refEq(closing.await(), notificationFailure))
+                @Expect(closeReturned.load() && terminal.isClosed())
+                @Expect(terminal.closeCalls, 0)
+                let _ = @AssertThrows[HttpAssemblyException](client.request("http://example.test/last", get))
+                @Expect(assembly.calls, 1)
+            } finally { assembly.resume(); terminal.resume() }
+        }.await()
+    }
+
+    @TestCase
+    func poolCloseArbitratesPublicationBeforeItTouchesTheConnection(): Unit {
+        spawnScoped {
+            let fixture = ConnFixture("HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\nx")
+            let route = ConnQueuedAssembly([fixture.duplex()])
+            let client = HttpClient(HttpRoute(route))
+            let removing = ConnReturnGate()
+            let delivery = ConnReturnGate()
+            removing.arm(); delivery.arm()
+            client.testPoolBoundary({ at =>
+                if (at == "deliver") { let _ = delivery.hold({ => 0 }) }
+                if (at == "close") { let _ = removing.hold({ => 0 }) }
+            })
+            let request = spawnScoped {
+                @AssertThrows[HttpAssemblyException](client.request("http://example.test/", Http1ClientRequest(HttpMethod("GET"))))
+            }
+            try {
+                delivery.awaitBoundary(2)
+                let closing = spawnScoped { client.close() }
+                removing.awaitBoundary(2)
+                @Expect(fixture.terminal.closeCalls + fixture.terminal.abortCalls, 0)
+                delivery.resume()
+                @Expect(request.await().code == HttpAssemblyErrorCode.MessageFailed)
+                @Expect(fixture.terminal.abortCalls, 1)
+                removing.resume()
+                closing.await()
+                @Expect(fixture.terminal.closeCalls, 0)
+                @Expect(fixture.writer.text(), "GET / HTTP/1.1\r\nHost: example.test\r\n\r\n")
+            } finally { delivery.resume(); removing.resume() }
+        }.await()
+    }
+
+    @TestCase
+    func finishedBodyIsNotReusableWhenPoolClosedBeforeLeaseWasReturned(): Unit {
+        spawnScoped {
+            let fixture = ConnFixture("HTTP/1.1 204 No Content\r\n\r\n")
+            let client = HttpClient(HttpRoute(ConnQueuedAssembly([fixture.duplex()])))
+            let closing = ConnReturnGate()
+            let returning = ConnReturnGate()
+            closing.arm(); returning.arm()
+            client.testPoolBoundary({ at =>
+                if (at == "return") { let _ = returning.hold({ => 0 }) }
+                if (at == "close") { let _ = closing.hold({ => 0 }) }
+            })
+            let response = client.request("http://example.test/", Http1ClientRequest(HttpMethod("GET")))
+            let release = spawnScoped { response.release() }
+            try {
+                returning.awaitBoundary(2)
+                let closed = spawnScoped { client.close() }
+                closing.awaitBoundary(2)
+                @Expect(fixture.terminal.closeCalls + fixture.terminal.abortCalls, 0)
+                returning.resume()
+                @Expect(release.await() == Http1Release.Discarded)
+                closing.resume()
+                closed.await()
+                @Expect(fixture.terminal.closeCalls, 1)
+                @Expect(fixture.terminal.abortCalls, 0)
+            } finally { returning.resume(); closing.resume() }
+        }.await()
+    }
+
+    @TestCase
+    func stoppingDuringReplacementRetiresBothChargesWithoutSendingOnTheCandidate(): Unit {
+        spawnScoped {
+            let old = ConnHeldTerminal()
+            let fresh = ConnRecordingTerminal()
+            let candidate = ConnRecordingWriter()
+            let input = "HTTP/1.1 204 No Content\r\n\r\n"
+            let route = ConnQueuedAssembly([
+                HttpDuplex(ConnScriptedReader(input), ConnRecordingWriter(), old),
+                HttpDuplex(ConnScriptedReader(input), candidate, fresh)])
+            let client = HttpClient(HttpRoute(route))
+            let get = Http1ClientRequest(HttpMethod("GET"))
+            let stopped = CancellationSource()
+            @Expect(client.request("http://example.test/", get).release() == Http1Release.Reusable)
+            let replacing = spawnScoped {
+                @AssertThrows[IOException](client.request("http://other.example.test/", get,
+                    options: IOOptions(token: stopped.token)))
+            }
+            try {
+                old.awaitBoundary(2)
+                @Expect(!old.isClosed() && !fresh.isClosed() && candidate.length == 0)
+                let _ = @AssertThrows[HttpAssemblyException](client.request("http://example.test/", get))
+                @Expect(route.assembleCalls, 2)
+                stopped.cancel()
+                old.resume()
+                let failure = replacing.await()
+                @Expect(failure.kind == IOErrorKind.Cancelled && failure.transferred == 0)
+                @Expect(old.isClosed() && fresh.isClosed() && candidate.length == 0)
+                @Expect(old.abortCalls == 1 && fresh.abortCalls == 1)
+                client.close()
+            } finally { old.resume() }
+        }.await()
+    }
+
+    @TestCase
+    func logicalCloseDoesNotProveTransportRetirementAndAStopOnlyWithdrawsTheJoiner(): Unit {
+        spawnScoped {
+            for (owned in [false, true]) {
+                let terminal = ConnHeldTerminal()
+                let reader = ConnScriptedReader("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                let connection = HttpClientConnection(HttpOrigin.parse("http://example.test"),
+                    HttpDuplex(reader, ConnRecordingWriter(), terminal),
+                    ownership: if (owned) { Http1ConnectionOwnership.Owned } else { Http1ConnectionOwnership.Borrowed })
+                if (owned) {
+                    terminal.reenter = { => let _ = @AssertThrows[IllegalStateException](connection.discard()) }
+                }
+                let response = connection.sendRequest(Http1ClientRequest(HttpMethod("GET")))
+                let stopped = CancellationSource()
+                let closing = spawnScoped { response.release() }
+                try {
+                    if (owned) {
+                        terminal.awaitBoundary(2)
+                        @Expect(connection.isUnusable && connection.transportRetirement.isRetiring())
+                        @Expect(!terminal.isClosed() && terminal.closeCalls == 1)
+                        stopped.cancel()
+                        let refused = @AssertThrows[IOException](connection.discard(options: IOOptions(token: stopped.token)))
+                        @Expect(refused.kind == IOErrorKind.Cancelled && refused.transferred == 0)
+                        @Expect(terminal.abortCalls, 0)
+                        @Expect(connection.transportRetirement.isRetiring())
+                    }
+                    terminal.resume()
+                    @Expect(closing.await() == Http1Release.Discarded)
+                    if (owned) { @Expect(connection.transportRetirement.isRetired() && terminal.isClosed()) }
+                    else {
+                        if (let Http1TransportEnd.BorrowReturned <- connection.transportRetirement) {
+                            @Expect(!terminal.isClosed())
+                        } else { @Fail("borrowed release claimed an owned transport") }
+                    }
+                    connection.discard()
+                    @Expect(terminal.closeCalls, if (owned) { 1 } else { 0 })
+                    @Expect(terminal.abortCalls, 0)
+                } finally { terminal.resume() }
+            }
+        }.await()
+    }
+
+    @TestCase
+    func closeFailureDoesNotEraseEitherFallbackRetirementFate(): Unit {
+        for (abortFails in [false, true]) {
+            let closeFailure = IOException(IOErrorKind.Other, 0, nativeStatus: 7)
+            let abortFailure = IllegalStateException("could not prove fallback abort")
+            let terminal = ConnHeldTerminal(closeResult: { => throw closeFailure }, abortResult: { =>
+                if (abortFails) { throw abortFailure }
+            })
+            terminal.resume()
+            let connection = HttpClientConnection(HttpOrigin.parse("http://example.test"),
+                HttpDuplex(ConnScriptedReader(""), ConnRecordingWriter(), terminal))
+            @Expect(refEq(@AssertThrows[IOException](connection.close()), closeFailure))
+            if (abortFails) {
+                match (connection.transportRetirement) {
+                    case Http1TransportEnd.Unconfirmed(Some(raise)) =>
+                        @Expect(refEq(@AssertThrows[IllegalStateException](raise()), abortFailure))
+                    case _ => @Fail("failed fallback incorrectly proved physical retirement")
+                }
+            } else { @Expect(connection.transportRetirement.isRetired()) }
+            connection.close()
+            @Expect(terminal.closeCalls, 1)
+            @Expect(terminal.abortCalls, 1)
+        }
+    }
+
+    @TestCase
     func framingAndUndeliveredScratchNeverIncreaseOutboundPayloadProgress(): Unit {
         let origin = HttpOrigin.parse("http://example.test/")
         let get = Http1ClientRequest(HttpMethod("GET"))
@@ -1837,5 +2169,145 @@ class HttpReviewRegressionTest {
                 expectConnTrue("borrowed transport remains open", terminal.closeCalls + terminal.abortCalls == 0 && !input.isClosed())
             } finally { peer.abort(); input.abort() }
         }.await()
+    }
+}
+
+/* Wirestack src/http/redirect_test.cj, d496a242 (Apache-2.0): exercise the
+ * redirected bytes, release and route on the target's actual HTTP client. */
+@When[test]
+@Test
+class HttpRedirectDriverTest {
+    @TestCase
+    func sameOriginReusesOnlyIfTheDrainProvedTheBoundary(): Unit {
+        let done = "HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\nx"
+        for ((framing, data, limit, reuse) in [
+            ("Content-Length: 100", "b" * 100, 100, true),
+            ("Content-Length: 101", "b" * 101, 100, false),
+            ("Transfer-Encoding: chunked", "64\r\n" + "b" * 100 + "\r\n0\r\n\r\n", 100, false),
+            ("Content-Length: 1", "b", 0, false)]) {
+            let head = "HTTP/1.1 307 Move\r\nLocation: ../two\r\n${framing}\r\n\r\n"
+            let first = ConnFixture(head + data + done, maxPerRead: 1)
+            let second = ConnFixture(done)
+            let assembly = ConnQueuedAssembly([first.duplex(), second.duplex()])
+            let client = HttpClient(HttpRoute(assembly), readSize: 1)
+            let r = client.requestFollowingRedirects("http://example.test/a/one", Http1ClientRequest(HttpMethod("GET")),
+                policy: HttpRedirectPolicy(maximumDrainBytes: limit))
+            @Expect(readConnBody(r.body), "x")
+            @Expect(r.release() == Http1Release.Reusable)
+            @Expect(assembly.assembleCalls, if (reuse) { 1 } else { 2 })
+            @Expect(first.terminal.abortCalls, if (reuse) { 0 } else { 1 })
+            if (limit == 0) { @Expect(first.reader.readCalls, head.size) }
+            @Expect((if (reuse) { first } else { second }).writer.text().contains("GET /two HTTP/1.1"))
+            client.close()
+        }
+    }
+
+    @TestCase
+    func redirectRewritesPostAndOmitsCredentialsOnAnotherOrigin(): Unit {
+        for (status in [301, 302, 303]) {
+            let first = ConnFixture("HTTP/1.1 ${status} Move\r\nLocation: //other.test/p\r\nContent-Length: 0\r\n\r\n")
+            let second = ConnFixture("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+            let assembly = ConnQueuedAssembly([first.duplex(), second.duplex()])
+            let client = HttpClient(HttpRoute(assembly))
+            let h = HttpHeaders.builder().add("Authorization", "a").add("Cookie", "c").add("Cookie2", "c2")
+                .add("Proxy-Authorization", "p").add("Content-Type", "text/plain").add("Content-Language", "en")
+                .add("Content-Location", "/one").add("Content-Digest", "digest-value").add("X-Keep", "k").build()
+            let body = Http1MessageBody.bytes(ByteView([1, 2]))
+            let r = client.requestFollowingRedirects("http://example.test/a",
+                Http1ClientRequest(HttpMethod("POST"), headers: h, body: Some(body)))
+            @Expect(r.head.status, 200)
+            let _ = r.release()
+            let wire = second.writer.text().toAsciiLower()
+            @Expect(wire.startsWith("get /p http/1.1\r\n") && wire.contains("host: other.test\r\n"))
+            @Expect(wire.contains("x-keep: k\r\n") && !wire.contains("authorization:") && !wire.contains("cookie"))
+            @Expect(!wire.contains("content-type:") && !wire.contains("content-length:"))
+            @Expect(!wire.contains("content-language:") && !wire.contains("content-location:") && !wire.contains("content-digest:"))
+            client.close()
+        }
+    }
+
+    @TestCase
+    func preservingRedirectReopensReplayableBodyAndKeepsItsDescription(): Unit {
+        for (status in [307, 308]) {
+            let first = ConnFixture("HTTP/1.1 ${status} Move\r\nLocation: //other.test/next\r\nContent-Length: 0\r\n\r\n")
+            let second = ConnFixture("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+            let client = HttpClient(HttpRoute(ConnQueuedAssembly([first.duplex(), second.duplex()])))
+            let h = HttpHeaders.builder().add("Content-Language", "en").add("Content-Digest", "digest-value").build()
+            let payload = "Payload\u{0}\r\n"
+            let b = Http1MessageBody.bytes(ByteView(payload.toArray()), ownership: HttpBodyOwnership.Replayable)
+            let r = client.requestFollowingRedirects("http://example.test/start",
+                Http1ClientRequest(HttpMethod("PUT"), headers: h, body: Some(b)))
+            @Expect(r.release() == Http1Release.Reusable)
+            let wire = second.writer.text().toAsciiLower()
+            @Expect(wire.startsWith("put /next http/1.1\r\n"))
+            for (writer in [first.writer, second.writer]) {
+                let parts = writer.text().split("\r\n\r\n")
+                @Assert(parts.size, 2)
+                @Expect(parts[1].toArray(), payload.toArray())
+            }
+            @Expect(wire.contains("content-language: en\r\n") && wire.contains("content-digest: digest-value\r\n"))
+            client.close()
+        }
+    }
+
+    @TestCase
+    func plainRequestAndDisabledPolicyReturnTheStillReadableRedirect(): Unit {
+        for (follow in [true, false]) {
+            let f = ConnFixture("HTTP/1.1 302 Move\r\nLocation: /next\r\nContent-Length: 4\r\n\r\nbody")
+            let assembly = ConnQueuedAssembly([f.duplex()])
+            let client = HttpClient(HttpRoute(assembly))
+            let request = Http1ClientRequest(HttpMethod("GET"))
+            let r = if (follow) {
+                client.requestFollowingRedirects("http://example.test/a", request, policy: HttpRedirectPolicy(followRedirects: false))
+            } else { client.request("http://example.test/a", request) }
+            @Expect(r.head.status, 302)
+            @Expect(readConnBody(r.body), "body")
+            @Expect(r.release() == Http1Release.Reusable && assembly.assembleCalls == 1)
+            client.close()
+        }
+    }
+
+    @TestCase
+    func invalidLocationAndOneShotReplayNeverReachTheNextHop(): Unit {
+        for (field in ["Location: http://h:/p", "Location: //[::1]:/p", "Location: /a\r\nLocation: /b",
+            "Location: http://name@example.test/", "Location: /p#fragment", "Location: file:///tmp"]) {
+            let f = ConnFixture("HTTP/1.1 302 Move\r\n${field}\r\nContent-Length: 0\r\n\r\n")
+            let assembly = ConnQueuedAssembly([f.duplex()])
+            let client = HttpClient(HttpRoute(assembly))
+            let err = @AssertThrows[HttpRedirectException](client.requestFollowingRedirects("http://example.test/",
+                Http1ClientRequest(HttpMethod("GET"))))
+            @Expect(match (err.code) { case InvalidLocation => true; case _ => false })
+            @Expect(assembly.assembleCalls == 1 && f.terminal.abortCalls == 1)
+            @Expect(f.writer.text(), "GET / HTTP/1.1\r\nHost: example.test\r\n\r\n")
+        }
+        for (status in [307, 308]) {
+            let f = ConnFixture("HTTP/1.1 ${status} Move\r\nLocation: /p\r\nContent-Length: 0\r\n\r\n")
+            let assembly = ConnQueuedAssembly([f.duplex()])
+            let client = HttpClient(HttpRoute(assembly))
+            let e = @AssertThrows[HttpRedirectException](client.requestFollowingRedirects("http://example.test/",
+                Http1ClientRequest(HttpMethod("PUT"), body: Some(Http1MessageBody.bytes(ByteView([42]))))))
+            @Expect(match (e.code) { case BodyNotReplayable => true; case _ => false })
+            @Expect(f.terminal.abortCalls, 1)
+            @Expect(assembly.assembleCalls, 1)
+            @Expect(f.writer.text(), "PUT / HTTP/1.1\r\nHost: example.test\r\nContent-Length: 1\r\n\r\n*")
+        }
+    }
+
+    @TestCase
+    func drainFailureWinsOverFailedAbortAndReleaseFailureStopsFollowing(): Unit {
+        let cleanup = IOException(IOErrorKind.Other, 0, nativeStatus: 73)
+        for (short in [true, false]) {
+            let f = ConnFixture("HTTP/1.1 302 Move\r\nConnection: close\r\nLocation: /new\r\nContent-Length: 1\r\n\r\n" +
+                (if (short) { "" } else { "x" }))
+            let term = ConnRecordingTerminal(failure: Some(cleanup))
+            let assembly = ConnQueuedAssembly([HttpDuplex(f.reader, f.writer, term)])
+            let client = HttpClient(HttpRoute(assembly))
+            let e = @AssertThrows[IOException](client.requestFollowingRedirects("http://example.test/",
+                Http1ClientRequest(HttpMethod("GET"))))
+            if (short) { @Expect(e.kind == IOErrorKind.UnexpectedEof && term.abortCalls == 1) }
+            else { @Expect(refEq(e, cleanup) && term.closeCalls == 1) }
+            @Expect(assembly.assembleCalls, 1)
+            @Expect(!f.writer.text().contains("GET /new"))
+        }
     }
 }

@@ -1,0 +1,3 @@
+34a076685eba9b1d21d41ed882381791bbed94af48d69ee12773a82ff90f8abc  core/src/http/client_security_epochs.cj
+f94280229cb78e26e5fe066cdb55ce5a6fdb7d8e9600cc2daa7c89101df8a1c5  core/src/http/http2_client.cj
+fb25b36e9c333775e3f7545a7dc6af2c9c7dbd022d33963b9ba94090e972df0e  core/src/http/http2_pool_configuration_test.cj

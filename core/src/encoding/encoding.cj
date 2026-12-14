@@ -1,5 +1,6 @@
 package oros.encoding
 
+import oros.text.{asciiHexValue, asciiUpper}
 import oros.bytes.{ByteView, ByteBuffer}
 import std.collection.ArrayList
 
@@ -24,13 +25,6 @@ func hexDigit(value: Byte): Byte {
     value - 10 + 0x61
 }
 
-func hexValue(byte: Byte): Int64 {
-    if (byte >= 0x30 && byte <= 0x39) { return Int64(byte - 0x30) }
-    if (byte >= 0x61 && byte <= 0x66) { return Int64(byte - 0x61) + 10 }
-    if (byte >= 0x41 && byte <= 0x46) { return Int64(byte - 0x41) + 10 }
-    -1
-}
-
 /* Lowercase hex, two digits per byte. */
 public func hexEncode(source: ByteView): String {
     let out = Array<Byte>(source.size * 2, repeat: 0)
@@ -48,9 +42,9 @@ public func hexDecode(text: String): Array<Byte> {
     let out = Array<Byte>(text.size / 2, repeat: 0)
     var index: Int64 = 0
     while (index < text.size) {
-        let high = hexValue(text[index])
+        let high = asciiHexValue(text[index]) ?? -1
         if (high < 0) { throw EncodingError("invalid hex digit", index) }
-        let low = hexValue(text[index + 1])
+        let low = asciiHexValue(text[index + 1]) ?? -1
         if (low < 0) { throw EncodingError("invalid hex digit", index + 1) }
         out[index / 2] = UInt8((high << 4) | low)
         index += 2
@@ -78,6 +72,28 @@ func alphabetValue(byte: Byte): Int64 {
     if (byte == 0x2B) { return 62 }
     if (byte == 0x2F) { return 63 }
     -1
+}
+
+// The last significant sextet has four unused bits for two pads and two for one.
+func canonicalTail(sextet: Byte, padding: Int64): Bool {
+    (sextet & (if (padding == 2) { 0x0Fu8 } else { 0x03u8 })) == 0
+}
+
+/// Strict RFC 4648 standard alphabet and required padding. Empty input is valid.
+/// Scans the original string in place; no decoded array or error object is built.
+public func isCanonicalBase64(text: String): Bool {
+    if (text.isEmpty()) { return true }
+    if (text.size % 4 != 0) { return false }
+    var end = text.size
+    if (text[end - 1] == b'=') {
+        end--
+        if (text[end - 1] == b'=') { end-- }
+    }
+    for (i in 0..(end - 1)) {
+        if (alphabetValue(text[i]) < 0) { return false }
+    }
+    let last = alphabetValue(text[end - 1])
+    last >= 0 && (end == text.size || canonicalTail(UInt8(last), text.size - end))
 }
 
 /* Pads with `=` to a multiple of four, as RFC 4648 requires. */
@@ -131,10 +147,10 @@ public func base64Decode(text: String): Array<Byte> {
         if ((cIsPad || dIsPad) && !last) {
             throw EncodingError("padding before the end", if (cIsPad) { index + 2 } else { index + 3 })
         }
-        if (cIsPad && (b & 0x0F) != 0) { throw EncodingError("non-canonical trailing bits", index + 1) }
+        if (cIsPad && !canonicalTail(b, 2)) { throw EncodingError("non-canonical trailing bits", index + 1) }
         let c = if (cIsPad) { 0u8 } else { readBase64(text, index + 2) }
         let d = if (dIsPad) { 0u8 } else { readBase64(text, index + 3) }
-        if (dIsPad && (c & 0x03) != 0) { throw EncodingError("non-canonical trailing bits", index + 2) }
+        if (dIsPad && !canonicalTail(c, 1)) { throw EncodingError("non-canonical trailing bits", index + 2) }
         out.add((a << 2) | ((b >> 4) & 0x03))
         if (!cIsPad) { out.add(((b & 0x0F) << 4) | ((c >> 2) & 0x0F)) }
         if (!dIsPad) { out.add(((c & 0x03) << 6) | d) }
@@ -170,16 +186,11 @@ public func percentEncode(source: ByteView): String {
             out.add(byte)
         } else {
             out.add(0x25)
-            out.add(uppercase(hexDigit(byte >> 4)))
-            out.add(uppercase(hexDigit(byte & 0x0F)))
+            out.add(asciiUpper(hexDigit(byte >> 4)))
+            out.add(asciiUpper(hexDigit(byte & 0x0F)))
         }
     }
     String.fromUtf8(out.toArray())
-}
-
-func uppercase(digit: Byte): Byte {
-    if (digit >= 0x61 && digit <= 0x7A) { return digit - 0x20 }
-    digit
 }
 
 /* Accepts `%XX` in either case; a bare or truncated `%` is an error. */
@@ -194,9 +205,9 @@ public func percentDecode(text: String): Array<Byte> {
             continue
         }
         if (index + 2 >= text.size) { throw EncodingError("truncated percent escape", index) }
-        let high = hexValue(text[index + 1])
+        let high = asciiHexValue(text[index + 1]) ?? -1
         if (high < 0) { throw EncodingError("invalid percent escape", index + 1) }
-        let low = hexValue(text[index + 2])
+        let low = asciiHexValue(text[index + 2]) ?? -1
         if (low < 0) { throw EncodingError("invalid percent escape", index + 2) }
         out.add(UInt8((high << 4) | low))
         index += 3
@@ -218,8 +229,8 @@ public func formEncode(source: ByteView): String {
             out.add(byte)
         } else {
             out.add(0x25)
-            out.add(uppercase(hexDigit(byte >> 4)))
-            out.add(uppercase(hexDigit(byte & 0x0F)))
+            out.add(asciiUpper(hexDigit(byte >> 4)))
+            out.add(asciiUpper(hexDigit(byte & 0x0F)))
         }
     }
     String.fromUtf8(out.toArray())

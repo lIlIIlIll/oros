@@ -31,9 +31,10 @@ cd "$root"
 # pages. Keep the companion contracts separate from that fourteen-page count.
 proposals=(docs/oros/{design,packages,platform,foundations,native-io,provider}.md
     docs/oros-io/{,async/}{design,interfaces,behavior,rationale}.md)
-companions=(docs/oros/{fs,process,provider-resource-kinds,wirestack-migration,wirestack-interfaces,wirestack-intake}.md)
-specification=("${proposals[@]}" "${companions[@]}" LICENSE THIRD_PARTY_NOTICES.md)
-
+companions=(docs/oros/{fs,process,provider-resource-kinds,wirestack-migration,wirestack-interfaces,wirestack-intake,wirestack-matrix,wirestack-network,wirestack-http1,wirestack-http2,wirestack-tls,wirestack-tls-native,wirestack-content}.md)
+specification=("${proposals[@]}" "${companions[@]}" docs/oros/wirestack-{sources,gates,assertions}.tsv LICENSE THIRD_PARTY_NOTICES.md third_party/rfc7541/LICENSE)
+psl_inputs=(third_party/public_suffix/{LICENSE.MPL-2.0,source.json,generate.py,public_suffix_list.dat})
+psl_source=("${psl_inputs[@]}" core/src/http/public_suffix_data.cj)
 declared_sources=$(python3 -B release_inputs.py snapshot packaging)
 mapfile -t files <<< "$declared_sources"
 sha256sum "${files[@]}" > "$work/sources.sha256"
@@ -83,7 +84,7 @@ run_build() (
 )
 # Check definitions and dependencies. The file lane's original control ABI
 # predates `ol_test_`; these symbols change execution, not just diagnostics.
-probe_symbols='[[:space:]](ol_(test_|resolver_test_|probe_|p1_|m23_|m25_|qualification_|(engine_take|request_new)_uninstrumented|engine_(gate_(arm|wait|release)|hold_wake|break_notify|fail_command_wake|pending_done)$|trace_(set|level)$|request_(synthesise|gate_(arm|wait|release)|inject_failure)$|file_fail_next_request$)|oros_matrix_)'
+probe_symbols='[[:space:]](ol_(test_|resolver_test_|probe_|p1_|m23_|m25_|qualification_|(engine_take|request_new|net_submit)_uninstrumented|engine_(gate_(arm|wait|release)|hold_wake|break_notify|fail_command_wake|pending_done)$|trace_(set|level)$|request_(synthesise|gate_(arm|wait|release)|inject_failure)$|file_fail_next_request$)|oros_matrix_)'
 json_native_symbols='[[:space:]](ol_(json|yyjson|compact|schema|vendor)_|(unsafe_)?yyjson_)'
 inspect_binary() {
     readelf -d "$1" > "$2.dynamic"
@@ -207,7 +208,10 @@ combined_build="$work/source/combined-build"
 combined_delivery="$work/source/combined-delivery"
 mkdir -p "$combined_build" "$combined_delivery/oros"
 cp -- LICENSE THIRD_PARTY_NOTICES.md "$combined_delivery/"
-cp --parents -- third_party/yjson/{LICENSE,THIRD_PARTY_NOTICES.md} "$combined_delivery/"
+cp --parents -- third_party/rfc7541/LICENSE third_party/yjson/{LICENSE,THIRD_PARTY_NOTICES.md} "$combined_delivery/"
+mkdir "$combined_delivery/mpl-source"
+cp --parents -- "${psl_source[@]}" "$combined_delivery/mpl-source/"
+(cd "$combined_delivery/mpl-source" && python3 third_party/public_suffix/generate.py --check)
 mapfile -d '' -t combined_sources < <(find core/src -type f -name '*.cj' ! -path 'core/src/testing/*' -print0)
 cp --parents -- "${combined_sources[@]}" "$combined_build"
 {
@@ -502,6 +506,7 @@ OROS_NATIVE_DIR="$work/native" run_build resolver resolver-target > "$work/resol
 resolver="$work/resolver-target/release/bin/main"
 inspect_binary "$resolver" "$work/resolver"
 grep -Eq '[[:space:]][Tt] ol_resolver_submit$' "$work/resolver.symbols"
+grep -Eq '[[:space:]][Tt] ol_resolver_prepare_query$' "$work/resolver.symbols"
 if grep -Eq '[[:space:]][Tt] ol_(proc|net)_' "$work/resolver.symbols"; then
     printf 'Resolver-only consumer linked an unselected process or network acquisition member\n' >&2
     exit 1
@@ -509,6 +514,7 @@ fi
 timeout -k 2s 15s "$resolver" > "$work/resolver.log" 2>&1
 grep -Fx '[resolver] single-slot=Busy(0) host-256=LimitExceeded(0) original=81 successor=84' "$work/resolver.log"
 grep -Fx '[resolver] clock-cleanup primary=original secondary=lookup-preserved scope=retired successor=83' "$work/resolver.log"
+grep -Fx '[resolver] detailed family=ipv4 endpoint=127.0.0.1:8080 expiration=absent' "$work/resolver.log"
 grep -Fx 'PASS resolver' "$work/resolver.log"
 mkdir "$work/without-resolver"
 cp "$archive" "$work/without-resolver/liboros_linux_native.a"
@@ -518,7 +524,7 @@ if OROS_NATIVE_DIR="$work/without-resolver" run_build resolver resolver-symbol-n
     printf 'System resolver linked without its native member\n' >&2
     exit 1
 fi
-grep -Eiq '(undefined (reference to|symbol:)|unresolved external symbol).*ol_resolver_(new|submit|prepare)' \
+grep -Eiq '(undefined (reference to|symbol:)|unresolved external symbol).*ol_resolver_prepare_query' \
     "$work/resolver-symbol-negative.log"
 printf 'PASS resolver-symbol-negative\n'
 
@@ -603,10 +609,12 @@ cd "$work"
 # the artifact digest (it did once, when `fs` and `url` were added).
 artifacts=(oros-specification.tar native/liboros_linux_native.a native/LICENSE source/combined-delivery/LICENSE
     source/combined-delivery/THIRD_PARTY_NOTICES.md)
-artifacts+=(source/combined-delivery/third_party/yjson/{LICENSE,THIRD_PARTY_NOTICES.md})
+artifacts+=(source/combined-delivery/third_party/rfc7541/LICENSE
+    source/combined-delivery/third_party/yjson/{LICENSE,THIRD_PARTY_NOTICES.md})
 declared_json_artifacts=$(python3 -B inputs/release_inputs.py json-artifacts)
 mapfile -t json_artifacts <<< "$declared_json_artifacts"
 artifacts+=("${json_artifacts[@]}")
+for source in "${psl_source[@]}"; do artifacts+=("source/combined-delivery/mpl-source/$source"); done
 for example in "${examples[@]}"; do
     artifacts+=("${example//_/-}-target/release/bin/main")
 done

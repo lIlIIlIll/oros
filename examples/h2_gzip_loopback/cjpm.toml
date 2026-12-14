@@ -1,0 +1,14 @@
+[package]
+  cjc-version = "1.3.0"
+  name = "oros_h2_gzip_loopback"
+  description = "Independent h2c consumer of the optional gzip adapter over the selected Linux provider"
+  version = "1.0.0"
+  output-type = "executable"
+  link-option = "-lpthread"
+
+[dependencies]
+  oros = { path = "../../core" }
+  oros_linux = { path = "../../linux" }
+
+[ffi.c]
+  oros_linux_native = { path = "${OROS_NATIVE_DIR}" }

@@ -15,6 +15,8 @@
 #define _GNU_SOURCE
 
 #include "ol_native.h"
+#include "ol_confined_open.h"
+#include "ol_directory_private.h"
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -94,6 +96,7 @@ struct ol_request {
     struct ol_request *q_next;
 
     int op;
+    int protected_close;
     int64_t arg;
     int64_t size;
     int64_t key;
@@ -132,9 +135,18 @@ struct ol_request {
 #endif
 };
 
+struct ol_rooted_request {
+    struct ol_request request;
+    struct ol_file *root;
+    int root_fd;
+};
+
+enum ol_file_mode { OL_FILE_REGULAR, OL_FILE_DIRECTORY, OL_FILE_SNAPSHOT };
+
 struct ol_file {
     pthread_mutex_t mu;
     int fd;
+    enum ol_file_mode mode;
     int64_t pos;
     int closed;  /* the close command completed */
     int closing; /* dispose called; no new request may bind */
@@ -142,6 +154,17 @@ struct ol_file {
 #ifdef OL_TEST_PROBES
     int fail_request; /* test instrumentation: refuse this many new requests */
 #endif
+};
+
+struct ol_snapshot_file {
+    struct ol_file file;
+    int64_t length;
+};
+
+struct ol_directory_file {
+    struct ol_file file;
+    struct ol_request *deferred_close;
+    int leases;
 };
 
 struct ol_file_exit {
@@ -160,7 +183,10 @@ struct ol_engine {
     int nworkers;
     int quota;
     int ctrl_quota;
+    int protected_close_quota;
+    int protected_close_outstanding;
 
+    int deferred_closes;
     /* Business queue: data requests, bounded by the shared byte/credit quota. */
     struct ol_request *cmd_head;
     struct ol_request *cmd_tail;
@@ -273,8 +299,10 @@ static int ol_engine_gate_locked(struct ol_engine *e, int point);
 #endif
 static void ol_account_admit(struct ol_engine *e, struct ol_request *r, int control);
 static void ol_account_retire_buffer(struct ol_engine *e, struct ol_request *r);
-static void ol_account_retire_block(struct ol_engine *e);
+static void ol_account_retire_block(struct ol_engine *e, int64_t bytes);
 static int ol_req_is_control(const struct ol_request *r);
+static void ol_link_control_locked(struct ol_engine *e, struct ol_request *r);
+static int ol_op_is_data(int op);
 
 static void ol_deadline(struct timespec *ts, int ms)
 {
@@ -378,7 +406,7 @@ static int ol_random_token(uint8_t out[OL_TOKEN_BYTES])
  */
 static int ol_req_stop_wins_after_claim(const struct ol_request *r)
 {
-    return r->op >= OL_OP_READ_SEQ && r->op <= OL_OP_WRITE_AT;
+    return ol_op_is_data(r->op) || r->op == OL_OP_OPEN_BENEATH;
 }
 
 /* Latches the first stop intent that can still win. Returns 1 when it won. */
@@ -436,11 +464,8 @@ static int ol_req_claim(struct ol_request *r)
  * an injected failure (first cause for an already committed request) wins over
  * success. The transferred count is not part of this decision.
  */
-static int ol_req_decide(struct ol_request *r, int candidate)
+static int ol_req_decide_locked(struct ol_request *r, int candidate)
 {
-    int out;
-
-    pthread_mutex_lock(&r->mu);
     if (!r->decided) {
         int status;
 
@@ -456,7 +481,13 @@ static int ol_req_decide(struct ol_request *r, int candidate)
         r->status = status;
         r->decided = 1;
     }
-    out = r->status;
+    return r->status;
+}
+
+static int ol_req_decide(struct ol_request *r, int candidate)
+{
+    pthread_mutex_lock(&r->mu);
+    int out = ol_req_decide_locked(r, candidate);
     pthread_mutex_unlock(&r->mu);
     return out;
 }
@@ -502,6 +533,48 @@ static void ol_file_unref(struct ol_file *f)
     ol_file_destroy_locked(f);
 }
 
+static struct ol_file *ol_file_new(int fd, int64_t position, enum ol_file_mode mode, size_t bytes)
+{
+    struct ol_file *f = calloc(1, bytes);
+    if (f != NULL) {
+        int cause = pthread_mutex_init(&f->mu, NULL);
+        if (cause != 0) {
+            free(f);
+            errno = cause;
+            return NULL;
+        }
+        f->fd = fd;
+        f->mode = mode;
+        f->pos = position;
+        f->refs = 1;
+    }
+    return f;
+}
+
+void *ol_file_prepare_rooted(void)
+{
+    return ol_file_new(-1, 0, OL_FILE_SNAPSHOT, sizeof(struct ol_snapshot_file));
+}
+
+void *ol_directory_open_status(const char *path, int32_t *error)
+{
+    if (path == NULL) {
+        if (error != NULL) { *error = EINVAL; }
+        errno = EINVAL;
+        return NULL;
+    }
+    int fd;
+    do {
+        fd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+    } while (fd < 0 && errno == EINTR);
+    struct ol_file *f = fd < 0 ? NULL : ol_file_new(fd, 0, OL_FILE_DIRECTORY, sizeof(struct ol_directory_file));
+    int cause = f == NULL ? errno : 0;
+    if (f == NULL && fd >= 0) { close(fd); }
+    if (error != NULL) { *error = cause; }
+    if (cause != 0) { errno = cause; }
+    return f;
+}
+
 void *ol_file_open_status(const char *path, int64_t initial_position, int32_t *error)
 {
     struct ol_file *f;
@@ -524,20 +597,11 @@ void *ol_file_open_status(const char *path, int64_t initial_position, int32_t *e
         cause = errno;
         goto close_fd;
     }
-    f = calloc(1, sizeof(*f));
+    f = ol_file_new(fd, (int64_t)pos, OL_FILE_REGULAR, sizeof(*f));
     if (f == NULL) {
         cause = errno;
         goto close_fd;
     }
-    cause = pthread_mutex_init(&f->mu, NULL);
-    if (cause != 0) {
-        free(f);
-        goto close_fd;
-    }
-    f->fd = fd;
-    /* The real cursor at open time is the initial shared logical cursor. */
-    f->pos = (int64_t)pos;
-    f->refs = 1;
     if (error != NULL) { *error = 0; }
     ol_trace(2, "file open fd=%d pos=%lld", fd, (long long)f->pos);
     return f;
@@ -561,6 +625,74 @@ void ol_file_dispose(void *file)
     f->closing = 1;
     pthread_mutex_unlock(&f->mu);
     ol_file_unref(f);
+}
+
+int ol_directory_lease(void *directory, int *borrowed)
+{
+    struct ol_file *f = directory;
+    if (f == NULL || f->mode != OL_FILE_DIRECTORY) { return EINVAL; }
+    struct ol_directory_file *root = directory;
+    pthread_mutex_lock(&f->mu);
+    int result = 0;
+    if (f->closing || f->closed) {
+        result = OL_STOP_CLOSED;
+    } else if (f->refs == INT_MAX) {
+        result = EAGAIN;
+    } else {
+        f->refs++;
+        root->leases++;
+        if (borrowed != NULL) { *borrowed = f->fd; }
+    }
+    pthread_mutex_unlock(&f->mu);
+    return result;
+}
+
+/* The caller already holds an actual lease, so close cannot write fd. */
+int ol_directory_leased_fd(const void *directory)
+{
+    return ((const struct ol_file *)directory)->fd;
+}
+
+void ol_directory_unlease(void *directory)
+{
+    struct ol_directory_file *root = directory;
+    pthread_mutex_lock(&root->file.mu);
+    root->leases--;
+    struct ol_request *close_node = NULL;
+    if (root->leases == 0) {
+        close_node = root->deferred_close;
+        root->deferred_close = NULL;
+    }
+    pthread_mutex_unlock(&root->file.mu);
+    if (close_node != NULL) {
+        struct ol_engine *e = close_node->engine;
+        pthread_mutex_lock(&e->mu);
+        e->deferred_closes--;
+        ol_link_control_locked(e, close_node);
+        if (e->stopping) { pthread_cond_broadcast(&e->cv_work); }
+        pthread_mutex_unlock(&e->mu);
+    }
+    ol_file_unref(&root->file);
+}
+
+int ol_request_rooted_attach(void *request, void *directory)
+{
+    struct ol_rooted_request *opening = request;
+    if (opening == NULL || opening->request.op != OL_OP_OPEN_BENEATH ||
+        opening->root != NULL || opening->request.submitted) { return EINVAL; }
+    int result = ol_directory_lease(directory, &opening->root_fd);
+    if (result == 0) { opening->root = directory; }
+    return result;
+}
+
+void ol_request_rooted_detach(void *request)
+{
+    struct ol_request *r = request;
+    if (r == NULL || r->op != OL_OP_OPEN_BENEATH) { return; }
+    struct ol_rooted_request *opening = request;
+    struct ol_file *root = opening->root;
+    opening->root = NULL;
+    if (root != NULL) { ol_directory_unlease(root); }
 }
 
 /* ------------------------------------------------------------------------- */
@@ -618,11 +750,23 @@ int32_t ol_p1_preparation_destroyed(int64_t key)
 }
 #endif
 
+static size_t ol_request_storage_bytes(int op)
+{
+    return op == OL_OP_OPEN_BENEATH ? sizeof(struct ol_rooted_request) : sizeof(struct ol_request);
+}
+
+int64_t ol_rooted_request_block_bytes(void)
+{
+    return (int64_t)ol_request_storage_bytes(OL_OP_OPEN_BENEATH);
+}
+
 static void ol_request_destroy(struct ol_request *r)
 {
     struct ol_file *f = r->file;
     struct ol_engine *e = r->account_engine;
     const int accounted = r->accounted_block;
+    const int64_t bytes = (int64_t)ol_request_storage_bytes(r->op);
+    ol_request_rooted_detach(r);
 #ifdef OL_TEST_PROBES
     const int trace_preparation = !r->submitted && r->buf != NULL;
     const int64_t key = r->key;
@@ -649,7 +793,7 @@ static void ol_request_destroy(struct ol_request *r)
     }
 #endif
     if (accounted) {
-        ol_account_retire_block(e);
+        ol_account_retire_block(e, bytes);
     }
 }
 
@@ -658,26 +802,39 @@ static int ol_op_is_data(int op)
     return op >= OL_OP_READ_SEQ && op <= OL_OP_WRITE_AT;
 }
 
+static int ol_buffered_operation(int op)
+{
+    return ol_op_is_data(op) || op == OL_OP_OPEN_BENEATH;
+}
+
+static int ol_file_accepts_operation(const struct ol_file *f, int op)
+{
+    if (op == OL_OP_CLOSE) { return 1; }
+    if (f->mode == OL_FILE_DIRECTORY) { return 0; }
+    if (f->mode == OL_FILE_SNAPSHOT) { return op == OL_OP_OPEN_BENEATH || op == OL_OP_READ_SEQ; }
+    return op < OL_OP_OPEN_BENEATH;
+}
+
+static int ol_request_parameters_valid(const struct ol_file *f, int op, int64_t arg, int64_t size)
+{
+    if (f == NULL || op < OL_OP_READ_SEQ || op > OL_OP_OPEN_BENEATH || !ol_file_accepts_operation(f, op)) {
+        return 0;
+    }
+    if (op == OL_OP_OPEN_BENEATH) { return arg >= 0 && size > 1 && size <= OL_ROOTED_PATH_BYTES + 1; }
+    if (ol_op_is_data(op)) {
+        return size > 0 && size <= (int64_t)SSIZE_MAX &&
+            ((op != OL_OP_READ_AT && op != OL_OP_WRITE_AT) || arg >= 0);
+    }
+    return size == 0;
+}
+
 void *ol_request_new(void *file, int op, int64_t arg, int64_t size, int64_t key)
 {
     struct ol_file *f = file;
     struct ol_request *r;
     int bound = 0;
 
-    if (f == NULL || op < OL_OP_READ_SEQ || op > OL_OP_CLOSE) {
-        errno = EINVAL;
-        return NULL;
-    }
-    if (ol_op_is_data(op)) {
-        if (size <= 0 || size > (int64_t)SSIZE_MAX) {
-            errno = EINVAL;
-            return NULL;
-        }
-    } else if (size != 0) {
-        errno = EINVAL;
-        return NULL;
-    }
-    if ((op == OL_OP_READ_AT || op == OL_OP_WRITE_AT) && arg < 0) {
+    if (!ol_request_parameters_valid(f, op, arg, size)) {
         errno = EINVAL;
         return NULL;
     }
@@ -699,7 +856,7 @@ void *ol_request_new(void *file, int op, int64_t arg, int64_t size, int64_t key)
     pthread_mutex_unlock(&f->mu);
 #endif
 
-    r = calloc(1, sizeof(*r));
+    r = calloc(1, ol_request_storage_bytes(op));
     if (r == NULL) {
         errno = ENOMEM;
         return NULL;
@@ -716,7 +873,7 @@ void *ol_request_new(void *file, int op, int64_t arg, int64_t size, int64_t key)
         return NULL;
     }
 
-    if (ol_op_is_data(op)) {
+    if (ol_buffered_operation(op)) {
         r->buf = malloc((size_t)size);
         if (r->buf == NULL) {
             OL_GATE_COND_DESTROY(r);
@@ -748,6 +905,15 @@ void *ol_request_new(void *file, int op, int64_t arg, int64_t size, int64_t key)
     r->size = size;
     r->key = key;
     return r;
+}
+
+int ol_request_close_key(void *request, int64_t key)
+{
+    struct ol_request *r = request;
+    if (r == NULL || r->op != OL_OP_CLOSE || r->key != 0 || r->submitted || key <= 0) { return EINVAL; }
+    r->key = key;
+    r->protected_close = 1;
+    return 0;
 }
 
 uint8_t *ol_request_buffer(void *request)
@@ -986,18 +1152,22 @@ static void ol_count_syscall(struct ol_engine *e)
     pthread_mutex_unlock(&e->mu);
 }
 
+#include "ol_file_worker.h"
+
 static int64_t ol_io_once(struct ol_engine *e, struct ol_request *r, int fd, int64_t off, int is_write, int *err)
 {
+    size_t amount = ol_cursor_request_bytes(r, off);
+    if (amount == 0) { return 0; }
     do {
         ol_trace(3, "syscall key=%lld op=%s offset=%lld bytes=%lld", (long long)r->key,
-                 is_write ? "pwrite" : "pread", (long long)off, (long long)r->size);
+                 is_write ? "pwrite" : "pread", (long long)off, (long long)amount);
         ol_count_syscall(e);
-        ssize_t n = is_write ? pwrite(fd, r->buf, (size_t)r->size, (off_t)off)
-                             : pread(fd, r->buf, (size_t)r->size, (off_t)off);
+        ssize_t n = is_write ? pwrite(fd, r->buf, amount, (off_t)off) : pread(fd, r->buf, amount, (off_t)off);
 
         if (n >= 0) {
-            if (n == 0 && is_write && r->size > 0) {
-                *err = EIO;
+            if (n == 0) {
+                if (is_write) { *err = EIO; }
+                else if (r->file->mode == OL_FILE_SNAPSHOT) { *err = OL_STATUS_ROOTED_EOF; }
             }
             return (int64_t)n;
         }
@@ -1021,33 +1191,30 @@ static int64_t ol_file_length_locked(struct ol_file *f, int *err)
     return (int64_t)st.st_size;
 }
 
-static void ol_execute(struct ol_engine *e, struct ol_request *r)
+/* Linux consumes an owned descriptor even when close reports an error. */
+static int ol_release_file_fd(int fd)
+{
+    if (fd < 0) { return 0; }
+    int failure = close(fd) < 0 ? errno : 0;
+    ol_trace(2, "bound file released fd=%d", fd);
+    return failure;
+}
+
+static void ol_execute_file(struct ol_engine *e, struct ol_request *r)
 {
     struct ol_file *f = r->file;
     int candidate = 0;
     int64_t count = 0;
     int64_t value = 0;
-
-#ifdef OL_TEST_PROBES
-    OL_GATE_WAIT(e, r, OL_GATE_BEFORE_CLAIM);
-#endif
-    if (!ol_req_claim(r)) {
-        /* A stop won before the commit point: no system call, no cursor move. */
-        pthread_mutex_lock(&e->mu);
-        e->stop_before_claim++;
-        pthread_mutex_unlock(&e->mu);
-        return;
-    }
-#ifdef OL_TEST_PROBES
-    OL_GATE_WAIT(e, r, OL_GATE_AFTER_CLAIM);
-#endif
+    int released_fd = -1;
+    const int directory_close = r->op == OL_OP_CLOSE && f->mode == OL_FILE_DIRECTORY;
 
     /*
-     * The descriptor and the shared logical cursor are touched only here, after
-     * the claim, and under the file lock so close cannot race a system call.
+     * Only an already claimed request reaches a syscall. The file lock keeps
+     * the descriptor and logical cursor stable until its progress is known.
      */
     pthread_mutex_lock(&f->mu);
-    if (f->closed && r->op != OL_OP_CLOSE) {
+    if (r->op != OL_OP_CLOSE && (f->closed || f->fd < 0)) {
         candidate = EBADF;
     } else {
         switch (r->op) {
@@ -1108,16 +1275,12 @@ static void ol_execute(struct ol_engine *e, struct ol_request *r)
             break;
         case OL_OP_CLOSE:
             f->closed = 1;
-            if (f->fd >= 0) {
-                int fd = f->fd;
-
-                f->fd = -1;
-                /* Linux releases the descriptor even when close reports an error. */
-                if (close(fd) < 0) {
-                    candidate = errno;
-                }
-                ol_trace(2, "bound file released fd=%d", fd);
-            }
+            released_fd = f->fd;
+            f->fd = -1;
+            /* Ordinary native closes can overlap. Keep their original
+             * serialization through the actual descriptor release. A
+             * directory's sealed admission instead excludes a second close. */
+            if (!directory_close) { candidate = ol_release_file_fd(released_fd); }
             break;
         default:
             candidate = EINVAL;
@@ -1125,6 +1288,7 @@ static void ol_execute(struct ol_engine *e, struct ol_request *r)
         }
     }
     pthread_mutex_unlock(&f->mu);
+    if (directory_close) { candidate = ol_release_file_fd(released_fd); }
 
     /* Real progress is recorded before the decision, so a failure keeps it. */
     ol_req_set_progress(r, count, value);
@@ -1134,9 +1298,37 @@ static void ol_execute(struct ol_engine *e, struct ol_request *r)
     ol_req_decide(r, candidate);
 }
 
+static void ol_execute(struct ol_engine *e, struct ol_request *r)
+{
+    OL_GATE_WAIT(e, r, OL_GATE_BEFORE_CLAIM);
+    if (!ol_req_claim(r)) {
+        pthread_mutex_lock(&e->mu);
+        e->stop_before_claim++;
+        pthread_mutex_unlock(&e->mu);
+        ol_request_rooted_detach(r);
+    } else {
+        OL_GATE_WAIT(e, r, OL_GATE_AFTER_CLAIM);
+        if (r->op == OL_OP_OPEN_BENEATH) { ol_execute_rooted(e, r); }
+        else { ol_execute_file(e, r); }
+    }
+}
+
 /* ------------------------------------------------------------------------- */
 /* Queues                                                                     */
 /* ------------------------------------------------------------------------- */
+
+static void ol_link_control_locked(struct ol_engine *e, struct ol_request *r)
+{
+    r->q_next = NULL;
+    if (e->ctrl_tail == NULL) {
+        e->ctrl_head = r;
+    } else {
+        e->ctrl_tail->q_next = r;
+    }
+    e->ctrl_tail = r;
+    e->ctrl_count++;
+    pthread_cond_signal(&e->cv_work);
+}
 
 static void ol_publish_done_locked(struct ol_engine *e, struct ol_request *r)
 {
@@ -1178,7 +1370,7 @@ static void *ol_worker_main(void *arg)
         struct ol_request *r;
 
         pthread_mutex_lock(&e->mu);
-        while (e->cmd_head == NULL && e->ctrl_head == NULL && !e->stopping) {
+        while (e->cmd_head == NULL && e->ctrl_head == NULL && (!e->stopping || e->deferred_closes != 0)) {
             pthread_cond_wait(&e->cv_work, &e->mu);
         }
         /*
@@ -1686,7 +1878,7 @@ static void *ol_reap_main(void *arg)
     return NULL;
 }
 
-void *ol_engine_new(int capacity)
+void *ol_engine_new_with_file_closes(int capacity, int protected_closes)
 {
     struct ol_engine *e;
     int lfd;
@@ -1701,6 +1893,10 @@ void *ol_engine_new(int capacity)
 #ifdef OL_TEST_PROBES
     int cv_gate_ok = 0;
 #endif
+    if (protected_closes < 0 || protected_closes > OL_QUOTA_PER_WORKER) {
+        errno = EINVAL;
+        return NULL;
+    }
 
     if (capacity < 1) {
         capacity = 1;
@@ -1721,6 +1917,7 @@ void *ol_engine_new(int capacity)
     e->nworkers = capacity;
     e->quota = capacity * OL_QUOTA_PER_WORKER;
     e->ctrl_quota = capacity * OL_CTRL_SLOTS;
+    e->protected_close_quota = protected_closes;
 
     if (pthread_mutex_init(&e->mu, NULL) != 0) {
         errno = ENOMEM;
@@ -1868,6 +2065,11 @@ fail:
         errno = saved;
         return NULL;
     }
+}
+
+void *ol_engine_new(int capacity)
+{
+    return ol_engine_new_with_file_closes(capacity, 0);
 }
 
 int ol_engine_port(void *engine)
@@ -2117,7 +2319,7 @@ static void ol_account_admit(struct ol_engine *e, struct ol_request *r, int cont
     if (e->buffer_bytes > e->buffer_bytes_peak) {
         e->buffer_bytes_peak = e->buffer_bytes;
     }
-    e->request_bytes += (int64_t)sizeof(*r);
+    e->request_bytes += (int64_t)ol_request_storage_bytes(r->op);
     if (e->request_bytes > e->request_bytes_peak) {
         e->request_bytes_peak = e->request_bytes;
     }
@@ -2170,12 +2372,37 @@ static void ol_account_retire_buffer(struct ol_engine *e, struct ol_request *r)
 }
 
 /* Retires the arbitration-block bytes when the request object is destroyed. */
-static void ol_account_retire_block(struct ol_engine *e)
+static void ol_account_retire_block(struct ol_engine *e, int64_t bytes)
 {
     pthread_mutex_lock(&e->mu);
-    e->request_bytes -= (int64_t)sizeof(struct ol_request);
+    e->request_bytes -= bytes;
     if (e->stopping) { pthread_cond_signal(&e->cv_exit); }
     pthread_mutex_unlock(&e->mu);
+}
+
+/* The directory lock is held for a root Close; e->mu is held in every case.
+ * Deferred work keeps its original protected credit and is not runnable yet. */
+static int ol_submit_control_locked(struct ol_engine *e, struct ol_request *r, int directory_close)
+{
+    if (r->protected_close) {
+        if (e->protected_close_outstanding == e->protected_close_quota) { return EAGAIN; }
+        e->protected_close_outstanding++;
+    } else if (e->ctrl_outstanding - e->protected_close_outstanding >= e->ctrl_quota) {
+        return EAGAIN;
+    }
+    struct ol_directory_file *directory = directory_close ? (struct ol_directory_file *)r->file : NULL;
+    if (directory != NULL) { directory->file.closing = 1; }
+    if (directory != NULL && directory->leases != 0) {
+        directory->deferred_close = r;
+        e->deferred_closes++;
+    } else {
+        ol_link_control_locked(e, r);
+    }
+    e->ctrl_outstanding++;
+    e->submitted++;
+    ol_account_admit(e, r, 1);
+    ol_trace(3, "submit key=%lld op=%d control=1", (long long)r->key, r->op);
+    return 0;
 }
 
 int ol_request_submit(void *engine, void *request)
@@ -2188,6 +2415,8 @@ int ol_request_submit(void *engine, void *request)
     if (e == NULL || r == NULL) {
         return EINVAL;
     }
+    struct ol_file *file = r->file;
+    int directory_close = r->op == OL_OP_CLOSE && file->mode == OL_FILE_DIRECTORY;
     control = ol_req_is_control(r);
 
     pthread_mutex_lock(&r->mu);
@@ -2199,43 +2428,31 @@ int ol_request_submit(void *engine, void *request)
         pthread_mutex_unlock(&r->mu);
         return ECANCELED; /* settled before submission, e.g. admission failure */
     }
+    if (r->op == OL_OP_OPEN_BENEATH && ((struct ol_rooted_request *)r)->root == NULL) {
+        pthread_mutex_unlock(&r->mu);
+        return EINVAL;
+    }
     r->engine = e;
     r->submitted = 1;
     pthread_mutex_unlock(&r->mu);
 
-    pthread_mutex_lock(&r->file->mu);
-    if (r->file->closing || r->file->closed) {
-        pthread_mutex_unlock(&r->file->mu);
+    pthread_mutex_lock(&file->mu);
+    if (file->closing || file->closed) {
+        pthread_mutex_unlock(&file->mu);
         pthread_mutex_lock(&r->mu);
         r->engine = NULL;
         r->submitted = 0;
         pthread_mutex_unlock(&r->mu);
         return EINVAL;
     }
-    pthread_mutex_unlock(&r->file->mu);
+    if (!directory_close) { pthread_mutex_unlock(&file->mu); }
 
     pthread_mutex_lock(&e->mu);
     if (e->stopping) {
         rc = OL_STOP_CLOSED;
     } else if (control) {
         /* Host retirement still uses these slots after a hard wake error. */
-        if (e->ctrl_outstanding >= e->ctrl_quota) {
-            rc = EAGAIN;
-        } else {
-            r->q_next = NULL;
-            if (e->ctrl_tail == NULL) {
-                e->ctrl_head = r;
-            } else {
-                e->ctrl_tail->q_next = r;
-            }
-            e->ctrl_tail = r;
-            e->ctrl_count++;
-            e->ctrl_outstanding++;
-            e->submitted++;
-            ol_account_admit(e, r, control);
-            ol_trace(3, "submit key=%lld op=%d control=1", (long long)r->key, r->op);
-            pthread_cond_signal(&e->cv_work);
-        }
+        rc = ol_submit_control_locked(e, r, directory_close);
     } else if (e->fatal) {
         /* Do not wait for the managed dispatcher to consume notification EOF. */
         rc = OL_STOP_CLOSED;
@@ -2268,6 +2485,7 @@ int ol_request_submit(void *engine, void *request)
             pthread_cond_broadcast(&e->cv_work);
         }
     }
+    if (directory_close) { pthread_mutex_unlock(&file->mu); }
     pthread_mutex_unlock(&e->mu);
 
     if (rc != 0) {
@@ -2362,6 +2580,7 @@ void ol_request_ack(void *engine, void *request)
         if (control) {
             if (e->ctrl_outstanding > 0) {
                 e->ctrl_outstanding--;
+                e->protected_close_outstanding -= r->protected_close;
             }
         } else if (e->outstanding > 0) {
             e->outstanding--;

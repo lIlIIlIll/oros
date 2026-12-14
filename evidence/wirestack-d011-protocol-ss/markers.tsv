@@ -1,0 +1,382 @@
+adaptive-pool.txt	PASS adaptive http/1.1->h2 physical-slots=1 close-notify=both upload=abc/def
+adaptive-pool.txt	PASS adaptive h2->http/1.1 physical-slots=1 close-notify=both upload=abc/def
+adaptive-resolver-generation.txt	PASS exercise adaptive resolver generation: four TLS peers, CONNECT and SNI stable, both unaffected legs reused
+adaptive-retry.txt	PASS exercise_adaptive_retry TLSv1_2 h2: exact authentication, body open and dial counts
+adaptive-retry.txt	PASS exercise_adaptive_retry TLSv1_2 http/1.1: exact authentication, body open and dial counts
+adaptive-retry.txt	PASS exercise_adaptive_retry TLSv1_2 absent: exact authentication, body open and dial counts
+adaptive-retry.txt	PASS exercise_adaptive_retry TLSv1_2 from-h1: exact authentication, body open and dial counts
+adaptive-retry.txt	PASS exercise_adaptive_retry TLSv1_2 reject: exact authentication, body open and dial counts
+adaptive-retry.txt	PASS exercise_adaptive_retry TLSv1_2 disabled: exact authentication, body open and dial counts
+adaptive-retry.txt	PASS exercise_adaptive_retry TLSv1_2 one-shot: exact authentication, body open and dial counts
+adaptive-retry.txt	PASS exercise_adaptive_retry TLSv1_2 head-timeout: exact authentication, body open and dial counts
+adaptive-retry.txt	PASS exercise_adaptive_retry TLSv1_2 idle-h1: same TCP, exact method, path, query and upload
+adaptive-retry.txt	PASS exercise_adaptive_retry TLSv1_3 h2: exact authentication, body open and dial counts
+adaptive-retry.txt	PASS exercise_adaptive_retry TLSv1_3 http/1.1: exact authentication, body open and dial counts
+adaptive-retry.txt	PASS exercise_adaptive_retry TLSv1_3 absent: exact authentication, body open and dial counts
+adaptive-retry.txt	PASS exercise_adaptive_retry TLSv1_3 from-h1: exact authentication, body open and dial counts
+adaptive-retry.txt	PASS exercise_adaptive_retry TLSv1_3 reject: exact authentication, body open and dial counts
+adaptive-retry.txt	PASS exercise_adaptive_retry TLSv1_3 disabled: exact authentication, body open and dial counts
+adaptive-retry.txt	PASS exercise_adaptive_retry TLSv1_3 one-shot: exact authentication, body open and dial counts
+adaptive-retry.txt	PASS exercise_adaptive_retry TLSv1_3 head-timeout: exact authentication, body open and dial counts
+adaptive-retry.txt	PASS exercise_adaptive_retry TLSv1_3 idle-h1: same TCP, exact method, path, query and upload
+connect.txt	PASS main connect: actual TCP authority, 103 then 204, ordered upgraded bytes, readable 407, two terminal sockets
+connect.txt	PASS pooled CONNECT: one charged tunnel survives both seals and client close, then refunds on real EOF
+connect.txt	PASS pooled CONNECT via proxy: one authority-form hop on each socket, policy credentials, readable 407
+dial-error.txt	PASS dial_error refused: Linux Other(0), ECONNREFUSED, TcpConnect/ConnectRefused and exact attempted peer; no endpoint classification for pre-stopped dial; same socket then listens and transfers bytes
+dns.txt	PASS DNS UDP/TCP dual
+dns.txt	PASS DNS UDP/TCP alias
+dns.txt	PASS DNS UDP/TCP types
+dns.txt	PASS DNS UDP/TCP wrong-tc
+dns.txt	PASS DNS UDP/TCP noise
+dns.txt	PASS DNS UDP/TCP malformed
+dns.txt	PASS DNS UDP/TCP oversized
+dns.txt	PASS DNS UDP/TCP repeat-tc
+dns.txt	PASS DNS UDP/TCP wrong-id
+dns.txt	PASS DNS UDP/TCP short-length
+dns.txt	PASS DNS UDP/TCP deadline-stage
+dns.txt	PASS DNS UDP/TCP deadline-total
+dns.txt	PASS DNS UDP/TCP tcp-body-total
+dns.txt	PASS DNS UDP/TCP tcp-stage-failover
+external-key.txt	PASS qualify routed_ec: TLS 1.2/1.3 same-leaf dispatch; correct echo, throwing service rejected, wrong SPKI refused
+external-key.txt	PASS qualify raw_rsa: static TLS 1.2 decrypted once; ECDHE-RSA TLS 1.2 and TLS 1.3 only signed
+external-key.txt	PASS qualify client_mtls: independent server requires the external client certificate in TLS 1.2 and 1.3
+external-key.txt	PASS qualify identity_preflight: duplicate schemes and mismatched/mutated SPKI refused before any signing callback
+forward-proxy.txt	PASS main real: split DNS (three proxy resolutions, one bypass), 10 exact requests and no credential leak
+gzip.txt	PASS http-gzip-members default=MemberLimit:10 exact=2:60:20 verified-eof=1
+gzip.txt	PASS http-gzip decoded=2 raw=2 bodyless=2 unsupported=3 corrupt=2 abandon=1
+gzip.txt	PASS independent-gzip-peer requests=17 negotiated=15 original-offer=1 plain=1
+h1-continue.txt	PASS verify_server continue: complete 100 before fixed and chunked uploads, same socket reused, final response without upload closes
+h1-continue.txt	PASS verify_client continue: exact approval upload, final rejection sends no body, soft wait preserves a split response
+h2-client-tls.txt	PASS h2-client-publication strict tls1.2->tls1.3 alpn=h2 bytes=262144 sibling=32
+h2-client-tls.txt	PASS h2-client-publication adaptive tls1.2->tls1.3 alpn=h2 bytes=262144 sibling=32
+h2-client-tls.txt	PASS h2-client-rapid tls=2..101 dns=2 preflights=101+1 closed-copy-count=102 online=0
+h2-client-tls.txt	PASS h2-client-security strict generations=4 revoked=Closed(0) rejects=2
+h2-close-fault.txt	PASS verify_pool late_eio: one successful native close then EIO, failed request did not dial, next request reused the slot
+h2-connect-tls.txt	PASS main TLSv1_2: authenticated RFC8441 setting, exact duplex tunnel, close_notify and EOF
+h2-connect-tls.txt	PASS main TLSv1_3: authenticated RFC8441 setting, exact duplex tunnel, close_notify and EOF
+h2-connect.txt	PASS main client_connect: normal and extended tunnels, independent half-close, sibling, 407 with trailers, TCP EOF
+h2-connect.txt	PASS main server_connect: explicit RFC8441 setting, exact ordinary and extended DATA, sibling, GOAWAY and TCP EOF
+h2-drain.txt	PASS main local_goaway: startup cancellation leaves TCP usable; one GOAWAY, admitted DATA and sibling RST, no new stream, TCP EOF
+h2-drain.txt	PASS main peer_goaway: retained bidirectional DATA at the boundary, excluded stream not replayed or reset on wire, TCP EOF
+h2-generation.txt	PASS h2 generation graceful: exact stream IDs, no replacement dial and real TCP terminal
+h2-generation.txt	PASS h2 generation security: exact stream IDs, no replacement dial and real TCP terminal
+h2-health.txt	PASS main health_ping: single PING and matching ACK before a successful exchange, one GOAWAY and TCP EOF
+h2-inbound-budget-tls.txt	PASS exercise listener: one TLS read, canonical authority across TLS 1.2/1.3, detached ownership and reuse
+h2-inbound-budget.txt	PASS exercise_shared_inbound: padded prefix kept its full charge, exact credit, same-wire reuse
+h2-late-upload.txt	PASS exercise_h2_late_upload data: known old prefix, actual reader stop, intact sibling and exact retry count
+h2-late-upload.txt	PASS exercise_h2_late_upload eof: known old prefix, actual reader stop, intact sibling and exact retry count
+h2-late-upload.txt	PASS exercise_h2_late_upload exhausted: known old prefix, actual reader stop, intact sibling and exact retry count
+h2-late-upload.txt	PASS exercise_h2_late_upload cancelled: known old prefix, actual reader stop, intact sibling and exact retry count
+h2-opening-retry.txt	PASS exercise_h2_opening tcp: exact phase, original deadline and admission count
+h2-opening-retry.txt	PASS exercise_h2_opening dns: exact phase, original deadline and admission count
+h2-opening-retry.txt	PASS exercise_h2_opening tcp-disabled: exact phase, original deadline and admission count
+h2-opening-retry.txt	PASS exercise_h2_opening dns-disabled: exact phase, original deadline and admission count
+h2-opening-retry.txt	PASS exercise_h2_opening one-attempt: exact phase, original deadline and admission count
+h2-opening-retry.txt	PASS exercise_h2_opening post: exact phase, original deadline and admission count
+h2-opening-retry.txt	PASS exercise_h2_opening one-shot: exact phase, original deadline and admission count
+h2-opening-retry.txt	PASS exercise_h2_opening tcp-goaway-exhausted: exact phase, original deadline and admission count
+h2-opening-retry.txt	PASS exercise_h2_opening tcp-goaway-replayed: exact phase, original deadline and admission count
+h2-outbound-budget-tls.txt	PASS server outbound: TLS 1.2/1.3 on one listener, canonical :authority/Host shared cap, different authority completes before permit, same authority succeeds after actual retirement
+h2-outbound-budget.txt	PASS exercise_shared_outbound: real TCP partial frame, independent PING ACK, exact reuse after retirement
+h2-pool.txt	PASS main bounded_pool: two bidirectional streams on one TCP connection, rejected third claim, different-origin replacement, two EOFs
+h2-pre-upload.txt	PASS exercise_h2_pre_upload replay: no old upload, sibling served, exact attempt count
+h2-pre-upload.txt	PASS exercise_h2_pre_upload disabled: no old upload, sibling served, exact attempt count
+h2-push.txt	PASS main h2c_push_0: no promise; GOAWAY and TCP EOF
+h2-push.txt	PASS main h2c_push_1: PUSH_PROMISE, independent parent and sibling completion, exact pushed body; GOAWAY and TCP EOF
+h2-push.txt	PASS main h2c_push_client: opt-in SETTINGS, only the declined child reset, retained binary response, sibling and TCP EOF
+h2-resolver-generation.txt	PASS exercise original-slot: stable authority, one GOAWAY, stopped close still retires before redial
+h2-resolver-upload.txt	PASS exercise DNS upload deadline: one retired byte, exact callback rejects self-wait, no replay
+h2-resolver-upload.txt	PASS exercise DNS upload peer: one retired byte, exact callback rejects self-wait, no replay
+h2-resolver-upload.txt	PASS exercise DNS upload token: one retired byte, exact callback rejects self-wait, no replay
+h2-resolver-upload.txt	PASS exercise DNS upload token-capped: one retired byte, exact callback rejects self-wait, no replay
+h2-retry.txt	PASS exercise_h2_retry excluded: original sibling completed; exact replay and lease counts
+h2-retry.txt	PASS exercise_h2_retry replay-body: original sibling completed; exact replay and lease counts
+h2-retry.txt	PASS exercise_h2_retry bare-reset: original sibling completed; exact replay and lease counts
+h2-retry.txt	PASS exercise_h2_retry retained: original sibling completed; exact replay and lease counts
+h2-retry.txt	PASS exercise_h2_retry informational: original sibling completed; exact replay and lease counts
+h2-retry.txt	PASS exercise_h2_retry delivered: original sibling completed; exact replay and lease counts
+h2-retry.txt	PASS exercise_h2_retry delivered-goaway: original sibling completed; exact replay and lease counts
+h2-retry.txt	PASS exercise_h2_retry disabled: original sibling completed; exact replay and lease counts
+h2-retry.txt	PASS exercise_h2_retry post: original sibling completed; exact replay and lease counts
+h2-retry.txt	PASS exercise_h2_retry one-shot: original sibling completed; exact replay and lease counts
+h2-tls-opening.txt	PASS exercise_tls_opening TLSv1_2-success-direct: exact dial and TLS/CONNECT witnesses
+h2-tls-opening.txt	PASS exercise_tls_opening TLSv1_2-success-connect: exact dial and TLS/CONNECT witnesses
+h2-tls-opening.txt	PASS exercise_tls_opening TLSv1_2-proxy-refused-connect: exact dial and TLS/CONNECT witnesses
+h2-tls-opening.txt	PASS exercise_tls_opening TLSv1_2-trust-direct: exact dial and TLS/CONNECT witnesses
+h2-tls-opening.txt	PASS exercise_tls_opening TLSv1_2-identity-direct: exact dial and TLS/CONNECT witnesses
+h2-tls-opening.txt	PASS exercise_tls_opening TLSv1_2-alpn-direct: exact dial and TLS/CONNECT witnesses
+h2-tls-opening.txt	PASS exercise_tls_opening TLSv1_3-success-direct: exact dial and TLS/CONNECT witnesses
+h2-tls-opening.txt	PASS exercise_tls_opening TLSv1_3-success-connect: exact dial and TLS/CONNECT witnesses
+h2-tls-opening.txt	PASS exercise_tls_opening TLSv1_3-proxy-refused-connect: exact dial and TLS/CONNECT witnesses
+h2-tls-opening.txt	PASS exercise_tls_opening TLSv1_3-trust-direct: exact dial and TLS/CONNECT witnesses
+h2-tls-opening.txt	PASS exercise_tls_opening TLSv1_3-identity-direct: exact dial and TLS/CONNECT witnesses
+h2-tls-opening.txt	PASS exercise_tls_opening TLSv1_3-alpn-direct: exact dial and TLS/CONNECT witnesses
+h2-tls-pool.txt	PASS main h2_tls_pool: one authenticated ALPN h2 session for streams 1, 3 and 5; GOAWAY, close_notify, EOF
+h2-tls-pool.txt	PASS main h2_connect_pool: anonymous TLS reused, two isolated authenticated sessions, 407 without TLS, all terminals retired
+h2-tls-resolver-generation.txt	PASS exercise strict_resolver_normal: original authority, ALPN and actual TLS/TCP terminal
+h2-tls-resolver-generation.txt	PASS exercise strict_resolver_close: original authority, ALPN and actual TLS/TCP terminal
+h2-websocket.txt	PASS main h2c_websocket: refused version, masked Ping and binary, sibling during session, Close and both FINs without reset, GOAWAY then TCP EOF
+h2-websocket.txt	PASS exercise_client_authority h2c: exact IPv6 authority with explicit default, empty query, refusal body and FINs
+h2.txt	PASS h2c one TCP; SETTINGS ACK; concurrent streams 1/5; isolated RST 3; new stream 7 before siblings finish; padded DATA; GOAWAY last=0
+h2.txt	PASS h2c max-concurrent=1: rollback skips ID 1; unread 3 survives opening 5; one RST 5; padded late DATA; 32774 connection credit; 7 survives
+h2.txt	PASS h2c zero stream window: sibling DATA and PING ACK before grant; resumed DATA prefixes 2+1
+h2.txt	PASS h2c server: ordered acceptance 1/3, 103 and binary DATA on 3, RST 1, request 5, GOAWAY last=5
+h2.txt	PASS h2c server seals: SETTINGS first; GOAWAY 0 excludes actual startup HEADERS before PING ACK; GOAWAY 3 preserves held/queued streams, excludes 5, then EOF
+h2gzip.txt	PASS h2c gzip peer: one TCP; post-body x-final trailer; caller offer preserved; unsupported br rejected and passed through; decoded sibling completed
+h2sse-writer.txt	PASS h2c SSE peer reset: cancel after 32 bytes; same TCP sibling, typed progress, GOAWAY, EOF
+h2sse-writer.txt	PASS h2c SSE writer: exact two-event bytes; sibling and HEAD end between events without DATA; END_STREAM, GOAWAY, EOF
+h2sse.txt	PASS h2c sse peer: one TCP; sibling completed while the event stream stayed open; cursor resumed; 204 retired before same-socket reuse; RST_STREAM only on cancelled event streams
+http-upgrade.txt	PASS http1 generic 101: 103 then switch, exact read-alias prefetch, live data, readable 426, unoffered refusal, idle after handoff and four TCP retirements
+http-upgrade.txt	PASS http1 pooled generic 101: warm reuse, queued one-slot successor, physical retirement, readable non-reused refusal, transferred ownership survives security replacement and client close
+http1-generation.txt	PASS http1 generation graceful: one real connection, old body contract and actual TCP terminal
+http1-generation.txt	PASS http1 generation security: one real connection, old body contract and actual TCP terminal
+http1-generation.txt	PASS verify_resolver_replacement width1: distinct TCP destinations, exact requests, old charge returned
+http1-generation.txt	PASS verify_resolver_replacement width2: distinct TCP destinations, exact requests, old charge returned
+http1-generation.txt	PASS verify_resolver_replacement timed: distinct TCP destinations, exact requests, old charge returned
+http1-generation.txt	PASS verify_resolver_replacement late: distinct TCP destinations, exact requests, old charge returned
+http1-generation.txt	PASS verify_proxy_replacement isolated: the same NO_PROXY socket spans real proxy rotation
+http1-pool.txt	PASS http1_configured_pool caps: 3 native TCP accepts, 4 exact requests, 2 refusals, one retained connection
+http1-resolver-idle.txt	PASS exercise idle_rotation: 101 actual HTTP/1.1 sockets, cookies and exclusive checkouts
+http1-resolver-retention.txt	PASS exercise retained_ceiling: 64 held generations, atomic refusal, next generation after actual release
+http1-resolver-security.txt	PASS exercise origin: three old terminals, no late DNS dial, two successors, same opposite socket
+http1-resolver-security.txt	PASS exercise proxy: three old terminals, no late DNS dial, two successors, same opposite socket
+http1-resolver-security.txt	PASS transfer transferred_dns: the actual CONNECT survives both rotations and client close
+http1-retry-budget.txt	PASS exercise_retry_budget retry-expiry: same absolute deadline on both lookups, exact origin submissions
+http1-retry-budget.txt	PASS exercise_retry_budget redirect-expiry: same absolute deadline on both lookups, exact origin submissions
+http1-retry-budget.txt	PASS exercise_retry_budget retry-success: same absolute deadline on both lookups, exact origin submissions
+http1-retry.txt	PASS exercise_retry get: exact attempts and unchanged deadline
+http1-retry.txt	PASS exercise_retry explicit: exact attempts and unchanged deadline
+http1-retry.txt	PASS exercise_retry post: exact attempts and unchanged deadline
+http1-retry.txt	PASS exercise_retry one-shot: exact attempts and unchanged deadline
+http1-retry.txt	PASS exercise_retry disabled: exact attempts and unchanged deadline
+http1-retry.txt	PASS exercise_retry limit: exact attempts and unchanged deadline
+http1-retry.txt	PASS exercise_retry exhausted: exact attempts and unchanged deadline
+http1-retry.txt	PASS exercise_retry delivered: exact attempts and unchanged deadline
+http1-retry.txt	PASS exercise_retry delivered-reset: exact attempts and unchanged deadline
+http1-retry.txt	PASS exercise_retry expect-reset: exact attempts and unchanged deadline
+http1-retry.txt	PASS exercise_retry expect-final: exact attempts and unchanged deadline
+http1-retry.txt	PASS exercise_dns_retry dns-explicit: DNS response classes, exact attempts and one safe origin submission
+http1-retry.txt	PASS exercise_dns_retry dns-disabled: DNS response classes, exact attempts and one safe origin submission
+http1-retry.txt	PASS exercise_dns_retry dns-one-shot: DNS response classes, exact attempts and one safe origin submission
+http1-retry.txt	PASS exercise_dns_retry dns-nxdomain: DNS response classes, exact attempts and one safe origin submission
+http1-stage.txt	PASS HTTP/1 staged TCP: write prefix=2, headers prefix=0, overlap upload=2; peer retired
+http1-stage.txt	PASS HTTP/1 staged TLSv1_2: write prefix=2, headers prefix=0, overlap upload=2; peer retired
+http1-stage.txt	PASS HTTP/1 staged TLSv1_3: write prefix=2, headers prefix=0, overlap upload=2; peer retired
+https-continue.txt	PASS HTTPS Continue TLSv1_2: approval, unopened refusal, split header across soft wait and close_notify
+https-continue.txt	PASS HTTPS Continue TLSv1_3: approval, unopened refusal, split header across soft wait and close_notify
+https-proxy.txt	PASS main tls_connect: 5 proxy dials, 4 origin TLS handshakes, authenticated isolation, 407 and wrong SAN fail closed
+https.txt	PASS binding local: same-provider client/server/routed accepted; three foreign contexts refused; closed precedes mismatch; raw reference and SNI validated separately; premature, concurrent, closed and failed native route selections checked
+https.txt	PASS system trust: partial system PEM, invalid custom DER, and wrong indexed subject refused
+https.txt	PASS HTTPS TLSv1_3 origin=peer.example.test root=bundle:rotating extra=none offer=http/1.1 alpn=http/1.1 outcome=exact-body
+https.txt	PASS HTTPS TLSv1_3 origin=peer.example.test root=bundle:rotating extra=none offer=http/1.1 alpn=http/1.1 outcome=reject
+https.txt	PASS same-size CA replacement followed by removal: original capture accepts; recapture refuses
+https.txt	PASS HTTPS TLSv1_2 origin=peer.example.test root=der:root extra=none offer=http/1.1 alpn=http/1.1 outcome=exact-body
+https.txt	PASS HTTPS TLSv1_2 cutoff=reset prefix=2 failed-read=0
+https.txt	PASS HTTPS TLSv1_2 cutoff=unclean prefix=2 failed-read=0
+https.txt	PASS HTTPS TLSv1_2 cutoff=clean prefix=2 failed-read=0
+https.txt	PASS HTTPS TLSv1_2 SSE cutoff=reset GETs=2
+https.txt	PASS HTTPS TLSv1_2 SSE cutoff=unclean GETs=1
+https.txt	PASS HTTPS TLSv1_2 SSE cutoff=clean GETs=2
+https.txt	PASS HTTPS TLSv1_2 origin=peer.example.test root=bundle:root extra=none offer=http/1.1 alpn=http/1.1 outcome=exact-body
+https.txt	PASS HTTPS TLSv1_2 origin=peer.example.test root=bundle:untrusted extra=none offer=http/1.1 alpn=http/1.1 outcome=reject
+https.txt	PASS HTTPS TLSv1_2 origin=peer.example.test root=bundle:untrusted extra=root offer=http/1.1 alpn=http/1.1 outcome=exact-body
+https.txt	PASS HTTPS TLSv1_2 origin=peer.example.test root=bundle:root extra=untrusted offer=http/1.1 alpn=http/1.1 outcome=exact-body
+https.txt	PASS HTTPS TLSv1_2 origin=peer.example.test root=directory:root extra=none offer=http/1.1 alpn=http/1.1 outcome=exact-body
+https.txt	PASS HTTPS TLSv1_2 origin=peer.example.test root=directory:untrusted extra=none offer=http/1.1 alpn=http/1.1 outcome=reject
+https.txt	PASS HTTPS TLSv1_2 origin=peer.example.test root=directory:untrusted extra=root offer=http/1.1 alpn=http/1.1 outcome=exact-body
+https.txt	PASS HTTPS TLSv1_2 origin=peer.example.test root=directory:root extra=untrusted offer=http/1.1 alpn=http/1.1 outcome=exact-body
+https.txt	PASS HTTPS TLSv1_2 origin=peer.example.test root=bundle:reject extra=none offer=http/1.1 alpn=http/1.1 outcome=reject
+https.txt	PASS HTTPS TLSv1_2 origin=ip root=der:root extra=none offer=none alpn=none outcome=exact-body
+https.txt	PASS HTTPS TLSv1_2 origin=peer.example.test root=der:root extra=none offer=http/1.1 alpn=none outcome=reject
+https.txt	PASS HTTPS TLSv1_2 origin=peer.example.test root=der:untrusted extra=none offer=http/1.1 alpn=http/1.1 outcome=reject
+https.txt	PASS HTTPS TLSv1_2 origin=other.example.test root=der:root extra=none offer=http/1.1 alpn=http/1.1 outcome=reject
+https.txt	PASS HTTPS TLSv1_2 origin=peer.example.test root=der:root extra=none offer=h2 alpn=h2 outcome=multiplexed-body
+https.txt	PASS HTTPS TLSv1_2 origin=peer.example.test root=der:root extra=none offer=h2 alpn=http/1.1 outcome=reject
+https.txt	PASS HTTPS TLSv1_2 origin=peer.example.test root=der:root extra=none offer=h2 alpn=none outcome=reject
+https.txt	PASS HTTPS TLSv1_2 origin=peer.example.test root=der:untrusted extra=none offer=h2 alpn=h2 outcome=reject
+https.txt	PASS HTTPS TLSv1_2 origin=other.example.test root=der:root extra=none offer=h2 alpn=h2 outcome=reject
+https.txt	PASS mTLS Oros server TLSv1_2 client=root offer=h2 mode=--serve-mtls-h2 outcome=authenticated-body
+https.txt	PASS mTLS Oros server TLSv1_2 client=untrusted offer=h2 mode=--serve-mtls-h2 outcome=zero-admitted
+https.txt	PASS mTLS Oros server TLSv1_2 client=absent offer=h2 mode=--serve-mtls-h2 outcome=zero-admitted
+https.txt	PASS mTLS Oros server TLSv1_2 client=root offer=http/1.1 mode=--serve-mtls-h2 outcome=zero-admitted
+https.txt	PASS mTLS Oros server TLSv1_2 client=root offer=h2 mode=--serve-mtls-mixed outcome=zero-admitted
+https.txt	PASS mTLS Oros server TLSv1_2 client=root offer=h2 mode=--serve-mtls-selected outcome=authenticated-body
+https.txt	PASS mTLS Oros server TLSv1_2 client=root offer=http/1.1 mode=--serve-mtls-selected outcome=authenticated-body
+https.txt	PASS mTLS Oros server TLSv1_2 client=root offer=None mode=--serve-mtls-selected outcome=zero-admitted
+https.txt	PASS mTLS Oros server TLSv1_2 client=root offer=h3 mode=--serve-mtls-selected outcome=zero-admitted
+https.txt	PASS mutual TLSv1_2_disjoint: exact NoSharedAlpn, no HTTP bytes or handler
+https.txt	PASS mTLS Oros server TLSv1_2 client=absent offer=http/1.1 mode=--serve-mtls-selected outcome=zero-admitted
+https.txt	PASS mTLS Oros server TLSv1_2 client=root offer=['h2', 'http/1.1'] mode=--serve-mtls-h1 outcome=authenticated-body
+https.txt	PASS mutual TLSv1_2_h1: dual offer selects http/1.1; exact body and close_notify
+https.txt	PASS mTLS Oros server TLSv1_2 client=root offer=None mode=--serve-mtls-legacy-h1 outcome=authenticated-body
+https.txt	PASS mTLS Oros server TLSv1_2 client=root offer=['h2', 'http/1.1'] mode=--serve-mtls-legacy-h1 outcome=authenticated-body
+https.txt	PASS server tickets TLSv1_2: abandoned ClientHello retired; 6 negotiated TCP sessions; 3 distinct offers; invalid preflight leaves A resumable; prepared B full handshake, A still resumes; mTLS and clean close
+https.txt	PASS client tickets TLSv1_2: 12 fresh connections; 4 offers/resumptions; isolated epochs/ports/providers, disabled and absent port never offer, active engine exchanges after provider close; exact bodies and close_notify
+https.txt	PASS routed TLSv1_2: 10 fresh connections on one listener; cert DER, ALPN, route-specific trust/version; TLS handshake rejects absent, unknown and nested names; good connection after failures
+https.txt	PASS wss TLSv1_2: verified SNI, exact HTTP/1.1 ALPN and RFC Upgrade, masked binary and Close; close_notify verified by unwrap; wrong CA/name no application bytes; typed EOF, deadline and cancellation after observed client alert
+https.txt	PASS HTTPS TLSv1_3 origin=peer.example.test root=der:root extra=none offer=http/1.1 alpn=http/1.1 outcome=exact-body
+https.txt	PASS HTTPS TLSv1_3 cutoff=reset prefix=2 failed-read=0
+https.txt	PASS HTTPS TLSv1_3 cutoff=unclean prefix=2 failed-read=0
+https.txt	PASS HTTPS TLSv1_3 cutoff=clean prefix=2 failed-read=0
+https.txt	PASS HTTPS TLSv1_3 SSE cutoff=reset GETs=2
+https.txt	PASS HTTPS TLSv1_3 SSE cutoff=unclean GETs=1
+https.txt	PASS HTTPS TLSv1_3 SSE cutoff=clean GETs=2
+https.txt	PASS HTTPS TLSv1_3 origin=peer.example.test root=bundle:root extra=none offer=http/1.1 alpn=http/1.1 outcome=exact-body
+https.txt	PASS HTTPS TLSv1_3 origin=peer.example.test root=bundle:untrusted extra=none offer=http/1.1 alpn=http/1.1 outcome=reject
+https.txt	PASS HTTPS TLSv1_3 origin=peer.example.test root=bundle:untrusted extra=root offer=http/1.1 alpn=http/1.1 outcome=exact-body
+https.txt	PASS HTTPS TLSv1_3 origin=peer.example.test root=bundle:root extra=untrusted offer=http/1.1 alpn=http/1.1 outcome=exact-body
+https.txt	PASS HTTPS TLSv1_3 origin=peer.example.test root=directory:root extra=none offer=http/1.1 alpn=http/1.1 outcome=exact-body
+https.txt	PASS HTTPS TLSv1_3 origin=peer.example.test root=directory:untrusted extra=none offer=http/1.1 alpn=http/1.1 outcome=reject
+https.txt	PASS HTTPS TLSv1_3 origin=peer.example.test root=directory:untrusted extra=root offer=http/1.1 alpn=http/1.1 outcome=exact-body
+https.txt	PASS HTTPS TLSv1_3 origin=peer.example.test root=directory:root extra=untrusted offer=http/1.1 alpn=http/1.1 outcome=exact-body
+https.txt	PASS HTTPS TLSv1_3 origin=peer.example.test root=bundle:reject extra=none offer=http/1.1 alpn=http/1.1 outcome=reject
+https.txt	PASS HTTPS TLSv1_3 origin=ip root=der:root extra=none offer=none alpn=none outcome=exact-body
+https.txt	PASS HTTPS TLSv1_3 origin=peer.example.test root=der:root extra=none offer=http/1.1 alpn=none outcome=reject
+https.txt	PASS HTTPS TLSv1_3 origin=peer.example.test root=der:untrusted extra=none offer=http/1.1 alpn=http/1.1 outcome=reject
+https.txt	PASS HTTPS TLSv1_3 origin=other.example.test root=der:root extra=none offer=http/1.1 alpn=http/1.1 outcome=reject
+https.txt	PASS HTTPS TLSv1_3 origin=peer.example.test root=der:root extra=none offer=h2 alpn=h2 outcome=multiplexed-body
+https.txt	PASS HTTPS TLSv1_3 origin=peer.example.test root=der:root extra=none offer=h2 alpn=http/1.1 outcome=reject
+https.txt	PASS HTTPS TLSv1_3 origin=peer.example.test root=der:root extra=none offer=h2 alpn=none outcome=reject
+https.txt	PASS HTTPS TLSv1_3 origin=peer.example.test root=der:untrusted extra=none offer=h2 alpn=h2 outcome=reject
+https.txt	PASS HTTPS TLSv1_3 origin=other.example.test root=der:root extra=none offer=h2 alpn=h2 outcome=reject
+https.txt	PASS mTLS Oros server TLSv1_3 client=root offer=h2 mode=--serve-mtls-h2 outcome=authenticated-body
+https.txt	PASS mTLS Oros server TLSv1_3 client=untrusted offer=h2 mode=--serve-mtls-h2 outcome=zero-admitted
+https.txt	PASS mTLS Oros server TLSv1_3 client=absent offer=h2 mode=--serve-mtls-h2 outcome=zero-admitted
+https.txt	PASS mTLS Oros server TLSv1_3 client=root offer=http/1.1 mode=--serve-mtls-h2 outcome=zero-admitted
+https.txt	PASS mTLS Oros server TLSv1_3 client=root offer=h2 mode=--serve-mtls-mixed outcome=zero-admitted
+https.txt	PASS mTLS Oros server TLSv1_3 client=root offer=h2 mode=--serve-mtls-selected outcome=authenticated-body
+https.txt	PASS mTLS Oros server TLSv1_3 client=root offer=http/1.1 mode=--serve-mtls-selected outcome=authenticated-body
+https.txt	PASS mTLS Oros server TLSv1_3 client=root offer=None mode=--serve-mtls-selected outcome=zero-admitted
+https.txt	PASS mTLS Oros server TLSv1_3 client=root offer=h3 mode=--serve-mtls-selected outcome=zero-admitted
+https.txt	PASS mutual TLSv1_3_disjoint: exact NoSharedAlpn, no HTTP bytes or handler
+https.txt	PASS mTLS Oros server TLSv1_3 client=absent offer=http/1.1 mode=--serve-mtls-selected outcome=zero-admitted
+https.txt	PASS mTLS Oros server TLSv1_3 client=root offer=['h2', 'http/1.1'] mode=--serve-mtls-h1 outcome=authenticated-body
+https.txt	PASS mutual TLSv1_3_h1: dual offer selects http/1.1; exact body and close_notify
+https.txt	PASS mTLS Oros server TLSv1_3 client=root offer=None mode=--serve-mtls-legacy-h1 outcome=authenticated-body
+https.txt	PASS mTLS Oros server TLSv1_3 client=root offer=['h2', 'http/1.1'] mode=--serve-mtls-legacy-h1 outcome=authenticated-body
+https.txt	PASS server tickets TLSv1_3: abandoned ClientHello retired; 6 negotiated TCP sessions; 3 distinct offers; invalid preflight leaves A resumable; prepared B full handshake, A still resumes; mTLS and clean close
+https.txt	PASS client tickets TLSv1_3: 12 fresh connections; 4 offers/resumptions; isolated epochs/ports/providers, disabled and absent port never offer, active engine exchanges after provider close; exact bodies and close_notify
+https.txt	PASS routed TLSv1_3: 10 fresh connections on one listener; cert DER, ALPN, route-specific trust/version; TLS handshake rejects absent, unknown and nested names; good connection after failures
+https.txt	PASS wss TLSv1_3: verified SNI, exact HTTP/1.1 ALPN and RFC Upgrade, masked binary and Close; close_notify verified by unwrap; wrong CA/name no application bytes; typed EOF, deadline and cancellation after observed client alert
+https.txt	PASS race_routes clear: two started/accepted TCP attempts, loser zero-byte EOF; Host verified; no fresh TCP attempt
+https.txt	PASS race_routes h1: two started/accepted TCP attempts, loser zero-byte EOF; TLSv1.3 http/1.1, SNI and original authority verified; no fresh TCP attempt
+https.txt	PASS race_routes h2: two started/accepted TCP attempts, loser zero-byte EOF; TLSv1.3 h2, SNI and original authority verified; no fresh TCP attempt
+https.txt	PASS race_routes h1-untrusted: two started/accepted TCP attempts, loser zero-byte EOF; typed certificate rejection; no HTTP or plaintext fallback; no fresh TCP attempt
+pure-export.txt	PASS pure bounded export: scoped Direct I/O, retained event order, no retry, joined close
+race.txt	PASS TCP race: two successful native connects, one binary exchange, one losing peer EOF
+race.txt	PASS listener admission: bounded backlog and stopped bind; real occupied address, cancelled post-bind and successful rebind; cancelled and expired accept, six TCP echoes and EOF
+race.txt	PASS IPv6-first: one binary exchange and explicit candidate-2 skip; live IPv4 listener saw no connect
+server-publication.txt	PASS exercise_publication_race close: exact generation, real TCP retirement and no live owners
+server-publication.txt	PASS exercise_publication_race publish: exact generation, real TCP retirement and no live owners
+server-rotation.txt	PASS exercise_http1 graceful: pinned TLS 1.2, fresh TLS 1.3 on same listener, sealed pipeline, zero returned owners
+server-rotation.txt	PASS exercise_http1 security: pinned TLS 1.2, fresh TLS 1.3 on same listener, sealed pipeline, zero returned owners
+server-rotation.txt	PASS exercise_http2 graceful: pinned TLS 1.2 stream, fresh TLS 1.3 on same listener, zero returned owners
+server-rotation.txt	PASS exercise_http2 security: pinned TLS 1.2 stream, fresh TLS 1.3 on same listener, zero returned owners
+server-rotation.txt	PASS exercise_pending both: accepted TCP pins TLS policy; security retires a peer that sent no ClientHello
+server-rotation.txt	PASS exercise_capacity reclaim: refusal at 64, reclaim without another accept, 64 held sockets retired by close
+server-rotation.txt	PASS exercise_rejected_update closed: rejected key left the original generation active; 80 updates retained one
+server-rotation.txt	PASS exercise_sole_slot reuse: accept and rotation reap the original connection; 16 next-generation exchanges
+sse-limits.txt	PASS exercise_sse_limits wide: exact request, terminal legacy framing, and original TCP retirement
+sse-limits.txt	PASS exercise_sse_limits chunk: exact request, terminal legacy framing, and original TCP retirement
+sse-writer.txt	PASS sse-server stream
+sse-writer.txt	PASS sse-server head
+sse-writer.txt	PASS sse-server invalid-content-type
+sse-writer.txt	PASS sse-server invalid-framing
+sse-writer.txt	PASS sse-server body-stop
+sse-writer.txt	PASS sse-server reset
+sse-writer.txt	PASS sse-server interop modes=6 requests=6
+sse.txt	PASS verify_sse oneShot: sixteen peer cases, thirty-one HTTP requests; exact POST, mixed-case cursor and one Accept; EOF/204 reuse, zero retry/redirect, typed truncation, invalid heads and early retirement
+sse.txt	PASS verify_event_source reuse: 3 exact GET submissions
+sse.txt	PASS verify_event_source fixed: 2 exact GET submissions
+sse.txt	PASS verify_event_source close: 2 exact GET submissions
+sse.txt	PASS verify_event_source reset: 2 exact GET submissions
+sse.txt	PASS verify_event_source default: 1 exact GET submissions
+sse.txt	PASS verify_event_source 204: 1 exact GET submissions
+sse.txt	PASS verify_event_source limit: 3 exact GET submissions
+sse.txt	PASS verify_event_source head: 1 exact GET submissions
+sse.txt	PASS verify_event_source chunk: 1 exact GET submissions
+sse.txt	PASS verify_event_source clte: 1 exact GET submissions
+sse.txt	PASS verify_event_source 204-cl: 1 exact GET submissions
+sse.txt	PASS verify_event_source 103-cl: 1 exact GET submissions
+sse.txt	PASS verify_event_source refused: 1 exact GET submissions
+stream-error.txt	PASS stream_errors socket_data: exact TCP prefix then FIN or RST, empty RST, actual socket EPIPE, untouched suffix and repeated Async observation
+tcp-live-options.txt	PASS tcp live options dialed IPv4: update and refuse batches, preserve both traffic directions and FIN
+tcp-live-options.txt	PASS tcp live options accepted IPv6: original stream stays configurable after listener close and first SHUT_WR
+tls-alpn.txt	PASS ALPN TLSv1_2 mode=select peer_alpn=h2 name=peer.example.test root=root outcome=h2
+tls-alpn.txt	PASS ALPN TLSv1_2 mode=select peer_alpn=http/1.1 name=peer.example.test root=root outcome=http/1.1
+tls-alpn.txt	PASS ALPN TLSv1_2 mode=select omitted-alpn outcome=authenticated-http/1.1
+tls-alpn.txt	PASS ALPN TLSv1_2 mode=select non-overlap=real-alert peer_alpn=h3 outcome=reject:NoSharedAlpn
+tls-alpn.txt	PASS ALPN TLSv1_2 mode=select peer_alpn=h2 name=other.example.test root=root outcome=reject:IdentityMismatch
+tls-alpn.txt	PASS ALPN TLSv1_2 mode=h1-none peer_alpn=none name=peer.example.test root=root outcome=http/1.1
+tls-alpn.txt	PASS ALPN TLSv1_2 mode=h1 peer_alpn=http/1.1 name=peer.example.test root=root outcome=http/1.1
+tls-alpn.txt	PASS ALPN TLSv1_2 mode=h1 peer_alpn=h2 name=peer.example.test root=root outcome=reject:NoSharedAlpn
+tls-alpn.txt	PASS ALPN TLSv1_2 mode=h2 peer_alpn=h2 name=peer.example.test root=root outcome=h2
+tls-alpn.txt	PASS ALPN TLSv1_2 mode=h2 peer_alpn=none name=peer.example.test root=root outcome=reject:NoSharedAlpn
+tls-alpn.txt	PASS ALPN TLSv1_2 mode=h2 peer_alpn=http/1.1 name=peer.example.test root=root outcome=reject:NoSharedAlpn
+tls-alpn.txt	PASS ALPN TLSv1_2 mode=guarded peer_alpn=h2 name=peer.example.test root=root outcome=h2
+tls-alpn.txt	PASS ALPN TLSv1_2 mode=guarded peer_alpn=none name=peer.example.test root=root outcome=http/1.1
+tls-alpn.txt	PASS ALPN TLSv1_2 mode=guarded peer_alpn=h2 name=other.example.test root=root outcome=reject:IdentityMismatch
+tls-alpn.txt	PASS ALPN TLSv1_2 mode=guarded peer_alpn=h2 name=peer.example.test root=untrusted outcome=reject:CertificateUntrusted
+tls-alpn.txt	PASS ALPN TLSv1_2 mode=guarded non-overlap=real-alert peer_alpn=h3 outcome=reject:NoSharedAlpn
+tls-alpn.txt	PASS guarded CONNECT TLSv1_2 protocol=h2 peer_alpn=h2 one_dial=true
+tls-alpn.txt	PASS guarded CONNECT TLSv1_2 protocol=http/1.1 peer_alpn=http/1.1 one_dial=true
+tls-alpn.txt	PASS guarded CONNECT TLSv1_2 protocol=http/1.1 peer_alpn=absent one_dial=true
+tls-alpn.txt	PASS guarded CONNECT TLSv1_2 protocol=reject peer_alpn=absent one_dial=true
+tls-alpn.txt	PASS ALPN TLSv1_3 mode=select peer_alpn=h2 name=peer.example.test root=root outcome=h2
+tls-alpn.txt	PASS ALPN TLSv1_3 mode=select peer_alpn=http/1.1 name=peer.example.test root=root outcome=http/1.1
+tls-alpn.txt	PASS ALPN TLSv1_3 mode=select omitted-alpn outcome=authenticated-http/1.1
+tls-alpn.txt	PASS ALPN TLSv1_3 mode=select non-overlap=real-alert peer_alpn=h3 outcome=reject:NoSharedAlpn
+tls-alpn.txt	PASS ALPN TLSv1_3 mode=select peer_alpn=h2 name=other.example.test root=root outcome=reject:IdentityMismatch
+tls-alpn.txt	PASS ALPN TLSv1_3 mode=h1-none peer_alpn=none name=peer.example.test root=root outcome=http/1.1
+tls-alpn.txt	PASS ALPN TLSv1_3 mode=h1 peer_alpn=http/1.1 name=peer.example.test root=root outcome=http/1.1
+tls-alpn.txt	PASS ALPN TLSv1_3 mode=h1 peer_alpn=h2 name=peer.example.test root=root outcome=reject:NoSharedAlpn
+tls-alpn.txt	PASS ALPN TLSv1_3 mode=h2 peer_alpn=h2 name=peer.example.test root=root outcome=h2
+tls-alpn.txt	PASS ALPN TLSv1_3 mode=h2 peer_alpn=none name=peer.example.test root=root outcome=reject:NoSharedAlpn
+tls-alpn.txt	PASS ALPN TLSv1_3 mode=h2 peer_alpn=http/1.1 name=peer.example.test root=root outcome=reject:NoSharedAlpn
+tls-alpn.txt	PASS ALPN TLSv1_3 mode=guarded peer_alpn=h2 name=peer.example.test root=root outcome=h2
+tls-alpn.txt	PASS ALPN TLSv1_3 mode=guarded peer_alpn=none name=peer.example.test root=root outcome=http/1.1
+tls-alpn.txt	PASS ALPN TLSv1_3 mode=guarded peer_alpn=h2 name=other.example.test root=root outcome=reject:IdentityMismatch
+tls-alpn.txt	PASS ALPN TLSv1_3 mode=guarded peer_alpn=h2 name=peer.example.test root=untrusted outcome=reject:CertificateUntrusted
+tls-alpn.txt	PASS ALPN TLSv1_3 mode=guarded non-overlap=real-alert peer_alpn=h3 outcome=reject:NoSharedAlpn
+tls-alpn.txt	PASS guarded CONNECT TLSv1_3 protocol=h2 peer_alpn=h2 one_dial=true
+tls-alpn.txt	PASS guarded CONNECT TLSv1_3 protocol=http/1.1 peer_alpn=http/1.1 one_dial=true
+tls-alpn.txt	PASS guarded CONNECT TLSv1_3 protocol=http/1.1 peer_alpn=absent one_dial=true
+tls-alpn.txt	PASS guarded CONNECT TLSv1_3 protocol=reject peer_alpn=absent one_dial=true
+tls-alpn.txt	PASS ALPN selection: an omitted extension is authenticated HTTP/1.1 on one connection, a real no_application_protocol alert is rejected, no fallback and no second dial
+tls-pending-key.txt	PASS qualify_one TLSv1_2: native refused once, no callback, peer terminated before host shutdown; pending-ciphertext=zero
+tls-pending-key.txt	PASS qualify_one TLSv1_3: native refused once, no callback, peer terminated before host shutdown; pending-ciphertext=zero
+tls-route-profile.txt	PASS prepared profile h1 TLSv1_3 peer_alpn=absent exchange=live-after-seal sibling=refused-predial trust-refusal=native dials=1 mutual=False retirement=after-raw-eof
+tls-route-profile.txt	PASS prepared profile h2 TLSv1_3 peer_alpn=h2 exchange=live-after-seal sibling=refused-predial trust-refusal=native dials=1 mutual=False retirement=after-raw-eof
+tls-route-profile.txt	PASS prepared profile adaptive TLSv1_3 peer_alpn=h2 exchange=live-after-seal sibling=refused-predial trust-refusal=native dials=1 retirement=after-raw-eof
+tls-route-profile.txt	PASS prepared profile adaptive TLSv1_3 peer_alpn=http/1.1 exchange=live-after-seal sibling=refused-predial trust-refusal=native dials=1 retirement=after-raw-eof
+tls-route-profile.txt	PASS prepared profile h1 TLSv1_3 peer_alpn=absent exchange=live-after-seal sibling=refused-predial trust-refusal=native dials=1 mutual=True retirement=after-raw-eof
+tls-route-profile.txt	PASS prepared profile h2 TLSv1_3 peer_alpn=h2 exchange=live-after-seal sibling=refused-predial trust-refusal=native dials=1 mutual=True retirement=after-raw-eof
+tls-route-profile.txt	PASS prepared profile h1 TLSv1_2 peer_alpn=absent exchange=live-after-seal sibling=refused-predial trust-refusal=native dials=1 mutual=False retirement=after-raw-eof
+tls-route-profile.txt	PASS prepared profile h2 TLSv1_2 peer_alpn=h2 exchange=live-after-seal sibling=refused-predial trust-refusal=native dials=1 mutual=False retirement=after-raw-eof
+tls-route-profile.txt	PASS prepared profile adaptive TLSv1_2 peer_alpn=h2 exchange=live-after-seal sibling=refused-predial trust-refusal=native dials=1 retirement=after-raw-eof
+tls-route-profile.txt	PASS prepared profile adaptive TLSv1_2 peer_alpn=http/1.1 exchange=live-after-seal sibling=refused-predial trust-refusal=native dials=1 retirement=after-raw-eof
+tls-route-profile.txt	PASS prepared profile h1 TLSv1_2 peer_alpn=absent exchange=live-after-seal sibling=refused-predial trust-refusal=native dials=1 mutual=True retirement=after-raw-eof
+tls-route-profile.txt	PASS prepared profile h2 TLSv1_2 peer_alpn=h2 exchange=live-after-seal sibling=refused-predial trust-refusal=native dials=1 mutual=True retirement=after-raw-eof
+tls-route-profile.txt	PASS prepared-profile tickets TLSv1_3: 3 fresh TCP connections on one origin/provider/port; epoch 1 resumed its second connection, fresh epoch 2 did not; successful and failed offline validation left old tickets reusable
+tls-route-profile.txt	PASS prepared-profile tickets TLSv1_2: 3 fresh TCP connections on one origin/provider/port; epoch 1 resumed its second connection, fresh epoch 2 did not; successful and failed offline validation left old tickets reusable
+tls-route-profile.txt	PASS prepared TLS route profiles: published-profile exchanges, lease-sealed sibling refusal without a dial, real native trust refusal, retirement only after the raw endpoint closed, epoch-partitioned tickets
+unix-datagram-kernel.txt	UNIX DATAGRAM PROBE PASS checks=141 failures=0
+unix-datagram.txt	PASS unix datagram pathname: exact source, copied/full lengths, empty/unnamed/filtered packets, real retirement
+unix-datagram.txt	PASS unix datagram peer identity: connected old owner vs explicit replacement at the same path
+unix-datagram.txt	PASS unix datagram abstract: exact source, copied/full lengths, empty/unnamed/filtered packets, real retirement
+unix-datagram.txt	PASS unix datagram reentrant clock: both self-waits rejected, original credits return and real successor packets arrive
+unix-kernel.txt	UNIX STREAM PROBE PASS checks=265 failures=0
+unix.txt	PASS unix dial pathname: exact name, unnamed source, async/direct binary, independent FIN; no extra dial
+unix.txt	PASS unix refused pathname: kernel errno, zero progress and the exact attempted destination
+unix.txt	PASS unix unrepresentable peer: exact attempted alias, observed unnamed local, absent peer and actual EOF
+unix.txt	PASS unix dial abstract: exact name, unnamed source, async/direct binary, independent FIN; no extra dial
+unix.txt	PASS unix refused abstract: kernel errno, zero progress and the exact attempted destination
+unix.txt	PASS unix listen pathname: occupied refusal, exact two names, stop and close, transferred stream survives
+unix.txt	PASS unix listen abstract: occupied refusal, exact two names, stop and close, transferred stream survives
+unix.txt	PASS unix late bind: stopped after real bind; descriptor retired before engine shutdown; nodes retained
+unix.txt	PASS unix reentrant clock: engine shutdown completed before listener publication
+websocket-abi.txt	PASS AWS-LC WebSocket ABI: 28-byte capacity rejected without output, 29-byte capacity exact RFC vector, NUL and sentinels
+websocket.txt	PASS upgrade HTTP1: real TCP; provider nonce and RFC accept; mixed-case Upgrade and subprotocol; fragmented UTF-8, interleaved Ping/masked Pong, text and binary; masked Close 1000 and TCP EOF
+websocket.txt	PASS upgrade HTTP1_forward: real TCP; provider nonce and RFC accept; mixed-case Upgrade and subprotocol; fragmented UTF-8, interleaved Ping/masked Pong, text and binary; masked Close 1000 and TCP EOF
+websocket.txt	PASS upgrade HTTP1_explicit_default: real TCP; provider nonce and RFC accept; mixed-case Upgrade and subprotocol; fragmented UTF-8, interleaved Ping/masked Pong, text and binary; masked Close 1000 and TCP EOF
+wss-proxy.txt	PASS main wss_connect: authenticated CONNECT, ALPN and Upgrade, exact binary/Close and close_notify, 407 and SAN mismatch fail closed

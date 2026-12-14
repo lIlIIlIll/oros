@@ -29,6 +29,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -84,6 +85,7 @@ struct ol_sreq {
     int tried;
     int poll_index; /* poll thread only */
     int status;
+    int failure_reason;
     int64_t count;
     int64_t value;
 
@@ -133,6 +135,8 @@ struct ol_stream {
     int fd;              /* -1 once released */
     int original_flags;  /* restore on detach without close (assembly rollback) */
     int is_socket;       /* send(MSG_NOSIGNAL) instead of write(2) */
+    /* 1 only for the Internet TCP profile: option requests are accepted here. */
+    int tcp_profile;
     int poll_index;      /* shared by this endpoint's read/write in one poll round */
     int closing;         /* no new request may bind */
     int closed;          /* the close request completed */
@@ -149,12 +153,40 @@ struct ol_stream {
 #endif
 };
 
+/*
+ * Connected-TCP option packet, private to this file. It is never stored inside
+ * `struct ol_sreq`: `ol_stream_request_overhead()` is the ordinary request
+ * header and the minimum directional reservation is derived from it, so an
+ * option request reuses the header's (unused) payload pointer instead of
+ * widening the shared layout.
+ */
+struct ol_sopt_tcp {
+    int form;    /* OL_SOPT_TCP_QUERY or OL_SOPT_TCP_APPLY */
+    int count;   /* 1 for a query, 0..OL_SOPT_TCP_MAX_SETTINGS for a batch */
+    int tag[OL_SOPT_TCP_MAX_SETTINGS];
+    int64_t value[OL_SOPT_TCP_MAX_SETTINGS];
+};
+
+/*
+ * The payload pointer of an option request. A control request carries no byte
+ * buffer, so `buf` is free for this and the header keeps its ordinary size.
+ */
+static struct ol_sopt_tcp *ol_sreq_tcp(struct ol_sreq *r)
+{
+    return (struct ol_sopt_tcp *)(void *)r->buf;
+}
+
+static void ol_sreq_set_tcp(struct ol_sreq *r, struct ol_sopt_tcp *tcp)
+{
+    r->buf = (uint8_t *)(void *)tcp;
+    r->owns_buf = 0;
+}
+
 /* Native terminal storage outlives the completion socket and poll thread. */
 struct ol_stream_exit {
     _Atomic int join_outcome;  /* 0 pending, 1 joined, negative errno otherwise */
     int notify_error;         /* explicit channel failure, protected by engine.mu */
 };
-
 struct ol_stream_engine {
     pthread_mutex_t mu;
     pthread_cond_t cv;
@@ -775,6 +807,7 @@ int ol_test_write_zero_arm(void)
 }
 static pthread_mutex_t g_stream_shutdown_probe_mu = PTHREAD_MUTEX_INITIALIZER;
 static int32_t g_stream_shutdown_probe_calls;
+static int32_t g_stream_tcp_option_calls;
 static pthread_mutex_t g_stream_read_barrier_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_stream_read_barrier_cv = PTHREAD_COND_INITIALIZER;
 static int g_stream_read_barrier_armed;
@@ -788,6 +821,16 @@ static pthread_cond_t g_stream_ack_barrier_cv = PTHREAD_COND_INITIALIZER;
 static int g_stream_ack_barrier_armed;
 static int g_stream_ack_barrier_reached;
 static int g_stream_ack_barrier_resumed;
+
+int32_t ol_test_stream_tcp_option_calls(void)
+{
+    int32_t calls;
+
+    pthread_mutex_lock(&g_stream_shutdown_probe_mu);
+    calls = g_stream_tcp_option_calls;
+    pthread_mutex_unlock(&g_stream_shutdown_probe_mu);
+    return calls;
+}
 
 int32_t ol_test_stream_shutdown_write_calls(void)
 {
@@ -1215,6 +1258,9 @@ static void ol_sreq_destroy(struct ol_sreq *r)
     if (r->owns_buf && r->buf != NULL) {
         free(r->buf);
     }
+    if (r->op == OL_SOP_TCP_OPTIONS && r->buf != NULL) {
+        free(r->buf);
+    }
     if (r->installed) {
         pthread_mutex_destroy(&r->mu);
     }
@@ -1277,16 +1323,16 @@ int64_t ol_stream_request_overhead(void)
     return (int64_t)sizeof(struct ol_sreq);
 }
 
-void *ol_stream_request_new(void *stream, int op, int64_t size, int64_t key)
+/*
+ * Binds a new request to this endpoint and takes the handle reference. The
+ * caller supplies the final opcode; everything else is allocated here so the
+ * profile-specific constructors below share one refusal path.
+ */
+static struct ol_sreq *ol_sreq_bind(struct ol_stream *s, int op, int64_t size, int64_t key)
 {
-    struct ol_stream *s = stream;
     struct ol_sreq *r;
-    const size_t handle_bytes = sizeof(*r);
-#ifdef OL_TEST_PROBES
-    int test_fd;
-#endif
 
-    if (s == NULL || op < OL_SOP_READ || op > OL_SOP_CLOSE) {
+    if (s == NULL || op < OL_SOP_READ || op > OL_SOP_TCP_OPTIONS) {
         errno = EINVAL;
         return NULL;
     }
@@ -1305,8 +1351,13 @@ void *ol_stream_request_new(void *stream, int op, int64_t size, int64_t key)
         errno = EBADF;
         return NULL;
     }
+    if (op == OL_SOP_TCP_OPTIONS && !s->tcp_profile) {
+        pthread_mutex_unlock(&s->mu);
+        errno = EINVAL;
+        return NULL;
+    }
 #ifdef OL_TEST_PROBES
-    test_fd = s->fd;
+    const int test_fd = s->fd;
 #endif
     s->refs++;
     r = op == OL_SOP_CLOSE ? s->close_request : NULL;
@@ -1316,9 +1367,9 @@ void *ol_stream_request_new(void *stream, int op, int64_t size, int64_t key)
     pthread_mutex_unlock(&s->mu);
 
     if (r == NULL) {
-        r = ol_sreq_allocate(handle_bytes);
+        r = ol_sreq_allocate(sizeof(*r));
         if (r == NULL) {
-            int error = errno;
+            const int error = errno;
             pthread_mutex_lock(&s->mu);
             s->refs--;
             pthread_mutex_unlock(&s->mu);
@@ -1337,29 +1388,60 @@ void *ol_stream_request_new(void *stream, int op, int64_t size, int64_t key)
 #ifdef OL_TEST_PROBES
     r->test_fd = test_fd;
 #endif
+    return r;
+}
+
+/* Undoes a bound request that never got its private payload. */
+static void ol_sreq_unbind(struct ol_sreq *r)
+{
+    struct ol_stream *s = r->stream;
+
+    r->stream = NULL;
+    ol_sreq_destroy(r);
+    /* ol_sreq_destroy drops the handle reference when `stream` is still set;
+     * it is cleared above so the reference taken by `ol_sreq_bind` is the one
+     * this function returns. */
+    pthread_mutex_lock(&s->mu);
+    s->refs--;
+    pthread_mutex_unlock(&s->mu);
+}
+
+void *ol_stream_request_new(void *stream, int op, int64_t size, int64_t key)
+{
+    struct ol_stream *s = stream;
+    struct ol_sreq *r;
+
+    /*
+     * Option batches have their own constructor: an ordinary request can never
+     * smuggle a control packet through the data or half-close paths.
+     */
+    if (op == OL_SOP_TCP_OPTIONS) {
+        errno = EINVAL;
+        return NULL;
+    }
+    r = ol_sreq_bind(s, op, size, key);
+    if (r == NULL) {
+        return NULL;
+    }
     if (ol_sop_is_data(op)) {
         /* One native buffer per request: the managed side copies in, or out. */
         const size_t payload_bytes = (size_t)size;
         r->buf = malloc(payload_bytes);
         if (r->buf == NULL) {
-            pthread_mutex_destroy(&r->mu);
-            free(r);
-            pthread_mutex_lock(&s->mu);
-            s->refs--;
-            pthread_mutex_unlock(&s->mu);
+            ol_sreq_unbind(r);
             errno = ENOMEM;
             return NULL;
         }
         r->owns_buf = 1;
 #ifdef OL_TEST_PROBES
     ol_strace(3, "request prepared key=%lld op=%d handle=%zu payload=%zu",
-              (long long)key, op, handle_bytes, payload_bytes);
+              (long long)key, op, sizeof(*r), payload_bytes);
     if (op == OL_SOP_READ) {
         pthread_mutex_lock(&s->mu);
         s->test_live_read_key = key;
         pthread_mutex_unlock(&s->mu);
         pthread_mutex_lock(&g_stream_test_records_mu);
-        g_stream_test_live_read_fd = test_fd;
+        g_stream_test_live_read_fd = r->test_fd;
         g_stream_test_live_read_key = key;
         g_stream_test_eagain_key = -1;
         g_stream_test_submitted_read_fd = -1;
@@ -1369,7 +1451,7 @@ void *ol_stream_request_new(void *stream, int op, int64_t size, int64_t key)
     }
     if (ol_sop_is_data(op)) {
         pthread_mutex_lock(&g_stream_test_records_mu);
-        g_stream_test_last_buffer_fd = test_fd;
+        g_stream_test_last_buffer_fd = r->test_fd;
         g_stream_test_last_buffer_gets = 0;
         pthread_mutex_unlock(&g_stream_test_records_mu);
     }
@@ -1378,11 +1460,109 @@ void *ol_stream_request_new(void *stream, int op, int64_t size, int64_t key)
     return r;
 }
 
+/*
+ * Allocates the private control-only payload. Failure releases the bound
+ * request and the handle reference with it, so a refusal never strands a
+ * descriptor reference.
+ */
+static struct ol_sopt_tcp *ol_sopt_tcp_allocate(struct ol_sreq *r)
+{
+    struct ol_sopt_tcp *tcp = calloc(1, sizeof(*tcp));
+
+    if (tcp == NULL) {
+        ol_sreq_unbind(r);
+        errno = ENOMEM;
+        return NULL;
+    }
+    ol_sreq_set_tcp(r, tcp);
+    return tcp;
+}
+
+static int ol_sopt_tcp_tag_valid(int tag)
+{
+    return tag >= OL_SOPT_NO_DELAY && tag <= OL_SOPT_SEND_BUFFER;
+}
+
+static int ol_sopt_tcp_buffer_valid(int64_t bytes)
+{
+    return bytes > 0 && bytes <= INT32_MAX;
+}
+
+void *ol_stream_tcp_query_new(void *stream, int option, int64_t key)
+{
+    struct ol_sreq *r;
+    struct ol_sopt_tcp *tcp;
+
+    if (!ol_sopt_tcp_tag_valid(option)) {
+        errno = EINVAL;
+        return NULL;
+    }
+    r = ol_sreq_bind(stream, OL_SOP_TCP_OPTIONS, 0, key);
+    if (r == NULL) {
+        return NULL;
+    }
+    tcp = ol_sopt_tcp_allocate(r);
+    if (tcp == NULL) {
+        return NULL;
+    }
+    tcp->form = OL_SOPT_TCP_QUERY;
+    tcp->count = 1;
+    tcp->tag[0] = option;
+    return r;
+}
+
+void *ol_stream_tcp_apply_new(void *stream, const int *tags, const int64_t *values, int count, int64_t key)
+{
+    struct ol_sreq *r;
+    struct ol_sopt_tcp *tcp;
+
+    if (tags == NULL || values == NULL || count < 0 || count > OL_SOPT_TCP_MAX_SETTINGS) {
+        errno = EINVAL;
+        return NULL;
+    }
+    /*
+     * The whole batch is validated before it is stored, so a refused list never
+     * reaches the endpoint and no prefix of it can be applied.
+     */
+    for (int i = 0; i < count; i++) {
+        if (!ol_sopt_tcp_tag_valid(tags[i]) ||
+            ((tags[i] == OL_SOPT_RECEIVE_BUFFER || tags[i] == OL_SOPT_SEND_BUFFER) &&
+             !ol_sopt_tcp_buffer_valid(values[i])) ||
+            ((tags[i] == OL_SOPT_NO_DELAY || tags[i] == OL_SOPT_KEEP_ALIVE) &&
+             values[i] != 0 && values[i] != 1)) {
+            errno = EINVAL;
+            return NULL;
+        }
+        for (int earlier = 0; earlier < i; earlier++) {
+            if (tags[earlier] == tags[i]) {
+                errno = EINVAL;
+                return NULL;
+            }
+        }
+    }
+    r = ol_sreq_bind(stream, OL_SOP_TCP_OPTIONS, 0, key);
+    if (r == NULL) {
+        return NULL;
+    }
+    tcp = ol_sopt_tcp_allocate(r);
+    if (tcp == NULL) {
+        return NULL;
+    }
+    tcp->form = OL_SOPT_TCP_APPLY;
+    tcp->count = count;
+    for (int i = 0; i < count; i++) {
+        tcp->tag[i] = tags[i];
+        tcp->value[i] = values[i];
+    }
+    return r;
+}
+
 uint8_t *ol_stream_request_buffer(void *request)
 {
     struct ol_sreq *r = request;
 
-    if (r == NULL) {
+    if (r == NULL || r->op == OL_SOP_TCP_OPTIONS) {
+        /* A control request reuses the pointer slot for its own packet. */
         return NULL;
     }
 #ifdef OL_TEST_PROBES
@@ -1501,6 +1681,16 @@ int ol_stream_request_first_native(void *request)
     native = r->first_native;
     pthread_mutex_unlock(&r->mu);
     return native;
+}
+
+int ol_stream_request_failure_reason(void *request)
+{
+    struct ol_sreq *r = request;
+    if (r == NULL) { return OL_STREAM_REASON_NONE; }
+    pthread_mutex_lock(&r->mu);
+    const int reason = r->failure_reason;
+    pthread_mutex_unlock(&r->mu);
+    return reason;
 }
 
 int ol_stream_request_later_count(void *request)
@@ -2279,9 +2469,11 @@ static void ol_sreq_add_later_locked(struct ol_sreq *r, int kind, int native, in
 
 /*
  * Seals the record: stop selection, exact amount and ordered later causes are
- * committed under the request lock before the record is posted.
+ * committed under the request lock before the record is posted. `value` is the
+ * completion's own result field; every lane but the TCP query sets it to the
+ * same amount.
  */
-static void ol_sreq_finish(struct ol_sreq *r, int status, int64_t count)
+static void ol_sreq_finish_full(struct ol_sreq *r, int status, int64_t count, int64_t value, int reason)
 {
     struct ol_stream_engine *e = r->engine;
 
@@ -2296,9 +2488,23 @@ static void ol_sreq_finish(struct ol_sreq *r, int status, int64_t count)
         }
         status = r->stop_code;
     }
+    r->failure_reason = status > 0 ? reason : OL_STREAM_REASON_NONE;
     ol_sreq_store_result_locked(r, status, count);
+    if (status == 0) {
+        r->value = value;
+    }
     pthread_mutex_unlock(&r->mu);
     ol_sengine_post(e, r);
+}
+
+static void ol_sreq_finish_with_reason(struct ol_sreq *r, int status, int64_t count, int reason)
+{
+    ol_sreq_finish_full(r, status, count, count, reason);
+}
+
+static void ol_sreq_finish(struct ol_sreq *r, int status, int64_t count)
+{
+    ol_sreq_finish_with_reason(r, status, count, OL_STREAM_REASON_NONE);
 }
 
 static void ol_sengine_wake_request_locked(struct ol_stream_engine *e, struct ol_sreq *r)
@@ -2320,12 +2526,17 @@ static void ol_sengine_wake_request_locked(struct ol_stream_engine *e, struct ol
 }
 
 /*
- * The stop and I/O result arbitrate in ol_sreq_finish under the same request
- * lock as decided publication; a positive syscall count remains authoritative.
+ * Only data-path outcomes may carry a socket reason. The endpoint type is
+ * fixed at adoption; the request itself retains the endpoint until retirement.
  */
-static void ol_sreq_settle(struct ol_sreq *r, int io_status, int64_t count)
+static void ol_sreq_finish_data(struct ol_sreq *r, int status, int64_t count)
 {
-    ol_sreq_finish(r, io_status, count);
+    int reason = OL_STREAM_REASON_NONE;
+    if (r->stream->is_socket) {
+        if (status == ECONNRESET) { reason = OL_STREAM_REASON_SOCKET_RESET; }
+        if (status == EPIPE) { reason = OL_STREAM_REASON_SOCKET_BROKEN_PIPE; }
+    }
+    ol_sreq_finish_with_reason(r, status, count, reason);
 }
 
 /*
@@ -2363,7 +2574,7 @@ static int ol_stream_read_once(struct ol_sreq *r)
         return 1;
     }
     if (s->read_end == OL_SREAD_EOF || s->read_end == OL_SREAD_RESET_DRAINED) {
-        ol_sreq_settle(r, s->read_end == OL_SREAD_EOF ? 0 : ECONNRESET, 0);
+        ol_sreq_finish_data(r, s->read_end == OL_SREAD_EOF ? 0 : ECONNRESET, 0);
         return 1;
     }
 #ifdef OL_TEST_PROBES
@@ -2394,12 +2605,12 @@ static int ol_stream_read_once(struct ol_sreq *r)
         ol_test_stream_read_barrier_pause(OL_TEST_READ_POSITIVE, (int64_t)n);
         if (delivery_error) {
             ol_strace(3, "injected read delivery EIO fd=%d key=%lld bytes=%lld", fd, (long long)r->key, (long long)n);
-            ol_sreq_settle(r, delivery_error, (int64_t)n);
+            ol_sreq_finish(r, delivery_error, (int64_t)n);
             return 1;
         }
 #endif
         ol_strace(3, "read fd=%d key=%lld bytes=%lld", fd, (long long)r->key, (long long)n);
-        ol_sreq_settle(r, 0, (int64_t)n);
+        ol_sreq_finish(r, 0, (int64_t)n);
         return 1;
     }
     if (n == 0) {
@@ -2407,7 +2618,7 @@ static int ol_stream_read_once(struct ol_sreq *r)
          * queued read prefix; only a connection with no reset reports EOF. */
         const int status = s->read_end == OL_SREAD_RESET_SEEN ? ECONNRESET : 0;
         s->read_end = status == 0 ? OL_SREAD_EOF : OL_SREAD_RESET_DRAINED;
-        ol_sreq_settle(r, status, 0);
+        ol_sreq_finish_data(r, status, 0);
         return 1;
     }
     if (errno == EAGAIN || errno == EWOULDBLOCK) {
@@ -2441,7 +2652,7 @@ static int ol_stream_read_once(struct ol_sreq *r)
     if (error == ECONNRESET) {
         s->read_end = OL_SREAD_RESET_DRAINED;
     }
-    ol_sreq_settle(r, error, 0);
+    ol_sreq_finish_data(r, error, 0);
     return 1;
 }
 
@@ -2493,12 +2704,12 @@ static int ol_stream_write_once(struct ol_sreq *r)
         ol_strace(3, "write fd=%d key=%lld bytes=%lld", fd, (long long)r->key, (long long)n);
         ol_test_write_barrier_pause(1, (int64_t)n);
 #endif
-        ol_sreq_settle(r, 0, (int64_t)n);
+        ol_sreq_finish(r, 0, (int64_t)n);
         return 1;
     }
     if (n == 0) {
         /* A non-empty write that accepted nothing is a failure, not success. */
-        ol_sreq_settle(r, OL_S_STATUS_WRITE_ZERO, 0);
+        ol_sreq_finish(r, OL_S_STATUS_WRITE_ZERO, 0);
         return 1;
     }
     if (errno == EAGAIN || errno == EWOULDBLOCK) {
@@ -2522,7 +2733,7 @@ static int ol_stream_write_once(struct ol_sreq *r)
 #ifdef OL_TEST_PROBES
     ol_test_write_barrier_pause(1, -error);
 #endif
-    ol_sreq_settle(r, error, 0);
+    ol_sreq_finish_data(r, error, 0);
     return 1;
 }
 
@@ -2600,7 +2811,7 @@ static void ol_stream_shutdown_write(struct ol_sreq *r)
         status = s->shutdown_status;
     }
     pthread_mutex_unlock(&s->mu);
-    ol_sreq_settle(r, status, 0);
+    ol_sreq_finish(r, status, 0);
 }
 
 static void ol_stream_close(struct ol_sreq *r)
@@ -2620,7 +2831,7 @@ static void ol_stream_close(struct ol_sreq *r)
         s->closed = 1;
     }
     pthread_mutex_unlock(&s->mu);
-    ol_sreq_settle(r, status, 0);
+    ol_sreq_finish(r, status, 0);
 }
 
 /* e->mu protects the pending bit and prevents simultaneous writes. */
@@ -2831,6 +3042,161 @@ static void ol_sengine_round(struct ol_stream_engine *e)
     }
 }
 
+/* One permit per system call, including each keepalive sub-step. */
+static int ol_sopt_tcp_claim(struct ol_sreq *r)
+{
+    if (ol_sreq_try_claim(r)) {
+        return 1;
+    }
+    const int stop = ol_sreq_take_stop(r);
+    if (stop != 0) {
+        ol_sreq_finish(r, stop, 0);
+    } else {
+        /* A permit is transient here; unclaimed means it was withdrawn. */
+        ol_sreq_finish(r, EBUSY, 0);
+    }
+    return 0;
+}
+
+static int ol_sopt_tcp_set_step(struct ol_sreq *r, int level, int name, int value)
+{
+    int fd;
+    int status;
+
+    if (!ol_sopt_tcp_claim(r)) {
+        return 0;
+    }
+    pthread_mutex_lock(&r->stream->mu);
+    fd = r->stream->fd;
+    pthread_mutex_unlock(&r->stream->mu);
+#ifdef OL_TEST_PROBES
+    pthread_mutex_lock(&g_stream_shutdown_probe_mu);
+    g_stream_tcp_option_calls++;
+    pthread_mutex_unlock(&g_stream_shutdown_probe_mu);
+#endif
+    status = fd < 0 ? EBADF : (setsockopt(fd, level, name, &value, (socklen_t)sizeof(value)) == 0 ? 0 : errno);
+    ol_sreq_unclaim(r);
+    if (status != 0) {
+        ol_sreq_finish(r, status, 0);
+        return 0;
+    }
+    return 1;
+}
+
+/*
+ * Applies one stored setting. Keepalive enable uses the same 45/5/5 policy as
+ * creation, and every sub-step is its own claim and its own syscall. A stop or
+ * failure after an earlier setting keeps that applied prefix and reports the
+ * real class, which the host preserves.
+ */
+static int ol_sopt_tcp_apply_one(struct ol_sreq *r, int tag, int64_t value)
+{
+    const int on = value != 0 ? 1 : 0;
+
+    switch (tag) {
+        case OL_SOPT_NO_DELAY:
+            return ol_sopt_tcp_set_step(r, IPPROTO_TCP, TCP_NODELAY, on);
+        case OL_SOPT_KEEP_ALIVE:
+            if (on != 0 &&
+                (!ol_sopt_tcp_set_step(r, IPPROTO_TCP, TCP_KEEPIDLE, 45) ||
+                 !ol_sopt_tcp_set_step(r, IPPROTO_TCP, TCP_KEEPINTVL, 5) ||
+                 !ol_sopt_tcp_set_step(r, IPPROTO_TCP, TCP_KEEPCNT, 5))) {
+                return 0;
+            }
+            return ol_sopt_tcp_set_step(r, SOL_SOCKET, SO_KEEPALIVE, on);
+        case OL_SOPT_RECEIVE_BUFFER:
+            return ol_sopt_tcp_set_step(r, SOL_SOCKET, SO_RCVBUF, (int)value);
+        case OL_SOPT_SEND_BUFFER:
+            return ol_sopt_tcp_set_step(r, SOL_SOCKET, SO_SNDBUF, (int)value);
+        default:
+            ol_sreq_finish(r, EINVAL, 0);
+            return 0;
+    }
+}
+
+/* Reads one effective kernel value; the value is the host-visible result. */
+static void ol_sopt_tcp_query(struct ol_sreq *r, int tag)
+{
+    int fd;
+    int level;
+    int name;
+    int value = 0;
+    socklen_t length = (socklen_t)sizeof(value);
+    int status;
+
+    switch (tag) {
+        case OL_SOPT_NO_DELAY:
+            level = IPPROTO_TCP;
+            name = TCP_NODELAY;
+            break;
+        case OL_SOPT_KEEP_ALIVE:
+            level = SOL_SOCKET;
+            name = SO_KEEPALIVE;
+            break;
+        case OL_SOPT_RECEIVE_BUFFER:
+            level = SOL_SOCKET;
+            name = SO_RCVBUF;
+            break;
+        case OL_SOPT_SEND_BUFFER:
+            level = SOL_SOCKET;
+            name = SO_SNDBUF;
+            break;
+        default:
+            ol_sreq_finish(r, EINVAL, 0);
+            return;
+    }
+    if (!ol_sopt_tcp_claim(r)) {
+        return;
+    }
+    pthread_mutex_lock(&r->stream->mu);
+    fd = r->stream->fd;
+    pthread_mutex_unlock(&r->stream->mu);
+#ifdef OL_TEST_PROBES
+    pthread_mutex_lock(&g_stream_shutdown_probe_mu);
+    g_stream_tcp_option_calls++;
+    pthread_mutex_unlock(&g_stream_shutdown_probe_mu);
+#endif
+    status = fd < 0 ? EBADF : (getsockopt(fd, level, name, &value, &length) == 0 ? 0 : errno);
+    ol_sreq_unclaim(r);
+    if (status != 0) {
+        ol_sreq_finish(r, status, 0);
+        return;
+    }
+    ol_sreq_finish_full(r, 0, 0, (int64_t)value, OL_STREAM_REASON_NONE);
+}
+
+static void ol_sopt_tcp_run(struct ol_sreq *r)
+{
+    struct ol_sopt_tcp *tcp = ol_sreq_tcp(r);
+
+    if (tcp == NULL || !r->stream->tcp_profile || tcp->count < 0 || tcp->count > OL_SOPT_TCP_MAX_SETTINGS) {
+        ol_sreq_finish(r, EINVAL, 0);
+        return;
+    }
+    if (tcp->form == OL_SOPT_TCP_QUERY) {
+        if (tcp->count != 1) {
+            ol_sreq_finish(r, EINVAL, 0);
+            return;
+        }
+        ol_sopt_tcp_query(r, tcp->tag[0]);
+        return;
+    }
+    if (tcp->form != OL_SOPT_TCP_APPLY) {
+        ol_sreq_finish(r, EINVAL, 0);
+        return;
+    }
+    /*
+     * Snapshot before the first system call: the stored batch is the whole
+     * decision, so a later change to it cannot apply half of a different list.
+     */
+    for (int i = 0; i < tcp->count; i++) {
+        if (!ol_sopt_tcp_apply_one(r, tcp->tag[i], tcp->value[i])) {
+            return;
+        }
+    }
+    ol_sreq_finish(r, 0, 0);
+}
+
 /* Control operations run once, in submission order. */
 static void ol_sengine_control(struct ol_stream_engine *e)
 {
@@ -2839,7 +3205,7 @@ static void ol_sengine_control(struct ol_stream_engine *e)
     for (;;) {
         pthread_mutex_lock(&e->mu);
         for (r = e->q_head; r != NULL; r = r->q_next) {
-            if (r->op == OL_SOP_SHUTDOWN_WRITE || r->op == OL_SOP_CLOSE) {
+            if (r->op == OL_SOP_SHUTDOWN_WRITE || r->op == OL_SOP_CLOSE || r->op == OL_SOP_TCP_OPTIONS) {
                 break;
             }
         }
@@ -2849,6 +3215,8 @@ static void ol_sengine_control(struct ol_stream_engine *e)
         }
         if (r->op == OL_SOP_SHUTDOWN_WRITE) {
             ol_stream_shutdown_write(r);
+        } else if (r->op == OL_SOP_TCP_OPTIONS) {
+            ol_sopt_tcp_run(r);
         } else {
             ol_stream_close(r);
         }
@@ -3080,12 +3448,31 @@ int ol_stream_engine_token(void *engine, int index)
  *   -ENOMEM  provisional storage refused;
  *   -rc      a pthread primitive returned rc.
  */
+static void *ol_stream_from_fd_profile(void *engine, int fd, int require_tcp, int32_t *error);
+
+void *ol_stream_from_fd_tcp(void *engine, int fd, int32_t *error)
+{
+    return ol_stream_from_fd_profile(engine, fd, 1 /* exact Internet TCP profile */, error);
+}
+
 void *ol_stream_from_fd(void *engine, int fd, int32_t *error)
+{
+    return ol_stream_from_fd_profile(engine, fd, 0, error);
+}
+
+/*
+ * `require_tcp` is a profile requirement, not a hint: when set, the socket
+ * identity must be IPv4/IPv6 + SOCK_STREAM + IPPROTO_TCP or the adoption is
+ * refused with EINVAL before any storage or flag change.
+ */
+static void *ol_stream_from_fd_profile(void *engine, int fd, int require_tcp, int32_t *error)
 {
     struct ol_stream_engine *e = engine;
     struct ol_stream *s;
     int type = 0;
-    socklen_t length = sizeof(type);
+    int domain = 0;
+    int protocol = 0;
+    socklen_t length;
     int flags;
     int rc;
 
@@ -3099,15 +3486,39 @@ void *ol_stream_from_fd(void *engine, int fd, int32_t *error)
     if (flags < 0) {
         goto fail_errno;
     }
+    length = sizeof(type);
     const int is_socket = getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &length) == 0;
     if (is_socket) {
         struct linger linger;
+
         length = sizeof(linger);
         if (getsockopt(fd, SOL_SOCKET, SO_LINGER, &linger, &length) != 0) {
             goto fail_errno;
         }
         if (linger.l_onoff && linger.l_linger != 0) {
             goto fail_einval; /* close must not wait for the peer */
+        }
+    }
+    /*
+     * An exact profile is read from the socket identity only. SO_ERROR is not
+     * consumed here: a connection attempt that has not resolved yet must still
+     * report its own failure to the acquisition that started it.
+     */
+    if (require_tcp) {
+        /* Not a socket at all is a profile mismatch, not a syscall failure. */
+        if (!is_socket) {
+            goto fail_einval;
+        }
+        length = sizeof(domain);
+        if (getsockopt(fd, SOL_SOCKET, SO_DOMAIN, &domain, &length) != 0) {
+            goto fail_errno;
+        }
+        length = sizeof(protocol);
+        if (getsockopt(fd, SOL_SOCKET, SO_PROTOCOL, &protocol, &length) != 0) {
+            goto fail_errno;
+        }
+        if ((domain != AF_INET && domain != AF_INET6) || type != SOCK_STREAM || protocol != IPPROTO_TCP) {
+            goto fail_einval;
         }
     }
     s = calloc(1, sizeof(*s));
@@ -3150,6 +3561,8 @@ void *ol_stream_from_fd(void *engine, int fd, int32_t *error)
     s->released_fd = -1;
     s->refs = 1;
     s->is_socket = is_socket;
+    s->tcp_profile = is_socket && type == SOCK_STREAM &&
+        (domain == AF_INET || domain == AF_INET6) && protocol == IPPROTO_TCP;
 #ifdef OL_TEST_PROBES
     s->test_last_ack_key = -1;
     s->test_live_read_key = -1;

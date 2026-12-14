@@ -1,5 +1,6 @@
 package oros.http
 
+import oros.text.{asciiCaseEquals, asciiCasePrefix, asciiHexValue, isAsciiAlphanumeric}
 import oros.url.{parse as parseUrl, validatePathAndQuery, UrlError}
 import std.collection.ArrayList
 
@@ -163,6 +164,16 @@ public class Http1RequestHeadParser {
         }
         None<Http1ParsedRequestHead>
     }
+
+    internal prop hasInput: Bool { get() { accumulator.hasInput } }
+
+    internal func validateLinesAtEof(): Unit {
+        let lines = accumulator.linesAtEof()
+        if (lines.isEmpty()) { return }
+        let start = parseRequestLine(lines, 0, firstLineEnd(lines))
+        let headers = parseHeaders(lines, start.nextOffset, limits, requireTerminator: false)
+        let _ = resolveRequestFraming(headers)
+    }
 }
 
 /* Incremental HTTP/1.1 client-side response-head parser. */
@@ -189,6 +200,19 @@ public class Http1ResponseHeadParser {
         }
         None<Http1ParsedResponseHead>
     }
+
+    internal func validateLinesAtEof(): Unit {
+        let lines = accumulator.linesAtEof()
+        if (lines.isEmpty()) { return }
+        let start = parseResponseLine(lines, 0, firstLineEnd(lines))
+        let headers = parseHeaders(lines, start.nextOffset, limits, requireTerminator: false)
+        let _ = resolveResponseFraming(headers, start.status, requestMethod)
+    }
+
+    internal func validatedReplayPrefix(): Bool {
+        validateLinesAtEof()
+        !accumulator.hasUnterminatedLine
+    }
 }
 
 /* The accumulated head bytes and the unconsumed tail of the completing feed. */
@@ -214,6 +238,12 @@ private class Http1HeadAccumulator {
     private var completed = false
 
     init(limits: HttpLimits) { this.limits = limits }
+
+    prop hasInput: Bool { get() { !bytes.isEmpty() } }
+
+    prop hasUnterminatedLine: Bool {
+        get() { lineBytes > 0 && bytes[bytes.size - 1] != 13u8 }
+    }
 
     func feed(input: Array<Byte>): ?CompletedHeadBytes {
         if (completed) {
@@ -247,6 +277,18 @@ private class Http1HeadAccumulator {
             }
         }
         None<CompletedHeadBytes>
+    }
+
+    /* At EOF a final CR already fixes its line's contents. A partial line
+     * lacking even CR is not known complete and is left out of validation. */
+    func linesAtEof(): Array<Byte> {
+        let size = bytes.size
+        if (size > 0 && bytes[size - 1] == 13u8) {
+            return Array<Byte>(size + 1, { index => if (index == size) { 10u8 } else { bytes[index] } })
+        }
+        var end = size
+        while (end > 0 && bytes[end - 1] != 10u8) { end-- }
+        Array<Byte>(end, { index => bytes[index] })
     }
 }
 
@@ -327,7 +369,8 @@ private func parseResponseLine(head: Array<Byte>, start: Int64, end: Int64): Res
  * head. Field lines are read in place; only the name and value strings are
  * materialised.
  */
-private func parseHeaders(head: Array<Byte>, start: Int64, limits: HttpLimits): HttpHeaders {
+private func parseHeaders(head: Array<Byte>, start: Int64, limits: HttpLimits,
+    requireTerminator!: Bool = true): HttpHeaders {
     let builder = HttpHeaders.builder(limits: limits)
     var offset = start
     var terminated = false
@@ -361,7 +404,7 @@ private func parseHeaders(head: Array<Byte>, start: Int64, limits: HttpLimits): 
         }
         offset = contentEnd + 2
     }
-    if (!terminated) {
+    if (requireTerminator && !terminated) {
         throw Http1ParseException(Http1ParseErrorCode.InvalidHeader, "HTTP/1 head has no terminating blank line")
     }
     builder.build()
@@ -424,7 +467,7 @@ func validateRequestTarget(method: HttpMethod, target: String): Unit {
 }
 
 /* One HTTP authority: lowercase host spelling, effective port, whether it was written. */
-private struct HttpAuthority {
+struct HttpAuthority {
     let host: String
     let port: Int64
     let explicitPort: Bool
@@ -447,7 +490,7 @@ private struct AbsoluteTargetAuthority {
     }
 }
 
-private func sameAuthority(left: HttpAuthority, right: HttpAuthority): Bool {
+func sameAuthority(left: HttpAuthority, right: HttpAuthority): Bool {
     asciiCaseEquals(left.host, right.host) && left.port == right.port
 }
 
@@ -470,7 +513,7 @@ private func absoluteTargetAuthority(target: String): AbsoluteTargetAuthority {
         invalidTarget()
     }
     let scheme = match (url.scheme) {
-        case Some(value) => asciiLowerString(value)
+        case Some(value) => value.toAsciiLower()
         case None => invalidTarget()
     }
     if (scheme != "http" && scheme != "https") { invalidTarget() }
@@ -485,11 +528,11 @@ private func absoluteTargetAuthority(target: String): AbsoluteTargetAuthority {
         case Some(value) => if (value == 0) { invalidTarget() } else { value }
         case None => if (scheme == "https") { 443 } else { 80 }
     }
-    AbsoluteTargetAuthority(scheme, HttpAuthority(asciiLowerString(host), port, url.port.isSome()))
+    AbsoluteTargetAuthority(scheme, HttpAuthority(host.toAsciiLower(), port, url.port.isSome()))
 }
 
 /* authority-form target: `host:port`, parsed through the same origin rules. */
-private func connectTargetAuthority(target: String): HttpAuthority {
+func connectTargetAuthority(target: String): HttpAuthority {
     if (hasUnsafeTargetBytes(target)) { invalidTarget() }
     let authority = parseHostAuthorityInner(target, "http", invalidViaTarget: true)
     if (!authority.explicitPort) { invalidTarget() }
@@ -501,7 +544,7 @@ private func connectTargetAuthority(target: String): HttpAuthority {
  * authority of a URL in the target's scheme to keep one set of rules for both
  * sides of the comparison.
  */
-private func parseHostAuthority(value: String, scheme: String): HttpAuthority {
+func parseHostAuthority(value: String, scheme: String): HttpAuthority {
     parseHostAuthorityInner(value, scheme, invalidViaTarget: false)
 }
 
@@ -525,7 +568,7 @@ private func parseHostAuthorityInner(value: String, scheme: String, invalidViaTa
         case Some(found) => if (found == 0) { invalidHost(invalidViaTarget) } else { found }
         case None => if (scheme == "https") { 443 } else { 80 }
     }
-    HttpAuthority(asciiLowerString(host), port, url.port.isSome())
+    HttpAuthority(host.toAsciiLower(), port, url.port.isSome())
 }
 
 /* HTTP host grammar: a bracketed IPv6 literal, a dotted-quad, or a DNS name. */
@@ -557,13 +600,13 @@ private func validateDnsOrIpv4Host(host: String, invalidViaTarget: Bool) {
         var labelEnd = labelStart
         while (labelEnd < host.size && host[labelEnd] != 0x2E) { labelEnd++ }
         let length = labelEnd - labelStart
-        if (length == 0 || length > 63 || !isAlphaNumericByte(host[labelStart]) ||
-            !isAlphaNumericByte(host[labelEnd - 1])) {
+        if (length == 0 || length > 63 || !isAsciiAlphanumeric(host[labelStart]) ||
+            !isAsciiAlphanumeric(host[labelEnd - 1])) {
             invalidHost(invalidViaTarget)
         }
         for (index in labelStart..labelEnd) {
             let value = host[index]
-            if (!isAlphaNumericByte(value) && value != 0x2D) { invalidHost(invalidViaTarget) }
+            if (!isAsciiAlphanumeric(value) && value != 0x2D) { invalidHost(invalidViaTarget) }
         }
         if (labelEnd >= host.size) { return }
         labelStart = labelEnd + 1
@@ -619,7 +662,7 @@ private func validateIpv6LiteralOr(host: String, invalidViaTarget: Bool) {
         while (index < size && host[index] != 0x3A) {
             let value = host[index]
             if (value == 0x2E) { hasDot = true }
-            else if (!isHexDigit(value)) { invalidHost(invalidViaTarget) }
+            else if (asciiHexValue(value).isNone()) { invalidHost(invalidViaTarget) }
             index++
         }
         if (hasDot) {
@@ -660,7 +703,7 @@ private func hasUnsafeTargetBytes(text: String): Bool {
         let value = text[index]
         if (value <= 0x20 || value >= 0x7F || value == 0x5C || value == 0x23) { return true }
         if (value == 0x25) {
-            if (index + 2 >= text.size || !isHexDigit(text[index + 1]) || !isHexDigit(text[index + 2])) {
+            if (index + 2 >= text.size || asciiHexValue(text[index + 1]).isNone() || asciiHexValue(text[index + 2]).isNone()) {
                 return true
             }
             index += 2
@@ -738,31 +781,6 @@ private func rangeEquals(bytes: Array<Byte>, start: Int64, end: Int64, literal: 
         if (bytes[start + index] != literal[index]) { return false }
     }
     true
-}
-
-/* Lowercase ASCII without a case-mapping table; other bytes are copied unchanged. */
-private func asciiLowerString(text: String): String {
-    var plain = true
-    for (index in 0..text.size) {
-        if (text[index] >= 0x41 && text[index] <= 0x5A) { plain = false; break }
-    }
-    if (plain) { return text }
-    let out = Array<Byte>(text.size, repeat: 0)
-    for (index in 0..text.size) {
-        let value = text[index]
-        out[index] = if (value >= 0x41 && value <= 0x5A) { value + 32u8 } else { value }
-    }
-    String.fromUtf8(out)
-}
-
-private func isAlphaNumericByte(value: Byte): Bool {
-    (value >= 0x61 && value <= 0x7A) || (value >= 0x41 && value <= 0x5A) ||
-        (value >= 0x30 && value <= 0x39)
-}
-
-private func isHexDigit(value: Byte): Bool {
-    (value >= 0x30 && value <= 0x39) || (value >= 0x61 && value <= 0x66) ||
-        (value >= 0x41 && value <= 0x46)
 }
 
 private func invalidLineEnding(): Nothing {

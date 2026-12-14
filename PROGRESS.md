@@ -1,8 +1,224 @@
 # Oros 进度与恢复点
 
-**当前目标：完成限定平台的首版交付，并进入真实项目试用。** 接收方须从分发包安装，在干净目录选配依赖，处理一次真实失败，并用项目负载验证公开 API。P4、其他 SDK 和其他平台不在本次范围；性能改动以试用中可复现的瓶颈为依据。
+**D-036：Wirestack 基础能力整合，定向验证，未签收。** [接口与消费边界](docs/oros/api.md#协议字段和可选能力)。源码清单摘要 `8e9f828b99fae71fad73a704d3dc0cdb97efeb708440f4b30731808d22c47816`。指定 Daily 下网络、TLS、HTTP 及子包同一批二进制串行通过 1,092 项；并行轮 `saturatedWriterStillQueuesTheBoundedGenerationGoAway` 超时一次，单测复跑 10 次通过，原因未定。中间轮 SSE 末帧失败后的关闭竞争在整合前也复现。H2 隔离协议、写调度器和 RFC 7541 表复核通过。服务器九组微基准原始表摘要 `e3ecdbad9b1243a92265b9dcb9cd842ab2e7dae782f2299f56c9fd1a5047d9b9`；帧头保留定长写入特化。下一步复核并发窗口，按 D-011 重做同源交付验证；不改变旧断言签收状态。
 
-**当前恢复点：[限定平台首版交接](docs/oros/first-delivery.md)。** 归档 `11baa5ca…` 对应本轮冻结的公开指南和两个描述符接管入口。三门均已重跑：189 项核心测试、184 个场景、95 行矩阵，两轮独立构建的 95 个制品逐项相同；[同轮裁决](evidence/oros-linux-x86_64-daily-11baa5ca/signoff/attestation.json)与 66 份补证重放，1,079 项通过、原定 20 项不适用。历史包 `1d0cd5a8…` 的[整改签收](docs/oros/release-signoff.md)按原样保留，不替代此次结果。
+**D-036 完整 Daily 与并发复核（未签收）。** 指定 Daily 核心 1,848 项、194 个场景和 95 项矩阵全部通过；531 个输入、6 项资格覆盖和 198 份日志复核通过，独立副本重放矩阵逐字节相同。`sources.sha256` 摘要 `59ca150ed96ee93e093ba2709231430b224a616835355308c9b6e1d236e7b8c6`，`daily-pass.sha256` 摘要 `bc7c875791cb058b4e82634290d94e8aa5c5aa9e76f394b831db55113133404f`。另用相同夹具、每例 15 秒、整合前后交替各 50 轮：GOAWAY 整合前超时一次、当前全过；SSE 整合前全过、当前一次在关闭时向不再接收帧的写调度器提交 RST。结合上一轮，两版都出现过这两种失败；不能据此判定发生率变化。`concurrency.tsv` 摘要 `9dd1011171c4a3fa33fba8268a2a929911d27df3c3556d57edd46073ca4052d6`。下一步定位 GOAWAY 等待点，复核 `Http2Connection.releaseView` 与写调度器终结的仲裁。
+
+**当前实施目标：[Wirestack 全能力并入](docs/oros/wirestack-matrix.md)，D-011。** 固定来源为 `d496a242`；纯库、Linux 网络及可选 TLS 制品分别验收。全表不继承首版的资格。首版交接与试用照常，其结论仍限原源码和平台。
+
+**迁移恢复点：** [D-011 分项矩阵](docs/oros/wirestack-matrix.md)与[1,084 项旧断言映射](docs/oros/wirestack-assertions.tsv)。[Daily AS](evidence/wirestack-d011-daily-as/unit-results.txt) 在冻结 AO 加 Wirestack 改动、不含在途 JSON 的输入上通过 1,203 项核心用例、[184 个场景](evidence/wirestack-d011-daily-as/scenarios.tsv)和[95 项既有矩阵](evidence/wirestack-d011-daily-as/matrix.tsv)；未覆盖后续 SSE。历史 AL 的 M25、[AR 的 SR-COPY](evidence/wirestack-d011-daily-ar/sr-copy-events.txt)、[AV 的 M25／NET-UDP](evidence/wirestack-d011-sse-one-shot/earlier-daily-av-failures.tsv)及 [AW 的 process-wait-fence](evidence/wirestack-d011-sse-one-shot/earlier-daily-aw-failures.tsv)仍各自保留。
+
+**SSE 切片：** `SseSession.oneShot` 复用已有 HTTP/1.1 客户端与会话读取所有权；[40 项 SSE](evidence/wirestack-d011-sse-one-shot/unit-results.txt)、[222 项 HTTP](evidence/wirestack-d011-sse-one-shot/http-unit-results.txt)和[独立对端的 16 个场景／31 次请求](evidence/wirestack-d011-sse-one-shot/sse.txt)已通过。取消对照能区分 HTTP 返回响应后由会话 abort 与误走正常关闭；`204` 的底层关闭失败先尝试 abort 再发布原异常。下一跨切片前置是识别可重试传输失败且保持原错误，再接显式 GET 重连；服务端 SSE、连接池、外部 TLS 密钥、H2 push／extended CONNECT 及发行性能尚未整包验收。
+
+**SSE 同源验收：** [Daily AY](evidence/wirestack-d011-daily-ay/unit-results.txt) 通过 1,211 项核心用例、[184 个场景](evidence/wirestack-d011-daily-ay/scenarios.tsv)、[95 项既有矩阵](evidence/wirestack-d011-daily-ay/matrix.tsv)。与独立协议门的 [277 份共同输入](evidence/wirestack-d011-sse-one-shot/production-overlap.txt)均一致。扩大媒体类型夹具后仍用同一协议门二进制重放；实际工作区的在途 JSON 不属于这轮源树。
+
+**W1 拨号错误切片：** `NetworkIOException` 区分六类已裁定 Linux TCP 失败与胜出的取消、到期、关闭；保留 I/O 类别、进度、native status 和候选异常。[77 项网络测试](evidence/wirestack-d011-tcp-errors/unit-results.txt)、[原生 449 项断言](evidence/wirestack-d011-tcp-errors/native-result.txt)及[真实对端拒绝后成功](evidence/wirestack-d011-tcp-errors/dial-error.txt)通过。下一前置是 TCP 数据通路失败的来源归类与精确前缀，以及 HTTP 正文结束与中断的分流；当前不据此启用重连。
+
+**W1 同源验收：** [Daily BC](evidence/wirestack-d011-daily-bc/unit-results.txt) 通过 1,215 项核心用例、[184 个场景](evidence/wirestack-d011-daily-bc/scenarios.tsv)及 [95 项既有矩阵](evidence/wirestack-d011-daily-bc/matrix.tsv)；与独立协议门的 [279 份共同输入](evidence/wirestack-d011-tcp-errors/production-overlap.txt)逐项一致。同轮协议门重新通过 SSE、TCP 监听／竞速及既有 TLS/HTTP 对端场景。此轮仍只覆盖冻结源树。
+
+**W1 数据错误／W6 HTTP 截断前置：** [Daily BH](evidence/wirestack-d011-daily-bh/unit-results.txt) 通过 1,219 项核心用例、[184 个场景](evidence/wirestack-d011-daily-bh/scenarios.tsv)和[95 项矩阵](evidence/wirestack-d011-daily-bh/matrix.tsv)；与[独立对端](evidence/wirestack-d011-daily-bh/peer-results.txt)的 [279 份共同输入](evidence/wirestack-d011-daily-bh/production-overlap.txt)完全一致。区分 TCP FIN／RST／EPIPE、TLS 无关闭告警和 HTTP 消息截断，精确前缀按层保留。该历史轮尚未启用 GET 重投。
+
+**W6 显式 GET／W1 消费屏障同源资格。** [Daily BY](evidence/wirestack-d011-daily-by/unit-results.txt)通过 1,250 项核心用例、[184 个场景](evidence/wirestack-d011-daily-by/scenarios.tsv)及[95 项矩阵](evidence/wirestack-d011-daily-by/matrix.tsv)，与独立协议门的 [280 份共同输入](evidence/wirestack-d011-daily-by/production-overlap.txt)一致。[13 个明文 GET 场景／20 次精确请求](evidence/wirestack-d011-daily-by/sse.txt)与 [TLS 1.2／1.3 六个场景](evidence/wirestack-d011-daily-by/https-sse.txt)通过；[定向 SSE／HTTP 用例](evidence/wirestack-d011-sse-reconnect/unit-cases.txt)保留。池与额度、H2 会话和服务端写入仍分开验收。
+
+**W1 消费屏障前置。** [74 项 I/O 定向用例](evidence/wirestack-d011-pipe-consumption/unit-results.txt)和[独立纯库消费者](evidence/wirestack-d011-pipe-consumption/consumer.txt)通过。`DirectPipeWriter.awaitConsumed` 复用原写槽，消费与丢弃都可能令 `queuedBytes` 为 0，只有消费成功；退役前不暴露结果。下一前置是确定显式时钟准入和服务端生命周期的合成，普通 `flush` 不改义。
+
+**D-019 显式管道时钟。** [82 项 I/O 定向用例](evidence/wirestack-d011-clock-pipe/unit-results.txt)及[纯库消费者](evidence/wirestack-d011-daily-by/managed-pipe.txt)通过；[同一生产源码追加的 worker 测试](evidence/wirestack-d019-worker-resample/unit-results.txt)验证结算前代次变化必重采，83 项通过。新工厂与原工厂共用管道；在途读、写和最后一字节消费在唤醒尚未投递时仍核对期限样本。分块尾部回归同时覆盖未验证的尾字段和已经确定的禁止字段不凭 reset 重连。下一步是按[生产者验收表](docs/oros/wirestack-content.md#服务端写入验收w6)实现服务端写入。
+
+**W6 服务端 HTTP/1.1 SSE。** [73 项定向](evidence/wirestack-d011-sse-writer/unit-cases.txt)、[6 个真实对端请求](evidence/wirestack-d011-sse-writer/server-peer.txt)和[九项逐断言迁移](docs/oros/wirestack-assertions.tsv)已核对。独占 body 不改变借用 `Http1MessageBody`；HEAD、预检拒绝、竞争认领、本地停止和真实 reset 各有独立断言。[Daily CF2](evidence/wirestack-d011-daily-cf2/unit-results.txt)首次把生产者与物理退役前置纳入同一源码验证；H2 SSE 单独验收。
+
+**W4 默认连接池。** [233 项 HTTP 定向](evidence/wirestack-d011-http1-default-pool/unit-cases.txt)与同源码[真实 HTTP](evidence/wirestack-d011-http1-default-pool/http.txt)、[HTTPS／WSS 对端](evidence/wirestack-d011-http1-default-pool/https.txt)通过。默认在原账本内同时计一个旧连接和一个替换候选；迟到装配不交付，未确认退役仍占额。池门裁决响应交付／归还；关闭观察者可停止而不接管原清理。[Daily CI](evidence/wirestack-d011-daily-ci/unit-results.txt)通过 1,274 项核心用例、184 个场景和 95 项矩阵。下一步是配置化硬上限、原点公平排队和生存期淘汰；没有用默认池证明代理／TLS 身份键或 H2。
+
+**W4 配置容量、优雅退役和快照。** [同源 Daily](evidence/wirestack-d011-http1-pool-retire/run.txt)通过 1,292 项核心、184 场景、95 项矩阵；[三个独立 TCP 源](evidence/wirestack-d011-http1-pool-retire/http1-pool.txt)核对 3 次 accept、4 条准确请求、拒绝无新拨号、同连接复用及退役后归还。已接入配置硬限额、公平等候、两类寿命、`retire()` 与单账本观测；下一步是代理路由接线、共享预算与协议连接池，不能由本组代签。
+
+**W4 明文正向代理。** [同源 Daily](evidence/wirestack-d011-forward-proxy/run.txt)通过 1,294 项核心、184 场景、95 项矩阵。[HTTP 真实代理与直连旁路](evidence/wirestack-d011-forward-proxy/forward-proxy.txt)验证四条连接、十个请求、407 正文和双向重定向；[WebSocket 两种路径](evidence/wirestack-d011-forward-proxy/websocket.txt)验证真实 upgrade 和退役。下一步是复用同一分帧与归还契约实现 CONNECT，再接显式 TLS，不能让 HTTPS 在代理命中时回退直连。
+
+**W4 低层 CONNECT。** [同源 Daily](evidence/wirestack-d011-http1-connect/run.txt)通过 1,299 项核心、184 场景、95 项矩阵；[独立 TCP 对端](evidence/wirestack-d011-http1-connect/connect.txt)验证 authority、103→204、预读一次性交付、407 保留正文及实际退役。普通 HTTP 与 CONNECT 共用有界（16）中间头读取；关闭、取消不能交付前缀。显式 TLS 接线需另做原生退役及代理网络验收。
+
+**W3/W4 显式 HTTPS 代理。** [同源 Daily](evidence/wirestack-d011-https-proxy/run.txt)通过 1,305 项核心、184 场景、95 项矩阵；[独立真实代理](evidence/wirestack-d011-https-proxy/https-proxy.txt)核对认证隔离、拒绝后的无握手、源站名称校验；另有 77 个既有 TLS/HTTPS/WSS 对端组。原生 TLS 引擎与 TCP 退役分别取证，HTTP 核心不导入 TLS。下一步验证 HTTP/2 在 GOAWAY 后存量流仍可读写，再接协议连接池。
+
+**W5 HTTP/2 本地 drain。** [同源 Daily](evidence/wirestack-d011-h2-drain/run.txt)通过 1,309 项核心、184 场景、95 项矩阵；[独立 TCP](evidence/wirestack-d011-h2-drain/h2-drain.txt)确认一次 GOAWAY、存量双向数据、兄弟流独立 RST、无新流及 TCP EOF。不同 initiator 的流号单独判断；被排除流的 HPACK 和完整带 padding DATA 的连接窗口仍推进。9 类定向边界覆盖队列满、早于 SETTINGS、已排队 END_STREAM、fatal GOAWAY 等。下一步分离首调用预算与连接寿命，再接入协议池。
+
+**W5 HTTP/2 启动和退役；W6 代理 WSS。** [同源 Daily](evidence/wirestack-d011-h2-start-wss-proxy/run.txt)通过 1,314 核心、184 场景、95 项矩阵。已验证前言精确失败前缀、启动观察取消与连接任务寿命分离、`finish` 与未发布启动竞争、暂拒 abort 的真实边界。[经 CONNECT 的 WSS](evidence/wirestack-d011-h2-start-wss-proxy/wss-proxy.txt)另验证两级协议关闭与传输退役，407 和证书名称错误不升级。下一步：首流提交后才发布可复用 H2 连接；继续补齐有界等待、真实退役与协议适配证据。
+
+**W5 对端 GOAWAY。** [同源 Daily](evidence/wirestack-d011-h2-peer-goaway/run.txt)通过 1,315 核心、184 场景、95 项矩阵。[独立 TCP](evidence/wirestack-d011-h2-peer-goaway/h2-drain.txt)确认保留流实际双向读写，排除流不重放或额外发 RST；带 1xx 证据的流不判作确定未处理。协议池与 HTTP/1 共用按源站轮转的接纳队列；HTTP/1 的包测试及真实池对端已回归。H2 连接池首次提交与物理容量另行验收。
+
+**W3/W5 严格 H2 TLS 池、W6 H2 gzip。** [同源 Daily](evidence/wirestack-d011-h2-pool-health-gzip/run.txt)通过 1,351 核心、184 场景、95 项矩阵。独立对端验证[明文跨源换槽](evidence/wirestack-d011-h2-pool-health-gzip/h2-pool.txt)、[真实 PING](evidence/wirestack-d011-h2-pool-health-gzip/h2-health.txt)、[H2 TLS 直连／CONNECT](evidence/wirestack-d011-h2-pool-health-gzip/h2-tls-pool.txt)及 [H2 gzip 校验后 trailers](evidence/wirestack-d011-h2-pool-health-gzip/h2-gzip.txt)。TLS 收拢实际的在途密文读后再发关闭告警；不新增基础设施。下一步核对 adaptive ALPN 缺失选值、H2 逻辑 CONNECT、H2 SSE 和 Linux socket 选项；以上证据不代签完整迁移。
+
+**W3 单次 ALPN、W5 逻辑 CONNECT、W6 H2 SSE 客户端。** [冻结 Daily EM](evidence/wirestack-d011-daily-em/run.txt)通过 1,394 核心、184 场景、95 项矩阵。另有 [TLS 1.2／1.3 单次装配](evidence/wirestack-d011-guarded-alpn/peer.txt)、[逻辑 CONNECT 明文／TLS 独立对端](evidence/wirestack-d011-h2-connect-peers/h2-connect-tls.txt)和[明文 SSE 兄弟流、游标与退役](evidence/wirestack-d011-h2-sse-client/h2sse.txt)。ALPN 收尾故障路径待整改及重审；上述记录不签收自动协议池、显式 Push、H2 SSE producer 或正式性能。[EA 的 SR-COPY 失败](evidence/wirestack-d011-h2-tunnel-review/earlier-ea-failures.tsv)仍保留。
+
+**W3／W5／W6 HTTP/2 和 ALPN 整合。** [冻结 Daily FE](evidence/wirestack-d011-daily-fe/run.txt)通过 1,419 项核心测试、184 个场景和 95 项矩阵。同批 [独立协议门](evidence/wirestack-d011-protocol-fe/inputs.sha256)验证单次认证 ALPN、显式 Push 双向、RFC 8441 WebSocket、SSE 双向及逻辑 CONNECT。退役队列已复审并以跨代信用、12 字节预算下的拒绝及实际 RST 认领边界取证；Push 的方向错误、父取消 PING 栅栏及 GOAWAY 观察有定向回归。下一步是复审这些 Push/SSE 整改、补 Linux socket 控制和统一协议池，之后跑独立制品与正式性能门。不把 Daily 当成完整 Wirestack 签收。
+
+**W2 Linux TCP 创建控制。** [冻结 Daily FG](evidence/wirestack-d011-tcp-creation-fg/run.txt)通过 1,419 核心、184 场景及 95 项矩阵。458 项原生检查读回 TCP 内核生效值；公网无依赖的回环消费者分别验证监听关闭在接受移交前与移交后，前者 EOF、后者仍可双向传输。本条不签收连接建立后的 socket 查询／修改、UDP 或 Unix 能力。
+
+**W6 HTTP/2 SSE 对端取消与终帧故障。** [冻结 Daily FH](evidence/wirestack-d011-daily-fh/run.txt)通过 1,421 核心、184 场景和 95 项矩阵，同源码独立协议门通过。[红绿回归和双向 TCP 证据](evidence/wirestack-d011-h2-sse-fh/run.txt)分别证明空生产者被唤醒、终帧保留已发正文及物理原因、兄弟流仍完成。此后评审另发现清理观察者可能掩盖主失败，须以后续批次验收。
+
+**W5 正常早拒绝／W6 清理优先级。** [FM 定向证据](evidence/wirestack-d011-h2-focused-fm/run.txt)核对完整响应加 `NO_ERROR` 保留响应和兄弟流，未认领的上传为 `Closed(0)`，不伪报调用方取消。FK 的 SSE 清理观察者即使抛错也不覆盖已经确定的正文前缀和主失败。
+
+**W2 UDP peer、选项与组播。** [冻结 FN](evidence/wirestack-d011-udp-fn/run.txt)通过 1,427 核心、184 场景、95 项矩阵；独立 namespace 实测 IPv4/IPv6 入组接收、退出后不再交付、16 项额度和 IPv4 广播开关。回环另证实默认 peer 筛选、更换 peer、原端口恢复与可重入时钟的关闭退役。UDP 并发停止的完整旧契约、显式双栈和 Unix 仍未签收。
+
+**W2 Unix 地址值。** [79 项网络单测和独立纯库消费](evidence/wirestack-d011-unix-values-fr/run.txt)通过；命名边界以字节计，保留原 pathname 拼写、抽象名内嵌／尾随 NUL，无名值与命名值分开。三个旧断言已映射。下一前置是按独立评审复用遇到背压仍可取消的原生授权，并区分路径 VFS 等待和原节点所有权。
+
+**W3/W4/W5 单次自适应 HTTPS 池。** [FR 独立 AWS-LC 对端](evidence/wirestack-d011-protocol-fr/run.txt)通过 HTTP/1.1↔HTTP/2 单物理额度切换；[同源码 342 项 HTTP 定向](evidence/wirestack-d011-h2-focused-fr/run.txt)另覆盖迟到握手清理隔离、H1 主动释放和调用方取消的回调拒绝、H2 原生 abort 与兄弟 RST 竞争、最终响应与正文前缀。仍需为 H2 前任补充严格先退役后拨号的门控回归，并补晚取消精确进度对照与 HTTP/1.1 Expect。
+
+**W3 托管私钥操作。** [FV 定向回归](evidence/wirestack-d011-key-fv/run.txt)通过 88 项 I/O、343 项 HTTP、64 项 TLS。停止取既有调用状态而非等待通知；回调真实结束前不宣告原生退役。尚未提交的结果只拒绝一次；已由 provider 接收的结果不再撤销，但停止阻止会话移交。原始解密块被清除，普通异常保留原因、`Error` 原样传播。另以门控回归证明前任 HTTP/1.1 的认证退役凭据未确认时不拨后继源站；真实协议切换仍以 FR 对端结果为证据。
+
+**W3 AWS-LC 外部私钥。** [FY 九条独立 TLS 连接、68 项 TLS 定向和编译反例](evidence/wirestack-d011-key-fy/run.txt)覆盖同证书的不同 SNI 服务、原回调错误、身份构造拒绝错配 SPKI、静态 RSA 仅一次解密、ECDHE/TLS 1.3 不解密、两版本外部签名客户端 mTLS，以及外部回调不可读。[整合 FX Daily](evidence/wirestack-d011-daily-fx/run.txt)通过 1,455 核心、184 场景、95 项矩阵；它早于身份构造验证、HTTP 优雅关闭反例和继承截止补测。原生取消、正式安装与性能仍不签收。
+
+**一轮冻结制品门通过，最新源码尚未签收。** [FX 完整制品门](evidence/wirestack-d011-packaging-fx/run.txt)核对 142 项制品及 206 条证据记录，越过了旧 JSON 及 HTTP 故障。FY [两项原样关闭故障回放](evidence/wirestack-d011-http-close-peer-fy/run.txt)证明截断只在响应归还报告原生 EIO，已完整的超限正文只在关闭客户端时报告 EIO。GE [351 项 HTTP、90 项 I/O 和独立 TCP](evidence/wirestack-d011-h1-server-continue-ge/run.txt)又证明：宿主先关闭流时，HTTP 的首次 close／abort 即使为空操作也不能退还未确认的槽。服务端在首次需要从传输读取正文时才发 `100 Continue`，独立对端分别等到完整 `100` 后发送定长和分块正文，最终响应可不批准上传。
+
+**W4 HTTP/1.1 `Expect: 100-continue`。** [GI 定向](evidence/wirestack-d011-h1-continue-gi/run.txt)通过 360 项 HTTP 回归，加上双向独立 TCP 和六条真实 TLS 1.2／1.3 客户端连接。短等待到期不取消已开始的响应读取；有部分最终头仍能完成解析。拒绝先到不打开上传且不复用连接；不以 Wirestack 允许复用的旧断言代签。已验证待决解析器拒绝自等、关闭观察者须等待真实退役及停止后的迟到装配仍持有未确认槽。[整合 GI Daily](evidence/wirestack-d011-daily-gi/run.txt)通过 1,473 核心、184 场景和 95 项矩阵；独立阶段预算、整套发布复现及正式性能仍待验收。
+
+**W2 双栈与 W4/W5 物理退役。** [GL 整合 Daily](evidence/wirestack-d011-daily-gl/run.txt)通过 1,477 核心、184 场景、95 项矩阵；实测 IPv6-only 与同端口 IPv4 并行 bind，显式双栈接收 IPv4 `G`、IPv6 `H`。仍未提供 TCP 运行时 `getOption`。[GM 365 项 HTTP 与认证对端](evidence/wirestack-d011-http-gm/run.txt)覆盖 H2 构造／启动、自适应协议选定后取消及 CONNECT 的物理槽不早退；证实正文工厂仍在运行时保留原解析错误、硬停止不被通知解绑错误替换。[GP 366 项及真实 TCP 关闭后 EIO](evidence/wirestack-d011-http-gp/run.txt)区分诊断、端点退役、任务汇合和容量归还；该对端证据仅覆盖严格明文 H2 池。
+
+**整合 GR。** [1,482 项核心测试、184 场景、95 项矩阵](evidence/wirestack-d011-daily-gr/run.txt)全通过；独立 HTTP/2 TCP 对端同时记录两次真实 connect，换槽失败不发起新 connect，且确认物理端点与协议任务各自退役。13 个旧 HTTP/1.1 解析／成帧用例和外部 TLS [重复签名算法／错配 SPKI](evidence/wirestack-d011-key-peer-gr/run.txt)已有定向映射。
+
+**GT 外部私钥停止。** [69 项 TLS、九条原有互操作及两条待决签名对端](evidence/wirestack-d011-key-gt/run.txt)通过。托管层在真正委托前停止，显式拒绝同一待决原生请求；拒绝、引擎释放、真实 TCP 终止各有观察。密文写失败由独立定向用例证明，原生复跑未发现非零待刷密文窗口。当前源码的完整制品门和正式性能仍未签收。
+
+**GW 完整独立协议门与主机路由；GV 制品门。** [GW 411 项冻结输入](evidence/wirestack-d011-protocol-gw/run.txt)通过 DNS/TCP、H1/H2、HTTPS、代理、WebSocket、SSE、gzip 和选配链接边界。[GW 84 项网络回归与真实路由](evidence/wirestack-d011-network-gw/run.txt)验证无 resolver 的数值路由及明文／认证竞速共用 `TcpConnector`，同一路线 ID 贯穿解析、拨号与交付，候选 ID 各自独立。[GV 单轮生产制品门](evidence/wirestack-d011-packaging-gv/run.txt)通过 142 项制品与 206 条事件记录。复现签收、原生 Unix 和正式性能仍未完成。
+
+**GW 整合门未全绿。** 1,488 项核心测试通过；`stream-half-compete` 的原生栅栏本轮未被观察到，依赖它的 `SR-HALF-STOP` 与 `PROC-CAPTURE-FAULT` 两项矩阵失败。同一冻结 ELF 定向重放通过，不覆盖原失败。原日志及源码留在任务目录，不将复跑写回冻结证据。
+
+**HC 整合；HD HTTP/1 阶段。** [HC Daily](evidence/wirestack-d011-daily-hc/run.txt)通过 1,501 项核心、184 个场景及 95 项矩阵。[HC 独立协议门](evidence/wirestack-d011-protocol-hc/run.txt)确认三类阶段结果在真实 TCP、TLS 1.2 和 TLS 1.3 上按所属层报告进度。[HD 独立复审和定向回归](evidence/wirestack-d011-http-hd/run.txt)补齐时钟回调自等待拒绝、软唤醒先提交已观察到的硬到期，以及服务端 `100` 累计短写前缀；HC 冻结轮早于这三项修正。
+
+**HE 整合及独立协议门。** [1,505 项核心、184 场景、95 矩阵](evidence/wirestack-d011-daily-he/run.txt)全通过。[同基线真实对端](evidence/wirestack-d011-protocol-he/run.txt)覆盖 HD 修正，并核对 IPv6 先胜时 IPv4 未拨号、序号 2 跳过事件。原生 Unix 下一步先补现有网络获取的作用域与继承停止，不新增数据通道；安装复现和正式性能仍未签收。
+
+**W2 网络获取作用域。** [HH Daily](evidence/wirestack-d011-network-hh/run.txt)通过 1,505 项核心、185 个场景、95 项矩阵；[独立验收](evidence/wirestack-d011-network-hh/scope.txt)核对预取消不触碰 native staging、已提交的 accept 由调用作用域取消、同一监听器随后成功交付字节。使用同一 ELF 在[独立 namespace](evidence/wirestack-d011-network-hh/groups.txt)重验 IPv4／IPv6 组播及 IPv4 广播。不签收 native claim 前的停止胜序、强制登记失败、继承停止或原生 Unix。
+
+**HI 网络结果；HJ HTTP/1 旧断言。** [HI Daily](evidence/wirestack-d011-network-hi/run.txt)通过 1,505 项核心、185 个场景、95 项矩阵；原生 463 项断言区分 `Busy(-4)` 和未裁定哨兵，保留真实记录的零前缀与 errno。[HJ 382 项 HTTP](evidence/wirestack-d011-http-hj/run.txt)和独立复审覆盖 `100` 许可／等待回退后已完整上传且响应头仍按原绝对期限失败。HI 不签收父停止传递；HJ 不承诺跨越响应头期限后继续发送正文。
+
+**HK 父停止与托管状态。** [定向红绿和独立检视](evidence/wirestack-d011-network-hk/run.txt)确认父链显式 `TimedOut` 优先于本地禁止排空、原生记录上的 `Busy(0)` 到达托管调用者且同一监听器仍能转交连接。95 项 I/O 与四个 Linux 消费场景通过；正常对象不含注入或 submit 重命名符号。下一步用原账本把活跃父停止同步交给 native claim，并用 Unix pathname／abstract 对端取证；本轮定向结果不代签整树。
+
+**HL 同源整合；HJ 生产复现未签收。** [HL Daily](evidence/wirestack-d011-daily-hl/run.txt)通过 1,507 项核心、185 个场景、95 项矩阵，含 463 项原生网络断言。[半关闭](evidence/wirestack-d011-daily-hl/stream-half-compete.txt)先协作等待热启动所有者，再等原生许可栅栏；未放宽拒绝 `SHUT_WR`、未退额度、真实 fd 关闭及错误共享断言。[HK 的失败](evidence/wirestack-d011-daily-hl/earlier-hk-half-failure.txt)保留。[HJ 冻结生产 A](evidence/wirestack-d011-packaging-hj/run.txt)复核 651 份输入、142 项制品与 206 条事件；B 超时未生成收据，三门验证正确拒绝，不能算两轮复现。
+
+**HO 继承停止的真实 TCP 对照。** [冻结红绿与独立检视](evidence/wirestack-d011-inherited-ho/run.txt)移除快路登记后真实 accept 取走本应留给继任者的连接；恢复快路后，原请求 `Cancelled(0, errno=0)`，继任请求接收同一 peer 并读到 `i`，另验无 peer 时的普通唤醒退役。定向 I/O 97 项通过。独立检视只接收本对照；shutdown sweep 的晚停止胜序及 native 调试输出的阻塞须修复，不签收 D-012 或 Unix。
+
+**HT Unix 流定向运行（未签收）。** [真实 AF_UNIX 对端](evidence/wirestack-d011-unix-ht/run.txt)通过八类路径／抽象名、拨号拒绝、FIN、监听关闭后已接管的流继续、绑定后取消真实退役。旧快照在实绑后进入 `Clock.now()` 的重入 shutdown 并超时；修正先释放 opening pin，该调用返回且没有交付 listener。该冻结版本的 native fence 先后和观察一致性仍被独立检视拒绝；后续修复要求换源码重验，不以这组通过消除反例。
+
+**HY 同源 Daily 与 Linux Unix 流签收。** [冻结验收记录](evidence/wirestack-d011-integration-hy/run.txt)复核 1,530 核心测试、186 场景与 95 矩阵；342 项原生资格断言与八类独立 AF_UNIX 交换通过。独立审查接收 pathname/abstract 流获取切片：停止早于封存仍保留实际 `EADDRINUSE`，晚停止不改已封存失败，丢弃的拨号 fd 在结果可见前已被真实 peer 观察到 EOF。复用同一 Daily ELF 的独立 namespace 组播仍通过。Unix 数据报和 TCP 建连后的选项不在这组签收内；低层客户端 101 虽通过同轮真实对端，未通过独立审查的零正文探测预算与读取／关闭竞争。
+
+**IY–JF 定向证据。** [IY](evidence/wirestack-d011-network-iy/run.txt)复验 Linux 栅栏胜序及真实 Unix/TCP；[JE](evidence/wirestack-d011-tls-preflight-je/run.txt)验证服务端候选预检、TLS 1.2/1.3 旧票据保护与新代次隔离；[JF](evidence/wirestack-d011-connect-export-jf/run.txt)加入池化 CONNECT、失败传输原所有者退役及 exporter 任务收尾。下一步：把冻结配置接入现有客户端池和服务端接纳边界，保留同一物理配额；再做同源码 Daily 与独立验收。
+
+**JJ–JL 评审修复及实网证据。** [池化 CONNECT、分离的直接／代理解析和 H2 晚 DATA](evidence/wirestack-d011-pool-edges-jl/run.txt)通过定向验证；[固定上下文的服务端 accept 回执](evidence/wirestack-d011-proxy-tickets-jj/run.txt)另经真实 TLS peer 退出验证。九条 exporter 旧断言已绑定[同源结果](evidence/wirestack-d011-bounded-exporter-jj/run.txt)。整合 Daily、动态配置发布和制品复现仍未签收。
+
+**JM / JN。** [整合 Daily](evidence/wirestack-d011-daily-jm/run.txt)通过 1,637 核心、189 场景、95 矩阵；[选配 AWS-LC](evidence/wirestack-d011-awslc-native-jn/run.txt)两轮独立构建全部七项逐字节一致。独立服务端 accept／客户端候选回执检查通过定向范围；仍需运行中多代配置发布、完整 Oros 双生产组装、性能及剩余旧断言验收。
+
+**JQ–JS：** [独立协议门](evidence/wirestack-d011-protocol-jq/run.txt)退出 0；[H1 封口](evidence/wirestack-d011-http1-server-seal-js/run.txt)经过 464 项 HTTP 用例与真实 TCP 流水线验证，[不可变 DNS 输入](evidence/wirestack-d011-route-inputs-jr/run.txt)保留原连接器及两腿隔离。它们为后续原子发布提供原语，不代签运行中配置切换。
+
+**JW / KC：** [独立复审](evidence/wirestack-d011-server-retirement-jw/run.txt)覆盖 H1 接纳／错误优先级／移交与精确退役修复；[独立 TLS 和 H2 对端](evidence/wirestack-d011-server-protocol-kc/run.txt)验证真实 ALPN 选择及启动／运行中 GOAWAY。当前下一项仍是把冻结的配置和协议封口接进同一运行中的接纳事务，而不是再增加一套传输。
+
+**KB / KE。** [KB 冻结 Daily](evidence/wirestack-d011-daily-kb/run.txt)通过 1,647 项核心测试、189 个场景和 95 项矩阵。[KE 生产构建 A](evidence/wirestack-d011-packaging-ke/run.txt)通过 142 项制品核对及 206 条事件校验。两者不是最新运行时配置切片的同源验收。
+
+**KM：运行中服务端替换。** [独立对端](evidence/wirestack-d011-server-rotation-km/run.txt)通过同一监听器的 H1／H2 优雅替换和安全替换四组，以及 97 个既有 HTTPS 对端组。该轮之后继续整改原协议任务自等、未登记 TCP 端点与 TLS 引擎启动仲裁；客户端原子配置发布不在该实现内。
+
+**KR：实际期限归因。** [整合 Daily](evidence/wirestack-d011-daily-kr/run.txt)通过 1,649 项核心测试、189 个场景和 95 项矩阵。[定向 DNS 及 TCP 证据](evidence/wirestack-d011-dns-provenance-kr/run.txt)区分原生超时、阶段／调用期限，以及接管前后真正胜出的 deadline。
+
+**KE 独立复现。** 首次重放没有最终回执；[独立重建 B](evidence/wirestack-d011-packaging-ke-replay/run.txt)核对同一 684 项源码及 33 项规格，142 项产物逐项相同。此结论只覆盖 KE 冻结输入。
+
+**LC／LE／LF。** [独立 TLS 对端](evidence/wirestack-d011-server-rotation-lc/run.txt)三次通过八组，补齐旧 H1 空闲连接在 peer 仍持有时归还额度、旧 H2 流未释放时新握手启用 mTLS、单一连接槽循环复用，独立复审支持六条旧断言。[DNS TCP 对端](evidence/wirestack-d011-dns-tcp-le/run.txt)记录了总期限的三字节前缀及分阶段期限后的备用服务器一次响应。[LF 冻结 Daily](evidence/wirestack-d011-daily-lf/run.txt)通过 1,652 项核心、189 场景、95 矩阵。服务端关闭与发布双胜序、失败发布归属、客户端完整配置切换及正式性能仍未验收。
+
+**LO–LW。** [LO](evidence/wirestack-d011-daily-lo-failed/run.txt) 的 IPv4 伴随 bind 返回 `EADDRINUSE`，两项网络矩阵未通过；[LS 冻结 Daily](evidence/wirestack-d011-daily-ls/run.txt) 通过 1,656 核心、189 场景、95 矩阵，未将 LO 的绑定失败记为已修复。[LW 独立复审](evidence/wirestack-d011-server-publish-lw/review.txt) 确认关闭／发布两胜序和关闭后重新轮转拒绝，映射第七条服务端旧断言；并核对 worker、wire abort 与取消通知错误的优先级。[LU](evidence/wirestack-d011-http1-retry-lu/run.txt) 验证显式 HTTP/1.1 重投及有期限的响应释放不能自等 DNS 退役，仅覆盖已证实的建连失败等切片；继续补齐写正文、Expect、H2／自适应策略和完整配置切换。
+
+**LZ。** [冻结 Daily](evidence/wirestack-d011-daily-lz/run.txt) 通过 1,659 项核心、189 个场景和 95 项矩阵。严格 HTTP/2 的 [九组独立明文对端](evidence/wirestack-d011-h2-retry-lz/run.txt) 验证 GOAWAY 排除及普通 RST、边界内、已见 103、已交付响应、禁止重投和 one-shot，均核对兄弟流与租约；明文 ELF 无 TLS 或 Wirestack 运行依赖。自适应仅回归原行为，尚未签收显式重投。
+
+**MF–ML。** [冻结 Daily](evidence/wirestack-d011-daily-mf/run.txt)通过 1,662 项核心、189 个场景和 95 项矩阵。[MH 独立复审](evidence/wirestack-d011-adaptive-target-mh/review.txt)确认自适应重投在两版 TLS 上切回原有空闲 H1 TCP 时仍用当前路径和查询字符串。[MJ](evidence/wirestack-d011-h2-retry-mj/review.txt)证明交付后真实 GOAWAY 不授权重投；[ML](evidence/wirestack-d011-retry-budget-ml/review.txt)证明重试与真实重定向的第二次 DNS 查询都继承原绝对截止时间，并补证了暂态 DNS 后成功的 GET。四条旧断言经独立复审可映射。
+
+**MN–MQ。** [MP 冻结 Daily](evidence/wirestack-d011-daily-mp/run.txt)通过 1,663 项核心、191 个场景、95 项矩阵；[新系统解析证据](evidence/wirestack-d011-resolver-mn/review.txt)独立确认五类 EAI、独立 errno 及超时后真实原任务退役。[四十条旧用例](evidence/wirestack-d011-daily-mf/assertion-review.txt)已独立核对并补录。[MQ](evidence/wirestack-d011-continue-retry-mq/run.txt)修复 `Expect` 已进入上传时响应头预算先胜、错误包装后遗失的写入证据：原交换退役才重投，真实生产者错误和调用取消仍拒绝。
+
+**MS–MT。** [冻结 Daily](evidence/wirestack-d011-daily-ms/run.txt)为 1,670／191／95。[WebSocket URL 与互操作](evidence/wirestack-d011-websocket-authority-mt/review.txt)核对原始字节上限、合法转义与拒绝集，并在真实代理 H1 和 H2 握手保留显式默认端口及正确目标。实际解码验证超大分片被拒后，可继续发送并完成同一消息；两版 TLS 的直接 WSS 和代理 WSS 通过。
+
+**MX–NH。** [NG 冻结 Daily](evidence/wirestack-d011-daily-ng/run.txt)通过 1,675 项核心、192 场景、95 项矩阵。[详细系统解析](evidence/wirestack-d011-resolver-na/review.txt)保留实际顺序、IPv6 scope、原生诊断和有界去重；取消后的晚候选未公开，原链表及任务实际退役。旧 native 归档因缺新 prepare 符号在链接期拒绝。[严格 H2 实网](evidence/wirestack-d011-h2-opening-nb/review.txt)确认一次 TCP 拒绝和一次对端 GOAWAY 消耗同一重试上限；[写认领故障](evidence/wirestack-d011-h2-active-ng/review.txt)在通知前归还准确的 12 字节与原流控许可。[客户端 TLS 装配](evidence/wirestack-d011-tls-lease-nh/run.txt)在实际已取得的直连或隧道上拒绝已失效租约，仍保留原传输的退役责任；该切片晚于 NG。上游断言 397 条有运行证据、34 条候选、653 条未映射。客户端配置原子替换、H2 跨连接预算及独立服务器性能尚未验收。
+
+**NJ–NO。** [SSE](evidence/wirestack-d011-sse-limits-nj/run.txt)区分根截止、重连等待和真实 malformed chunk，按配置接受较长响应头。[NN 冻结 Daily](evidence/wirestack-d011-daily-nn/run.txt)通过 1,681 项核心、192 场景及 95 项矩阵。[H2 活跃借用](evidence/wirestack-d011-h2-late-upload-nm/run.txt)独立对端确认原本只写出 `ab`、兄弟流成功、旧借用退役后才可重投；普通生产者取消、预算耗尽及通知清理失败均不重投。[本地写额度](evidence/wirestack-d011-h2-data-bounds-no/run.txt)在流控预留前扣除九字节帧头，明确旧限制的拒绝与短写差异。全量旧断言 400 条有运行证据、31 条候选、653 条未映射。协作读取消来源、活动 DATA 重投、跨连接额度、客户端配置原子替换和独立性能仍未验收。
+
+**NQ–NU。** [源属 RST 独立复审](evidence/wirestack-d011-h2-orderly-proof-nq/review.txt)确认别的连接即使真实发出 `RST_STREAM(NO_ERROR)`，也不能给当前流授权重投。[缩窗／截止／公平复审](evidence/wirestack-d011-h2-flow-cutoff-nt/review.txt)验证两个已生效但通知被延迟的截止竞争、缩窗许可的准确归还、同一写被 WINDOW_UPDATE 恢复，以及一次授信服务 100 条兄弟流；[物理隔离](evidence/wirestack-d011-h2-flow-cutoff-nt/peers.txt)单独通过 104 项纯协议测试及 32 组实际明文 TCP 对端。[NU 冻结 Daily](evidence/wirestack-d011-daily-nu/run.txt)为 1,693／192／95。旧断言累计 403 条有对应运行证据、28 条候选、653 条未映射。D-020 池级发送额度与 D-021 TLS 客户端候选离线验证已经分别评审设计，实施和独立验收另记。
+
+**NZ–OB。** [D-020 独立复审和对端](evidence/wirestack-d011-h2-outbound-oa/review.txt)签收受管 H2 出站范围：明文两物理连接、TLS 1.2／1.3 两服务端代次、保护终结帧和活跃部分写退役；未把接收计入。旧断言累计 406 条有运行证据、25 条候选、653 条未映射。[D-021](evidence/wirestack-d011-client-preflight-nz/review.txt)签收候选离线验证：独立 TLS 对端确认准确的 mTLS 身份，以及成功和失败预检间仍可恢复的原代票据。[OB 冻结 Daily](evidence/wirestack-d011-daily-ob/run.txt)通过 1,697／192／95。客户端运行时配置代次、在途上传停止的授权来源、接收侧聚合和最终制品仍未签收。
+
+**OJ–OL。** [H2 阶段期限与预留回归](evidence/wirestack-d011-h2-stage-oj/red-controls.txt)证实原写入阶段到期不会开正文，提交前期满不推进 HPACK；真正 TLS 1.2／1.3 的响应头期满各保留三字节、零重投。两条 GOAWAY 并存时仍可使用完整流退役额度。[OK 逐帧接收](evidence/wirestack-d011-h2-receive-order-ok/run.txt)证实先分派完整前帧再接纳 DATA，最终头已发布再到期仍不交付。[OL 冻结 Daily](evidence/wirestack-d011-daily-ol/run.txt)通过 1,703／192／95。当前 407 条旧断言有运行证据、25 条候选、652 条未映射；聚合接收与客户端配置发布未签收。
+
+**ON–OY。** [独立接收评审](evidence/wirestack-d011-h2-direct-authority-oy/review.txt)签收旧断言 602 的替代行为：同次实际 TLS 读先校验 authority 再接纳 DATA，旧物理连接退役后、部分读取仍保留整帧；同源拒绝精确归还三个线字节，其他 authority 正常，原正文退役后恢复。不将旧内部转账 API 的反例改记已运行；实际代理键竞争（601）与无 DATA 的请求所有者行（603）仍未签收。[旧槽泄漏反例](evidence/wirestack-d011-h2-header-red-ov/control.txt)与 [OX](evidence/wirestack-d011-h2-header-final-ox/run.txt)证实无锁时钟取样、同一连接两个槽位复用、单槽 SETTINGS ACK 和已发布原调用取消。冻结 [OU](evidence/wirestack-d011-daily-ou/run.txt)为 1,711／192／95，早于 OX 提交保护。旧断言现 408 条有运行证据、25 条候选、651 条未映射。
+
+**OZ–PL。** [OZ 冻结 Daily](evidence/wirestack-d011-daily-oz/run.txt)通过 1,713 项核心、192 个场景和 95 项文件矩阵，包含 OX 的提交保护。[PL 实网及独立评审](evidence/wirestack-d011-client-resolver-pl/review.txt)签收旧断言 56 的替代行为：更新源站或代理 DNS 时，另一腿在同一 TLS socket 上复用；CONNECT authority、原 SNI 与选定 ALPN 不变。单槽 h2c、已取消的关闭作用域、四种上传停止的一个字节进度及旧回执自等拒绝另有证据。累计 409 条旧断言有运行证据、25 条候选、650 条未映射；DNS 安全发布及保留上限、运行时 TLS 配置发布未签收。
+
+**PN–PP。** [PN 冻结 Daily](evidence/wirestack-d011-daily-pn/run.txt)通过 1,718／192／95；[PP 定向门](evidence/wirestack-d011-retirement-pp/run.txt)在收尾期间持有 GOAWAY 验证显式关闭不在池锁内取时钟，且携带错误的真实终结仍汇合原任务。TLS 临时预留放弃不封候选；外部密钥绑定被拒时工厂授权次数为零。它们是 D-028 的底层条件，不代表池已支持运行中凭据发布。
+
+**PQ–PS。** [PQ 冻结 Daily](evidence/wirestack-d011-daily-pq/run.txt)通过 1,721 项核心、192 场景、95 项文件矩阵。[独立复核](evidence/wirestack-d011-h1-resolver-ps/review.txt)落实 55 与 59：已赢启动的旧 DNS 查询晚到仍只完成原 TCP 交换；64 个真实持有代次下新发布原子拒绝，不拨号、不耗序号。归还一个旧正文且 TCP 实际终结后，立即接纳第 65 代，其他正文逐个验证。累计 411 条有运行证据、25 条候选、648 条未映射。
+
+**PY：严格 H2 TLS 的 DNS 代次与取消观察。** [真实 TLS 1.2／1.3 对端与独立复审](evidence/wirestack-d011-h2-graceful-py/review.txt)核对同一 TLS 终端在观察者 `Cancelled(0)` 后保持打开，待第二个许可允许客户端显式关闭，才观察到 TCP 终结并汇合原回执；不拨后继。正常换腿保留正文，待旧 TLS/TCP 退役后在新 socket 保持 authority、SNI 和 ALPN。旧断言 494 额外核对同一优雅 GOAWAY 后协议注册表与流控账户均归零。累计 412 条有运行证据、24 条候选、648 条未映射。
+
+**PZ：D-028 共用认证前置。** [51 项 secure 单测、172 组独立对端和非作者检视](evidence/wirestack-d028-supplied-pz/review.txt)覆盖严格 H1、严格 H2 及自适应 ALPN。认证仅消费已取得的双工，按角色保留原阶段检查、原生回执和证书／ALPN 拒绝语义。不新增拨号、Transport SPI 或已接纳用途的归还点。池仍未发布运行中的 TLS 凭据代次。
+
+**QB：单物理槽的 100 次空闲 DNS 替换。** [九组真实对端及独立签收](evidence/wirestack-d011-h1-resolver-qb/review.txt)核对 101 个实际 socket 与查找／拨号、每次租约的接纳与归还、发布返回即完成旧空闲退役、原 jar 的精确 `Cookie`，以及关闭后的空账本。旧断言 54 用公开行为代替内部钩子计数，不签隐式 Cookie 或 TLS；55、59 在新夹具输入下重验。累计 413 条有运行证据、24 条候选、647 条未映射。
+
+**W7 独立 TCP 工作负载。** [固定 SDK、产物摘要与功能回执](evidence/wirestack-d011-tcp-partial/functional.txt)和非作者复审确认，一条实际回环连接完成默认 256 轮、双向 65,536 字节、校验和 4,161,536。历史 Wirestack 回放输入不变；本轮不记录正式性能。
+
+**QC–QG：整合冻结、独立取消凭据与真实 H2 writer。** [QC 冻结 Daily](evidence/wirestack-d011-daily-qc/run.txt)通过 1,721 核心、192 场景、95 项文件矩阵。[QD](evidence/wirestack-d029-cancellation-qd/run.txt)验证原取消源在门内发布、门外通知，且首次失败不阻断后继通知；独立 API 消费通过，仍未接入 DNS 安全发布。[QG](evidence/wirestack-d011-http-regressions-qg/review.txt)在原 64 流双向复位与通知计数之外，检查真实 writer 仍 `Open`、按胜序发出的 RST、准确归还四字节额度和同连接后继响应，签收 581。177 仍为候选，不能把两个不同的握手操作拼成逻辑完成证据。累计 414 条有运行证据、23 条候选、647 条未映射。
+
+**QN：严格 HTTP/1.1 的 DNS 安全替换。** [独立复审](evidence/wirestack-d029-h1-security-qn/review.txt)和[43 组实际对端](evidence/wirestack-d029-h1-security-qn/peers.txt)验证源站、代理两种选择性撤销，以及已移交 CONNECT 跨两种替换和客户端关闭后仍由原调用方终结。537 项 HTTP、103 项 net 单测通过；竞速回调排空拒绝自等、代理在真实终结与关闭诊断并存时归还原槽。不代签 H2／自适应 DNS 安全替换或 TLS 凭据发布。旧断言 416 条有运行证据、23 条候选、645 条未映射。
+
+**QR：真实 DNS QTYPE 与可归因的坏报文。** [109 项 net 单测、14 组真实 UDP/TCP 及独立复审](evidence/wirestack-d011-dns-qr/review.txt)落实 896、905：观察九种 QTYPE，完整匹配后的单个坏回包保留原解析异常，错误区段不污染下一次查询。过大的报文不虚构原因；匹配前无法解码的包不抢先终结。936 因公开关闭分类不同仍是候选。累计 418 条旧断言有运行证据、24 条候选、642 条未映射。
+
+**QT–QX：H2 原停止提交、DNS 缓存与服务端 WebSocket。** [QT](evidence/wirestack-d011-h2-takeover-qt/run.txt)固定优雅与关闭抢占的两种模式选择，实际连线终结后仍按原 writer 的 join 发布结果；[QX HTTP](evidence/wirestack-d011-http-qx/run.txt)有 567 项 HTTP 和 107 项 h2，验证原令牌已发布、有效通知尚未转发时私有头批次仍不能提交。[QX DNS](evidence/wirestack-d011-dns-qx/review.txt)有 114 项 net 与 14 组实网，新增签收 906、908、909；907 仍为固定容量替代候选。[QU 服务端 WebSocket](evidence/wirestack-d011-ws-server-qu/review.txt)独立验收真实 TCP 的 RFC 摘要、文本／二进制、关闭和普通 426／400，不代签 H2 WebSocket 或 177。累计 421 条旧断言有运行证据、25 条候选、638 条未映射。
+
+**QZ：原生 HTTP/1.1 keep-alive 功能基准。** [独立接受的 M5-030 负载](evidence/wirestack-d011-h1-keep-alive-qz/functional.txt)经真实单 TCP、一次拨号和接纳：200 次预热，2,000 次空响应，状态校验和 400,000。准备与退役在计时外，失败路径仍关闭并汇合两端。旧文件、TCP 模式重验。尚缺同一批准 SDK 的固定 stdx 对照与独立服务器采样；不签收 M5 流式、M6 内存多路复用或 M12 实网性能。
+
+**RA／RD：严格 H1 自等屏障与 WebSocket 旧断言。** [RA](evidence/wirestack-d028-h1-ra/run.txt)八个定向用例通过，含 DNS/TLS 交叉与整池停止回调；明文 HTTP 外部程序不带 AWS-LC 或 HTTP 加密归档也能构建并完成三组实网。HTTP 全包另有一个 multipart 用例触发运行上限，不记全绿；TLS 预读与活跃 CONNECT 的轮转仍需独立签收。[RD](evidence/wirestack-d011-ws-wire-rd/run.txt)验收 193、197，以原种子执行 3,612 次有限线缆运行。累计 423 条原断言有运行证据，25 条候选，636 条未映射。
+
+**RF：SSE 原始确定性语料。** [两份精确回执及独立源码核对](evidence/wirestack-d011-sse-rf/run.txt)签收 1044、1045：保留两个原种子、594 个切分、1,536 个变体读法和原消费／保留上限；91 项 SSE 测试通过。累计 425 条原断言有运行证据、25 条候选、634 条未映射。
+
+**RG：严格 H1 TLS 发布、内存基准功能。** [七组真实 TLS 对端及独立裁决](evidence/wirestack-d028-h1-rg/review.txt)核对 HTTP 层预读和旧代的零交付，优雅及安全两种活跃认证 CONNECT 都重新建立 TLS 1.3 隧道；安全断开先于调用端清理。TLS 支撑的 101 仍由调用者收尾。证据不涉及身份或票据轮转，也不代签 H2／自适应。[内存基准](evidence/wirestack-d011-http-memory-rg/functional.txt)通过 H1 16／64 MiB 和两个顺序的 H2 1／10／100 流、100 个 H1 所有者对照及失败收尾。正式性能仍未测。
+
+**RI：UDP 运行时设置。** [独立 Linux 消费](evidence/wirestack-d011-udp-batch-ri/run.txt)通过两项：IPv4 批次第二个设置前取消，IPv6 在三个位置实测 `ENODEV`。两者均检查内核实际前缀与同 socket 精确数据报。累计 427 条旧断言有运行证据、25 条候选、632 条未映射。
+
+**RJ：H2 首流发布与注销。** [92 项定向结果与独立检视](evidence/wirestack-d011-h2-regression-rj/run.txt)验证首流在协议接纳后、公开前仍是装配方所有；真实已收的未读 DATA 在交付拒绝及通知注销异常时均按原错误回收。两份既有 H2 断言同源重验；原生严格 H2／自适应配置轮转仍单列待验。
+
+**RK／RL：H2 短前言与真实 TLS 优雅切换。** [RK 基线反例及 93 项通过](evidence/wirestack-d011-h2-preface-rk/run.txt)核对 DNS／TLS 原停止、通知扣留及投递两种顺序；51 字节／5 次写变为精确 11 字节／1 次写。[RL 严格及自适应两种角色](evidence/wirestack-d028-h2-graceful-rl/run.txt)使用不同信任根和同一 SNI，在真实 TLS 1.2 旧连接上验证 256 KiB 暂停正文及同 socket 兄弟流，接收 GOAWAY 后才拨 TLS 1.3。对端扣留自己的关闭告警时旧退役仍未完成。旧断言 57 仍为候选：还缺无效候选回滚、旧 drain 的安全撤销、撤销信任和最终账本。累计 427 条完整断言有运行证据，26 条候选，631 条未映射。
+
+**RM：HTTP 请求正文。** [9 项定向及独立复审](evidence/wirestack-d011-http-body-rm/run.txt)签收空／UTF-8 字节长度和单次认领。快照由调用方建立，42 保留候选；工厂生命周期及文件重放 45–48 未签收。累计 429 条完整断言有运行证据，27 条候选，628 条未映射。
+
+**RN：严格 H2 的 TLS 安全替换。** [三个原生场景](evidence/wirestack-d028-h2-security-rn/run.txt)均通过，含两项优雅对照。严格实网先拒绝无效 DER 且旧 socket 仍可复用；GOAWAY 后旧代的空读从正常 0 变为 `Closed(0)`，非空也不交付；真实 TCP 已终结时两份回执仍等原调用者释放旧视图。撤掉信任后两次独立握手均无 HTTP 字节；恢复信任后新 TLS 1.3 连接完成。57 仍为候选：原生上下文精确计数和准备成功后被拒的发布没有由本组取证。
+
+**RO：gzip 完整原始语料。** [28 项模块测试与独立 zlib](evidence/wirestack-d011-gzip-corpus-ro/run.txt)恢复 96 项原始种子夹具（52 个精确输出、44 个拒绝），核对坏树、合法空距离树、空块额度和跨成员历史归零。新增签收 21–25，2–7 同源码重验。累计 434 条完整证据、27 条候选、623 条未映射。
+
+**RP／RQ：实网纳入常规门槛、正文快照。** [RP](evidence/wirestack-d028-h2-protocol-gate-rp/run.txt)实跑新协议门区块 3/3；缺失、重复回执和未配置对端均拒绝。[RQ](evidence/wirestack-d030-http-snapshot-rq/run.txt)验证正文自有快照、MultipartPart 副本行为及纯库消费；旧实现泄漏两个替换字节，修复后 18/18。新增签收 42；43–44、119–126 以当前测试重验。累计 435 条完整证据、26 条候选、623 条未映射。整库当前制品与正式性能仍未签收。
+
+**RU：gzip 成员上限与连接归还。** [17 次独立 HTTP/1.1 交换](evidence/wirestack-d011-gzip-members-ru/run.txt)重放上游双成员的精确线缆字节。默认在第 10 字节后拒绝，失败 socket 不复用；显式 2/60/20 上限在非空读取返回 0 时验证完整性，成功 socket 真实复用。29 从未映射转为候选，仍缺全局解码缓冲记账。累计 435 条完整证据、27 条候选、622 条未映射。
+
+**RV／RW：整合 Daily 与 gzip 截止。** [RV 独立签收](evidence/wirestack-d011-daily-rv/run.txt)：冻结 502 项输入，1,819 个核心测试、192 个场景、95 行矩阵；196 份原始日志的摘要可核对。[RW](evidence/wirestack-d011-gzip-deadline-rw/run.txt)在后续仅测试变更上通过 gzip 模块 29/29：截止于首次读取前及部分输出后两种分支都精确 `TimedOut(0)`，并只退役源一次。签收 8；2–7、21–25 重验。累计 436 条完整证据、27 条候选、621 条未映射。RV 不签收独立协议门或安装制品。
+
+**RX：独立协议门全程通过。** [冻结 543 项输入](evidence/wirestack-d011-protocol-rx/run.txt)，核对 65 份独立对端记录、Unix 内核探针、三项实网 TLS/H2 测试及明确选配的最终链接。本轮与 RV 的 383 项共享输入仅新 gzip 单测不同；不签收之后的 H2 生产变更或安装制品。
+
+**RY／RZ：H2 整池凭据退役。** [D-031](DECISIONS.md#d-031h2-整池退役回执包含已接纳的-tls-绑定)明确整池回执不能先于绑定实际归还。[21 项定向及独立复审](evidence/wirestack-d028-h2-credentials-ry/run.txt)验证空池两种模式、已有 HTTPS 计划与同池明文对照、归还失败保持原异常且不重试；三项新增测试在旧源码均不能通过。释放空间后，[RZ 同源码实网重验 3/3](evidence/wirestack-d028-h2-native-rz/run.txt)；不代签实际工厂与整池关闭竞态，也不签收 57 的缺失断言。
+
+**SA／SB：H2 帧分次写入、gzip 并发拒绝的所有权。** [SA](evidence/wirestack-d011-h2-short-writes-sa/run.txt)补齐 472：每次至多 2 字节，最后逐字节保留完整 DATA 帧，调度器 25 项、内部 H2 107 项通过；`H2FRAME` 32 条已逐项绑定。 [SB](evidence/wirestack-d011-gzip-overlap-sb/run.txt)签收 13：内层读取拒绝不触碰已移交源，外层完整解码并只归还一次，gzip 模块 29/29。累计 438 条完整证据、27 条候选、619 条未映射。
+
+**SC：更新后的 Daily 全程通过。** [独立签收](evidence/wirestack-d011-daily-sc/run.txt)核对 502 项冻结源、1,824 个核心测试、192 个场景、95 行矩阵。与 RZ 共有源码中仅两个测试文件不同；与此后 SF 生产变更不是同一源码收据。
+
+**SF／SG：H2 候选失败回滚、确切 TLS 凭据所有者。** [SF 红绿对比](evidence/wirestack-d028-h2-rollback-sf/run.txt)复现两种角色因候选失败而提前断开旧 TLS；修复后均发送 `close_notify`。[SG 独立签收](evidence/wirestack-d028-h2-owners-sg/run.txt)实测原 Wirestack 指标对应的已部署凭据所有者 2／1／1／0，以及撤销信任后物理槽为零、两次拒绝均无 HTTP 字节。57 签收，仅统计凭据所有者而不推断 `SSL_CTX` 分配数。累计 439 条完整证据、26 条候选、619 条未映射。
+
+**SD：制品门分段证据。** [原调用后续补跑](evidence/wirestack-d011-packaging-sd/run.txt)在同一冻结输入完成了安装后的选配消费者、纯库和最终链接检查，共核对 142 项制品／锁与 206 条日志。原调用因磁盘不足退出 1，准确续跑五个检查，不颁发完整制品门回执；亦非可复现性双轮。
+
+**SH／SI：真实晚到工厂与当前 Daily 前缀。** [SI 非作者签收](evidence/wirestack-d028-h2-factory-si/run.txt)补齐 58：Graceful 允许已接纳的旧尝试用旧上下文完成 `none`，SecurityReplacement 返回 `Closed(0)`，旧 TCP 原始 EOF 前零 TLS 字节、零旧工厂调用。两者均复验新凭据不信任的握手和物理槽归零。独立协议门 H2 TLS 阶段 5/5；[SH Daily](evidence/wirestack-d011-daily-sh/run.txt)通过 1,824 核心、180 场景后，纯托管 pipe 消费构建因空间不足退出 1，无矩阵。累计 440 条完整证据、26 条候选、618 条未映射。
+
+**SK：百轮 TLS 更新、独立 DNS 代次及直接关闭。** [非作者签收](evidence/wirestack-d028-h2-rapid-sk/run.txt)验证 100 次更新和有效对照后的 102 份实际副本、源密钥关闭后 DNS 不触发 TLS 预检，以及 `client.close()` 直接归还仍在用的最后一份。原生阶段六项均通过；61 签收。累计 441 条完整证据、26 条候选、617 条未映射。
+
+**SL：选配文件下载单次内核解析。** [D-032 同源红绿及回环](evidence/wirestack-d032-confined-download-sl/run.txt)验证中间／末端链接拒绝、普通嵌套文件精确交付，以及内核不支持／无法确认时保留 errno 且不降级。选配归档仍只有原 11 个符号；不签收调用线程 VFS、上传并发退役或完整 `FILES` 工作包。
+
+**SM／SO：mTLS 身份替换及 H2 启动原错误。** [SM 同夹具红绿](evidence/wirestack-d028-h2-mtls-sm/run.txt)证明匿名握手被真实对端拒绝，调用方得到 `ClientCertificateRequired` 而非普通 `Closed`；恢复身份时重新认证。 [SO 最终源码](evidence/wirestack-d028-h2-mtls-so/run.txt)收拢读取侧桥接并独立复验 103 项定向和 7 项原生，签收 63；[17 条受影响的旧映射](evidence/wirestack-d011-h2-refresh-so/run.txt)同源重跑，原断言未改。累计 442 条完整证据、26 条候选、616 条未映射。
+
+**SR：固定 Daily 门槛完整通过。** [独立复验](evidence/wirestack-d011-daily-sr/run.txt)核对 507 个冻结输入、1,825 项核心测试、192 个场景、95 项文件矩阵和封存摘要。替代 SH／SJ 的空间不足结果；不代签当前选配文件夹具、真实协议或打包。
+
+**SN：选配上传所有权。** [独立检视、Guarded 红绿与真实 HTTP](evidence/wirestack-d011-upload-owner-sn/run.txt)通过：写入与发布不会并入同一 staging 句柄，中止等待真实完成，当前原生 ABI 不变。下载与上传的 worker 转换未由此签收；下载接纳与退役按 [D-033](DECISIONS.md#d-033描述符相对获取使用既有文件-provider-的普通仲裁)推进。
+
+**SS：指定协议整轮通过。** [独立复核](evidence/wirestack-d011-protocol-ss/run.txt)绑定 549 个固定输入、3 个原生归档、68 个运行阶段。明文 H2 不链接 TLS；只有明文 WebSocket 显式选择系统 `libcrypto`。与 SR 重合的 383 个输入逐字节一致；该轮早于 ST 的信息响应限额。
+
+**ST：H2 信息响应上限及首部映射。** [独立复核](evidence/wirestack-d011-h2-heads-st/run.txt)覆盖 423、427、428、539、540；旧实现错误接受第 17 个信息响应，现仅重置该流。同源码 99 项通过。419 的原 `:authority` 拼写与 Host 消隐不等价，尚未映射。累计 447 条完整证据、26 条候选、611 条未映射。
+
+**SU：打包未封存。** [独立新目录的原始输入与失败前缀](evidence/wirestack-d011-packaging-su/run.txt)在 `oros_tools_example` 写 LLVM 产物时空间耗尽；九个已有独立消费制品不替代生产门槛。
+
+**SV：完整 H2 精确保留 Host 投影。** [D-034 红绿及独立签收](evidence/wirestack-d034-h2-head-projection-sv/run.txt)通过 117 项，修复 419／422：精确发 `:authority`、不再发普通 Host、拒绝歧义请求和非法 Trailer 声明。五项 ST 映射同源重验；432 的压缩限制归错仍未签收。累计 449 条完整证据、26 条候选、609 条未映射。
+
+**已交付的首版基线：[限定平台首版交接](docs/oros/first-delivery.md)。** 归档 `11baa5ca…` 对应首版冻结的公开指南和两个描述符接管入口。三门记录：189 项核心测试、184 个场景、95 行矩阵，两轮独立构建的 95 个制品逐项相同；[同轮裁决](evidence/oros-linux-x86_64-daily-11baa5ca/signoff/attestation.json)与 66 份补证重放，1,079 项通过、原定 20 项不适用。历史包 `1d0cd5a8…` 的[整改签收](docs/oros/release-signoff.md)按原样保留，不替代新源码。
 
 **试用入口：** [发布接收工具及实测记录](docs/oros/trial.md)。分别从归档安装纯库和显式 Linux provider，接收同一发布数据；后续优先处理真实接收端的权限、数值表示与测得的瓶颈，而不是扩展 P4。
 
@@ -10,7 +226,7 @@
 
 ## JSON 集成
 
-[D-022](DECISIONS.md#d-022json-使用-oros-的命名和基础能力) 统一类型化入口与同版生成代码命名；内存流、tape 定宽读取和 Path／Pointer 整数解析分别复用 Oros 基础包。字符串列表快速读取报告出错元素的下标；嵌套 codec 的重复键断言核对解码后字段名和 RFC 6901 转义。指定 Daily 复跑核心 JSON／序列化 609 项、完整 codec 消费模块 156 项和独立流示例，均通过。
+[D-035](DECISIONS.md#d-035json-使用-oros-的命名和基础能力) 统一类型化入口与同版生成代码命名；内存流、tape 定宽读取和 Path／Pointer 整数解析分别复用 Oros 基础包。字符串列表快速读取报告出错元素的下标；嵌套 codec 的重复键断言核对解码后字段名和 RFC 6901 转义。指定 Daily 复跑核心 JSON／序列化 609 项、完整 codec 消费模块 156 项和独立流示例，均通过。
 
 同版命名切换的上一轮定向验证中，JSON 选配重定位门、六个安装消费入口、3,074 项标准有效性结果和四项预期词汇表裁决通过；旧名编译拒绝，固定上游两种内存流的八个文档用例通过。未重签完整 Daily、发布复现或正式性能；历史准入校验在合入基线上已有原始源码摘要不符，原账本及冻结证据保持不变。
 
@@ -42,7 +258,7 @@
 
 默认每进程 48 次、11 对的正式队列亦已保留：[Value](evidence/yjson-cursor-regression/formal48-value-summary.tsv)、[Typed／DOM](evidence/yjson-cursor-regression/formal48-typed-dom-summary.tsv)、[Native](evidence/yjson-cursor-regression/formal48-native-summary.tsv)、[候选方精确数字](evidence/yjson-cursor-regression/formal48-value-exact-summary.tsv)。所有行仍超出 5% CV；Typed 解析中位数是基线的 1.27–1.35×，DOM 解析是 1.30–1.53×，不能判为无回退。
 
-**Y08 历史批次：去装箱版 Daily（早于最终 DOM 游标优化）。** [当时的摘要](evidence/yjson-cursor-regression/daily.log)记录 1,204 项核心单测、184 个场景和 95 项矩阵通过。[596 条核心断言记录](evidence/yjson-cursor-regression/core-assertions.tsv)绑定[该版游标源码清单](evidence/yjson-cursor-regression/sources.sha256)，不作最终游标的验证记录。该批两条收据程序和四项结果见[接收回执](evidence/yjson-cursor-regression/receipt-current.log)；[CPU 叶采样](evidence/yjson-cursor-regression/typed-dom-hotspots.tsv)只归因整数窗口、结构遍历和空白扫描，不替代签收计时。
+**Y08，当前 Daily。** [本轮锚定收据](evidence/yjson-cursor-regression/daily.log)绑定去装箱版源码：1,204 项核心单测、184 个场景和 95 项矩阵通过。[596 个核心断言输入](evidence/yjson-cursor-regression/core-assertions.tsv)逐项匹配本轮执行事件。两条收据程序从同批 Oros 源码重新构建，旧归档仅作固定数据输入；[可执行文件与四项结果](evidence/yjson-cursor-regression/receipt-current.log)分别绑定。剩余开销的 [CPU 叶采样](evidence/yjson-cursor-regression/typed-dom-hotspots.tsv)集中在整数窗口、结构遍历和空白扫描；采样不替代签收计时。
 
 **Y08，打包和选配复核。** [分次结果](evidence/yjson-cursor-regression/qualification-followups.tsv)：第一轮打包已锚定 142 项制品，其中 29 项为 JSON 选配；第二轮在 `oros_linux` 编译阶段报找不到 `oros.process`，两轮源码清单相同，第二轮未签发回执，未执行导出消费回放。新目标目录串行编译 `examples/process` 并运行成功，只作编译顺序诊断，不替代第二轮打包。[选配原队列](evidence/yjson-cursor-regression/optional-cases.tsv)保留 294 条通过和 1 条超时；该项用同一二进制、夹具和 30 秒时限在无构建作业时单跑通过（12.26 秒）。
 
@@ -68,85 +284,11 @@
 
 DOM 同时合并字节前瞻和 EOF 检查、移除遍历中的重复空白检查，[固定工作量](evidence/yjson-cursor-regression/dom-dispatch-probe.tsv)较上一版少用 5.8%–8.2% 指令；[计时](evidence/yjson-cursor-regression/dom-dispatch-formal48-summary.tsv)的小整数 DOM 中位数为 1.061×，CV 未达标。[最新版无 GC 堆增长](evidence/yjson-cursor-regression/dom-dispatch-allocation.tsv)仍为 274,432 字节／4,096 整数文档。两处改动经独立代码复核，600 项 JSON／序列化、两项示例和 4,594 条 oracle 通过。
 
-[冻结归档 `3ab24bc8…` 的同源码三门](evidence/yjson-cursor-regression/native-dom-release.tsv)通过：Daily 184 场景、95 项矩阵，两次独立打包的 142 项制品一致。三个 Native 静态库与计时输入逐字节一致，DOM／Value 的游标源码匹配同一锚点。[归档](evidence/yjson-cursor-regression/native-dom-export.tsv)通过从新解包目录的 [10 类回放](evidence/yjson-cursor-regression/native-dom-exported-replays.tsv)。用同源源码和归档原生库重建两条收据接收路径，[4 项等值及篡改拒绝](evidence/yjson-cursor-regression/receipt-native-dom.tsv)均通过，旧归档仅作固定数据。[39 条输入](evidence/yjson-cursor-regression/native-dom-qualified-inputs.tsv)中 36 条绑定归档，另 3 条是固定工具输入；其中 [cjfast 启动器](evidence/yjson-cursor-regression/cjfast-launcher-prepare.tsv)已独立实跑干净的准备步骤，七库预检调用的是另行构建的可执行文件，不是该启动器，不计入正式计时。
+[最新版同源码三门](evidence/yjson-cursor-regression/native-dom-release.tsv)通过：Daily 184 场景、95 项矩阵，两次独立打包的 142 项制品一致。三个 Native 静态库与计时输入逐字节一致，DOM／Value 的游标源码匹配同一锚点。[新归档 `3ab24bc8…`](evidence/yjson-cursor-regression/native-dom-export.tsv)通过从新解包目录的 [10 类回放](evidence/yjson-cursor-regression/native-dom-exported-replays.tsv)。用同源源码和归档原生库重建两条收据接收路径，[4 项等值及篡改拒绝](evidence/yjson-cursor-regression/receipt-native-dom.tsv)均通过，旧归档仅作固定数据。[39 条输入](evidence/yjson-cursor-regression/native-dom-qualified-inputs.tsv)中 36 条绑定归档，另 3 条是固定工具输入；其中 [cjfast 启动器](evidence/yjson-cursor-regression/cjfast-launcher-prepare.tsv)已独立实跑干净的准备步骤，七库预检调用的是另行构建的可执行文件，不是该启动器，不计入正式计时。
 
 **工作站计时未通过。** [同源码工作站样本](evidence/yjson-cursor-regression/native-dom-final-timing-receipt.tsv)的 20 条配对中 10 条达标、10 条 CV 超限；[授权运行机首次完整计时](evidence/yjson-cursor-regression/runner-initial-timing.tsv)为 19 条达标和 1 条 CV 超限。两轮均单独保留，不与后续通过轮次拼接。
 
 **Y08 已独立签收，仅限冻结归档 `3ab24bc8…`。** Linux x86_64 GNU、Cangjie Daily `1.3.0-alpha.20261126001016`。[义务清单](TRACEABILITY.md#yjson-并入义务)与[发布锚点](evidence/yjson-cursor-regression/native-dom-release.tsv)对应同一源码。在授权的运行机上绑定单 CPU 和本地 NUMA 内存后，[完整 11 对 × 48 次计时](evidence/yjson-cursor-regression/runner-numa-local-timing.tsv)的 20 项对照全部达标：最高未舍入比值 **1.04951×**、最高 CV **3.63%**；2 项精确数字仅候选，单列。独立复核重算 462 个样本并核对归档绑定。[`pyperf --rigorous`](evidence/yjson-cursor-regression/runner-numa-local-pyperf.tsv)只测外层命令耗时，不用于签收。证据仅覆盖该归档，不签收工作区内其它变更，也不改变历史首版或 Wirestack 的范围。
-
-此处记录的是归档的签收，不能作为从 JSON 独立分支重新发包的依据。分支不含冻结工作区中与 JSON 无关的变更。`JSON-STREAM-COMBINED-RELOCATED` 另用[分支回执](evidence/yjson-branch-combined/results.tsv)绑定本分支的打包门和搬迁消费；它只证明这条义务。给分支制品签收前须重新冻结输入并运行 Daily、两轮打包和独立消费。
-
-**独立分支复验：未签收，未推送。** 冻结提交 `8271c9dea45607ca72b5789f7d7220b79cdb0bc6`，Linux x86_64 GNU、Daily `1.3.0-alpha.20261126001016`。[同源三门](evidence/yjson-branch-8271c9d/release.tsv)通过：184 个场景、95 项矩阵，两轮打包 131 项制品一致，其中 29 项为 JSON 制品；新归档 `9dc1e7dc452d…` 共 279 个成员，解包逐件校验通过。已跑通[搬迁 JSON 流、选配消费、3,074 个标准向量、333 个文档例、Java 对照、准确数值收据和 sanitizer／fuzz](evidence/yjson-branch-8271c9d/checks.tsv)。仓颉 benchmark 消费编译[两次均在原定 120 秒超时](evidence/yjson-branch-8271c9d/replay-attempts.tsv)，其中第二次为串行重试；[39 条输入](evidence/yjson-branch-8271c9d/qualified-inputs.tsv)记录 27 条通过、10 条受阻、2 条七库预检未运行。
-
-[完整正式计时](evidence/yjson-branch-8271c9d/timing.tsv)保留 462 个观测：20 项配对中 17 项达标、2 项 CV 超限、1 项回退；另 2 项仅候选。小整数 DOM 解析 **1.11291×**，超过 **1.05×** 门槛，双方 CV **0.37%／1.53%**。四项整数分配观测仍为 **274,432 字节／4,096 整数文档**。Native 链接参数不匹配的[首轮](evidence/yjson-branch-8271c9d/timing-attempts.tsv)单列为诊断，不并入正式样本。
-
-**小整数 DOM 新增回退已定位到链接布局。** [受控计时](evidence/yjson-branch-8271c9d/dom-layout-summary.tsv)中，分支为 422.0 µs／文档、历史签收候选为 395.3 µs／文档。换回旧 JSON 对象仍为 422.0 µs；只换回旧 `oros.io` 和 `oros.concurrent` 链接输入则为 395.3 µs。用分支的同一组对象精确重链，再把同一段 16 字节未执行的填充放在 JSON 对象前／后，结果分别为 397.3／421.9 µs。[链接映射](evidence/yjson-branch-8271c9d/dom-layout-map.tsv)确认两者只移动了 JSON 对象的输入 `.text` 与填充，调用方地址不变；[对象检查](evidence/yjson-branch-8271c9d/dom-layout-objects.tsv)也确认新旧 JSON 可执行段和对应重定位一致。运行机未开放硬件计数器，尚不能判定具体热循环或 CPU 机制。[360 个诊断样本](evidence/yjson-branch-8271c9d/dom-layout-samples.tsv)不替代正式门槛，实验填充不作为发布修复。下一步验证不依赖偶然链接布局的性能改动，再从新冻结源码复验；原归档签收范围不变。
-
-**优化候选 `8eaadc5296`：未签收，未推送。** `JsonNode.parse` 的内存整数数组直接复用同一整数扫描，将完整元素与紧随的分隔符一起推进；未能确认的 token、活跃预算和流式输入仍由原路径处理。[定向回归](evidence/yjson-dom-integer-prefix/diagnostic.tsv)核对混合值、重复键路径、错误字节和预算边界。[双布局实测](evidence/yjson-dom-integer-prefix/timings.tsv)快、慢分别减少 **28.4%／31.0%** 的延迟，[定量指令检查](evidence/yjson-dom-integer-prefix/instructions.tsv)减少 **32.3%**；正常制品未引入填充。
-
-[同源码三门](evidence/yjson-dom-prefix-qualification/release.tsv)通过：184 个场景、95 项矩阵，两轮打包 131 项一致，归档 `dee0ca29ebe3…` 的 279 个成员校验通过。[39 条资格输入及独立回放](evidence/yjson-dom-prefix-qualification/qualified-inputs.tsv)通过；[完整检查](evidence/yjson-dom-prefix-qualification/checks.tsv)覆盖标准向量、文档例、七库、收据、精确数 oracle 和 sanitizer／fuzz。[编译门槛](evidence/yjson-dom-prefix-qualification/compile-replay.tsv)不变：主正确性调用方冷编译 **62.442／120 秒**；独立 `-O2` 生命周期调用方编译 **17.022／120 秒**，原 1,600 次解析在 **33.370／35 秒**内完成。正式计时调用方保留原优化选项。
-
-[三轮正式计时](evidence/yjson-dom-prefix-qualification/timing-attempts.tsv)每轮各保留 462 个观测，不拼接。小整数 DOM 解析为同轮基线的 **0.772–0.773×**，所有已测配对的中位数比均不超过 **1.05×**；三轮各一项 CV 超过 **5%**（精确流解析 **5.12%**、小整数 Value 流写出 **5.02%**、精确内存解析 **5.30%**）。[Native 编译器标记](evidence/yjson-dom-prefix-qualification/native-compiler.tsv)显示上游基线与归档原语的编译器来源不同，不能当作完全匹配的对照。后续同编译器复测单列于下，旧归档签收边界不变。
-
-**Native 同编译器复测：仍未签收。** 冻结源码和归档不变，上游基线、归档原生库与两侧计时调用方统一为 **Clang 15.0.7／C17／`-O2`**；[三个原生库的重建摘要](evidence/yjson-native-compiler-parity/native-inputs.tsv)与两轮打包及导出件逐字节一致。新工作负载只替换两个 Native 可执行文件，原发布三门和 39 条消费结果复核同源，没有重跑或改写。[完整新一轮](evidence/yjson-native-compiler-parity/receipt.tsv)保留 462 个新观测：18 项配对达标、1 项回退、1 项 CV 超限、2 项仅候选。`edges/yyjson-parse` 为 **1.23102×**（双方 CV **1.13%／0.42%**）；`edges/render-memory` 的 Value 基线 CV **6.40%**。[逐项判定](evidence/yjson-native-compiler-parity/cases.tsv)独立于前三轮；不推送。
-
-**`edges/yyjson-parse` 回退已定位到 Native yyjson 适配器的解析路径对链接布局敏感。** [同对象重链](evidence/yjson-yyjson-edges-layout/receipt.tsv)逐字节复现了冻结候选；在相同夹具、CPU 和 NUMA 绑定下，基线／候选中位数为 **360.92／442.19 µs**。候选的适配器和 vendor 一起移动 16 字节后为 **350.20 µs**，只移动 vendor 的七组对照仍为 **442.65–445.98 µs**。[分段计时](evidence/yjson-yyjson-edges-layout/phase-summary.tsv)复现约 **90 µs** 差值，其中约 **89 µs** 在 `ol_yyjson_parse` 内，不在逐元素读取或释放。[定量指令](evidence/yjson-yyjson-edges-layout/instructions.tsv)显示候选每文档执行约 **411.7 万**条指令，反而低于基线 **421.1 万**；`fy_replay_value` 自身占候选约 **269 万**条，是下一个优化靶点，证据尚不定位到单条指令或具体 CPU 机制。未改产品、语法或预算；诊断填充不作为修复，原 Y08 未签收判定不变。
-
-**Native 数字回放优化：定向验证通过。** `fy_replay_value` 复用 yyjson 给出的整数标签和值计算字面长度，不再逐字节定位整数尾部或重新累加数值；超范围 raw 直接使用已知长度，其他字面仍沿用原扫描。负零、保留字面、语法和预算检查不变。[定向对照](evidence/yjson-yyjson-replay-opt/receipt.tsv)的 374 个观测显示，无填充时 `edges` 从 **442.58 降至 171.55 µs**，`small` 从 **169.41 降至 143.98 µs**；[八种布局](evidence/yjson-yyjson-replay-opt/timing-summary.tsv)全有收益，诊断填充未进入制品。[指令计数](evidence/yjson-yyjson-replay-opt/instructions.tsv)显示 `edges` 每文档减少 **49.5%**。[Native 回归](evidence/yjson-yyjson-replay-opt/native-checks.tsv)覆盖直接／转码、整数宽度、负零、超范围和指数的原字面、预算、异版本共链接及 ASan/UBSan 差分与 fuzz。旧失败回执不变。
-
-**`61e1bf6289` 完整 Y08 复测：未签收。** [同源交付](evidence/yjson-yyjson-replay-y08/release.tsv)通过严格准入、Daily（184 场景、95 项矩阵）及双打包（131 项一致）；新归档 `9125201d0978…` 的 279 个成员已核验。[39 条资格输入](evidence/yjson-yyjson-replay-y08/qualified-inputs.tsv)全部通过，其中 36 条绑新归档、3 条为固定工具检查。[恢复记录](evidence/yjson-yyjson-replay-y08/recovery.tsv)保留了首轮冷编译 **120.005 秒**超时；相同源码、选项、链接库及语料的定向冷重试为 **67.175／120 秒**。独立生命周期为 **32.553／35 秒**，原 1,600 次工作未减。
-
-[首轮正式计时](evidence/yjson-yyjson-replay-y08/timing-cases.tsv)单独保留 462 个观测。无填充、同 Clang 15.0.7 的 `edges/yyjson-parse` 为基线的 **0.47867×**（原同编译器轮 **1.23102×**），所有配对中位数比均低于 **1.05×**；仅 Value `edges/render-memory` 的基线 CV **5.00227965%** 超过 **5%**。以未舍入的 CV 判定，19 项配对达标、2 项仅候选达标、1 项噪声超限。[交付复核](evidence/yjson-yyjson-replay-y08/independent-delivery.tsv)与[计时复核](evidence/yjson-yyjson-replay-y08/independent-timing.tsv)分开记录。
-
-**同制品第二轮计时仍未通过。** [独立回执](evidence/yjson-yyjson-replay-timing-retry/receipt.tsv)保存 462 个新观测；归档、六个 ELF、夹具、顺序及工作校验和与上一轮一致，非计时证据不重建。[逐项判定](evidence/yjson-yyjson-replay-timing-retry/timing-cases.tsv)：所有配对中位数比均达标，Native `edges/yyjson-parse` **0.47480×**，最高配对比 **1.03979×**；Value `edges/render-memory` 基线 CV **5.09128%**、仅候选的 `parse-exact-memory` CV **6.03979%**，均超过 **5%**。两轮失败分列，未删样、未混样。
-
-**两项 CV 的诊断指向计时窗口中的 GC 工作。** [分段时钟与 CPU 核算](evidence/yjson-y08-cv-diagnosis/witnesses.tsv)在原堆配置复现渲染基线慢档：每 48 次 **90.06 → 96.88 ms**，进程其他线程 CPU 增加 **6.26 ms**，进程整体不占 CPU 的时间基本不变。精确内存解析原轮只有第 8 个窗口出现约 **260.64 ms** 尖峰；同一 ELF 在诊断中复现 **216.13 → 261.33 ms**，约 **42.5 ms** 增量在进程其他线程，一个 GC 的完成用时统计从 **115.93 → 198.47 ms**，不是暂停时长。原样本没有同步遥测，不能回溯认定其具体 GC 相位。[运行时日志](evidence/yjson-y08-cv-diagnosis/logged-gc-phases.tsv)记录 `Smooth Collector heuristic`；诊断中增大堆或配置门槛都未避开这个收集周期。[诊断回执](evidence/yjson-y08-cv-diagnosis/receipt.tsv)与正式样本分开，不改变 Y08 判定。
-
-**旧协议裁定：`61e1bf6289`／归档 `9125201d0978…` 未签收。** 独立复审确认同源交付和 39 条资格输入通过。[固定上游方法](https://github.com/lIlIIlIll/yjson/blob/419990fa8978f45ae2537c06b598bccb61e960e0/docs/performance/methodology.md#L155-L156)只允许同输入完整重跑一次；第二轮仍超限即保留失败并停止。第三轮单批通过不覆盖前两轮失败。[旧裁定](evidence/yjson-y08-normal-gc-timing/review-disposition.tsv)保持不变。
-
-[第三轮计时](evidence/yjson-y08-normal-gc-timing/receipt.tsv)保留 462 个观测，20 项配对和 2 项仅候选在该批次内达标，最高比 **1.03791×**、最高 CV **4.26552%**。[三轮原始回执索引](evidence/yjson-y08-normal-gc-timing/attempts.tsv)无删样或混样。启动器设置 `cjHeapSize=128mb`，未禁用 GC 或载入诊断探针；固定镜像没有相关环境覆盖，未逐进程采集有效 GC 配置。
-
-[无 GC 对照](evidence/yjson-y08-nogc-control/receipt.tsv)只在诊断关闭组使用 `cjEnableGC=0`：128 个计时窗口与另外 8 个进程日志均未观察到 GC。渲染基线 CV **3.92% → 0.57%**；精确内存解析的默认组未重现历史尖峰。该对照不计入正式签收。
-
-**D-019 预注册复验：Y08 未签收，计时门槛回退。** 两名独立审阅者在采集前批准同一[冻结清单](evidence/yjson-y08-preregistered-timing/pre-run-review.tsv)。[四批记录](evidence/yjson-y08-preregistered-timing/results/attempts.tsv)各有 462 个观测，无删样或混样。前三批仅 CV 超限；第四批小整数 `typed-parse` 候选／基线为 **1.05809850×**，双方 CV **2.5041%／3.2550%**。按[预注册规则](evidence/yjson-y08-preregistered-timing/protocol.md)在第四批停止，不运行第五批。[独立验收复核](evidence/yjson-y08-preregistered-timing/results/independent-review.tsv)确认交付三门和 39 条资格输入仍通过；无计时通过批次，未运行仅在通过后执行的分配复验。
-
-**小整数 `typed-parse` 定位到短进程对 CPU 初始状态敏感。** [两轮定向诊断](evidence/yjson-y08-typed-parse-diagnosis/receipt.tsv)使用原 ELF 和夹具；固定上游与 Oros 的类型化数组 codec、分隔符和受检整数扫描源码相同。[分段时钟](evidence/yjson-y08-typed-parse-diagnosis/clock-summary.tsv)显示时差在业务线程 CPU 时间，观测窗口未见 GC 工作。[CPU 对照](evidence/yjson-y08-typed-parse-diagnosis/conditioning-summary.tsv)中，基线／候选空闲后为 **292.50／288.35 µs**，等量预热 CPU 后为 **259.79／258.68 µs**，核报告频率均约 **3.60 GHz**；匹配预热没有复现候选端独有的退化。正式失败批次无逐窗口频率记录，诊断不改写失败。后续签收若采用统一预热与频率见证，须先冻结并独立审阅新方案。
-
-**Y08 v3 已独立签收，仅限 `61e1bf6289`／归档 `9125201d0978…`。** [协议](evidence/yjson-y08-timing-v3/protocol.md)和[执行清单 `2ef40f486a3a…`](evidence/yjson-y08-timing-v3/execution.sha256)分别独立审阅；[执行审阅记录](evidence/yjson-y08-timing-v3/execution-review.tsv)同时绑定获审的控制归档。目标机合成检查通过。[8 项扰动预检](evidence/yjson-y08-timing-v3/results/preflight.tsv)全部落在 `[0.99,1.01]`。
-
-[正式批次](evidence/yjson-y08-timing-v3/results/attempts.tsv)每批 462 窗口。前两批仅 CV 超限，按协议整批重跑；首个合格的第 3 批验完即停，最高候选／基线比 **1.04271×**，最高 CV **4.10751%**。第 3 批小整数 `typed-parse` 为 **0.99418×**；四项[分配见证](evidence/yjson-y08-timing-v3/results/attempt-03/allocation.tsv)双方均为 **274,432 字节／文档**。[独立复核](evidence/yjson-y08-timing-v3/results/independent-review.tsv)核对原始证据、[同源交付](evidence/yjson-yyjson-replay-y08/release.tsv)和 [39 条资格输入](evidence/yjson-yyjson-replay-y08/qualified-inputs.tsv)。签收范围是 Linux x86_64 GNU、Daily `1.3.0-alpha.20261126001016`，不改 v2 第四批的回退结论，也不证明历史回退原因。
-
-**PR #1 后续修复不沿用历史签收。** 产品变更需要对新源码和新归档重新验收。[加固后继方案](evidence/yjson-y08-timing-v3-hardened/protocol.md)的仓库内执行器未获运行批准；后续另行冻结、审阅和运行。v3 已留存的协议、归档和签收结果不变。
-
-**降扰动版 R4：`0403965587`／归档 `be68667102e8…` 未签收。** [独立复算回执与原始证据索引](evidence/yjson-y08-buffered-frequency/receipt.tsv)绑定同源发布三门、39 条资格输入和七库正确性。8 项扰动预检和 462 个正式窗口的逐窗频率覆盖均通过，最坏覆盖间隙 **1.600 ms**（上限 **3 ms**）。正式首批 Native `custom-parse` 在 `small`、`edges` 为 **1.138×／1.294×**，超过 **1.05×**；最高 CV **4.02%**，不符合仅 CV 超限的重跑条件。未接受任何批次，未运行分配验证。下一步拆分 Native Custom 的解析、索引取值与释放，保持语法和预算不变。
-
-**Native Custom 回退已分段定位。** [分段与同对象重链回执](evidence/yjson-y08-buffered-frequency/native-phase-diagnosis.tsv)：旧新原始 ELF 从各自归档原生库逐字节重链。交叉替换后，回退跟随 `ol_json_compact.c` 对象；`edges` 分段额外耗时主要在解析（**+44.17 µs/文档**），索引取值 **+3.34 µs**，释放无实质变化。`small` 对链接位置敏感；相同对象仅移动 `.text` 32 字节，旧臂解析快 **7.05 µs**，候选变化小。在该位置对照中，候选的解析／取值分别多 **10.00／3.32 µs**。布局移动只用于归因，不作为修复；下一步降低普通数组解析的实际工作，在两种位置下验证收益。原 Y08 裁决不变。
-
-**Native Custom 整数数组解析已优化。** [双布局验证回执](evidence/yjson-y08-buffered-frequency/native-array-optimization.tsv)：复用数字分派已读取的首字节，按已验证的位数选择整数折叠，不再逐位检查溢出；语法、错误偏移和预算入口不变。默认／位移布局的解析耗时分别降低 `small` **5.00%／2.13%**、`edges` **41.14%／40.49%**。`small` 的结论来自单独复核的解析段，不采用有高离群值的整程数据。下一步冻结新候选并按独立审阅后的正式流程重新签收；本轮不改 Y08 裁决。
-
-**整数数组优化候选仍未签收。** [正式复验及独立复核回执](evidence/yjson-y08-buffered-frequency/native-array-signoff.tsv)绑定 `345f84fba8`／归档 `30819500f2cb…`。Daily、双打包、归档消费、39 条资格输入、七库正确性、8 项扰动预检和 462 个正式窗口的逐窗频率覆盖均通过。首批 Native Custom 的 `edges` 为 **0.806×**，但 `small` 为 **1.119×**（上限 **1.05×**），11 对全部超限。最高 CV **29.53%**；比例回退优先，非仅 CV 超限，不重跑、无接受批、未运行分配验证。下一步定位默认布局下 `small` 的剩余整程差额；历史签收与失败记录不变。
-
-**`small` 默认布局剩余差额已定位。** [精确 ELF 和分段对照](evidence/yjson-y08-buffered-frequency/native-small-default-diagnosis.tsv)：正式基线和候选逐字节重链，独立诊断复现 **+11.39 µs/文档**。保持原取值循环及函数地址的探针分出解析 **+7.96 µs**、索引取值 **+3.32 µs**；释放无实质差异。仅将同对象的 `.text` 起点移动 32 字节，解析差转为 **−1.48 µs**，取值差仍为 **+3.31 µs**。最大差额来自布局敏感的解析段，不把移动链接位置当修复，也未归因到某个缓存机制。下一步减少普通数组路径的实际解析和逐元素取值工作，并分别验证；本轮未重跑签收。
-
-**`small` 整程与索引取值在两种布局均改善。** [源码、制品与配对样本回执](evidence/yjson-y08-buffered-frequency/native-small-range-optimization.tsv)：连续节点数组省去临时和持久索引，取值直接计算节点号；十进制整数折叠复用语法扫描。相比 `345f84fba8`，默认／位移的整程分别快 **9.68%／2.64%**，取值快 **23.48%／23.27%**。默认解析快 **7.01%**，位移解析仍慢 **1.83%**；`edges` 整程在两种布局均改善。与正式上游 ELF 比，`small` 整程诊断中位比为 **1.008×／0.987×**。位移只作对照。诊断不替代独立审阅、正式计时及分配验证，Y08 裁决不变。
-
-**新签收候选 `29368bf031` 已冻结，尚未签收。** `3dc8128815` 的首次 Daily 因 `SR-EXHAUSTED-SHUTDOWN` 同行日志交错被严格矩阵拒绝；定向重跑不替代同源门槛。独立复核以新增函数复杂度撤回该候选准入，并以文件超限恶化拒绝 `9ab817feab`，两者均未开始正式计时。本候选分离有界整数扫描及只读统计编译单元，保留单遍折叠、语法、预算与公开 ABI；上段诊断数值不转授本候选。
-
-**`29368bf031` 正式复验未签收。** [同源交付、独立放行与原始证据回执](evidence/yjson-y08-buffered-frequency/native-stats-signoff.tsv)绑定归档 `3daa53505113…`。Daily 95 项、双打包、归档消费、39 条资格、七库正确性、安装版 4,594 项 oracle 和四项收据断言、8 项扰动预检均通过。首批 462 窗频率覆盖有效；Native Custom `small` **1.121×**，11 对均超过 **1.05×**，`edges` **0.877×**。仅候选 `parse-exact-memory` CV **5.964%**，不改变比值回退的终止裁决。没有接受批次，未重跑、未执行分配门槛。下一步以本轮实际默认链接 ELF 定位回退，不沿用旧诊断字节或历史签收。
-
-**D-021 一次性同源确认仍未签收。** [两次封存与独立复算回执](evidence/yjson-y08-buffered-frequency/native-stats-retest.tsv)。源码、发布归档和六个计时 ELF 不变；新一轮 8 项预检通过，462/462 正式窗口有频率覆盖。Native Custom `small` 为 **1.116×**（97.59 → 108.88 µs/文档），新旧两轮各 11/11 对超过 **1.05×**；本轮 `edges` 为 **0.847×**。`edges` 的 Typed render 候选 CV **14.878%** 是另一项，不改变 `small` 回退的终止裁决。没有可接受的新批次，未执行分配见证或合并裁决；原失败保留，D-021 不允许第三轮。
-
-**正式 ELF 的 Native Custom `small` 回退集中在解析。** [分段证据](evidence/yjson-y08-buffered-frequency/native-small-confirmed-diagnosis.tsv)用与签收相同的二进制复现默认布局 **+11.72 µs/文档**，其中解析 **+13.04**、索引遍历 **−1.20**、释放差异可忽略。仅移代码 32 字节后解析仍慢 **+10.79**，索引遍历仍快 **−1.17**；每个布局的 11 对均同向。静态对照显示 `9ab817f` 的整数扫描拆分改变了内联后的 `yj_parse_value_at` 指令，`29368bf` 的统计拆分保留该指令指纹但改变函数位置。这组分段实验不区分两项改动各自的成本，也不把位移当修复。
-
-**整数扫描拆分确认是部分原因。** [同地址反事实](evidence/yjson-y08-buffered-frequency/native-small-scan-factor.tsv)仅撤回 `9ab817f` 的扫描提取，保留正式候选的统计模块、语法和预算。解析入口在每种布局内相同；默认／位移布局的解析差额分别为 **+3.10／+5.84 µs/文档**，各 16/16 对同向；无探针整程分别 **+3.36／+6.18**。57,505 项差分比较通过。该对照未解释对上游的全部差额，也未隔离统计拆分的影响；两次正式失败裁决不变。
-
-**统计拆分的历史位置对照已实测，尚不能归因。** [封存与独立复算回执](evidence/yjson-y08-buffered-frequency/native-small-stats-placement.tsv)：原样重链保留正式 ELF；同一解析器代码恢复旧 `.text` 后缀位置 `0x4920`，与真实拆分前链接在未调用的统计区之外代码字节一致。4 项扰动预检通过、144/144 主窗口覆盖完整，但位置对照的两臂频率中位差为 **+5.81%／+5.66%**（无／有分段探针），超过预设 **±1%**。历史桥的时间差在容差内，频率仍不合格；撤回整数扫描拆分并恢复旧位置后，对上游观察到的 **+1.09 µs/文档** 也未通过频率平衡。保留全部原始结果，不扣除频率、不重跑；剩余回退仍需固定频率或经校验的实际周期对照，Y08 裁决不变。
-
-**短整数优化候选 `66a37cdf2d` 完成正式 Y08 运行，未签收。** [同源交付和独立复算回执](evidence/yjson-y08-buffered-frequency/native-short-int-signoff.tsv)绑定新归档 `70869dcf332d…`。Daily、双打包、归档消费、39 条资格输入、七库正确性和 8 项扰动预检均通过；462 个正式窗口均通过频率覆盖。默认发布链接下，唯一回退项 Native Custom `small` 为 **1.08665×**（97.699 → 106.165 µs/文档；10/11 对超过 **1.05×**），最高 CV **3.502%**。比例回退终止，不重跑，无分配见证。排序诊断未参与签收。下一步用本轮正式 ELF 拆解剩余解析差额，不沿用旧候选的分段结论。
-
-**Native Custom `small` 本地诊断。** 候选 `1b2c836cabec` 将数组开头的完整 Int64 项直接写入连续节点；遇到不能确认的项，从原位置恢复通用解析。与 `512f5e5` 相比，Clang 23.1.5 的 `small`／`edges` 退休指令为 **0.609×／0.712×**；同对象用 LLD 重链后收益仍在，GCC 16.2.1 配对重建为 **0.585×／0.678×**。另运行了 25,515 项新旧解析器精确差分：成功项的 tape、根槽和 12 项内存统计一致，失败项的状态、偏移和空输出一致；临时驱动与原始结果未留存，不计入签收证据。
-
-**Y08 已独立签收，仅限 `1b2c836cabec`／归档 `e7f1b59f6821…`。** [正式回执](evidence/yjson-y08-buffered-frequency/native-int-prefix-formal.tsv)绑定指定 Daily、匹配 Clang 15.0.7、同源 Daily 与双打包、39 条资格输入和七库正确性。8 项扰动预检通过，两个批次各 462 窗均通过频率覆盖。首批仅 Native `edges/custom-parse` 候选 CV **5.841%** 超限；按预定规则完整重跑一次，第二批即通过并停止，最高比值 **1.047342×**（小整数 DOM 写出）、最高 CV **4.576%**。第二批 Native `small/custom-parse` 为 **0.588139×**（97.48 → 57.33 µs／文档），`edges` 为 **0.506136×**。四项分配见证双方均为 **274,432 字节／文档**。独立审阅者复算了两批全部原始窗并核验交付与分配；不覆盖旧批次或其他归档。
 
 ## P1-04 验收记录
 

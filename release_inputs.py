@@ -81,14 +81,21 @@ COMBINED_EXAMPLES = ('bytes', 'pure_io', 'url', 'http_core', 'json_stream')
 
 PROPOSALS = ('design', 'packages', 'platform', 'foundations', 'native-io', 'provider')
 COMPANIONS = ('fs', 'process', 'provider-resource-kinds', 'wirestack-migration',
-              'wirestack-interfaces', 'wirestack-intake')
+              'wirestack-interfaces', 'wirestack-intake', 'wirestack-matrix', 'wirestack-network',
+              'wirestack-http1', 'wirestack-http2', 'wirestack-tls', 'wirestack-tls-native',
+              'wirestack-content')
 SPECIFICATION_MEMBERS = (
     *(f'docs/oros/{page}.md' for page in PROPOSALS),
     *(f'docs/oros-io/{prefix}{page}.md' for prefix in ('', 'async/')
       for page in ('design', 'interfaces', 'behavior', 'rationale')),
     *(f'docs/oros/{page}.md' for page in COMPANIONS),
-    'LICENSE', 'THIRD_PARTY_NOTICES.md',
+    'docs/oros/wirestack-sources.tsv', 'docs/oros/wirestack-gates.tsv', 'docs/oros/wirestack-assertions.tsv',
+    'LICENSE', 'THIRD_PARTY_NOTICES.md', 'third_party/rfc7541/LICENSE',
 )
+PSL_INPUTS = tuple('third_party/public_suffix/' + name for name in (
+    'LICENSE.MPL-2.0', 'source.json', 'generate.py', 'public_suffix_list.dat'
+))
+PSL_SOURCE = (*PSL_INPUTS, 'core/src/http/public_suffix_data.cj')
 
 # The complete set of substitutions validate.sh may make on the qualification
 # copy. No undeclared substitution can change the compiled tree.
@@ -111,6 +118,7 @@ PROCESS_SCAN_WRAPPER = 'linux/process-cfg/cjc'
 
 PACKAGING_EXTRAS = (
     *SPECIFICATION_MEMBERS,
+    *PSL_INPUTS,
     'docs/oros/api.md', 'docs/oros/encoding-streams.md',
     'validate_packaging.sh', 'release_gate.sh', 'verify_delivery.py', 'release_inputs.py',
     'linux/build_native.sh', PROCESS_SCAN_WRAPPER, 'consumer/http_interop.py',
@@ -525,7 +533,7 @@ def verify_combined_delivery(run):
     if delivery.is_symlink() or not delivery.is_dir():
         raise ValueError('combined-delivery: missing delivery tree')
     _, option = trimpath_option(run)
-    for name in ('LICENSE', 'THIRD_PARTY_NOTICES.md', *extra_licenses):
+    for name in ('LICENSE', 'THIRD_PARTY_NOTICES.md', 'third_party/rfc7541/LICENSE', *extra_licenses):
         delivered = delivery / name
         retained = inputs / name
         if delivered.is_symlink() or not delivered.is_file():
@@ -534,6 +542,19 @@ def verify_combined_delivery(run):
             raise ValueError(f'combined-delivery: {name} is not a retained input')
         if delivered.read_bytes() != retained.read_bytes():
             raise ValueError(f'combined-delivery: {name} differs from its input')
+    corresponding = delivery / 'mpl-source'
+    if corresponding.is_symlink() or not corresponding.is_dir():
+        raise ValueError('combined-delivery: missing MPL corresponding source')
+    actual = {}
+    for path in corresponding.rglob('*'):
+        name = path.relative_to(corresponding).as_posix()
+        if path.is_symlink():
+            raise ValueError(f'combined-delivery: symlink in MPL source: {name}')
+        if path.is_file():
+            actual[name] = sha256_file(path)
+        elif not path.is_dir() or not any(member.startswith(name + '/') for member in PSL_SOURCE):
+            raise ValueError(f'combined-delivery: undeclared MPL source entry: {name}')
+    require_equal({name: sha256_file(inputs / name) for name in PSL_SOURCE}, actual, 'combined MPL source')
     provider = delivery / 'oros'
     target = run / 'combined-target' / 'release' / 'oros'
     if provider.is_symlink() or not provider.is_dir():
@@ -555,14 +576,14 @@ def verify_combined_delivery(run):
             raise ValueError(f'combined-delivery/oros: symlink: {name}')
         if delivered.read_bytes() != built.read_bytes():
             raise ValueError(f'combined-delivery/oros: not the built file: {name}')
-    allowed = {'oros', 'LICENSE', 'THIRD_PARTY_NOTICES.md', *examples}
+    allowed = {'oros', 'mpl-source', 'third_party', 'LICENSE', 'THIRD_PARTY_NOTICES.md', *examples}
+    license_tree = delivery / 'third_party'
+    license_entries = {'rfc7541', 'rfc7541/LICENSE'}
     if json_enabled:
-        allowed.add('third_party')
-        license_tree = delivery / 'third_party'
-        license_entries = {'yjson', 'yjson/LICENSE', 'yjson/THIRD_PARTY_NOTICES.md'}
-        if license_tree.is_symlink() or any(p.is_symlink() or p.relative_to(license_tree).as_posix()
-                                          not in license_entries for p in license_tree.rglob('*')):
-            raise ValueError('undeclared third-party entry in combined delivery')
+        license_entries.update(('yjson', 'yjson/LICENSE', 'yjson/THIRD_PARTY_NOTICES.md'))
+    if license_tree.is_symlink() or any(p.is_symlink() or p.relative_to(license_tree).as_posix()
+                                      not in license_entries for p in license_tree.rglob('*')):
+        raise ValueError('undeclared third-party entry in combined delivery')
     extras = sorted(path.name for path in delivery.iterdir() if path.name not in allowed)
     if extras:
         raise ValueError('combined-delivery has undeclared entries: ' + ', '.join(extras[:8]))

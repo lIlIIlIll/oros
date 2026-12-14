@@ -1,0 +1,2 @@
+PROC-REAP-FAULT	fail	process-wait.log,process-native.log,process-observers.log,process-wait-fence.log	Scenario(s) did not pass: process-wait-fence
+PROC-SHUTDOWN	fail	process-inherited-shutdown.log,process-stream-fault.log,process-fault-sigpipe.log,process-wait-fence.log	Scenario(s) did not pass: process-wait-fence

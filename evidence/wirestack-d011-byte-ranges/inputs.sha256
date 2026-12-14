@@ -1,0 +1,4 @@
+7b3b2e1d13a6767a7f55373cc31a115f7086ca775608bc483d608601e9450fec  core/cjpm.toml
+63ef6a4150a21ae82b9ee6ef90eed54de8299618bcb1d184d6ffa07403883795  core/src/bytes/byte_buffer.cj
+95767765d64b68f14f9b7f103bbf3511d8f83ecdccbdf6b0bb1c62ddd59de340  core/src/bytes/byte_view.cj
+f8456338d55af6e45838e59fcd567168a3b221990056bb7c709574fe4daabc3b  core/src/bytes/migrated_span_test.cj

@@ -1,0 +1,2 @@
+M25	fail	escaped-invoke.log,escaped-invoke-withheld.log	A taken record is settled once after release. With delivery withheld, the owner scope, host/native quota and shutdown stay pending through the observed watchdog window.
+NET-UDP	fail	network-kernel.log,net-loopback.log,net-public-clock.log,net-retiring-credit.log,net-shutdown-fence.log,net-completion-fault.log,net-decided-errno.log,net-registry-witness.log,net-registry-staging-refusal.log,net-hint-read-error.log,net-final-hint.log	Scenario(s) did not pass: net-final-hint

@@ -46,7 +46,7 @@ __attribute__((constructor)) static void load(void) {
     inject_close = setting("CONFIG_HTTP_CLOSE_FAULT", 0, 1);
     real_connect = (int (*)(int, const struct sockaddr *, socklen_t))dlsym(RTLD_NEXT, "connect");
     real_close = (int (*)(int))dlsym(RTLD_NEXT, "close");
-    if (real_connect == NULL || real_close == NULL || port_a == port_b) _exit(125);
+    if (real_connect == NULL || real_close == NULL) _exit(125);
     event('L');
 }
 
@@ -56,7 +56,11 @@ int connect(int fd, const struct sockaddr *address, socklen_t size) {
         char code = '\0';
         if (address->sa_family == AF_INET && size >= sizeof(struct sockaddr_in)) {
             const struct sockaddr_in *endpoint = (const struct sockaddr_in *)address;
-            if (endpoint->sin_addr.s_addr == htonl(INADDR_LOOPBACK)) {
+            if (port_a == port_b) {
+                /* H2 successor uses a different loopback address on the same listening port. */
+                if (endpoint->sin_port == port_a && endpoint->sin_addr.s_addr == htonl(INADDR_LOOPBACK)) code = 'A';
+                if (endpoint->sin_port == port_a && endpoint->sin_addr.s_addr == htonl(INADDR_LOOPBACK + 1u)) code = 'B';
+            } else if (endpoint->sin_addr.s_addr == htonl(INADDR_LOOPBACK)) {
                 if (endpoint->sin_port == port_a) code = 'A';
                 if (endpoint->sin_port == port_b) code = 'B';
             }
@@ -65,7 +69,7 @@ int connect(int fd, const struct sockaddr *address, socklen_t size) {
             int type;
             socklen_t len = sizeof(type);
             if (getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &len) == 0 && type == SOCK_STREAM) {
-                if (inject_close && code != '\0') atomic_store(&routed_fd, fd);
+                if (inject_close && (code == 'A' || (port_a != port_b && code == 'B'))) atomic_store(&routed_fd, fd);
                 event(code != '\0' ? code : 'X');
             }
         }

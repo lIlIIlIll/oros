@@ -28,6 +28,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <poll.h>
 #include <stdarg.h>
 #include <stdatomic.h>
@@ -51,6 +52,69 @@ static _Atomic int command_read;
 static _Atomic int interrupt_final_call;
 static _Atomic int final_call_interrupted;
 static _Thread_local int deny_setfl;
+
+enum connect_probe_path { DIRECT_ERROR, SOCKET_ERROR, SO_ERROR_QUERY_ERROR, PEER_QUERY_ERROR, SOCKET_CREATE_ERROR };
+static _Atomic(void *) connect_probe_request;
+static enum connect_probe_path connect_probe_path;
+static int connect_probe_errno;
+static int connect_probe_stop;
+static int connect_probe_fd;
+static int connect_probe_queries;
+
+int __real_socket(int family, int type, int protocol);
+int __wrap_socket(int family, int type, int protocol)
+{
+    if (family == AF_INET && (type & ~(SOCK_CLOEXEC | SOCK_NONBLOCK)) == SOCK_STREAM && atomic_load(&connect_probe_request) &&
+        connect_probe_path == SOCKET_CREATE_ERROR) {
+        errno = connect_probe_errno;
+        return -1;
+    }
+    return __real_socket(family, type, protocol);
+}
+
+int __real_connect(int fd, const struct sockaddr *addr, socklen_t length);
+int __wrap_connect(int fd, const struct sockaddr *addr, socklen_t length)
+{
+    void *request = atomic_load(&connect_probe_request);
+    if (request == NULL) { return __real_connect(fd, addr, length); }
+    connect_probe_fd = fd;
+    if (connect_probe_path == PEER_QUERY_ERROR) { return 0; }
+    if (connect_probe_path != DIRECT_ERROR) { errno = EINPROGRESS; return -1; }
+    if (connect_probe_stop != 0 && ol_net_request_stop(request, connect_probe_stop) != 1) { abort(); }
+    errno = connect_probe_errno;
+    return -1;
+}
+
+int __real_getpeername(int fd, struct sockaddr *addr, socklen_t *length);
+int __wrap_getpeername(int fd, struct sockaddr *addr, socklen_t *length)
+{
+    if (atomic_load(&connect_probe_request) && fd == connect_probe_fd && connect_probe_path == PEER_QUERY_ERROR) {
+        errno = connect_probe_errno;
+        return -1;
+    }
+    return __real_getpeername(fd, addr, length);
+}
+
+int __real_getsockopt(int fd, int level, int name, void *value, socklen_t *size);
+int __wrap_getsockopt(int fd, int level, int name, void *value, socklen_t *size)
+{
+    void *request = atomic_load(&connect_probe_request);
+    if (request == NULL || fd != connect_probe_fd || level != SOL_SOCKET || name != SO_ERROR) {
+        return __real_getsockopt(fd, level, name, value, size);
+    }
+    connect_probe_queries++;
+    if (connect_probe_path == SO_ERROR_QUERY_ERROR) { errno = connect_probe_errno; return -1; }
+    if (*size != sizeof(int)) { abort(); }
+    if (connect_probe_queries == 1) {
+        *(int *)value = EINPROGRESS;
+    } else {
+        if (ol_net_result_connect_error(request) != OL_NET_CONNECT_UNCLASSIFIED) { abort(); }
+        if (connect_probe_stop != 0 && ol_net_request_stop(request, connect_probe_stop) != 1) { abort(); }
+        *(int *)value = connect_probe_errno;
+    }
+    errno = ECONNREFUSED; /* A successful query need not clear stale errno. */
+    return 0;
+}
 
 /* The standalone probe and its network archive use only flag queries,
  * integer flag setters, and F_DUPFD_CLOEXEC. The getters take no operand. */
@@ -361,6 +425,47 @@ static void retire_endpoint(void *endpoint)
 /* TCP: real accept and connect, descriptor identity, listener closure        */
 /* ------------------------------------------------------------------------- */
 
+static int int_option(int fd, int level, int name)
+{
+    int value = -1;
+    socklen_t size = sizeof(value);
+    if (getsockopt(fd, level, name, &value, &size) != 0 || size != sizeof(value)) {
+        return -1;
+    }
+    return value;
+}
+
+static void verify_tcp_configuration(int dialed, int accepted)
+{
+    int reference = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    const int receive_bytes = 4096;
+    const int send_bytes = 8192;
+    check(reference >= 0, "tcp options: kernel reference socket");
+    if (reference < 0) {
+        return;
+    }
+    check(int_option(dialed, IPPROTO_TCP, TCP_NODELAY) == 1 &&
+          int_option(dialed, SOL_SOCKET, SO_KEEPALIVE) == 1 &&
+          int_option(dialed, IPPROTO_TCP, TCP_KEEPIDLE) == 45 &&
+          int_option(dialed, IPPROTO_TCP, TCP_KEEPINTVL) == 5 &&
+          int_option(dialed, IPPROTO_TCP, TCP_KEEPCNT) == 5,
+          "tcp options: enabled no-delay and real keepalive profile 45/5/5");
+    check(int_option(accepted, IPPROTO_TCP, TCP_NODELAY) == 1 &&
+          int_option(accepted, SOL_SOCKET, SO_KEEPALIVE) == 0,
+          "tcp options: accepted socket has its separate no-delay and keepalive configuration");
+    if (setsockopt(reference, SOL_SOCKET, SO_RCVBUF, &receive_bytes, sizeof(receive_bytes)) != 0 ||
+        setsockopt(reference, SOL_SOCKET, SO_SNDBUF, &send_bytes, sizeof(send_bytes)) != 0) {
+        check(0, "tcp options: failed to obtain independent kernel buffer values");
+    } else {
+        int receive = int_option(dialed, SOL_SOCKET, SO_RCVBUF);
+        int send = int_option(dialed, SOL_SOCKET, SO_SNDBUF);
+        check(receive > 0 && send > 0 && receive == int_option(reference, SOL_SOCKET, SO_RCVBUF) &&
+              send == int_option(reference, SOL_SOCKET, SO_SNDBUF),
+              "tcp options: effective buffers match independent setsockopt (%d/%d)", receive, send);
+    }
+    close(reference);
+}
+
 static void tcp_pair(void)
 {
     int32_t error = 0;
@@ -391,7 +496,15 @@ static void tcp_pair(void)
     check(ol_net_take_wake_fd(engine) == -EBADF, "tcp: the read end transfers exactly once");
 
     octets_v4(addr, "127.0.0.1");
-    listener = ol_net_listener(engine, addr, OL_NET_FAMILY_INET, 0, 0, 8, &error);
+    int32_t bind_address[] = {OL_NET_FAMILY_INET, 0, 0};
+    struct ol_net_listener_config setup = {
+        .backlog = 8, .reuse_address = 1, .reuse_port = 1, .ipv6_only = 1,
+        .accepted_no_delay = 1, .accepted_keep_alive = -1
+    };
+    check(ol_net_listener_configured(engine, addr, bind_address, &setup, &error) == NULL && error == -EOPNOTSUPP,
+          "tcp options: IPv6-only is unsupported on IPv4 before creating the listener");
+    setup.ipv6_only = -1;
+    listener = ol_net_listener_configured(engine, addr, bind_address, &setup, &error);
     check(listener != NULL, "tcp: listener bound to 127.0.0.1:0 (error=%d)", error);
     if (listener == NULL) {
         teardown(engine, wake_fd);
@@ -402,6 +515,13 @@ static void tcp_pair(void)
     check(local.count == 4 && local.family == OL_NET_FAMILY_INET && listen_port > 0,
           "tcp: listener reports the kernel port (octets=%d port=%d)", local.count, listen_port);
     check(ol_net_endpoint_closed(listener) == 0, "tcp: listener starts open");
+    bind_address[1] = listen_port;
+    void *same_port = ol_net_listener_configured(engine, addr, bind_address, &setup, &error);
+    check(same_port != NULL && read_addr(same_port, OL_NET_ADDR_LOCAL).port == listen_port,
+          "tcp options: a second real listener binds the same TCP port through SO_REUSEPORT");
+    if (same_port != NULL) {
+        retire_endpoint(same_port);
+    }
 
     /* Accept is submitted before the peer exists: it must wait, not fail. */
     accept_req = stage(engine, OL_NET_ACCEPT, listener, 0, 101);
@@ -414,7 +534,13 @@ static void tcp_pair(void)
     check(connect_req != NULL, "tcp: connect staged");
     check(ol_net_request_peer(connect_req, addr, OL_NET_FAMILY_INET, listen_port, 0) == 0,
           "tcp: connect target copied as 4 octets + port");
+    check(ol_net_request_tcp_options(connect_req, 1, 1, 4096, 8192) == 0,
+          "tcp options: stage values on the prepared outbound request");
+    check(ol_net_request_tcp_options(connect_req, 0, 0, 4096, -1) == -EINVAL,
+          "tcp options: reject invalid size before changing any staged value");
     check(ol_net_submit(engine, connect_req) == 0, "tcp: connect submitted");
+    check(ol_net_request_tcp_options(connect_req, 0, 0, 0, 0) == -EBUSY,
+          "tcp options: refuse updates once the socket is submitted");
 
     /* Identify each completion by its own request pointer, never by order. */
     for (int i = 0; i < 2; i++) {
@@ -450,6 +576,7 @@ static void tcp_pair(void)
           connected_fd, accepted_fd);
 
     if (connected_fd >= 0 && accepted_fd >= 0) {
+        verify_tcp_configuration(connected_fd, accepted_fd);
         char buf[4] = {0};
         struct pollfd pfd = {.fd = accepted_fd, .events = POLLIN};
         const int64_t deadline = now_ms() + PROBE_WAIT_MS;
@@ -762,6 +889,28 @@ static void udp_datagrams(void)
 /* Cancellation and timeout: no phantom consumed datagram                    */
 /* ------------------------------------------------------------------------- */
 
+/* A valid negative Busy class must not alias the undecided sentinel. */
+static void udp_stop_class_round(void *engine, void *receiver, int wake_fd)
+{
+    const int32_t busy_stop = -4; /* IOErrorKind.Busy */
+    void *req = stage(engine, OL_NET_RECVFROM, receiver, 16, 405);
+    check(req != NULL && ol_net_result_status(req) == OL_NET_NOT_DECIDED,
+          "busy stop: the prepared request is undecided");
+    check(req != NULL && ol_net_request_stop(req, OL_NET_NOT_DECIDED) == -EINVAL,
+          "busy stop: the sentinel cannot become a stop class");
+    check(req != NULL && ol_net_request_stop(req, busy_stop) == 1 && ol_net_submit(engine, req) == 0,
+          "busy stop: the valid class can be latched before submission");
+    void *record = take_record(engine, wake_fd);
+    check(record != NULL && record == req && ol_net_result_status(record) == busy_stop &&
+              ol_net_result_status(record) != OL_NET_NOT_DECIDED &&
+              ol_net_result_count(record) == 0 && ol_net_result_native(record) == 0,
+          "busy stop: completion reports the winning class without inventing progress or errno");
+    if (record != NULL) {
+        check(ol_net_ack(engine, record) == 0 && ol_net_free(record) == 0,
+              "busy stop: the original record is acknowledged and freed");
+    }
+}
+
 static void udp_cancel_and_timeout(void)
 {
     int32_t error = 0;
@@ -821,7 +970,9 @@ static void udp_cancel_and_timeout(void)
         ol_net_free(record);
     }
 
-    /* Nothing was consumed by either stop: the next datagram arrives intact. */
+    udp_stop_class_round(engine, receiver, wake_fd);
+
+    /* The cancelled generations did not consume a later datagram. */
     check(udp_send(engine, sender, addr, rport, "late", 4, 403, wake_fd),
           "cancel: a later datagram was sent");
     record = udp_receive(engine, receiver, 16, 404, wake_fd);
@@ -1614,11 +1765,78 @@ static void ipv6_loopback(void)
     teardown(engine, wake_fd);
 }
 
+static void connect_failure_case(void *engine, int wake_fd, enum connect_probe_path path, int native, int stop,
+                                 int classification)
+{
+    const uint8_t addr[] = {127, 0, 0, 1};
+    void *req = stage(engine, OL_NET_CONNECT, NULL, 0, 1201);
+
+    if (req == NULL) { return; }
+    connect_probe_path = path;
+    connect_probe_errno = native;
+    connect_probe_stop = stop;
+    connect_probe_fd = -1;
+    connect_probe_queries = 0;
+    check(ol_net_result_connect_error(req) == OL_NET_CONNECT_UNCLASSIFIED &&
+          ol_net_request_peer(req, addr, OL_NET_FAMILY_INET, 1, 0) == 0, "connect error: stage before result");
+    atomic_store(&connect_probe_request, req);
+    if (ol_net_submit(engine, req) != 0) { abort(); }
+    void *record = take_record(engine, wake_fd);
+    if (record != req) { abort(); }
+    atomic_store(&connect_probe_request, NULL);
+    check(ol_net_result_status(record) == (stop != 0 ? stop : native) &&
+          ol_net_result_native(record) == native && ol_net_result_count(record) == 0 &&
+          ol_net_result_connect_error(record) == classification && ol_net_take_fd(record) == -ENOENT,
+          "connect error: provenance=%d errno=%d stop=%d tag=%d", path, native, stop, classification);
+    if (path == SOCKET_CREATE_ERROR) {
+        check(connect_probe_fd == -1, "connect error: no socket created on setup refusal");
+    } else {
+        check(connect_probe_fd >= 0 && fcntl(connect_probe_fd, F_GETFD) == -1 && errno == EBADF,
+              "connect error: exact socket closed before record acknowledgement");
+    }
+    check(connect_probe_queries == (path == SOCKET_ERROR ? 2 : path == SO_ERROR_QUERY_ERROR ? 1 : 0),
+          "connect error: observed exactly the expected SO_ERROR calls");
+    check(ol_net_request_stop(req, OL_NET_CANCELLED) == 0 &&
+          ol_net_result_connect_error(record) == classification, "connect error: a later stop did not alter the result");
+    check(ol_net_ack(engine, record) == 0 && ol_net_free(req) == 0, "connect error: generation acknowledged and retired");
+}
+
+static void connect_failure_provenance(void)
+{
+    /* Standalone probe, one request at a time, no other runtime or socket
+     * opener during the wrapped calls. The descriptor cannot be recycled
+     * before the pre-ack F_GETFD check in connect_failure_case. */
+    int32_t error = 0;
+    void *engine = ol_net_new(1, 0, &error);
+    check(engine != NULL, "connect error: engine initialized (%d)", error);
+    if (engine == NULL) { return; }
+    int wake_fd = ol_net_take_wake_fd(engine);
+    const int cases[][2] = {
+        {ECONNREFUSED, OL_NET_CONNECT_REFUSED}, {EHOSTUNREACH, OL_NET_CONNECT_HOST_UNREACHABLE},
+        {ENETUNREACH, OL_NET_CONNECT_NETWORK_UNREACHABLE}, {ECONNRESET, OL_NET_CONNECT_RESET},
+        {EPIPE, OL_NET_CONNECT_BROKEN_PIPE}, {ETIMEDOUT, OL_NET_CONNECT_TIMED_OUT},
+        {EADDRNOTAVAIL, OL_NET_CONNECT_UNCLASSIFIED}
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        connect_failure_case(engine, wake_fd, DIRECT_ERROR, cases[i][0], 0, cases[i][1]);
+        connect_failure_case(engine, wake_fd, SOCKET_ERROR, cases[i][0], 0, cases[i][1]);
+    }
+    connect_failure_case(engine, wake_fd, SO_ERROR_QUERY_ERROR, ECONNREFUSED, 0, OL_NET_CONNECT_UNCLASSIFIED);
+    connect_failure_case(engine, wake_fd, PEER_QUERY_ERROR, ECONNREFUSED, 0, OL_NET_CONNECT_UNCLASSIFIED);
+    connect_failure_case(engine, wake_fd, SOCKET_CREATE_ERROR, ECONNREFUSED, 0, OL_NET_CONNECT_UNCLASSIFIED);
+    for (int stop = OL_NET_CANCELLED; stop >= OL_NET_CLOSED; --stop) {
+        connect_failure_case(engine, wake_fd, DIRECT_ERROR, ECONNREFUSED, stop, OL_NET_CONNECT_UNCLASSIFIED);
+        connect_failure_case(engine, wake_fd, SOCKET_ERROR, ECONNREFUSED, stop, OL_NET_CONNECT_UNCLASSIFIED);
+    }
+    teardown(engine, wake_fd);
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IOLBF, 0);
 
     tcp_pair();
+    connect_failure_provenance();
     tcp_close_during_accept();
     udp_datagrams();
     udp_cancel_and_timeout();

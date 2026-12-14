@@ -63,6 +63,7 @@ static void expect(void *engine, void *expected, int want_status, int64_t want_c
     if (status != want_status || count != want_count) {
         failures++;
     }
+    check(ol_stream_request_failure_reason(r) == OL_STREAM_REASON_NONE, "OS pipe completions have no socket reason");
     ol_stream_ack(engine, r);
     ol_stream_request_free(r);
 }

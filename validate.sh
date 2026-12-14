@@ -39,12 +39,18 @@ root="$work/source"
 source "$root/release_gate.sh"
 (
     cd "$root/core"
-    cjpm test --target-dir "$work/core-test-target" --timeout-each=15s --no-progress --no-color
-) > "$work/core-tests.log" 2>&1 || { grep -E -A7 '^error:|^Error:|\[ FAILED \]' "$work/core-tests.log" >&2; exit 1; }
+    cjpm test -j1 --target-dir "$work/core-test-target" --timeout-each=15s --no-progress --no-color
+) > "$work/core-tests.log" 2>&1 || {
+    grep -E -A7 '^error:|^Error:|LLVM ERROR:|\[ FAILED \]' "$work/core-tests.log" >&2
+    exit 1
+}
 if ! grep -Eq '\[ PASSED \] CASE: scriptedAdapterFailureDoesNotCommitAnAttachment([[:space:]]|$)' "$work/core-tests.log"; then
     printf 'Missing passing scripted retirement adapter rollback test\n' >&2
     exit 1
 fi
+# Only core-tests.log is an input to the Daily receipt. Reclaim the private
+# test compiler target before creating the separate consumer target.
+rm -rf -- "$work/core-test-target"
 
 # Syscall and completion-delivery faults are injected only in the consumer archive.
 cc -std=c17 -O2 -g -Wall -Wextra -Werror -pthread -fdebug-prefix-map="$root"=. -DOL_TEST_PROBES \
@@ -65,7 +71,8 @@ cc -std=c17 -O2 -g -Wall -Wextra -Werror -pthread -DOL_TEST_PROBES -fdebug-prefi
 cc -std=c17 -O2 -g -Wall -Wextra -Werror -pthread -fdebug-prefix-map="$root"=. \
     -c "$root/consumer/native/process_wait_gate.c" -o "$work/native/process_wait_gate.o"
 cc -std=c17 -O2 -g -Wall -Wextra -Werror -pthread -DOL_TEST_PROBES -fdebug-prefix-map="$root"=. \
-    -Drecvmsg=ol_test_net_recvmsg -c "$root/linux/native/ol_network.c" -o "$work/native/ol_network.o"
+    -Drecvmsg=ol_test_net_recvmsg -Dol_net_submit=ol_net_submit_uninstrumented \
+    -c "$root/linux/native/ol_network.c" -o "$work/native/ol_network.o"
 cc -std=c17 -O2 -g -Wall -Wextra -Werror -pthread \
     -c "$root/consumer/native/net_receive_error.c" -o "$work/native/net_receive_error.o"
 cc -std=c17 -O2 -g -Wall -Wextra -Werror -pthread -DOL_TEST_PROBES -fdebug-prefix-map="$root"=. \
@@ -110,6 +117,8 @@ cc -std=c17 -O2 -g -Wall -Wextra -Werror -fdebug-prefix-map="$root"=. \
     "$root/consumer/native/process_child.c" -o "$work/process-child"
 cc -std=c17 -O2 -g -Wall -Wextra -Werror -fdebug-prefix-map="$root"=. \
     "$root/consumer/native/process_observer_child.c" -o "$work/process-observer-child"
+cc -std=c17 -O2 -Wall -Wextra -Werror -fPIC -shared \
+    "$root/consumer/native/resolver_status_fixture.c" -ldl -o "$work/resolver-status-fixture.so"
 
 printf 'scenario\tstatus\tlog\n' > "$work/scenarios.tsv"
 printf 'core-lifecycle-tests\tpass\tcore-tests.log\n' >> "$work/scenarios.tsv"
@@ -148,6 +157,25 @@ for name in "${scenarios[@]}"; do
         fi
         timeout -k 2s 15s "$consumer" "$name" "$helper" "$fixture" \
             > "$work/$name.log" 2>&1 || status="fail:$?"
+    elif [[ "$name" == stream-rooted-file-tcp ]]; then
+        timeout -k 2s 15s "$consumer" "$name" "$work/fixtures" "$work/fixtures/b" \
+            > "$work/$name.log" 2>&1 || status="fail:$?"
+    elif [[ "$name" == resolver-result-status ]]; then
+        timeout -k 2s 15s env LD_PRELOAD="$work/resolver-status-fixture.so" \
+            "$consumer" "$name" "$work/fixtures/a" "$work/fixtures/b" > "$work/$name.log" 2>&1 || status="fail:$?"
+        if [[ $status == pass ]] &&
+            ! { [[ $(grep -Ec '^\[resolver-fixture\] .*native=.*system=' "$work/$name.log") == 6 ]] &&
+                diff -u <(sed -n 's/^\[resolver-fixture\] \(.*native=.*system=.*\)$/\1/p' "$work/$name.log") \
+                        <(sed -n 's/^\[resolver-status\] //p' "$work/$name.log") &&
+                [[ $(grep -Fxc '[resolver-fixture] no-data list freed' "$work/$name.log") == 1 ]] &&
+                [[ $(grep -Fxc '[resolver-fixture] candidates list freed' "$work/$name.log") == 7 ]] &&
+                diff -u <(printf '%s\n' 'ordered requested=any candidates=3' 'ordered requested=any candidates=3' \
+                        'ordered requested=any candidates=3' 'ordered requested=any candidates=3' \
+                        'ordered requested=ipv4 candidates=3' 'ordered requested=ipv6 candidates=3' \
+                        'scopes requested=any candidates=3') \
+                    <(sed -n 's/^\[resolver-fixture\] \(\(ordered\|scopes\) requested=.*\)$/\1/p' "$work/$name.log"); }; then
+            status=fail:fixture
+        fi
     elif timeout 15s "$consumer" "$name" "$work/fixtures/a" "$work/fixtures/b" > "$work/$name.log" 2>&1; then
         :
     else
@@ -175,9 +203,11 @@ done
 cc -std=c17 -O2 -Wall -Wextra -Werror -pthread -DOL_TEST_PROBES \
     "$root/consumer/native/file_probe_surface.c" -L "$work/native" -loros_linux_native -o "$work/file-probe-surface"
 printf 'AAAAAAA' > "$work/fixtures/file-probe-surface"
+mkdir "$work/fixtures/rooted-file"
+printf 'abc' > "$work/fixtures/rooted-file/content"
 status=pass
 timeout -k 2s 15s "$work/file-probe-surface" "$work/fixtures/file-probe-surface" \
-    > "$work/file-probe-surface.log" 2>&1 || status="fail:$?"
+    "$work/fixtures/rooted-file" > "$work/file-probe-surface.log" 2>&1 || status="fail:$?"
 for event in 'request gate: real bytes were read' 'inject: the real transferred count is preserved' \
     'synthesise: the phantom record reaches the dispatcher' 'alloc: the following request allocates normally' \
     'command wake: the record is still delivered' 'engine gate: the empty-check window was hit' \
@@ -186,7 +216,15 @@ for event in 'request gate: real bytes were read' 'inject: the real transferred 
     'file exit: ack does not yet retire request authority' \
     'file exit: native quiescence observed independently' \
     'file exit: join alone cannot free the engine' 'file exit: confirmed native transport errno' \
-    'file exit: manager retires acknowledged confirmation' 'file exit: engine storage is released'; do
+    'file exit: manager retires acknowledged confirmation' 'file exit: engine storage is released' \
+    'rooted: prefetched bytes cannot exceed the captured length after growth' \
+    'rooted: closing seals new leases, charges control and stays off the runnable queue' \
+    'rooted: root lease ended before candidate adoption' \
+    'rooted: root and losing candidate physically close before opening ack' \
+    'rooted: queued stop runs zero VFS calls; late stop ran only lookup and fstat' \
+    'rooted: protected reservation does not expand ordinary control credit' \
+    'rooted: no work remains except the leased root, which prevents worker quiescence' \
+    'rooted: last lease requeues the same node under stop, closes fd before ack'; do
     grep -Fxq "ok   $event" "$work/file-probe-surface.log" || status=fail
 done
 [[ $status == pass ]] || failed=1
@@ -235,12 +273,83 @@ printf 'process-inheritance\t%s\tprocess-inheritance.log\n' "$status" >> "$work/
 
 cc -std=c17 -O2 -g -Wall -Wextra -Werror -pthread -DOL_TEST_PROBES -I"$root/linux/native" -fdebug-prefix-map="$root"=. \
     "$root/consumer/native/network_probe.c" -L "$work/native" -loros_linux_native \
-    -Wl,--wrap=malloc -Wl,--wrap=recv -Wl,--wrap=fcntl -o "$work/network-probe"
+    -Wl,--wrap=malloc,--wrap=recv,--wrap=fcntl,--wrap=socket,--wrap=connect,--wrap=getpeername,--wrap=getsockopt \
+    -o "$work/network-probe"
 status=pass
 timeout -k 2s 35s "$work/network-probe" > "$work/network-kernel.log" 2>&1 || status="fail:$?"
 if [[ $status == pass ]] && ! grep -Eq '^NETWORK PROBE PASS checks=[1-9][0-9]* failures=0$' "$work/network-kernel.log"; then status=fail; fi
 [[ $status == pass ]] || failed=1
 printf 'network-kernel\t%s\tnetwork-kernel.log\n' "$status" >> "$work/scenarios.tsv"
+
+cc -std=c17 -O2 -g -Wall -Wextra -Werror -pthread -DOL_TEST_PROBES -I"$root/linux/native" \
+    -fdebug-prefix-map="$root"=. "$root/consumer/native/unix_stream_probe.c" \
+    -L "$work/native" -loros_linux_native -o "$work/unix-stream-probe"
+status=pass
+timeout -k 2s 60s "$work/unix-stream-probe" > "$work/unix-kernel.log" 2>&1 || status="fail:$?"
+if [[ $status == pass ]] &&
+    ! { grep -Eq '^UNIX STREAM PROBE PASS checks=[1-9][0-9]* failures=0$' "$work/unix-kernel.log" &&
+        grep -Fxq 'ok offer-preclaim: the preclaim stop created no node' "$work/unix-kernel.log" &&
+        grep -Fxq 'ok offer-late: the released descriptor was reclaimed, not published' "$work/unix-kernel.log" &&
+        grep -Fxq 'ok tcp-sweep: the latched class is the published one (-2)' "$work/unix-kernel.log" &&
+        grep -Fxq 'ok dial-seal: peer EOF precedes visible stopped record' "$work/unix-kernel.log" &&
+        grep -Fxq 'ok listen-errno: timeout winner preserved actual EADDRINUSE' "$work/unix-kernel.log" &&
+        grep -Fxq 'ok listen-errno: a later timeout did not rewrite sealed EADDRINUSE' "$work/unix-kernel.log"; }; then
+    status=fail
+fi
+[[ $status == pass ]] || failed=1
+printf 'unix-kernel\t%s\tunix-kernel.log\n' "$status" >> "$work/scenarios.tsv"
+
+cc -std=c17 -O2 -g -Wall -Wextra -Werror -pthread -DOL_TEST_PROBES -I"$root/linux/native" \
+    -fdebug-prefix-map="$root"=. "$root/consumer/native/unix_datagram_probe.c" \
+    -L "$work/native" -loros_linux_native -o "$work/unix-datagram-probe"
+status=pass
+timeout -k 2s 30s "$work/unix-datagram-probe" > "$work/unix-datagram-kernel.log" 2>&1 || status="fail:$?"
+if [[ $status == pass ]] &&
+    ! { grep -Eq '^UNIX DATAGRAM PROBE PASS checks=[1-9][0-9]* failures=0$' "$work/unix-datagram-kernel.log" &&
+        grep -Fxq 'ok connected send reached the ORIGINAL kernel peer' "$work/unix-datagram-kernel.log" &&
+        grep -Fxq 'ok explicit sendTo reached only the REPLACEMENT pathname' "$work/unix-datagram-kernel.log" &&
+        grep -Fxq 'ok preclaim: the stop created no node at all' "$work/unix-datagram-kernel.log" &&
+        grep -Fxq 'ok late: the late descriptor was not published' "$work/unix-datagram-kernel.log" &&
+        grep -Fxq 'ok send window: the actual sent count is retained (count=4 value=4)' "$work/unix-datagram-kernel.log" &&
+        grep -Fxq 'ok peer stop: pre-claim stop published with no peer tag (status=-1 value=0)' "$work/unix-datagram-kernel.log" &&
+        grep -Fxq 'ok peer stop: a real mutation keeps the peer tag under a stop (status=-2 value=1)' "$work/unix-datagram-kernel.log" &&
+        grep -Fxq 'ok long peer: the unrepresentable peer fails with the real errno (status=36)' "$work/unix-datagram-kernel.log" &&
+        grep -Fxq 'ok long source: the real copied prefix is retained (count=3 value=3)' "$work/unix-datagram-kernel.log" &&
+        grep -Fxq 'ok retry gate: 40 unrelated wakes bought no attempt while the clock was held (1 -> 1)' "$work/unix-datagram-kernel.log" &&
+        grep -Fxq 'ok retry gate: the busy bind harvested before the clock advanced' "$work/unix-datagram-kernel.log" &&
+        grep -Fxq 'ok long source: a failed receive reports no name and no Unnamed identity (kind=0 len=0)' "$work/unix-datagram-kernel.log" &&
+        grep -Fxq 'ok order-close-first: the first class won (-3)' "$work/unix-datagram-kernel.log" &&
+        grep -Fxq 'ok order-close-first: the real sent count survived (2/2)' "$work/unix-datagram-kernel.log" &&
+        grep -Fxq 'ok order-stop-first: the first class won (-2)' "$work/unix-datagram-kernel.log" &&
+        grep -Fxq 'ok order-stop-first: the real sent count survived (2/2)' "$work/unix-datagram-kernel.log" &&
+        grep -Fxq 'ok permit-close-first: no recvmsg was issued at all (0 calls)' "$work/unix-datagram-kernel.log" &&
+        grep -Fxq 'ok permit-close-first: no packet was consumed' "$work/unix-datagram-kernel.log" &&
+        grep -Fxq 'ok permit-claim-first: the real prefix survived Closed (2/2)' "$work/unix-datagram-kernel.log" &&
+        grep -Fxq 'ok pending-close.sock: the first class won (-3)' "$work/unix-datagram-kernel.log" &&
+        grep -Fxq 'ok pending-stop.sock: the first class won (-2)' "$work/unix-datagram-kernel.log" &&
+        grep -Fxq 'ok join receipt: exit acknowledgement refuses without a worker join receipt' "$work/unix-datagram-kernel.log" &&
+        grep -Fxq 'ok join receipt: a failed worker join is published once as the terminal outcome (-22)' "$work/unix-datagram-kernel.log" &&
+        grep -Fxq 'ok join receipt: a failed worker join never reports a joined stage (1)' "$work/unix-datagram-kernel.log" &&
+        grep -Fxq 'ok detached-default: the worker really joined despite the detached default (1)' "$work/unix-datagram-kernel.log" &&
+        grep -Fxq 'ok post-ack: the endpoint was freed while the request handle lives' "$work/unix-datagram-kernel.log" &&
+        grep -Fxq 'ok post-ack: a late request stop on a decided record returns 0' "$work/unix-datagram-kernel.log" &&
+        grep -Fxq 'ok fault-recv: the engine fence granted no permit and issued no recvmsg' "$work/unix-datagram-kernel.log" &&
+        grep -Fxq 'ok fault-recv: no packet was consumed' "$work/unix-datagram-kernel.log" &&
+        grep -Fxq 'ok fault-send: the engine fence won the class (-3)' "$work/unix-datagram-kernel.log" &&
+        grep -Fxq 'ok fault-send: the real sent count survived (2)' "$work/unix-datagram-kernel.log" &&
+        grep -Fxq 'ok join receipt: destroy refuses without a successful worker join' "$work/unix-datagram-kernel.log" &&
+        grep -Fxq 'ok ready class: the offered class survives READY -> retired (-1)' "$work/unix-datagram-kernel.log" &&
+        grep -Fxq 'ok ready class: an ordinary retirement reports Closed, not the late offer (-3)' "$work/unix-datagram-kernel.log" &&
+        grep -Fxq 'ok destroy-send: destroy refuses the live engine' "$work/unix-datagram-kernel.log" &&
+        grep -Fxq 'ok destroy-send: a started stop is not a join' "$work/unix-datagram-kernel.log" &&
+        grep -Fxq 'ok destroy-send: the actual sent count survived the stop (count=3 value=3)' "$work/unix-datagram-kernel.log" &&
+        grep -Fxq 'ok destroy-peer: the real readback errno survived the stop (native=36)' "$work/unix-datagram-kernel.log" &&
+        grep -Fxq 'ok destroy-peer: the reactor really joined (outcome=1)' "$work/unix-datagram-kernel.log" &&
+        grep -Fxq 'ok saturation: the unrelated receive settled on its own stop' "$work/unix-datagram-kernel.log"; }; then
+    status=fail
+fi
+[[ $status == pass ]] || failed=1
+printf 'unix-datagram-kernel\t%s\tunix-datagram-kernel.log\n' "$status" >> "$work/scenarios.tsv"
 
 cc -std=c17 -O2 -g -Wall -Wextra -Werror -pthread -DOL_TEST_PROBES -I"$root/linux/native" -fdebug-prefix-map="$root"=. \
     "$root/consumer/native/resolver_probe.c" -L "$work/native" -loros_linux_native -o "$work/resolver-probe"
@@ -249,6 +358,16 @@ timeout -k 2s 15s "$work/resolver-probe" > "$work/resolver-kernel.log" 2>&1 || s
 grep -Eq '^RESOLVER PROBE PASS checks=[1-9][0-9]* failures=0$' "$work/resolver-kernel.log" || status=fail
 [[ $status == pass ]] || failed=1
 printf 'resolver-kernel\t%s\tresolver-kernel.log\n' "$status" >> "$work/scenarios.tsv"
+
+for variant in temporary candidates; do
+    name="resolver-late-$variant"
+    status=pass
+    timeout -k 2s 15s env LD_PRELOAD="$work/resolver-status-fixture.so" "$work/resolver-probe" "late-$variant" \
+        > "$work/$name.log" 2>&1 || status="fail:$?"
+    [[ $(grep -Fxc "RESOLVER LATE ${variant^^} PASS" "$work/$name.log") == 1 ]] || status=fail
+    [[ $status == pass ]] || failed=1
+    printf '%s\t%s\t%s.log\n' "$name" "$status" "$name" >> "$work/scenarios.tsv"
+done
 
 # Exercise the managed pipe as an independent consumer without the native archive.
 (
@@ -283,6 +402,44 @@ timeout 60s "$work/tcp-probe" > "$work/tcp-lane.log" 2>&1 || status="fail:$?"
 grep -qx 'TCP PROBE PASS' "$work/tcp-lane.log" || status=fail
 [[ $status == pass ]] || failed=1
 printf 'tcp-lane\t%s\ttcp-lane.log\n' "$status" >> "$work/scenarios.tsv"
+
+# Connected-TCP lifetime options: the real kernel value after each set, the
+# protocol refusals, and the applied-prefix/stop rules, on a real connection.
+cc -std=c17 -O2 -g -Wall -Wextra -Werror -pthread -DOL_TEST_PROBES -I"$root/linux/native" \
+    "$root/consumer/native/tcp_options_probe.c" -L "$work/native" -loros_linux_native -lpthread \
+    -Wl,--wrap=setsockopt \
+    -o "$work/tcp-options-probe" > "$work/tcp-options-probe-build.log" 2>&1 || { cat "$work/tcp-options-probe-build.log" >&2; exit 1; }
+status=pass
+timeout 60s "$work/tcp-options-probe" > "$work/tcp-options-lane.log" 2>&1 || status="fail:$?"
+if [[ $status == pass ]] &&
+    ! { grep -Fxq 'TCP-OPTIONS PROBE PASS' "$work/tcp-options-lane.log" &&
+        grep -Fxq 'ok   the first real setsockopt succeeded before the stop was offered' "$work/tcp-options-lane.log" &&
+        grep -Fxq 'ok   the batch reports the stop class, not the applied prefix'\''s success' "$work/tcp-options-lane.log" &&
+        grep -Fxq 'ok   a host-side stop carries no invented native errno' "$work/tcp-options-lane.log" &&
+        grep -Fxq 'ok   the winning mid-batch stop prevented the second syscall' "$work/tcp-options-lane.log" &&
+        grep -Fxq 'ok   the applied prefix reached the kernel (NoDelay 1 -> 0)' "$work/tcp-options-lane.log" &&
+        grep -Fxq 'ok   the second setting'\''s suffix never reached the kernel' "$work/tcp-options-lane.log" &&
+        grep -Fxq 'ok   the suffix'\''s keepalive tuning sub-steps never ran' "$work/tcp-options-lane.log"; }; then
+    status=fail
+fi
+[[ $status == pass ]] || failed=1
+printf 'tcp-options-lane\t%s\ttcp-options-lane.log\n' "$status" >> "$work/scenarios.tsv"
+
+cc -std=c17 -O2 -g -Wall -Wextra -Werror -pthread -I"$root/linux/native" \
+    "$root/consumer/native/tcp_listener_options_probe.c" -L "$work/native" -loros_linux_native \
+    -o "$work/tcp-listener-options-probe"
+status=pass
+timeout -k 2s 30s "$work/tcp-listener-options-probe" > "$work/tcp-listener-options-lane.log" 2>&1 || status="fail:$?"
+if [[ $status == pass ]] &&
+    ! { grep -Eq '^TCP LISTENER OPTIONS PROBE PASS checks=[1-9][0-9]* failures=0$' "$work/tcp-listener-options-lane.log" &&
+        grep -Fxq 'ok   a query while an accept record is staged is EBUSY (status=-16)' "$work/tcp-listener-options-lane.log" &&
+        grep -Fxq 'ok   a completed but unacknowledged accept still arbitrates the query (status=-16)' "$work/tcp-listener-options-lane.log" &&
+        grep -Fxq 'ok   after the real fd transfer the same endpoint queries again (status=0 value=1)' "$work/tcp-listener-options-lane.log" &&
+        grep -Fxq 'ok   Ipv6Only on an IPv4 listener is EAFNOSUPPORT and writes nothing (status=-97 value=0x5A5A)' "$work/tcp-listener-options-lane.log"; }; then
+    status=fail
+fi
+[[ $status == pass ]] || failed=1
+printf 'tcp-listener-options-lane\t%s\ttcp-listener-options-lane.log\n' "$status" >> "$work/scenarios.tsv"
 
 # OS pipe: the two one-way stream profiles, a partial write larger than
 # PIPE_BUF, and EOF only after the last write end closes.
@@ -367,6 +524,21 @@ else
 fi
 [[ $status == pass ]] || failed=1
 printf 'stream-surface-negative\t%s\tstream-surface-negative.log\n' "$status" >> "$work/scenarios.tsv"
+if ! expect_compile_rejection cjc --error-count-limit all --output-type=staticlib --import-path="$modules" \
+    "$root/consumer/negative/rooted_file_surface.cj" -o "$work/rooted-file-surface.a" \
+    > "$work/rooted-file-surface-negative.log" 2>&1; then
+    status=fail
+else
+    status=pass
+    for member in write seek; do
+        [[ $(grep -Fc "'$member' is not a member of class 'ProviderReadOnlyFile'" \
+            "$work/rooted-file-surface-negative.log") == 1 ]] || status=fail
+    done
+    [[ $(grep -Fc "'OpenBeneath' is not a member of enum 'OperationRequest'" \
+        "$work/rooted-file-surface-negative.log") == 1 ]] || status=fail
+fi
+[[ $status == pass ]] || failed=1
+printf 'rooted-file-surface-negative\t%s\trooted-file-surface-negative.log\n' "$status" >> "$work/scenarios.tsv"
 # The public API exposes neither probe hooks nor result-storage injection;
 # refusal behavior is exercised through a core-only test constructor.
 if ! expect_compile_rejection cjc --output-type=staticlib --import-path="$modules" \

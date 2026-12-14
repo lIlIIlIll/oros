@@ -518,6 +518,8 @@ int main(void)
                        (status == EPIPE && first_native == EPIPE) ? "ok  " : "FAIL", status, first_native,
                        ol_stream_request_later_count(cause_rec));
                 check(status == EPIPE && first_native == EPIPE, "the closed peer causes a genuine EPIPE");
+                check(ol_stream_request_failure_reason(cause_rec) == OL_STREAM_REASON_SOCKET_BROKEN_PIPE,
+                      "the socket reason belongs to send, not the later wake failure");
                 check(ol_stream_request_later_count(cause_rec) == 1,
                       "the broken wake was recorded as a later cause");
                 check(ol_stream_request_later(cause_rec, 0, &child_kind, &child_native, &child_bytes) == 0,

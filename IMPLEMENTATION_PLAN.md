@@ -49,6 +49,8 @@
 
 `P4-01-tls` 的 Wirestack 接入及 HTTPS 选配见[迁移清单](docs/oros/wirestack-migration.md#执行与验收)；不改变 P3 的出口或依赖方向。
 
+**完整并入 Wirestack** 是限定首版后的独立交付线。按[全能力矩阵](docs/oros/wirestack-matrix.md)从共同基础、网络取得推进到 TLS、H1、H2、内容扩展及独立消费；已通过的明文子集不重新解释为整栈通过。每批的独立设计结论、实现、检视、旧断言及同源运行分别入账。
+
 ### P2-04：Linux 进程管线设计
 
 下节记录 [P204-REV1](PROGRESS.md#p2-04-独立设计评审) 确立的设计。`P2-01`、`P2-03` 仍是验收前置；`E-P2-059` 只授权对应历史输入的 POSIX 流资格。进程验收独立取证，见[进程管线义务](TRACEABILITY.md#p2-04-进程管线义务)。选择见 [D-015](DECISIONS.md#d-015进程引擎独占流宿主并合并管线-stderr)。

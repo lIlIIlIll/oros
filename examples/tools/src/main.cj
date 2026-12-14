@@ -3,6 +3,11 @@ package oros_tools_example
 import oros.algorithm.{all, any, chunk, count, findIndex, groupRuns, sortBy, sortDescending}
 import oros.binary.{ByteCursor, BinaryRangeError, ByteWriter, encodeVarUInt, encodeVarInt, signedValue, getU16LE, getU32BE, getU32LE, getU64BE, getU64LE, packBits, putU16BE, putU16LE, putU32BE, putU32LE, putU64BE, putU64LE, readVarUInt, readVarInt, unpackBits}
 import oros.bytes.{ByteBuffer, ByteView}
+import oros.binary.{Endian as ByteOrder, appendU16BE, appendU24, getU24, putU24}
+import oros.text.{asciiCaseEquals, asciiCasePrefix, asciiHexValue, asciiLower, asciiUpper, isAsciiDigit}
+import oros.text.parse.unsignedExact
+import oros.encoding.isCanonicalBase64
+import oros.hash.Crc32
 import oros.config.{ConfigError, Source, resolve, source as configSource}
 import oros.csv.{CsvError, Options as CsvOptions, Problem as CsvProblem, parse as parseCsv, render as renderCsv}
 import oros.log.{FixedClock, KeyValueFormatter, Level, Logger, MemorySink, Record as LogRecord, Sink as LogSink, field}
@@ -45,6 +50,48 @@ func contextValues(): HashMap<String, String> {
 
 func require(ok: Bool, message: String): Unit {
     if (!ok) { throw IllegalStateException(message) }
+}
+
+func wireFields(): Unit {
+    var crc = Crc32()
+    crc.update(ByteView("12345678"))
+    crc.update(b'9')
+    require(crc.value == 0xcbf43926u32, "IEEE CRC-32")
+    crc.reset()
+    require(crc.value == 0u32, "empty CRC-32")
+    require(asciiLower(b'Z') == b'z' && asciiUpper(b'a') == b'A' && asciiLower(255u8) == 255u8, "ASCII")
+    require(asciiCasePrefix("Host:", "HOST") && asciiCaseEquals("xFoo!", 1, 4, "fOO") &&
+        !asciiCaseEquals("É", "é"), "ASCII comparison")
+    require(isAsciiDigit(b'9') && asciiHexValue(b'f') == Some(15) && asciiHexValue(b'g').isNone(), "digits")
+    require(unsignedExact("x065535!", 1, 7, maximum: 65535u64) == 65535u64, "bounded decimal")
+    for ((text, at) in [("x", 1), ("x+1", 1), ("x 1", 1), ("x1 ", 2), ("x65536", 5)]) {
+        try {
+            unsignedExact(text, 1, text.size, maximum: 65535u64)
+            throw IllegalStateException("invalid decimal accepted")
+        } catch (e: ParseError) { require(e.position == at, "decimal error position") }
+    }
+    for (text in ["", "Zg==", "Zm8=", "Zm9v", "+///"]) {
+        require(isCanonicalBase64(text), "canonical base64")
+    }
+    for (text in ["Zh==", "Zm9=", "Zg", "Z===", "Zm=9", "Zg==AAAA", "____", "AA A"]) {
+        require(!isCanonicalBase64(text), "invalid base64")
+    }
+    let buffer = ByteBuffer()
+    appendU16BE(buffer, 0x1234)
+    appendU24(buffer, 0xabcdef, ByteOrder.Little)
+    require(hexEncode(buffer.view()) == "1234efcdab" && getU24(buffer.view(), 2, ByteOrder.Little) == 0xabcdef, "u24")
+    let writer = ByteWriter()
+    writer.u24(0xffffff)
+    writer.u24(0, order: ByteOrder.Little)
+    let cursor = ByteCursor(writer.view())
+    require(cursor.u24() == 0xffffff && cursor.u24(order: ByteOrder.Little) == 0, "u24 limits")
+    let bytes = buffer.toArray()
+    putU24(bytes, 1, 0xabcdef, ByteOrder.Big)
+    require(hexEncode(ByteView(bytes)) == "12abcdefab", "u24 offset")
+    try {
+        appendU24(buffer, 0x1000000, ByteOrder.Big)
+        throw IllegalStateException("oversized u24 accepted")
+    } catch (_: BinaryRangeError) { require(buffer.length == 5, "failed append") }
 }
 
 /* Fixed-width values must round-trip in both byte orders at every boundary. */
@@ -1229,6 +1276,7 @@ main(argv: Array<String>) {
     cliDispatchAndCompletion()
     jsonDocuments()
     binaryWidths()
+    wireFields()
     varints()
     bitFields()
     cursorProgress()

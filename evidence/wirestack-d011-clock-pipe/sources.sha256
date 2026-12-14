@@ -1,0 +1,4 @@
+72d0ddef0139736af5a9471dec915a15cf8e2f710df5985d1d3a67cd698af5f7  core/src/io/pipe.cj
+797ebc5d75c5b5145be7c5cc4d0f6b6a976d2f0df0f9baee10fc859bd0e75d21  core/src/io/pipe_state.cj
+065fd9750f2f8e9d8dc9482a23df0f3ce335b86442228ffd3c58d40944deea3f  core/src/io/pipe_test.cj
+a06f25a194f976b44e45b602e9b1e0bf087c716ec620a98fefab8d2e811b033b  examples/pipe/src/main.cj

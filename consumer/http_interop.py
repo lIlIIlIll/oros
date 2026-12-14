@@ -10,8 +10,8 @@ import sys
 
 
 @contextmanager
-def application(binary, *args, separate=False):
-    child = subprocess.Popen([binary, *args], stdout=subprocess.PIPE,
+def application(binary, *args, separate=False, stdin=None):
+    child = subprocess.Popen([binary, *args], stdin=stdin, stdout=subprocess.PIPE,
                              stderr=subprocess.PIPE if separate else subprocess.STDOUT)
     try:
         yield child
@@ -55,17 +55,39 @@ def oros_as_client(binary):
             expect_exit(child, b'PASS http-client status=207 bytes=9', body=b'O\x00os!\xffeer')
 
 
+def follow_redirect(binary):
+    with socket.create_server(('127.0.0.1', 0)) as server:
+        server.settimeout(10)
+        port = server.getsockname()[1]
+        with application(binary, '--follow-redirects', '--url', f'http://127.0.0.1:{port}/a/start',
+                         separate=True) as child:
+            peer, _ = server.accept()
+            with peer, peer.makefile('rb') as request:
+                peer.settimeout(10)
+                for expected, response in [
+                        (b'/a/start', b'302 Found\r\nLocation: ../finish?q=1\r\nContent-Length: 4\r\n\r\nskip'),
+                        (b'/finish?q=1', b'200 OK\r\nContent-Length: 3\r\n\r\nyes')]:
+                    assert request.readline(256) == b'GET ' + expected + b' HTTP/1.1\r\n'
+                    assert parse_headers(request)['Host'] == f'127.0.0.1:{port}'
+                    peer.sendall(b'HTTP/1.1 ' + response)
+                expect_exit(child, b'PASS http-client status=200 bytes=3', body=b'yes')
+
+
+def listener_address(child):
+    with selectors.DefaultSelector() as ready:
+        ready.register(child.stdout, selectors.EVENT_READ)
+        if not ready.select(10):
+            raise TimeoutError('HTTP server did not report its bound endpoint')
+    line = child.stdout.readline()
+    port = re.fullmatch(rb'LISTEN port=(\d+)\n', line)
+    if not port:
+        raise RuntimeError(f'expected assigned port; got {line!r}')
+    return '127.0.0.1', int(port[1])
+
+
 def oros_as_server(binary):
     with application(binary, '--listen', '127.0.0.1:0', '--requests', '3') as child:
-        with selectors.DefaultSelector() as ready:
-            ready.register(child.stdout, selectors.EVENT_READ)
-            if not ready.select(10):
-                raise TimeoutError('HTTP server did not report its bound endpoint')
-        line = child.stdout.readline()
-        port = re.fullmatch(rb'LISTEN port=(\d+)\n', line)
-        if not port:
-            raise RuntimeError(f'expected assigned port; got {line!r}')
-        address = ('127.0.0.1', int(port[1]))
+        address = listener_address(child)
         head = b'POST /echo HTTP/1.1\r\nHost: localhost\r\n'
         for tail in (b'Content-Length: 1.5\r\n\r\n', b'Transfer-Encoding: gzip\r\n\r\n',
                      b'Content-Len', b'Transfer-Encoding: chunked\r\n\r\nz\r\n',
@@ -74,7 +96,7 @@ def oros_as_server(binary):
                 peer.sendall(head + tail)
                 peer.shutdown(socket.SHUT_WR)
                 assert peer.recv(1) == b'', 'malformed request was answered or leaked into the next connection'
-        connection = HTTPConnection('127.0.0.1', int(port[1]), timeout=10)
+        connection = HTTPConnection(*address, timeout=10)
         try:
             connection.request('POST', '/echo', body=b'\xff')
             invalid = connection.getresponse()
@@ -92,7 +114,29 @@ def oros_as_server(binary):
             connection.close()
 
 
+def sealed_server(binary):
+    with application(binary, '--listen', '127.0.0.1:0', '--requests', '2') as child:
+        address = listener_address(child)
+        with socket.create_connection(address, timeout=10) as peer, peer.makefile('rb') as wire:
+            peer.sendall(b'GET /seal HTTP/1.1\r\nHost: localhost\r\n\r\n'
+                         b'GET /must-not-answer HTTP/1.1\r\nHost: localhost\r\n\r\n')
+            assert wire.readline(256) == b'HTTP/1.1 200 OK\r\n'
+            headers = parse_headers(wire)
+            assert headers['Connection'] == 'close' and headers['Content-Length'] == '5'
+            assert wire.read(5) == b'ABCDE'
+            assert wire.read(1) == b'', 'sealed connection answered a second request or did not retire'
+        with socket.create_connection(address, timeout=10) as peer, peer.makefile('rb') as wire:
+            peer.sendall(b'GET /fixed HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n')
+            assert wire.readline(256) == b'HTTP/1.1 200 OK\r\n'
+            assert parse_headers(wire)['Content-Length'] == '5' and wire.read(5) == b'ABCDE'
+        expect_exit(child, b'PASS http-serve requests=2 accepts=2')
+    print('PASS sealed server: one pipelined request answered, raw EOF, fresh request on the same listener')
+
+
 if __name__ == '__main__':
     oros_as_client(sys.argv[1])
+    follow_redirect(sys.argv[1])
+    print('PASS http-redirect requests=2 accepts=1 intermediate=drained final=exact')
     oros_as_server(sys.argv[1])
     print('PASS http-interop client=207/9 binary=exact server=fixed,chunked rejected=5 bad-payload=400 requests=3 accepts=6')
+    sealed_server(sys.argv[1])

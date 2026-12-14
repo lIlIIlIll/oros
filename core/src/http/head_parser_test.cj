@@ -390,6 +390,8 @@ func responseHandlesHeadStatusesConnectAndCloseDelimiting(): Unit {
     expectTrue("304", isFraming(resolveResponseFraming(HttpHeaders(), 304, HttpMethod("GET")), Http1BodyFraming.Empty))
     expectTrue("200 CONNECT", isFraming(resolveResponseFraming(HttpHeaders(), 200, HttpMethod("CONNECT")),
         Http1BodyFraming.Tunnel))
+    expectTrue("204 CONNECT", isFraming(resolveResponseFraming(HttpHeaders(), 204, HttpMethod("CONNECT")),
+        Http1BodyFraming.Tunnel))
     expectTrue("200 GET", isFraming(resolveResponseFraming(HttpHeaders(), 200, HttpMethod("GET")),
         Http1BodyFraming.CloseDelimited))
     expectCount("200 length", contentLength(resolveResponseFraming(headers("Content-Length", "8"), 200, HttpMethod("GET"))), 8)
@@ -406,6 +408,9 @@ func bodylessAndSuccessfulConnectResponsesRejectFramingFields(): Unit {
     }
     expectFramingFailure("200 CONNECT with length", Http1FramingErrorCode.ForbiddenBodyFraming) { =>
         resolveResponseFraming(headers("Content-Length", "1"), 200, HttpMethod("CONNECT"))
+    }
+    expectFramingFailure("204 CONNECT with length", Http1FramingErrorCode.ForbiddenBodyFraming) { =>
+        resolveResponseFraming(headers("Content-Length", "0"), 204, HttpMethod("CONNECT"))
     }
     expectIllegalArgument("status outside three digits") { =>
         let _ = resolveResponseFraming(HttpHeaders(), 1000, HttpMethod("GET"))

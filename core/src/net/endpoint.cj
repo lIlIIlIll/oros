@@ -13,13 +13,29 @@ public interface Resolver <: ClockedIO {
  * still checks the original options before it touches an OS socket. */
 public func resolveEndpoints(host: String, port: UInt16, resolver: Option<Resolver>,
     options!: IOOptions = IOOptions()): Array<IPSocketAddress> {
+    resolveEndpoints(host, port, resolver, NetworkTimeoutPolicy(), options: options)
+}
+
+public func resolveEndpoints(host: String, port: UInt16, resolver: Option<Resolver>,
+    timeouts: NetworkTimeoutPolicy, options!: IOOptions = IOOptions(), observer!: ?NetworkObserver = None): Array<IPSocketAddress> {
     if (host.isEmpty() || host.contains("\u{0}")) {
         throw IllegalArgumentException("An endpoint requires a nonempty host without NUL")
     }
     if (let Some(address) <- IPAddress.tryParse(host)) {
+        // Numeric projection neither queries the resolver nor enters a DNS budget.
+        if (let Some(sink) <- observer) { sink.literalWithoutQuery(resolver) }
         return [IPSocketAddress(address, port)]
     }
-    if (let Some(policy) <- resolver) { return policy.resolve(host, port, options: options) }
+    if (let Some(policy) <- resolver) {
+        let clock = policy.clock
+        let dns = NetworkBudget(clock, options: options, policy: timeouts).forStage(NetworkStage.Dns)
+        dns.options.checkActive(clock)
+        if (let Some(sink) <- observer) {
+            let (addresses, _) = observeNetworkCall(sink, None, clock, dns, { => policy.resolve(host, port, options: dns.options) })
+            return addresses
+        }
+        return policy.resolve(host, port, options: dns.options)
+    }
     throw IllegalStateException("Resolving a hostname requires an explicit resolver")
 }
 
@@ -33,6 +49,13 @@ public struct TcpConnection {
         this.localAddress = localAddress
         this.remoteAddress = remoteAddress
         this.views = views
+    }
+
+    /** Runtime option capability of this connected stream, computed from its own
+     * binding. `None` when the views were not assembled through the TCP option
+     * entry point; no field is stored for it. */
+    public prop socketOptions: Option<TcpStreamOptions> {
+        get() { tcpStreamOptions(views) }
     }
 }
 
@@ -70,4 +93,18 @@ public interface DatagramSocket <: ClockedIO {
     func sendTo(peer: IPSocketAddress, source: ByteView, options!: IOOptions): Unit
     func receiveFrom(destination: Array<Byte>, options!: IOOptions): Datagram
     func close(): Unit
+}
+
+/** A read-only retained prefix with separately reported original packet length. */
+public struct UdpReceiveResult {
+    public let datagram: Datagram
+    public let payload: ByteView
+
+    public init(datagram: Datagram, payload: ByteView) {
+        if (payload.size != datagram.transferred) {
+            throw IllegalArgumentException("UDP payload must match the reported datagram prefix")
+        }
+        this.datagram = datagram
+        this.payload = payload
+    }
 }

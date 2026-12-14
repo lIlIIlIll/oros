@@ -1,8 +1,7 @@
 package oros_linux
 
-import oros.bytes.ByteView
 import oros.time.{Clock, SystemClock}
-import oros.io.{RegistrationToken, StopContext}
+import oros.bytes.ByteView
 import oros.io.*
 import std.collection.HashMap
 import std.net.TcpSocket
@@ -10,7 +9,7 @@ import std.sync.Monitor
 
 
 foreign {
-    func ol_engine_new(capacity: Int32): CPointer<Unit>
+    func ol_engine_new_with_file_closes(capacity: Int32, protectedCloses: Int32): CPointer<Unit>
     func ol_engine_port(engine: CPointer<Unit>): Int32
     func ol_engine_token(engine: CPointer<Unit>, index: Int32): Int32
     func ol_engine_ready(engine: CPointer<Unit>): Int32
@@ -46,130 +45,18 @@ foreign {
 // Must match OL_STATUS_SEEK_RANGE in ol_native.h, not a Linux errno.
 private let nativeSeekRangeStatus: Int32 = -5
 
-class NativeAuthority <: RequestAuthority {
-    private let request: CPointer<Unit>
-
-    init(request: CPointer<Unit>, probe: Option<Instrumentation>) {
-        this.request = request
-        if (let Some(p) <- probe) {
-            if (let Some(failure) <- p.takeAuthorityFailure()) { throw failure }
-        }
-    }
-
-    public func install(initialStop: Option<IOErrorKind>): Unit { unsafe { ol_request_install(request, if (let Some(kind) <- initialStop) { kind.statusCode } else { 0 }); () } }
-
-    public func offerStop(kind: IOErrorKind): Bool { unsafe { ol_request_stop(request, kind.statusCode) != 0 } }
-}
-
-struct Submission {
-    let opcode: Int32
-    let argument: Int64
-    let size: Int64
-    let destination: Option<Array<Byte>>
-    let source: Option<ByteView>
-
-    init(opcode: Int32, argument!: Int64 = 0, size!: Int64 = 0, destination!: Option<Array<Byte>> = None,
-        source!: Option<ByteView> = None) {
-        this.opcode = opcode
-        this.argument = argument
-        this.size = size
-        this.destination = destination
-        this.source = source
-    }
-
-    static func from(request: OperationRequest): Submission {
-        match (request) {
-            case ReadSeq(dst, capacity) => Submission(1, size: capacity, destination: Some(dst))
-            case ReadAt(offset, dst, capacity) => Submission(2, argument: offset, size: capacity, destination: Some(dst))
-            case WriteSeq(src) => Submission(3, size: src.size, source: Some(src))
-            case WriteAt(offset, src) => Submission(4, argument: offset, size: src.size, source: Some(src))
-            case Seek(SeekFrom.Begin(offset)) => Submission(5, argument: offset)
-            case Seek(SeekFrom.Current(offset)) => Submission(6, argument: offset)
-            case Seek(SeekFrom.End(offset)) => Submission(7, argument: offset)
-            case Position => Submission(8)
-            case Length => Submission(9)
-            case Flush => Submission(10)
-            /*
-             * The file adapter must never receive a half-close: streams are a
-             * different resource kind. Treating it as a file write would
-             * release the descriptor; mapping it to any opcode would be a
-             * silent contract change. Refuse it as a protocol violation.
-             */
-            case ShutdownWrite => throw IllegalStateException("A file resource has no write direction to shut down")
-            case Close => Submission(11)
-        }
-    }
-}
-
-class Pending {
-    private let engine: LinuxEngine
-    let host: ProviderHost
-    let admission: Admission
-    let handle: CPointer<Unit>
-    let file: CPointer<Unit>
-    let submission: Submission
-    /* Stop subscription and the context that must receive its retraction. */
-    var stopContext: Option<StopContext> = None
-    var stopToken: Option<RegistrationToken> = None
-
-    init(engine: LinuxEngine, host: ProviderHost, admission: Admission, handle: CPointer<Unit>, file: CPointer<Unit>,
-        submission: Submission) {
-        this.engine = engine
-        this.host = host
-        this.admission = admission
-        this.handle = handle
-        this.file = file
-        this.submission = submission
-    }
-
-    func publish(completion: Completion, probe: Option<Instrumentation>): Unit {
-        if (submission.opcode == 11) {
-            engine.freeRequest(handle)
-            engine.disposeFile(file)
-            host.publish(admission, completion, true)
-        } else {
-            if (let Some(context) <- stopContext) {
-                if (let Some(token) <- stopToken) {
-                    stopToken = None
-                    context.unregister(token)
-                }
-                if (probe.isSome()) { println("[adapter] stop-quiet key=${admission.sequence}") }
-            }
-            if (let Some(p) <- probe) {
-                let damage = p.takeCorruption()
-                if (damage != 0) {
-                    let malformed = if (damage == 1) {
-                        completion
-                    } else { Completion(0, transferred: completion.transferred, value: completion.value + 1) }
-                    var rejected = false
-                    try { host.publish(admission, malformed, damage != 1) }
-                    catch (_: IllegalStateException) { rejected = true }
-                    if (!rejected) { throw IllegalStateException("Malformed completion accepted") }
-                    println("[host] rejected-completion key=${admission.sequence} mode=${damage}")
-                }
-            }
-            host.publish(admission, completion, true)
-            if (let Some(p) <- probe) {
-                p.recordFileTrace("[host] publish key=${admission.sequence}")
-                p.pause(ProbePoint.AfterPublish)
-            }
-            engine.freeRequest(handle)
-            if (let Some(p) <- probe) { p.recordFileTrace("[adapter] authority-returned key=${admission.sequence}") }
-            host.authorityRetired(admission)
-            if (probe.isSome()) { println("[host] authority-retired key=${admission.sequence}") }
-        }
-    }
-}
-
 public class LinuxEngine {
     /* Enough slots for the maximum binding count this engine accepts. */
     private static let RegistrySlots: Int64 = 4
 
     let gate = Monitor()
     private let pending = HashMap<Int64, Pending>()
+    private let reservedCloses: Array<?Pending>
+    private var pendingCloseCount: Int64 = 0
     private let handle: CPointer<Unit>
     let socket: TcpSocket
     private var end: Option<Future<Unit>> = None
+    private var dispatcher: ?Thread = None
     private let host: ProviderEngine
     private let teardown: LinuxTeardown
     private let ownsTeardown: Bool
@@ -216,10 +103,16 @@ public class LinuxEngine {
         this.openedHandles = Array<Option<CPointer<Unit>>>(slots, repeat: None)
         this.openedReserved = Array<Bool>(slots, repeat: false)
         this.allocationFailure = IllegalStateException("Native request allocation failed")
-        (this.handle, this.socket) = LinuxEngine.startNative(probe)
+        let selected = if (limits.maxBindings >= 3) { limits.maxBindings } else { 0 }
+        this.reservedCloses = Array<?Pending>(selected, repeat: None)
+        (this.handle, this.socket) = LinuxEngine.startNative(probe, Int32(selected))
         try {
             if (ObserveLinuxExit) { checkFileDispatcherStart() }
-            this.end = Some(spawn { dispatchLoop() })
+            this.end = Some(spawn {
+                synchronized(gate) { dispatcher = Some(Thread.currentThread) }
+                try { dispatchLoop() }
+                finally { synchronized(gate) { dispatcher = None } }
+            })
         } catch (failure: Exception) {
             rollbackDispatcherStart()
             throw failure
@@ -244,7 +137,7 @@ public class LinuxEngine {
     }
 
     private static func checkFileLimits(limits: EngineLimits, maxPayloadBytes: Int64, nativeBytes: Int64): Unit {
-        if (limits.maxBindings > 2 || limits.ordinaryCompletions > 8 || maxPayloadBytes <= 0 ||
+        if (limits.maxBindings > LinuxEngine.RegistrySlots || limits.ordinaryCompletions > 8 || maxPayloadBytes <= 0 ||
             nativeBytes < maxPayloadBytes || nativeBytes - maxPayloadBytes < 1024) {
             throw IllegalArgumentException("Invalid Linux backend limits")
         }
@@ -256,9 +149,9 @@ public class LinuxEngine {
     }
 
     /* Starts the native file engine and authenticates the wake bridge. */
-    private static func startNative(probe: Option<Instrumentation>): (CPointer<Unit>, TcpSocket) {
+    private static func startNative(probe: Option<Instrumentation>, protectedCloses: Int32): (CPointer<Unit>, TcpSocket) {
         let workers = if (let Some(p) <- probe) { p.workers } else { 1i32 }
-        let native = unsafe { ol_engine_new(workers) }
+        let native = unsafe { ol_engine_new_with_file_closes(workers, protectedCloses) }
         if (unsafe { native.isNull() }) { throw IllegalStateException("Could not start native file engine") }
         let link = try { LinuxEngine.authenticate(native, probe) }
         catch (e: Exception) {
@@ -321,7 +214,7 @@ public class LinuxEngine {
         var committed = false
         try {
             if (probe.isSome()) { reservation = reserveOpened(native) }
-            let binding = LinuxBinding(this, native, probe, allocationFailure)
+            let binding = LinuxBinding(this, native, probe)
             let views = host.bindFile(binding, bin)
             /*
              * Committing the reservation is the last step: after the bind there
@@ -343,6 +236,79 @@ public class LinuxEngine {
                 unsafe { ol_file_dispose(native) }
             }
             throw e
+        }
+    }
+
+    /** Provision a trusted directory for descriptor-relative read-only files.
+     * Requires three or more explicitly reserved bindings, including the root. */
+    public func openDirectory(path: String): LinuxDirectory {
+        checkRootedCapacity()
+        let file = LinuxDirectory.provision(path)
+        var closeNode = CPointer<Unit>()
+        var bound = false
+        try {
+            closeNode = prepareRootedClose(file)
+            let directory = LinuxDirectory(this, file)
+            let facet = RootedFileBinding(this, file, closeNode, RootedFileFacet.Directory(directory))
+            let owner = host.bindFileTerminal(facet)
+            bound = true
+            directory.installTerminal(owner)
+            return directory
+        } finally {
+            if (!bound) { discardRootedBinding(file, closeNode) }
+        }
+    }
+
+    func openBeneath(opening: RootedOpening, options: IOOptions): (ProviderReadOnlyFile, Int64) {
+        let file = unsafe { ol_file_prepare_rooted() }
+        if (unsafe { file.isNull() }) { throw allocationFailure }
+        var closeNode = CPointer<Unit>()
+        var bound = false
+        let prepared = try {
+            closeNode = prepareRootedClose(file)
+            let capabilities = CapabilitySet(CapabilitySet.StreamReadOperations, bin.maxPayloadBytes, bin.maxNativeBytes)
+            let facet = RootedFileBinding(this, file, closeNode, RootedFileFacet.Opening(opening))
+            let receipt = host.bindOpeningFile(facet, capabilities)
+            bound = true
+            receipt
+        } finally {
+            if (!bound) { discardRootedBinding(file, closeNode) }
+        }
+        return prepared.open(options: options)
+    }
+
+    private func checkRootedCapacity(): Unit {
+        if (reservedCloses.size == 0) { throw IllegalArgumentException("Rooted files require at least three bindings") }
+    }
+
+    private func prepareRootedClose(file: CPointer<Unit>): CPointer<Unit> {
+        let closeNode = unsafe { ol_request_new(file, FileCloseOpcode, 0, 0, 0) }
+        if (unsafe { closeNode.isNull() }) { throw allocationFailure }
+        return closeNode
+    }
+
+    private func discardRootedBinding(file: CPointer<Unit>, closeNode: CPointer<Unit>): Unit {
+        unsafe {
+            ol_request_free(closeNode)
+            ol_file_dispose(file)
+        }
+    }
+
+    func submitReservedClose(job: Pending, admission: Admission): Unit {
+        if (unsafe { ol_request_close_key(job.handle, admission.sequence) } != 0) {
+            throw IllegalStateException("Invalid protected file-close identity")
+        }
+        job.assignClose(admission)
+        synchronized(gate) {
+            var index = 0
+            while (reservedCloses[index].isSome()) { index++ }
+            reservedCloses[index] = Some(job)
+            pendingCloseCount++
+        }
+        let status = unsafe { ol_request_submit(handle, job.handle) }
+        if (status != 0) {
+            claim(job.handle, admission.sequence)
+            job.publish(Completion(status), probe)
         }
     }
 
@@ -406,10 +372,13 @@ public class LinuxEngine {
         unsafe { ol_file_dispose(file) }
     }
 
-    func submit(port: ProviderHost, admitted: AdmittedRequest, file: CPointer<Unit>,
-        allocationFailure: Exception): Unit {
-        let submission = Submission.from(admitted.request)
-        let key = admitted.admission.sequence
+    func submit(port: ProviderHost, admitted: AdmittedRequest, file: CPointer<Unit>): Unit {
+        submitNative(port, admitted.admission, admitted.context, file, Submission.from(admitted.request))
+    }
+
+    func submitNative(port: ProviderHost, admission: Admission, context: CallContext, file: CPointer<Unit>,
+        submission: Submission, opening!: ?RootedOpening = None): Unit {
+        let key = admission.sequence
         let req = unsafe { ol_request_new(file, submission.opcode, submission.argument, submission.size, key) }
         if (unsafe { req.isNull() }) {
             /*
@@ -418,9 +387,9 @@ public class LinuxEngine {
              * publish or retire the admission.
              */
             let candidate = Completion(0, raised: Some(allocationFailure))
-            let result = if (submission.opcode == 11) { candidate } else { port.decideBeforeDelegation(admitted.admission, candidate) }
-            if (submission.opcode == 11) { disposeFile(file) }
-            port.publish(admitted.admission, result, true)
+            let result = if (submission.opcode == FileCloseOpcode) { candidate } else { port.decideBeforeDelegation(admission, candidate) }
+            if (submission.opcode == FileCloseOpcode) { disposeFile(file) }
+            port.publish(admission, result, true)
             if (probe.isSome()) { eprintln("[host] pre-delegation publish key=${key}") }
             return
         }
@@ -428,9 +397,10 @@ public class LinuxEngine {
         var stopToken: Option<RegistrationToken> = None
         let job: Pending
         let authority: Option<NativeAuthority>
+        var rejected: Int32 = 0
         try {
-            authority = if (submission.opcode == 11) { None } else { Some(NativeAuthority(req, probe)) }
-            job = Pending(this, port, admitted.admission, req, file, submission)
+            authority = if (submission.opcode == FileCloseOpcode) { None } else { Some(NativeAuthority(req, probe)) }
+            job = Pending(this, port, Some(admission), req, file, submission)
             if (let Some(bytes) <- submission.source) {
                 unsafe {
                     let ptr = ol_request_buffer(req)
@@ -438,8 +408,8 @@ public class LinuxEngine {
                 }
                 if (probe.isSome()) { println("[adapter] write-copy key=${key} bytes=${bytes.size}") }
             }
-            if (submission.opcode != 11) {
-                let stops = admitted.context.stop
+            if (submission.opcode != FileCloseOpcode) {
+                let stops = context.stop
                 registration = Some(stops)
                 stopToken = Some(stops.register({ =>
                     if (let Some(p) <- probe) { p.pause(ProbePoint.BeforeStopNotification) }
@@ -448,25 +418,46 @@ public class LinuxEngine {
                 job.stopContext = registration
                 job.stopToken = stopToken
             }
-            synchronized(gate) { pending.add(key, job) }
-            if (let Some(p) <- probe) { p.stage(req) }
+            if (let Some(rooted) <- opening) {
+                unsafe { rooted.fillName(ol_request_buffer(req)) }
+                rejected = rooted.directory.acquire(req)
+            }
+            if (rejected == 0) {
+                synchronized(gate) { pending.add(key, job) }
+                if (let Some(p) <- probe) { p.stage(req) }
+            }
         } catch (e: Exception) {
+            if (opening.isSome()) { unsafe { ol_request_rooted_detach(req) } }
             if (let Some(stop) <- registration) {
                 if (let Some(token) <- stopToken) { stop.unregister(token) }
             }
-            failPreparation(port, admitted.admission, submission, file, req, Completion(0, raised: Some(e)))
+            failPreparation(port, admission, submission, file, req, Completion(0, raised: Some(e)))
             return
         } catch (e: Error) {
+            if (opening.isSome()) { unsafe { ol_request_rooted_detach(req) } }
             if (let Some(stop) <- registration) {
                 if (let Some(token) <- stopToken) { stop.unregister(token) }
             }
-            failPreparation(port, admitted.admission, submission, file, req, Completion(0, raisedError: Some(e)))
+            failPreparation(port, admission, submission, file, req, Completion(0, raisedError: Some(e)))
             return
         }
-        if (let Some(prepared) <- authority) { port.delegate(admitted.admission, prepared) }
+        if (rejected != 0) {
+            if (let Some(stop) <- registration) {
+                if (let Some(token) <- stopToken) { stop.unregister(token) }
+            }
+            let failure = Completion(rejected)
+            // Rooted attach is only attempted while preparing an acquisition.
+            let result = if (rejected == IOErrorKind.Closed.statusCode) {
+                failure.withFailureReason(IOFailureReason.FileAcquisition)
+            } else { failure }
+            failPreparation(port, admission, submission, file, req, result)
+            return
+        }
+        if (let Some(prepared) <- authority) { port.delegate(admission, prepared) }
         let status = unsafe { ol_request_submit(handle, req) }
         if (status != 0) {
             synchronized(gate) { pending.remove(key) }
+            if (opening.isSome()) { unsafe { ol_request_rooted_detach(req) } }
             let fixed = if (submission.opcode == 11) { status } else { unsafe { ol_request_decide(req, status) } }
             job.publish(Completion(fixed), probe)
             return
@@ -506,6 +497,16 @@ public class LinuxEngine {
                 if (unsafe { ol_pointer_equal(req, job.handle) } == 1) {
                     pending.remove(key)
                     return Some(job)
+                }
+            }
+            if (pendingCloseCount > 0) {
+                for (i in 0..reservedCloses.size) {
+                    if (let Some(job) <- reservedCloses[i] && job.admission.sequence == key &&
+                        unsafe { ol_pointer_equal(req, job.handle) } == 1) {
+                        reservedCloses[i] = None
+                        pendingCloseCount--
+                        return Some(job)
+                    }
                 }
             }
             None
@@ -574,7 +575,21 @@ public class LinuxEngine {
         }
         unsafe { ol_request_ack(handle, req) }
         if (let Some(p) <- probe) { p.pause(ProbePoint.AfterAck) }
-        job.publish(result, probe)
+        job.publish(if (job.submission.opcode == OpenBeneathOpcode && isFileAcquisitionFailure(status)) {
+            result.withFailureReason(IOFailureReason.FileAcquisition)
+        } else { result }, probe)
+    }
+
+    private func isFileAcquisitionFailure(status: Int32): Bool {
+        status > 0 || status == IOErrorKind.InvalidData.statusCode || status == IOErrorKind.LimitExceeded.statusCode
+    }
+
+    // User wake cleanup runs inline on this dispatcher. A blocking call on
+    // it cannot wait for a record that only this same dispatcher can return.
+    func requireOutsideFileDispatcher(): Unit {
+        if (let Some(owner) <- synchronized(gate) { dispatcher }) {
+            if (owner.id == Thread.currentThread.id) { throw IllegalStateException("Cannot join the file dispatcher") }
+        }
     }
 
     private func dispatchLoop(): Unit {
@@ -584,7 +599,7 @@ public class LinuxEngine {
             if (let Some(p) <- probe) { p.pause(ProbePoint.AfterEmptyDrain) }
             let confirmation = synchronized(gate) {
                 // Synthetic records do not enter pending; native stop fences their submission.
-                if (nativeExit.isSome() && pending.size == 0 &&
+                if (nativeExit.isSome() && pending.size == 0 && pendingCloseCount == 0 &&
                     unsafe { ol_engine_metric(handle, LinuxEngineMetric.PendingDone) } == 0) { nativeExit }
                 else { Option<CPointer<Unit>>.None }
             }
@@ -638,6 +653,7 @@ public class LinuxEngine {
     }
 
     public func shutdown(): Unit {
+        requireOutsideFileDispatcher()
         host.stopAdmission()
         if (!teardown.request()) {
             synchronized(gate) {
@@ -736,20 +752,18 @@ class LinuxBinding <: ProviderBinding {
     private let native: LinuxEngine
     private let file: CPointer<Unit>
     private let probe: Option<Instrumentation>
-    private let allocationFailure: Exception
     private var attached = false
 
-    init(native: LinuxEngine, file: CPointer<Unit>, probe: Option<Instrumentation>, allocationFailure: Exception) {
+    init(native: LinuxEngine, file: CPointer<Unit>, probe: Option<Instrumentation>) {
         this.native = native
         this.file = file
         this.probe = probe
-        this.allocationFailure = allocationFailure
     }
 
     public func attach(host: ProviderHost): AttachedProvider {
         if (attached) { throw IllegalStateException("File binding already used") }
         attached = true
-        let adapter = LinuxFile(native, file, host, allocationFailure)
+        let adapter = LinuxFile(native, file, host)
         if (let Some(p) <- probe) { p.pause(ProbePoint.BeforeBindCommit) }
         adapter
     }
@@ -759,13 +773,11 @@ class LinuxFile <: AttachedProvider {
     private let native: LinuxEngine
     private let file: CPointer<Unit>
     private let host: ProviderHost
-    private let allocationFailure: Exception
 
-    init(native: LinuxEngine, file: CPointer<Unit>, host: ProviderHost, allocationFailure: Exception) {
+    init(native: LinuxEngine, file: CPointer<Unit>, host: ProviderHost) {
         this.native = native
         this.file = file
         this.host = host
-        this.allocationFailure = allocationFailure
     }
 
     private let gate = Monitor()
@@ -777,7 +789,7 @@ class LinuxFile <: AttachedProvider {
             if (detached) { throw IllegalStateException("File binding retired") }
             invoking++
         }
-        try { native.submit(host, admitted, file, allocationFailure) }
+        try { native.submit(host, admitted, file) }
         finally { synchronized(gate) { invoking--; gate.notifyAll() } }
     }
 

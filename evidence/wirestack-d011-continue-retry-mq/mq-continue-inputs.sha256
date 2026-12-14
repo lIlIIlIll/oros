@@ -1,0 +1,5 @@
+5e145ed8add7a8ae1e094f3e7e4c84e0541a1bd73bb8e9849d8cc49681e4afb3  core/src/http/client_continue.cj
+706775570fd1c3debaad28af4806a6a6030a39bf59c017d022f5d5b01db61300  core/src/http/client_continue_test.cj
+a001dc3885ef3efe2cd4f4e3fc0d1b39b459462f3395f3e11619a7eb30b980ef  core/src/http/retry.cj
+f4309d519cd87a05ee7eaba4b3b319a4e263d71b2bf92155a909c22be1367b8c  core/src/http/retry_test.cj
+c9c92900e56b7c2d8d1ef22319c4eb94c88b387d840ec1132404311e07da0e42  core/src/http/connection.cj

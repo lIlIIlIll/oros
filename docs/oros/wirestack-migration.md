@@ -2,6 +2,8 @@
 
 [D-011](../../DECISIONS.md#d-011采用-wirestack-实现由-oros-交付网络包组) 决定实现来源；[包边界](packages.md) 和现有 I/O 规范继续定义目标契约。固定版本的 DNS 报文、HTTP/1.1 消息头及 chunked 成帧源码和回归已按[逐文件映射](wirestack-intake.md#首批纯协议源文件准入)迁入。其他组件仍须分别准入；迁入不等于授予发布资格。
 
+**完整并入的执行范围**见[全能力矩阵](wirestack-matrix.md)和[逐文件及测试方法索引](wirestack-sources.tsv)。下列 WS-01 至 WS-06 保留首批交付的真实结论；“不在首批”不是删除其余能力的决定。完整迁移仅在目标制品可单独消费且原行为逐项取得 Oros 证据后签收。
+
 ## 恢复点与前置
 
 - `P3-01` 负责 `oros.net`、`oros.url`、`oros.http`（`APP-NET`）。复用 `E-P3-003` 的 URL 解析／渲染。`P2-02` 已验收，`P2-03` 已按 `E-P2-059` 签收 Linux POSIX 流。DNS 编解码与 HTTP/1.1 消息头已准入，TCP／UDP 生产装配与移交退役已按 `WS-03` 取证（见下节勾选）。

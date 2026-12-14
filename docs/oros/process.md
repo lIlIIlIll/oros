@@ -1,6 +1,6 @@
 # 进程管线
 
-`oros.process` 定义进程策略，不链接原生 provider。Linux POSIX 后端默认不编入 `oros_linux`。需要它的消费包在 `[package]` 中设置 `override-compile-option = "--cfg=orosProcess=enabled"`，导入 `oros_linux.LinuxProcessEngine`，并显式链接生产静态归档。若自行覆盖依赖的 `--cfg`，把 `orosProcess=enabled` 或 `orosProcess=disabled` 列入该组配置；未覆盖时由 `linux/src/cfg.toml` 提供默认值。见 [`examples/process_policy`](../../examples/process_policy) 和 [`examples/process`](../../examples/process)。
+`oros.process` 定义进程策略，不链接原生 provider。Linux POSIX 后端默认不编入 `oros_linux`。需要它的消费包在 `[package]` 中设置 `override-compile-option = "--cfg=orosProcess=enabled,orosHttpFiles=disabled"`，导入 `oros_linux.LinuxProcessEngine` 并链接生产静态归档。覆盖 `--cfg` 时须列出两个选择值；不覆盖时均由 `linux/src/cfg.toml` 默认关闭。见 [`examples/process_policy`](../../examples/process_policy) 和 [`examples/process`](../../examples/process)。
 
 ## 输入和输出
 

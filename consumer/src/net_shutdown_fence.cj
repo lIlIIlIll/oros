@@ -21,7 +21,7 @@
 package oros_consumer
 
 import oros.bytes.ByteView
-import oros.concurrent.spawnScoped
+import oros.concurrent.{CancellationSource, spawnScoped}
 import oros.io.*
 import oros.net.*
 import oros.time.*
@@ -192,6 +192,105 @@ func linuxNetworkStagedShutdown(): Unit {
         if (witnessFd >= 0) { unsafe { close(witnessFd); () } }
         streams.shutdown()
     }
+    stagedStopOrder(cancelFirst: true)
+    stagedStopOrder(cancelFirst: false)
+    stagedClockSampleAfterShutdown()
+}
+
+private func stagedStopOrder(cancelFirst!: Bool): Unit {
+    let streams = LinuxStreamEngine()
+    try {
+        let net = LinuxNetworkEngine(streams: streams, requestCapacity: 2)
+        try {
+            let udp = net.bindDatagram(IPSocketAddress("127.0.0.1", 0))
+            let source = CancellationSource()
+            let destination: Array<Byte> = [0x58, 0x59]
+            armStagedShutdownForQualification()
+            let expected = if (cancelFirst) { IOErrorKind.Cancelled } else { IOErrorKind.Closed }
+            let receive = spawnScoped {
+                expectIO(expected, 0, { => udp.receiveFrom(destination, options: IOOptions(token: source.token)); () })
+            }
+            awaitStagedShutdownForQualification()
+            let shutdown = try {
+                if (cancelFirst) { source.cancel() }
+                let pending = spawnScoped { net.shutdown() }
+                awaitShutdownFencedForQualification()
+                if (!cancelFirst) { source.cancel() }
+                pending
+            } finally { releaseStagedShutdownForQualification() }
+            receive.await()
+            shutdown.await()
+            require(destination[0] == 0x58 && destination[1] == 0x59,
+                "neither pre-submit winner can write the receive buffer")
+            let prior = if (cancelFirst) { "cancel-then-fence=Cancelled" } else { "fence-then-cancel=Closed" }
+            println("[net] staged-stop-order ${prior}(0) destination=5859 shutdown=joined")
+        } finally { net.shutdown() }
+    } finally { streams.shutdown() }
+}
+
+/* The public clock can return an elapsed deadline before a delayed wake
+ * runs. Only the staged acquisition's final sample is held here. */
+private class DelayedFenceClock <: Clock {
+    private let clock = ManualClock()
+    private var owner: ?Thread = None
+    private var late: ?MonotonicInstant = None
+    private var published: ?MonotonicInstant = None
+    private let gate = Monitor()
+    let sampling = Latch()
+    let proceed = Latch()
+
+    func useFromAcquisition(): Unit { synchronized(gate) { owner = Some(Thread.currentThread) } }
+    func delaySample(until: MonotonicInstant): Unit { synchronized(gate) { late = Some(until) } }
+
+    public func now(): MonotonicInstant {
+        let captured: ?MonotonicInstant = synchronized(gate) {
+            if (let Some(reader) <- owner && reader.id == Thread.currentThread.id) {
+                let delayed = late
+                late = None
+                delayed
+            } else { None<MonotonicInstant> }
+        }
+        if (let Some(after) <- captured) {
+            sampling.open()
+            proceed.wait()
+            synchronized(gate) { published = Some(after) }
+            return after
+        }
+        synchronized(gate) { published ?? clock.now() }
+    }
+
+    public func scheduleWake(at: MonotonicInstant, onDue: () -> Unit): WakeToken { clock.scheduleWake(at, onDue) }
+}
+
+private func stagedClockSampleAfterShutdown(): Unit {
+    let clock = DelayedFenceClock()
+    let streams = LinuxStreamEngine(clock: clock)
+    try {
+        let net = LinuxNetworkEngine(streams: streams, requestCapacity: 2)
+        try {
+            let udp = net.bindDatagram(IPSocketAddress("127.0.0.1", 0))
+            let destination: Array<Byte> = [0x58, 0x59]
+            let deadline = clock.now() + Duration.second
+            armStagedShutdownForQualification()
+            let receive = spawnScoped {
+                clock.useFromAcquisition()
+                expectIO(IOErrorKind.Closed, 0, { =>
+                    udp.receiveFrom(destination, options: IOOptions(deadline: Some(deadline))); ()
+                })
+            }
+            awaitStagedShutdownForQualification()
+            clock.delaySample(deadline + Duration.second)
+            releaseStagedShutdownForQualification()
+            clock.sampling.wait()
+            let shutdown = spawnScoped { net.shutdown() }
+            try { awaitShutdownFencedForQualification() } finally { clock.proceed.open() }
+            receive.await()
+            shutdown.await()
+            require(destination[0] == 0x58 && destination[1] == 0x59,
+                "a deadline observed after shutdown cannot consume a real datagram")
+            println("[net] staged-stop-order fence-then-sampled-expiry=Closed(0) destination=5859 shutdown=joined")
+        } finally { net.shutdown() }
+    } finally { streams.shutdown() }
 }
 
 /*

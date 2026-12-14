@@ -7,13 +7,13 @@ import std.sync.Monitor
 
 /* Managed stop publication must follow the offer to any live native claim. */
 class InheritedStopOffer {
-    private let action: (Int32) -> Unit
-    init(action: (Int32) -> Unit) { this.action = action }
-    func offer(kind: Int32): Unit { action(kind) }
+    private let action: (Int32, ?DeadlineWitness) -> Unit
+    init(action: (Int32, ?DeadlineWitness) -> Unit) { this.action = action }
+    func offer(kind: Int32, deadline!: ?DeadlineWitness = None): Unit { action(kind, deadline) }
 }
 
 /* A composition owns this latch. Its child observes it but cannot write it. */
-class CompositeCall <: StopContext {
+class CompositeCall <: StopContext & ManagedStopOffers {
     private let gate = Monitor()
     private let notifier = StopNotifier()
     private var joining: Option<ArrayList<StopContext>> = None
@@ -49,37 +49,47 @@ class CompositeCall <: StopContext {
 
     prop options: IOOptions { get() { original.withParentStop(this) } }
 
-    public func state(): StopState {
-        let local = notifier.snapshot()
-        let inherited = parentState()
-        let kind = if (local.kind.isSome()) { local.kind } else { inherited.kind }
-        let mode = if (let Some(TerminationMode.Abort) <- inherited.termination) {
-            inherited.termination
-        } else { local.termination }
-        StopState(kind, local.forbidsDrain || inherited.forbidsDrain, mode)
+    public func state(): StopState { decision().state }
+
+    public func decision(): StopDecision {
+        let local = notifier.decision()
+        let inherited = parentDecision()
+        let winner = if (local.state.kind.isSome()) { local } else { inherited }
+        let mode = if (let Some(TerminationMode.Abort) <- inherited.state.termination) {
+            inherited.state.termination
+        } else { local.state.termination }
+        StopDecision(StopState(winner.state.kind, local.state.forbidsDrain || inherited.state.forbidsDrain, mode),
+            deadline: winner.deadline)
     }
 
-    private func parentState(): StopState {
+    private func parentState(): StopState { parentDecision().state }
+
+    private func parentDecision(): StopDecision {
         var forbidden = false
         var kind: Option<IOErrorKind> = None
         var mode: Option<TerminationMode> = None
+        var deadline: ?DeadlineWitness = None
         if (let Some(context) <- original.inheritedStop()) {
-            let source = context.state()
-            kind = source.kind
-            forbidden = source.forbidsDrain
-            mode = source.termination
+            let source = stopDecision(context)
+            kind = source.state.kind
+            deadline = source.deadline
+            forbidden = source.state.forbidsDrain
+            mode = source.state.termination
         }
-        if (!closing) { return StopState(kind, forbidden, mode) }
+        if (!closing) { return StopDecision(StopState(kind, forbidden, mode), deadline: deadline) }
         synchronized(gate) {
             if (let Some(contexts) <- joining) {
                 for (context in contexts) {
-                    let source = context.state()
-                    if (kind.isNone()) { kind = source.kind }
-                    if (let Some(TerminationMode.Abort) <- source.termination) { mode = source.termination }
-                    forbidden = forbidden || source.forbidsDrain
+                    let source = stopDecision(context)
+                    if (kind.isNone()) {
+                        kind = source.state.kind
+                        deadline = source.deadline
+                    }
+                    if (let Some(TerminationMode.Abort) <- source.state.termination) { mode = source.state.termination }
+                    forbidden = forbidden || source.state.forbidsDrain
                 }
             }
-            StopState(kind, forbidden, mode)
+            StopDecision(StopState(kind, forbidden, mode), deadline: deadline)
         }
     }
 
@@ -87,7 +97,7 @@ class CompositeCall <: StopContext {
         synchronized(gate) {
             if (joining.isNone()) { joining = Some(ArrayList<StopContext>()) }
             joining.getOrThrow().add(parent)
-            if (let Some(owner) <- (parent as CompositeCall)) {
+            if (let Some(owner) <- (parent as ManagedStopOffers)) {
                 if (let Some(list) <- offers) {
                     for (offer in list) { owner.addOffer(offer) }
                 }
@@ -95,48 +105,45 @@ class CompositeCall <: StopContext {
         }
     }
 
-    private func parentKind(ignoreNoDrain: Bool): Int32 {
-        let state = parentState()
-        if (let Some(kind) <- state.kind) { return kind.statusCode }
-        if (!ignoreNoDrain && state.forbidsDrain) { return IOErrorKind.Closed.statusCode }
-        0
+    private func currentStop(): StopDecision {
+        let local = notifier.decision()
+        if (local.state.kind.isSome()) { return local }
+        parentDecision()
     }
     public func register(onStop: () -> Unit): RegistrationToken { notifier.register(onStop) }
     public func unregister(token: RegistrationToken): Unit { token.fire() }
 
-    func addOffer(offer: InheritedStopOffer): Unit {
+    public func addOffer(offer: InheritedStopOffer): Unit {
         synchronized(gate) {
             if (sealed) { return }
-            let kind = parentKind(false)
-            let local = notifier.snapshot()
-            if (let Some(stopped) <- local.kind) { offer.offer(stopped.statusCode); return }
-            if (local.forbidsDrain) { offer.offer(IOErrorKind.Closed.statusCode); return }
-            if (kind != 0) { offer.offer(kind); return }
+            let inherited = decision()
+            let kind = inherited.kindCode()
+            if (kind != 0) { offer.offer(kind, deadline: inherited.deadline); return }
             if (offers.isNone()) { offers = Some(ArrayList<InheritedStopOffer>()) }
             offers.getOrThrow().add(offer)
             if (let Some(parent) <- original.inheritedStop()) {
-                if (let Some(owner) <- (parent as CompositeCall)) { owner.addOffer(offer) }
+                if (let Some(owner) <- (parent as ManagedStopOffers)) { owner.addOffer(offer) }
             }
             if (let Some(parents) <- joining) {
                 for (parent in parents) {
-                    if (let Some(owner) <- (parent as CompositeCall)) { owner.addOffer(offer) }
+                    if (let Some(owner) <- (parent as ManagedStopOffers)) { owner.addOffer(offer) }
                 }
             }
         }
     }
 
-    func removeOffer(offer: InheritedStopOffer): Unit {
+    public func removeOffer(offer: InheritedStopOffer): Unit {
         synchronized(gate) {
             if (let Some(list) <- offers) {
                 for (index in 0..list.size) {
                     if (refEq(list[index], offer)) {
                         list.remove(at: index)
                         if (let Some(parent) <- original.inheritedStop()) {
-                            if (let Some(owner) <- (parent as CompositeCall)) { owner.removeOffer(offer) }
+                            if (let Some(owner) <- (parent as ManagedStopOffers)) { owner.removeOffer(offer) }
                         }
                         if (let Some(parents) <- joining) {
                             for (parent in parents) {
-                                if (let Some(owner) <- (parent as CompositeCall)) { owner.removeOffer(offer) }
+                                if (let Some(owner) <- (parent as ManagedStopOffers)) { owner.removeOffer(offer) }
                             }
                         }
                         break
@@ -146,13 +153,13 @@ class CompositeCall <: StopContext {
         }
     }
 
-    private func commitStop(kind: Int32, abort!: Bool = false): StopDelivery {
+    private func commitStop(kind: Int32, abort!: Bool = false, deadline!: ?DeadlineWitness = None): StopDelivery {
         if (notifier.stopKind() == 0) {
             if (let Some(list) <- offers) {
-                for (offer in list) { offer.offer(kind) }
+                for (offer in list) { offer.offer(kind, deadline: deadline) }
             }
         }
-        notifier.commit(kind, abort: abort)
+        notifier.commit(kind, abort: abort, witness: deadline)
     }
 
     private func prohibitDrain(): Option<StopDelivery> {
@@ -175,8 +182,9 @@ class CompositeCall <: StopContext {
             if (!unstoppable) {
                 token = Some(original.token.subscribe({ => stop(IOErrorKind.Cancelled.statusCode) }))
                 if (let Some(deadline) <- original.deadline) {
-                    if (deadline - clock.now() <= Duration.Zero) { stop(IOErrorKind.TimedOut.statusCode) }
-                    else { wake = Some(clock.scheduleWake(deadline, { => stop(IOErrorKind.TimedOut.statusCode) })) }
+                    let due = { => stop(IOErrorKind.TimedOut.statusCode, deadline: original.deadlineWitness) }
+                    if (deadline - clock.now() <= Duration.Zero) { due() }
+                    else { wake = Some(clock.scheduleWake(deadline, due)) }
                 }
             }
         } catch (error: Exception) {
@@ -217,20 +225,18 @@ class CompositeCall <: StopContext {
         if (let Some(registration) <- owner) { registration.retired(); owner = None }
     }
 
-    func stop(kind: Int32): Unit {
+    func stop(kind: Int32, deadline!: ?DeadlineWitness = None): Unit {
         let delivery = synchronized(gate) {
             if (sealed || aborting || drainWon || notifier.stopKind() != 0) { return }
-            let inherited = parentKind(closing)
-            commitStop(if (inherited == 0) { kind } else { inherited })
+            let inherited = parentDecision()
+            let prior = inherited.kindCode(ignoreNoDrain: closing)
+            if (prior == 0) { commitStop(kind, deadline: deadline) }
+            else { commitStop(prior, deadline: inherited.deadline) }
         }
         notifier.deliver(delivery)
     }
 
-    func stopKind(): Int32 {
-        let latched = notifier.stopKind()
-        if (latched != 0) { return latched }
-        parentKind(closing)
-    }
+    func stopKind(): Int32 { currentStop().kindCode(ignoreNoDrain: closing) }
 
     func isAborting(): Bool {
         synchronized(gate) {
@@ -243,8 +249,9 @@ class CompositeCall <: StopContext {
     }
 
     func check(transferred!: Int64 = 0): Unit {
-        let kind = stopKind()
-        if (kind != 0) { throw IOException(IOErrorKind.fromStatusCode(kind), transferred) }
+        let decision = currentStop()
+        let kind = decision.kindCode(ignoreNoDrain: closing)
+        if (kind != 0) { throw decision.failure(kind, transferred) }
     }
 
     func step<T>(body: () -> T): T {
@@ -266,14 +273,24 @@ class CompositeCall <: StopContext {
     func seal(): Unit { synchronized(gate) { sealed = true } }
 
     func failure(error: IOException, transferred: Int64): IOException {
-        let kind = synchronized(gate) {
-            let first = stopKind()
+        let decision = synchronized(gate) {
+            let winner = currentStop()
             sealed = true
-            if (first == 0) { error.kind } else { IOErrorKind.fromStatusCode(first) }
+            winner
         }
-        if (kind == error.kind && transferred == error.transferred) { return error }
-        IOException(kind, transferred, nativeStatus: if (kind == error.kind) { error.nativeStatus } else { 0 },
-            causes: [error])
+        let status = decision.kindCode(ignoreNoDrain: closing)
+        let kind = if (status == 0) { error.kind } else { IOErrorKind.fromStatusCode(status) }
+        if (kind == error.kind) {
+            return if (transferred == error.transferred) { error } else { error.rebasedTransfer(transferred) }
+        }
+        IOException(kind, transferred, causes: [error])
+    }
+
+    func settledChildFailure(error: IOException, transferred: Int64): IOException {
+        // The child admitted with this stop context already settled its own
+        // stop versus completion. Observing it after our wake is not a re-vote.
+        seal()
+        if (transferred == error.transferred) { error } else { error.rebasedTransfer(transferred) }
     }
 
     func canDrain(): Bool {
@@ -318,11 +335,13 @@ class CompositeCall <: StopContext {
         let (action, stopped) = synchronized(gate) {
             if (sealed || aborting) { return }
             aborting = true
-            let inherited = parentKind(true)
-            let first = if (inherited == 0) { IOErrorKind.Cancelled.statusCode } else { inherited }
+            let inherited = parentDecision()
+            let prior = inherited.kindCode(ignoreNoDrain: true)
+            let first = if (prior == 0) { IOErrorKind.Cancelled.statusCode } else { prior }
             abortPending = true
             upgradedChild = upgradeChild.isSome()
-            let delivery = if (drainWon) { notifier.escalate() } else { commitStop(first, abort: true) }
+            let delivery = if (drainWon) { notifier.escalate() }
+                else { commitStop(first, abort: true, deadline: inherited.deadline) }
             (upgradeChild, delivery)
         }
         try {

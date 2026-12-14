@@ -210,6 +210,12 @@ class Http1ChunkedCodecTest {
         wire[wire.size - 4] = b'X'
         @Expect(String.fromUtf8(batch.data.toArray()), "a")
         @Expect(String.fromUtf8(batch.remaining.toArray()), "rest")
+        let copiedData = batch.data.toArray()
+        let copiedRemainder = batch.remaining.toArray()
+        copiedData[0] = b'X'
+        copiedRemainder[0] = b'X'
+        @Expect(String.fromUtf8(batch.data.toArray()), "a")
+        @Expect(String.fromUtf8(batch.remaining.toArray()), "rest")
     }
 }
 

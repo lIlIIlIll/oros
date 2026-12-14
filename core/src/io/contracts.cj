@@ -59,11 +59,26 @@ public enum IOErrorKind {
     }
 }
 
+/** Additional evidence about the winning I/O failure, when the provider knows it. */
+@Derive[Equatable, ToString]
+public enum IOFailureReason {
+    | SocketReset
+    | SocketBrokenPipe
+    | PipeReadAbandoned
+    /* An owned graceful terminal retired its application read, not peer EOF
+     * or a lower transport closing independently. Carries no application bytes. */
+    | LocalReadRetired
+    /* A provider classified the returned file acquisition itself. Caller
+     * clock and cancellation plumbing failures do not acquire this provenance. */
+    | FileAcquisition
+}
+
 public open class IOException <: Exception {
     private let kindValue: IOErrorKind
     public prop kind: IOErrorKind { get() { kindValue } }
     public let transferred: Int64
     public let nativeStatus: Int32
+    public let failureReason: ?IOFailureReason
     private let causeSnapshot: Array<Exception>
 
     public prop causes: Array<Exception> {
@@ -74,12 +89,19 @@ public open class IOException <: Exception {
         this(kind, transferred, nativeStatus, causes, kind.statusCode)
     }
 
-    init(kind: IOErrorKind, transferred: Int64, nativeStatus: Int32, causes: Array<Exception>, status: Int32) {
+    public init(kind: IOErrorKind, transferred: Int64, reason: IOFailureReason,
+        nativeStatus!: Int32 = 0, causes!: Array<Exception> = []) {
+        this(kind, transferred, nativeStatus, causes, kind.statusCode, reason: Some(reason))
+    }
+
+    init(kind: IOErrorKind, transferred: Int64, nativeStatus: Int32, causes: Array<Exception>, status: Int32,
+        reason!: ?IOFailureReason = None) {
         super("I/O status ${status}, transferred ${transferred}, native status ${nativeStatus}")
         if (transferred < 0) { throw IllegalArgumentException("Negative I/O progress") }
         this.kindValue = kind
         this.transferred = transferred
         this.nativeStatus = nativeStatus
+        this.failureReason = reason
         this.causeSnapshot = causes.clone()
     }
 
@@ -90,7 +112,32 @@ public open class IOException <: Exception {
         this.kindValue = kind
         this.transferred = transferred
         this.nativeStatus = 0
+        this.failureReason = None
         this.causeSnapshot = causes.clone()
+    }
+
+    /** Reports progress at a different I/O boundary, retaining this failure as its cause. */
+    public func rebasedTransfer(transferred: Int64): IOException {
+        rebasedTransfer(transferred, [this])
+    }
+
+    /** Projects exact progress with the cause list appropriate to the caller's boundary. */
+    public func rebasedTransfer(transferred: Int64, causes: Array<Exception>): IOException {
+        if (let Some(expired) <- (this as DeadlineExpired)) {
+            return DeadlineExpired(expired.witness, transferred, nativeStatus, causes)
+        }
+        IOException(kind, transferred, nativeStatus, causes, kind.statusCode, reason: failureReason)
+    }
+}
+
+class DeadlineWitness {}
+
+class DeadlineExpired <: IOException {
+    let witness: DeadlineWitness
+
+    init(witness: DeadlineWitness, transferred: Int64, nativeStatus: Int32, causes: Array<Exception>) {
+        super(IOErrorKind.TimedOut, transferred, nativeStatus: nativeStatus, causes: causes)
+        this.witness = witness
     }
 }
 
@@ -117,27 +164,142 @@ public struct IOOptions {
     public let token: CancellationToken
     public let deadline: Option<MonotonicInstant>
     private let parentStop: Option<StopContext>
+    let deadlineWitness: ?DeadlineWitness
 
     public init(token!: CancellationToken = CancellationToken.none, deadline!: Option<MonotonicInstant> = None) {
         this.token = token
         this.deadline = deadline
         this.parentStop = None
+        this.deadlineWitness = None
     }
 
-    private init(token: CancellationToken, due: Option<MonotonicInstant>, stop: Option<StopContext>) {
+    private init(token: CancellationToken, due: Option<MonotonicInstant>, stop: Option<StopContext>,
+        witness!: ?DeadlineWitness = None) {
         this.token = token
         this.deadline = due
         this.parentStop = stop
+        this.deadlineWitness = witness
+    }
+
+    /** Opts into identifying this deadline when it wins a supported I/O decision. */
+    public func trackingDeadline(): IOOptions {
+        if (deadline.isNone() || deadlineWitness.isSome()) { return this }
+        IOOptions(token, deadline, parentStop, witness: Some(DeadlineWitness()))
+    }
+
+    /** True only if this tracked deadline caused the primary failure. */
+    public func deadlineCaused(error: IOException): Bool {
+        if (let Some(own) <- deadlineWitness && let Some(failure) <- (error as DeadlineExpired)) {
+            return refEq(own, failure.witness)
+        }
+        false
+    }
+
+    /** Provider projection after its own recorded deadline stop wins. The
+     * authenticated proof is sampled at the stop source, never at delivery. */
+    public func projectDeadlineFailure(proof: IOException, result: IOException): IOException {
+        if (result.kind == IOErrorKind.TimedOut && deadlineCaused(proof) && let Some(witness) <- deadlineWitness) {
+            return DeadlineExpired(witness, result.transferred, result.nativeStatus, result.causes)
+        }
+        result
+    }
+
+    /** Schedules the original deadline for a provider that arbitrates wakes
+     * with other stop sources. A wake only proposes a stop; the provider
+     * may project its proof only when that proposal wins. */
+    public func scheduleProviderDeadline(clock: Clock, onDue: (?IOException) -> Unit): ?WakeToken {
+        if (let Some(due) <- deadline) {
+            let proof = if (let Some(witness) <- deadlineWitness) {
+                Some<IOException>(DeadlineExpired(witness, 0, 0, []))
+            } else { None<IOException> }
+            return Some(clock.scheduleWake(due, { => onDue(proof) }))
+        }
+        None
+    }
+
+    /* A protocol may tighten the caller's absolute budget, but may neither
+     * extend it nor detach the provider's inherited stop on the child call. */
+    public func withEarlierDeadline(candidate: MonotonicInstant): IOOptions {
+        if (let Some(current) <- deadline) {
+            if (current <= candidate) { return this }
+        }
+        IOOptions(token, Some(candidate), parentStop)
+    }
+
+    /* Relative budgets are converted once, not restarted on every child I/O. */
+    public func withTimeout(duration: Duration, clock: Clock): IOOptions {
+        if (duration < Duration.Zero) { throw IllegalArgumentException("Negative I/O timeout") }
+        let now = clock.now()
+        if (let Some(parent) <- deadline) {
+            if (parent <= now || duration >= parent - now) {
+                checkChain(clock)
+                return this
+            }
+        }
+        let child = IOOptions(token, Some(now + duration), parentStop)
+        child.checkChain(clock)
+        child
+    }
+
+    public func remainingTime(clock: Clock): ?Duration {
+        if (let Some(due) <- deadline) {
+            let now = clock.now()
+            checkChain(clock)
+            return Some(if (due <= now) { Duration.Zero } else { due - now })
+        }
+        None
+    }
+
+    private func checkChain(clock: Clock): Unit {
+        if (let Some(chain) <- (clock as ChainClock)) { chain.checkMembers(this) }
     }
 
     func withParentStop(parent: StopContext): IOOptions {
-        IOOptions(token, deadline, Some(parent))
+        IOOptions(token, deadline, Some(parent), witness: deadlineWitness)
     }
 
     /* Narrow module composition: the replacement must convey the original
      * cancellation. The caller cannot manufacture or erase an inherited stop. */
     protected func withToken(replacement: CancellationToken): IOOptions {
-        IOOptions(replacement, deadline, parentStop)
+        IOOptions(replacement, deadline, parentStop, witness: deadlineWitness)
+    }
+
+    /** Add an owner's cancellation for the duration of a synchronous call,
+     * without replacing the caller's stop, absolute deadline or scope. */
+    public func withAdditionalCancellation<T>(owner: CancellationToken, body: (IOOptions) -> T): T {
+        withAdditionalCancellation(owner, body, duringNotify: { action => action() })
+    }
+
+    /** Run each synchronous forwarding notification under an ownership guard.
+     * Either source may invoke the guard inline at subscription, and invocations
+     * can overlap. The guard must call the action exactly once, without retaining
+     * it, suppressing/replacing its failure, or waiting on its own retirement.
+     * Both sources still publish to one joined token; detach joins both. */
+    public func withAdditionalCancellation<T>(owner: CancellationToken, body: (IOOptions) -> T,
+        duringNotify!: (() -> Unit) -> Unit): T {
+        let joined = CancellationSource()
+        let notify = { => duringNotify(joined.cancel) }
+        let caller = token.subscribe(notify)
+        try {
+            let extra = owner.subscribe(notify)
+            try { body(withToken(joined.token)) } finally { extra.unsubscribe() }
+        } finally { caller.unsubscribe() }
+    }
+
+    /** For one synchronous operation: apply both caller and attachment stops
+     * and the earlier absolute deadline. If both inherited sources are already
+     * stopped, this call's explicit kind wins over the attachment's. Either
+     * explicit kind precedes generic no-drain, public cancellation and expiry.
+     * The derived options must not escape `body`. */
+    public func withAdditionalBudget<T>(attachment: IOOptions, clock: Clock, body: (IOOptions) -> T): T {
+        checkClock(clock)
+        attachment.checkClock(clock)
+        let selected = if (let Some(due) <- attachment.deadline) {
+            if (let Some(current) <- deadline && current <= due) { this } else { attachment }
+        } else { this }
+        let inherited = joinedStopParents(parentStop, attachment.parentStop)
+        IOOptions(token, selected.deadline, inherited, witness: selected.deadlineWitness)
+            .withAdditionalCancellation(attachment.token, body)
     }
 
     func inheritedStop(): Option<StopContext> { parentStop }
@@ -157,13 +319,132 @@ public struct IOOptions {
         false
     }
 
-    func checkClock(clock: Clock): Unit {
+    public func checkClock(clock: Clock): Unit {
         if (let Some(due) <- deadline) {
             if (!refEq(due.domain, clock.now().domain)) {
                 throw IllegalArgumentException("Deadline belongs to another clock domain")
             }
-            if (let Some(chain) <- (clock as ChainClock)) { chain.checkMembers(this) }
+            checkChain(clock)
         }
+    }
+
+    /* Synchronous entry check for protocol stages. Never cancels a request
+     * or implies that a previously admitted request has retired. */
+    public func checkActive(clock: Clock): Unit {
+        checkActiveInScope(clock, TaskScope.current())
+    }
+
+    /** Schedules the tracked deadline on its own clock, with the stop scope
+     * captured here rather than the alarm worker's incidental scope.
+     * `duringWake` must invoke its action synchronously once, without retaining
+     * it; a protocol can use it to guard authentication and delivery together. */
+    public func scheduleTrackedDeadline(clock: Clock, onExpiry: (IOException) -> Unit,
+        duringWake!: (() -> Unit) -> Unit = { action => action() }): ?WakeToken {
+        if (deadlineWitness.isNone()) { return None }
+        checkClock(clock)
+        let owner = TaskScope.current()
+        let ownerOptions = this
+        let authenticate = { =>
+            try { ownerOptions.checkActiveInScope(clock, owner) }
+            catch (failure: IOException) {
+                if (ownerOptions.deadlineCaused(failure)) { onExpiry(failure) }
+            }
+        }
+        let wake = IoDeadlineWake({ => duringWake(authenticate) })
+        var installed = false
+        try { wake.install(clock, deadline.getOrThrow()); installed = true }
+        finally { if (!installed) { wake.cancelWake() } }
+        Some(wake)
+    }
+
+    private func checkActiveInScope(clock: Clock, owner: ?TaskScope): Unit {
+        let kind = if (let Some(due) <- deadline) {
+            checkChain(clock)
+            let checked = clock.now()
+            if (!refEq(due.domain, checked.domain)) {
+                throw IllegalArgumentException("Deadline belongs to another clock domain")
+            }
+            if (let Some(parent) <- parentStop) {
+                let inherited = stopDecision(parent)
+                let kind = inherited.kindCode()
+                if (kind != 0) { throw inherited.failure(kind, 0) }
+            }
+            // A parent state read can take time. Sample expiry afterward, then
+            // read directly published caller/scope stops instead of notifications.
+            let now = if (parentStop.isSome() && due > checked) { clock.now() } else { checked }
+            let requested = callerStopStatus(owner)
+            if (requested != 0) { requested }
+            else if (due <= now) {
+                if (let Some(witness) <- deadlineWitness) { throw DeadlineExpired(witness, 0, 0, []) }
+                IOErrorKind.TimedOut.statusCode
+            }
+            else { 0i32 }
+        } else { requestedStopStatus(owner) }
+        if (kind != 0) { throw IOException(IOErrorKind.fromStatusCode(kind), 0) }
+    }
+
+    /* Run a synchronous protocol wait with the same stopping sources as its
+     * caller. `notify` must only wake the waiter's predicate: thread-safe,
+     * nonthrowing, and prepared for invocation before registration returns.
+     * Install outside the waiter's monitor, then recheck stop and readiness
+     * before sleeping. Pending notifications have exited when this returns. */
+    public func withStopNotifications<T>(clock: Clock, notify: () -> Unit, body: () -> T): T {
+        checkClock(clock)
+        let signals = ProtocolWaitSignals()
+        let result = try {
+            signals.attach(this, clock, notify)
+            body()
+        } catch (error: Exception) {
+            try { signals.detach() } catch (_: Exception) {} catch (_: Error) {}
+            throw error
+        } catch (error: Error) {
+            try { signals.detach() } catch (_: Exception) {} catch (_: Error) {}
+            throw error
+        }
+        signals.detach()
+        result
+    }
+
+    /**
+     * Delegate inherited stopping to a provider acquisition that has no
+     * AdmittedRequest yet. Does not subscribe to the caller token, deadline,
+     * or task scope. Returns None when there is no inherited parent.
+     *
+     * Both callbacks are thread-safe and nonthrowing, may run before this
+     * returns, and may repeat. `offer` can run under a parent's lock: it must
+     * be bounded, without I/O, reentry, or inspection of the parent. `notify`
+     * resamples the effective kind outside parent arbitration; it can wake a
+     * worker but must not wait for work that needs this callback to finish.
+     * The provider retains whichever offer actually wins.
+     */
+    public func registerInheritedStop(offer: (IOErrorKind) -> Unit,
+        notify: (IOErrorKind) -> Unit): ?InheritedStopRegistration {
+        if (let Some(parent) <- parentStop) {
+            Some(InheritedStopRegistration.attach(parent, offer, notify))
+        } else { None }
+    }
+
+    /* Module-local classification after the domain check. Release paths
+     * must be able to inspect a stop and still retire their resources. */
+    protected func entryStopStatus(clock: Clock): Int32 {
+        let requested = requestedStopStatus(TaskScope.current())
+        if (requested != 0) { return requested }
+        if (let Some(due) <- deadline && due <= clock.now()) { return IOErrorKind.TimedOut.statusCode }
+        0
+    }
+
+    private func requestedStopStatus(owner: ?TaskScope): Int32 {
+        let inherited = inheritedKind()
+        if (inherited != 0) { return inherited }
+        callerStopStatus(owner)
+    }
+
+    private func callerStopStatus(owner: ?TaskScope): Int32 {
+        if (token.isCancellationRequested) { return IOErrorKind.Cancelled.statusCode }
+        if (let Some(scope) <- owner && scope.isCancellationRequested) {
+            return IOErrorKind.Cancelled.statusCode
+        }
+        0
     }
 }
 
@@ -342,6 +623,8 @@ public struct Completion {
      * materializes them into `IOException.causes` only if someone looks.
      */
     private var firstCauseNative: Int32 = 0
+    private var failureReason: ?IOFailureReason = None
+    private var deadlineWitness: ?DeadlineWitness = None
     private var laterCount: Int64 = 0
     private var laterKind1: Int32 = 0
     private var laterNative1: Int32 = 0
@@ -410,6 +693,29 @@ public struct Completion {
             result.laterNative3 = laterNative
             result.laterBytes3 = laterBytes
         }
+        result
+    }
+
+    /** Annotates the selected positive native failure, never a stop or a cause
+     * nested under another decision. No exception is created here. */
+    public func withFailureReason(reason: IOFailureReason): Completion {
+        let fileResult = reason == IOFailureReason.FileAcquisition &&
+            (status == IOErrorKind.Closed.statusCode || status == IOErrorKind.InvalidData.statusCode ||
+                status == IOErrorKind.LimitExceeded.statusCode)
+        if ((!fileResult && status <= 0) || raised.isSome() || raisedError.isSome()) {
+            throw IllegalArgumentException("Only a native failure can carry an I/O failure reason")
+        }
+        var annotated = this
+        annotated.failureReason = Some(reason)
+        annotated
+    }
+
+    func withDeadlineWitness(witness: ?DeadlineWitness): Completion {
+        if (witness.isNone() || status != IOErrorKind.TimedOut.statusCode || raised.isSome() || raisedError.isSome()) {
+            return this
+        }
+        var result = this
+        result.deadlineWitness = witness
         result
     }
 
@@ -483,6 +789,10 @@ public struct Completion {
         result
     }
 
+    prop succeeded: Bool {
+        get() { status == 0 && raised.isNone() && raisedError.isNone() && closeStop.isNone() && !seekRangeFailure }
+    }
+
     func get(): Int64 {
         if (let Some(e) <- raised) { if (closeStop.isNone() || !(e is IOException)) { throw e } }
         if (let Some(e) <- raisedError) { throw e }
@@ -522,7 +832,7 @@ public struct Completion {
             wakeError
         }
         if (laterCount == 0) {
-            return IOException(kind, transferred, native, [], status)
+            return primaryFailure(kind, native, [])
         }
         let causes = ArrayList<Exception>()
         var index: Int64 = 0
@@ -531,7 +841,12 @@ public struct Completion {
             causes.add(IOException(IOErrorKind.fromStatusCode(laterKind), laterBytes, laterNative, [], laterKind))
             index++
         }
-        IOException(kind, transferred, native, causes.toArray(), status)
+        primaryFailure(kind, native, causes.toArray())
+    }
+
+    private func primaryFailure(kind: IOErrorKind, native: Int32, causes: Array<Exception>): IOException {
+        if (let Some(witness) <- deadlineWitness) { return DeadlineExpired(witness, transferred, native, causes) }
+        IOException(kind, transferred, native, causes, status, reason: failureReason)
     }
 }
 
@@ -854,16 +1169,19 @@ struct StopDelivery {
 class StopNotifier {
     private let gate = Monitor()
     private var latched: Int32 = 0
+    private var deadline: ?DeadlineWitness = None
     private var forbids = false
     private var termination: Option<TerminationMode> = None
     private var first: Option<StopNode> = None
     private var last: Option<StopNode> = None
     private var activeDeliveries: Int64 = 0
 
-    func snapshot(): StopState {
+    func snapshot(): StopState { decision().state }
+
+    func decision(): StopDecision {
         synchronized(gate) {
             let kind: Option<IOErrorKind> = if (latched == 0) { None } else { Some(IOErrorKind.fromStatusCode(latched)) }
-            StopState(kind, forbids, termination)
+            StopDecision(StopState(kind, forbids, termination), deadline: deadline)
         }
     }
 
@@ -880,10 +1198,13 @@ class StopNotifier {
      * under the caller's arbitration lock; delivery happens after it is
      * released, because a provider callback may re-enter the engine.
      */
-    func commit(kind: Int32, abort!: Bool = false): StopDelivery {
+    func commit(kind: Int32, abort!: Bool = false, witness!: ?DeadlineWitness = None): StopDelivery {
         synchronized(gate) {
             if (abort) { termination = Some(TerminationMode.Abort) }
-            if (latched == 0) { latched = kind }
+            if (latched == 0) {
+                latched = kind
+                deadline = witness
+            }
             forbids = true
             activeDeliveries++
             StopDelivery(first, last)
@@ -1007,6 +1328,7 @@ public class Admission {
     let deliver: (Completion) -> Unit
     let stopNotifier = StopNotifier()
     var stops: Int32 = 0
+    var winningDeadline: ?DeadlineWitness = None
     /* The caller's suspendability verdict, captured where the call was made. */
     var suspendable = false
     var termination: Option<TerminationMode> = None
@@ -1030,7 +1352,7 @@ public class Admission {
     var parentStop: Option<StopContext> = None
     var parentRegistration: Option<RegistrationToken> = None
     var closingParents: Option<ArrayList<(StopContext, RegistrationToken)>> = None
-    var parentOffer: Option<(CompositeCall, InheritedStopOffer)> = None
+    var parentOffer: Option<(ManagedStopOffers, InheritedStopOffer)> = None
     var earlyStop = false
     var wake: Option<WakeToken> = None
     let terminal: Bool
@@ -1176,6 +1498,13 @@ public interface ProviderHost {
     func decideBeforeDelegation(admission: Admission, candidate: Completion): Completion
     func publish(admission: Admission, completion: Completion, retired: Bool): Unit
     func authorityRetired(admission: Admission): Unit
+}
+
+/** Optional provider host facet. Report exactly this stream binding's endpoint
+ * release, only once the provider has observed the native release and dropped
+ * its own endpoint handle. A failed close submission is not release evidence. */
+public interface ProviderStreamRetirement {
+    func confirmStreamEndpointReleased(): Unit
 }
 
 public struct CapabilitySet {

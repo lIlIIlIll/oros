@@ -1,7 +1,15 @@
 package oros.env
 
 import std.collection.{ArrayList, HashMap}
-import std.env.getVariables
+import std.env.{getVariable, getVariables}
+
+// Read only the requested setting when an empty value means absence.
+protected func nonEmptyVariable(name: String): ?String {
+    match (getVariable(name)) {
+        case Some(value) where !value.isEmpty() => Some(value)
+        case _ => None
+    }
+}
 
 /*
  * An environment is a value, not a global: `Environment` is a snapshot the

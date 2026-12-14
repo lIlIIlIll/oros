@@ -509,6 +509,7 @@ func streamCopyRecords(clock: Clock): Unit {
         probe.releaseStep(LinuxProbe.AfterPublish)
     }
     let firstCount = firstTask.await()
+    probe.awaitStreamPublicCompletion(1)
     let firstAwait = "1:await:${firstCount}"
     if (sealReached) {
         contenderDone.wait()
@@ -552,6 +553,7 @@ func streamCopyRecords(clock: Clock): Unit {
     let nextPayload: Array<Byte> = [0x63, 0x64]
     let nextPeerWritten = pair.peerWrite(nextPayload)
     let nextCount = pendingTask.await()
+    probe.awaitStreamPublicCompletion(2)
     let secondAwait = "2:await:${nextCount}"
     let secondOperationCompleted = exposed[0].getOrThrow().isCompleted
     let nextPrefix = destination[0] == 0x63 && destination[1] == 0x64 && destination[2] == 0x58
@@ -587,6 +589,7 @@ func streamCopyRecords(clock: Clock): Unit {
     let thirdPayload: Array<Byte> = [0x65, 0x66]
     let thirdPeerWritten = pair.peerWrite(thirdPayload)
     let thirdCount = thirdTask.await()
+    probe.awaitStreamPublicCompletion(3)
     let thirdAwait = "3:await:${thirdCount}"
     let thirdOperationCompleted = thirdExposed[0].getOrThrow().isCompleted
     let thirdPrefix = thirdDestination[0] == 0x65 && thirdDestination[1] == 0x66 &&
@@ -601,6 +604,7 @@ func streamCopyRecords(clock: Clock): Unit {
         operation.await()
     }
     let written = writeTask.await()
+    probe.awaitStreamPublicCompletion(4)
     let writeAwait = "4:await:${written}"
     let writeOperationCompleted = writeExposed[0].getOrThrow().isCompleted
     let peerBytes = Array<Byte>(3, repeat: 0)

@@ -15,7 +15,8 @@ import release_inputs as inputs
 import verify_delivery
 
 STATIC_EXAMPLES = (*inputs.EXAMPLES, 'linux_file', 'process', 'process_tool', 'http_loopback', 'config_http', 'resolver')
-FIXED_SOURCES = {'LICENSE', 'THIRD_PARTY_NOTICES.md', 'docs/oros/wirestack-intake.md',
+FIXED_SOURCES = {*inputs.SPECIFICATION_MEMBERS,
+                 *inputs.PSL_INPUTS,
                  'docs/oros/api.md', 'docs/oros/encoding-streams.md',
                  'core/cjpm.toml', 'linux/cjpm.toml', 'linux/src/cfg.toml', 'linux/build_native.sh',
                  inputs.PROCESS_SCAN_WRAPPER,
@@ -27,6 +28,10 @@ FIXED_ARTIFACTS = {'oros-specification.tar': 'oros-specification.tar',
                    'config-http-target/release/bin/main': 'bin/oros-config-http'}
 COMBINED = 'source/combined-delivery/'
 JSON_DELIVERY = 'source/json-delivery/'
+PSL_LIST = 'third_party/public_suffix/public_suffix_list.dat'
+# The audited upstream bytes contain public IANA /domains/root/db/ URLs.
+# Keep the exception bound to those bytes and the two declared PSL members.
+PSL_IANA_URLS_SHA256 = '4b673689999dbaca60b93fa3e1da5752505ef9717b1c4dc44acbfdafd35679ea'
 READ_BLOCK = 128 * 1024
 GUIDE = b'''Oros for the pinned Linux x86_64 Cangjie Daily 1.3.0-alpha.20261126001016
 
@@ -99,7 +104,10 @@ def combined_entry(name):
         return None
     tail = name[len(COMBINED):]
     parts = Path(tail).parts
-    if tail in ('LICENSE', 'THIRD_PARTY_NOTICES.md', 'oros/liboros.so', *inputs.JSON_LICENSES[:2]):
+    if tail in ('LICENSE', 'THIRD_PARTY_NOTICES.md', 'third_party/rfc7541/LICENSE',
+                'oros/liboros.so', *inputs.JSON_LICENSES[:2]):
+        return 'combined/' + tail
+    if tail.startswith('mpl-source/') and tail.removeprefix('mpl-source/') in inputs.PSL_SOURCE:
         return 'combined/' + tail
     if len(parts) == 2 and parts[0] == 'oros' and parts[1].endswith('.cjo'):
         return 'combined/' + tail
@@ -163,13 +171,16 @@ def check_archive(file, expected, private):
                     or member.mode != mode(name) or member.uid or member.gid
                     or member.uname or member.gname or member.mtime or member.pax_headers):
                 raise ValueError(f'wrong exported member or metadata: {name}')
+            blocked = private
+            if digest == PSL_IANA_URLS_SHA256 and name in (PSL_LIST, 'combined/mpl-source/' + PSL_LIST):
+                blocked = private - {b'/root/'}
             with archive.extractfile(member) as payload:
                 actual = hashlib.sha256()
                 tail = b''
                 for block in iter(lambda: payload.read(READ_BLOCK), b''):
                     actual.update(block)
                     window = tail + block if tail else block
-                    if any(prefix in window for prefix in private):
+                    if any(prefix in window for prefix in blocked):
                         raise ValueError(f'private directory in exported payload: {name}')
                     tail = window[-overlap:]
             if actual.hexdigest() != digest:

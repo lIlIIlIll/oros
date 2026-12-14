@@ -895,10 +895,18 @@ stream_cases = {
         ['tcp-lane'],
         [('tcp-lane', rf'^ok   RST-{kind}{suffix} read status=104 count=0$')
          for kind in ('without-data', 'with-data', 'after-write') for suffix in ('', ' later')] +
+        [('tcp-lane', rf'^ok   RST-{kind}{suffix} read sealed against late stop reason=1 errno=104 count=0$')
+         for kind in ('without-data', 'with-data', 'after-write') for suffix in ('', ' later')] +
+        [('tcp-lane', rf'^ok   RST-{kind} send status=32 count=0$')
+         for kind in ('without-data', 'with-data', 'after-write')] +
+        [('tcp-lane', rf'^ok   RST-{kind} send sealed against late stop reason=2 errno=32 count=0$')
+         for kind in ('without-data', 'with-data', 'after-write')] +
         [('tcp-lane', r'^ok   RST first reported by write status=104 count=0$'),
+         ('tcp-lane', r'^ok   RST first reported by write sealed against late stop reason=1 errno=104 count=0$'),
          ('tcp-lane', r'^ok   RST-with-data queued prefix status=0 count=2$'),
          ('tcp-lane', r'^ok   RST-after-write queued prefix status=0 count=2$')],
-        'Real TCP reset remains an I/O error for later reads, not orderly EOF. The two-byte prefix is still delivered before the read error even when a write observed the reset first.'),
+        'A real TCP reset remains the sealed read error after any queued two-byte prefix, even if a write observed '
+        'the reset first. Subsequent sends report EPIPE. Late stopping preserves the original reason, errno and count.'),
     'SR-TCP-LINGER': (
         ['tcp-lane'],
         [],
@@ -1196,6 +1204,9 @@ stream_cases = {
          ('net-loopback', r'^\[net\] udp stopped=unchanged trunc=2/6 empty=0/0 successor=z zero-capacity=0/2 source=exact$'),
          ('net-retiring-credit', r'^\[net\] retiring-credit cleanup=held contender=Busy\(0\) oversized=LimitExceeded\(0\) datagrams=ab source=exact$'),
          ('net-shutdown-fence', r'^\[net\] staged-shutdown held=Busy fence=Closed withdrawn=1 destination=5858 next=Closed,Closed managed-wait=fenced,undecided=0,staging>0 hint-reads=1->1 wake=managed-monitor$'),
+         ('net-shutdown-fence', r'^\[net\] staged-stop-order cancel-then-fence=Cancelled\(0\) destination=5859 shutdown=joined$'),
+         ('net-shutdown-fence', r'^\[net\] staged-stop-order fence-then-cancel=Closed\(0\) destination=5859 shutdown=joined$'),
+         ('net-shutdown-fence', r'^\[net\] staged-stop-order fence-then-sampled-expiry=Closed\(0\) destination=5859 shutdown=joined$'),
          ('net-completion-fault', r'^\[net\] completion-fault reader-EOF=1 receive=Closed sentinel=5858 shutdown=Faulted native=32$'),
          ('net-decided-errno', r'^\[net\] recvmsg-injected=ECANCELED result=Other\(0\) native=125 sentinel=585858 next=xyX source=exact$'),
          ('net-registry-witness', r'^\[net\] registry-witness parked=1 observed-delta=1 registered-delta=1 quota=Busy-while-parked,admitted-after first=a/1 successor=b/1$'),
@@ -1208,7 +1219,8 @@ stream_cases = {
             'Error=original read=byte', 'native-first=Faulted,32,0 read=EOF')],
         'UDP keeps single datagrams, the exact kernel source, copied prefix, true original length, and unchanged destination suffix; a cancelled receive does not consume the successor.'),
     'NET-SYSTEM-RESOLVER': (
-        ['resolver-kernel', 'resolver-notify-fault'],
+        ['resolver-kernel', 'resolver-notify-fault', 'resolver-result-status', 'resolver-late-temporary',
+         'resolver-late-candidates'],
         [('resolver-kernel', r'^ok\s+' + re.escape(event) + '$') for event in (
             'each concurrent record belongs to its own request',
             'an unresolvable name reports UNRESOLVED with its raw EAI code',
@@ -1225,8 +1237,25 @@ stream_cases = {
         + [('resolver-notify-fault', r'^\[resolver\] hint=EPIPE original=127\.0\.0\.1:754 next=Closed repeated=same$'),
            ('resolver-notify-fault', r'^\[resolver\] storage-fault worker=1 lookup=original destroy=1 replay=same$'),
            ('resolver-notify-fault', r'^\[resolver\] hint-report lookup=127\.0\.0\.1:756 next=Closed shutdown=Error destroy=1 replay=same$'),
-           ('resolver-notify-fault', r'^\[resolver\] staging-expiry=TimedOut\(0\) callback=held lookup=0 successor=86$')],
-        'Stops before claim and after getaddrinfo are distinct. A broken hint fences admission, preserves the real lookup, and reports the same fault after retirement. Managed selection and link isolation use the packaging gate.'),
+           ('resolver-notify-fault', r'^\[resolver\] staging-expiry=TimedOut\(0\) callback=held lookup=0 successor=86$')]
+        + [('resolver-result-status', rf'^\[resolver-status\] {name} native=-?\d+ system={errno}$')
+           for name, errno in (('name', '0'), ('no-data', '0'), ('temporary', '0'), ('family', '0'),
+                               ('system', '[1-9][0-9]*'), ('unknown', '0'))]
+        + [('resolver-result-status', r'^\[resolver-fixture\] no-data list freed$'),
+           ('resolver-late-temporary', r'^ok\s+stopped lookup preserves raw status -\d+ without publishing a lookup failure class$')]
+        + [('resolver-late-temporary', r'^ok\s+' + re.escape(event) + '$') for event in (
+            'timeout latched after the call', 'overridden result publishes no address', 'record acknowledged',
+            'record freed', 'case: joined stage reached', 'case: engine destroyed')]
+        + [('resolver-late-candidates', '^' + re.escape(event) + '$') for event in (
+            '[resolver-fixture] ordered requested=any candidates=3', '[resolver-fixture] candidates list freed',
+            'ok   cancellation latched after the call', 'ok   overridden result publishes no address',
+            'ok   overridden result publishes no duplicates', 'ok   record acknowledged', 'ok   record freed',
+            'ok   case: joined stage reached', 'ok   case: engine destroyed')]
+        + [('resolver-result-status', r'^\[resolver-detail\] ' + re.escape(event) + '$') for event in (
+            'ordered=v6,v4 duplicate=1 prefix=1,2 scopes=7,9 snapshot=owned',
+            'localhost=loopback queried-host=localhost expiration=absent',
+            'bounds=invalid-app-and-engine shutdown=repeat closed=both')],
+        'Separates native stop and quiescence, hint failures, and stable system DNS status with exact libc witnesses. Managed selection and link isolation use the packaging gate.'),
     'PROC-ADMIT-IO': (
         ['process-six-lanes', 'process-close-ownership', 'process-single-session'],
         [('process-six-lanes', rf'^\[process\] six-directions=6 bytes=49152 duplicate=Busy third=Busy zero-spawn=true control={control}$')

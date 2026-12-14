@@ -22,14 +22,27 @@
 package oros.http
 
 import oros.bytes.ByteView
-import oros.concurrent.{CancellationSource, TaskScope}
+import oros.concurrent.CancellationSource
 import oros.io.{DirectReader, IOErrorKind, IOException, IOOptions}
 import oros.time.Clock
 import std.sync.Monitor
 
+/** The underlying reader reached EOF before the incoming HTTP/1 message was complete. */
+public class Http1TruncatedMessage <: IOException {
+    internal init(message: String, causes!: Array<Exception> = []) {
+        super(IOErrorKind.UnexpectedEof, message, causes: causes)
+    }
+}
+
 func httpPayloadFailure(error: IOException, delivered: Int64): IOException {
     if (error.transferred == delivered) { return error }
-    IOException(error.kind, delivered, nativeStatus: error.nativeStatus, causes: [error])
+    error.rebasedTransfer(delivered)
+}
+
+private class HttpStopDelivery {
+    let owner = Thread.currentThread
+    var source: ?CancellationSource = None
+    var next: ?HttpStopDelivery = None
 }
 
 /* A single HTTP-owned admission. Stop the child, not the borrowed transport;
@@ -38,7 +51,9 @@ class HttpMessageLease {
     private let gate = Monitor()
     private var ended = false
     private var task: Option<Thread> = None
+    private var participant: ?Thread = None
     private var active: Option<CancellationSource> = None
+    private var notifying: ?HttpStopDelivery = None
 
     func enter(): Unit {
         synchronized(gate) {
@@ -52,9 +67,26 @@ class HttpMessageLease {
         synchronized(gate) { task = None; gate.notifyAll() }
     }
 
+    // The admission joins this scoped parser before it can leave.
+    func withParticipant<T>(action: () -> T): T {
+        synchronized(gate) {
+            if (ended) { throw IOException(IOErrorKind.Closed, 0) }
+            participant = Some(Thread.currentThread)
+        }
+        try { action() } finally { synchronized(gate) { participant = None } }
+    }
+
+    func stopParticipant(source: CancellationSource): Unit { forwardStop(source) }
+
+    func duringStopCallback(action: () -> Unit): Unit {
+        let entry = HttpStopDelivery()
+        synchronized(gate) { beginNotification(entry, None) }
+        try { action() } finally { removeNotification(entry) }
+    }
+
     func withOptions<T>(options: IOOptions, action: (IOOptions) -> T): T {
         let stop = CancellationSource()
-        let registration = options.token.subscribe({ => stop.cancel() })
+        let registration = options.token.subscribe({ => forwardStop(stop) })
         try {
             synchronized(gate) {
                 if (ended) { throw IOException(IOErrorKind.Closed, 0) }
@@ -73,6 +105,16 @@ class HttpMessageLease {
 
     func checkEndAllowed(): Unit {
         synchronized(gate) {
+            var notifyingHere = notifying
+            while (let Some(entry) <- notifyingHere) {
+                if (entry.owner.id == Thread.currentThread.id) {
+                    throw IllegalStateException("HTTP stop callback cannot await its own notification")
+                }
+                notifyingHere = entry.next
+            }
+            if (let Some(reader) <- participant && reader.id == Thread.currentThread.id) {
+                throw IllegalStateException("HTTP parser cannot join its own exchange")
+            }
             if (let Some(owner) <- task) {
                 if (owner.id == Thread.currentThread.id) {
                     throw IllegalStateException("HTTP cannot await its own active operation")
@@ -81,12 +123,59 @@ class HttpMessageLease {
         }
     }
 
-    private func seal(): Option<CancellationSource> {
-        synchronized(gate) { ended = true; active }
+    private func seal(entry: HttpStopDelivery): Unit {
+        synchronized(gate) {
+            ended = true
+            if (active.isSome()) { beginNotification(entry, active) }
+        }
+    }
+
+    private func forwardStop(source: CancellationSource): Unit {
+        duringStopCallback({ => source.cancel() })
+    }
+
+    private func beginNotification(entry: HttpStopDelivery, source: ?CancellationSource): Unit {
+        // Distinct stop sources may both be required to retire this lease.
+        // CancellationSource itself deduplicates repeated delivery of one source.
+        entry.source = source
+        entry.next = notifying
+        notifying = Some(entry)
+    }
+
+    private func notifyStop(entry: HttpStopDelivery): Unit {
+        if (let Some(source) <- entry.source) {
+            try { source.cancel() } finally { removeNotification(entry) }
+        }
+    }
+
+    private func removeNotification(entry: HttpStopDelivery): Unit {
+        synchronized(gate) {
+            var previous: ?HttpStopDelivery = None
+            var cursor = notifying
+            while (let Some(current) <- cursor) {
+                if (refEq(current, entry)) {
+                    if (let Some(prior) <- previous) { prior.next = current.next }
+                    else { notifying = current.next }
+                    gate.notifyAll()
+                    return
+                }
+                previous = cursor
+                cursor = current.next
+            }
+            throw IllegalStateException("HTTP notification has no active owner")
+        }
     }
 
     private func waitQuiet(): Unit {
-        synchronized(gate) { while (task.isSome()) { gate.wait() } }
+        synchronized(gate) { while (task.isSome() || notifying.isSome()) { gate.wait() } }
+    }
+
+    /* When no exchange was published, seal and notify an active receiver.
+     * Its owner or the terminal path still joins the operation. */
+    func stopAdmission(): Unit {
+        let stop = HttpStopDelivery()
+        seal(stop)
+        notifyStop(stop)
     }
 
     /* An exchange's user opener can synchronously read the outstanding body
@@ -95,14 +184,13 @@ class HttpMessageLease {
     func end(other!: Option<HttpMessageLease> = None): Unit {
         checkEndAllowed()
         if (let Some(body) <- other) { body.checkEndAllowed() }
-        let outer = seal()
-        let inner = match (other) {
-            case Some(body) => body.seal()
-            case None => None<CancellationSource>
-        }
-        try { if (let Some(signal) <- outer) { signal.cancel() } }
+        let outer = HttpStopDelivery()
+        let inner = other.map { _ => HttpStopDelivery() }
+        seal(outer)
+        if (let Some(body) <- other && let Some(entry) <- inner) { body.seal(entry) }
+        try { notifyStop(outer) }
         finally {
-            try { if (let Some(signal) <- inner) { signal.cancel() } }
+            try { if (let Some(body) <- other && let Some(entry) <- inner) { body.notifyStop(entry) } }
             finally {
                 waitQuiet()
                 if (let Some(body) <- other) { body.waitQuiet() }
@@ -163,10 +251,26 @@ public class Http1BodyReader <: DirectReader {
     private var reusableFlag = false
     private var failedFlag = false
     private var firstFailure: Option<Exception> = None<Exception>
+    private var invalidOrUncheckedFraming = false
+
+    /** False when framing at the failed read was invalid or remained unchecked.
+     * This does not replace the primary error or certify replay on its own. */
+    public prop failurePrefixAllowsReplay: Bool { get() { !invalidOrUncheckedFraming } }
     private var lease: Option<HttpMessageLease> = None
 
-    func startLease(): Unit { lease = Some(HttpMessageLease()) }
+    private var afterReadFailure: ?() -> Unit = None
+    private var revocation: ?HttpConfigurationFence = None
+    private var serverGeneration: ?HttpServerGeneration = None
 
+    func startLease(afterFailure!: ?() -> Unit = None, revocation!: ?HttpConfigurationFence = None,
+        serverGeneration!: ?HttpServerGeneration = None): Unit {
+        this.revocation = revocation
+        this.serverGeneration = serverGeneration
+        afterReadFailure = afterFailure
+        lease = Some(HttpMessageLease())
+    }
+
+    func checkReleaseAllowed(): Unit { if (let Some(owner) <- lease) { owner.checkEndAllowed() } }
     func endLease(): Unit { if (let Some(owner) <- lease) { owner.end() } }
 
     func endWithExchange(exchange: HttpMessageLease): Unit { exchange.end(other: lease) }
@@ -287,23 +391,41 @@ public class Http1BodyReader <: DirectReader {
      * A non-empty read delivers payload only. A zero-sized read is no-work
      * success and never consumes body bytes; use `isComplete`, not a zero
      * return, to learn that the message body ended.
+     * On IOException, `transferred` is exactly the verified payload prefix
+     * this call wrote at destination[0..transferred]; framing bytes and data
+     * read into private scratch but not delivered to the caller are excluded.
      */
     public func read(destination: Array<Byte>, options!: IOOptions = IOOptions()): Int64 {
         checkDomain(options)
+        if (let Some(fence) <- revocation) { fence.requireOpen() }
+        if (let Some(permit) <- serverGeneration && permit.state() == HttpServerGenerationState.Revoked) {
+            throw IOException(IOErrorKind.Closed, 0)
+        }
         if (destination.size == 0) {
             if (let Some(owner) <- lease) { owner.checkOpen() }
             return 0
         }
-        if (let Some(owner) <- lease) {
-            owner.enter()
-            try { return readAdmitted(destination, options) } finally { owner.leave() }
-        }
+        if (let Some(owner) <- lease) { return readLeased(destination, options, owner) }
         readAdmitted(destination, options)
+    }
+
+    private func readLeased(destination: Array<Byte>, options: IOOptions, owner: HttpMessageLease): Int64 {
+        owner.enter()
+        try {
+            try { return readAdmitted(destination, options) } finally { owner.leave() }
+        } catch (error: Exception) {
+            if (let Some(retire) <- afterReadFailure) { retire() }
+            throw error
+        } catch (error: Error) {
+            if (let Some(retire) <- afterReadFailure) { retire() }
+            throw error
+        }
     }
 
     private func readAdmitted(destination: Array<Byte>, options: IOOptions): Int64 {
         /* Stops are decided before any buffered byte is handed over. */
         checkEntry(options)
+        if (let Some(fence) <- revocation) { fence.requireOpen() }
         if (failedFlag) { throw failedState() }
         match (mode) {
             case Http1BodyMode.NoBody => return 0
@@ -327,13 +449,7 @@ public class Http1BodyReader <: DirectReader {
     }
 
     /* A deadline from another clock domain is an argument error, not a timeout. */
-    private func checkDomain(options: IOOptions): Unit {
-        if (let Some(due) <- options.deadline) {
-            if (!refEq(due.domain, clockValue.now().domain)) {
-                throw IllegalArgumentException("Deadline belongs to another clock domain")
-            }
-        }
-    }
+    private func checkDomain(options: IOOptions): Unit { options.checkClock(clockValue) }
 
     private func checkEntry(options: IOOptions): Unit {
         let stopped = httpStopKind(options, clockValue)
@@ -382,8 +498,7 @@ public class Http1BodyReader <: DirectReader {
         }
         if (count < 0 || count > want) { throw IllegalStateException("Reader returned an invalid byte count") }
         if (count == 0) {
-            let failure = IOException(IOErrorKind.UnexpectedEof,
-                "HTTP/1 body ended before its Content-Length", transferred: 0)
+            let failure = Http1TruncatedMessage("HTTP/1 body ended before its Content-Length")
             recordFailure(failure)
             throw failure
         }
@@ -537,10 +652,15 @@ public class Http1BodyReader <: DirectReader {
         try {
             decoder.getOrThrow().finish()
         } catch (error: Http1ChunkException) {
-            let failure = IOException(IOErrorKind.UnexpectedEof,
-                "HTTP/1 chunked body ended before the final chunk", transferred: 0, causes: [error])
-            recordFailure(failure)
-            throw failure
+            match (error.code) {
+                case Http1ChunkErrorCode.UnexpectedEof =>
+                    let failure = Http1TruncatedMessage("HTTP/1 chunked body ended before the final chunk", causes: [error])
+                    recordFailure(failure)
+                    throw failure
+                case _ =>
+                    recordFailure(error)
+                    throw error
+            }
         }
         0
     }
@@ -559,26 +679,28 @@ public class Http1BodyReader <: DirectReader {
         if (carried < 0 || carried > readSize) {
             throw IllegalStateException("Reader reported an invalid transferred count")
         }
-        var delivered: Int64 = 0
-        if (carried > 0) {
-            let batch = try {
-                Some(decoder.getOrThrow().feed(scratchView.slice(0, carried)))
-            } catch (_: Http1ChunkException) {
+        let codec = decoder.getOrThrow()
+        let batch = if (carried == 0) { None<Http1ChunkDecodeBatch> } else {
+            try { Some(codec.feed(scratchView.slice(0, carried))) }
+            catch (_: Http1ChunkException) {
+                invalidOrUncheckedFraming = true
                 None<Http1ChunkDecodeBatch>
             }
-            recordFailure(error)
-            if (let Some(value) <- batch) {
-                if (let Some(trailer) <- value.trailer) { trailerValue = Some(trailer) }
-                let available = value.data.size
-                let count = if (destination.size < available) { destination.size } else { available }
-                if (count > 0) {
-                    value.data.slice(0, count).copyTo(destination, destinationOffset: 0)
-                    bodyBytes += count
-                }
-                delivered = count
+        }
+        if (!invalidOrUncheckedFraming) {
+            try { invalidOrUncheckedFraming = !codec.validateBufferedAtCutoff() }
+            catch (_: Http1ChunkException) { invalidOrUncheckedFraming = true }
+        }
+        recordFailure(error)
+        var delivered: Int64 = 0
+        if (let Some(value) <- batch) {
+            if (let Some(trailer) <- value.trailer) { trailerValue = Some(trailer) }
+            let count = min(destination.size, value.data.size)
+            if (count > 0) {
+                value.data.slice(0, count).copyTo(destination, destinationOffset: 0)
+                bodyBytes += count
             }
-        } else {
-            recordFailure(error)
+            delivered = count
         }
         throw httpPayloadFailure(error, delivered)
     }

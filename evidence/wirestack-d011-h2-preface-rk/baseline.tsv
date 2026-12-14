@@ -1,0 +1,7 @@
+assertion	actual	required
+(failure.transferred == prefix)	51	11
+(wire.writeCalls.load() == 1)	5	1
+(wire.bytesWritten.load() == prefix)	51	11
+(failure.transferred == prefix)	51	11
+(wire.writeCalls.load() == 1)	5	1
+(wire.bytesWritten.load() == prefix)	51	11

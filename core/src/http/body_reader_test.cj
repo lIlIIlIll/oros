@@ -16,7 +16,7 @@ import oros.bytes.ByteView
 @When[test]
 import oros.concurrent.{CancellationSource, spawnScoped}
 @When[test]
-import oros.io.{DirectBytesReader, DirectReader, IOErrorKind, IOException, IOOptions, pipeDirect}
+import oros.io.{DirectBytesReader, DirectReader, IOFailureReason, IOErrorKind, IOException, IOOptions, pipeDirect}
 @When[test]
 import oros.time.{Clock, ClockDomain, MonotonicInstant, SystemClock}
 @When[test]
@@ -72,13 +72,16 @@ private class FaultingReader <: DirectReader {
     private let prefix: Array<Byte>
     private let partial: Array<Byte>
     private let failureKind: IOErrorKind
+    private let reason: ?IOFailureReason
     private var served = false
     private var thrown: Option<IOException> = None<IOException>
 
-    init(prefix: String, partial: String, failureKind!: IOErrorKind = IOErrorKind.Faulted) {
+    init(prefix: String, partial: String, failureKind!: IOErrorKind = IOErrorKind.Faulted,
+        reason!: ?IOFailureReason = None) {
         this.prefix = prefix.toArray()
         this.partial = partial.toArray()
         this.failureKind = failureKind
+        this.reason = reason
     }
 
     public prop clock: Clock {
@@ -101,7 +104,9 @@ private class FaultingReader <: DirectReader {
         }
         let count = min(destination.size, partial.size)
         for (index in 0..count) { destination[index] = partial[index] }
-        let error = IOException(failureKind, count, nativeStatus: 54)
+        let error = if (let Some(code) <- reason) {
+            IOException(failureKind, count, code, nativeStatus: 54)
+        } else { IOException(failureKind, count, nativeStatus: 54) }
         thrown = Some(error)
         throw error
     }
@@ -297,6 +302,7 @@ class Http1BodyReaderTest {
             let error = expectBodyFailure(IOErrorKind.UnexpectedEof, "truncation",
                 { => reader.read(buffer, options: IOOptions()); () })
             expectBodyCount("truncation reports no new transfer", error.transferred, 0)
+            @Expect(error is Http1TruncatedMessage)
             expectBodyCount("payload progress preserved", reader.bodyBytesRead, 2)
             expectBodyTrue("truncated body incomplete", !reader.isComplete)
             expectBodyTrue("truncated body not reusable", !reader.isReusable)
@@ -412,19 +418,89 @@ class Http1BodyReaderTest {
             /* The declared chunk's verified prefix is delivered before the EOF is seen. */
             expectBodyCount("truncated chunk prefix", truncated.read(buffer, options: IOOptions()), 2)
             expectBodyBytes("truncated chunk prefix bytes", buffer.slice(0, 2), "ab")
-            let _ = expectBodyFailure(IOErrorKind.UnexpectedEof, "chunked truncation",
+            let inChunk = expectBodyFailure(IOErrorKind.UnexpectedEof, "chunked truncation",
                 { => truncated.read(buffer, options: IOOptions()); () })
+            @Expect(inChunk is Http1TruncatedMessage)
+            let chunks = inChunk.causes
+            @Assert(chunks.size, 1)
+            @Expect(match (chunks[0] as Http1ChunkException) {
+                case Some(value) => match (value.code) {
+                    case Http1ChunkErrorCode.UnexpectedEof => true
+                    case _ => false
+                }
+                case None => false
+            })
             expectBodyCount("truncated chunk progress", truncated.bodyBytesRead, 2)
             expectBodyTrue("truncated chunked incomplete", !truncated.isComplete)
             expectBodyTrue("truncated chunked not reusable", !truncated.isReusable)
 
             let noFinalChunk = Http1BodyReader(Http1BodyFraming.Chunked, ExhaustingReader("3\r\nabc\r\n"))
             expectBodyCount("complete chunk delivered", noFinalChunk.read(buffer, options: IOOptions()), 3)
-            let _ = expectBodyFailure(IOErrorKind.UnexpectedEof, "missing final chunk",
+            let atEnd = expectBodyFailure(IOErrorKind.UnexpectedEof, "missing final chunk",
                 { => noFinalChunk.read(buffer, options: IOOptions()); () })
+            @Expect(atEnd is Http1TruncatedMessage)
             expectBodyCount("delivered payload retained", noFinalChunk.bodyBytesRead, 3)
             expectBodyTrue("missing final chunk not reusable", !noFinalChunk.isReusable)
         }.await()
+    }
+
+    @TestCase
+    func stoppingBeforeReadingTheBodyDoesNotImplyPeerTruncation(): Unit {
+        let source = ExhaustingReader("abc")
+        let reader = Http1BodyReader(Http1BodyFraming.ContentLength(3), source)
+        let error = expectBodyFailure(IOErrorKind.UnexpectedEof, "local release without reading", { =>
+            reader.validateComplete()
+        })
+        @Expect(!(error is Http1TruncatedMessage))
+        @Expect(reader.bodyBytesRead, 0)
+    }
+
+    @TestCase
+    func endOfStreamDoesNotHideAlreadyInvalidChunkSizeOrTrailer(): Unit {
+        for (encoded in ["Z", "Z\r", "Z\r\n"]) {
+            let body = Http1BodyReader(Http1BodyFraming.Chunked, ExhaustingReader(encoded))
+            let error = @AssertThrows[Http1ChunkException](body.read(Array<Byte>(5, repeat: 0u8)))
+            @Expect(match (error.code) { case Http1ChunkErrorCode.InvalidChunkSize => true; case _ => false })
+            @Expect(body.bodyBytesRead, 0)
+            @Expect(!body.isReusable)
+        }
+        let trailer = Http1BodyReader(Http1BodyFraming.Chunked, ExhaustingReader("0\r\nInvalid field\r"))
+        let error = @AssertThrows[Http1ChunkException](trailer.read(Array<Byte>(5, repeat: 0u8)))
+        @Expect(match (error.code) { case Http1ChunkErrorCode.InvalidTrailer => true; case _ => false })
+        let validPrefix = Http1BodyReader(Http1BodyFraming.Chunked, ExhaustingReader("3\r"))
+        let truncated = @AssertThrows[IOException](validPrefix.read(Array<Byte>(5, repeat: 0u8)))
+        @Expect(truncated is Http1TruncatedMessage)
+    }
+
+    @TestCase
+    func socketFailurePreservesOnlyDeliveredChunkedPayloadAndExplicitReason(): Unit {
+        let source = FaultingReader("3\r\n", "abc\r\n", failureKind: IOErrorKind.Other, reason: Some(IOFailureReason.SocketReset))
+        let reader = Http1BodyReader(Http1BodyFraming.Chunked, source, readSize: 8)
+        let bytes = Array<Byte>(2, repeat: b'X')
+        let reported = expectBodyFailure(IOErrorKind.Other, "socket reset after chunk prefix", { => let _ = reader.read(bytes) })
+        let original = source.lastFailure.getOrThrow()
+        @Expect(reported.transferred, 2)
+        @Expect(original.transferred, 5)
+        @Expect(reported.nativeStatus, original.nativeStatus)
+        @Expect(reported.failureReason == Some(IOFailureReason.SocketReset))
+        let causes = reported.causes
+        @Assert(causes.size, 1)
+        @Expect(refEq(causes[0], original))
+        @Expect(bytes, [b'a', b'b'])
+        @Expect(reader.bodyBytesRead, 2)
+        @Expect(!reader.isReusable && !reader.isComplete)
+        let repeated = expectBodyFailure(IOErrorKind.Faulted, "no replay of lost payload", { => let _ = reader.read(bytes) })
+        @Expect(repeated.transferred, 0)
+        @Expect(repeated.failureReason.isNone() && refEq(repeated.causes[0], original))
+
+        let exactSource = FaultingReader("", "ab", failureKind: IOErrorKind.Other, reason: Some(IOFailureReason.SocketReset))
+        let exact = Http1BodyReader(Http1BodyFraming.Chunked, exactSource, prefetched: ByteView("3\r\n"), readSize: 8)
+        let unwrapped = expectBodyFailure(IOErrorKind.Other, "equal progress preserves error identity", { =>
+            let _ = exact.read(bytes)
+        })
+        @Expect(refEq(unwrapped, exactSource.lastFailure.getOrThrow()))
+        @Expect(unwrapped.failureReason == Some(IOFailureReason.SocketReset))
+        @Expect(unwrapped.transferred, 2)
     }
 
     @TestCase

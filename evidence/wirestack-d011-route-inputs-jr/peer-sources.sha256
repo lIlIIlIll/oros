@@ -1,0 +1,3 @@
+7e8c65b254d62ed1d55d93268af6e0f7d0c9e0b8d1e44d3445fc6e8c3f8e91d5  consumer/forward_proxy_interop.py
+eeac09b7128181a4587c30b198a4951da92da7ec826c509db4693001a771c8f6  examples/http_loopback/src/proxy.cj
+6b4dda1c1fcb3ea7d5da250f9794759f9e9d74564b1d5ecad3abc1b5ad644079  core/src/net/tcp_connector.cj

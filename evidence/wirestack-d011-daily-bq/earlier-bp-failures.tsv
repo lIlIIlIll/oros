@@ -1,0 +1,1 @@
+NET-UDP	fail	network-kernel.log,net-loopback.log,net-public-clock.log,net-retiring-credit.log,net-shutdown-fence.log,net-completion-fault.log,net-decided-errno.log,net-registry-witness.log,net-registry-staging-refusal.log,net-hint-read-error.log,net-final-hint.log	Scenario(s) did not pass: net-hint-read-error

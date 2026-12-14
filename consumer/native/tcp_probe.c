@@ -57,6 +57,19 @@ static void *settle(void *engine, void *expected, int want_status, int64_t want_
     if (status != want_status || count != want_count) {
         failures++;
     }
+    const int reason = want_status == ECONNRESET ? OL_STREAM_REASON_SOCKET_RESET :
+        want_status == EPIPE ? OL_STREAM_REASON_SOCKET_BROKEN_PIPE : OL_STREAM_REASON_NONE;
+    check(ol_stream_request_failure_reason(r) == reason, "only the selected TCP data failure carries a reason");
+    if (reason != OL_STREAM_REASON_NONE) {
+        const int unchanged = ol_stream_request_stop(r, OL_SSTOP_CANCELLED) == 0 &&
+            ol_stream_request_failure_reason(r) == reason &&
+            ol_stream_request_first_native(r) == want_status && ol_stream_request_count(r) == want_count;
+        printf("%s %s sealed against late stop reason=%d errno=%d count=%lld\n",
+               unchanged ? "ok  " : "FAIL", what, reason, want_status, (long long)want_count);
+        if (!unchanged) {
+            failures++;
+        }
+    }
     ol_stream_ack(engine, r);
     ol_stream_request_free(r);
     return r;
@@ -136,6 +149,11 @@ static void verify_reset(void *engine, int prefix, int by_write, int64_t key)
     r = ol_stream_request_new(stream, OL_SOP_READ, 8, key++);
     ol_stream_submit(engine, r);
     settle(engine, r, ECONNRESET, 0, later);
+    r = ol_stream_request_new(stream, OL_SOP_WRITE, 1, key++);
+    ol_stream_request_buffer(r)[0] = 'c';
+    ol_stream_submit(engine, r);
+    const char *write = by_write ? "RST-after-write send" : prefix != 0 ? "RST-with-data send" : "RST-without-data send";
+    settle(engine, r, EPIPE, 0, write);
     r = ol_stream_request_new(stream, OL_SOP_CLOSE, 0, key);
     ol_stream_submit(engine, r);
     settle(engine, r, 0, 0, "closed a reset connection");
@@ -200,6 +218,9 @@ int main(void)
     void *req;
     char got[16];
 
+    /* stdout and worker stderr share the Daily log; flush only full lines. */
+    setvbuf(stdout, NULL, _IOLBF, 0);
+    setvbuf(stderr, NULL, _IOLBF, 0);
     ol_stream_trace_set(3);
     /*
      * The probe writes to a peer that has already gone away, so a missing

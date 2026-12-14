@@ -52,25 +52,22 @@ public func unsigned(value: UInt64, radix!: Int64 = 10, width!: Int64 = 0): Stri
     if (radix < 2 || radix > 36) { throw FormatWidthError("radix must be 2..36") }
     if (width < 0) { throw FormatWidthError("negative width") }
     let alphabet = "0123456789abcdefghijklmnopqrstuvwxyz"
-    if (value == 0) {
-        return pad("0", maxInt(width, 1), align: Align.Right, fill: 0x30)
-    }
-    let digits = ArrayList<String>()
+    let base = UInt64(radix)
+    var count: Int64 = 1
     var remaining = value
+    while (remaining >= base) {
+        remaining /= base
+        count++
+    }
+    let out = Array<Byte>(maxInt(width, count), repeat: b'0')
+    remaining = value
+    var i = out.size
     while (remaining != 0) {
-        /* Slice one byte: `Byte.toString()` would yield the numeric value. */
-        let index = Int64(remaining % UInt64(radix))
-        digits.add(alphabet[index..index + 1])
-        remaining = remaining / UInt64(radix)
+        i--
+        out[i] = alphabet[Int64(remaining % base)]
+        remaining /= base
     }
-    let builder = StringBuilder()
-    var index = digits.size - 1
-    while (index >= 0) {
-        builder.append(digits[index])
-        index--
-    }
-    let text = builder.toString()
-    pad(text, maxInt(width, text.size), align: Align.Right, fill: 0x30)
+    String.fromUtf8(out)
 }
 
 /* Signed form: one leading minus for negatives, magnitude in the chosen radix. */

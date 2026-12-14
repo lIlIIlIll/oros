@@ -1,6 +1,7 @@
 package oros.http
 
-import std.collection.ArrayList
+import oros.text.asciiCaseEquals
+import oros.text.parse.{ParseError, unsignedExact}
 
 /*
  * HTTP/1.1 body framing adapted from Wirestack `src/internal/http1/package.cj`
@@ -93,14 +94,15 @@ public func resolveResponseFraming(
     let chunked = parseTransferEncoding(headers)
     rejectContentLengthWithTransferEncoding(contentLength, chunked)
 
-    /* 1xx and 204 end at the head; framing fields would be unreadable. */
-    if (status < 200 || status == 204) {
-        if (contentLength.isSome() || chunked) { forbiddenBodyFraming() }
-        return Http1BodyFraming.Empty
-    }
+    /* Every 2xx CONNECT ends HTTP framing, including 204. Like the
+     * pinned parser, reject framing fields on the successful switch. */
     if (requestMethod.value == "CONNECT" && status >= 200 && status < 300) {
         if (contentLength.isSome() || chunked) { forbiddenBodyFraming() }
         return Http1BodyFraming.Tunnel
+    }
+    if (status < 200 || status == 204) {
+        if (contentLength.isSome() || chunked) { forbiddenBodyFraming() }
+        return Http1BodyFraming.Empty
     }
     /* HEAD and 304 keep the framing fields but carry no body. */
     if (requestMethod.value == "HEAD" || status == 304) {
@@ -128,8 +130,12 @@ private func rejectContentLengthWithTransferEncoding(contentLength: ?Int64, chun
  * empty element is not a length.
  */
 private func parseContentLength(headers: HttpHeaders): ?Int64 {
+    parseContentLengths(headers.getAll("content-length"))
+}
+
+func parseContentLengths(values: Array<String>): ?Int64 {
     var resolved: ?Int64 = None<Int64>
-    for (field in headers.getAll("content-length")) {
+    for (field in values) {
         var start: Int64 = 0
         while (start <= field.size) {
             var end = start
@@ -154,43 +160,22 @@ private func parseContentLength(headers: HttpHeaders): ?Int64 {
 
 /* True when the message is chunked; any other coding set is rejected. */
 private func parseTransferEncoding(headers: HttpHeaders): Bool {
-    let codings = ArrayList<String>()
+    var chunked = false
     for (field in headers.getAll("transfer-encoding")) {
-        var start: Int64 = 0
-        while (start <= field.size) {
-            var end = start
-            while (end < field.size && field[end] != 0x2C) { end++ }
-            let left = trimOwsStart(field, start, end)
-            let right = trimOwsEnd(field, left, end)
-            if (left == right) { ambiguousTransferEncoding() }
-            codings.add(asciiSliceLower(field, left, right))
-            if (end == field.size) { break }
-            start = end + 1
-        }
+        // Only a single coding is supported. A comma, even a trailing one,
+        // cannot be part of that token.
+        let start = trimOwsStart(field, 0, field.size)
+        let end = trimOwsEnd(field, start, field.size)
+        if (chunked || !asciiCaseEquals(field, start, end, "chunked")) { ambiguousTransferEncoding() }
+        chunked = true
     }
-    if (codings.isEmpty()) { return false }
-    if (codings[codings.size - 1] != "chunked") { ambiguousTransferEncoding() }
-    var chunkedCount: Int64 = 0
-    for (coding in codings) {
-        /* A coding other than chunked cannot be forwarded unread; reject it. */
-        if (coding != "chunked") { ambiguousTransferEncoding() }
-        chunkedCount++
-    }
-    if (chunkedCount != 1) { ambiguousTransferEncoding() }
-    true
+    chunked
 }
 
 private func parseDecimal(text: String, start: Int64, end: Int64): Int64 {
     if (start >= end || end - start > 19) { invalidContentLength() }
-    var value: Int64 = 0
-    for (index in start..end) {
-        let digit = text[index]
-        if (digit < 0x30 || digit > 0x39) { invalidContentLength() }
-        let numeric = Int64(digit - 0x30)
-        if (value > (Int64.Max - numeric) / 10) { invalidContentLength() }
-        value = value * 10 + numeric
-    }
-    value
+    try { Int64(unsignedExact(text, start, end, maximum: UInt64(Int64.Max))) }
+    catch (_: ParseError) { invalidContentLength() }
 }
 
 private func invalidContentLength(): Nothing {
@@ -224,14 +209,4 @@ private func trimOwsEnd(text: String, start: Int64, end: Int64): Int64 {
     var result = end
     while (result > start && (text[result - 1] == 0x20 || text[result - 1] == 0x09)) { result-- }
     result
-}
-
-/* Lower-cases one ASCII span for coding comparison without re-scanning it twice. */
-private func asciiSliceLower(text: String, start: Int64, end: Int64): String {
-    let out = Array<Byte>(end - start, repeat: 0)
-    for (index in start..end) {
-        let value = text[index]
-        out[index - start] = if (value >= 0x41 && value <= 0x5A) { value + 32u8 } else { value }
-    }
-    String.fromUtf8(out)
 }

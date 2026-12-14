@@ -95,6 +95,7 @@ public class LinuxCombined {
 
     /* The shared host, so a caller can read engine-wide metrics. */
     public prop provider: ProviderEngine { get() { host } }
+    public prop clock: Clock { get() { streamDriver.getOrThrow().clock } }
 
     public func openFile(path: String): FileViews {
         if (let Some(driver) <- synchronized(gate) { fileDriver }) {
@@ -102,10 +103,28 @@ public class LinuxCombined {
         }
         throw IllegalStateException("The file driver is not available")
     }
+
+    /** Provision a trusted directory on this combined provider's file worker. */
+    public func openDirectory(path: String): LinuxDirectory {
+        if (let Some(driver) <- synchronized(gate) { fileDriver }) {
+            return driver.openDirectory(path)
+        }
+        throw IllegalStateException("The file driver is not available")
+    }
+
     /** As for LinuxStreamEngine.adopt: exclusive connected TCP (linger off or zero) or pipe end, matching capabilities. Only success transfers the fd. */
     public func adoptStream(fd: Int32, capabilities: CapabilitySet): StreamViews {
         if (let Some(driver) <- synchronized(gate) { streamDriver }) {
             return driver.adopt(fd, capabilities)
+        }
+        throw IllegalStateException("The stream driver is not available")
+    }
+
+    /** On success, adopts an exclusive connected Internet TCP descriptor with
+     * the precise TCP option and endpoint guarantees of LinuxStreamEngine. */
+    public func adoptTcp(fd: Int32, capabilities: CapabilitySet): StreamViews {
+        if (let Some(driver) <- synchronized(gate) { streamDriver }) {
+            return driver.adoptTcp(fd, capabilities)
         }
         throw IllegalStateException("The stream driver is not available")
     }
@@ -116,6 +135,7 @@ public class LinuxCombined {
      * consumed, so a second caller cannot observe a half-closed engine.
      */
     public func shutdown(): Unit {
+        if (let Some(files) <- synchronized(gate) { fileDriver }) { files.requireOutsideFileDispatcher() }
         host.stopAdmission()
         if (!teardown.request() && ObserveLinuxExit && !isStopped) { noteCombinedShutdownFollower() }
         teardown.awaitExit()

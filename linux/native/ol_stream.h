@@ -34,8 +34,31 @@ enum {
     OL_SOP_READ = 1,
     OL_SOP_WRITE = 2,
     OL_SOP_SHUTDOWN_WRITE = 3,
-    OL_SOP_CLOSE = 4
+    OL_SOP_CLOSE = 4,
+    /*
+     * Connected-TCP lifetime options. Only ol_stream_tcp_query_new() and
+     * ol_stream_tcp_apply_new() make one; the ordinary constructor refuses it,
+     * so an option batch can never be submitted as data or half-close.
+     */
+    OL_SOP_TCP_OPTIONS = 5
 };
+
+/*
+ * Closed TCP option packet. These values are the whole protocol: there is no
+ * raw option number, level or descriptor anywhere on the managed boundary.
+ */
+enum {
+    OL_SOPT_TCP_QUERY = 1, /* read one effective value */
+    OL_SOPT_TCP_APPLY = 2  /* apply an ordered settings batch */
+};
+enum {
+    OL_SOPT_NO_DELAY = 1,
+    OL_SOPT_KEEP_ALIVE = 2,
+    OL_SOPT_RECEIVE_BUFFER = 3,
+    OL_SOPT_SEND_BUFFER = 4
+};
+/* Fixed bound of one batch, excluding the request header. */
+#define OL_SOPT_TCP_MAX_SETTINGS 4
 
 /* Negative statuses produced by stop arbitration, shared with the file lane. */
 #define OL_SSTOP_CANCELLED (-1)
@@ -56,6 +79,17 @@ int ol_stream_engine_token(void *engine, int index);
 int ol_stream_take_notify_fault(void *engine);
 int ol_stream_notify_error(void *engine);
 void ol_stream_end_dispatch(void *engine);
+
+/*
+ * Connected-TCP adoption. Same ownership and flags contract as
+ * `ol_stream_from_fd`, plus a provenance check read from SO_DOMAIN, SO_TYPE and
+ * SO_PROTOCOL: the descriptor must be an Internet (IPv4 or IPv6) stream socket
+ * whose protocol is IPPROTO_TCP. A pipe, Unix stream or datagram therefore
+ * cannot pose as TCP, and option requests are refused on anything adopted the
+ * ordinary way. The check never reads SO_ERROR, so a connection attempt that
+ * has not resolved and its own failure still belong to the acquisition.
+ */
+void *ol_stream_from_fd_tcp(void *engine, int fd, int32_t *error);
 
 /*
  * Prepares an already-connected descriptor, enabling O_NONBLOCK if needed.
@@ -127,6 +161,8 @@ int ol_test_stream_ack_barrier_wait(int timeout_ms);
 int ol_test_stream_ack_barrier_resume(void);
 /* Test-only count of actual TCP SHUT_WR syscall attempts. */
 int32_t ol_test_stream_shutdown_write_calls(void);
+/* Test-only count of actual option getsockopt/setsockopt attempts. */
+int32_t ol_test_stream_tcp_option_calls(void);
 /*
  * Test-only observation for the no-prefetch probe. Read poll rounds and
  * syscall lengths are per engine; idle rounds mean neither direction had a
@@ -299,6 +335,17 @@ int64_t ol_stream_request_overhead(void);
  */
 void *ol_stream_request_new(void *stream, int op, int64_t size, int64_t key);
 
+/*
+ * Connected-TCP option request. The query constructor reads one effective
+ * value; the apply constructor applies the ordered batch. Both live in private
+ * control-only storage, so the shared request header and the ordinary
+ * directional reservation do not change. Returns NULL with errno set and
+ * leaves ownership here. Accepted only on a descriptor adopted with the
+ * Internet TCP profile, and the ordinary constructor refuses this opcode.
+ */
+void *ol_stream_tcp_query_new(void *stream, int option, int64_t key);
+void *ol_stream_tcp_apply_new(void *stream, const int *tags, const int64_t *values, int count, int64_t key);
+
 /* Native buffer for this request; valid until the request handle is freed. */
 uint8_t *ol_stream_request_buffer(void *request);
 
@@ -325,6 +372,14 @@ int64_t ol_stream_request_key(void *request);
  * progress and is never part of the top-level amount.
  */
 int ol_stream_request_first_native(void *request);
+/* Supplementary reason for the selected socket data failure, never for a
+ * losing result. Zero also covers all other endpoint kinds and controls. */
+enum {
+    OL_STREAM_REASON_NONE = 0,
+    OL_STREAM_REASON_SOCKET_RESET = 1,
+    OL_STREAM_REASON_SOCKET_BROKEN_PIPE = 2
+};
+int ol_stream_request_failure_reason(void *request);
 int ol_stream_request_later_count(void *request);
 /* Returns 0 and writes the cause, or -ERANGE past the end. */
 int ol_stream_request_later(void *request, int index, int *kind, int *native, int64_t *bytes);

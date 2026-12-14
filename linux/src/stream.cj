@@ -24,6 +24,10 @@ foreign {
     func ol_stream_engine_port(engine: CPointer<Unit>): Int32
     func ol_stream_engine_token(engine: CPointer<Unit>, index: Int32): Int32
     func ol_stream_from_fd(engine: CPointer<Unit>, fd: Int32, error: CPointer<Int32>): CPointer<Unit>
+    func ol_stream_from_fd_tcp(engine: CPointer<Unit>, fd: Int32, error: CPointer<Int32>): CPointer<Unit>
+    func ol_stream_tcp_query_new(stream: CPointer<Unit>, option: Int32, key: Int64): CPointer<Unit>
+    func ol_stream_tcp_apply_new(stream: CPointer<Unit>, tags: CPointer<Int32>, values: CPointer<Int64>,
+        count: Int32, key: Int64): CPointer<Unit>
     func ol_stream_release(stream: CPointer<Unit>): Int32
     func ol_stream_engine_request_shutdown(engine: CPointer<Unit>): CPointer<Unit>
     func ol_stream_exit_outcome(control: CPointer<Unit>): Int32
@@ -41,10 +45,12 @@ foreign {
     func ol_stream_request_status(request: CPointer<Unit>): Int32
     func ol_stream_request_key(request: CPointer<Unit>): Int64
     func ol_stream_request_first_native(request: CPointer<Unit>): Int32
+    func ol_stream_request_failure_reason(request: CPointer<Unit>): Int32
     func ol_stream_request_later_count(request: CPointer<Unit>): Int32
     func ol_stream_request_later(request: CPointer<Unit>, index: Int32, kind: CPointer<Int32>,
         native: CPointer<Int32>, bytes: CPointer<Int64>): Int32
     func ol_stream_request_count(request: CPointer<Unit>): Int64
+    func ol_stream_request_value(request: CPointer<Unit>): Int64
     func ol_stream_submit(engine: CPointer<Unit>, request: CPointer<Unit>): Int32
     func ol_stream_take_dispatch(engine: CPointer<Unit>): CPointer<Unit>
     func ol_stream_ack(engine: CPointer<Unit>, request: CPointer<Unit>): Unit
@@ -60,6 +66,24 @@ class StreamOp {
     static let Write: Int32 = 2
     static let ShutdownWrite: Int32 = 3
     static let Close: Int32 = 4
+    static let TcpOptions: Int32 = 5
+    /* A record the lane never decided; only a fault can expose it. */
+    static let NotDecided: Int32 = -4
+}
+
+/* Closed TCP option tags from ol_stream.h; these are the whole native protocol. */
+class StreamTcpTag {
+    static let NoDelay: Int32 = 1
+    static let KeepAlive: Int32 = 2
+    static let ReceiveBuffer: Int32 = 3
+    static let SendBuffer: Int32 = 4
+}
+
+/* Supplementary socket data failure tags from ol_stream.h. */
+class StreamFailureReason {
+    static let Unclassified: Int32 = 0
+    static let SocketReset: Int32 = 1
+    static let SocketBrokenPipe: Int32 = 2
 }
 
 /* One admitted stream request, from submission until its record is consumed. */
@@ -267,6 +291,15 @@ public class LinuxStreamEngine {
         bindFD(LinuxStreamBinding(this, fd, probe, release: Some(release)), capabilities)
     }
 
+    /** Transfer an exclusively owned, already connected Internet TCP socket and expose
+     * the typed option facet. Same ownership and flag contract as `adopt`; the profile is
+     * verified natively from the socket identity (IPv4/IPv6 stream, protocol TCP), never
+     * from a consumed SO_ERROR. Options are refused on an ordinary `adopt`. */
+    public func adoptTcp(fd: Int32, capabilities: CapabilitySet): StreamViews {
+        let binding = LinuxStreamBinding(this, fd, probe, tcp: true)
+        bindFD(binding, capabilities)
+    }
+
     private func bindFD(binding: LinuxStreamBinding, capabilities: CapabilitySet): StreamViews {
         let reservation = if (capabilities.operations == CapabilitySet.StreamDuplexOperations) {
             capabilities.maxNativeBytes / 2
@@ -275,7 +308,8 @@ public class LinuxStreamEngine {
         if (reservation < overhead || capabilities.maxPayloadBytes > reservation - overhead) {
             throw IllegalArgumentException("Stream payload and authority do not fit the directional native-byte reservation")
         }
-        host.bindStream(binding, capabilities)
+        /* Only the opted-in entry point may ask the host for the option facet. */
+        if (binding.tcp) { host.bindTcpStream(binding, capabilities) } else { host.bindStream(binding, capabilities) }
     }
 
     /*
@@ -284,11 +318,22 @@ public class LinuxStreamEngine {
      * everything else carries the exact code it failed with.
      */
     func prepareEndpoint(fd: Int32): CPointer<Unit> {
+        prepareEndpoint(fd, false)
+    }
+
+    /* A TCP adoption re-verifies the socket profile before taking ownership. */
+    func prepareTcpEndpoint(fd: Int32): CPointer<Unit> {
+        prepareEndpoint(fd, true)
+    }
+
+    private func prepareEndpoint(fd: Int32, tcp: Bool): CPointer<Unit> {
         let error = Array<Int32>(1, repeat: 0)
         let stream = unsafe {
             let pin = acquireArrayRawData(error)
-            try { ol_stream_from_fd(native, fd, CPointer<Int32>(pin.pointer)) }
-            finally { releaseArrayRawData(pin) }
+            try {
+                if (tcp) { ol_stream_from_fd_tcp(native, fd, CPointer<Int32>(pin.pointer)) }
+                else { ol_stream_from_fd(native, fd, CPointer<Int32>(pin.pointer)) }
+            } finally { releaseArrayRawData(pin) }
         }
         if (unsafe { stream.isNull() }) {
             let code = -error[0]
@@ -351,7 +396,9 @@ public class LinuxStreamEngine {
             } else { None }
         }
         if (let Some(found) <- job) {
-            if (let Some(result) <- completionFor(record, found.size)) {
+            let settled = if (found.opcode == StreamOp.TcpOptions) { tcpCompletion(record) }
+                else { completionFor(record, found.size) }
+            if (let Some(result) <- settled) {
                 synchronized(gate) { pending.remove(key) }
                 consume(found, record, result)
             } else {
@@ -463,6 +510,14 @@ public class LinuxStreamEngine {
         let status = unsafe { ol_stream_request_status(record) }
         let count = unsafe { ol_stream_request_count(record) }
         if (count < 0 || count > size) { return None }
+        let reason = if (status > 0) { unsafe { ol_stream_request_failure_reason(record) } }
+            else { StreamFailureReason.Unclassified }
+        let decoded: ?IOFailureReason = match (reason) {
+            case _ where reason == StreamFailureReason.Unclassified => None
+            case _ where reason == StreamFailureReason.SocketReset => Some(IOFailureReason.SocketReset)
+            case _ where reason == StreamFailureReason.SocketBrokenPipe => Some(IOFailureReason.SocketBrokenPipe)
+            case _ => return None
+        }
         /*
          * Read this generation's sealed causes before the ack retires the
          * request, then validate them: child progress must be non-negative and
@@ -471,16 +526,59 @@ public class LinuxStreamEngine {
          */
         let laterCount = unsafe { ol_stream_request_later_count(record) }
         if (laterCount < 0 || laterCount > 2 || (status == 0 && laterCount != 0)) { return None }
-        if (laterCount == 0) { return Some(Completion(status, transferred: count, value: count)) }
-        let later1 = readCause(record, 0, count)
+        var result = if (laterCount == 0) {
+            Completion(status, transferred: count, value: count)
+        } else {
+            let later1 = readCause(record, 0, count)
+            if (later1.isNone()) { return None }
+            let later2: Option<(Int32, Int32, Int64)> = if (laterCount == 2) {
+                let cause = readCause(record, 1, count)
+                if (cause.isNone()) { return None }
+                cause
+            } else { None }
+            let firstNative = unsafe { ol_stream_request_first_native(record) }
+            Completion.forIOFailure(status, count, nativeStatus: firstNative, later1: later1, later2: later2)
+        }
+        if (let Some(value) <- decoded) { result = result.withFailureReason(value) }
+        Some(result)
+    }
+
+    /*
+     * A control record carries no payload: zero progress, and for a query the
+     * effective kernel value. Any positive amount or negative count is a
+     * protocol fault, exactly as for data.
+     */
+    private func tcpCompletion(record: CPointer<Unit>): Option<Completion> {
+        let status = unsafe { ol_stream_request_status(record) }
+        let count = unsafe { ol_stream_request_count(record) }
+        /* Negative statuses are the lane's own stop classes, not faults; only
+         * an undecided record is a protocol error. */
+        if (status == StreamOp.NotDecided || count != 0) { return None }
+        if (status == 0) {
+            /* A success carries neither causes nor a native errno. */
+            if (unsafe { ol_stream_request_later_count(record) } != 0) { return None }
+            return Some(Completion(0, transferred: 0, value: unsafe { ol_stream_request_value(record) }))
+        }
+        /*
+         * A refusal keeps its exact native errno beside the class: a stop that
+         * won after its syscall returned reports both, with the real errno in
+         * its own cause and zero progress.
+         */
+        let laterCount = unsafe { ol_stream_request_later_count(record) }
+        if (laterCount < 0 || laterCount > 2) { return None }
+        let native = unsafe { ol_stream_request_first_native(record) }
+        if (laterCount == 0) {
+            return Some(if (native > 0) { Completion.forIOFailure(status, 0, nativeStatus: native) }
+                else { Completion(status) })
+        }
+        let later1 = readCause(record, 0, 0)
         if (later1.isNone()) { return None }
         let later2: Option<(Int32, Int32, Int64)> = if (laterCount == 2) {
-            let cause = readCause(record, 1, count)
+            let cause = readCause(record, 1, 0)
             if (cause.isNone()) { return None }
             cause
         } else { None }
-        let firstNative = unsafe { ol_stream_request_first_native(record) }
-        Some(Completion.forIOFailure(status, count, nativeStatus: firstNative, later1: later1, later2: later2))
+        Some(Completion.forIOFailure(status, 0, nativeStatus: native, later1: later1, later2: later2))
     }
 
     private func readCause(record: CPointer<Unit>, index: Int32, count: Int64): Option<(Int32, Int32, Int64)> {
@@ -576,6 +674,63 @@ public class LinuxStreamEngine {
         } else {
             unsafe { ol_stream_submit(native, request) }
         }
+        if (submitted != 0) {
+            synchronized(gate) { pending.remove(key) }
+            let refusal = nmStatus(submitted)
+            if (unsafe { ol_stream_request_decide(request, refusal, 0) } != 0) {
+                throw IllegalStateException("Delegated stream request was already decided")
+            }
+            job.publish(Completion(refusal))
+        }
+    }
+
+    /*
+     * A TCP option query or batch is one control admission on this binding.
+     * The native request stores its own bounded packet, so nothing is staged on
+     * this side after the synchronous facet call returns.
+     */
+    func submitTcpOptions(host: ProviderHost, admitted: AdmittedRequest, stream: CPointer<Unit>,
+        tags: Array<Int32>, values: Array<Int64>, query: Bool): Unit {
+        let key = admitted.admission.sequence
+        let request = unsafe {
+            if (query) {
+                ol_stream_tcp_query_new(stream, tags[0], key)
+            } else {
+                let tagPin = acquireArrayRawData(tags)
+                try {
+                    let valuePin = acquireArrayRawData(values)
+                    try {
+                        ol_stream_tcp_apply_new(stream, CPointer<Int32>(tagPin.pointer),
+                            CPointer<Int64>(valuePin.pointer), Int32(tags.size), key)
+                    } finally { releaseArrayRawData(valuePin) }
+                } finally { releaseArrayRawData(tagPin) }
+            }
+        }
+        if (unsafe { request.isNull() }) {
+            if (ObserveLinuxExit) { recordStreamAllocationFailure(allocationFailure) }
+            let result = host.decideBeforeDelegation(admitted.admission, Completion(0, raised: Some(allocationFailure)))
+            host.publish(admitted.admission, result, true)
+            return
+        }
+        let job = try {
+            let prepared = StreamJob(host, admitted.admission, request, key, StreamOp.TcpOptions, 0,
+                Option<Array<Byte>>.None, probe)
+            if (ObserveLinuxExit) { checkStreamAuthorityPreparation() }
+            synchronized(gate) { pending[key] = prepared }
+            host.delegate(admitted.admission, StreamAuthority(request))
+            prepared
+        } catch (failure: Exception) {
+            discardPreparation(request, key)
+            let result = host.decideBeforeDelegation(admitted.admission, Completion(0, raised: Some(failure)))
+            host.publish(admitted.admission, result, true)
+            return
+        } catch (failure: Error) {
+            discardPreparation(request, key)
+            let result = host.decideBeforeDelegation(admitted.admission, Completion(0, raisedError: Some(failure)))
+            host.publish(admitted.admission, result, true)
+            return
+        }
+        let submitted = unsafe { ol_stream_submit(native, request) }
         if (submitted != 0) {
             synchronized(gate) { pending.remove(key) }
             let refusal = nmStatus(submitted)
@@ -697,21 +852,29 @@ class LinuxStreamBinding <: ProviderBinding {
     private let fd: Int32
     private let probe: Option<Instrumentation>
     private let release: Option<StreamRelease>
+    /* Set only by adoptTcp; the native side re-verifies the socket profile. */
+    let tcp: Bool
     private var attached = false
 
-    init(engine: LinuxStreamEngine, fd: Int32, probe: Option<Instrumentation>, release!: Option<StreamRelease> = None) {
+    init(engine: LinuxStreamEngine, fd: Int32, probe: Option<Instrumentation>, release!: Option<StreamRelease> = None,
+        tcp!: Bool = false) {
         this.engine = engine
         this.fd = fd
         this.probe = probe
         this.release = release
+        this.tcp = tcp
     }
 
     public func attach(host: ProviderHost): AttachedProvider {
         if (attached) { throw IllegalStateException("Stream binding already used") }
         attached = true
-        let stream = engine.prepareEndpoint(fd)
+        let stream = if (tcp) { engine.prepareTcpEndpoint(fd) } else { engine.prepareEndpoint(fd) }
         try {
-            let adapter = LinuxStreamAdapter(engine, stream, host, release)
+            let adapter = if (tcp) {
+                LinuxTcpStreamAdapter(engine, stream, host, release)
+            } else {
+                LinuxStreamAdapter(engine, stream, host, release)
+            }
             if (let Some(p) <- probe) { p.pause(ProbePoint.BeforeBindCommit) }
             adapter
         } catch (failure: Exception) {
@@ -724,8 +887,8 @@ class LinuxStreamBinding <: ProviderBinding {
     }
 }
 
-class LinuxStreamAdapter <: AttachedProvider {
-    private let engine: LinuxStreamEngine
+open class LinuxStreamAdapter <: AttachedProvider {
+    let engine: LinuxStreamEngine
     private let stream: CPointer<Unit>
     private let host: ProviderHost
     private let close: StreamClose
@@ -743,20 +906,24 @@ class LinuxStreamAdapter <: AttachedProvider {
     }
 
     public func invoke(admitted: AdmittedRequest): Unit {
-        synchronized(gate) {
-            if (detached) { throw IllegalStateException("Stream binding retired") }
-            invoking++
-        }
+        enter()
         try {
             if (let Close <- admitted.request) {
                 engine.submitClose(close, admitted.admission)
             } else {
                 engine.submit(host, admitted, stream)
             }
-        } finally {
-            synchronized(gate) { invoking--; gate.notifyAll() }
+        } finally { leave() }
+    }
+
+    func enter(): Unit {
+        synchronized(gate) {
+            if (detached) { throw IllegalStateException("Stream binding retired") }
+            invoking++
         }
     }
+
+    func leave(): Unit { synchronized(gate) { invoking--; gate.notifyAll() } }
 
     public func shutdown(): Unit {
         synchronized(gate) {
@@ -766,9 +933,64 @@ class LinuxStreamAdapter <: AttachedProvider {
         }
         /* A pre-commit detach frees the wrapper but leaves the fd with its
          * assembler. Only the native close path records a released descriptor. */
-        let physicallyClosed = release.isSome() && unsafe { ol_stream_released_fd(stream) } >= 0
+        let physicallyClosed = unsafe { ol_stream_released_fd(stream) } >= 0
         let status = unsafe { ol_stream_release(stream) }
         if (status != 0) { throw IllegalStateException("Stream endpoint still owns requests") }
-        if (physicallyClosed) { release.getOrThrow().confirm() }
+        if (physicallyClosed) {
+            if (let Some(receipt) <- (host as ProviderStreamRetirement)) { receipt.confirmStreamEndpointReleased() }
+            if (let Some(witness) <- release) { witness.confirm() }
+        }
+    }
+}
+
+/*
+ * The opted-in facet for one connected TCP binding. It adds no second data
+ * path: each call is one control admission routed through the same native
+ * worker, the same authority and the same retirement as data, and only the
+ * private control request layout differs.
+ */
+class LinuxTcpStreamAdapter <: LinuxStreamAdapter & AttachedTcpStreamOptions {
+    private let tcpStream: CPointer<Unit>
+    private let tcpHost: ProviderHost
+
+    init(engine: LinuxStreamEngine, stream: CPointer<Unit>, host: ProviderHost, release: Option<StreamRelease>) {
+        super(engine, stream, host, release)
+        this.tcpStream = stream
+        this.tcpHost = host
+    }
+
+    public func invokeTcpOptionQuery(admitted: AdmittedRequest, option: ProviderTcpOption): Unit {
+        enter()
+        try {
+            let tag = match (option) {
+                case NoDelay => StreamTcpTag.NoDelay
+                case KeepAlive => StreamTcpTag.KeepAlive
+                case ReceiveBuffer => StreamTcpTag.ReceiveBuffer
+                case SendBuffer => StreamTcpTag.SendBuffer
+            }
+            engine.submitTcpOptions(tcpHost, admitted, tcpStream, [tag], [], true)
+        } finally { leave() }
+    }
+
+    public func invokeTcpOptionBatch(admitted: AdmittedRequest, settings: Array<ProviderTcpSetting>): Unit {
+        enter()
+        try {
+            /* Encode before returning: the host owns the array only for this call. */
+            let tags = Array<Int32>(settings.size, repeat: 0)
+            let values = Array<Int64>(settings.size, repeat: 0)
+            var index: Int64 = 0
+            for (setting in settings) {
+                let (tag, value) = match (setting) {
+                    case NoDelay(on) => (StreamTcpTag.NoDelay, if (on) { 1 } else { 0 })
+                    case KeepAlive(on) => (StreamTcpTag.KeepAlive, if (on) { 1 } else { 0 })
+                    case ReceiveBuffer(bytes) => (StreamTcpTag.ReceiveBuffer, Int64(bytes))
+                    case SendBuffer(bytes) => (StreamTcpTag.SendBuffer, Int64(bytes))
+                }
+                tags[index] = tag
+                values[index] = value
+                index++
+            }
+            engine.submitTcpOptions(tcpHost, admitted, tcpStream, tags, values, false)
+        } finally { leave() }
     }
 }

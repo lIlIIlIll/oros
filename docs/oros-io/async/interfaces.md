@@ -68,6 +68,8 @@ Operation<T>
 
 **令牌示例** `IOOptions(token: CancellationToken.none)` 不因令牌主动停止，但仍受 deadline、宿主取消和资源终结影响。
 
+**协议组合。** `withEarlierDeadline(candidate: MonotonicInstant): IOOptions` 取较早时刻，不替换令牌或解除继承的停止。`checkClock(clock: Clock): Unit` 拒绝与宿主或组合成员不同域的既有期限；`checkActive(clock: Clock): Unit` 在验域后检查继承停止、令牌、当前作用域和期限，已停止时以相应 `IOException(0)` 拒绝。两者都是入口预检，不登记或退役请求。
+
 ### 2.4 Operation
 
 **功能** 稳定、可等待的最终结果载体，不是新任务或线程。
@@ -1045,6 +1047,7 @@ Cancelled/TimedOut 单列：本次逻辑 transferred=0 时不进入 Faulted，�
 ```text
 pipeAsync(capacity: Int64) -> (AsyncPipeReader, AsyncPipeWriter)
 pipeDirect(capacity: Int64) -> (DirectPipeReader, DirectPipeWriter)
+pipeDirectOnClock(capacity: Int64, clock: Clock) -> (DirectPipeReader, DirectPipeWriter)
 
 class AsyncPipeReader : AsyncBufferedRead & AsyncResource
 
@@ -1062,12 +1065,16 @@ class DirectPipeWriter : DirectByteWriter & DirectFlusher & DirectWriteShutdown
 工厂立即创建共享的固定容量环形字节区及一对端点，不做外部 I/O，不返回 Operation。没有无界默认形式、grow/reserve 或
 DropNewest/DropOldest。
 
-同一对端点通过 `ClockedIO.clock` 暴露共享的系统单调时钟。调用方用端点的时钟计算 `IOOptions.deadline`，
-工厂不接收替代时钟。
+`pipeDirect`、`pipeAsync` 不接收替代时钟；这两种工厂的一对端点共享系统单调时钟。显式 `pipeDirectOnClock`
+ 绑定给定的同一个 `Clock`，截止时刻须属于该域。两种 Direct 工厂共享相同的字节、背压、槽和退役规则。
+绑定时钟不在管道或结果锁内调用：准入和有期限的在途动作分别用当前状态代次下的门外样本裁决到期，到期等值也失败，不依赖已经收到唤醒。
+尚不可推进的在途动作不共享前一个动作的样本。字节提交仍在管道锁内与原始停止仲裁；已提交的交付不因迟到的唤醒回滚。
 
 > **注意**
 >
 > 容量上限只约束管道自身有效负载，不包括调用方数组、任务状态、内核缓冲、读者快照或旧视图保活的存储。
+>
+> 队列读空并永久结束写入，或未读字节被丢弃后，管道释放自身的底层字节区引用；仍有效的 `peek` 视图不被清零或复用。
 
 **参数** capacity 必填且 >0。**结果** 同模型的一对端点；读端没有 Writer/Flusher，写端没有
 Reader/BufferedRead。**失败及进度** capacity≤0 同步 IllegalArgumentException，分配失败不包装
@@ -1117,6 +1124,12 @@ pending。
 保活且不得修改；完成后管道不再引用 source，已接受部分复制一次入环。
 
 **规范示例** 队列满、write(e) 在途时 flush 和 shutdownWrite 均 Busy(0)；read 释放空间后旧写可以完成。
+
+**显式消费屏障。** `DirectPipeWriter.queuedBytes: Int64` 返回读端当前未消费的字节数；清空队列同样可得到 0，不能作消费凭证。
+`DirectPipeWriter.awaitConsumed(options!: IOOptions = IOOptions()): Unit` 占用同一写槽，等待读端实际消费准入时已发布的字节。
+`peek` 不消费。正常 `shutdownWrite` 后仍可调用；本端已关闭返回 `Closed(0)`，读端丢弃未读数据返回 `BrokenPipe(0)`。
+空前缀无需对端动作。停止先于最后一次消费时返回相应停止原因，且该等待不删除数据；最后一次消费先完成时，后续停止或关闭不能改写该决定。
+等待连同停止登记退役后才向调用者返回。它不改变普通 `flush`，也不保证下游网络已传输。
 
 ### 7.4 端点终结
 

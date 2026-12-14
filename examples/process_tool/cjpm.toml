@@ -8,7 +8,7 @@
   script-dir = ""
   output-type = "executable"
   compile-option = ""
-  override-compile-option = "--cfg=orosProcess=enabled"
+  override-compile-option = "--cfg=orosProcess=enabled,orosHttpFiles=disabled"
   link-option = "-lpthread"
   package-configuration = {}
 

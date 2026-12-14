@@ -1,0 +1,19 @@
+[package]
+  cjc-version = "1.1.3"
+  name = "oros_ws_interop"
+  organization = ""
+  description = "Black-box WebSocket/HTTP-1.1 interop consumer: real Linux TCP, upgrade, frames, file root"
+  version = "0.1.0"
+  target-dir = ""
+  script-dir = ""
+  output-type = "executable"
+  compile-option = ""
+  override-compile-option = "--cfg=orosProcess=disabled,orosHttpFiles=enabled"
+  link-option = "-loros_http_crypto_native -loros_http_files_native -lcrypto -loros_linux_native -lpthread"
+  package-configuration = {}
+
+[dependencies]
+  oros = { path = "../../core" }
+  oros_linux = { path = "../../linux" }
+  oros_linux_http_crypto = { path = "../../linux/oros_linux_http_crypto" }
+  oros_linux_http_files = { path = "../../linux/oros_linux_http_files" }

@@ -29,21 +29,21 @@ P1 为首期主线，P2 为工具开发链及纯库支撑，P3 为网络和应�
 | oros.algorithm | 搜索、排序、分组等算法，不要求专用容器 | oros.iter | P2 |
 | oros.env | 环境变量、启动参数、系统目录及可注入环境视图 | — | P2 |
 | [oros.process](process.md) | 子进程、标准流、管线、捕获限额、退出结果和取消 | oros.path、oros.env、oros.bytes、oros.io、oros.time、oros.concurrent | P2 |
-| oros.encoding | hex／base64／URL 编码，内存和流式转换 | oros.bytes、oros.io | P2 |
+| oros.encoding | hex／base64／URL 编码，内存和流式转换 | oros.bytes、oros.io、oros.text | P2 |
 | oros.serialization | 格式无关的精确值、类型映射、字段策略和编码／解码协议 | oros.bytes、oros.io | P2 |
 | oros.json | 共享 Pure JSON 文法、类型化 codec、DOM、位置、限额和流式接入 | oros.serialization、oros.io、oros.bytes、oros.binary | P2 |
 | oros.cli | 子命令、类型化参数、帮助、错误和补全；参数输入可显式提供 | oros.text、oros.text.fmt、oros.text.parse | P2 |
 | oros.term | 终端样式、显示宽度、提示和进度；由应用选择启用 | oros.text、oros.text.fmt、oros.io | P2，可选 |
-| oros.net | 地址、DNS、TCP／UDP、连接策略、socket 选项；UDP 保留报文边界 | oros.io、oros.time、oros.concurrent | P3 |
-| oros.url | URL 值、解析和操作 | oros.text、oros.encoding | P3 |
-| oros.http | 请求／响应、流式 body、客户端和服务端基础 | oros.net、oros.io、oros.url、oros.time、oros.concurrent | P3 |
+| oros.net | 地址、DNS、TCP／UDP、连接策略、socket 选项；UDP 保留报文边界 | oros.io、oros.time、oros.concurrent、oros.bytes、oros.binary、oros.text、oros.fs.capture | P3 |
+| oros.url | URL 值、解析和操作 | oros.text、oros.text.parse、oros.encoding | P3 |
+| oros.http | 请求／响应、流式 body、客户端和服务端基础 | oros.net、oros.io、oros.url、oros.time、oros.concurrent、oros.bytes、oros.binary、oros.encoding、oros.text、oros.text.parse、oros.text.fmt、oros.crypto；gzip 使用 oros.hash | P3 |
 | oros.csv | CSV 解析生成、位置与限额 | oros.text、oros.serialization、oros.io | P3 |
 | oros.toml | TOML 解析生成、位置与限额 | oros.text、oros.text.parse、oros.serialization、oros.io | P3 |
 | oros.config | 来源合并、显式优先级、类型转换、校验与来源追踪 | oros.text、oros.serialization | P3 |
 | oros.log | 小型结构化日志契约、字段与上下文；sink／格式器分离 | oros.time、oros.text.fmt | P3 |
 | oros.os | 必须暴露的原生句柄与平台专有操作；不是所有包的必经入口 | — | P4 |
 | oros.crypto | 成熟 provider 的摘要、密钥与安全随机接口；不自创密码算法 | oros.bytes | P4 |
-| oros.tls | TLS provider、连接与资源生命周期；由 HTTPS 等显式启用 | oros.crypto、oros.net、oros.io、oros.time、oros.concurrent | P4 |
+| oros.tls | TLS provider、连接与资源生命周期；由 HTTPS 等显式启用 | oros.crypto、oros.net、oros.io、oros.time、oros.concurrent、oros.bytes、oros.text、oros.env、oros.fs.capture | P4 |
 | oros.random | 可复现随机源、采样、分布和 shuffle；不冒充安全随机 | — | P4 |
 | oros.uuid | UUID 值、解析和格式化；安全生成显式接 crypto，不用普通 random 回退 | oros.bytes、oros.text | P4 |
 | oros.semver | 版本解析、比较和格式化 | oros.text | P4 |
@@ -59,6 +59,8 @@ P1 为首期主线，P2 为工具开发链及纯库支撑，P3 为网络和应�
 | oros.metrics | 计数、分布与观测接口；导出器可选 | oros.time、oros.concurrent | P4 |
 
 采用 `oros.text.fmt`／`oros.text.parse`，原建议的根级 fmt／parse 名称映射至这两个 text 子包，不保留根级别名。
+
+DNS 与 TLS 共用模块内 `oros.fs.capture`，按普通文件大小及调用方预算读取并探测增长；不引入 Linux I/O 宿主。WebSocket 与 SSE 共用模块内 `oros.text.utf8` 的首字节分类，分别拒绝和替换非法序列。`oros.crypto` 只定义能力；Linux 熵源、系统 libcrypto 与 AWS-LC 均须显式选用。
 平台公开包固定为 `oros.os`；平台实现细分属于后端内部组织，不为它另列一组公开包。
 
 网络包组采用 Wirestack 实现，公共职责和选配关系仍按本表与下节划分；参见 [D-011](../../DECISIONS.md#d-011采用-wirestack-实现由-oros-交付网络包组) 和[迁移清单](wirestack-migration.md)。
@@ -80,6 +82,7 @@ P1 为首期主线，P2 为工具开发链及纯库支撑，P3 为网络和应�
 | oros.serialization／oros.cli | 无强制宏依赖 | — | serialization.deriving／cli.deriving，P2 可选 | oros.testing，仅测试 |
 | oros.json | 纯算法、显式 Native 后端、Schema 扩展格式分别选配；见 [准入索引](yjson-intake.md) | 仅所选 Native 后端或系统格式依赖 | 独立 `oros_json_macros` 的 JSON 宏，Y05 | oros.testing，仅测试 |
 | oros.fs／oros.net／oros.process | 按能力选择原生后端；可显式选择 oros.io.native | 系统调用与自有 C FFI，受平台资格约束 | — | oros.testing，仅测试 |
+| oros.http 文件服务 | `HttpFileRoot`／`HttpFileUpload` 由应用实现；Linux 可选 `oros_linux_http_files` + `liboros_http_files_native.a` | 无第三方依赖；本地文件系统系统调用 | — | oros.testing，仅测试 |
 
 下表为带 `oros.` 前缀的三个通用派生宏包；依赖是可选构建边，不是主包的生产反向边。JSON 专用 `@JsonCodec`／`@Json` 通过独立宏制品提供，只调用 `oros.json` 公开的版本化生成契约，不代替格式无关的字段映射。
 
@@ -92,6 +95,10 @@ P1 为首期主线，P2 为工具开发链及纯库支撑，P3 为网络和应�
 运行时主包不反向依赖宏包；定义宏的包不消费自身宏。普通派生宏可用不代表 stdx.effect 的编译器机制可由纯库替代。
 
 `oros_json_algorithms` 依赖 `oros.json`，在公开视图上提供 Schema、Path、Pointer、Patch 与 Merge Patch；Path 和 Pointer 的整数通过 `oros.text.parse` 读取。`oros_json_backends` 定义高级后端契约，原生原语、显式加速安装、Custom Native、yyjson 和依赖 `libidn2` 的扩展格式为各自制品。任何选项都不由导入 `oros.json` 自动启用；它们不链接进 `oros_linux` 的文件／流引擎，也不把上游 yjson 包作为运行时依赖。具体支持由 Y05–Y08 独立验收。
+
+**文件服务的可选制品。** `oros.http` 只定义 `HttpFileRoot`／`HttpFileUpload`／`HttpFileStream`，不链接文件归档。Linux 使用组合或独立文件 Provider 打开可信根；显式选配 `oros_linux_http_files` 时在整个依赖闭包设置 `--cfg=orosProcess=disabled,orosHttpFiles=enabled`（若另选进程则同时开启），链接 ABI 2 的 `liboros_http_files_native.a` 与既有 `liboros_linux_native.a`。默认构建不选择上传桥接或选配归档；`interop/websocket` 示范选择与真实 HTTP 消费。
+
+**实施边界。** 下载已切换到 [D-033](../../DECISIONS.md#d-033描述符相对获取使用既有文件-provider-的普通仲裁) 的文件 worker，采用普通接纳、原权威退役及保留的关闭。上传开始从同一根取得真实租约，取得独立描述符后不再延长根的生命周期；暂存创建、写、`fsync`、发布仍由选配归档在调用线程执行，不宣称获得 Direct worker 的停止上界。支持范围及独立签收见 [SUPPORT.md](../../SUPPORT.md)。
 
 ### 2.1 纯值操作的依赖成本
 

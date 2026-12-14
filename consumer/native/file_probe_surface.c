@@ -9,8 +9,10 @@
 #define _GNU_SOURCE
 
 #include "../../linux/native/ol_native.h"
+#include "../../linux/native/ol_directory_private.h"
 
 #include <arpa/inet.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <netinet/in.h>
@@ -37,48 +39,7 @@ static void check(int ok, const char *what)
     }
 }
 
-/* Reads the token from a bound listener and authenticates the wake channel. */
-static void *engine_wake(void *engine)
-{
-    int port = ol_engine_port(engine);
-    struct sockaddr_in addr;
-    uint8_t token[OL_TOKEN_BYTES];
-    uint8_t ack = 0;
-    int fd;
-    int i;
-
-    if (port < 0) {
-        return NULL;
-    }
-    memset(&addr, 0, sizeof(addr));
-    addr.sin_family = AF_INET;
-    addr.sin_port = htons((uint16_t)port);
-    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    fd = socket(AF_INET, SOCK_STREAM, 0);
-    if (fd < 0) {
-        return NULL;
-    }
-    if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
-        close(fd);
-        return NULL;
-    }
-    for (i = 0; i < OL_TOKEN_BYTES; i++) {
-        token[i] = (uint8_t)ol_engine_token(engine, i);
-    }
-    if (write(fd, token, sizeof(token)) != (ssize_t)sizeof(token) || read(fd, &ack, 1) != 1 ||
-        ack != 'A') {
-        close(fd);
-        return NULL;
-    }
-    for (i = 0; i < 500; i++) {
-        if (ol_engine_ready(engine) == 1) {
-            return (void *)(intptr_t)(fd + 1);
-        }
-        usleep(1000);
-    }
-    close(fd);
-    return NULL;
-}
+#include "file_probe_transport.h"
 
 static int engine_await(void *engine, int metric, int64_t want)
 {
@@ -91,21 +52,6 @@ static int engine_await(void *engine, int metric, int64_t want)
         usleep(1000);
     }
     return 0;
-}
-
-static void *take_record(void *engine)
-{
-    void *record;
-    int i;
-
-    for (i = 0; i < 500; i++) {
-        record = ol_engine_take(engine);
-        if (record != NULL) {
-            return record;
-        }
-        usleep(1000);
-    }
-    return NULL;
 }
 
 /* --- 1. request gates park the worker and release it ---------------------- */
@@ -537,14 +483,30 @@ static void case_file_exit_pending(const char *path, int notify_error)
     close(wake_fd);
 }
 
+#include "rooted_file_probe.h"
+
+static void check_rooted_suite(const char *root, const char *file)
+{
+    void *engine = ol_engine_new_with_file_closes(1, 3);
+    require_rooted(engine != NULL, "rooted: existing worker starts");
+    void *wake = engine_wake(engine);
+    require_rooted(wake != NULL, "rooted: existing wake channel authenticates");
+    case_rooted_lengths(engine, root);
+    case_rooted_stop(engine, root, OL_GATE_BEFORE_CLAIM, OL_STOP_CANCELLED);
+    case_rooted_stop(engine, root, OL_GATE_AFTER_IO, OL_STOP_TIMEOUT);
+    finish_file_exit(engine, ol_engine_stop(engine), 0);
+    close((int)(intptr_t)wake - 1);
+    case_rooted_reserved_close_during_stop(root, file);
+}
+
 int main(int argc, char **argv)
 {
     const char *path;
     void *engine;
     void *wake;
 
-    if (argc != 2) {
-        fprintf(stderr, "usage: %s <existing-file>\n", argv[0]);
+    if (argc != 2 && argc != 3) {
+        fprintf(stderr, "usage: %s <existing-file> [rooted-fixture-directory]\n", argv[0]);
         return 2;
     }
     path = argv[1];
@@ -575,6 +537,7 @@ int main(int argc, char **argv)
     close((int)(intptr_t)wake - 1);
     case_file_exit_pending(path, 0);
     case_file_exit_pending(path, EPIPE);
+    if (argc == 3) { check_rooted_suite(argv[2], path); }
 
     printf("PROBE PASS checks=%d failures=%d\n", checks, failures);
     return failures == 0 ? 0 : 1;

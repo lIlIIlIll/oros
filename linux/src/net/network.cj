@@ -31,337 +31,37 @@
 package oros_linux.net
 
 import oros.bytes.ByteView
-import oros.concurrent.{CancellationRegistration, CancellationToken, RetirementRegistration,
-    ScopeTask, TaskScope, spawnScoped}
+import oros.concurrent.{ScopeTask, TaskScope, spawnScoped}
 import oros.io.*
-import oros.net.{Datagram, DatagramSocket, TcpConnection, TcpDialer, TcpListener}
-import oros.time.{Clock, MonotonicInstant, WakeToken}
-import oros_linux.LinuxStreamEngine
+import oros.net.{Datagram, DatagramSocket, NetworkErrorCode, NetworkIOException, NetworkPhase, TcpConnection, TcpDialer,
+    TcpListenOptions, TcpListener, TcpListenerOptionName, TcpSocketOptions, UdpBindOptions, UnixConnection, UnixDatagram,
+    UnixEndpoint}
+import oros.time.{Clock, MonotonicInstant}
+import oros_linux.{LinuxCombined, LinuxStreamEngine}
 import std.collection.{ArrayList, HashMap}
 import std.net.IPSocketAddress
-import std.sync.Monitor
+import std.sync.{AtomicBool, Monitor}
 
-/*
- * One decided acquisition, before the caller's layer interprets it.
- *
- * `fd` is filled in after the irreversible native take, so this whole object
- * (and every failure object beside it) is allocated before a descriptor leaves
- * the record and nothing allocation-bearing happens afterwards.
- */
-class NetworkOutcome {
-    let count: Int64
-    let value: Int64
-    var fd: Int32
-    let local: ?IPSocketAddress
-    let peer: ?IPSocketAddress
-
-    init(count: Int64, value: Int64, fd: Int32, local: ?IPSocketAddress, peer: ?IPSocketAddress) {
-        this.count = count
-        this.value = value
-        this.fd = fd
-        this.local = local
-        this.peer = peer
-    }
-}
-
-/* One adopted connection that has not been handed to its caller yet. */
-class PreparedConnection {
-    let local: IPSocketAddress
-    let remote: IPSocketAddress
-    let views: StreamViews
-
-    init(local: IPSocketAddress, remote: IPSocketAddress, views: StreamViews) {
-        this.local = local
-        this.remote = remote
-        this.views = views
-    }
-}
-
-/*
- * A one-shot acquisition result.
- *
- * Stop and submission share this monitor: `submit` refuses when a stop has
- * already latched, and `latchStop` performs the native stop under the same
- * monitor it just used to observe. A stop that wins before submission therefore
- * cannot race a system call, and one that wins after it is published as a stop
- * class with the real amount.
- */
-class NetworkObservation {
-    private let gate = Monitor()
-    private var handle: ?CPointer<Unit> = None
-    private var outcome: ?NetworkOutcome = None
-    private var failure: ?IOException = None
-    private var fatal: ?Error = None
-    private var stopCode: Int32 = 0
-    // A native decision is authoritative, but a successful connection still
-    // has a managed hand-off. Its first stop stays live until delivery commits.
-    private let deliveryArbitrated: Bool
-    private var published = false
-
-    init(deliveryArbitrated: Bool) {
-        this.deliveryArbitrated = deliveryArbitrated
-    }
-
-    func attach(request: CPointer<Unit>): Unit {
-        synchronized(gate) { handle = Some(request) }
-    }
-
-    /* Withdraws the handle so no later callback can reach a freed pointer. */
-    func detach(): Unit {
-        synchronized(gate) { handle = None }
-    }
-
-    /*
-     * Runs `submit` unless a stop already won. The native submission happens
-     * under the same monitor `latchStop` uses, which is what makes the early
-     * stop and the syscall mutually exclusive.
-     *
-     * `expired` is evaluated inside that same monitor and latches the class
-     * directly: the caller must not call `latchStop` from inside `action`,
-     * which would re-enter this monitor.
-     */
-    func submit(action: () -> Unit, expired!: () -> Bool = { => false }): Bool {
-        synchronized(gate) {
-            if (stopCode != 0) { return false }
-            if (expired()) {
-                stopCode = IOErrorKind.TimedOut.statusCode
-                gate.notifyAll()
-                return false
-            }
-            action()
-            true
-        }
-    }
-
-    func succeed(result: NetworkOutcome): Unit {
-        synchronized(gate) {
-            if (!decidedLocked()) { outcome = Some(result) }
-            gate.notifyAll()
-        }
-    }
-
-    func fail(error: IOException): Unit {
-        synchronized(gate) {
-            if (!decidedLocked()) { failure = Some(error) }
-            gate.notifyAll()
-        }
-    }
-
-    func failFatal(error: Error): Unit {
-        synchronized(gate) {
-            if (!decidedLocked()) { fatal = Some(error) }
-            gate.notifyAll()
-        }
-    }
-
-    // A stop can lose at the reactor but still win the hand-off of a successful
-    // connection. Keep the first stop even when the handle is already detached.
-    // Failures and datagrams continue to resolve from their sealed record.
-    func latchStop(code: Int32): Unit {
-        synchronized(gate) {
-            if (stopCode != 0 || published) { return }
-            if (decidedLocked() && (!deliveryArbitrated || outcome.isNone())) { return }
-            stopCode = code
-            gate.notifyAll()
-            if (let Some(request) <- handle) {
-                /* A bounded native state call: it never runs managed code and
-                 * never waits, so holding the monitor is safe. */
-                unsafe { ol_net_request_stop(request, code); () }
-            }
-        }
-    }
-
-    // Only the successful connection path consults this before adopting its fd.
-    func deliveryStop(): Int32 { synchronized(gate) { stopCode } }
-
-    /*
-     * Commits the managed publication. A stop latched before this point wins and
-     * is returned; afterwards the success is sealed and nothing cancels it.
-     */
-    func commitDelivery(): Int32 {
-        synchronized(gate) {
-            if (stopCode != 0) { return stopCode }
-            published = true
-            gate.notifyAll()
-            0
-        }
-    }
-
-    /* The stop class this acquisition latched, or 0 when none did. */
-    func latchedKind(): Int32 { synchronized(gate) { stopCode } }
-
-    private func decidedLocked(): Bool { outcome.isSome() || failure.isSome() || fatal.isSome() }
-
-    /* Waits for the decided record; every stop source was installed earlier. */
-    func awaitDecided(): NetworkOutcome {
-        synchronized(gate) {
-            while (!decidedLocked()) { gate.wait() }
-            resolve()
-        }
-    }
-
-    /* All callers hold gate. */
-    private func resolve(): NetworkOutcome {
-        if (let Some(error) <- failure) { throw error }
-        if (let Some(error) <- fatal) { throw error }
-        match (outcome) {
-            case Some(result) => result
-            case None => throw IllegalStateException("Network acquisition settled without a result")
-        }
-    }
-}
-
-/* Installed stop sources for one acquisition; released exactly once. */
-class NetworkStopSources {
-    private var subscription: ?CancellationRegistration = None
-    private var wake: ?WakeToken = None
-    private var released = false
-
-    func install(token: CancellationToken, at: ?MonotonicInstant, clock: Clock,
-        onStop: (Int32) -> Unit): Unit {
-        subscription = Some(token.subscribe({ => onStop(IOErrorKind.Cancelled.statusCode) }))
-        match (at) {
-            case Some(due) => wake = Some(clock.scheduleWake(due, { => onStop(IOErrorKind.TimedOut.statusCode) }))
-            case None => ()
-        }
-    }
-
-    /*
-     * Both registrations are retired even when one of them faults.
-     *
-     * `unsubscribe` and `cancelWake` are public, caller-supplied callbacks, so
-     * either may throw. Losing the wake cancellation because an unsubscribe
-     * failed would leave a live alarm holding this grant's scope credit, so each
-     * step is attempted and the first failure is reported afterwards.
-     */
-    func release(): Unit {
-        if (released) { return }
-        released = true
-        var failure: ?Exception = None
-        var fatal: ?Error = None
-        if (let Some(active) <- subscription) {
-            subscription = None
-            try {
-                active.unsubscribe()
-            } catch (error: Exception) {
-                failure = Some(error)
-            } catch (error: Error) {
-                fatal = Some(error)
-            }
-        }
-        if (let Some(active) <- wake) {
-            wake = None
-            try {
-                active.cancelWake()
-            } catch (error: Exception) {
-                if (failure.isNone() && fatal.isNone()) { failure = Some(error) }
-            } catch (error: Error) {
-                if (failure.isNone() && fatal.isNone()) { fatal = Some(error) }
-            }
-        }
-        if (let Some(error) <- fatal) { throw error }
-        if (let Some(error) <- failure) { throw error }
-    }
-}
-
-/*
- * One acquisition from staging until its managed outcome is finished.
- *
- * The scope registration and the caller's stop sources live in the grant, so
- * every path - a native failure, a stop, an adoption failure, or a successful
- * adoption - retires them exactly once, after the original record was
- * acknowledged and the managed outcome was delivered.
- */
-class NetworkGrant {
-    private let gate = Monitor()
-    let observation: NetworkObservation
-    let opcode: Int32
-    let endpointId: Int64
-    /* Receive buffer supplied by the caller; only the dispatcher writes it. */
-    let destination: ?Array<Byte>
-    private var retirement: ?RetirementRegistration = None
-    private let stopSources = NetworkStopSources()
-    private var finished = false
-    var submitted = false
-
-    init(opcode: Int32, endpointId: Int64, destination: ?Array<Byte>,
-        observation: NetworkObservation) {
-        this.opcode = opcode
-        this.endpointId = endpointId
-        this.destination = destination
-        this.observation = observation
-    }
-
-    func install(registration: RetirementRegistration): Unit {
-        retirement = Some(registration)
-    }
-
-    func installSources(token: CancellationToken, at: ?MonotonicInstant, clock: Clock,
-        onStop: (Int32) -> Unit): Unit {
-        stopSources.install(token, at, clock, onStop)
-    }
-
-    /* A connect or accept record carries the socket it produced. */
-    func needsDescriptor(): Bool { opcode == NetOp.Connect || opcode == NetOp.Accept }
-
-    /*
-     * Claims the once-only retirement. The caller that wins this owns the
-     * lease bookkeeping (endpoint pin and admission credit) for the grant.
-     */
-    func claimRetirement(): Bool {
-        synchronized(gate) {
-            if (finished) { false } else { finished = true; true }
-        }
-    }
-
-    /*
-     * Retires the stop sources and then the scope registration.
-     *
-     * The registration is released even when a caller-supplied stop source
-     * faults: a scope that never hears `retired()` would keep this acquisition
-     * alive and refuse the next one. The original fault is rethrown afterwards.
-     */
-    func release(): Unit {
-        var failure: ?Exception = None
-        var fatal: ?Error = None
-        try {
-            stopSources.release()
-        } catch (error: Exception) {
-            failure = Some(error)
-        } catch (error: Error) {
-            fatal = Some(error)
-        }
-        if (let Some(active) <- retirement) {
-            retirement = None
-            try {
-                active.retired()
-            } catch (error: Exception) {
-                if (failure.isNone() && fatal.isNone()) { failure = Some(error) }
-            } catch (error: Error) {
-                if (failure.isNone() && fatal.isNone()) { fatal = Some(error) }
-            }
-        }
-        if (let Some(error) <- fatal) { throw error }
-        if (let Some(error) <- failure) { throw error }
-    }
+private enum NetworkBindMode {
+    | Listen(Int32, ?TcpListenOptions)
+    | Datagram
+    | Udp(UdpBindOptions)
 }
 
 /* A registered endpoint: monotonic identity plus the native handle. */
 class NetworkEndpoint {
     var slot: Int64
-    let handle: CPointer<Unit>
+    var handle: CPointer<Unit> = unsafe { CPointer<Unit>() }
     /* Requests that reference this endpoint and have not retired yet. */
     var live: Int64 = 0
+    var listenerQuery = false
     var closeRequested = false
 
-    init(slot: Int64, handle: CPointer<Unit>) {
-        this.slot = slot
-        this.handle = handle
-    }
+    init(slot: Int64) { this.slot = slot }
 }
 
 /*
- * Linux TCP/UDP acquisition engine.
+ * Linux TCP, UDP and Unix socket acquisition engine.
  *
  * `streams` is the caller's qualified stream engine; a selected connection is
  * adopted there, so its descriptor becomes an ordinary Oros stream. The private
@@ -385,9 +85,12 @@ public class LinuxNetworkEngine <: TcpDialer {
     private let hint = Array<Byte>(1, repeat: 0)
     private var jobs = HashMap<UIntNative, NetworkGrant>()
     private var endpoints = HashMap<Int64, NetworkEndpoint>()
+    // The single pathname worker still owns this endpoint until its ready hint.
+    private var openingUnix: ?NetworkEndpoint = None
     private let capacity: Int64
     private let payloadLimit: Int64
-    private let streams: LinuxStreamEngine
+    private let dataClock: Clock
+    private let adoptDataStream: (Int32, CapabilitySet, Bool) -> StreamViews
     private let native: CPointer<Unit>
     private let control: LinuxStreamEngine
     private var wakeViews: ?StreamViews = None
@@ -398,7 +101,9 @@ public class LinuxNetworkEngine <: TcpDialer {
     private var nextEndpointId: Int64 = 1
     /* Staged or submitted acquisitions, including grants not yet delivered. */
     private var preparing: Int64 = 0
-    private var stopping = false
+    private let clockCalls = NetworkClockCalls()
+    private let engineFence = AtomicBool(false)
+    private prop stopping: Bool { get() { engineFence.load() } }
     private var shutdownStarted = false
     private var shutdownDone = false
     private var shutdownFailure: ?Exception = None
@@ -414,6 +119,21 @@ public class LinuxNetworkEngine <: TcpDialer {
 
     public init(streams!: LinuxStreamEngine, requestCapacity!: Int64 = 64,
         payloadCapacity!: Int64 = 262144) {
+        this(streams.clock, { fd, capabilities, internet =>
+            if (internet) { streams.adoptTcp(fd, capabilities) } else { streams.adopt(fd, capabilities) }
+        }, requestCapacity, payloadCapacity)
+    }
+
+    /** Borrows the combined host; shut down acquisition before its provider. */
+    public init(combined!: LinuxCombined, requestCapacity!: Int64 = 64,
+        payloadCapacity!: Int64 = 262144) {
+        this(combined.clock, { fd, capabilities, internet =>
+            if (internet) { combined.adoptTcp(fd, capabilities) } else { combined.adoptStream(fd, capabilities) }
+        }, requestCapacity, payloadCapacity)
+    }
+
+    private init(clock: Clock, adopt: (Int32, CapabilitySet, Bool) -> StreamViews,
+        requestCapacity: Int64, payloadCapacity: Int64) {
         if (requestCapacity <= 0 || payloadCapacity <= 0) {
             throw IllegalArgumentException("Network capacity must be positive")
         }
@@ -422,7 +142,7 @@ public class LinuxNetworkEngine <: TcpDialer {
         /* The caller's stream engine is the only place the clock is chosen, so
          * the private control lane reads deadlines in that same domain. */
         let controlLane = LinuxStreamEngine(limits: EngineLimits(2 * ControlReservation, 4, 4),
-            clock: streams.clock)
+            clock: clock)
         var reactor: ?CPointer<Unit> = None
         try {
             reactor = Some(newNetworkDriver(requestCapacity, payloadCapacity))
@@ -446,7 +166,8 @@ public class LinuxNetworkEngine <: TcpDialer {
             shutdownQuietly(controlLane)
             throw failure
         }
-        this.streams = streams
+        this.dataClock = clock
+        this.adoptDataStream = adopt
         this.capacity = requestCapacity
         this.payloadLimit = payloadCapacity
         this.control = controlLane
@@ -515,30 +236,55 @@ public class LinuxNetworkEngine <: TcpDialer {
         }
     }
 
-    public prop clock: Clock { get() { streams.clock } }
+    public prop clock: Clock { get() { dataClock } }
 
     /* ---- client acquisition ---- */
 
     public func connect(peer: IPSocketAddress, options!: IOOptions): TcpConnection {
-        let grant = acquire(NetOp.Connect, 0, 0, Some(peer), None, None, options)
-        /*
-         * Preparation can adopt the descriptor, so it must finish before the
-         * lease is retired: an acquisition error keeps precedence, and a
-         * cleanup error surfaces only when nothing else failed. The connection
-         * is published after the grant is fully retired, so an unpublished
-         * binding is never left behind by a cleanup fault.
-         */
-        var prepared: Option<PreparedConnection> = Option<PreparedConnection>.None
-        try {
-            prepared = Some(prepareConnection(grant))
-        } catch (failure: Exception) {
-            finishQuietly(grant)
-            throw failure
-        } catch (failure: Error) {
-            finishQuietly(grant)
-            throw failure
+        connectConfigured(peer, options, None)
+    }
+
+    /** Applies explicit options to the unpublished socket before connect(2).
+     * A rejected option does not publish or transfer a connection. */
+    public func connect(peer: IPSocketAddress, sockets: TcpSocketOptions, options!: IOOptions): TcpConnection {
+        connectConfigured(peer, options, Some(sockets))
+    }
+
+    private func connectConfigured(peer: IPSocketAddress, options: IOOptions, sockets: ?TcpSocketOptions): TcpConnection {
+        let grant = acquire(NetOp.Connect, 0, 0, options, stage: Some({ request =>
+            setNetworkRequestPeer(request, peer)
+            if (let Some(configured) <- sockets) { setNetworkTcpOptions(request, configured) }
+        }))
+        finishIpConnection(grant)
+    }
+
+    /** Acquire a named Unix stream in the calling scope, using the same duplex
+     * provider as TCP. An unnamed address is never a dial target. */
+    public func connectUnix(peer: UnixEndpoint, options!: IOOptions): UnixConnection {
+        let kind = namedUnixKind(peer)
+        let grant = acquire(NetOp.UnixConnect, 0, 0, options,
+            stage: Some({ request => setNetworkUnixPeer(request, kind, peer.name) }))
+        finishUnixConnection(grant)
+    }
+
+    private func finishIpConnection(grant: NetworkGrant): TcpConnection {
+        let prepared = completeConnection(grant, { outcome =>
+            (requireConnectionAddress(outcome.local, "local"), requireConnectionAddress(outcome.peer, "peer"))
+        })
+        TcpConnection(prepared.local, prepared.remote, prepared.views)
+    }
+
+    private func finishUnixConnection(grant: NetworkGrant): UnixConnection {
+        let prepared = completeConnection(grant, { outcome => outcome.unixConnectionAddresses() })
+        UnixConnection(prepared.local, prepared.remote, prepared.views)
+    }
+
+    private static func requireConnectionAddress<T>(value: ?T, label: String): T {
+        match (value) {
+            case Some(address) => address
+            case None => throw IOException(IOErrorKind.Other, 0,
+                causes: [IllegalStateException("Decided acquisition recorded no ${label} address")])
         }
-        publishConnection(grant, prepared.getOrThrow())
     }
 
     /*
@@ -549,35 +295,48 @@ public class LinuxNetworkEngine <: TcpDialer {
      * is rethrown: no connection escapes, no descriptor is lost, and the scope
      * registration was already retired by the same call.
      */
-    private func publishConnection(grant: NetworkGrant,
-        prepared: PreparedConnection): TcpConnection {
+    private func completeConnection<T>(grant: NetworkGrant,
+        addresses: (NetworkOutcome) -> (T, T)): PreparedConnection<T> {
+        let prepared = try { prepareConnection(grant, addresses) }
+        catch (failure: Exception) { finishQuietly(grant); throw failure }
+        catch (failure: Error) { finishQuietly(grant); throw failure }
         try {
             finishGrant(grant)
         } catch (failure: Exception) {
-            discardPrepared(prepared)
+            discardPrepared(prepared.views)
             throw failure
         } catch (failure: Error) {
-            discardPrepared(prepared)
+            discardPrepared(prepared.views)
             throw failure
         }
-        TcpConnection(prepared.local, prepared.remote, prepared.views)
+        prepared
     }
 
-    /* Reclaims a binding that was adopted but never published. */
-    private static func discardPrepared(prepared: PreparedConnection): Unit {
-        try {
-            discardViews(prepared.views)
-        } catch (_: Exception) {
-        } catch (_: Error) {
-        }
+    private static func discardPrepared(views: StreamViews): Unit {
+        try { discardViews(views) } catch (_: Exception) {} catch (_: Error) {}
     }
 
     /* ---- server and datagram endpoints ---- */
 
-    public func listen(address: IPSocketAddress, backlog!: Int32 = 128): LinuxTcpListener {
-        if (backlog <= 0) { throw IllegalArgumentException("Backlog must be positive") }
-        let (id, local) = createEndpoint(address, backlog, true)
+    public func listen(address: IPSocketAddress, backlog!: Int32 = 128, options!: IOOptions = IOOptions()): LinuxTcpListener {
+        listenConfigured(address, backlog, options, None)
+    }
+
+    /** Applies listener options before bind and an optional accepted-socket
+     * profile to each descriptor before its ownership is transferred. */
+    public func listen(address: IPSocketAddress, sockets: TcpListenOptions, backlog!: Int32 = 128,
+        options!: IOOptions = IOOptions()): LinuxTcpListener {
+        listenConfigured(address, backlog, options, Some(sockets))
+    }
+
+    private func listenConfigured(address: IPSocketAddress, backlog: Int32, options: IOOptions,
+        configuration: ?TcpListenOptions): LinuxTcpListener {
+        if (backlog < 1 || backlog > 65535) { throw IllegalArgumentException("TCP backlog must be in 1..65535") }
+        options.checkActive(clock)
+        let (id, local) = createEndpoint(address, NetworkBindMode.Listen(backlog, configuration))
         try {
+            // A stop observed after bind must retire the descriptor, not publish a listener.
+            options.checkActive(clock)
             LinuxTcpListener(this, id, local)
         } catch (failure: Exception) {
             discardEndpoint(id)
@@ -588,8 +347,78 @@ public class LinuxNetworkEngine <: TcpDialer {
         }
     }
 
+    /** Bind and listen on an exact named Unix address in the calling scope.
+     * The caller owns any filesystem node. Close never unlinks it. */
+    public func listenUnix(address: UnixEndpoint, backlog!: Int32 = 128,
+        options!: IOOptions = IOOptions()): LinuxUnixListener {
+        let kind = namedUnixKind(address)
+        if (backlog < 1 || backlog > 65535) { throw IllegalArgumentException("Unix backlog must be in 1..65535") }
+        openUnixEndpoint(address, kind, Some(backlog), options, { id => LinuxUnixListener(this, id, address) })
+    }
+
+    /** Bind a Unix datagram endpoint. Close leaves any pathname owned by the caller. */
+    public func bindUnixDatagram(address: UnixEndpoint, options!: IOOptions = IOOptions()): LinuxUnixDatagramSocket {
+        openUnixEndpoint(address, namedUnixKind(address), None, options,
+            { id => LinuxUnixDatagramSocket(this, id, address) })
+    }
+
+    private func openUnixEndpoint<T>(address: UnixEndpoint, kind: Int32, backlog: ?Int32, options: IOOptions,
+        make: (Int64) -> T): T {
+        options.checkActive(clock)
+        let scope = requireAcquisitionScope()
+        let observation = NetworkObservation(true)
+        let sources = NetworkStopSources()
+        let name = address.name.toArray()
+        var id = 0i64
+        var pinned = false
+        var delivered = false
+        try {
+            sources.installScope(scope, options, observation)
+            sources.install(options.token, options.deadline, clock, { code => observation.latchStop(code) })
+            let launched = observation.submitEndpoint({ =>
+                let (registered, endpoint) = registerEndpoint(
+                    { => createNetworkUnixEndpoint(native, kind, name, backlog) }, pathname: kind == NetUnixKind.Pathname)
+                (registered, endpoint.handle)
+            }, observation.sampleActive(options, clock))
+            let openId = match (launched) {
+                case Some(registered) => registered
+                case None => throw IOException(IOErrorKind.fromStatusCode(observation.latchedKind()), 0)
+            }
+            id = openId
+            pinned = true
+            awaitUnixOpen(openId)
+            observation.detach()
+            unpinEndpoint(openId)
+            pinned = false
+            let result = make(openId)
+            let stopped = observation.commitDelivery(through: Some({ seal => commitEndpointDelivery(openId, seal) }),
+                sampled: observation.sampleActive(options, clock))
+            if (stopped != 0) { throw IOException(IOErrorKind.fromStatusCode(stopped), 0) }
+            sources.release()
+            delivered = true
+            result
+        } finally {
+            if (pinned) {
+                observation.detach()
+                unpinEndpoint(id)
+            }
+            if (!delivered) {
+                if (id != 0) { discardEndpoint(id) }
+                sources.release(preserve: true)
+            }
+        }
+    }
+
+    private func awaitUnixOpen(id: Int64): Unit {
+        synchronized(gate) {
+            let endpoint = endpoints.get(id).getOrThrow()
+            while (networkUnixEndpointIsOpening(endpoint.handle)) { gate.wait() }
+            requireNetworkUnixEndpointReady(endpoint.handle)
+        }
+    }
+
     public func bindDatagram(address: IPSocketAddress): LinuxDatagramSocket {
-        let (id, local) = createEndpoint(address, 0, false)
+        let (id, local) = createEndpoint(address, NetworkBindMode.Datagram)
         try {
             LinuxDatagramSocket(this, id, local)
         } catch (failure: Exception) {
@@ -598,6 +427,52 @@ public class LinuxNetworkEngine <: TcpDialer {
         } catch (failure: Error) {
             discardEndpoint(id)
             throw failure
+        }
+    }
+
+    /** Bind one UDP socket on this engine, with optional connected-peer filtering.
+     * The actual bound address and port survive successful disconnect. */
+    public func bindUdp(address: IPSocketAddress, configuration!: UdpBindOptions = UdpBindOptions(),
+        options!: IOOptions = IOOptions()): LinuxUdpSocket {
+        options.checkActive(clock)
+        let (id, local) = createEndpoint(address, NetworkBindMode.Udp(configuration))
+        try {
+            options.checkActive(clock)
+            LinuxUdpSocket(this, id, local)
+        } catch (failure: Exception) { discardEndpoint(id); throw failure }
+          catch (failure: Error) { discardEndpoint(id); throw failure }
+    }
+
+    func withUdpEndpoint<T>(id: Int64, options: IOOptions, operation: (CPointer<Unit>) -> T): T {
+        options.checkActive(clock)
+        let handle = pinEndpoint(id)
+        try {
+            operation(handle)
+        } finally { unpinEndpoint(id) }
+    }
+
+    func commitDatagramPeer(id: Int64, publish: () -> Unit): Unit {
+        synchronized(gate) {
+            if (!stopping && let Some(endpoint) <- endpoints.get(id) && !endpoint.closeRequested) {
+                publish()
+                return
+            }
+            throw IOException(IOErrorKind.Closed, 0)
+        }
+    }
+
+    func datagramEndpointLive(id: Int64): Bool {
+        synchronized(gate) {
+            if (!stopping && let Some(entry) <- endpoints.get(id)) { !entry.closeRequested } else { false }
+        }
+    }
+
+    func checkDatagramReceiveCapacity(size: Int64): Unit {
+        if (TaskScope.current().isNone()) {
+            throw IllegalStateException("Datagram receive needs a registered task scope")
+        }
+        if (size > payloadLimit) {
+            throw IOException(IOErrorKind.LimitExceeded, "Datagram exceeds the network payload budget")
         }
     }
 
@@ -634,13 +509,16 @@ public class LinuxNetworkEngine <: TcpDialer {
      * registry record are prepared before the native socket exists, and the
      * descriptor is retired on every failure; nothing is left bound.
      */
-    private func createEndpoint(address: IPSocketAddress, backlog: Int32,
-        listening: Bool): (Int64, IPSocketAddress) {
+    private func registerEndpoint(open: () -> CPointer<Unit>, pathname!: Bool = false): (Int64, NetworkEndpoint) {
         synchronized(gate) {
             if (stopping) { throw IOException(IOErrorKind.Closed, 0) }
             if (endpoints.size >= capacity - preparing) {
                 throw IOException(IOErrorKind.Busy, 0,
                     causes: [IOException(IOErrorKind.Busy, "Network endpoint capacity is exhausted")])
+            }
+            if (pathname) {
+                observeUnixOpenLocked()
+                if (openingUnix.isSome()) { throw IOException(IOErrorKind.Busy, 0) }
             }
             let id = allocateEndpointId()
             if (id < 0) {
@@ -650,31 +528,20 @@ public class LinuxNetworkEngine <: TcpDialer {
             let ids = endpointIds.getOrThrow()
             let slot = ids.size
             if (ObserveNetworkFences) { checkNetworkStorageForQualification("endpoint") }
+            let endpoint = NetworkEndpoint(slot)
             ids.add(id)
-            var created: ?CPointer<Unit> = None
             var registered = false
             try {
-                let handle = if (listening) {
-                    createNetworkListener(native, address, backlog)
-                } else {
-                    createNetworkDatagram(native, address)
-                }
-                created = Some(handle)
-                let bound = readNetworkAddress(handle, NetAddressSelector.Local)
-                if (bound.isNone()) { throw IllegalStateException("Endpoint has no local address") }
-                endpoints[id] = NetworkEndpoint(slot, handle)
+                endpoints[id] = endpoint
+                // Until the factory returns, no native handle exists in this record.
+                endpoint.handle = open()
+                endpoint.live = 1
+                if (pathname) { openingUnix = Some(endpoint) }
                 registered = true
-                (id, bound.getOrThrow())
+                (id, endpoint)
             } finally {
                 if (!registered) {
-                    if (let Some(handle) <- created) {
-                        /* No request ever referenced this handle, so the close
-                         * really clears the descriptor here; the free is proven
-                         * rather than swallowed, and the count is returned even
-                         * when it was not. */
-                        requestEndpointClose(handle)
-                        if (!freeClosedEndpoint(handle)) { recordHardFault(-5) }
-                    }
+                    endpoints.remove(id)
                     ids.remove(at: slot)
                     gate.notifyAll()
                 }
@@ -682,12 +549,46 @@ public class LinuxNetworkEngine <: TcpDialer {
         }
     }
 
+    private func createEndpoint(address: IPSocketAddress, mode: NetworkBindMode): (Int64, IPSocketAddress) {
+        let (id, endpoint) = registerEndpoint({ =>
+            match (mode) {
+                case NetworkBindMode.Listen(backlog, configuration) =>
+                    createNetworkListener(native, address, backlog, configuration)
+                case NetworkBindMode.Datagram => createNetworkDatagram(native, address)
+                case NetworkBindMode.Udp(settings) => createNetworkDatagram(native, address, udp: Some(settings))
+            }
+        })
+        var ready = false
+        try {
+            let bound = readNetworkAddress(endpoint.handle, NetAddressSelector.Local)
+            if (bound.isNone()) { throw IllegalStateException("Endpoint has no local address") }
+            ready = true
+            (id, bound.getOrThrow())
+        } finally {
+            unpinEndpoint(id)
+            if (!ready) { discardEndpoint(id) }
+        }
+    }
+
+    // Only the registry gate may change the pending pointer. A completed worker
+    // may emit the hint before registerEndpoint releases the gate.
+    private func observeUnixOpenLocked(): Unit {
+        if (let Some(endpoint) <- openingUnix && !networkUnixEndpointIsOpening(endpoint.handle)) {
+            openingUnix = None
+            gate.notifyAll()
+        }
+    }
+
     /* The live handle for one endpoint identity, pinned for a request. */
-    private func pinEndpoint(id: Int64): CPointer<Unit> {
+    private func pinEndpoint(id: Int64, listenerOption!: Bool = false): CPointer<Unit> {
         synchronized(gate) {
             match (endpoints.get(id)) {
                 case Some(endpoint) =>
                     if (endpoint.closeRequested || stopping) { throw IOException(IOErrorKind.Closed, 0) }
+                    if (endpoint.listenerQuery || (listenerOption && endpoint.live != 0)) {
+                        throw IOException(IOErrorKind.Busy, 0)
+                    }
+                    endpoint.listenerQuery = listenerOption
                     endpoint.live++
                     endpoint.handle
                 case None => throw IOException(IOErrorKind.Closed, 0,
@@ -696,11 +597,35 @@ public class LinuxNetworkEngine <: TcpDialer {
         }
     }
 
-    private func unpinEndpoint(id: Int64): Unit {
+    private func unpinEndpoint(id: Int64, listenerOption!: Bool = false): Unit {
         synchronized(gate) {
-            if (let Some(endpoint) <- endpoints.get(id)) { endpoint.live-- }
+            if (let Some(endpoint) <- endpoints.get(id)) {
+                endpoint.live--
+                if (listenerOption) { endpoint.listenerQuery = false }
+            }
             gate.notifyAll()
         }
+    }
+
+    func queryTcpListenerOption(id: Int64, name: TcpListenerOptionName, options: IOOptions): Int64 {
+        options.checkActive(clock)
+        let scope = requireAcquisitionScope()
+        let observation = NetworkObservation(false)
+        let sources = NetworkStopSources()
+        try {
+            sources.installScope(scope, options, observation)
+            sources.install(options.token, options.deadline, clock, { code => observation.latchStop(code) })
+            let result = observation.submit({ =>
+                let endpoint = pinEndpoint(id, listenerOption: true)
+                try { readTcpListenerOption(endpoint, name) }
+                finally { unpinEndpoint(id, listenerOption: true) }
+            }, observation.sampleActive(options, clock))
+            if (let Some(value) <- result) {
+                sources.release()
+                return value
+            }
+            throw IOException(IOErrorKind.fromStatusCode(observation.latchedKind()), 0)
+        } finally { sources.release(preserve: true) }
     }
 
     /* ---- acquisition machinery ---- */
@@ -709,132 +634,31 @@ public class LinuxNetworkEngine <: TcpDialer {
      * Stages one request, installs its stop sources, and returns the grant that
      * owns them. Every failure before the grant exists frees the reservation.
      */
-    private func acquire(opcode: Int32, endpointId: Int64, size: Int64,
-        peer: ?IPSocketAddress, source: ?ByteView, destination: ?Array<Byte>,
-        options: IOOptions): NetworkGrant {
-        if (let Some(at) <- options.deadline) {
-            if (!refEq(at.domain, clock.now().domain)) {
-                throw IllegalArgumentException("Network deadline belongs to another clock domain")
-            }
-        }
-        let scope = match (TaskScope.current()) {
+    private static func requireAcquisitionScope(): TaskScope {
+        match (TaskScope.current()) {
             case Some(active) => active
             case None => throw IllegalStateException("Network acquisition needs a registered task scope")
         }
-        /* A stop that already won performs no system call at all. */
-        if (options.token.isCancellationRequested) { throw IOException(IOErrorKind.Cancelled, 0) }
-        if (let Some(at) <- options.deadline) {
-            if (clock.now() - at >= Duration.Zero) { throw IOException(IOErrorKind.TimedOut, 0) }
-        }
-        let observation = NetworkObservation(opcode == NetOp.Connect || opcode == NetOp.Accept)
-        let grant = NetworkGrant(opcode, endpointId, destination, observation)
-        /* An endpoint request holds its pin before staging, so the handle cannot
-         * be freed while the native request references it. */
-        let endpointHandle: ?CPointer<Unit> = if (endpointId == 0) {
-            None<CPointer<Unit>>
-        } else {
-            Some(pinEndpoint(endpointId))
-        }
+    }
+
+    private func acquire(opcode: Int32, endpointId: Int64, size: Int64, options: IOOptions,
+        destination!: ?Array<Byte> = None, stage!: ?(CPointer<Unit>) -> Unit = None): NetworkGrant {
+        options.checkClock(clock)
+        let scope = requireAcquisitionScope()
+        options.checkActive(clock)
+        let observation = NetworkObservation(NetOp.needsDescriptor(opcode), engineFence: Some(engineFence))
+        let grant = NetworkGrant(opcode, endpointId, destination, observation, options)
+        let endpointHandle = admitNetworkScope(grant, scope, options)
         var staged: ?CPointer<Unit> = None
         try {
             if (ObserveNetworkFences) { checkNetworkStorageForQualification("stage") }
-            let request = synchronized(gate) {
-                if (stopping) {
-                    throw IOException(IOErrorKind.Closed, 0,
-                        causes: [IOException(IOErrorKind.Closed, "Network engine is stopping")])
-                }
-                // Ack returns a native slot, not the managed grant. A caller
-                // still unregistering its wake or adopting its fd owns its credit.
-                if (size > payloadLimit) {
-                    throw IOException(IOErrorKind.LimitExceeded, "Datagram exceeds the network payload budget")
-                }
-                if (endpoints.size >= capacity - preparing) {
-                    throw IOException(IOErrorKind.Busy, "Network acquisition capacity is exhausted")
-                }
-                let reserved = prepareNetworkRequest(native, opcode, endpointHandle, size)
-                preparing++
-                reserved
-            }
+            let request = reserveNetworkRequest(opcode, endpointHandle, size)
             staged = Some(request)
             observation.attach(request)
-            if (let Some(address) <- peer) { setNetworkRequestPeer(request, address) }
-            if (opcode == NetOp.SendTo) {
-                match (source) {
-                    /* Written once, straight into the reservation this request
-                     * already holds; no intermediate managed copy. */
-                    case Some(bytes) => writeNetworkPayload(request, bytes, size)
-                    case None => throw IllegalStateException("A datagram send needs its bytes")
-                }
-            }
-            /* The registration and the caller's sources belong to the grant, so
-             * they outlive this call and are released by its single owner. */
-            let retirement: RetirementRegistration = scope.registerRetirement({ =>
-                observation.latchStop(IOErrorKind.Closed.statusCode)
-            })
-            grant.install(retirement)
-            grant.installSources(options.token, options.deadline, clock,
-                { code => observation.latchStop(code) })
-            /*
-             * Qualification window: the request is pinned, prepared, charged and
-             * its stop sources (including the caller's absolute deadline on the
-             * public clock) are installed, but nothing was submitted. A fence
-             * that wins here must still be observed by this staged request.
-             */
-            if (ObserveNetworkFences) { holdStagedShutdown() }
-            synchronized(gate) {
-                if (stopping) {
-                    throw IOException(IOErrorKind.Closed, 0,
-                        causes: [IOException(IOErrorKind.Closed, "Network engine is stopping")])
-                }
-            }
-            /*
-             * Submission is serialized with the stop latch inside the
-             * observation, so an early stop never reaches a system call. The
-             * deadline check runs under that monitor — never under the engine
-             * gate — so an already-expired instant latches TimedOut before any
-             * syscall without re-entering this monitor from inside the action.
-             *
-             * The association is published inside the action, before the native
-             * call, because a submission that is not yet registered can be
-             * decided by the reactor immediately: the dispatcher would then take
-             * a record whose grant is missing, report a protocol fault and later
-             * read a freed handle. Inserting first is safe because at that
-             * moment there is neither a native fact nor any public callback for
-             * this request; a refused submission is withdrawn under the same
-             * lock, so nothing that was never submitted ever appears in `jobs`.
-             * Nothing that can fail is allocated after the native call returns,
-             * and `submitted` is latched before the gate is released, so a
-             * decided record can never be withdrawn by this caller.
-             */
-            let ran = observation.submit({ =>
-                synchronized(gate) {
-                    jobs[netHandleIdentity(request)] = grant
-                    let status = unsafe { ol_net_submit(native, request) }
-                    if (status < 0) {
-                        jobs.remove(netHandleIdentity(request))
-                        /*
-                         * Qualification only: this snapshot is taken under the
-                         * gate, after the refusal withdrew its own association
-                         * and before anything else can remove it, so it states
-                         * whether this exact request is still registered. The
-                         * later `withdraw` removal is not what answers here.
-                         */
-                        if (ObserveNetworkFences) {
-                            noteNetworkRefusalRollback(
-                                jobs.get(netHandleIdentity(request)).isSome(), jobs.size)
-                        }
-                        checkNetCall(status, "Network request submission was refused")
-                    }
-                    grant.submitted = true
-                    gate.notifyAll()
-                }
-            }, expired: { =>
-                match (options.deadline) {
-                    case Some(at) => clock.now() - at >= Duration.Zero
-                    case None => false
-                }
-            })
-            if (!ran) { throw IOException(IOErrorKind.fromStatusCode(observation.latchedKind()), 0) }
+            if (let Some(prepareData) <- stage) { prepareData(request) }
+            let halted = prepareNetworkSubmission(grant, options)
+            let ran = observation.submit({ => submitNetworkRequest(grant, request) }, halted)
+            if (ran.isNone()) { throw observation.stoppedFailure(observation.latchedKind()) }
             if (ObserveNetworkFences) { noteNetworkRequestSubmitted() }
             /*
              * Qualification window: the submission really reached the reactor
@@ -850,6 +674,74 @@ public class LinuxNetworkEngine <: TcpDialer {
         } catch (failure: Error) {
             if (!grant.submitted) { withdrawQuietly(grant, staged) }
             throw failure
+        }
+    }
+
+    private func prepareNetworkSubmission(grant: NetworkGrant, options: IOOptions): ?IOException {
+        let tracksClock = options.deadline.isSome()
+        if (tracksClock) { synchronized(gate) { clockCalls.enter(grant, NetworkClockPhase.Staging) } }
+        try {
+            grant.installSources(clock)
+            // Qualification parks an already pinned, prepared and charged request before submission.
+            if (ObserveNetworkFences) { holdStagedShutdown() }
+            if (stopping) { return None }
+            grant.observation.sampleActive(options, clock)
+        } finally {
+            if (tracksClock) { synchronized(gate) { clockCalls.leave(grant) } }
+        }
+    }
+
+    private func admitNetworkScope(grant: NetworkGrant, scope: TaskScope, options: IOOptions): ?CPointer<Unit> {
+        // A scope must accept ownership before we can touch an endpoint or reserve native storage.
+        var admitted = false
+        try {
+            grant.installScope(scope, options)
+            let stopped = grant.observation.latchedKind()
+            if (stopped != 0) { throw IOException(IOErrorKind.fromStatusCode(stopped), 0) }
+            options.checkActive(clock)
+            let endpoint = if (grant.endpointId == 0) { None<CPointer<Unit>> } else { Some(pinEndpoint(grant.endpointId)) }
+            admitted = true
+            endpoint
+        } finally { if (!admitted) { grant.release(preserve: true) } }
+    }
+
+    private func reserveNetworkRequest(opcode: Int32, endpoint: ?CPointer<Unit>, size: Int64): CPointer<Unit> {
+        synchronized(gate) {
+            if (stopping) {
+                throw IOException(IOErrorKind.Closed, 0,
+                    causes: [IOException(IOErrorKind.Closed, "Network engine is stopping")])
+            }
+            if (size > payloadLimit) {
+                throw IOException(IOErrorKind.LimitExceeded, "Datagram exceeds the network payload budget")
+            }
+            // The managed grant still owns credit after the native record is acknowledged.
+            if (endpoints.size >= capacity - preparing) {
+                throw IOException(IOErrorKind.Busy, "Network acquisition capacity is exhausted")
+            }
+            let request = prepareNetworkRequest(native, NetOp.nativeOpcode(opcode), endpoint, size)
+            preparing++
+            request
+        }
+    }
+
+    private func submitNetworkRequest(grant: NetworkGrant, request: CPointer<Unit>): Unit {
+        // A reactor decision can arrive immediately. Install the association
+        // before submitting, and remove it under the same lock on refusal.
+        synchronized(gate) {
+            if (stopping) {
+                throw IOException(IOErrorKind.Closed, 0,
+                    causes: [IOException(IOErrorKind.Closed, "Network engine is stopping")])
+            }
+            let key = netHandleIdentity(request)
+            jobs[key] = grant
+            let status = unsafe { ol_net_submit(native, request) }
+            if (status < 0) {
+                jobs.remove(key)
+                if (ObserveNetworkFences) { noteNetworkRefusalRollback(jobs.get(key).isSome(), jobs.size) }
+                checkNetCall(status, "Network request submission was refused")
+            }
+            grant.submitted = true
+            gate.notifyAll()
         }
     }
 
@@ -910,6 +802,8 @@ public class LinuxNetworkEngine <: TcpDialer {
         preserve!: Bool = false): Unit {
         if (!grant.claimRetirement()) { return }
         if (grant.endpointId != 0) { unpinEndpoint(grant.endpointId) }
+        let tracksCleanup = charged && grant.hasClockWake()
+        if (tracksCleanup) { synchronized(gate) { clockCalls.enter(grant, NetworkClockPhase.Retiring) } }
         try {
             grant.release()
         } catch (error: Exception) {
@@ -918,7 +812,11 @@ public class LinuxNetworkEngine <: TcpDialer {
             if (!preserve) { throw error }
         } finally {
             if (charged) {
-                synchronized(gate) { preparing--; gate.notifyAll() }
+                synchronized(gate) {
+                    if (tracksCleanup) { clockCalls.leave(grant) }
+                    preparing--
+                    gate.notifyAll()
+                }
             }
         }
     }
@@ -939,7 +837,8 @@ public class LinuxNetworkEngine <: TcpDialer {
      *
      * A failure on any step releases exactly one owner and keeps precedence.
      */
-    private func prepareConnection(grant: NetworkGrant): PreparedConnection {
+    private func prepareConnection<T>(grant: NetworkGrant,
+        addresses: (NetworkOutcome) -> (T, T)): PreparedConnection<T> {
         let opcode = grant.opcode
         let outcome = grant.observation.awaitDecided()
         var raw = outcome.fd
@@ -954,36 +853,31 @@ public class LinuxNetworkEngine <: TcpDialer {
              * call is its only owner. A stop latched while parked here must be
              * seen by the arbitration below, which closes the raw descriptor.
              */
-            if (ObserveHandOffStages) { handOffPark(opcode, NetHandOffStage.BeforeAdopt) }
+            if (ObserveHandOffStages && !NetOp.isUnixStream(opcode)) { handOffPark(opcode, NetHandOffStage.BeforeAdopt) }
             let latched = grant.observation.deliveryStop()
             if (latched != 0) {
                 /* Nothing adopted yet: this code is the descriptor's only owner. */
-                let stop = IOException(IOErrorKind.fromStatusCode(latched), 0)
+                let stop = grant.observation.stoppedFailure(latched)
                 abandonHandOff(raw, None, preserve: true)
                 raw = -1
                 throw stop
             }
-            let local = match (outcome.local) {
-                case Some(value) => value
-                case None => throw IOException(IOErrorKind.Other, 0,
-                    causes: [IllegalStateException("Decided acquisition recorded no local address")])
-            }
-            let remote = match (outcome.peer) {
-                case Some(value) => value
-                case None => throw IOException(IOErrorKind.Other, 0,
-                    causes: [IllegalStateException("Decided connection recorded no peer address")])
-            }
-            adopted = Some(adoptConnection(raw))
+            let (local, remote) = addresses(outcome)
+            adopted = Some(adoptConnection(raw, internet: !NetOp.isUnixStream(opcode)))
             raw = -1
             /*
              * Qualification only: the stream lane now owns the descriptor and
              * the publication intent is not sealed. A stop latched in this
              * window must abort the binding, never the raw descriptor.
              */
-            if (ObserveHandOffStages) { handOffPark(opcode, NetHandOffStage.AdoptedBeforeCommit) }
-            let late = grant.observation.commitDelivery()
+            if (ObserveHandOffStages && !NetOp.isUnixStream(opcode)) {
+                handOffPark(opcode, NetHandOffStage.AdoptedBeforeCommit)
+            }
+            let late = if (NetOp.isAccept(opcode)) {
+                grant.observation.commitDelivery(through: Some({ seal => commitEndpointDelivery(grant.endpointId, seal) }))
+            } else { grant.observation.commitDelivery() }
             if (late != 0) {
-                let stop = IOException(IOErrorKind.fromStatusCode(late), 0)
+                let stop = grant.observation.stoppedFailure(late)
                 abandonHandOff(-1, adopted, preserve: true)
                 adopted = None
                 throw stop
@@ -993,14 +887,23 @@ public class LinuxNetworkEngine <: TcpDialer {
              * from here on is not a hand-off loser, so the connection must still
              * be returned and stay duplex.
              */
-            if (ObserveHandOffStages) { handOffPark(opcode, NetHandOffStage.Committed) }
-            PreparedConnection(local, remote, adopted.getOrThrow())
+            if (ObserveHandOffStages && !NetOp.isUnixStream(opcode)) { handOffPark(opcode, NetHandOffStage.Committed) }
+            PreparedConnection<T>(local, remote, adopted.getOrThrow())
         } catch (failure: Exception) {
             abandonHandOff(raw, adopted, preserve: true)
             throw failure
         } catch (failure: Error) {
             abandonHandOff(raw, adopted, preserve: true)
             throw failure
+        }
+    }
+
+    // The close and publication decisions use the same registry gate.
+    // Pathname listener publication takes place after its opening pin is returned.
+    private func commitEndpointDelivery(endpointId: Int64, seal: () -> Int32): Int32 {
+        synchronized(gate) {
+            if (!stopping && let Some(endpoint) <- endpoints.get(endpointId) && !endpoint.closeRequested) { return seal() }
+            IOErrorKind.Closed.statusCode
         }
     }
 
@@ -1033,10 +936,10 @@ public class LinuxNetworkEngine <: TcpDialer {
         }
     }
 
-    /* Adopts a transferred descriptor into the caller's stream engine. */
-    private func adoptConnection(fd: Int32): StreamViews {
-        streams.adopt(fd, CapabilitySet(CapabilitySet.StreamDuplexOperations,
-            DataPayload, DataReservation))
+    /* The transferred native descriptor still belongs to this call until bind commits. */
+    private func adoptConnection(fd: Int32, internet!: Bool): StreamViews {
+        let capabilities = CapabilitySet(CapabilitySet.StreamDuplexOperations, DataPayload, DataReservation)
+        adoptDataStream(fd, capabilities, internet)
     }
 
     /*
@@ -1064,7 +967,7 @@ public class LinuxNetworkEngine <: TcpDialer {
      * managed monitor, never inferred from a wake.
      */
     private func retirementReachedLocked(): Bool {
-        stopping && jobs.size == 0 && preparing == 0
+        stopping && jobs.size == 0 && preparing == 0 && openingUnix.isNone()
     }
 
     private func dispatchLoop(): Unit {
@@ -1079,7 +982,9 @@ public class LinuxNetworkEngine <: TcpDialer {
                 if (drained == DrainBatch) { break }
             }
             let (retired, managedOnly, broken) = synchronized(gate) {
-                (retirementReachedLocked(), stopping && jobs.size == 0 && preparing > 0, hintBroken)
+                observeUnixOpenLocked()
+                (retirementReachedLocked(),
+                    stopping && jobs.size == 0 && preparing > 0 && openingUnix.isNone(), hintBroken)
             }
             if (retired) { return }
             if (drained == DrainBatch) { continue }
@@ -1173,7 +1078,7 @@ public class LinuxNetworkEngine <: TcpDialer {
             } else {
                 return
             }
-            stopping = true
+            engineFence.store(true)
             unsafe { ol_net_stop(native) }
             gate.notifyAll()
         }
@@ -1225,43 +1130,29 @@ public class LinuxNetworkEngine <: TcpDialer {
                 let count = unsafe { ol_net_result_count(record) }
                 let value = unsafe { ol_net_result_value(record) }
                 let nativeStatus = unsafe { ol_net_result_native(record) }
-                if (ObserveHandOffStages && found.needsDescriptor()) {
+                if (found.opcode == NetOp.UnixPeer && value == NetResult.UnixPeerChanged) { observation.notePeerChange() }
+                if (ObserveHandOffStages && found.needsDescriptor() && !NetOp.isUnixStream(found.opcode)) {
                     handOffPark(found.opcode, NetHandOffStage.SealedBeforeDetach)
                 }
                 var failure: ?IOException = None
-                let planned = try {
-                    var local: ?IPSocketAddress = None
-                    var peer: ?IPSocketAddress = None
-                    try {
-                        if (status == NetResult.NotDecided || count < 0) {
-                            throw IllegalStateException("Invalid decided network status or count")
-                        }
-                        if (found.needsDescriptor()) {
-                            local = readNetworkAddress(record, NetAddressSelector.Local)
-                            peer = readNetworkAddress(record, NetAddressSelector.Peer)
-                        } else if (found.opcode == NetOp.ReceiveFrom) {
-                            if (count > 0) {
-                                match (found.destination) {
-                                    case Some(buffer) => readNetworkPayload(record, buffer, count)
-                                    case None => throw IllegalStateException("Datagram receive has no buffer")
-                                }
-                            }
-                            peer = readNetworkAddress(record, NetAddressSelector.Peer)
-                        }
-                    } catch (cause: Exception) {
-                        failure = Some(IOException(IOErrorKind.Faulted, count, nativeStatus: 0, causes: [cause]))
+                let fdOutcome = try {
+                    let planned = try { readNetworkOutcome(found, record, status, count, value) } catch (cause: Exception) {
+                        failure = Some(IOException(IOErrorKind.Faulted, count, nativeStatus: nativeStatus, causes: [cause]))
+                        None<NetworkOutcome>
                     }
                     if (ObserveNetworkFences) { checkNetworkStorageForQualification("settle") }
-                    if (failure.isNone() && status != 0) { failure = Some(netResultFailure(status, nativeStatus, count)) }
-                    let outcome = NetworkOutcome(count, value, -1, local, peer)
+                    if (failure.isNone() && status != 0) {
+                        let terminal = decidedNetworkFailure(found.opcode, record, status, nativeStatus, count)
+                        failure = Some(observation.projectDecidedFailure(found.options, status, terminal))
+                    }
                     if (failure.isNone() && found.needsDescriptor()) {
                         let fd = unsafe { ol_net_take_fd(record) }
                         if (fd < 0) {
                             failure = Some(IOException(IOErrorKind.Other, 0,
                                 causes: [IllegalStateException("Decided acquisition transferred no descriptor")]))
-                        } else { outcome.fd = fd }
+                        } else { planned.getOrThrow().fd = fd }
                     }
-                    outcome
+                    planned
                 } catch (error: Error) {
                     // No fallible preparation follows a successful descriptor take.
                     retireRecord(observation, record)
@@ -1270,13 +1161,13 @@ public class LinuxNetworkEngine <: TcpDialer {
                     return
                 }
                 retireRecord(observation, record)
-                if (ObserveHandOffStages && found.needsDescriptor()) {
+                if (ObserveHandOffStages && found.needsDescriptor() && !NetOp.isUnixStream(found.opcode)) {
                     handOffPark(found.opcode, NetHandOffStage.DetachedBeforeDecision)
                 }
                 if (let Some(error) <- failure) {
                     observation.fail(error)
                 } else {
-                    observation.succeed(planned)
+                    observation.succeed(fdOutcome.getOrThrow())
                 }
         }
     }
@@ -1296,26 +1187,17 @@ public class LinuxNetworkEngine <: TcpDialer {
     /* ---- endpoint helpers shared with the listener and datagram types ---- */
 
     func acceptFrom(endpointId: Int64, options: IOOptions): TcpConnection {
-        let grant = acquire(NetOp.Accept, endpointId, 0, None, None, None, options)
+        let grant = acquire(NetOp.Accept, endpointId, 0, options)
         /*
          * The local and peer addresses come from the accepted record itself,
-         * not from the listener handle: a concurrent close may already have
-         * removed that handle, and a decided success must not be turned into a
-         * failure by a lookup that no longer has to succeed. The endpoint pin
-         * keeps the listener alive until this transfer is finished, so
-         * accepting and closing stay ordered.
+         * not from the listener handle. Only the endpoint's admission fence
+         * also participates in the managed publication decision.
          */
-        var prepared: Option<PreparedConnection> = Option<PreparedConnection>.None
-        try {
-            prepared = Some(prepareConnection(grant))
-        } catch (failure: Exception) {
-            finishQuietly(grant)
-            throw failure
-        } catch (failure: Error) {
-            finishQuietly(grant)
-            throw failure
-        }
-        publishConnection(grant, prepared.getOrThrow())
+        finishIpConnection(grant)
+    }
+
+    func acceptUnixFrom(endpointId: Int64, options: IOOptions): UnixConnection {
+        finishUnixConnection(acquire(NetOp.UnixAccept, endpointId, 0, options))
     }
 
     /*
@@ -1331,11 +1213,28 @@ public class LinuxNetworkEngine <: TcpDialer {
         }
     }
 
-    func sendDatagram(endpointId: Int64, peer: IPSocketAddress, source: ByteView,
-        options: IOOptions): Unit {
-        let grant = acquire(NetOp.SendTo, endpointId, source.size, Some(peer), Some(source), None, options)
-        /* The native decision is unchanged; only cleanup precedence is: an
-         * earlier send failure is never replaced by a stop-source fault. */
+    func sendDatagram(endpointId: Int64, peer: ?IPSocketAddress, source: ByteView, options: IOOptions): Unit {
+        let op = if (peer.isSome()) { NetOp.SendTo } else { NetOp.Send }
+        sendOneDatagram(op, endpointId, source, options, { request =>
+            if (let Some(destination) <- peer) { setNetworkRequestPeer(request, destination) }
+        })
+    }
+
+    func sendUnixDatagram(endpointId: Int64, peer: ?(UnixEndpoint, Int32), source: ByteView, options: IOOptions): Int64 {
+        let op = if (peer.isSome()) { NetOp.UnixSendTo } else { NetOp.UnixSend }
+        sendOneDatagram(op, endpointId, source, options, { request =>
+            if (let Some((destination, kind)) <- peer) { setNetworkUnixPeer(request, kind, destination.name) }
+        })
+        source.size
+    }
+
+    private func sendOneDatagram(op: Int32, endpointId: Int64, source: ByteView, options: IOOptions,
+        stageAddress: (CPointer<Unit>) -> Unit): Unit {
+        let grant = acquire(op, endpointId, source.size, options, stage: Some({ request =>
+            stageAddress(request)
+            writeNetworkPayload(request, source, source.size)
+        }))
+        // An earlier send failure is never replaced by a stop-source cleanup fault.
         try {
             let outcome = grant.observation.awaitDecided()
             /* One datagram is never split: a short send is a transport result. */
@@ -1356,18 +1255,38 @@ public class LinuxNetworkEngine <: TcpDialer {
 
     func receiveDatagram(endpointId: Int64, destination: Array<Byte>,
         options: IOOptions): Datagram {
-        let grant = acquire(NetOp.ReceiveFrom, endpointId, destination.size, None, None,
-            Some(destination), options)
-        /* Same precedence rule as the send path; the receive result itself is
-         * still decided only by the native record. */
+        let grant = acquire(NetOp.ReceiveFrom, endpointId, destination.size, options, destination: Some(destination))
+        consumeDecided(grant, { outcome =>
+            Datagram(requireConnectionAddress(outcome.peer, "datagram source"), outcome.count, outcome.value)
+        })
+    }
+
+    func receiveUnixDatagram(endpointId: Int64, destination: Array<Byte>, options: IOOptions): UnixDatagram {
+        let grant = acquire(NetOp.UnixReceiveFrom, endpointId, destination.size, options, destination: Some(destination))
+        consumeDecided(grant, { outcome => UnixDatagram(outcome.unixPeerAddress(), outcome.count, outcome.value) })
+    }
+
+    func connectUnixDatagram(endpoint: DatagramEndpoint<UnixEndpoint>, peer: UnixEndpoint, kind: Int32,
+        options: IOOptions): Unit {
+        let grant = acquire(NetOp.UnixPeer, endpoint.id, 0, options,
+            stage: Some({ request => setNetworkUnixPeer(request, kind, peer.name) }))
+        var published = false
         try {
-            let outcome = grant.observation.awaitDecided()
-            let source = match (outcome.peer) {
-                case Some(value) => value
-                case None => throw IOException(IOErrorKind.Other, 0,
-                    causes: [IllegalStateException("Received datagram has no source address")])
+            let observed = consumeDecided(grant, { outcome => outcome.unixPeerAddress() })
+            endpoint.publishPeer(Some(observed))
+            published = true
+        } finally {
+            if (!published && grant.observation.peerChanged()) {
+                try { endpoint.close() }
+                catch (_: Exception) { recordHardFault(-5) }
+                catch (_: Error) { recordHardFault(-5) }
             }
-            let result = Datagram(source, outcome.count, outcome.value)
+        }
+    }
+
+    private func consumeDecided<T>(grant: NetworkGrant, consume: (NetworkOutcome) -> T): T {
+        try {
+            let result = consume(grant.observation.awaitDecided())
             finishGrant(grant)
             result
         } catch (failure: Exception) {
@@ -1386,8 +1305,10 @@ public class LinuxNetworkEngine <: TcpDialer {
      * reference, and a second closer joins this wait instead of returning on
      * a partially finished close.
      */
-    func closeEndpoint(id: Int64): Unit {
+    func closeEndpoint(id: Int64, sealFacade!: ?() -> Unit = None): Unit {
         synchronized(gate) {
+            clockCalls.rejectSelfWait(Some(id))
+            if (let Some(seal) <- sealFacade) { seal() }
             var firstPass = ObserveNetworkFences
             while (let Some(endpoint) <- endpoints.get(id)) {
                 let joining = endpoint.closeRequested
@@ -1402,6 +1323,8 @@ public class LinuxNetworkEngine <: TcpDialer {
                     gate.wait()
                     continue
                 }
+                // The dispatcher may still hold the pending endpoint pointer.
+                observeUnixOpenLocked()
                 /* All pins are gone. A descriptor still open here was deferred
                  * for a request that has since retired, so drive the close. */
                 if (!endpointClosed(endpoint.handle)) {
@@ -1441,11 +1364,12 @@ public class LinuxNetworkEngine <: TcpDialer {
      */
     public func shutdown(): Unit {
         let run = synchronized(gate) {
+            clockCalls.rejectSelfWait(None)
             if (shutdownStarted) {
                 false
             } else {
                 shutdownStarted = true
-                stopping = true
+                engineFence.store(true)
                 gate.notifyAll()
                 true
             }
@@ -1577,6 +1501,15 @@ public class LinuxTcpListener <: TcpListener {
         engine.acceptFrom(id, options)
     }
 
+    /** Returns an effective kernel value (boolean 0/1 or buffer bytes).
+     * A query and an accept on this listener exclude one another. */
+    public func getOption(name: TcpListenerOptionName, options!: IOOptions = IOOptions()): Int64 {
+        if (let TcpListenerOptionName.Ipv6Only <- name && !local.isIPv6()) {
+            throw NetworkIOException(NetworkPhase.ServerAccept, NetworkErrorCode.UnsupportedFamily, IOErrorKind.Other, 0)
+        }
+        engine.queryTcpListenerOption(id, name, options)
+    }
+
     /*
      * Closes the endpoint and returns once its descriptor and native handle are
      * really gone. A repeated call joins the same retirement instead of
@@ -1584,8 +1517,7 @@ public class LinuxTcpListener <: TcpListener {
      * flag only stops new acquisitions.
      */
     public func close(): Unit {
-        synchronized(gate) { closed = true }
-        engine.closeEndpoint(id)
+        engine.closeEndpoint(id, sealFacade: Some({ => synchronized(gate) { closed = true } }))
     }
 }
 
@@ -1611,7 +1543,7 @@ public class LinuxDatagramSocket <: DatagramSocket {
         synchronized(gate) {
             if (closed) { throw IOException(IOErrorKind.Closed, 0) }
         }
-        engine.sendDatagram(id, peer, source, options)
+        engine.sendDatagram(id, Some(peer), source, options)
     }
 
     /*
@@ -1627,7 +1559,6 @@ public class LinuxDatagramSocket <: DatagramSocket {
     }
 
     public func close(): Unit {
-        synchronized(gate) { closed = true }
-        engine.closeEndpoint(id)
+        engine.closeEndpoint(id, sealFacade: Some({ => synchronized(gate) { closed = true } }))
     }
 }

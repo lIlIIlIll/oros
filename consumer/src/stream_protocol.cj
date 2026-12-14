@@ -154,11 +154,12 @@ private func expectWriteCauses(run: () -> Unit, transferred: Int64, finalErrno: 
     try { run() } catch (e: IOException) {
         let expected = if (finalErrno == 0) { [9i32] } else { [9i32, finalErrno] }
         require(e.kind == IOErrorKind.Cancelled && e.transferred == transferred && e.nativeStatus == 0 &&
-            e.causes.size == expected.size, "Stream did not retain the stopped write's exact first cause")
+            e.failureReason.isNone() && e.causes.size == expected.size,
+            "Stream did not retain the stopped write's exact first cause")
         for (i in 0..expected.size) {
             let child = (e.causes[i] as IOException).getOrThrow()
-            require(child.kind == IOErrorKind.Other && child.nativeStatus == expected[i] && child.transferred == 0,
-                "Stream late cause changed status, amount or order")
+            require(child.kind == IOErrorKind.Other && child.nativeStatus == expected[i] && child.transferred == 0 &&
+                child.failureReason.isNone(), "Stream late cause changed status, amount or order")
         }
         return
     }
@@ -289,9 +290,10 @@ func streamLateCauseRead(clock: Clock): Unit {
                 } catch (e: IOException) {
                     let causes = e.causes
                     require(e.kind == IOErrorKind.Cancelled && e.transferred == 2 && e.nativeStatus == 0 &&
-                        causes.size == 1, "Stopped read lost its winning cause or exact progress")
+                        e.failureReason.isNone() && causes.size == 1, "Stopped read lost its winning cause or exact progress")
                     let late = (causes[0] as IOException).getOrThrow()
-                    require(late.kind == IOErrorKind.Other && late.nativeStatus == 5 && late.transferred == 2,
+                    require(late.kind == IOErrorKind.Other && late.nativeStatus == 5 && late.transferred == 2 &&
+                        late.failureReason.isNone(),
                         "The original I/O error lost its confirmed prefix")
                 }
             }

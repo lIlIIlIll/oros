@@ -1,0 +1,2 @@
+[net] scope early=no-stage submitted=Cancelled(0) successor=echo-s
+PASS net-scope-admission

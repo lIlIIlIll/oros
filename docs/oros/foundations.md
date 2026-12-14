@@ -247,6 +247,10 @@ CancellationSource
     init()
     token -> CancellationToken
     cancel() -> Unit
+    preparePublication() -> CancellationPublication
+CancellationPublication
+    publish() -> Bool
+    deliver() -> Unit
 ```
 
 **功能** 创建令牌并发出取消请求。
@@ -256,8 +260,12 @@ CancellationSource
 
 **参数** 无。**返回** 构造得到新源；token 查询得到同一信号；cancel 返回 Unit。
 
-**失败与成本** 仅构造可能分配失败，按语言原有规则传播。可并发发请求；置位 O(1)，通知成本与登记使用者数有关。
+**失败与成本** 构造及 `preparePublication()` 可能分配失败，按语言原有规则传播；普通 `cancel()` 不分配发布凭据。可并发发请求；置位 O(1)，通知成本与登记使用者数有关。
 并发通知、登记和安全注销遵循上一节的协议，不重入执行用户续体。
+
+**分阶段发布。** 资源所有者可先 `preparePublication()` 预分配与原源绑定的凭据，不读取登记列表、不请求取消。`publish()` 仅用原令牌的仲裁锁：成功调用将信号置为已请求，并取得当时待通知的登记；不会执行回调或分配新列表。输给 `cancel()`、其他凭据或本凭据更早一次发布时返回 `false`。
+
+`publish()` 返回 `true` 的所有者必须确保此凭据的 `deliver()` 在释放回调所需的外层锁后执行；`cancel()` 不会补发已经由凭据取走的通知。未胜凭据调用 `deliver()` 抛 `IllegalStateException`；胜出凭据只认领一次交付，同凭据并发或重入的后续调用不等待。已取消后的新订阅仍同步运行；未进入的旧回调仍可注销。若某回调抛错，继续通知其他登记后原样抛出首个错误。发布、通知返回和资源实际退役是三个不同事实。
 
 **规范示例** 依次构造源、取得令牌并重复请求：
 

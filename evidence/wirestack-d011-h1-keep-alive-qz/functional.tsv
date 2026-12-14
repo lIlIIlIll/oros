@@ -1,0 +1,4 @@
+scenario	measured_requests	server_requests	status_sum
+h1-keep-alive	1	201	200
+h1-keep-alive	20	220	4000
+h1-keep-alive	2000	2200	400000

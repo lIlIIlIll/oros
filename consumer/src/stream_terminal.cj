@@ -151,11 +151,16 @@ func streamHalfCompete(clock: Clock): Unit {
             require(unsafe { ol_test_stream_read_barrier_arm_point(HalfBeforeClaim) } == 0,
                 "Could not hold half-close before permit")
             held = true
+            let submitted = Latch()
             let stopped = spawnScoped {
-                let op = asyncWriter.shutdownWrite(options: IOOptions(token: source.token))
+                let op = try { asyncWriter.shutdownWrite(options: IOOptions(token: source.token)) }
+                    finally { submitted.open() }
                 let why = if (withClose) { IOErrorKind.Closed } else { IOErrorKind.Cancelled }
                 expectIO(why, 0, { => op.await() })
             }
+            // Yield to the managed owner before a blocking native probe wait.
+            // A returned hot-start handle does not imply the worker claimed it.
+            submitted.wait()
             require(unsafe { ol_test_stream_read_barrier_wait(5000) } == 1,
                 "Half-close was not admitted and handed to the native worker")
             if (withClose) {

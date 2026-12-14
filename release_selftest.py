@@ -73,6 +73,7 @@ def build_fixture(base):
     root = base / 'checkout'
     write(root / 'core/cjpm.toml', MANIFEST)
     write(root / 'core/src/x.cj', 'x\n')
+    write(root / 'core/src/http/public_suffix_data.cj', '// generated MPL fixture\n')
     write(root / 'core/src/testing/t.cj', 'testing\n')
     write(root / 'core/src/io/completion_storage.cj', 'original storage\n')
     write(root / 'linux/cjpm.toml', MANIFEST)
@@ -207,8 +208,13 @@ def build_packaging(root, destination):
     delivery = destination / 'source/combined-delivery'
     for name in ('LICENSE', 'THIRD_PARTY_NOTICES.md'):
         shutil.copyfile(destination / 'inputs' / name, delivery / name)
+    write(delivery / 'third_party/rfc7541/LICENSE', (root / 'third_party/rfc7541/LICENSE').read_text())
     for name in inputs.JSON_LICENSES[:2]:
         write(delivery / name, (root / name).read_text())
+    for name in inputs.PSL_SOURCE:
+        target = delivery / 'mpl-source' / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(destination / 'inputs' / name, target)
     for example in inputs.COMBINED_EXAMPLES:
         consumer = delivery / example
         for name, path in inputs.selected_example_sources(destination, example).items():

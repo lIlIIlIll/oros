@@ -1,0 +1,2 @@
+[net] scope early=no-stage submitted=Cancelled(0) native=Busy(0,errno=0) successor=byte-s
+PASS net-scope-admission

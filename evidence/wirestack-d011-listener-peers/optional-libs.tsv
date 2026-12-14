@@ -1,0 +1,5 @@
+consumer	selected_crypto_libraries
+http	-
+h2	-
+websocket	libcrypto.so.4
+https	-

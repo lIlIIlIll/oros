@@ -887,6 +887,11 @@ main(args: Array<String>): Int64 {
         println("PASS ${scenario}")
         return 0
     }
+    if (scenario == "resolver-result-status") {
+        verifyResolverResultStatus()
+        println("PASS ${scenario}")
+        return 0
+    }
     if (scenario == "sync-buffered-reader") {
         syncBufferedReader()
         println("PASS ${scenario}")
@@ -950,6 +955,7 @@ main(args: Array<String>): Int64 {
     if (scenario.startsWith("net-")) {
         match (scenario) {
             case "net-loopback" => linuxNetworkLoopback()
+            case "net-udp-groups" => linuxUdpMulticast(args[1])
             case "net-public-clock" => linuxNetworkClockBudget()
             case "net-public-close" => linuxNetworkCloseContended()
             case "net-public-delivery" => linuxNetworkShutdownDelivery()
@@ -958,6 +964,7 @@ main(args: Array<String>): Int64 {
             case "net-settlement" => netSettlement()
             case "net-retiring-credit" => netRetiringCredit()
             case "net-cleanup" => netCleanup()
+            case "net-scope-admission" => linuxNetworkScopeAdmission()
             case "net-shutdown-fence" => linuxNetworkStagedShutdown()
             case "net-completion-fault" => linuxNetworkCompletionFault()
             case "net-decided-errno" => netDecidedErrno()

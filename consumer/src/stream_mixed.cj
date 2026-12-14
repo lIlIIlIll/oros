@@ -613,8 +613,50 @@ private func mixedStreamBindRollback(clock: Clock, endpoint: MixedEndpoint): Uni
     }
 }
 
+private func rootedFileTcp(rootPath: String, clock: Clock, endpoint: MixedEndpoint): Unit {
+    let combined = LinuxCombined(EngineLimits(16384, 1, 3), 64, 1100, clock: clock)
+    try {
+        let root = combined.openDirectory(rootPath)
+        let kernel = endpoint.checkKernelKind()
+        let tcp = endpoint.adopt(combined)
+        let payload = Array<Byte>(1, repeat: b'x')
+        let owner = spawnScoped { tcp.direct.reader.getOrThrow().read(payload, options: IOOptions()) }
+        try {
+            require(waitStreamLiveRead(endpoint.fd) == 1, "TCP must hold the combined host ordinary credit")
+            spawnScoped { expectIO(IOErrorKind.Busy, 0, { => root.openRead("a", 7); () }) }.await()
+        } finally {
+            require(endpoint.peerWrite([b't']) == 1, "Could not release real TCP read")
+            require(owner.await() == 1 && payload[0] == b't', "TCP lost its original credit or payload")
+        }
+
+        spawnScoped {
+            let nonfittingName = String.fromUtf8(Array<Byte>(1024, repeat: b'a'))
+            expectIO(IOErrorKind.LimitExceeded, 0, { => root.openRead(nonfittingName, 7); () })
+            let (download, length) = root.openRead("a", 7)
+            try {
+                root.close()
+                require(root.isClosed() && !tcp.direct.isClosed() && !download.isClosed(),
+                    "Root close retired a different binding")
+                let contents = Array<Byte>(8, repeat: b'x')
+                require(length == 7 && download.read(contents) == 7 && contents == "AAAAAAAx".toArray(),
+                    "Recovered file permit did not retain its exact payload")
+                expectIO(IOErrorKind.Closed, 0, { => root.openRead("a", 7); () })
+                require(endpoint.peerWrite([b's']) == 1 &&
+                    tcp.direct.reader.getOrThrow().read(payload, options: IOOptions()) == 1 && payload[0] == b's',
+                    "The live TCP binding did not survive root retirement")
+            } finally { download.close() }
+            tcp.direct.close()
+        }.await()
+        qualificationLogLine("[stream] rooted-mixed kernel=${kernel} root-refused=Busy(0) read=7 root-closed=1 tcp-survived=1")
+    } finally { combined.shutdown() }
+}
+
 func runMixedScenarios(scenario: String, filePath: String, clock: Clock): Bool {
     match (scenario) {
+        case "stream-rooted-file-tcp" =>
+            let endpoint = MixedEndpoint(true)
+            try { rootedFileTcp(filePath, clock, endpoint) } finally { endpoint.release() }
+            true
         case "stream-mixed-bytes" | "stream-mixed-credit" | "stream-mixed-bind" | "stream-mixed-slack" =>
             mixedResourceRounds(scenario, filePath, clock)
             true

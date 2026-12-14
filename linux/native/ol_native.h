@@ -53,7 +53,8 @@ enum {
     OL_OP_POSITION = 8,  /* query the shared logical cursor */
     OL_OP_LENGTH = 9,    /* query the current file length */
     OL_OP_FLUSH = 10,    /* completion barrier only, no durability guarantee */
-    OL_OP_CLOSE = 11     /* close the descriptor at most once */
+    OL_OP_CLOSE = 11,    /* close the descriptor at most once */
+    OL_OP_OPEN_BENEATH = 12 /* acquire a regular snapshot-length file beneath a leased root */
 };
 
 /* Negative request statuses produced by stop arbitration. */
@@ -70,6 +71,9 @@ enum {
 
 /* Seek arithmetic exceeded the cursor domain, distinct from every errno. */
 #define OL_STATUS_SEEK_RANGE (-5)
+#define OL_STATUS_ROOTED_EOF   (-6)
+#define OL_STATUS_ROOTED_LIMIT (-9)
+#define OL_STATUS_ROOTED_KIND  (-8)
 
 #ifdef OL_TEST_PROBES
 /* Gate points for the bounded test instrumentation below (bitmask values). */
@@ -125,6 +129,9 @@ typedef struct ol_engine_stats {
  * engine is returned.
  */
 void *ol_engine_new(int capacity);
+/* Same file provider, with separate protected capacity for provisioned
+ * close nodes; ordinary control and data limits do not change. */
+void *ol_engine_new_with_file_closes(int capacity, int protected_closes);
 
 /* Loopback port of the notification listener, or -1. */
 int ol_engine_port(void *engine);
@@ -376,6 +383,11 @@ int ol_engine_break_notify(void *engine);
  */
 void *ol_file_open_status(const char *path, int64_t initial_position, int32_t *error);
 
+/* File-provider provisioning; may wait on the configured directory pathname.
+ * The result owns the initial directory reference and is close-only. */
+void *ol_directory_open_status(const char *path, int32_t *error);
+void *ol_file_prepare_rooted(void);
+
 /*
  * Closes the descriptor if it is still open and frees the file object. Use for
  * a file that was never bound to a request, or for one whose close command has
@@ -400,6 +412,17 @@ void ol_file_dispose(void *file);
  * Returns NULL with errno set (EINVAL or ENOMEM); no request state is leaked.
  */
 void *ol_request_new(void *file, int op, int64_t arg, int64_t size, int64_t key);
+
+/* Rooted requests use `arg` as the byte bound and `size` as the name storage,
+ * including its final NUL. Attach after managed stop registration, before
+ * submit; detach explicitly on dispatch refusal. The worker detaches itself
+ * before publishing an accepted completion. */
+int ol_request_rooted_attach(void *request, void *directory);
+void ol_request_rooted_detach(void *request);
+int64_t ol_rooted_request_block_bytes(void);
+
+/* Set the identity of a preallocated, not-yet-submitted Close node once. */
+int ol_request_close_key(void *request, int64_t key);
 
 /*
  * Native buffer of this request, valid from creation until the request is acked.

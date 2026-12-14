@@ -1,0 +1,2 @@
+obligation	status	logs	result
+SR-COPY	fail	stream-copy-records.log,core-tests.log	Expected event missing or duplicated in: stream-copy-records

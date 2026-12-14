@@ -704,3 +704,609 @@ func pipeDataWakeRetirementCannotAwaitAJoinedClose(): Unit {
         writer.close().await()
     }.await()
 }
+
+@When[test]
+@Test
+func directPipeConsumptionIsNotVisibilityAndSurvivesNormalShutdown(): Unit {
+    spawnScoped {
+        let (reader, writer) = pipeDirect(2)
+        try {
+            @Assert(writer.write(ByteView("ab")), 2)
+            writer.flush()
+            @Assert(writer.queuedBytes, 2)
+            @Assert(reader.peek().size, 2)
+            @Assert(writer.queuedBytes, 2)
+            reader.consume(1)
+            @Assert(writer.queuedBytes, 1)
+            writer.shutdownWrite()
+            expectPipeFailure(IOErrorKind.Closed, { => writer.write(ByteView("c")); () })
+            let read = spawnScoped {
+                let last = reader.readByte().getOrThrow()
+                @Assert(last, 0x62u8)
+                @Assert(reader.readByte().isNone())
+            }
+            writer.awaitConsumed()
+            read.await()
+            @Assert(writer.queuedBytes, 0)
+            writer.awaitConsumed()
+        } finally {
+            reader.abort()
+            writer.abort()
+        }
+    }.await()
+}
+
+@When[test]
+@Test
+func pipeZeroQueueAfterConsumptionOrDiscardDoesNotPublishBeforeRetirement(): Unit {
+    for (discarded in [false, true]) {
+        spawnScoped {
+            let clock = HalfCloseRetirementClock()
+            let state = PipeState(2, clock)
+            let reader = AsyncPipeReader(state)
+            let direct = DirectPipeWriter(state)
+            let writer = AsyncPipeWriter(state)
+            let stop = CancellationSource()
+            @Assert(direct.write(ByteView("ab")), 2)
+            let drain = state.submitConsumption(IOOptions(token: stop.token, deadline: Some(clock.now() + Duration.second)))
+            try {
+                @Assert(!drain.isCompleted)
+                @Assert(reader.peek().await().size, 2)
+                @Assert(reader.readByte().await(), Some(0x61u8))
+                @Assert(direct.queuedBytes, 1)
+                @Assert(!drain.isCompleted)
+                let peer = if (discarded) { Some(reader.abort()) } else {
+                    let last = Array<Byte>(1, repeat: 0)
+                    @Assert(reader.read(last).await(), 1)
+                    @Assert(last[0], 0x62u8)
+                    None<Operation<Unit>>
+                }
+                clock.awaitDetach()
+                @Assert(direct.queuedBytes, 0)
+                @Assert(!drain.isCompleted)
+                expectPipeFailure(IOErrorKind.Busy, { => writer.flush().await() })
+                stop.cancel()
+                let ending = if (discarded) { None<Operation<Unit>> } else { Some(writer.close()) }
+                if (let Some(close) <- ending) { @Assert(!close.isCompleted) }
+                clock.finishDetach()
+                if (discarded) {
+                    expectPipeFailure(IOErrorKind.BrokenPipe, { => drain.await() })
+                    peer.getOrThrow().await()
+                    expectPipeFailure(IOErrorKind.BrokenPipe, { => direct.awaitConsumed() })
+                } else {
+                    drain.await()
+                    ending.getOrThrow().await()
+                    @Assert(writer.isClosed() && reader.readByte().await().isNone())
+                }
+            } finally {
+                clock.finishDetach()
+                reader.abort().await()
+                writer.abort().await()
+            }
+        }.await()
+    }
+}
+
+@When[test]
+@Test
+func pipeCancellationLeavesUnconsumedBytesAndCannotBecomeSuccessfulAtFinalConsume(): Unit {
+    for (consumeBeforeRetirement in [false, true]) {
+        spawnScoped {
+            let state = PipeState(2, SystemClock())
+            let reader = AsyncPipeReader(state)
+            let writer = DirectPipeWriter(state)
+            let release = CompositionTestLatch()
+            @Assert(writer.write(ByteView("ab")), 2)
+            state.beforeCoordinateForTest = Some({ => release.awaitOpen() })
+            let drain = state.submitConsumption(IOOptions())
+            try {
+                drain.requestCancel()
+                @Assert(reader.peek().await().size, 2)
+                @Assert(writer.queuedBytes, 2)
+                if (consumeBeforeRetirement) { reader.consume(2) }
+                release.open()
+                expectPipeFailure(IOErrorKind.Cancelled, { => drain.await() })
+                if (!consumeBeforeRetirement) {
+                    @Assert(writer.queuedBytes, 2)
+                    let second = state.submitConsumption(IOOptions())
+                    @Assert(!second.isCompleted)
+                    reader.consume(2)
+                    second.await()
+                }
+                writer.awaitConsumed()
+                @Assert(writer.queuedBytes, 0)
+            } finally {
+                release.open()
+                reader.abort().await()
+                writer.abort()
+            }
+        }.await()
+    }
+}
+
+@When[test]
+@Test
+func consumptionRetirementCannotJoinSiblingOnCallerOrCoordinatorPath(): Unit {
+    for (pending in [false, true]) {
+        spawnScoped {
+            let clock = PipeTerminalClock()
+            let state = PipeState(1, clock)
+            let reader = AsyncPipeReader(state)
+            let writer = DirectPipeWriter(state)
+            let terminal = Array<?Operation<Unit>>(1, repeat: None)
+            let detaching = CompositionTestLatch()
+            let available = CompositionTestLatch()
+            let release = CompositionTestLatch()
+            try {
+                if (pending) { @Assert(writer.write(ByteView("a")), 1) }
+                if (!pending) { state.beforeCoordinateForTest = Some({ => release.awaitOpen() }) }
+                clock.quiet = { =>
+                    detaching.open()
+                    available.awaitOpen()
+                    @AssertThrows[IllegalStateException](terminal[0].getOrThrow().await())
+                }
+                let options = IOOptions(deadline: Some(clock.instant + Duration.second))
+                let drain = if (pending) {
+                    let admitted = state.submitConsumption(options)
+                    @Assert(reader.readByte().await(), Some(0x61u8))
+                    spawnScoped { admitted.await() }
+                } else {
+                    spawnScoped { writer.awaitConsumed(options: options) }
+                }
+                detaching.awaitOpen()
+                let close = reader.abort()
+                @Assert(!close.isCompleted)
+                terminal[0] = Some(close)
+                available.open()
+                drain.await()
+                release.open()
+                close.await()
+                @Assert(reader.isClosed() && writer.queuedBytes == 0)
+            } finally {
+                available.open()
+                release.open()
+                reader.abort().await()
+                writer.abort()
+            }
+        }.await()
+    }
+}
+
+@When[test]
+private class BoundPipeTestClock <: Clock & WakeToken {
+    private let gate = Monitor()
+    private var current = MonotonicInstant(SystemClock().now().toMonoTime(), domain: ClockDomain())
+    private var wake: ?() -> Unit = None
+    var observeNow: () -> Unit = { => () }
+    var observeSchedule: () -> Unit = { => () }
+    var observeDetach: () -> Unit = { => () }
+
+    public func now(): MonotonicInstant {
+        let sample = synchronized(gate) { current }
+        observeNow()
+        sample
+    }
+
+    public func scheduleWake(_: MonotonicInstant, onDue: () -> Unit): WakeToken {
+        observeSchedule()
+        synchronized(gate) {
+            if (wake.isSome()) { throw IllegalStateException("A single pipe deadline was expected") }
+            wake = Some(onDue)
+        }
+        this
+    }
+
+    public func cancelWake(): Unit {
+        synchronized(gate) { wake = None }
+        observeDetach()
+    }
+
+    func reach(at: MonotonicInstant, notify!: Bool = true): Unit {
+        let due = synchronized(gate) { current = at; if (notify) { wake } else { None<() -> Unit> } }
+        if (let Some(action) <- due) { action() }
+    }
+
+    func armed(): Bool { synchronized(gate) { wake.isSome() } }
+}
+
+@When[test]
+@Test
+func boundPipeClockCanObserveQueuedBytesAtAdmissionAndTerminal(): Unit {
+    spawnScoped {
+        let clock = BoundPipeTestClock()
+        let (reader, writer) = pipeDirectOnClock(2, clock)
+        let options = IOOptions(deadline: Some(clock.now() + Duration.hour))
+        let observed = Array<Int64>(1, repeat: 0)
+        clock.observeNow = { => observed[0] = writer.queuedBytes }
+        try {
+            @Assert(refEq((reader.clock as BoundPipeTestClock).getOrThrow(), clock))
+            @Assert(refEq((writer.clock as BoundPipeTestClock).getOrThrow(), clock))
+            @Assert(writer.write(ByteView("ab"), options: options), 2)
+            @Assert(observed[0], 0)
+            @Assert(reader.readByte(options: options), Some(0x61u8))
+            @Assert(observed[0], 2)
+            writer.shutdownWrite(options: options)
+            @Assert(observed[0], 1)
+            @Assert(reader.readByte(), Some(0x62u8))
+            writer.awaitConsumed(options: options)
+            @Assert(observed[0], 0)
+            writer.close(options: options)
+            @Assert(writer.isClosed() && !clock.armed())
+            @Assert(reader.readByte().isNone())
+        } finally {
+            reader.abort()
+            writer.abort()
+        }
+    }.await()
+}
+
+@When[test]
+@Test
+func boundPipeRejectsStaleAdmissionSampleEvenBeforeDeadlineWake(): Unit {
+    spawnScoped {
+        let clock = BoundPipeTestClock()
+        let (reader, writer) = pipeDirectOnClock(1, clock)
+        let due = clock.now() + Duration.second
+        let sampled = CompositionTestLatch()
+        let allow = CompositionTestLatch()
+        let bytes = [0x58u8]
+        clock.observeNow = { => sampled.open(); allow.awaitOpen() }
+        let found = spawnScoped {
+            @AssertThrows[IOException](reader.read(bytes, options: IOOptions(deadline: Some(due))))
+        }
+        try {
+            sampled.awaitOpen()
+            /* The read slot goes free -> acquired -> free at the same
+             * endpoint before the sleeping sample can be used. */
+            @Assert(writer.write(ByteView("a")), 1)
+            @Assert(reader.readByte(), Some(0x61u8))
+            @Assert(writer.write(ByteView("b")), 1)
+            clock.reach(due, notify: false)
+            allow.open()
+            let cause = found.await()
+            @Assert(cause.kind == IOErrorKind.TimedOut && cause.transferred == 0)
+            @Assert(bytes[0], 0x58u8)
+            @Assert(reader.readByte(), Some(0x62u8))
+            @Assert(!clock.armed())
+        } finally {
+            allow.open()
+            reader.abort()
+            writer.abort()
+        }
+    }.await()
+}
+
+@When[test]
+@Test
+func boundPipeWaitingDeadlineUsesOneClockWakeAndDoesNotConsume(): Unit {
+    for (action in ["read", "write", "consume"]) {
+        spawnScoped {
+            let clock = BoundPipeTestClock()
+            let state = PipeState(1, clock, bindClock: true)
+            let reader = DirectPipeReader(state)
+            let writer = DirectPipeWriter(state)
+            try {
+                if (action != "read") { @Assert(writer.write(ByteView("a")), 1) }
+                let due = clock.now() + Duration.second
+                let options = IOOptions(deadline: Some(due))
+                let bytes = [0x58u8]
+                let await: () -> Unit = match (action) {
+                    case "read" =>
+                        let waiting = state.submitRead(bytes, options)
+                        { => waiting.await(); () }
+                    case "write" =>
+                        let waiting = state.submitWrite(ByteView("b"), options)
+                        { => waiting.await(); () }
+                    case _ => let waiting = state.submitConsumption(options); { => waiting.await() }
+                }
+                @Assert(clock.armed())
+                clock.reach(due)
+                expectPipeFailure(IOErrorKind.TimedOut, await)
+                @Assert(bytes[0], 0x58u8)
+                if (action != "read") { @Assert(reader.readByte(), Some(0x61u8)) }
+                reader.abort()
+                writer.abort()
+                @Assert(!clock.armed())
+            } finally {
+                reader.abort()
+                writer.abort()
+            }
+        }.await()
+    }
+}
+
+@When[test]
+@Test
+func boundPipeClockFaultsBeforeClaimLeaveNoSlotOrRegistration(): Unit {
+    for (sampling in [true, false]) {
+        spawnScoped {
+            let clock = BoundPipeTestClock()
+            let (reader, writer) = pipeDirectOnClock(1, clock)
+            let fault = IllegalStateException("bound pipe clock failure")
+            try {
+                let options = IOOptions(deadline: Some(clock.now() + Duration.hour))
+                let retired = Array<Int64>(1, repeat: 0)
+                clock.observeDetach = { => retired[0]++ }
+                if (sampling) { clock.observeNow = { => throw fault } }
+                else { clock.observeSchedule = { => throw fault } }
+                @Assert(refEq(@AssertThrows[IllegalStateException](writer.write(ByteView("a"), options: options)), fault))
+                @Assert(!clock.armed() && writer.queuedBytes == 0)
+                @Assert(retired[0], if (sampling) { 1 } else { 0 })
+                @Assert(writer.write(ByteView("b")), 1)
+                @Assert(reader.readByte(), Some(0x62u8))
+            } finally {
+                reader.abort()
+                writer.abort()
+            }
+        }.await()
+    }
+}
+
+@When[test]
+@Test
+func boundPipeClaimedCloseFinishesOnCoordinatorOrInlineBeforeReportingClockFault(): Unit {
+    for (inline in [false, true]) {
+        spawnScoped {
+            let clock = BoundPipeTestClock()
+            let state = PipeState(1, clock, bindClock: true)
+            let reader = DirectPipeReader(state)
+            let writer = DirectPipeWriter(state)
+            let fault = IllegalStateException("terminal clock failure")
+            let options = IOOptions(deadline: Some(clock.now() + Duration.hour))
+            try {
+                @Assert(writer.write(ByteView("a")), 1)
+                if (inline) { state.failCoordinatorLaunchForTest = Some(IllegalStateException("forced inline")) }
+                clock.observeSchedule = { =>
+                    @Assert(writer.queuedBytes, 1)
+                    throw fault
+                }
+                @Assert(refEq(@AssertThrows[IllegalStateException](writer.close(options: options)), fault))
+                @Assert(writer.isClosed() && !clock.armed())
+                @Assert(reader.readByte(), Some(0x61u8))
+                @Assert(reader.readByte().isNone())
+                writer.close()
+            } finally {
+                reader.abort()
+                writer.abort()
+            }
+        }.await()
+    }
+}
+
+@When[test]
+@Test
+func boundPipeRechecksInheritedStopBeforeProgressEvenWhenNotificationIsHeld(): Unit {
+    for (action in ["read", "write", "consume"]) {
+        spawnScoped {
+            let clock = BoundPipeTestClock()
+            let state = PipeState(1, clock, bindClock: true)
+            let parent = CompositeCall(clock, IOOptions())
+            let entered = CompositionTestLatch()
+            let allow = CompositionTestLatch()
+            let earlier = parent.register({ => entered.open(); allow.awaitOpen() })
+            let reader = DirectPipeReader(state)
+            let writer = DirectPipeWriter(state)
+            let bytes = [0x58u8]
+            if (action != "read") { @Assert(writer.write(ByteView("a")), 1) }
+            let finish: () -> Unit = match (action) {
+                case "read" =>
+                    let waiting = state.submitRead(bytes, parent.options)
+                    { => waiting.await(); () }
+                case "write" =>
+                    let waiting = state.submitWrite(ByteView("b"), parent.options)
+                    { => waiting.await(); () }
+                case _ => let waiting = state.submitConsumption(parent.options); { => waiting.await() }
+            }
+            let stopping = spawn { parent.stop(IOErrorKind.Cancelled.statusCode) }
+            try {
+                entered.awaitOpen()
+                if (action == "read") { @Assert(writer.write(ByteView("a")), 1) }
+                else { @Assert(reader.readByte(), Some(0x61u8)) }
+                allow.open()
+                expectPipeFailure(IOErrorKind.Cancelled, finish)
+                @Assert(bytes[0], 0x58u8)
+                if (action == "read") { @Assert(reader.readByte(), Some(0x61u8)) }
+                else { @Assert(writer.queuedBytes, 0) }
+            } finally {
+                allow.open()
+                stopping.get()
+                parent.unregister(earlier)
+                reader.abort()
+                writer.abort()
+            }
+        }.await()
+    }
+}
+
+@When[test]
+@Test
+func boundPipeRechecksDeadlineAtReadyActionWithoutWaitingForItsWake(): Unit {
+    for (action in ["read", "write", "consume", "drain-read"]) {
+        for (advanceAfterSample in [false, true]) {
+            spawnScoped {
+                let clock = BoundPipeTestClock()
+                let state = PipeState(1, clock, bindClock: true)
+                let reader = DirectPipeReader(state)
+                let writer = DirectPipeWriter(state)
+                let destination = [0x58u8]
+                let sampled = CompositionTestLatch()
+                let proceed = CompositionTestLatch()
+                let coordinated = CompositionTestLatch()
+                if (action != "read") { @Assert(writer.write(ByteView("a")), 1) }
+                if (advanceAfterSample && action != "consume") {
+                    /* The peer's request retirement also bumps generation.
+                     * Begin sampling only after that independent change. */
+                    state.beforeCoordinateForTest = Some({ => coordinated.awaitOpen() })
+                }
+                let due = clock.now() + Duration.second
+                let options = IOOptions(deadline: Some(due))
+                let finish: () -> Unit = match (action) {
+                    case "read" =>
+                        let read = state.submitRead(destination, options)
+                        { => read.await(); () }
+                    case "write" =>
+                        let write = state.submitWrite(ByteView("b"), options)
+                        { => write.await(); () }
+                    case _ =>
+                        let drain = state.submitConsumption(options)
+                        { => drain.await() }
+                }
+                try {
+                    if (advanceAfterSample) { clock.observeNow = { => sampled.open(); proceed.awaitOpen() } }
+                    else { clock.reach(due, notify: false) }
+                    let peer = spawnScoped {
+                        match (action) {
+                            case "read" => @Assert(writer.write(ByteView("a")), 1)
+                            case "consume" => reader.consume(1)
+                            case _ => @Assert(reader.readByte(), Some(0x61u8))
+                        }
+                    }
+                    if (advanceAfterSample) {
+                        if (action == "read" || action == "write") { peer.await() }
+                        coordinated.open()
+                        sampled.awaitOpen()
+                        clock.reach(due, notify: false)
+                        proceed.open()
+                        finish()
+                    } else {
+                        expectPipeFailure(IOErrorKind.TimedOut, finish)
+                    }
+                    if (!advanceAfterSample || action == "consume" || action == "drain-read") { peer.await() }
+                    if (action == "read") {
+                        @Assert(destination[0], if (advanceAfterSample) { 0x61u8 } else { 0x58u8 })
+                        if (!advanceAfterSample) { @Assert(reader.readByte(), Some(0x61u8)) }
+                    } else if (action == "write" && advanceAfterSample) {
+                        @Assert(reader.readByte(), Some(0x62u8))
+                    }
+                    @Assert(writer.queuedBytes, 0)
+                    reader.abort()
+                    writer.abort()
+                    @Assert(!clock.armed())
+                } finally {
+                    coordinated.open()
+                    proceed.open()
+                    reader.abort()
+                    writer.abort()
+                }
+            }.await()
+        }
+    }
+}
+
+@When[test]
+@Test
+func boundPipeClockFaultAffectsOnlyTheTimedReadyActionAndReturnsAfterDetach(): Unit {
+    for (timedRead in [true, false]) {
+        spawnScoped {
+            let clock = BoundPipeTestClock()
+            let state = PipeState(1, clock, bindClock: true)
+            let reader = DirectPipeReader(state)
+            let writer = DirectPipeWriter(state)
+            let options = IOOptions(deadline: Some(clock.now() + Duration.second))
+            let fault = IllegalStateException("clock fault at in-flight claim")
+            let bytes = [0x58u8]
+            if (!timedRead) { @Assert(writer.write(ByteView("a")), 1) }
+            let finish: () -> Unit = if (timedRead) {
+                let read = state.submitRead(bytes, options)
+                { => read.await(); () }
+            } else {
+                let drain = state.submitConsumption(options)
+                { => drain.await() }
+            }
+            try {
+                clock.observeNow = { => throw fault }
+                if (timedRead) { @Assert(writer.write(ByteView("a")), 1) }
+                else { @Assert(reader.read(bytes), 1) }
+                let observed = @AssertThrows[IllegalStateException](finish())
+                @Assert(refEq(observed, fault) && !clock.armed())
+                @Assert(bytes[0], if (timedRead) { 0x58u8 } else { 0x61u8 })
+                if (timedRead) { @Assert(reader.readByte(), Some(0x61u8)) }
+                @Assert(writer.queuedBytes, 0)
+            } finally {
+                reader.abort()
+                writer.abort()
+            }
+        }.await()
+    }
+}
+
+@When[test]
+@Test
+func boundPipeWorkerResamplesWhenAnotherByteArrivesDuringItsReadySample(): Unit {
+    spawnScoped {
+        let clock = BoundPipeTestClock()
+        let state = PipeState(2, clock, bindClock: true)
+        let reader = DirectPipeReader(state)
+        let writer = DirectPipeWriter(state)
+        let bytes = [0x58u8, 0x58u8]
+        let due = clock.now() + Duration.second
+        let waiting = state.submitRead(bytes, IOOptions(deadline: Some(due)))
+        let sampled = CompositionTestLatch()
+        let release = CompositionTestLatch()
+        let samples = Array<Int64>(1, repeat: 0)
+        clock.observeNow = { => samples[0]++; sampled.open(); release.awaitOpen() }
+        try {
+            @Assert(writer.write(ByteView("a")), 1)
+            sampled.awaitOpen()
+            clock.reach(due, notify: false)
+            @Assert(writer.write(ByteView("b")), 1)
+            release.open()
+            expectPipeFailure(IOErrorKind.TimedOut, { => waiting.await(); () })
+            @Assert(samples[0] >= 2)
+            @Assert(bytes[0] == 0x58u8 && bytes[1] == 0x58u8)
+            @Assert(reader.readByte(), Some(0x61u8))
+            @Assert(reader.readByte(), Some(0x62u8))
+        } finally {
+            release.open()
+            reader.abort()
+            writer.abort()
+        }
+    }.await()
+}
+
+@When[test]
+@Test
+func pipeReleasesBackingOnlyAfterTerminalDrainOrDiscardAndKeepsPublishedPeek(): Unit {
+    for (path in ["empty", "drain", "abort-reader", "abort-writer"]) {
+        spawnScoped {
+            let state = PipeState(8, SystemClock())
+            let reader = DirectPipeReader(state)
+            let writer = DirectPipeWriter(state)
+            try {
+                @Assert(writer.write(ByteView("x")), 1)
+                @Assert(reader.readByte(), Some(0x78u8))
+                writer.flush()
+                @Assert(state.retainedCapacityForTest(), 8)
+                if (path == "empty") {
+                    writer.shutdownWrite()
+                    @Assert(state.retainedCapacityForTest(), 0)
+                    @Assert(reader.readByte().isNone())
+                } else {
+                    @Assert(writer.write(ByteView("ab")), 2)
+                    let view = reader.peek()
+                    match (path) {
+                        case "drain" =>
+                            writer.shutdownWrite()
+                            @Assert(state.retainedCapacityForTest(), 8)
+                            @Assert(view[1], 0x62u8)
+                            reader.consume(2)
+                            @Assert(reader.readByte().isNone())
+                        case "abort-reader" =>
+                            reader.abort()
+                            expectPipeFailure(IOErrorKind.Closed, { => reader.readByte(); () })
+                            expectPipeFailure(IOErrorKind.BrokenPipe, { => writer.write(ByteView("c")); () })
+                        case _ =>
+                            writer.abort()
+                            @Assert(view[0], 0x61u8)
+                            @Assert(view[1], 0x62u8)
+                            expectPipeFailure(IOErrorKind.BrokenPipe, { => reader.readByte(); () })
+                    }
+                    @Assert(state.retainedCapacityForTest(), 0)
+                }
+            } finally {
+                reader.abort()
+                writer.abort()
+            }
+        }.await()
+    }
+}

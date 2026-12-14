@@ -1,5 +1,6 @@
 package oros.encoding
 
+import oros.text.{asciiHexValue, asciiUpper}
 import oros.bytes.ByteView
 import oros.io.{IOErrorKind, IOException, Reader, Writer}
 
@@ -152,9 +153,9 @@ private class StreamTranscoder {
     }
 
     private func hexPair(highByte: Byte, lowByte: Byte, offset: Int64, message: String): Byte {
-        let high = hexValue(highByte)
+        let high = asciiHexValue(highByte) ?? -1
         if (high < 0) { invalid(message, offset) }
-        let low = hexValue(lowByte)
+        let low = asciiHexValue(lowByte) ?? -1
         if (low < 0) { invalid(message, offset + 1) }
         UInt8((high << 4) | low)
     }
@@ -183,10 +184,10 @@ private class StreamTranscoder {
         let padC = carry[2] == 0x3D
         let padD = carry[3] == 0x3D
         if (padC && !padD) { invalid("padding must be trailing", start + 2) }
-        if (padC && (b & 0x0F) != 0) { invalid("non-canonical trailing bits", start + 1) }
+        if (padC && !canonicalTail(b, 2)) { invalid("non-canonical trailing bits", start + 1) }
         let c = if (padC) { 0u8 } else { base64Digit(carry[2], start + 2) }
         let d = if (padD) { 0u8 } else { base64Digit(carry[3], start + 3) }
-        if (padD && (c & 0x03) != 0) { invalid("non-canonical trailing bits", start + 2) }
+        if (padD && !canonicalTail(c, 1)) { invalid("non-canonical trailing bits", start + 2) }
 
         carry[0] = (a << 2) | (b >> 4)
         carry[1] = ((b & 0x0F) << 4) | (c >> 2)
@@ -212,8 +213,8 @@ private class StreamTranscoder {
         else {
             let at = reserve(3)
             output[at] = 0x25
-            output[at + 1] = uppercase(hexDigit(byte >> 4))
-            output[at + 2] = uppercase(hexDigit(byte & 0x0F))
+            output[at + 1] = asciiUpper(hexDigit(byte >> 4))
+            output[at + 2] = asciiUpper(hexDigit(byte & 0x0F))
         }
     }
 

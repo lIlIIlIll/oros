@@ -285,11 +285,12 @@ enum PipeTerminalFault {
             appendIO(io)
             let causes = Array<Exception>(io.size + (if (stop == 0) { 0 } else { 1 }), { index =>
                 if (stop == 0 || index < stopAfter) { io[index] }
-                else if (index == stopAfter) { IOException(IOErrorKind.fromStatusCode(stop), 0) }
+                else if (index == stopAfter) { pipeWriteFailure(stop, "Pipe interrupted") }
                 else { io[index - 1] }
             })
             let first = (causes[0] as IOException).getOrThrow()
-            Failed(IOException(first.kind, 0, nativeStatus: first.nativeStatus, causes: causes))
+            Failed(IOException(first.kind, 0, first.nativeStatus, causes, first.kind.statusCode,
+                reason: first.failureReason))
         } catch (error: Exception) { Failed(error) }
           catch (error: Error) { Raised(error) }
     }
@@ -303,6 +304,14 @@ enum PipeTerminalFault {
         }
     }
 
+    func publishFailure<T>(op: Operation<T>): Unit {
+        match (outcome(0, 0)) {
+            case Failed(error) => op.finishFailure(error)
+            case Raised(error) => op.finishError(error)
+            case _ => throw IllegalStateException("Expected a clock failure")
+        }
+    }
+
     func raise(): Unit {
         match (this) {
             case Healthy => ()
@@ -310,6 +319,23 @@ enum PipeTerminalFault {
             case Raised(error) => throw error
             case IOFailures(errors) => throw errors[0]
         }
+    }
+}
+
+private struct PipeProgressTime {
+    let instant: ?MonotonicInstant
+    let fault: ?PipeTerminalFault
+
+    init(instant!: ?MonotonicInstant = None, fault!: ?PipeTerminalFault = None) {
+        this.instant = instant
+        this.fault = fault
+    }
+
+    func observed(): Bool { instant.isSome() || fault.isSome() }
+
+    func expired(due: ?MonotonicInstant): Bool {
+        if (let Some(deadline) <- due && let Some(now) <- instant) { return deadline <= now }
+        false
     }
 }
 
@@ -363,7 +389,8 @@ class Terminal {
  * One shared pipe state. Endpoints of both frontends are thin views over this
  * object; there is no per-call task and no operation backlog.
  *
- * Invariants under `gate`: `0 <= count <= ring.size`, `head`/`tail` in range,
+ * Invariants under `gate`: `0 <= count <= ring.size`; head/tail index
+ * retained storage or are both zero when it has been released. There is
  * at most one active request per direction, and every lifecycle marker moves
  * only forward. One coordinator task serves a whole pipe and retires when no
  * request or terminal waiter remains, so an idle pipe owns no task and no call
@@ -373,9 +400,10 @@ class Terminal {
 class PipeState {
     /* Not an IOErrorKind: only the repeated-shutdown no-op uses it. */
     private static let ShutdownFinished: Int32 = Int32.Max
+    private static let ReleasedRing = Array<Byte>()
 
     private let gate = Monitor()
-    private let ring: Array<Byte>
+    private var ring: Array<Byte>
     private var head: Int64 = 0
     private var tail: Int64 = 0
     private var count: Int64 = 0
@@ -385,6 +413,7 @@ class PipeState {
     /* The peer can already observe normal end while this write slot retires. */
     private var halfClosing = false
     private var readAbandoned = false
+    private var lostUnread = false
 
     private var pendingRead: Option<PendingPipeRead> = None
     private var pendingWrite: Option<PendingPipeWrite> = None
@@ -393,13 +422,15 @@ class PipeState {
 
     private let clock: Clock
     private let clockDomain: ClockDomain
+    private let boundClock: Bool
     private var coordinated = false
     private var generation: Int64 = 0
 
-    init(capacity: Int64, clock: Clock) {
+    init(capacity: Int64, clock: Clock, bindClock!: Bool = false) {
         if (capacity <= 0) { throw IllegalArgumentException("Pipe capacity must be positive") }
         ring = Array<Byte>(capacity, repeat: 0)
         this.clock = clock
+        boundClock = bindClock
         clockDomain = clock.now().domain
     }
 
@@ -421,7 +452,14 @@ class PipeState {
     var beforeCoordinateForTest: Option<() -> Unit> = None
 
     @When[test]
+    var failCoordinatorLaunchForTest: ?Exception = None
+
+    @When[test]
     private func launchCoordinator(): Unit {
+        if (let Some(failure) <- failCoordinatorLaunchForTest) {
+            failCoordinatorLaunchForTest = None
+            throw failure
+        }
         let before = beforeCoordinateForTest
         beforeCoordinateForTest = None
         spawn {
@@ -445,33 +483,64 @@ class PipeState {
     private func coordinate(): Unit {
         while (true) {
             let settled = ArrayList<Releasable>()
-            var stop = false
-            var generation = 0
-            synchronized(gate) {
-                var moved = true
-                while (moved) {
-                    moved = false
-                    if (progressReadLocked(settled)) { moved = true }
-                    if (progressWriteLocked(settled)) { moved = true }
-                }
-                /*
-                 * Nothing is outstanding, so the coordinator has no work left:
-                 * it retires and `ensureCoordinator` can start a fresh one if a
-                 * later close/abort or blocked request needs it. No task may
-                 * outlive the work that asked for it.
-                 */
-                stop = pendingRead.isNone() && pendingWrite.isNone() &&
-                    readTerm.waiters.size == 0 && writeTerm.waiters.size == 0
-                if (stop) { coordinated = false }
-                generation = this.generation
-            }
+            let (generation, stop, progressed) = driveProgress(settled, coordinator: true)
             releaseAll(settled, sharedCoordinator: !stop)
             if (stop) { return }
             if (finishReadyTerminals()) { continue }
+            if (progressed) { continue }
             synchronized(gate) {
                 if (this.generation == generation) { gate.wait() }
             }
         }
+    }
+
+    private func coordinatorIdle(coordinator: Bool): Bool {
+        if (!coordinator) { return false }
+        let idle = pendingRead.isNone() && pendingWrite.isNone() &&
+            readTerm.waiters.size == 0 && writeTerm.waiters.size == 0
+        if (idle) { coordinated = false }
+        idle
+    }
+
+    /* One sampled action per bound-clock turn. Bytes moved by that action
+     * can make another request ready, but cannot date that later readiness. */
+    private func driveProgress(settled: ArrayList<Releasable>, coordinator!: Bool = false): (Int64, Bool, Bool) {
+        if (!boundClock) {
+            return synchronized(gate) {
+                var moved = true
+                while (moved) {
+                    let read = progressReadLocked(settled)
+                    let write = progressWriteLocked(settled)
+                    moved = coordinator && (read || write)
+                }
+                (generation, coordinatorIdle(coordinator), false)
+            }
+        }
+        while (true) {
+            let (version, timed) = synchronized(gate) { (generation, progressNeedsTime()) }
+            let time = if (timed) { observeClock() } else { PipeProgressTime() }
+            let step: ?(Int64, Bool, Bool) = synchronized(gate) {
+                if (generation != version) { None<(Int64, Bool, Bool)> }
+                else {
+                    let moved = progressReadLocked(settled, time: time) || progressWriteLocked(settled, time: time)
+                    Some((generation, coordinatorIdle(coordinator), moved))
+                }
+            }
+            if (let Some(result) <- step) { return result }
+        }
+        throw IllegalStateException("Pipe progress exited without a decision")
+    }
+
+    private func observeClock(): PipeProgressTime {
+        try { PipeProgressTime(instant: Some(clock.now())) }
+        catch (error: Exception) { PipeProgressTime(fault: Some(PipeTerminalFault.Failed(error))) }
+        catch (error: Error) { PipeProgressTime(fault: Some(PipeTerminalFault.Raised(error))) }
+    }
+
+    private func progressNeedsTime(): Bool {
+        if (let Some(request) <- pendingRead && readNeedsTime(request)) { return true }
+        if (let Some(request) <- pendingWrite && writeNeedsTime(request)) { return true }
+        false
     }
 
     /* Stop sources are released outside the pipe lock: unsubscribing waits for
@@ -480,7 +549,9 @@ class PipeState {
         for (request in settled) {
             let reading = request is PendingPipeRead
             let key = if (reading) { readTerm } else { writeTerm }
-            let peer: ?Object = if (sharedCoordinator) { Some(if (reading) { writeTerm } else { readTerm }) } else { None }
+            var related = sharedCoordinator
+            if (!related && let Some(write) <- (request as PendingPipeWrite)) { related = write.consumption.isSome() }
+            let peer: ?Object = if (related) { Some(if (reading) { writeTerm } else { readTerm }) } else { None }
             var fault = PipeTerminalFault.Healthy
             try { fault = request.release(key, peer) }
             catch (error: Exception) { fault = PipeTerminalFault.Failed(error) }
@@ -497,9 +568,19 @@ class PipeState {
 
     private func requestRetired(request: Releasable, fault: PipeTerminalFault): Unit {
         synchronized(gate) {
-            let term = if (request is PendingPipeRead) { readTerm } else { writeTerm }
+            let write = request as PendingPipeWrite
+            let term = if (write.isSome()) { writeTerm } else { readTerm }
             term.retiringRequests--
             if (term.state == 1 && !term.committed) { term.fault = term.fault.followedBy(fault) }
+            if (let Some(writer) <- write) {
+                if (let Some(drain) <- writer.consumption) {
+                    pendingWrite = None
+                    drain.publish(if (let Some(clockFault) <- writer.clockFault) { clockFault.followedBy(fault) } else { fault })
+                } else if (let Some(clockFault) <- writer.clockFault) { writer.publishClockFault(clockFault) }
+            } else if (boundClock && let Some(reader) <- (request as PendingPipeRead) &&
+                let Some(clockFault) <- reader.clockFault) {
+                reader.publishClockFault(clockFault)
+            }
             bumpAndNotify()
         }
     }
@@ -523,14 +604,77 @@ class PipeState {
     }
 
     /* Stop class for a request that is about to be accepted, else 0. */
-    private func admissionStop(options: IOOptions): Int32 {
+    private func untimedEntryStop(options: IOOptions): Int32 {
         let inherited = options.inheritedKind()
         if (inherited != 0) { return inherited }
         if (options.token.isCancellationRequested) { return IOErrorKind.Cancelled.statusCode }
-        if (let Some(due) <- options.deadline) {
-            if (due - clock.now() <= Duration.Zero) { return IOErrorKind.TimedOut.statusCode }
-        }
         0
+    }
+
+    private func admissionStop(options: IOOptions, sampledExpiry: ?Bool): Int32 {
+        let stopped = untimedEntryStop(options)
+        if (stopped != 0) { return stopped }
+        let expired = match (sampledExpiry) {
+            case Some(value) => value
+            case None => if (let Some(due) <- options.deadline) { due <= clock.now() } else { false }
+        }
+        if (expired) { return IOErrorKind.TimedOut.statusCode }
+        0
+    }
+
+    /* Sample a bound clock outside both state and result monitors. Recheck
+     * the slot and retry only when the observed state changed meanwhile. */
+    private func sampleClock(options: IOOptions, hub: StopHub, available: () -> Int32): ?(Int64, ?MonotonicInstant) {
+        let (version, needsTime) = synchronized(gate) {
+            (generation, available() == 0 && untimedEntryStop(options) == 0 && hub.latched() == 0)
+        }
+        Some((version, if (needsTime) { Some(clock.now()) } else { None<MonotonicInstant> }))
+    }
+
+    private func sampleExpired(sample: ?(Int64, ?MonotonicInstant), options: IOOptions): ?Bool {
+        if (let Some((_, instant)) <- sample) { return Some(PipeProgressTime(instant: instant).expired(options.deadline)) }
+        None
+    }
+
+    private func changedSince(sample: ?(Int64, ?MonotonicInstant)): Bool {
+        if (let Some((version, _)) <- sample) { return generation != version }
+        false
+    }
+
+    private func admittedTime(sample: ?(Int64, ?MonotonicInstant)): PipeProgressTime {
+        if (let Some((_, now)) <- sample) { return PipeProgressTime(instant: now) }
+        PipeProgressTime()
+    }
+
+    private func reserveData<T>(hub: StopHub, options: IOOptions): Operation<T> {
+        let cancel = Some({ kind: Int32 => hub.stop(kind) })
+        /* StopSession's alarm drives deadline progress. Operation.await must
+         * not call a bound clock under its own result monitor. */
+        if (boundClock) { return Operation<T>.reserveCarried(cancel, None, None, None) }
+        Operation<T>.reserveCarried(cancel, options.deadline, Some(clock), None)
+    }
+
+    private func openAdmission<T>(session: StopSession, hub: StopHub, options: IOOptions, op: Operation<T>): Bool {
+        if (!boundClock) { session.open(clock, options, { kind => hub.stop(kind) }); return true }
+        try {
+            session.open(clock, options, { kind => hub.stop(kind) })
+            true
+        } catch (failure: Exception) { op.finishFailure(failure); false }
+          catch (failure: Error) { op.finishError(failure); false }
+    }
+
+    /* No slot was claimed. Detach stop sources before publishing the original
+     * clock fault. A secondary detach fault cannot replace that fault. */
+    private func retireUnclaimed(session: StopSession, key: Object, peer: Object): Unit {
+        try { session.withWaitFrame(key, { => let _ = session.releaseResult() }, related: Some(peer)) }
+        catch (_: Exception) {} catch (_: Error) {}
+    }
+
+    private func activeStop(latched: Int32, session: StopSession, hub: StopHub): Int32 {
+        if (latched != 0) { return latched }
+        let parent = session.parentKind()
+        if (parent != 0 || !boundClock) { return parent }
+        hub.latched()
     }
 
     /* ---- read side ---- */
@@ -538,8 +682,7 @@ class PipeState {
     func submitRead(destination: Array<Byte>, options: IOOptions): Operation<Int64> {
         validateEntry(options)
         let hub = StopHub()
-        let op = Operation<Int64>.reserveCarried(Some({ kind => hub.stop(kind) }), options.deadline,
-            Some(clock), None)
+        let op = reserveData<Int64>(hub, options)
         op.bindWaitKey(readTerm)
         if (destination.size == 0) {
             /* Empty reads prove local liveness only; stops and peer fate do not apply. */
@@ -554,33 +697,31 @@ class PipeState {
         }
         let request = PendingPipeRead(destination.size, destination, hub, IntReadCompletion(op))
         hub.install({ kind => latchRead(request, kind) })
-        admitRead(request, options)
+        admitRead(request, options, op)
         op
     }
 
     func submitPeek(options: IOOptions): Operation<ByteView> {
         validateEntry(options)
         let hub = StopHub()
-        let op = Operation<ByteView>.reserveCarried(Some({ kind => hub.stop(kind) }), options.deadline,
-            Some(clock), None)
+        let op = reserveData<ByteView>(hub, options)
         op.bindWaitKey(readTerm)
         let request = PendingPipeRead(0, Array<Byte>(0, repeat: 0), hub, ViewReadCompletion(op))
         request.isPeek = true
         hub.install({ kind => latchRead(request, kind) })
-        admitRead(request, options)
+        admitRead(request, options, op)
         op
     }
 
     func submitReadByte(options: IOOptions): Operation<Option<Byte>> {
         validateEntry(options)
         let hub = StopHub()
-        let op = Operation<Option<Byte>>.reserveCarried(Some({ kind => hub.stop(kind) }), options.deadline,
-            Some(clock), None)
+        let op = reserveData<Option<Byte>>(hub, options)
         op.bindWaitKey(readTerm)
         let request = PendingPipeRead(0, Array<Byte>(0, repeat: 0), hub, ByteReadCompletion(op))
         request.isByte = true
         hub.install({ kind => latchRead(request, kind) })
-        admitRead(request, options)
+        admitRead(request, options, op)
         op
     }
 
@@ -590,26 +731,50 @@ class PipeState {
      * decides the result. Entry order is preserved by what admission checks,
      * not by when it subscribes: Closed, then Busy, then the stop, then data.
      */
-    private func admitRead(request: PendingPipeRead, options: IOOptions): Unit {
+    private func readRefusal(): Int32 {
+        if (readTerm.state != 0) { return IOErrorKind.Closed.statusCode }
+        if (pendingRead.isSome()) { return IOErrorKind.Busy.statusCode }
+        0
+    }
+
+    private func admitRead<T>(request: PendingPipeRead, options: IOOptions, op: Operation<T>): Unit {
         let session = StopSession(options)
-        session.open(clock, options, { kind => request.hub.stop(kind) })
+        if (!openAdmission(session, request.hub, options, op)) { return }
         let settled = ArrayList<Releasable>()
         var refusal: Int32 = 0
-        synchronized(gate) {
-            if (readTerm.state != 0) {
-                refusal = IOErrorKind.Closed.statusCode
-            } else if (pendingRead.isSome()) {
-                refusal = IOErrorKind.Busy.statusCode
-            } else {
-                refusal = admissionStop(options)
-                if (refusal == 0 && request.stopped != 0) { refusal = request.stopped }
-                if (refusal == 0) {
-                    request.session = Some(session)
-                    pendingRead = Some(request)
-                    if (!progressReadLocked(settled)) { ensureCoordinator() }
-                    bumpAndNotify()
+        while (true) {
+            let sample: ?(Int64, ?MonotonicInstant) = try {
+                if (boundClock && options.deadline.isSome()) {
+                    sampleClock(options, request.hub, readRefusal)
+                } else { None<(Int64, ?MonotonicInstant)> }
+            } catch (failure: Exception) {
+                retireUnclaimed(session, readTerm, writeTerm)
+                op.finishFailure(failure)
+                return
+            } catch (failure: Error) {
+                retireUnclaimed(session, readTerm, writeTerm)
+                op.finishError(failure)
+                return
+            }
+            let decided = synchronized(gate) {
+                if (changedSince(sample)) { false }
+                else {
+                    refusal = readRefusal()
+                    if (refusal == 0) { refusal = admissionStop(options, sampleExpired(sample, options)) }
+                    if (refusal == 0) {
+                        refusal = if (boundClock) { activeStop(request.stopped, session, request.hub) } else { request.stopped }
+                    }
+                    if (refusal == 0) {
+                        request.session = Some(session)
+                        if (boundClock) { request.deadline = options.deadline }
+                        pendingRead = Some(request)
+                        if (!progressReadLocked(settled, time: admittedTime(sample))) { ensureCoordinator() }
+                        bumpAndNotify()
+                    }
+                    true
                 }
             }
+            if (decided) { break }
         }
         if (refusal != 0) {
             request.markSettled()
@@ -619,16 +784,30 @@ class PipeState {
         releaseAll(settled)
     }
 
+    private func readNeedsTime(request: PendingPipeRead): Bool {
+        if (request.deadline.isSome() && (count > 0 || writeEnd == 1)) { return true }
+        if (request.isPeek || count == 0) { return false }
+        let last = if (request.isByte) { count == 1 } else { request.destinationSize >= count }
+        last && drainNeedsTime()
+    }
+
     /* Settles the active read if it can progress; true when state changed. */
-    private func progressReadLocked(settled: ArrayList<Releasable>): Bool {
+    private func progressReadLocked(settled: ArrayList<Releasable>, time!: PipeProgressTime = PipeProgressTime()): Bool {
         if (let Some(request) <- pendingRead) {
-            if (request.stopped == 0) { request.stopped = request.session.getOrThrow().parentKind() }
-            if (request.stopped != 0) {
+            request.stopped = activeStop(request.stopped, request.session.getOrThrow(), request.hub)
+            if (request.stopped == 0 && boundClock && readNeedsTime(request)) {
+                if (!time.observed()) { return false }
+                if (request.deadline.isSome()) {
+                    request.clockFault = time.fault
+                    if (time.expired(request.deadline)) { request.stopped = IOErrorKind.TimedOut.statusCode }
+                }
+            }
+            if (request.stopped != 0 || request.clockFault.isSome()) {
                 pendingRead = None
                 request.markSettled()
                 queueRetirement(settled, request)
                 bumpAndNotify()
-                request.fail(IOException(IOErrorKind.fromStatusCode(request.stopped), "Read stopped"))
+                if (request.stopped != 0) { request.fail(IOException(IOErrorKind.fromStatusCode(request.stopped), "Read stopped")) }
                 return true
             }
             if (count == 0) {
@@ -667,7 +846,7 @@ class PipeState {
             }
             if (request.isByte) {
                 let value = ring[head]
-                advanceHead(1)
+                advanceHead(1, time)
                 pendingRead = None
                 request.markSettled()
                 queueRetirement(settled, request)
@@ -677,7 +856,7 @@ class PipeState {
             }
             let want = if (request.destinationSize < count) { request.destinationSize } else { count }
             for (i in 0..want) { request.destination[i] = ring[(head + i) % ring.size] }
-            advanceHead(want)
+            advanceHead(want, time)
             pendingRead = None
             request.markSettled()
             queueRetirement(settled, request)
@@ -698,30 +877,48 @@ class PipeState {
         }
     }
 
-    private func advanceHead(amount: Int64): Unit {
+    private func advanceHead(amount: Int64, time: PipeProgressTime): Unit {
         head = (head + amount) % ring.size
         count -= amount
         if (count == 0) {
             head = 0
             tail = 0
+            if (let Some(request) <- pendingWrite && let Some(drain) <- request.consumption) {
+                sealConsumption(request, drain, 0, time: time)
+            }
+            if (writeEnd != 0) { ring = ReleasedRing }
         }
     }
 
+    private func validateConsume(amount: Int64): Unit {
+        if (amount < 0) { throw IllegalArgumentException("Negative consume") }
+        if (readTerm.state != 0) { throw IOException(IOErrorKind.Closed, "Reader is closed") }
+        if (amount == 0) { return }
+        if (pendingRead.isSome()) { throw IOException(IOErrorKind.Busy, "Read slot is busy") }
+        if (writeEnd == 2 || readAbandoned) { throw IOException(IOErrorKind.BrokenPipe, "Writer ended abnormally") }
+        if (amount > min(count, ring.size - head)) { throw IllegalArgumentException("Consume past the exposed interval") }
+    }
+
     func consume(amount: Int64): Unit {
-        synchronized(gate) {
-            if (amount < 0) { throw IllegalArgumentException("Negative consume") }
-            if (readTerm.state != 0) { throw IOException(IOErrorKind.Closed, "Reader is closed") }
-            if (amount == 0) { return }
-            if (pendingRead.isSome()) { throw IOException(IOErrorKind.Busy, "Read slot is busy") }
-            /* Peer fate precedes the exposed-interval check for a real consume. */
-            if (writeEnd == 2 || readAbandoned) {
-                throw IOException(IOErrorKind.BrokenPipe, "Writer ended abnormally")
+        while (true) {
+            let version = synchronized(gate) {
+                validateConsume(amount)
+                if (amount == 0) { return }
+                if (!boundClock || amount != count || !drainNeedsTime()) {
+                    advanceHead(amount, PipeProgressTime())
+                    bumpAndNotify()
+                    return
+                }
+                generation
             }
-            let run = ring.size - head
-            let exposed = if (count < run) { count } else { run }
-            if (amount > exposed) { throw IllegalArgumentException("Consume past the exposed interval") }
-            advanceHead(amount)
-            bumpAndNotify()
+            let time = observeClock()
+            synchronized(gate) {
+                if (generation == version) {
+                    advanceHead(amount, time)
+                    bumpAndNotify()
+                    return
+                }
+            }
         }
     }
 
@@ -730,8 +927,7 @@ class PipeState {
     func submitWrite(source: ByteView, options: IOOptions): Operation<Int64> {
         validateEntry(options)
         let hub = StopHub()
-        let op = Operation<Int64>.reserveCarried(Some({ kind => hub.stop(kind) }), options.deadline,
-            Some(clock), None)
+        let op = reserveData<Int64>(hub, options)
         op.bindWaitKey(writeTerm)
         if (source.size == 0) {
             var refusal: Int32 = 0
@@ -748,80 +944,136 @@ class PipeState {
         }
         let request = PendingPipeWrite(source, hub, IntWriteCompletion(op))
         hub.install({ kind => latchWrite(request, kind) })
-        admitWrite(request, options)
+        admitWrite(request, options, op)
         op
     }
 
     func submitWriteByte(value: Byte, options: IOOptions): Operation<Unit> {
         validateEntry(options)
         let hub = StopHub()
-        let op = Operation<Unit>.reserveCarried(Some({ kind => hub.stop(kind) }), options.deadline,
-            Some(clock), None)
+        let op = reserveData<Unit>(hub, options)
         op.bindWaitKey(writeTerm)
         /* One byte rides in the request: writeByte never allocates an array. */
         let request = PendingPipeWrite(ByteView.empty, hub, UnitWriteCompletion(op), byte: Some(value))
         request.isByte = true
         hub.install({ kind => latchWrite(request, kind) })
-        admitWrite(request, options)
+        admitWrite(request, options, op)
         op
     }
 
     func submitFlush(options: IOOptions): Operation<Unit> {
         validateEntry(options)
         let hub = StopHub()
-        let op = Operation<Unit>.reserveCarried(Some({ kind => hub.stop(kind) }), options.deadline,
-            Some(clock), None)
+        let op = reserveData<Unit>(hub, options)
         op.bindWaitKey(writeTerm)
         let request = PendingPipeWrite(ByteView.empty, hub, UnitWriteCompletion(op))
         request.isFlush = true
         hub.install({ kind => latchWrite(request, kind) })
-        admitWrite(request, options)
+        admitWrite(request, options, op)
         op
     }
 
-    private func admitWrite(request: PendingPipeWrite, options: IOOptions): Unit {
+    func submitConsumption(options: IOOptions): Operation<Unit> {
+        validateEntry(options)
+        let hub = StopHub()
+        let op = reserveData<Unit>(hub, options)
+        op.bindWaitKey(writeTerm)
+        let drain = PipeConsumption(op)
+        let request = PendingPipeWrite(ByteView.empty, hub, drain, consumption: Some(drain))
+        hub.install({ kind => latchWrite(request, kind) })
+        admitWrite(request, options, op)
+        op
+    }
+
+    private func writeRefusal(finishedAllowed: Bool): Int32 {
+        if (writeTerm.state != 0 || (writeEnd != 0 && !halfClosing && !finishedAllowed)) {
+            return IOErrorKind.Closed.statusCode
+        }
+        if (pendingWrite.isSome() || halfClosing) { return IOErrorKind.Busy.statusCode }
+        0
+    }
+
+    private func admitWrite<T>(request: PendingPipeWrite, options: IOOptions, op: Operation<T>): Unit {
         let session = StopSession(options)
-        session.open(clock, options, { kind => request.hub.stop(kind) })
+        if (!openAdmission(session, request.hub, options, op)) { return }
         let settled = ArrayList<Releasable>()
         var refusal: Int32 = 0
-        synchronized(gate) {
-            /* A finished direction still accepts a no-op flush. */
-            if (writeTerm.state != 0 || (writeEnd != 0 && !halfClosing && !request.isFlush)) {
-                refusal = IOErrorKind.Closed.statusCode
-            } else if (pendingWrite.isSome() || halfClosing) {
-                refusal = IOErrorKind.Busy.statusCode
-            } else {
-                /* Slot first, then stop; peer fate is checked with the data. */
-                refusal = admissionStop(options)
-                if (refusal == 0 && request.stopped != 0) { refusal = request.stopped }
-                if (refusal == 0 && !request.isFlush && readAbandoned) {
-                    refusal = IOErrorKind.BrokenPipe.statusCode
-                }
-                if (refusal == 0) {
-                    request.session = Some(session)
-                    pendingWrite = Some(request)
-                    if (!progressWriteLocked(settled)) { ensureCoordinator() }
-                    bumpAndNotify()
+        let noPayload = request.isFlush || request.consumption.isSome()
+        while (true) {
+            let sample: ?(Int64, ?MonotonicInstant) = try {
+                if (boundClock && options.deadline.isSome()) {
+                    sampleClock(options, request.hub, { => writeRefusal(noPayload) })
+                } else { None<(Int64, ?MonotonicInstant)> }
+            } catch (failure: Exception) {
+                retireUnclaimed(session, writeTerm, readTerm)
+                op.finishFailure(failure)
+                return
+            } catch (failure: Error) {
+                retireUnclaimed(session, writeTerm, readTerm)
+                op.finishError(failure)
+                return
+            }
+            let decided = synchronized(gate) {
+                if (changedSince(sample)) { false }
+                else {
+                    refusal = writeRefusal(noPayload)
+                    if (refusal == 0) { refusal = admissionStop(options, sampleExpired(sample, options)) }
+                    if (refusal == 0) {
+                        refusal = if (boundClock) { activeStop(request.stopped, session, request.hub) } else { request.stopped }
+                    }
+                    if (refusal == 0 && !noPayload && readAbandoned) { refusal = IOErrorKind.BrokenPipe.statusCode }
+                    if (refusal == 0) {
+                        request.session = Some(session)
+                        if (boundClock) { request.deadline = options.deadline }
+                        pendingWrite = Some(request)
+                        if (!progressWriteLocked(settled, time: admittedTime(sample))) { ensureCoordinator() }
+                        bumpAndNotify()
+                    }
+                    true
                 }
             }
+            if (decided) { break }
         }
         if (refusal != 0) {
             request.markSettled()
             session.release()
-            request.fail(IOException(IOErrorKind.fromStatusCode(refusal), "Write refused"))
+            request.fail(pipeWriteFailure(refusal, "Write refused"))
         }
         releaseAll(settled)
     }
 
-    private func progressWriteLocked(settled: ArrayList<Releasable>): Bool {
+    private func writeNeedsTime(request: PendingPipeWrite): Bool {
+        if (request.deadline.isNone()) { return false }
+        if (let Some(drain) <- request.consumption) {
+            return drain.decision.isNone() && count == 0 && !lostUnread
+        }
+        request.isFlush || (!readAbandoned && count < ring.size)
+    }
+
+    private func drainNeedsTime(): Bool {
+        if (let Some(request) <- pendingWrite && let Some(drain) <- request.consumption) {
+            return request.deadline.isSome() && drain.decision.isNone() && consumptionStop(request) == 0
+        }
+        false
+    }
+
+    private func progressWriteLocked(settled: ArrayList<Releasable>, time!: PipeProgressTime = PipeProgressTime()): Bool {
         if (let Some(request) <- pendingWrite) {
-            if (request.stopped == 0) { request.stopped = request.session.getOrThrow().parentKind() }
-            if (request.stopped != 0) {
+            if (let Some(drain) <- request.consumption) {
+                return progressConsumptionLocked(request, drain, settled, time)
+            }
+            request.stopped = activeStop(request.stopped, request.session.getOrThrow(), request.hub)
+            if (request.stopped == 0 && boundClock && writeNeedsTime(request)) {
+                if (!time.observed()) { return false }
+                request.clockFault = time.fault
+                if (time.expired(request.deadline)) { request.stopped = IOErrorKind.TimedOut.statusCode }
+            }
+            if (request.stopped != 0 || request.clockFault.isSome()) {
                 pendingWrite = None
                 request.markSettled()
                 queueRetirement(settled, request)
                 bumpAndNotify()
-                request.fail(IOException(IOErrorKind.fromStatusCode(request.stopped), "Write stopped"))
+                if (request.stopped != 0) { request.fail(pipeWriteFailure(request.stopped, "Write stopped")) }
                 return true
             }
             /* A finished direction's flush is a no-op and owes nothing to the peer. */
@@ -838,7 +1090,7 @@ class PipeState {
                 request.markSettled()
                 queueRetirement(settled, request)
                 bumpAndNotify()
-                request.fail(IOException(IOErrorKind.BrokenPipe, "Reader abandoned"))
+                request.fail(pipeWriteFailure(IOErrorKind.BrokenPipe.statusCode, "Reader abandoned"))
                 return true
             }
             if (request.isByte) {
@@ -869,8 +1121,47 @@ class PipeState {
         false
     }
 
+    private func consumptionStop(request: PendingPipeWrite): Int32 {
+        activeStop(request.stopped, request.session.getOrThrow(), request.hub)
+    }
+
+    /* Called at final consumption or actual discard, not a later wake. */
+    private func sealConsumption(request: PendingPipeWrite, drain: PipeConsumption, result: Int32,
+        time!: PipeProgressTime = PipeProgressTime()): Unit {
+        if (drain.decision.isNone()) {
+            var stop = consumptionStop(request)
+            if (stop == 0 && result == 0 && request.deadline.isSome()) {
+                request.clockFault = time.fault
+                if (time.expired(request.deadline)) { stop = IOErrorKind.TimedOut.statusCode }
+            }
+            drain.decision = Some(if (stop == 0) { result } else { stop })
+        }
+    }
+
+    private func progressConsumptionLocked(request: PendingPipeWrite, drain: PipeConsumption,
+        settled: ArrayList<Releasable>, time: PipeProgressTime): Bool {
+        if (drain.retiring) { return false }
+        if (drain.decision.isNone()) {
+            let stop = consumptionStop(request)
+            if (stop != 0) { drain.decision = Some(stop) }
+            else if (lostUnread) { drain.decision = Some(IOErrorKind.BrokenPipe.statusCode) }
+            else if (count == 0) {
+                if (request.deadline.isSome() && !time.observed()) { return false }
+                sealConsumption(request, drain, 0, time: time)
+            }
+            else { return false }
+        }
+        /* The slot stays occupied while stop registrations are being removed. */
+        drain.retiring = true
+        request.markSettled()
+        queueRetirement(settled, request)
+        bumpAndNotify()
+        true
+    }
+
     private func latchWrite(request: PendingPipeWrite, kind: Int32): Unit {
         synchronized(gate) {
+            if (let Some(drain) <- request.consumption && drain.decision.isSome()) { return }
             if (request.stopped == 0) {
                 request.stopped = kind
                 bumpAndNotify()
@@ -885,41 +1176,51 @@ class PipeState {
      * Busy. Acceptance commits a normal end and keeps queued bytes for readers.
      * The host scope participates so a drain cannot lose this call.
      */
+    private func shutdownRefusal(): Int32 {
+        let refusal = writeRefusal(true)
+        if (refusal != 0) { return refusal }
+        if (writeEnd != 0) { return ShutdownFinished }
+        0
+    }
+
     func shutdownWrite(options: IOOptions): Operation<Unit> {
         validateEntry(options)
         let hub = StopHub()
         let session = StopSession(options)
-        session.open(clock, options, { kind => hub.stop(kind) })
-        let op = try {
-            Operation<Unit>.reserveCarried(Some({ kind => hub.stop(kind) }),
-                options.deadline, Some(clock), None)
-        } catch (failure: Exception) {
-            session.release()
-            throw failure
-        } catch (failure: Error) {
-            session.release()
-            throw failure
-        }
+        let op = reserveData<Unit>(hub, options)
+        if (!openAdmission(session, hub, options, op)) { return op }
         op.bindWaitKey(writeTerm)
         var refusal: Int32 = 0
-        synchronized(gate) {
-            if (writeTerm.state != 0) {
-                refusal = IOErrorKind.Closed.statusCode
-            } else if (pendingWrite.isSome() || halfClosing) {
-                refusal = IOErrorKind.Busy.statusCode
-            } else if (writeEnd != 0) {
-                /* Repeated shutdown is a no-op success. A private sentinel keeps
-                 * it distinct from every real kind, including Cancelled (-1). */
-                refusal = ShutdownFinished
-            } else {
-                refusal = admissionStop(options)
-                if (refusal == 0) { refusal = hub.latched() }
-                if (refusal == 0) {
-                    halfClosing = true
-                    writeEnd = 1
-                    bumpAndNotify()
+        while (true) {
+            let sample: ?(Int64, ?MonotonicInstant) = try {
+                if (boundClock && options.deadline.isSome()) {
+                    sampleClock(options, hub, shutdownRefusal)
+                } else { None<(Int64, ?MonotonicInstant)> }
+            } catch (failure: Exception) {
+                retireUnclaimed(session, writeTerm, readTerm)
+                op.finishFailure(failure)
+                return op
+            } catch (failure: Error) {
+                retireUnclaimed(session, writeTerm, readTerm)
+                op.finishError(failure)
+                return op
+            }
+            let decided = synchronized(gate) {
+                if (changedSince(sample)) { false }
+                else {
+                    refusal = shutdownRefusal()
+                    if (refusal == 0) { refusal = admissionStop(options, sampleExpired(sample, options)) }
+                    if (refusal == 0) { refusal = hub.latched() }
+                    if (refusal == 0) {
+                        halfClosing = true
+                        writeEnd = 1
+                        if (count == 0) { ring = ReleasedRing }
+                        bumpAndNotify()
+                    }
+                    true
                 }
             }
+            if (decided) { break }
         }
         if (refusal != 0) {
             session.release()
@@ -932,13 +1233,14 @@ class PipeState {
         try { fault = session.withWaitFrame(writeTerm, { => session.quietTerminal() }) }
         catch (error: Exception) { fault = PipeTerminalFault.Failed(error) }
         catch (error: Error) { fault = PipeTerminalFault.Raised(error) }
+        if (boundClock) { session.retireTerminal() }
         try {
             synchronized(gate) {
                 halfClosing = false
                 fault.outcome(0, 0).publish(op)
                 bumpAndNotify()
             }
-        } finally { session.retireTerminal() }
+        } finally { if (!boundClock) { session.retireTerminal() } }
         op
     }
 
@@ -1059,16 +1361,12 @@ class PipeState {
     private func driveInline(term: Terminal): Unit {
         while (true) {
             let settled = ArrayList<Releasable>()
-            let before = synchronized(gate) {
-                progressReadLocked(settled)
-                progressWriteLocked(settled)
-                generation
-            }
+            let (before, _, progressed) = driveProgress(settled)
             releaseAll(settled, sharedCoordinator: true)
             finishReadyTerminals()
             synchronized(gate) {
                 if (term.state == 2) { return }
-                if (generation == before) { gate.wait() }
+                if (!progressed && generation == before) { gate.wait() }
             }
         }
     }
@@ -1118,6 +1416,7 @@ class PipeState {
             count = 0
             head = 0
             tail = 0
+            ring = ReleasedRing
             if (let Some(request) <- pendingRead) {
                 if (request.stopped == 0) { request.stopped = IOErrorKind.BrokenPipe.statusCode }
             }
@@ -1129,14 +1428,18 @@ class PipeState {
 
     /* Discards the logical queue; published peek views keep their own bytes. */
     private func discardQueueLocked(): Unit {
+        if (count != 0) { lostUnread = true }
         count = 0
         head = 0
         tail = 0
+        ring = ReleasedRing
         if (let Some(request) <- pendingRead) {
             if (request.stopped == 0) { request.stopped = IOErrorKind.Closed.statusCode }
         }
         if (let Some(request) <- pendingWrite) {
-            if (request.stopped == 0) { request.stopped = IOErrorKind.BrokenPipe.statusCode }
+            if (let Some(drain) <- request.consumption) {
+                if (lostUnread) { sealConsumption(request, drain, IOErrorKind.BrokenPipe.statusCode) }
+            } else if (request.stopped == 0) { request.stopped = IOErrorKind.BrokenPipe.statusCode }
         }
     }
 
@@ -1172,6 +1475,7 @@ class PipeState {
         try { releaseFault = session.withWaitFrame(term, { => session.quietTerminal() }, related: Some(peer)) }
         catch (error: Exception) { releaseFault = PipeTerminalFault.Failed(error) }
         catch (error: Error) { releaseFault = PipeTerminalFault.Raised(error) }
+        if (boundClock) { session.retireTerminal() }
         try {
             synchronized(gate) {
                 term.state = 2
@@ -1186,12 +1490,15 @@ class PipeState {
                 term.fault = PipeTerminalFault.Healthy
                 bumpAndNotify()
             }
-        } finally { session.retireTerminal() }
+        } finally { if (!boundClock) { session.retireTerminal() } }
         true
     }
 
     private func commitTerminalEnd(term: Terminal, reading: Bool): Unit {
-        if (!reading && writeEnd == 0) { writeEnd = 1 }
+        if (!reading && writeEnd == 0) {
+            writeEnd = 1
+            if (count == 0) { ring = ReleasedRing }
+        }
         term.committed = true
         bumpAndNotify()
     }
@@ -1200,6 +1507,10 @@ class PipeState {
 
     func readerIsClosed(): Bool { synchronized(gate) { readTerm.state == 2 } }
     func writerIsClosed(): Bool { synchronized(gate) { writeTerm.state == 2 } }
+    func queuedBytes(): Int64 { synchronized(gate) { count } }
+
+    @When[test]
+    func retainedCapacityForTest(): Int64 { synchronized(gate) { ring.size } }
 }
 
 /* Routes a stop to one request and remembers one that arrives first. */
@@ -1236,6 +1547,8 @@ class PendingPipeRead <: Releasable {
     var isPeek = false
     var isByte = false
     var stopped: Int32 = 0
+    var deadline: ?MonotonicInstant = None
+    var clockFault: ?PipeTerminalFault = None
 
     private let result: PipeReadCompletion
     private let gate = Monitor()
@@ -1259,6 +1572,7 @@ class PendingPipeRead <: Releasable {
     }
 
     func fail(error: IOException): Unit { result.fail(error) }
+    func publishClockFault(fault: PipeTerminalFault): Unit { result.publishClockFault(fault) }
     func complete(n: Int64, view: ByteView, byte: Option<Byte>): Unit { result.complete(n, view, byte) }
 }
 
@@ -1268,19 +1582,24 @@ class PendingPipeWrite <: Releasable {
     let byte: Option<Byte>
     let hub: StopHub
     var session: Option<StopSession> = None
+    let consumption: ?PipeConsumption
     var isByte = false
     var isFlush = false
     var stopped: Int32 = 0
+    var deadline: ?MonotonicInstant = None
+    var clockFault: ?PipeTerminalFault = None
 
     private let result: PipeWriteCompletion
     private let gate = Monitor()
     private var settled = false
 
-    init(source: ByteView, hub: StopHub, result: PipeWriteCompletion, byte!: Option<Byte> = None) {
+    init(source: ByteView, hub: StopHub, result: PipeWriteCompletion, byte!: Option<Byte> = None,
+        consumption!: ?PipeConsumption = None) {
         this.source = source
         this.byte = byte
         this.hub = hub
         this.result = result
+        this.consumption = consumption
     }
 
     func isSettled(): Bool { synchronized(gate) { settled } }
@@ -1294,7 +1613,39 @@ class PendingPipeWrite <: Releasable {
     }
 
     func fail(error: IOException): Unit { result.fail(error) }
+    func publishClockFault(fault: PipeTerminalFault): Unit { result.publishClockFault(fault) }
     func complete(n: Int64): Unit { result.complete(n) }
+}
+
+/* One barrier owns the existing write slot; the queue stores no new bytes. */
+class PipeConsumption <: PipeWriteCompletion {
+    private let operation: Operation<Unit>
+    var decision: ?Int32 = None
+    var retiring = false
+
+    init(operation: Operation<Unit>) { this.operation = operation }
+
+    public func complete(_: Int64): Unit { operation.finishValue(()) }
+    public func fail(error: IOException): Unit { operation.finishFailure(error) }
+    public func publishClockFault(fault: PipeTerminalFault): Unit { fault.publishFailure(operation) }
+
+    func publish(fault: PipeTerminalFault): Unit {
+        let stop = decision.getOrThrow()
+        match (fault) {
+            case PipeTerminalFault.Healthy =>
+                if (stop == 0) { complete(0) }
+                else { fail(pipeWriteFailure(stop, "Pipe consumption interrupted")) }
+            case _ => fault.outcome(stop, 0).publish(operation)
+        }
+    }
+}
+
+/* BrokenPipe in a selected write/consumption stop comes only from this
+ * pipe's abandoned reader, not from an injected clock or detach callback. */
+private func pipeWriteFailure(status: Int32, message: String): IOException {
+    let kind = IOErrorKind.fromStatusCode(status)
+    if (kind == IOErrorKind.BrokenPipe) { return IOException(kind, 0, IOFailureReason.PipeReadAbandoned) }
+    IOException(kind, message)
 }
 
 /*
@@ -1304,6 +1655,7 @@ class PendingPipeWrite <: Releasable {
 interface PipeReadCompletion {
     func complete(n: Int64, view: ByteView, byte: Option<Byte>): Unit
     func fail(error: IOException): Unit
+    func publishClockFault(fault: PipeTerminalFault): Unit
 }
 
 class IntReadCompletion <: PipeReadCompletion {
@@ -1311,6 +1663,7 @@ class IntReadCompletion <: PipeReadCompletion {
     init(operation: Operation<Int64>) { this.operation = operation }
     public func complete(n: Int64, view: ByteView, byte: Option<Byte>): Unit { operation.finishValue(n) }
     public func fail(error: IOException): Unit { operation.finishFailure(error) }
+    public func publishClockFault(fault: PipeTerminalFault): Unit { fault.publishFailure(operation) }
 }
 
 class ViewReadCompletion <: PipeReadCompletion {
@@ -1318,6 +1671,7 @@ class ViewReadCompletion <: PipeReadCompletion {
     init(operation: Operation<ByteView>) { this.operation = operation }
     public func complete(n: Int64, view: ByteView, byte: Option<Byte>): Unit { operation.finishValue(view) }
     public func fail(error: IOException): Unit { operation.finishFailure(error) }
+    public func publishClockFault(fault: PipeTerminalFault): Unit { fault.publishFailure(operation) }
 }
 
 class ByteReadCompletion <: PipeReadCompletion {
@@ -1325,11 +1679,13 @@ class ByteReadCompletion <: PipeReadCompletion {
     init(operation: Operation<Option<Byte>>) { this.operation = operation }
     public func complete(n: Int64, view: ByteView, byte: Option<Byte>): Unit { operation.finishValue(byte) }
     public func fail(error: IOException): Unit { operation.finishFailure(error) }
+    public func publishClockFault(fault: PipeTerminalFault): Unit { fault.publishFailure(operation) }
 }
 
 interface PipeWriteCompletion {
     func complete(n: Int64): Unit
     func fail(error: IOException): Unit
+    func publishClockFault(fault: PipeTerminalFault): Unit
 }
 
 class IntWriteCompletion <: PipeWriteCompletion {
@@ -1337,6 +1693,7 @@ class IntWriteCompletion <: PipeWriteCompletion {
     init(operation: Operation<Int64>) { this.operation = operation }
     public func complete(n: Int64): Unit { operation.finishValue(n) }
     public func fail(error: IOException): Unit { operation.finishFailure(error) }
+    public func publishClockFault(fault: PipeTerminalFault): Unit { fault.publishFailure(operation) }
 }
 
 class UnitWriteCompletion <: PipeWriteCompletion {
@@ -1344,4 +1701,5 @@ class UnitWriteCompletion <: PipeWriteCompletion {
     init(operation: Operation<Unit>) { this.operation = operation }
     public func complete(n: Int64): Unit { operation.finishValue(()) }
     public func fail(error: IOException): Unit { operation.finishFailure(error) }
+    public func publishClockFault(fault: PipeTerminalFault): Unit { fault.publishFailure(operation) }
 }

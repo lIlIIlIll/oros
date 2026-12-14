@@ -3,11 +3,11 @@ package oros.io
 @When[test]
 import oros.bytes.ByteView
 @When[test]
-import oros.concurrent.spawnScoped
+import oros.concurrent.{CancellationSource, spawnScoped}
 @When[test]
 import oros.time.{Clock, ClockDomain, MonotonicInstant, SystemClock, WakeToken}
 @When[test]
-import std.sync.Monitor
+import std.sync.{AtomicBool, Monitor}
 @When[test]
 import std.unittest.*
 @When[test]
@@ -46,6 +46,7 @@ private class ComposedClaimBinding <: ProviderBinding {
         host.delegate(a, authority)
         pending = Some((host, a))
     }
+    func wasDelegated(): Bool { pending.isSome() }
     func settleClaim(): Unit {
         let (host, a) = pending.getOrThrow()
         host.publish(a, authority.claim(), true)
@@ -74,11 +75,14 @@ private class ComposedClaimAdapter <: AttachedProvider {
 @When[test]
 @Test
 func composedStopWinsClaimBeforeParentNotification(): Unit {
-    for (variant in 0..4) { assertStopBeforeClaim(variant) }
+    for (variant in 0..4) {
+        assertStopBeforeClaim(variant, false)
+        assertStopBeforeClaim(variant, true)
+    }
 }
 
 @When[test]
-private func assertStopBeforeClaim(variant: Int64): Unit {
+private func assertStopBeforeClaim(variant: Int64, tighten: Bool): Unit {
     let clock = SystemClock()
     let engine = ProviderEngine(EngineLimits(16384, 4, 4), clock)
     let fixture = ComposedClaimBinding()
@@ -102,7 +106,10 @@ private func assertStopBeforeClaim(variant: Int64): Unit {
                 }
             })
             if (variant == 1) { middle.retainJoiningParent(parent) }
-            let op = views.async.write(ByteView("x"), options: middle.options)
+            let options = if (tighten) {
+                middle.options.withEarlierDeadline(clock.now() + Duration.hour)
+            } else { middle.options }
+            let op = views.async.write(ByteView("x"), options: options)
             if (variant >= 2) { middle.retainJoiningParent(parent) }
             let expected = if (variant == 3) { IOErrorKind.Closed } else { IOErrorKind.Cancelled }
             let stop = spawn {
@@ -123,6 +130,192 @@ private func assertStopBeforeClaim(variant: Int64): Unit {
             }
         }.await()
     } finally { engine.shutdown() }
+}
+
+@When[test]
+@Test
+func eitherJoinedParentOffersItsExactKindBeforeCallbackDelivery(): Unit {
+    for (preferCaller in [false, true]) {
+        let clock = SystemClock()
+        let engine = ProviderEngine(EngineLimits(16384, 4, 4), clock)
+        let fixture = ComposedClaimBinding()
+        let views = engine.bindFile(fixture, CapabilitySet(CapabilitySet.FileOperations, 8, 4096))
+        try {
+            spawnScoped {
+                let caller = CompositeCall(clock, IOOptions())
+                let attachment = CompositeCall(clock, IOOptions())
+                let winning = if (preferCaller) { caller } else { attachment }
+                let other = if (preferCaller) { attachment } else { caller }
+                let kind = if (preferCaller) { IOErrorKind.Closed } else { IOErrorKind.TimedOut }
+                let notified = CompositionTestLatch()
+                let resume = CompositionTestLatch()
+                let first = winning.register({ => notified.open(); resume.awaitOpen() })
+                try {
+                    caller.options.withAdditionalBudget(attachment.options, clock, { joined =>
+                        let operation = views.async.write(ByteView("x"), options: joined)
+                        let stop = spawn { winning.stop(kind.statusCode) }
+                        try {
+                            notified.awaitOpen()
+                            fixture.settleClaim()
+                            let failure = @AssertThrows[IOException](operation.await())
+                            @Expect(failure.kind == kind && failure.transferred == 0)
+                            other.stop(IOErrorKind.Cancelled.statusCode)
+                            let repeated = @AssertThrows[IOException](operation.await())
+                            @Expect(repeated.kind == kind && repeated.transferred == 0)
+                        } finally { resume.open(); stop.get() }
+                    })
+                } finally { winning.unregister(first); views.async.abort().await() }
+            }.await()
+        } finally { engine.shutdown() }
+    }
+}
+
+@When[test]
+@Test
+func joinedExplicitStopOutranksNoDrainBeforeProviderDispatch(): Unit {
+    let clock = SystemClock()
+    let engine = ProviderEngine(EngineLimits(16384, 4, 4), clock)
+    let fixture = ComposedClaimBinding()
+    let views = engine.bindFile(fixture, CapabilitySet(CapabilitySet.FileOperations, 8, 4096))
+    try {
+        spawnScoped {
+            let caller = CompositeCall(clock, IOOptions(), closing: true)
+            let attachment = CompositeCall(clock, IOOptions())
+            caller.forbidDrain()
+            attachment.stop(IOErrorKind.TimedOut.statusCode)
+            try {
+                caller.options.withAdditionalBudget(attachment.options, clock, { joined =>
+                    let operation = views.async.write(ByteView("not dispatched"), options: joined)
+                    let failure = @AssertThrows[IOException](operation.await())
+                    @Expect(failure.kind == IOErrorKind.TimedOut && failure.transferred == 0)
+                    @Expect(!fixture.wasDelegated())
+                })
+            } finally { views.async.abort().await() }
+        }.await()
+    } finally { engine.shutdown() }
+}
+
+@When[test]
+@Test
+func initialOfferKeepsAnExplicitAncestorFailureAboveLocalNoDrain(): Unit {
+    let clock = SystemClock()
+    let ancestor = CompositeCall(clock, IOOptions())
+    let child = CompositeCall(clock, ancestor.options, closing: true)
+    child.forbidDrain()
+    ancestor.stop(IOErrorKind.TimedOut.statusCode)
+    let authority = ClaimStopFixture()
+    let offer = InheritedStopOffer({ code, _ => let _ = authority.offerStop(IOErrorKind.fromStatusCode(code)) })
+    child.addOffer(offer)
+    try {
+        let expected = @AssertThrows[IOException](child.options.checkActive(clock))
+        let actual = authority.claim()
+        @Expect(expected.kind == IOErrorKind.TimedOut)
+        @Expect(actual.status == expected.kind.statusCode && actual.transferred == 0)
+    } finally { child.removeOffer(offer) }
+}
+
+@When[test]
+@Test
+func acquisitionOfferReachesAuthorityBeforeOrdinaryNotification(): Unit {
+    let clock = SystemClock()
+    let parent = CompositeCall(clock, IOOptions())
+    let entered = CompositionTestLatch()
+    let release = CompositionTestLatch()
+    let delivered = AtomicBool(false)
+    let blocker = parent.register({ => entered.open(); release.awaitOpen() })
+    let authority = ClaimStopFixture()
+    let lease = parent.options.registerInheritedStop(
+        { kind => let _ = authority.offerStop(kind) },
+        { kind => delivered.store(kind == IOErrorKind.Cancelled) }).getOrThrow()
+    let caller = spawn { parent.stop(IOErrorKind.Cancelled.statusCode) }
+    try {
+        entered.awaitOpen()
+        let decided = authority.claim()
+        @Expect(decided.status == IOErrorKind.Cancelled.statusCode && decided.transferred == 0)
+        @Expect(!delivered.load())
+    } finally {
+        release.open()
+        caller.get()
+        lease.unregister()
+        parent.unregister(blocker)
+    }
+    @Expect(delivered.load())
+}
+
+@When[test]
+@Test
+func guardedCancellationKeepsTheInheritedVerdictAndNotificationFailure(): Unit {
+    let clock = SystemClock()
+    for (callerWins in [false, true]) {
+        let caller = CancellationSource()
+        let owner = CancellationSource()
+        let local = IOOptions(token: caller.token).withTimeout(5 * Duration.second, clock)
+        let parent = CompositeCall(clock, local)
+        let original = IllegalStateException("borrowed stop subscription")
+        let guardActive = AtomicBool(false)
+        parent.options.withAdditionalCancellation(owner.token, { active =>
+            let subscriber = active.token.subscribe({ =>
+                @Expect(guardActive.load())
+                throw original
+            })
+            try {
+                let source = if (callerWins) { caller } else { owner }
+                @Expect(refEq(@AssertThrows[IllegalStateException](source.cancel()), original))
+                let stopped = @AssertThrows[IOException](active.checkActive(clock))
+                @Expect(stopped.kind == IOErrorKind.Cancelled && stopped.transferred == 0)
+                parent.stop(IOErrorKind.TimedOut.statusCode)
+                let inherited = @AssertThrows[IOException](active.checkActive(clock))
+                @Expect(inherited.kind == IOErrorKind.TimedOut && inherited.transferred == 0)
+                @Expect(active.deadline == local.deadline)
+            } finally { subscriber.unsubscribe() }
+        }, duringNotify: { forward =>
+            guardActive.store(true)
+            try { forward() } finally { guardActive.store(false) }
+        })
+        @Expect(!guardActive.load())
+    }
+}
+
+@When[test]
+private class RefusingAcquisitionStopParent <: StopContext {
+    let original = IOException(IOErrorKind.Other, 0, nativeStatus: 5)
+    private let failDuringSample: Bool
+    private var registered = false
+
+    init(failDuringSample: Bool) { this.failDuringSample = failDuringSample }
+
+    public func state(): StopState {
+        if (registered) { throw original }
+        StopState(None, false, None)
+    }
+    public func register(_: () -> Unit): RegistrationToken {
+        if (!failDuringSample) { throw original }
+        let token = RegistrationToken({ => registered = false })
+        registered = true
+        token
+    }
+    public func unregister(token: RegistrationToken): Unit { token.fire() }
+}
+
+@When[test]
+@Test
+func failedAcquisitionRegistrationRetiresBothRoutes(): Unit {
+    for (failDuringSample in [false, true]) {
+        let clock = SystemClock()
+        let parent = CompositeCall(clock, IOOptions())
+        let refusal = RefusingAcquisitionStopParent(failDuringSample)
+        let authority = ClaimStopFixture()
+        let notified = AtomicBool(false)
+        parent.options.withAdditionalBudget(IOOptions().withParentStop(refusal), clock, { joined =>
+            let failure = @AssertThrows[IOException](joined.registerInheritedStop(
+                { kind => let _ = authority.offerStop(kind) }, { _ => notified.store(true) }))
+            @Expect(refEq(failure, refusal.original))
+            @Expect(refusal.state().kind.isNone())
+            parent.stop(IOErrorKind.TimedOut.statusCode)
+            let result = authority.claim()
+            @Expect(result.status == 0 && result.transferred == 1 && !notified.load())
+        })
+    }
 }
 
 @When[test]
@@ -227,13 +420,55 @@ func bufferedCloseFlushFailureStillAllowsOwnedAbort(): Unit {
 
 @When[test]
 private class CompositeTerminalClock <: Clock {
-    let instant = SystemClock().now()
+    var instant = SystemClock().now()
     var reads: Int64 = 0
     var onRead: () -> Unit = { => () }
     public func now(): MonotonicInstant { reads++; onRead(); instant }
     public func scheduleWake(at: MonotonicInstant, onDue: () -> Unit): WakeToken {
         throw IllegalStateException("Unexpected wake installation")
     }
+}
+
+@When[test]
+@Test
+func protocolDeadlineUsesTheTimeAfterEveryChainMemberIsValidated(): Unit {
+    let first = CompositeTerminalClock()
+    let second = CompositeTerminalClock()
+    let deadline = first.instant + Duration.second
+    second.onRead = { => first.instant = deadline }
+    let clock = ChainClock(first, 2, { index => if (index == 0) { first } else { second } })
+    let error = @AssertThrows[IOException](IOOptions(deadline: Some(deadline)).checkActive(clock))
+    @Expect(error.kind == IOErrorKind.TimedOut && error.transferred == 0)
+}
+
+@When[test]
+private class DeadlineCrossingParent <: StopContext {
+    private let clock: CompositeTerminalClock
+    private let deadline: MonotonicInstant
+    init(clock: CompositeTerminalClock, deadline: MonotonicInstant) {
+        this.clock = clock
+        this.deadline = deadline
+    }
+    public func state(): StopState {
+        clock.instant = deadline
+        StopState(None<IOErrorKind>, false, None<TerminationMode>)
+    }
+    public func register(onStop: () -> Unit): RegistrationToken {
+        throw IllegalStateException("preflight must not register a notification")
+    }
+    public func unregister(token: RegistrationToken): Unit {
+        throw IllegalStateException("preflight must not unregister a notification")
+    }
+}
+
+@When[test]
+@Test
+func protocolDeadlineObservesExpiryDuringAnInheritedStopQuery(): Unit {
+    let clock = CompositeTerminalClock()
+    let deadline = clock.instant + Duration.second
+    let options = IOOptions(deadline: Some(deadline)).withParentStop(DeadlineCrossingParent(clock, deadline))
+    let error = @AssertThrows[IOException](options.checkActive(clock))
+    @Expect(error.kind == IOErrorKind.TimedOut && error.transferred == 0)
 }
 
 @When[test]
@@ -530,4 +765,148 @@ func readToEndDoesNotRequestUnrepresentableProbe(): Unit {
         return
     }
     throw IllegalStateException("readToEnd could read after exhausting representable progress")
+}
+
+@When[test]
+private class NotifiedDetach <: WakeToken {
+    NotifiedDetach(let started: CompositionTestLatch) {}
+    public func cancelWake(): Unit { started.open() }
+}
+
+@When[test]
+private class DetachPointClock <: Clock {
+    let detach = CompositionTestLatch()
+    public func now(): MonotonicInstant { SystemClock().now() }
+    public func scheduleWake(at: MonotonicInstant, onDue: () -> Unit): WakeToken { NotifiedDetach(detach) }
+}
+
+@When[test]
+@Test
+class ProtocolWaitTest {
+    @TestCase
+    func installedCallerTokenAndHiddenStopAreBothObserved(): Unit {
+        let clock = SystemClock()
+        let source = CancellationSource()
+        let parent = CompositeCall(clock, IOOptions(token: source.token))
+        let child = parent.options
+        let wakes = Array<Int64>(1, repeat: 0)
+        child.withStopNotifications(clock, { => wakes[0]++ }, { =>
+            parent.stop(IOErrorKind.Closed.statusCode)
+            @Expect(wakes[0], 1)
+            let closed = @AssertThrows[IOException](child.checkActive(clock))
+            @Expect(closed.kind == IOErrorKind.Closed)
+            source.cancel()
+            @Expect(wakes[0], 2)
+        })
+        let pre = IOOptions(token: source.token)
+        pre.withStopNotifications(clock, { => wakes[0]++ }, { =>
+            @Expect(wakes[0], 3)
+            let cancelled = @AssertThrows[IOException](pre.checkActive(clock))
+            @Expect(cancelled.kind == IOErrorKind.Cancelled)
+        })
+    }
+
+    @TestCase
+    func bothDeadlineOrdersAndPublicTokensAreBoundedWithoutErasingInheritedKinds(): Unit {
+        let clock = SystemClock()
+        let now = clock.now()
+        for (callerExpires in [false, true]) {
+            let elapsed = now - Duration.second
+            let later = now + Duration.hour
+            let caller = IOOptions(deadline: Some(if (callerExpires) { elapsed } else { later }))
+            let attachment = IOOptions(deadline: Some(if (callerExpires) { later } else { elapsed }))
+            caller.withAdditionalBudget(attachment, clock, { joined =>
+                @Expect(joined.deadline, Some(elapsed))
+                let timeout = @AssertThrows[IOException](joined.checkActive(clock))
+                @Expect(timeout.kind == IOErrorKind.TimedOut)
+            })
+        }
+        for (stopCaller in [false, true]) {
+            let caller = CancellationSource()
+            let attachment = CancellationSource()
+            IOOptions(token: caller.token).withAdditionalBudget(IOOptions(token: attachment.token), clock, { joined =>
+                if (stopCaller) { caller.cancel() } else { attachment.cancel() }
+                let stopped = @AssertThrows[IOException](joined.checkActive(clock))
+                @Expect(stopped.kind == IOErrorKind.Cancelled)
+            })
+        }
+        let token = CancellationSource()
+        token.cancel()
+        let base = IOOptions(token: token.token, deadline: Some(now - Duration.second))
+        let caller = CompositeCall(clock, base, closing: true)
+        let attachment = CompositeCall(clock, base)
+        caller.forbidDrain()
+        attachment.stop(IOErrorKind.TimedOut.statusCode)
+        caller.options.withAdditionalBudget(attachment.options, clock, { joined =>
+            @Expect(@AssertThrows[IOException](joined.checkActive(clock)).kind == IOErrorKind.TimedOut)
+            caller.stop(IOErrorKind.Closed.statusCode)
+            @Expect(@AssertThrows[IOException](joined.checkActive(clock)).kind == IOErrorKind.Closed)
+        })
+        let differentDomain = MonotonicInstant(now.toMonoTime(), domain: ClockDomain())
+        let _ = @AssertThrows[IllegalArgumentException](
+            IOOptions().withAdditionalBudget(IOOptions(deadline: Some(differentDomain)), clock, { _ => () }))
+    }
+
+    @TestCase
+    func bodyFailureSurvivesThrowingDetachAndNoSubscriptionEscapes(): Unit {
+        let clock = CompositeWakeClock()
+        let source = CancellationSource()
+        let own = IllegalStateException("protocol wait body failed")
+        let options = IOOptions(token: source.token, deadline: Some(clock.now() + Duration.hour))
+        let wakes = Array<Int64>(1, repeat: 0)
+        let failed = @AssertThrows[IllegalStateException](options.withStopNotifications<Unit>(
+            clock, { => wakes[0]++ }, { => throw own }))
+        @Expect(refEq(failed, own))
+        let detach = @AssertThrows[IllegalStateException](options.withStopNotifications(
+            clock, { => wakes[0]++ }, { => 42 }))
+        @Expect(refEq(detach, clock.failure))
+        source.cancel()
+        @Expect(wakes[0], 0)
+    }
+
+    @TestCase
+    func returningWaitJoinsEnteredStopCallbackBeforeScopeRetires(): Unit {
+        let clock = DetachPointClock()
+        let source = CancellationSource()
+        let ready = CompositionTestLatch()
+        let entered = CompositionTestLatch()
+        let release = CompositionTestLatch()
+        let returned = AtomicBool(false)
+        let task = spawnScoped {
+            IOOptions(token: source.token, deadline: Some(clock.now() + Duration.hour)).withStopNotifications(clock,
+                { => entered.open(); release.awaitOpen(); returned.store(true) },
+                { => ready.open(); entered.awaitOpen() })
+            returned.load()
+        }
+        ready.awaitOpen()
+        let cancel = spawn { source.cancel() }
+        clock.detach.awaitOpen()
+        release.open()
+        @Expect(task.await())
+        cancel.get()
+    }
+
+    @TestCase
+    func scopeStopAndRealDeadlineWakeAProtocolWait(): Unit {
+        let clock = SystemClock()
+        let begun = CompositionTestLatch()
+        let stopped = CompositionTestLatch()
+        let task = spawnScoped {
+            let options = IOOptions()
+            options.withStopNotifications(clock, { => stopped.open() }, { =>
+                begun.open(); stopped.awaitOpen()
+                let error = @AssertThrows[IOException](options.checkActive(clock))
+                error.kind == IOErrorKind.Cancelled
+            })
+        }
+        begun.awaitOpen(); task.requestCancel()
+        @Expect(task.await())
+        let due = IOOptions(deadline: Some(clock.now() + 10 * Duration.millisecond))
+        let alarm = CompositionTestLatch()
+        due.withStopNotifications(clock, { => alarm.open() }, { =>
+            alarm.awaitOpen()
+            let error = @AssertThrows[IOException](due.checkActive(clock))
+            @Expect(error.kind == IOErrorKind.TimedOut)
+        })
+    }
 }

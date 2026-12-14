@@ -92,13 +92,16 @@ private func witnessKindName(kind: IOErrorKind): String {
 }
 
 /* A stopped acquisition is measured by its own class, never by a guess. */
-private func witnessStopKind(action: () -> TcpConnection): IOErrorKind {
+private func witnessStopKind(action: () -> TcpConnection, tracked!: ?IOOptions = None): IOErrorKind {
     try {
         let escaped = action()
         witnessClose(escaped.views)
         throw IllegalStateException("a stopped hand-off published a connection")
     } catch (failure: IOException) {
         require(failure.transferred == 0, "a stopped hand-off reported transferred bytes")
+        if (let Some(options) <- tracked) {
+            require(options.deadlineCaused(failure), "hand-off lost the actual timeout identity")
+        }
         failure.kind
     }
 }
@@ -124,14 +127,16 @@ private func witnessHandOffStop(net: LinuxNetworkEngine, loop: IPSocketAddress,
         let source = CancellationSource()
         let stopped = if (byDeadline) {
             IOOptions(deadline: Some(clock.now() + Duration.millisecond * 500))
+                .trackingDeadline()
         } else {
             IOOptions(token: source.token)
         }
+        let tracked = if (byDeadline) { Some(stopped) } else { None<IOOptions> }
         /* The un-armed side always uses plain options, so a token aimed at the
          * armed side can never reach it. */
         let (kind, peer) = if (side == WitnessConnectSide) {
             let dialing = spawnScoped {
-                witnessStopKind({ => net.connect(listener.localAddress, options: stopped) })
+                witnessStopKind({ => net.connect(listener.localAddress, options: stopped) }, tracked: tracked)
             }
             let accepting = spawnScoped { listener.accept(options: plain) }
             awaitConnectHandOffForQualification(stage)
@@ -142,7 +147,7 @@ private func witnessHandOffStop(net: LinuxNetworkEngine, loop: IPSocketAddress,
         } else {
             let dialing = spawnScoped { net.connect(listener.localAddress, options: plain) }
             let accepting = spawnScoped {
-                witnessStopKind({ => listener.accept(options: stopped) })
+                witnessStopKind({ => listener.accept(options: stopped) }, tracked: tracked)
             }
             awaitAcceptHandOffForQualification(stage)
             if (byDeadline) { clock.advance() } else { source.cancel() }
@@ -234,6 +239,57 @@ func netDeliveryWitness(): Unit {
      * scenario body is that one owner, exactly like an application task. */
     spawnScoped { => witnessRun() }.await()
     spawnScoped { => witnessSealedDelivery() }.await()
+    spawnScoped { => witnessListenerCloseWinsOnlyBeforeDelivery() }.await()
+}
+
+private func witnessListenerCloseWinsOnlyBeforeDelivery(): Unit {
+    let streams = LinuxStreamEngine()
+    try {
+        let net = LinuxNetworkEngine(streams: streams)
+        try {
+            let loop = IPSocketAddress("127.0.0.1", 0)
+            witnessListenerClose(net, loop, committed: false)
+            witnessListenerClose(net, loop, committed: true)
+            witnessReuse(net, loop)
+        } finally { net.shutdown() }
+    } finally { streams.shutdown() }
+}
+
+private func witnessListenerClose(net: LinuxNetworkEngine, loop: IPSocketAddress, committed!: Bool): Unit {
+    let stage = if (committed) { handOffCommittedForQualification() } else { handOffAdoptedBeforeCommitForQualification() }
+    let listener = net.listen(loop, TcpListenOptions(accepted: Some(TcpSocketOptions())))
+    armAcceptHandOffForQualification(stage)
+    try {
+        let accepting = spawnScoped({ => listener.accept(options: IOOptions()) })
+        let peer = net.connect(listener.localAddress, options: IOOptions())
+        try {
+            awaitAcceptHandOffForQualification(stage)
+            let fenced = Latch()
+            onNextEndpointFenceForQualification({ => fenced.open() })
+            let closing = spawnScoped({ => listener.close() })
+            try { fenced.wait() } finally { releaseAcceptHandOffForQualification(stage) }
+            let received = try { Some(accepting.await()) }
+                catch (failure: IOException) {
+                    require(!committed && failure.kind == IOErrorKind.Closed && failure.transferred == 0,
+                        "wrong disposition after listener close")
+                    None<TcpConnection>
+                }
+            closing.await()
+            if (let Some(incoming) <- received) {
+                try {
+                    require(committed, "uncommitted accept escaped after listener close")
+                    witnessDuplex(peer, incoming)
+                } finally { witnessClose(incoming.views) }
+            } else {
+                require(!committed, "listener close revoked a committed socket")
+                witnessPeerEof(peer, "uncommitted accepted socket retired")
+            }
+            println("[net] configured-listener-close committed=${committed} displaced=${received.isNone()}")
+        } finally { witnessClose(peer.views) }
+    } finally {
+        disarmHandOffStagesForQualification()
+        listener.close()
+    }
 }
 
 private func witnessRun(): Unit {

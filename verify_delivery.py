@@ -88,8 +88,10 @@ REQUIRED_ARTIFACTS = (
     'resolver-target/release/bin/main',
     'source/combined-delivery/LICENSE',
     'source/combined-delivery/THIRD_PARTY_NOTICES.md',
+    'source/combined-delivery/third_party/rfc7541/LICENSE',
     *(f'source/combined-delivery/{name}' for name in inputs.JSON_LICENSES[:2]),
     *(f'source/json-delivery/{name}' for name in inputs.json_delivery_members()),
+    *(f'source/combined-delivery/mpl-source/{name}' for name in inputs.PSL_SOURCE),
     'source/combined-delivery/oros/liboros.so',
     *[example.replace('_', '-') + '-target/release/bin/main' for example in inputs.EXAMPLES],
     *['combined-' + example.replace('_', '-') + '-target/release/bin/main'

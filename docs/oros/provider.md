@@ -45,8 +45,7 @@
 
 ### 3.1 取得扩展面
 
-扩展面装配已取得、独占游标的叶子文件，或已取得并由装配方独占拥有的流端点。打开文件、获取端点和选择 native 引擎由集成方负责。
-装配入口确定资源种类：`bindFile` 绑定 `File`，`bindStream` 绑定 `Stream`，不从操作位集反推种类，也不另传 kind。
+`bindFile` 装配已取得、独占游标的叶子文件；`bindStream` 装配已取得并由装配方独占拥有的流端点。装配入口确定资源种类，不从操作位集反推种类，也不另传 kind。尚未取得描述符的只读文件和仅拥有目录租约的终结绑定使用 [D-033](../../DECISIONS.md#d-033描述符相对获取使用既有文件-provider-的普通仲裁) 的专用 File 接入。
 `oros.io` 返回绑定到同一资源状态的 Async／Direct 外观。这里不定义 Datagram、TTY、DNS 或进程资源的装配入口。
 
 ```text
@@ -54,6 +53,8 @@
 ProviderEngine
     init(limits: EngineLimits, clock: Clock)
     func bindFile(binding: ProviderBinding, capabilities: CapabilitySet): FileViews
+    func bindOpeningFile(binding: ProviderBinding, capabilities: CapabilitySet): ProviderFileOpening
+    func bindFileTerminal(binding: ProviderBinding): ProviderFileTerminal
     func bindStream(binding: ProviderBinding, capabilities: CapabilitySet): StreamViews
     func stopAdmission(): Unit
     func shutdown(): Unit
@@ -107,10 +108,14 @@ Async、Direct 和同一资源的别名共用绑定与操作槽。混合装配�
 Linux 组合入口遵守 [Native I/O §1.1](native-io.md#11-linux-混合装配)。
 
 `invoke` 返回 `Unit`，只表示分发入口已退出。同步与晚到完成都经 `publish`，适用同一套退役和可见性规则。
+
+`bindOpeningFile` 要求 `attach` 返回 `AttachedOpeningFile`，只接受顺序读与关闭的位集 `StreamReadOperations`，资源仍是 **File**。`ProviderFileOpening.open(options:)` 在校验时钟域和作用域后认领一次获取，`invokeOpen(admission, context, nativeBytes)` 使用原普通槽、完成数和 native 字节预算。其完成的传输量为零，结果值是捕获的非负长度；适配器委托后须由同一权威退役，成功返回才交付 `ProviderReadOnlyFile`。获取失败须汇合原有终结，清理失败不得改写获取结果。
+
+`bindFileTerminal` 预留 File 的唯一终结，不公开数据操作、不占普通槽；`ProviderFileTerminal.admitsDependents()` 在宿主终结入场时即观察到封存，早于物理关闭。利用该结果获取跨绑定租约时，provider 须持有自身封存原生句柄的同一把锁，直到取得租约。`Close` 和实际解绑均完成后，宿主才能释放绑定额度。两个入口都不增加通用 `OperationRequest.Open`。
 可捕获的分发失败由 provider 在入口内收拢，不从 `invoke` 向 host 抛出。
 
 调用方提供 adapter 及不可变的 `CapabilitySet`。host 在预留绑定身份或控制槽、调用 `attach` 之前，
-校验 `maxPayloadBytes > 0`、`maxNativeBytes ≥ 0`，并按下表校验操作位。位号见 [§3.7](#37-操作种类)。
+除仅终结的 File 外，校验 `maxPayloadBytes > 0`、`maxNativeBytes ≥ 0`，并按下表校验操作位。位号见 [§3.7](#37-操作种类)。
 
 | 装配剖面 | 必需操作 | 公开能力与槽 |
 | --- | --- | --- |
@@ -512,6 +517,8 @@ worker 的领许可及原生结果决定是后端私有动作，见 [Native Engi
 
 `offerStop` 返回 true 表示本次意图在该请求的权威状态赢得第一次停止锁存；已锁存、终结已定或处于原子定位阶段时返回 false。
 host 仅在收到 true 时更新 `StopContext` 的通知快照并安排回调，在临界区外交付。快照不参加仲裁；回调只推动唤醒或中断。
+
+尚无 `AdmittedRequest` 的获取型 provider，可在 pin 和 native submit 前调用 `IOOptions.registerInheritedStop(offer, notify)`。`offer` 向原权威提出类别，可在停止公开前和父锁内执行；并发时仍以原权威第一次真实胜出为准。不能在该路径发送可能阻塞的诊断或等待 OS 通知。`notify` 在父仲裁外推动唤醒，并补偿仅支持 `StopContext` 普通通知的外部父；它不能改写先前已经封存的结果。已有效的显式父停止类别优先于仅有禁止排空的 `Closed`。单所有者在原请求退出、停止不会再接触已释放原生句柄后，才从相关锁外注销两条路径；注销等待已经进入的回调退出。它不代替 scope、token、期限或者 provider 自己的真实退役义务。
 
 | 阶段 | 唯一决定点 |
 | --- | --- |

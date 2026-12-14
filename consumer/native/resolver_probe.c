@@ -21,6 +21,7 @@
 #include "ol_resolver.h"
 
 #include <errno.h>
+#include <netdb.h>
 #include <poll.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -100,7 +101,7 @@ static void release(void *engine, void *record)
 static void *submit_host(void *engine, int64_t key, const char *host, int port, int max_addresses)
 {
     int32_t error = 0;
-    void *request = ol_resolver_prepare(engine, key, max_addresses, &error);
+    void *request = ol_resolver_prepare_query(engine, key, max_addresses, OL_RESOLVER_FAMILY_ANY, &error);
 
     if (request == NULL) {
         check(0, "prepare %s refused: %d", host, error);
@@ -288,19 +289,21 @@ static void staging_boundaries(void)
     wake_fd = ol_resolver_take_wake_fd(engine);
     memset(host, 'a', sizeof(host));
 
-    check(ol_resolver_prepare(NULL, 1, 4, &error) == NULL && error == -EBADF,
+    check(ol_resolver_prepare_query(NULL, 1, 4, OL_RESOLVER_FAMILY_ANY, &error) == NULL && error == -EBADF,
           "NULL engine cannot stage");
-    check(ol_resolver_prepare(engine, 1, 0, &error) == NULL && error == -EINVAL,
+    check(ol_resolver_prepare_query(engine, 1, 0, OL_RESOLVER_FAMILY_ANY, &error) == NULL && error == -EINVAL,
           "zero address allowance is refused");
-    check(ol_resolver_prepare(engine, 1, 5, &error) == NULL && error == -E2BIG,
+    check(ol_resolver_prepare_query(engine, 1, 4, 7, &error) == NULL && error == -EINVAL,
+          "unknown family selector cannot stage");
+    check(ol_resolver_prepare_query(engine, 1, 5, OL_RESOLVER_FAMILY_ANY, &error) == NULL && error == -E2BIG,
           "address allowance above the engine limit is refused");
     check(ol_resolver_request_host(NULL, host, 4) == -EINVAL, "NULL request has no host");
     check(ol_resolver_request_port(NULL, 1) == -EINVAL, "NULL request has no port");
 
-    first = ol_resolver_prepare(engine, 1, 4, &error);
-    second = ol_resolver_prepare(engine, 2, 4, &error);
+    first = ol_resolver_prepare_query(engine, 1, 4, OL_RESOLVER_FAMILY_ANY, &error);
+    second = ol_resolver_prepare_query(engine, 2, 4, OL_RESOLVER_FAMILY_ANY, &error);
     check(first != NULL && second != NULL && error == 0, "two requests admitted");
-    check(ol_resolver_prepare(engine, 3, 4, &error) == NULL && error == -EBUSY,
+    check(ol_resolver_prepare_query(engine, 3, 4, OL_RESOLVER_FAMILY_ANY, &error) == NULL && error == -EBUSY,
           "third request is refused as Busy while two are live");
     check(ol_resolver_request_host(first, host, 0) == -EINVAL, "zero-length host is refused");
     {
@@ -326,7 +329,7 @@ static void staging_boundaries(void)
     }
     /* second was never submitted: freeing it rolls its reservation back. */
     check(ol_resolver_free(second) == 0, "unsubmitted request freed");
-    request = ol_resolver_prepare(engine, 4, 4, &error);
+    request = ol_resolver_prepare_query(engine, 4, 4, OL_RESOLVER_FAMILY_ANY, &error);
     check(request != NULL, "freed reservation is reusable");
     if (request != NULL) {
         check(ol_resolver_free(request) == 0, "unsubmitted request freed again");
@@ -467,7 +470,7 @@ static void stop_before_claim(void)
 }
 
 /* A stop latched after the real lookup overrides its result and drops it. */
-static void stop_after_result(void)
+static void stop_after_result(const char *host, int expected_native, int stop)
 {
     int32_t error = 0;
     void *engine = ol_resolver_new(4, 1, 8, &error);
@@ -481,10 +484,10 @@ static void stop_after_result(void)
         return;
     }
     wake_fd = ol_resolver_take_wake_fd(engine);
-    request = ol_resolver_prepare(engine, 1, 8, &error);
+    request = ol_resolver_prepare_query(engine, 1, 8, OL_RESOLVER_FAMILY_ANY, &error);
     check(request != NULL && ol_resolver_test_arm_result_gate(request) == 0, "result gate armed");
     before = ol_resolver_test_lookup_calls();
-    check(ol_resolver_request_host(request, (const uint8_t *)"localhost", 9) == 0, "host copied");
+    check(ol_resolver_request_host(request, (const uint8_t *)host, (int32_t)strlen(host)) == 0, "host copied");
     check(ol_resolver_request_port(request, 8080) == 0, "port copied");
     check(ol_resolver_submit(engine, request) == 0, "request submitted");
     for (int i = 0; i < PROBE_WAIT_MS && !ol_resolver_test_result_reached(request); i++) {
@@ -492,12 +495,17 @@ static void stop_after_result(void)
     }
     check(ol_resolver_test_result_reached(request) == 1, "worker returned from getaddrinfo");
     check(ol_resolver_test_lookup_calls() == before + 1, "the real lookup was made exactly once");
-    check(ol_resolver_request_stop(request, OL_RESOLVER_TIMEOUT) == 1, "timeout latched after the call");
+    check(ol_resolver_request_stop(request, stop) == 1, "%s latched after the call",
+          stop == OL_RESOLVER_TIMEOUT ? "timeout" : "cancellation");
     check(ol_resolver_test_release_result(request) == 0, "result gate released");
     record = await_record(engine, wake_fd);
     check(record == request, "result-gate completion belongs to its request");
-    check(ol_resolver_result_status(record) == OL_RESOLVER_TIMEOUT, "latched stop overrides the real result");
+    check(ol_resolver_result_status(record) == stop, "latched stop overrides the real result");
     check(ol_resolver_result_count(record) == 0, "overridden result publishes no address");
+    check(ol_resolver_result_duplicates(record) == 0, "overridden result publishes no duplicates");
+    check(ol_resolver_result_native(record) == expected_native &&
+              ol_resolver_result_error_class(record) == OL_RESOLVER_ERROR_UNCLASSIFIED,
+          "stopped lookup preserves raw status %d without publishing a lookup failure class", expected_native);
     if (record != NULL) {
         release(engine, record);
     }
@@ -568,7 +576,7 @@ static void malformed_handles(void)
     check(ol_resolver_free(NULL) == -EINVAL, "NULL free is refused");
     check(ol_resolver_result_address(NULL, 0, octets, 16, NULL, NULL, NULL) == -EINVAL,
           "NULL record has no address");
-    request = ol_resolver_prepare(engine, 1, 4, &error);
+    request = ol_resolver_prepare_query(engine, 1, 4, OL_RESOLVER_FAMILY_ANY, &error);
     check(request != NULL, "request staged for handle checks");
     if (request != NULL) {
         check(ol_resolver_result_address(request, 0, octets, 16, NULL, NULL, NULL) == -EINVAL,
@@ -619,7 +627,7 @@ static void sealed_result_on_disconnect(void)
         usleep(1000);
     }
     check(fault == -EPIPE && ol_resolver_take_fault(engine) == 0, "send reports EPIPE exactly once");
-    check(!ol_resolver_prepare(engine, 2, 1, &error) && error == -ECANCELED,
+    check(!ol_resolver_prepare_query(engine, 2, 1, OL_RESOLVER_FAMILY_ANY, &error) && error == -ECANCELED,
           "hard notification failure fences admission");
     void *record = ol_resolver_take(engine);
     char addr[64];
@@ -635,9 +643,20 @@ static void sealed_result_on_disconnect(void)
     retire(engine, "disconnected");
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
     setvbuf(stdout, NULL, _IOLBF, 0);
+    if (argc == 2 && strcmp(argv[1], "late-temporary") == 0) {
+        stop_after_result("later.oros-resolver.test", EAI_AGAIN, OL_RESOLVER_TIMEOUT);
+        printf("RESOLVER LATE TEMPORARY %s\n", failures == 0 ? "PASS" : "FAIL");
+        return failures == 0 ? 0 : 1;
+    }
+    if (argc == 2 && strcmp(argv[1], "late-candidates") == 0) {
+        stop_after_result("all.oros-resolver.test", 0, OL_RESOLVER_CANCELLED);
+        printf("RESOLVER LATE CANDIDATES %s\n", failures == 0 ? "PASS" : "FAIL");
+        return failures == 0 ? 0 : 1;
+    }
+    if (argc != 1) { return 2; }
 
     configuration();
     normal_lookup();
@@ -645,7 +664,7 @@ int main(void)
     concurrent_lookups();
     stopped_request_is_reusable();
     stop_before_claim();
-    stop_after_result();
+    stop_after_result("localhost", 0, OL_RESOLVER_TIMEOUT);
     stop_drains_queue();
     malformed_handles();
     sealed_result_on_disconnect();

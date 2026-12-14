@@ -1,0 +1,4 @@
+41136109bbd588905b1d5ea97cfe76796ddd0b0bacc236b0e288baee086c141c  core/src/io/pipe.cj
+5c97bb2ebddfe31277bb8f28838589b256dd0a3a036d60ecc5b8965b4d48b0e7  core/src/io/pipe_state.cj
+bafac95c266aed92cbd94381cd06007f24d939da84100bc4671451acb6f58ddb  core/src/io/pipe_test.cj
+d929ff65e0f3701910d42e78d11bbdda280cbb1bbf6301f23776d0d68a427cc9  examples/pipe/src/main.cj

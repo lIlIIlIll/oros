@@ -20,6 +20,14 @@ private func sample(name: String, count: Int64, expected: Int64, body: () -> Int
 }
 
 main(args: Array<String>) {
+    if (args.size >= 1 && args[0] == "tcp-partial") {
+        tcpPartialMode(args)
+        return
+    }
+    if (args.size >= 1 && args[0] == "h1-keep-alive") {
+        http1KeepAliveMode(args)
+        return
+    }
     if (args.size != 1) { throw IllegalArgumentException("Expected a writable 4096-byte file filled with ASCII a") }
     let text = ByteView(Array<Byte>(4096, repeat: 0x61))
     sample("utf8-rune", 4096, 97 * 4096, { =>
