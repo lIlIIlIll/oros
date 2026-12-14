@@ -5,6 +5,11 @@ target/
 *.o
 *.a
 
+# Python bytecode caches.
+__pycache__/
+*.pyc
+*.pyo
+
 # Local evidence runs and logs.
 /validation-run/
 *.log
