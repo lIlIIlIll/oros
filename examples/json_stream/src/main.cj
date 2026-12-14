@@ -455,6 +455,30 @@ func exactNumbers(): Unit {
     require(wide, "wide number refuses explicit Int64 narrowing")
 }
 
+func valueArrayWindows(): Unit {
+    let mixed = "[1,-2,0,9223372036854775807,-9223372036854775808,1.00,9223372036854775808,[3,4],true,5]"
+    let limits = Limits(maxInputBytes: mixed.size, maxItems: 12, maxNumberBytes: 20)
+    require(render(parse(mixed, limits: limits)) == mixed, "integer window preserves mixed array order")
+    for (cap in [1, 2, 7, 31, mixed.size]) {
+        let input = ShortSource(ByteView(mixed), cap)
+        require(render(parseFrom(input, limits: limits)) == mixed && input.ends == 1,
+            "a split token or separator resumes at the same byte")
+    }
+    for ((text, offset) in [("[1,2,01]", 6), ("[1,2,]", 5), ("[1,2 3]", 5), ("[1,2,3e]", 7)]) {
+        expectPosition({ => parse(text) }, offset, 1, offset + 1)
+        expectPosition({ => parseFrom(ShortSource(ByteView(text), 4)) }, offset, 1, offset + 1)
+    }
+    let limited = Limits(maxItems: 2, maxNumberBytes: 1)
+    expectLimit("items", { => parse("[1,2,33]", limits: limited); () })
+    expectLimit("number", { => parse("[1,22]", limits: limited); () })
+    expectLimit("input", { => parse("[1,22]", limits: Limits(maxInputBytes: 4, maxNumberBytes: 1)); () })
+    let failure = IOException(IOErrorKind.Interrupted, 0)
+    let source = ShortSource(ByteView("[1,2,3]"), 5, failAt: 5, failure: Some(failure))
+    var original = false
+    try { parseFrom(source) } catch (error: IOException) { original = refEq(error, failure) }
+    require(original && source.observed == 5, "integer window preserves the next refill failure")
+}
+
 func numberPrecedence(): Unit {
     let tokenLimit = Limits(maxNumberBytes: 1)
     expectPosition({ => parse("01", limits: tokenLimit) }, 1, 1, 2)
@@ -682,6 +706,7 @@ main(): Unit {
     typedMapping()
     exactNumbers()
     numberPrecedence()
+    valueArrayWindows()
     valueCodecDuplicatePolicy()
     codecBoundaries()
     peekKindRetainsValue()

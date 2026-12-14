@@ -11,6 +11,7 @@ class JsonBudget {
     init(limits: Limits) { this.limits = limits }
 
     prop maxTextBytes: Int64 { get() { limits.maxTextBytes } }
+    prop maxNumberBytes: Int64 { get() { limits.maxNumberBytes } }
 
     func requireDepth(parentDepth: Int64): Unit {
         if (parentDepth == limits.maxDepth) {

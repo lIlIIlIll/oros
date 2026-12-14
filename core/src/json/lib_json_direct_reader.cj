@@ -4,7 +4,8 @@ package oros.json
 
 import std.collection.*
 import std.convert.Parsable
-import oros.io.{Reader}
+import oros.io.Reader
+import oros.serialization.Value
 import std.math.numeric.*
 
 
@@ -332,10 +333,23 @@ class JsonDirectReader <: JsonReader & GeneratedReadStateV1Owner {
         source.hasMore() && source.peek() != b']'
     }
 
-    func hasValueArrayItem(): Bool {
-        if (!hasArrayItem()) { return false }
-        if (!contexts[contexts.size - 1].first && source.peek() != b',') { fail("Expected ','") }
-        true
+    // Consume proven integers directly into the Value frame. A true result
+    // leaves one charged item for the usual peek/read traversal.
+    func prepareValueArrayItem(items: ArrayList<Value>, budget: JsonBudget): Bool {
+        let context = contexts[contexts.size - 1]
+        while (hasArrayItem()) {
+            if (!context.first && source.peek() != b',') { fail("Expected ','") }
+            budget.countItem()
+            if (!source.valueProfile() || source.hasByteBudget()) { return true }
+            if (let Some(value) <- source.tryValueArrayInteger(context.first, budget.maxNumberBytes)) {
+                items.add(Value.Integer(value))
+                context.first = false
+                context.nextArrayIndex++
+            } else {
+                return true
+            }
+        }
+        false
     }
 
     public func tryReadNull(): Bool {

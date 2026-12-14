@@ -104,11 +104,10 @@ private class ValueFrame {
                     key
             }
         } else {
-            let hasItem = match (reader) {
-                case direct: JsonDirectReader => direct.hasValueArrayItem()
-                case _ => reader.hasArrayItem()
+            if (let direct: JsonDirectReader <- reader) {
+                return direct.prepareValueArrayItem(items.getOrThrow(), budget)
             }
-            if (!hasItem) { return false }
+            if (!reader.hasArrayItem()) { return false }
         }
         budget.countItem()
         true

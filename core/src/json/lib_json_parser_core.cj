@@ -212,6 +212,20 @@ class InputCursor {
         None
     }
 
+    // The reader has checked the comma and charged the item. Never refill or
+    // advance on a miss: the ordinary reader still owns the entire prefix.
+    func tryValueArrayInteger(first: Bool, maxBytes: Int64): Option<Int64> {
+        let start = if (first) { index } else { index + 1 }
+        if (let Some(token) <- tryIntegerWindow(data, start, end, reachedEnd, maxBytes)) {
+            let after = start + token.width
+            if (after < end && (data[after] == b',' || data[after] == b']')) {
+                index = after
+                return Some(token.value)
+            }
+        }
+        None
+    }
+
     public func beginValueBudget(limit: Int64): Unit {
         valueBudgetStart = position()
         valueBudgetLimit = limit
