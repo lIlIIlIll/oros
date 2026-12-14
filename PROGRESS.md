@@ -10,7 +10,7 @@
 
 ## JSON 集成
 
-**Y06-PATH，单点括号语法。** 源码核对确认 `$.[0]` 误入括号选择分支；限定带点的括号选择必须使用 `..`。`JsonPathTest.rejectsSingleDotBeforeBracketSelection` 覆盖根路径和过滤子查询拒绝及原始字节偏移，并保留合法的直接与后代选择。待用指定 Daily 执行定向用例和完整 `json_algorithms` 单测；本项不构成完整资格复验。
+**Y06-PATH，单点括号语法。** 源码核对确认 `$.[0]` 误入括号选择分支；限定带点的括号选择必须使用 `..`。`JsonPathTest.rejectsSingleDotBeforeBracketSelection` 覆盖根路径和过滤子查询拒绝及原始字节偏移，并保留合法的直接与后代选择。在 Linux x86_64 GNU、Daily `1.3.0-alpha.20261126001016` 下，基线 `3c00501` 加入该用例后因未抛出 `JsonException` 失败；`cf0ec9f` 定向用例通过，`json_algorithms` 全部 132 项通过，零跳过。验证范围限于该模块。
 
 [D-022](DECISIONS.md#d-022json-使用-oros-的命名和基础能力) 统一类型化入口与同版生成代码命名；内存流、tape 定宽读取和 Path／Pointer 整数解析分别复用 Oros 基础包。字符串列表快速读取报告出错元素的下标；嵌套 codec 的重复键断言核对解码后字段名和 RFC 6901 转义。指定 Daily 复跑核心 JSON／序列化 609 项、完整 codec 消费模块 156 项和独立流示例，均通过。
 
