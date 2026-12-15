@@ -99,11 +99,42 @@ class NetworkObserverTest {
         @Expect(match (observations[0].outcome) { case NotExecuted => true; case _ => false })
     }
 
+    // Adapted from Wirestack src/internal/transport/operation_context_test.cj
+    // (d496a242, Apache-2.0): tracing is explicit and not an IOOptions field.
+    @TestCase
+    func budgetDerivationPreservesCallerCancellationAndAttachedCorrelation(): Unit {
+        let clock = ManualClock()
+        let base = IOOptions()
+        @Expect(base.deadline.isNone() && !base.token.isCancellationRequested)
+        let source = CancellationSource()
+        let parent = IOOptions(token: source.token, deadline: Some(clock.now() + 10 * Duration.second))
+        let child = parent.withTimeout(Duration.second, clock)
+        let trace = NetworkTraceContext("request-1", spanId: "connect")
+        let fifo = NetworkEventBuffer()
+        let observer = NetworkObserver(fifo, requestId: Some(91), trace: Some(trace))
+        let peer = ObservedPeer(clock, { _ => source.cancel() })
+        let endpoints = resolveEndpoints("peer.example.test", 443, Some<Resolver>(peer), NetworkTimeoutPolicy(),
+            options: child, observer: Some(observer))
+        let stopped = @AssertThrows[IOException](connectResolved(peer, endpoints, options: child, observer: Some(observer)))
+        @Expect(stopped.kind == IOErrorKind.Cancelled && stopped.transferred == 0)
+        @Expect(child.token.isCancellationRequested && parent.token.isCancellationRequested)
+        @Expect(parent.deadline == Some(clock.now() + 10 * Duration.second))
+        @Expect(child.deadline == Some(clock.now() + Duration.second))
+        @Expect(peer.calls, 1)
+        let batch = fifo.drain()
+        @Assert(batch.size, 2)
+        for (event in batch) {
+            @Expect(event.requestId, Some(91))
+            @Expect(event.trace.getOrThrow().traceId, "request-1")
+            @Expect(event.trace.getOrThrow().spanId, "connect")
+        }
+    }
+
     @TestCase
     func onlyExpiredEffectiveBudgetAttributesAnActualTimeout(): Unit {
         for ((stageCap, advance, failure, reason) in [
             (1, 1, IOErrorKind.TimedOut, 1), (2, 2, IOErrorKind.TimedOut, 2),
-            (3, 1, IOErrorKind.TimedOut, 0), (1, 1, IOErrorKind.Other, 0)]) {
+            (3, 1, IOErrorKind.TimedOut, 0), (3, 2, IOErrorKind.TimedOut, 2), (1, 1, IOErrorKind.Other, 0)]) {
             let fifo = NetworkEventBuffer()
             let clock = ManualClock()
             let due = clock.now() + 2 * Duration.second

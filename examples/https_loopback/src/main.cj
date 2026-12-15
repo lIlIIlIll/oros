@@ -13,7 +13,8 @@ import oros.http.sse.{SseSession, SseSessionPolicy}
 import oros.io.{IOErrorKind, IOFailureReason, IOException, IOOptions}
 import oros.net.{DnsHostsFile, HostsFileResolver, NetworkTimeoutPolicy, TcpDialer, TcpRacePolicy}
 import oros.tls.{TlsCapabilities, TlsCertificate, TlsCertificateChain, TlsClientContext, TlsErrorCode, TlsException,
-    TlsProvider, TlsReferenceIdentity, TlsSystemTrustSource, TlsTrustPolicy}
+    TlsHandshakeStep, TlsProvider, TlsReferenceIdentity, TlsSecurityProfile, TlsSubjectPublicKeyPin,
+    TlsSystemTrustSource, TlsTrustPolicy}
 import oros_linux.LinuxStreamEngine
 import oros_linux.net.LinuxNetworkEngine
 import oros_awslc.openAwsLcProvider
@@ -21,6 +22,7 @@ import oros_awslc.websocket.AwsLcWebSocketCrypto
 import std.env.{getStdIn, getStdOut}
 
 func trustPolicy(path: String, mode: String, extra: ?String): TlsTrustPolicy {
+    if (mode == "pin") { return TlsTrustPolicy.pinnedPublicKeys([TlsSubjectPublicKeyPin(materialBytes(path))]) }
     if (mode == "der") { return TlsTrustPolicy.customRoots(TlsCertificateChain([TlsCertificate(materialBytes(path))])) }
     let source = match (mode) {
         case "bundle" => TlsSystemTrustSource.caBundle(path)
@@ -67,7 +69,38 @@ private func verifyCrypto(): Unit {
     }
 }
 
+// Wirestack src/internal/tls_engine/engine_pump_test.cj (d496a242, Apache-2.0).
+// The initial record must be emitted without opening a socket.
+private func verifyClientHello(pin: String): Unit {
+    let provider = openAwsLcProvider()
+    try {
+        let trust = trustPolicy(pin, "pin", None<String>)
+        for (profile in [TlsSecurityProfile.Modern, TlsSecurityProfile.StrictTls13]) {
+            let context = TlsClientContext.builder(provider.capabilities()).securityProfile(profile).trust(trust).build()
+            let engine = provider.createClientEngine(context, TlsReferenceIdentity.dns("peer.example.test"),
+                serverName: Some("peer.example.test"), peerPort: None<UInt16>)
+            try {
+                match (engine.handshakeStep()) {
+                    case TlsHandshakeStep.WantRead => ()
+                    case _ => throw IllegalStateException("initial client flight did not request peer input")
+                }
+                let pending = engine.pendingCiphertext()
+                let bytes = Array<Byte>(4096, repeat: 0)
+                let count = engine.drainCiphertext(bytes)
+                if (count <= 5 || count != pending || bytes[0] != 22u8 || bytes[5] != 1u8) {
+                    throw IllegalStateException("missing TLS ClientHello record")
+                }
+            } finally { engine.close() }
+        }
+    } finally { provider.close() }
+}
+
 main(args: Array<String>): Int64 {
+    if (args.size == 2 && args[0] == "--client-hello") {
+        verifyClientHello(args[1])
+        println("PASS client-hello modern strict13 pinned")
+        return 0
+    }
     if (args == ["--crypto"]) {
         verifyCrypto()
         println("PASS crypto")
@@ -151,7 +184,7 @@ main(args: Array<String>): Int64 {
     let racing = alpn != args[3]
     let secure = if (wss) { WebSocketUrl.parse(args[0]).origin.isSecure } else { HttpOrigin.parse(args[0]).isSecure }
     if (secure == (alpn == "clear") || (!wss && alpn != "http/1.1" && alpn != "h2" && alpn != "none" && !(racing && alpn == "clear"))) {
-        eprintln("usage: main url roots hosts-file http/1.1|h2|none|wss|race:clear|race:h1|race:h2 [der|bundle|directory [extra.der]]")
+        eprintln("usage: main url roots hosts-file http/1.1|h2|none|wss|race:clear|race:h1|race:h2 [der|bundle|directory|pin [extra.der]]")
         return 2
     }
     try {

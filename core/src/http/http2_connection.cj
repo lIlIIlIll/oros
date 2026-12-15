@@ -23,7 +23,6 @@ import oros.http.h2.{
     HpackEncodingDraft,
     HpackEncoder,
     HpackFieldEncoding,
-    HpackException,
     HpackHeaderField,
     Http2ConnectionCompletion,
     Http2ConnectionPhase,
@@ -884,7 +883,7 @@ public class Http2Connection {
         try {
             synchronized(gate) {
                 synchronized(stream.gate) { stream.checkViewLocked(false) }
-                resetLocked(stream.id, code, true)
+                resetLocked(stream.id, code)
             }
         } finally { retireFailedReset() }
         signalPool()
@@ -896,7 +895,8 @@ public class Http2Connection {
                 synchronized(stream.gate) { stream.checkViewLocked(adopted) }
                 captureHttpRetirementFailure({ =>
                     if (!retireLocked(stream)) {
-                        resetLocked(stream.id, Http2ErrorCode.Cancel, !peerTerminated && !finishRequested)
+                        resetLocked(stream.id, Http2ErrorCode.Cancel,
+                            origin: Http2ResetOrigin.Release(!peerTerminated && !finishRequested))
                     }
                 })
             }
@@ -994,9 +994,7 @@ public class Http2Connection {
 
     private func onHeaderBlock(block: Http2HeaderBlock): Unit {
         // HPACK state belongs to the connection, including for a discarded stream.
-        let fields = try { decoder.decode(block.bytes) } catch (failure: HpackException) {
-            throw Http2ProtocolException(Http2ErrorCode.CompressionError, Http2ErrorScope.Connection, failure.message)
-        }
+        let fields = decodeHttp2Message(decoder, block.bytes)
         let refusal = synchronized(gate) {
             if (peerTerminated) { return }
             if (let Some(promised) <- block.promisedStreamId) {
@@ -1010,14 +1008,14 @@ public class Http2Connection {
         if (let Some(frame) <- refusal) { writer.enqueuePeerRefusal(frame) }
     }
 
-    private func acceptOrdinaryHeadLocked(block: Http2HeaderBlock, fields: Array<HpackHeaderField>): ?Http2Frame {
+    private func acceptOrdinaryHeadLocked(block: Http2HeaderBlock, fields: ?Array<HpackHeaderField>): ?Http2Frame {
         match (findStreamLocked(block.streamId)) {
             case Some(stream) =>
                 try { acceptExistingHeadLocked(stream, fields, block.endStream) }
-                catch (_: Http2HeadException) { resetLocked(stream.id, Http2ErrorCode.ProtocolError, true) }
+                catch (_: Http2HeadException) { resetLocked(stream.id, Http2ErrorCode.ProtocolError) }
                 catch (failure: Http2ProtocolException) {
                     match (failure.scope) {
-                        case Http2ErrorScope.Stream(_) => resetLocked(stream.id, failure.code, true)
+                        case Http2ErrorScope.Stream(_) => resetLocked(stream.id, failure.code)
                         case _ => throw failure
                     }
                 }
@@ -1031,13 +1029,13 @@ public class Http2Connection {
     }
 
     private func acceptPromiseLocked(parent: Http2StreamId, id: Http2StreamId,
-        fields: Array<HpackHeaderField>): ?Http2Frame {
+        fields: ?Array<HpackHeaderField>): ?Http2Frame {
         let owner = findStreamLocked(parent)
         let eligible = if (let Some(stream) <- owner) { !stream.isPeerEnded }
             else if (let Some(ledger) <- incomingPushes) { ledger.retiredParents.contains(parent.value) }
             else { preAckParentResets.contains(parent.value) }
         if (!locallyInitiated(parent) || !eligible) { throw idleFrame() }
-        let request = promisedHttp2Head(fields, id)
+        let request = if (let Some(list) <- fields) { promisedHttp2Head(list, id) } else { None<Http2RequestHead> }
         if (let Some(ledger) <- incomingPushes && let Some(stream) <- owner && let Some(source) <- stream.pushInbox &&
             let Some(head) <- request) {
             return offerPeerPromiseLocked(id, source, head, ledger, stream.outboundOwner)
@@ -1082,12 +1080,14 @@ public class Http2Connection {
     }
 
 
-    private func acceptExistingHeadLocked(stream: Http2Stream, fields: Array<HpackHeaderField>, end: Bool): Unit {
+    private func acceptExistingHeadLocked(stream: Http2Stream, decoded: ?Array<HpackHeaderField>, end: Bool): Unit {
         if (stream.isLocalPushLocked()) {
             if (stream.isReservedPush()) { throw idleFrame() }
             throw Http2ProtocolException(Http2ErrorCode.StreamClosed, Http2ErrorScope.Stream(stream.id),
                 "response-only HTTP/2 push received unexpected HEADERS")
         }
+        // A peer cannot send HEADERS on a reserved local push, regardless of field count.
+        let fields = requireHttp2Fields(decoded, stream.id)
         if (stream.retainedResponse().isSome() || stream.request.isSome()) {
             stream.acceptTrailers(http2Trailers(fields, stream.id, end))
         } else {
@@ -1102,13 +1102,14 @@ public class Http2Connection {
         if (end) { let _ = retireLocked(stream); gate.notifyAll() }
     }
 
-    private func acceptFirstRequestLocked(block: Http2HeaderBlock, fields: Array<HpackHeaderField>): ?Http2Frame {
+    private func acceptFirstRequestLocked(block: Http2HeaderBlock, fields: ?Array<HpackHeaderField>): ?Http2Frame {
         let id = block.streamId
-        let head = try { validateHttp2RequestHead(fields, id, extendedConnectEnabled: allowExtendedConnect) }
-            catch (_: Http2HeadException) {
-                registry.discardUnadmittedPeer(id)
-                return Some(refusePeerHeadLocked(id, Http2ErrorCode.ProtocolError))
-            }
+        let head = try {
+            validateHttp2RequestHead(requireHttp2Fields(fields, id), id, extendedConnectEnabled: allowExtendedConnect)
+        } catch (_: Http2HeadException) {
+            registry.discardUnadmittedPeer(id)
+            return Some(refusePeerHeadLocked(id, Http2ErrorCode.ProtocolError))
+        }
         let admission = admissionState()
         if (admission != HttpServerGenerationState.Accepting) {
             if (admission == HttpServerGenerationState.Draining) { queueDrainLocked(reserved: true) }
@@ -1127,7 +1128,7 @@ public class Http2Connection {
                 }
             }
         try { stream.acceptRequestHead(head, end: block.endStream) }
-        catch (_: Http2HeadException) { resetLocked(id, Http2ErrorCode.ProtocolError, true); return None<Http2Frame> }
+        catch (_: Http2HeadException) { resetLocked(id, Http2ErrorCode.ProtocolError); return None<Http2Frame> }
         machine.markPeerStreamProcessed(id)
         stream.awaitingAccept = true
         gate.notifyAll()
@@ -1150,25 +1151,25 @@ public class Http2Connection {
                     if (stream.isReservedPush()) { throw idleFrame() }
                     if (stream.isPeerEnded) {
                         for (reply in flow.discardClosedData(length)) { let _ = writer.enqueueStreamControl(reply) }
-                        resetLocked(id, Http2ErrorCode.StreamClosed, true)
+                        resetLocked(id, Http2ErrorCode.StreamClosed)
                         return
                     }
                     if (length != 0) { flow.receiveData(id, length) }
                     if (end) { gate.notifyAll() }
                     let outcome = try { acceptReceivedBody(stream, frame, start, bodyLength, end) }
-                    catch (_: Http2HeadException) { resetLocked(id, Http2ErrorCode.ProtocolError, true); return }
+                    catch (_: Http2HeadException) { resetLocked(id, Http2ErrorCode.ProtocolError); return }
                     catch (failure: IOException) {
                         if (failure.kind != IOErrorKind.LimitExceeded) { throw failure }
                         // Flow was charged before enforcing the application
                         // buffer limit; reset returns that exact debit.
-                        resetLocked(id, Http2ErrorCode.Cancel, true)
+                        resetLocked(id, Http2ErrorCode.Cancel)
                         return
                     }
                     let discarded = match (outcome) {
                         case Http2ReceivedDisposition.Retained => length - bodyLength
                         case Http2ReceivedDisposition.Discarded => length
                         case Http2ReceivedDisposition.Refused =>
-                            resetLocked(id, Http2ErrorCode.RefusedStream, true)
+                            resetLocked(id, Http2ErrorCode.RefusedStream)
                             return
                     }
                     if (discarded != 0) {
@@ -1208,7 +1209,7 @@ public class Http2Connection {
                 let _ = retireLocked(stream)
                 return
             }
-            resetLocked(id, code, false)
+            resetLocked(id, code, origin: Http2ResetOrigin.Peer)
         }
     }
 
@@ -1225,7 +1226,7 @@ public class Http2Connection {
             while (index >= 0) {
                 let id = streams[index].id
                 if (locallyInitiated(id) && id.value > goAway.lastStreamId.value) {
-                    resetLocked(id, Http2ErrorCode.RefusedStream, false, fromGoAway: true)
+                    resetLocked(id, Http2ErrorCode.RefusedStream, origin: Http2ResetOrigin.GoAway)
                 }
                 index -= 1
             }
@@ -1425,25 +1426,24 @@ public class Http2Connection {
         }
     }
 
-    private func resetLocked(streamId: Http2StreamId, code: Http2ErrorCode, send: Bool, fromGoAway!: Bool = false): Unit {
+    private func resetLocked(streamId: Http2StreamId, code: Http2ErrorCode,
+        origin!: Http2ResetOrigin = Http2ResetOrigin.Local): Unit {
         for (index in 0..streams.size) {
             let stream = streams[index]
             if (stream.id.value != streamId.value) { continue }
-            let mayHavePromise = send && isClientRole(role) && locallyInitiated(streamId) &&
+            let mayHavePromise = origin.sendsReset() && isClientRole(role) && locallyInitiated(streamId) &&
                 !stream.isPeerEnded && machine.acknowledgedPush
             stream.awaitingAccept = false
-            stream.acceptReset(code, fromGoAway: fromGoAway)
+            stream.acceptReset(code, fromGoAway: origin.isGoAway())
             try {
                 if (let Some(pushes) <- incomingPushes) { pushes.reset(streamId) }
                 let _ = streams.remove(at: index)
                 let _ = registry.reset(streamId, code, "HTTP/2 stream reset")
                 let _ = writer.cancelStream(streamId)
                 let updates = flow.closeStream(streamId)
-                if (send) { let _ = writer.enqueueStreamControl(encodeHttp2RstStream(streamId, code)) }
-                if (mayHavePromise) {
-                    recordPushParentReset(streamId)
-                }
-                for (frame in updates) { let _ = writer.enqueueStreamControl(frame) }
+                if (origin.sendsReset()) { let _ = writer.enqueueStreamControl(encodeHttp2RstStream(streamId, code)) }
+                if (mayHavePromise) { recordPushParentReset(streamId) }
+                origin.returnCredit(writer, updates)
             } catch (error: Exception) { failStreamReset(stream); throw error }
               catch (error: Error) { failStreamReset(stream); throw error }
             gate.notifyAll()

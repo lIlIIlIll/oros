@@ -83,6 +83,25 @@ private class ProxyBudgetEndpoints <: Resolver & TcpDialer {
     }
 }
 
+// Wirestack error_test.cj and client_pipeline_test.cj (d496a242, Apache-2.0).
+@When[test]
+@Test
+func invalidOriginAndUnavailableSecureRouteNeverReachDnsOrThePool(): Unit {
+    let endpoints = ProxyBudgetEndpoints()
+    let client = HttpClient(HttpRoute(HttpCleartextAssembly(endpoints, resolver: Some<Resolver>(endpoints))))
+    try {
+        for ((url, code) in [("https://user@example.test/", HttpAssemblyErrorCode.InvalidOrigin),
+            ("https://example.test/", HttpAssemblyErrorCode.SecureRouteUnavailable)]) {
+            let failure = @AssertThrows[HttpAssemblyException](client.request(url, Http1ClientRequest(HttpMethod("GET"))))
+            @Expect(failure.code == code)
+            @Expect(endpoints.resolveCalls == 0 && endpoints.dials == 0)
+            let pool = client.observationSnapshot()
+            @Expect(pool.idleConnections + pool.connectingConnections + pool.leasedConnections, 0)
+            @Expect(pool.queuedRequests + pool.drainingConnections, 0)
+        }
+    } finally { client.close() }
+}
+
 @When[test]
 @Test
 func literalForwardProxyUsesTcpStageCapWithoutCallerDeadlineOrOriginDns(): Unit {

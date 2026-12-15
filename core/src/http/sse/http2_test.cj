@@ -829,6 +829,28 @@ class SseHttp2SessionTest {
     }
 
     @TestCase
+    func closeAfterClientAbortSettlesPendingConnectionCredit(): Unit {
+        let harness = SseH2Harness([
+            SseH2Peer("/events", { connection, stream =>
+                sseH2OpenEventStream(connection, stream)
+                sseH2Write(stream, sseH2EventBytes(1))
+            })
+        ])
+        harness.run {
+            let stream = harness.open("/events")
+            let session = SseHttp2Session.attach(stream)
+            @Expect(session.nextEvent().getOrThrow().data, "x")
+            @Expect(session.lastEventId, "1")
+            // The small event leaves coalesced connection credit until close.
+            harness.client.abort()
+            session.close()
+            session.close()
+            @Expect(stream.isClosed() && session.isClosed())
+            @Expect(session.eventCount, 1)
+        }
+    }
+
+    @TestCase
     func closingOneSessionWithAFullOrdinaryWriterKeepsSiblingsUsable(): Unit {
         let harness = SseH2Harness([
             SseH2Peer("/held", { connection, stream => sseH2OpenEventStream(connection, stream) }),

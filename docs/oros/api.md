@@ -19,6 +19,8 @@
 
 ### DNS 与 TCP 观测
 
+- `DnsClientConfig(nameservers: …)` 保存独立快照，保留尝试顺序；IPv6 数值作用域 `0` 与未指定作用域使用同一端点标识。显式列表仍限制为八项，不自动合并重复尝试。
+
 - `TcpConnector(dialer, resolver: …, timeouts: …, observer: …, race: …).connect(host, port, options: …)` 是已配置的 DNS＋TCP 路由；明文和认证 HTTP 装配共用它。只对主机名调用显式 resolver，DNS 与 TCP 阶段各从同一调用选项收紧，互不消耗对方的阶段限额。停用或异域选项在解析、拨号及观测前拒绝；竞速及要求作用域的底层 dialer 必须在调用方的 `spawnScoped` 内使用。
 - `connector.withResolver(resolver)` 返回只替换解析器的新 `TcpConnector`；原连接器的解析器及两者的拨号、超时、竞速和观察者配置不变。它不会修改运行中 HTTP 池的配置。
 - `connector.withDialCancellation(owner)` 照常报告 DNS 与 TCP 结果；每个顺序或竞速候选真正提交给 dialer 前直接检查 `owner`，拒绝为 `Cancelled(0)`。这不通知或等待已经启动的操作；调用方通过 `IOOptions` 传递普通停止并汇合原工作。需要跨层保留竞速清理证据时，为那一次 `connector.connect(host, port, TcpDialRetirement(), options: …)` 保留凭据引用：调用结束后若 `hasUnconfirmedDisposal` 为真，不得将相应开口计为已退役。该凭据不持有 socket，不能用于恢复或重试关闭。
@@ -115,6 +117,10 @@
 
 服务端只在读取正文确实需要从双工传输入读时自动发出 `100`；空读和完全已经缓冲的正文不触发。同一请求的显式 `100` 满足这一条件，`103` 不满足。不读取正文就发最终响应时，不另发 `100`。部分写出的 `100` 会终止连接，请求读取报告零正文进度，实际写前缀保留为下层原因。
 
+### TLS 结束与退役
+
+`TlsSession.read` 在对端发出 `close_notify` 后返回 EOF。此后非空应用写以 `TlsErrorCode.Closed`、零进度拒绝。调用方仍须 `close` 发送本端告警或 `abort` 放弃握手。只有双向关闭完成才报告 `TlsClosureEvidence.CloseNotify`；读取或关闭期间，底层在 TLS 仍需要记录时返回 EOF 则报告 `PeerClosedWithoutCloseNotify`，清理不会把截断改写成主动中止。`closureEvidence` 不证明底层物理资源已退役。
+
 ### TLS 外部私钥操作
 
 用 `TlsPrivateKey.external(provider, spkiDer, algorithms, signer, decryptor: …)` 构造引用，再与证书链组成 `TlsLocalIdentity`。有序签名列表须非空、无重复；构造 `TlsLocalIdentity` 时，实际 provider 校验 SPKI 与叶证书一致，不等待拨号或握手。上下文保留该绑定；关闭构造它的引用不会关闭调用方拥有的服务。固定上下文不允许以握手参数替换服务，SNI 使用所选上下文的绑定。`withPkcs8` 不导出外部密钥。
@@ -124,6 +130,8 @@
 回调在握手所有者任务运行，不持有 provider 或传输锁；`sign` 和 `decrypt` 直接接收原 `IOOptions`。取消不强行停止回调，也不证明借用已归还。提交前观察到停止便拒绝待决操作；提交成功后的停止阻止会话移交，但不撤销已完成的操作。停止类别依 `IOOptions` 的检查优先级。没有停止时，回调的 `Exception` 以 `TlsException(PrivateKeyFailure)` 携带原原因，仓颉 `Error` 原样传播；原生失败保留 `providerStatus`。仅配置签名的 RSA 身份若遇到需要解密的静态 RSA 握手，握手拒绝，不用另一条连接回退。
 
 ### HTTP/2 逻辑流与安全装配
+
+首部字段数超限但能完整解码时，仅以 `PROTOCOL_ERROR` 拒绝相应流，其他流继续使用同一压缩上下文。非法压缩表示、压缩块或解码列表的硬字节上限仍在连接层处理。
 
 源码模式用 `Http2Client(HttpRoute(...))` 打开受池保护的逻辑流，或用 `Http2Connection.client(duplex)` 接管一条已组装的连接。每条流须显式关闭；一次流关闭不转移、不结束仍由兄弟流使用的 TCP。池的 `retire()` 停止借出并允许当前流结束，`close()` 强制收拢剩余所有者。`Http2HealthPolicy` 显式选择；`pollHealth()` 评估一次，不启动后台定时器。
 
@@ -213,7 +221,13 @@ HTTP/2 每流最多接收 16 个信息响应，最终头的 `informational` 保�
 
 `connectWebSocket(connectionOrClient, request, crypto, …)` 通过启用 RFC 8441 的现有 H2 连接或池创建一个逻辑所有者；未协商能力不回退 HTTP/1.1。`Http2WebSocketResult.Rejected` 保留非 2xx 的可读正文和 trailers；成功变体只公开 `WebSocketSession`。客户端随机源只用于掩码，不生成 HTTP/1.1 key 或摘要。服务端先 `acceptRequest()`，应用检查源站与身份政策，再 `acceptWebSocket(connection, stream, …)`；只可选择客户端明确提供的子协议，不协商压缩。优雅 Close 等双方的 END_STREAM 后释放该流；直接 abort 或等待停止取消该逻辑流。
 
+`Http2PoolPolicy.connectionLifetime` 从取得物理槽位起算，不因复用重置。达到期限后不再分配新流；现有流可继续使用，最后一个租约归还时发起回收。若关闭在排空期间被取消，尚未退役的连接仍占物理槽，后续获取或显式关闭负责回收。
+
+`WebSocketSession` 每个方向允许一个活动操作和一个等待者。等待者取消或到期只撤销自己的等待，不中止活动操作；同方向第三个请求立即得到 `CapacityExceeded`。活动传输因调用方停止而失败时返回 `ContextStopped`；若本地关闭先取得终结权，则返回 `Closed`。两者都通过 `cause` 保留底层 `IOException` 及其进度。
+
 ### HTTP/1.1 文件服务与 WebSocket 服务端握手
+
+`HttpFileHandler` 的 `maximumBytes` 限制单个文件的字节数，不包括 multipart 头和分隔符。上传的整个请求正文另受 `maximumBytes + maximumHeaderBytes × maximumParts + 4096` 限制，构造时拒绝总量溢出。声明长度或流式读取超限返回 `413`，不发布暂存文件。
 
 `HttpFileHandler(mode, root, …)` 只有 `sendResponse(connection, request, options:) -> Http1Release` 这一个应答入口：处理器不返回响应值，因为下载会打开一条活的读流。连接按**请求身份**认领待答请求，然后在同一个 exchange lease 内先 `prepare`（获取文件、必要时读完上传正文），再写最终响应，最后 `retire` 读流；因此打开的流不会逃出处理器，也不需要第二次预留。上传首个正文读触发同线程 `100 Continue`，与最终正文开场走同一条既有规则。
 

@@ -1,0 +1,14 @@
+PASS verify_sse oneShot: sixteen peer cases, thirty-one HTTP requests; exact POST, mixed-case cursor and one Accept; EOF/204 reuse, zero retry/redirect, typed truncation, invalid heads and early retirement
+PASS verify_event_source reuse: 3 exact GET submissions
+PASS verify_event_source fixed: 2 exact GET submissions
+PASS verify_event_source close: 2 exact GET submissions
+PASS verify_event_source reset: 2 exact GET submissions
+PASS verify_event_source default: 1 exact GET submissions
+PASS verify_event_source 204: 1 exact GET submissions
+PASS verify_event_source limit: 3 exact GET submissions
+PASS verify_event_source head: 1 exact GET submissions
+PASS verify_event_source chunk: 1 exact GET submissions
+PASS verify_event_source clte: 1 exact GET submissions
+PASS verify_event_source 204-cl: 1 exact GET submissions
+PASS verify_event_source 103-cl: 1 exact GET submissions
+PASS verify_event_source refused: 1 exact GET submissions

@@ -73,7 +73,13 @@ def serve(udp, tcp, mode):
         return
     first, sender = udp.recvfrom(512)
     question(first, 1)
-    if mode.startswith('deadline-'):
+    if mode == 'refused':
+        udp.sendto(response(first, 0x8182), sender)
+        return
+    if mode == 'silent-pass':
+        answer_alternate(udp, mode)
+        return
+    if mode == 'silent-server' or mode.startswith('deadline-'):
         return
     # A valid-looking answer from a different source port, and a TC with the
     # wrong id from the right source, must both be ignored before the real TC.
@@ -129,10 +135,11 @@ def serve(udp, tcp, mode):
         udp.sendto(answer(second, 28, 10, '2001:db8::42'), sender)
 
 
-def answer_alternate(listener):
+def answer_alternate(listener, mode):
     query, sender = listener.recvfrom(512)
     question(query, 1)
-    listener.sendto(answer(query, 1, 30, '192.0.2.44'), sender)
+    reply = response(query, 0x8185) if mode == 'refused' else answer(query, 1, 30, '192.0.2.44')
+    listener.sendto(reply, sender)
 
 
 def main():
@@ -141,7 +148,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__); parser.add_argument('consumer', type=Path)
     binary = parser.parse_args().consumer.resolve(strict=True)
     modes = ('dual', 'alias', 'types', 'wrong-tc', 'noise', 'malformed', 'oversized', 'repeat-tc', 'wrong-id',
-             'short-length', 'deadline-stage', 'deadline-total', 'tcp-body-total', 'tcp-stage-failover')
+             'short-length', 'deadline-stage', 'deadline-total', 'tcp-body-total', 'tcp-stage-failover',
+             'silent-server', 'silent-pass', 'refused')
     for mode in modes:
         with socket.socket() as tcp, socket.socket(type=socket.SOCK_DGRAM) as udp, \
                 socket.socket(type=socket.SOCK_DGRAM) as alternate, ThreadPoolExecutor(2) as pool:
@@ -150,10 +158,10 @@ def main():
             server = pool.submit(serve, udp, tcp, mode)
             args = [binary, str(tcp.getsockname()[1]), mode]
             fallback = None
-            if mode == 'tcp-stage-failover':
+            if mode in ('tcp-stage-failover', 'silent-server', 'refused'):
                 alternate.bind((LOOP, 0))
                 args.append(str(alternate.getsockname()[1]))
-                fallback = pool.submit(answer_alternate, alternate)
+                fallback = pool.submit(answer_alternate, alternate, mode)
             result = subprocess.run(args, capture_output=True, timeout=10)
             if result.returncode or result.stdout != f'PASS DNS {mode}\n'.encode():
                 raise RuntimeError(f'{mode}: client exit={result.returncode}, {result.stderr[:450]!r}')

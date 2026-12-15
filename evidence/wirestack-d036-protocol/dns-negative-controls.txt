@@ -1,0 +1,8 @@
+REJECT copies=0 D036-dns: expected one successful peer exchange group for consumer/dns_interop.py#serve@types
+REJECT copies=2 D036-dns: expected one successful peer exchange group for consumer/dns_interop.py#serve@types
+REJECT copies=0 D036-dns: expected one successful peer exchange group for consumer/dns_interop.py#serve@silent-server
+REJECT copies=2 D036-dns: expected one successful peer exchange group for consumer/dns_interop.py#serve@silent-server
+REJECT copies=0 D036-dns: expected one successful peer exchange group for consumer/dns_interop.py#serve@silent-pass
+REJECT copies=2 D036-dns: expected one successful peer exchange group for consumer/dns_interop.py#serve@silent-pass
+REJECT copies=0 D036-dns: expected one successful peer exchange group for consumer/dns_interop.py#serve@refused
+REJECT copies=2 D036-dns: expected one successful peer exchange group for consumer/dns_interop.py#serve@refused

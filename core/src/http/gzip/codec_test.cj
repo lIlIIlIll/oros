@@ -116,10 +116,13 @@ private class GzipOwnedSource <: DirectReader & DirectResource {
 private class GzipTestClock <: Clock {
     private let domain = ClockDomain()
     private var at: MonotonicInstant
+    var expired: () -> Bool = { => false }
 
     init() { at = MonotonicInstant(MonoTime.now(), domain: domain) }
 
-    public func now(): MonotonicInstant { at }
+    public func now(): MonotonicInstant {
+        if (expired()) { at + 2 * Duration.second } else { at }
+    }
 
     public func advance(by: Duration): Unit { at = at + by }
 
@@ -451,6 +454,27 @@ class GzipCodecTest {
             options: IOOptions(token: cancelled.token)))
         @Expect(stopped.kind, IOErrorKind.Cancelled)
         @Expect(second.reads, 0)
+    }
+
+    @TestCase
+    func callerDeadlineInterruptsBufferedCpuDecodeAndReleasesTransferredSource(): Unit {
+        let clock = GzipTestClock()
+        let source = GzipOwnedSource(gzipHex(gzipFixtureBomb), clock: clock)
+        let decoder = GzipDecoder(source,
+            limits: GzipLimits(maximumDecodedBytes: 131072, maximumReadBytes: 65536), leaveOpen: false)
+        let deadline = clock.now() + Duration.second
+        let output = Array<Byte>(65536, repeat: 0x7fu8)
+        // Expire after actual plaintext, not a particular number of header checks.
+        clock.expired = { => output[0] != 0x7fu8 }
+        let error = @AssertThrows[IOException](decoder.read(output, options: IOOptions(deadline: Some(deadline))))
+        @Expect(error.kind, IOErrorKind.TimedOut)
+        @Expect(error.transferred, decoder.decodedBytes)
+        @Assert(error.transferred > 0 && error.transferred <= 512)
+        @Expect(output[error.transferred], 0x7fu8)
+        @Expect(source.reads, 1)
+        @Expect(source.closes, 1)
+        @Expect(decoder.isClosed)
+        @Expect(!decoder.integrityVerified)
     }
 
     @TestCase

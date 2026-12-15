@@ -60,9 +60,11 @@ private class BrokenGzipSource <: DirectReader & DirectResource {
     let primary = IllegalStateException("read failed")
     let cleanup = IllegalStateException("source close failed")
     var inside: () -> Unit = { => () }
+    var reads: Int64 = 0
     var closes: Int64 = 0
     public prop clock: Clock { get() { SystemClock() } }
     public func read(out: Array<Byte>, options!: IOOptions = IOOptions()): Int64 {
+        reads++
         inside()
         throw primary
     }
@@ -102,6 +104,38 @@ class GzipRetirementTest {
                 decoder.close()
                 @Expect(source.closeCount(), if (borrowed) { 0 } else { 1 })
             }
+        }
+    }
+
+    // Wirestack src/gzip/codec_test.cj (d496a242, Apache-2.0) checks
+    // initialization. Oros accepts the budget at the first read, not init.
+    @TestCase
+    func entryStopWinsOverThrowingOwnedCleanupBeforeAnyPull(): Unit {
+        for (cancelled in [false, true]) {
+            let source = BrokenGzipSource()
+            let decoder = GzipDecoder(source, leaveOpen: false)
+            let stop = CancellationSource()
+            stop.cancel()
+            let options = if (cancelled) { IOOptions(token: stop.token) }
+                else { IOOptions(deadline: Some(source.clock.now())) }
+            let failure = @AssertThrows[IOException](decoder.read([0u8], options: options))
+            @Expect(failure.kind, if (cancelled) { IOErrorKind.Cancelled } else { IOErrorKind.TimedOut })
+            @Expect(failure.transferred, 0)
+            @Expect(source.reads, 0)
+            @Expect(source.isClosed() && decoder.isClosed && !decoder.integrityVerified)
+            @Expect(refEq(@AssertThrows[IllegalStateException](decoder.close()), source.cleanup))
+            @Expect(source.closes, 1)
+        }
+    }
+
+    @TestCase
+    func explicitCloseRetainsCleanupFailureWithoutReleasingTwice(): Unit {
+        let source = BrokenGzipSource()
+        let decoder = GzipDecoder(source, leaveOpen: false)
+        for (_ in 0..2) {
+            @Expect(refEq(@AssertThrows[IllegalStateException](decoder.close()), source.cleanup))
+            @Expect(decoder.isClosed && source.isClosed())
+            @Expect(source.closes, 1)
         }
     }
 

@@ -274,135 +274,6 @@ public class TlsConnectRetirement {
     }
 }
 
-/* Admission and real release: one decision, one counter. */
-private enum TlsLane { | Control | Read | Write }
-
-private enum TlsAdmission {
-    | Open
-    | ClosingGracefully
-    | Stopped
-
-    func isOpen(): Bool { if (let Open <- this) { true } else { false } }
-}
-
-private class TlsLifecycle {
-    private let gate = Monitor()
-    private var admission = TlsAdmission.Open
-    private var active = 0
-    private var reading = false
-    private var writing = false
-    private var claimed = false
-    private var releaseFailure: ?TlsCleanupFailure = None
-    private var nativeFailure: ?TlsCleanupFailure = None
-    private var nativeReleased = false
-    private var released = false
-
-    /* False once admission stopped: the caller must not touch the engine. */
-    func admit(lane!: TlsLane = TlsLane.Control): Bool {
-        synchronized(gate) {
-            if (!admission.isOpen()) {
-                if (let TlsLane.Read <- lane && let TlsAdmission.ClosingGracefully <- admission) {
-                    throw TlsException(IOFailureReason.LocalReadRetired)
-                }
-                return false
-            }
-            match (lane) {
-                case TlsLane.Read =>
-                    if (reading) { throw IOException(IOErrorKind.Busy, 0) }
-                    reading = true
-                case TlsLane.Write =>
-                    if (writing) { throw IOException(IOErrorKind.Busy, 0) }
-                    writing = true
-                case TlsLane.Control => ()
-            }
-            active += 1
-            true
-        }
-    }
-
-    /* The last returning direction releases the engine. */
-    func leave(lane!: TlsLane = TlsLane.Control): Bool {
-        synchronized(gate) {
-            match (lane) {
-                case TlsLane.Read => reading = false
-                case TlsLane.Write => writing = false
-                case TlsLane.Control => ()
-            }
-            active -= 1
-            gate.notifyAll()
-            active == 0 && !admission.isOpen() && !claimed
-        }
-    }
-
-    /* Stops admission once and reports whether this caller must release. */
-    func stop(clean!: Bool = false): Bool {
-        synchronized(gate) {
-            if (!clean || admission.isOpen()) { admission = TlsAdmission.Stopped }
-            gate.notifyAll()
-            active == 0 && !claimed
-        }
-    }
-
-    func admitShutdown(): Bool {
-        synchronized(gate) {
-            if (!admission.isOpen()) { return false }
-            admission = TlsAdmission.ClosingGracefully
-            active++
-            true
-        }
-    }
-
-    func awaitOtherCalls(clock: Clock, options: IOOptions): Unit {
-        options.withStopNotifications(clock, { => synchronized(gate) { gate.notifyAll() } }, { =>
-            synchronized(gate) {
-                while (active > 1) {
-                    options.checkActive(clock)
-                    gate.wait()
-                }
-                options.checkActive(clock)
-            }
-        })
-    }
-
-    /* Marks the release so it happens exactly once. */
-    func claimRelease(): Bool {
-        synchronized(gate) {
-            if (claimed || admission.isOpen() || active != 0) { return false }
-            claimed = true
-            true
-        }
-    }
-
-    func isStopping(): Bool { synchronized(gate) { !admission.isOpen() } }
-
-    func completeRelease(failure: ?TlsCleanupFailure): Unit {
-        synchronized(gate) {
-            releaseFailure = failure
-            released = true
-            gate.notifyAll()
-        }
-    }
-
-    /* Engine release finished with no cleanup failure. This says nothing about
-     * the transport; the session combines both facts. */
-    func releaseConfirmed(): Bool { synchronized(gate) { released && releaseFailure.isNone() } }
-
-    /* The native half alone, before any raw-stop outcome is folded in. */
-    func nativeReleaseConfirmed(): Bool { synchronized(gate) { nativeReleased && nativeFailure.isNone() } }
-
-    func completeNativeRelease(failure: ?TlsCleanupFailure): Unit {
-        synchronized(gate) { nativeFailure = failure; nativeReleased = true; gate.notifyAll() }
-    }
-
-    /* Public abort waits here for the real release. */
-    func awaitRelease(): Unit {
-        synchronized(gate) {
-            while (!released) { gate.wait() }
-            if (let Some(failure) <- releaseFailure) { failure.raise() }
-        }
-    }
-}
-
 /*
  * The single-owner ciphertext input. Only one direction may sit in
  * `DirectReader.read`; a partner that is already fed re-checks the generation
@@ -548,6 +419,9 @@ public class TlsSession {
     private let lifecycle = TlsLifecycle()
     /* Engine steps only: never held across a transport call. */
     private let engineLock = Monitor()
+    // Owned by engineLock. A peer alert seals application data, not the
+    // shutdown lane: only a completed two-way shutdown proves CloseNotify.
+    private var peerAlertReceived = false
     private let stateGate = Monitor()
 
     private var stateValue = TlsConnectionState.Open
@@ -804,8 +678,8 @@ public class TlsSession {
         if (!lifecycle.admit(lane: TlsLane.Write)) {
             throw TlsException(TlsErrorCode.Closed, "the TLS session is closed")
         }
-        try {
-            return writeLoop(source, options)
+        let result = try {
+            writeLoop(source, options)
         } catch (error: Exception) {
             terminate(TlsClosureEvidence.LocalAbort)
             throw error
@@ -815,9 +689,11 @@ public class TlsSession {
         } finally {
             if (lifecycle.leave(lane: TlsLane.Write)) { releaseResources() }
         }
+        // A refused application write does not abort the reciprocal shutdown.
+        result.getOrThrow({ => TlsException(TlsErrorCode.Closed, "TLS peer sent close_notify") })
     }
 
-    private func writeLoop(source: ByteView, options: IOOptions): Int64 {
+    private func writeLoop(source: ByteView, options: IOOptions): ?Int64 {
         var accepted: Int64 = 0
         try {
             while (true) {
@@ -835,10 +711,8 @@ public class TlsSession {
                 }
                 let flushed = tryFlush(options)
                 match (step) {
-                    case TlsPlaintextWrite.Consumed(count) => return count
-                    case TlsPlaintextWrite.PeerClosed =>
-                        throw TlsException(TlsErrorCode.PeerClosedWithoutCloseNotify,
-                            "TLS peer closed before plaintext write completed")
+                    case TlsPlaintextWrite.Consumed(count) => return Some(count)
+                    case TlsPlaintextWrite.PeerClosed => return None
                     case TlsPlaintextWrite.WantRead => feedOnce(writeScratch, observed, options)
                     case TlsPlaintextWrite.WantWrite => awaitFlush(flushed, options)
                 }
@@ -933,7 +807,7 @@ public class TlsSession {
         synchronized(stateGate) {
             if (closedFlag) { return }
             closedFlag = true
-            evidence = Some(TlsClosureEvidence.LocalAbort)
+            if (evidence.isNone()) { evidence = Some(TlsClosureEvidence.LocalAbort) }
             stateValue = TlsConnectionState.Aborted
         }
     }
@@ -1079,11 +953,21 @@ public class TlsSession {
     }
 
     private func stepRead(destination: Array<Byte>): TlsPlaintextRead {
-        synchronized(engineLock) { engine.readPlaintext(destination) }
+        synchronized(engineLock) {
+            if (peerAlertReceived) { return TlsPlaintextRead.PeerClosed }
+            let step = engine.readPlaintext(destination)
+            if (let TlsPlaintextRead.PeerClosed <- step) { peerAlertReceived = true }
+            step
+        }
     }
 
     private func stepWrite(source: ByteView): TlsPlaintextWrite {
-        synchronized(engineLock) { engine.writePlaintext(source) }
+        synchronized(engineLock) {
+            if (peerAlertReceived) { return TlsPlaintextWrite.PeerClosed }
+            let step = engine.writePlaintext(source)
+            if (let TlsPlaintextWrite.PeerClosed <- step) { peerAlertReceived = true }
+            step
+        }
     }
 
     private func stepShutdown(): TlsShutdownStep {
@@ -1231,6 +1115,11 @@ public class TlsSession {
             synchronized(stateGate) { transportReadCount += count }
             checkTlsOptions(options, clock)
             if (count == 0) {
+                /* Bare transport EOF is truncation; retain it before the caller
+                 * turns the failed direction into its terminal transition. */
+                synchronized(stateGate) {
+                    if (!closedFlag) { evidence = Some(TlsClosureEvidence.PeerClosedWithoutCloseNotify) }
+                }
                 throw TlsException(TlsErrorCode.PeerClosedWithoutCloseNotify,
                     "the ciphertext duplex reached end of stream while TLS expected a record")
             }
@@ -1272,7 +1161,8 @@ public class TlsSession {
         synchronized(stateGate) {
             if (!closedFlag) {
                 closedFlag = true
-                evidence = Some(outcome)
+                // Do not overwrite a bare transport EOF with its cleanup action.
+                if (evidence.isNone()) { evidence = Some(outcome) }
                 stateValue = match (outcome) {
                     case TlsClosureEvidence.LocalAbort => TlsConnectionState.Aborted
                     case _ => TlsConnectionState.Closed

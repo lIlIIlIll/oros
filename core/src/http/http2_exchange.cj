@@ -707,11 +707,9 @@ public class Http2Stream <: DirectResource {
 
     private func publishReadCredit(updates: Array<Http2Frame>, outsideGate!: Bool = false): Unit {
         for (frame in updates) {
-            try { let _ = writer.enqueueStreamControl(frame) }
-            catch (error: IllegalStateException) {
-                // A completed body can still be consumed after transport shutdown.
-                match (writer.state) { case Http2WriteSchedulerState.Open => throw error; case _ => return }
-            } catch (error: Exception) {
+            // A completed body can still be consumed after transport shutdown.
+            try { if (writer.tryEnqueueStreamControl(frame).isNone()) { return } }
+            catch (error: Exception) {
                 failReadCredit(outsideGate)
                 throw error
             } catch (error: Error) {

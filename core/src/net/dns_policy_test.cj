@@ -224,7 +224,7 @@ class DnsNamePolicyTest {
         expectDnsNames("canonical, deduplicated, owned", policy.searchDomains,
             ["search.test", "dup.test"])
         let returned = policy.searchDomains
-        let _ = returned
+        returned[0] = "mutated.test"
         expectDnsNames("a new copy is unchanged", policy.searchDomains,
             ["search.test", "dup.test"])
 
@@ -239,6 +239,38 @@ class DnsNamePolicyTest {
             let _ = DnsNamePolicy(searchDomains: ["not a name"])
         })
     }
+}
+
+@When[test]
+@Test
+func systemNameserversRetainOnlySupportedNumericZones(): Unit {
+    let fixture = DnsFixture()
+    try {
+        let path = fixture.write("resolv.conf", "nameserver fe80::1%eth0\nnameserver fe80::2%4294967296\n" +
+            "nameserver fe80::3%007\nnameserver 192.0.2.53\n")
+        let servers = DnsClientConfig.fromResolvConf(path: path).nameservers
+        @Assert(servers.size, 2)
+        @Expect(servers[0], IPSocketAddress("fe80::3%7", 53))
+        @Expect(servers[1], IPSocketAddress("192.0.2.53", 53))
+        File.writeTo(path, "nameserver fe80::1%eth0\n".toArray())
+        @Expect(DnsClientConfig.fromResolvConf(path: path).nameservers.isEmpty())
+    } finally { fixture.remove() }
+}
+
+@When[test]
+@Test
+func equivalentNameserverScopesDoNotConsumeTheServerLimit(): Unit {
+    let fixture = DnsFixture()
+    try {
+        let path = fixture.write("resolv.conf", "nameserver fe80::1%1\nnameserver fe80::1%01\n" +
+            "nameserver fe80::1%001\nnameserver fe80::1%0001\nnameserver fe80::1%00001\n" +
+            "nameserver fe80::1%000001\nnameserver fe80::1%0000001\nnameserver fe80::1%00000001\n" +
+            "nameserver 192.0.2.53\n")
+        let servers = DnsClientConfig.fromResolvConf(path: path).nameservers
+        @Assert(servers.size, 2)
+        @Expect(servers[0], IPSocketAddress("fe80::1%1", 53))
+        @Expect(servers[1], IPSocketAddress("192.0.2.53", 53))
+    } finally { fixture.remove() }
 }
 
 @When[test]

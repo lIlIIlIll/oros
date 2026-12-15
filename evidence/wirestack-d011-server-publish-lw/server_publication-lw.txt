@@ -1,0 +1,2 @@
+PASS exercise_publication_race close: exact generation, real TCP retirement and no live owners
+PASS exercise_publication_race publish: exact generation, real TCP retirement and no live owners

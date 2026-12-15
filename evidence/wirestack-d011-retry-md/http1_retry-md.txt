@@ -1,0 +1,15 @@
+PASS exercise_retry get: exact attempts and unchanged deadline
+PASS exercise_retry explicit: exact attempts and unchanged deadline
+PASS exercise_retry post: exact attempts and unchanged deadline
+PASS exercise_retry one-shot: exact attempts and unchanged deadline
+PASS exercise_retry disabled: exact attempts and unchanged deadline
+PASS exercise_retry limit: exact attempts and unchanged deadline
+PASS exercise_retry exhausted: exact attempts and unchanged deadline
+PASS exercise_retry delivered: exact attempts and unchanged deadline
+PASS exercise_retry delivered-reset: exact attempts and unchanged deadline
+PASS exercise_retry expect-reset: exact attempts and unchanged deadline
+PASS exercise_retry expect-final: exact attempts and unchanged deadline
+PASS exercise_dns_retry dns-explicit: DNS response classes, exact attempts and one safe origin submission
+PASS exercise_dns_retry dns-disabled: DNS response classes, exact attempts and one safe origin submission
+PASS exercise_dns_retry dns-one-shot: DNS response classes, exact attempts and one safe origin submission
+PASS exercise_dns_retry dns-nxdomain: DNS response classes, exact attempts and one safe origin submission

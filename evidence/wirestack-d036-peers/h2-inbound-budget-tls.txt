@@ -1,0 +1,1 @@
+PASS exercise listener: one TLS read, canonical authority across TLS 1.2/1.3, detached ownership and reuse

@@ -113,6 +113,75 @@ func responseRejectsInvalidStatusAndTooManyInformationalHeads(): Unit {
 
 @When[test]
 @Test
+func responseTrailersRequireFinalEndStreamAndRegularAllowedFields(): Unit {
+    withMappingPeer { connection, peer, encoder =>
+        let status = mappingField(":status", "200")
+        for ((field, end) in [(mappingField("digest", "done"), false), (status, true),
+            (mappingField("content-length", "0"), true)]) {
+            let stream = mappingRequest(connection)
+            sendMappingHead(peer, encoder, stream, [status], false)
+            @Assert(stream.awaitResponse().status, 200)
+            sendMappingHead(peer, encoder, stream, [field], end)
+            let failure = @AssertThrows[IOException](stream.reader().read([0u8], options: IOOptions()))
+            @Expect(failure.kind == IOErrorKind.BrokenPipe && failure.transferred == 0)
+            @Expect(match (stream.endpoint) {
+                case Some(Http2StreamEnding.Reset(Http2ErrorCode.ProtocolError)) => true
+                case _ => false
+            })
+            @Expect(stream.trailers.isNone())
+        }
+        let forbidden = mappingRequest(connection)
+        sendMappingHead(peer, encoder, forbidden, [status, mappingField("trailer", "content-length")], true)
+        requireHeadReset(forbidden)
+    }
+}
+
+@When[test]
+@Test
+func fieldCountOverflowKeepsTheLastDynamicIndexForTheSibling(): Unit {
+    withMappingPeer { connection, peer, _ =>
+        let encoder = HpackEncoder(limits: Http2Limits(maxHeaderFields: 129u32))
+        let status = mappingField(":status", "200")
+        let extra = mappingField("x-extra", "1")
+        let fields = Array<HpackFieldEncoding>(128, repeat: mappingField("x-repeat", "ok"))
+        fields[0] = status
+        let exact = mappingRequest(connection)
+        sendMappingHead(peer, encoder, exact, fields, true)
+        @Assert(exact.awaitResponse().fields.size, 128)
+        let rejected = mappingRequest(connection)
+        let sibling = mappingRequest(connection)
+        let overflow = Array<HpackFieldEncoding>(129, { index => if (index < 128) { fields[index] } else { extra } })
+        sendMappingHead(peer, encoder, rejected, overflow, true)
+        requireHeadReset(rejected)
+        // x-extra was inserted beyond the retention bound, not in the accepted prefix.
+        sendMappingHead(peer, encoder, sibling, [status, extra], true)
+        @Assert(sibling.awaitResponse().fields.first("x-extra"), Some("1"))
+    }
+}
+
+@When[test]
+@Test
+func connectStreamMappingKeepsBothDataDirectionsOpen(): Unit {
+    let ordinary = http2ConnectRequest(Http2ConnectTarget.Authority("example.com:8443"), [])
+    let extended = http2ConnectRequest(Http2ConnectTarget.Extended("https://example.com/chat", "websocket"), [])
+    let encoder = HpackEncoder()
+    let decoder = HpackDecoder()
+    @Expect(!ordinary.ends && !extended.ends)
+    let first = decoder.decode(encoder.encode(ordinary.fields))
+    @Assert(first.size, 2)
+    @Expect(first[0].name == ":method" && first[0].value == "CONNECT")
+    @Expect(first[1].name == ":authority" && first[1].value == "example.com:8443")
+    let next = decoder.decode(encoder.encode(extended.fields))
+    @Assert(next.size, 5)
+    @Expect(next[0].name == ":method" && next[0].value == "CONNECT")
+    @Expect(next[1].name == ":protocol" && next[1].value == "websocket")
+    @Expect(next[2].name == ":scheme" && next[2].value == "https")
+    @Expect(next[3].name == ":authority" && next[3].value == "example.com")
+    @Expect(next[4].name == ":path" && next[4].value == "/chat")
+}
+
+@When[test]
+@Test
 func requestHeaderListHonorsHttp2BoundsBeforeHpackMutation(): Unit {
     let limit = Http2Limits(maxHeaderFields: 4u32)
     let origin = HttpOrigin.parse("https://example.com/after")

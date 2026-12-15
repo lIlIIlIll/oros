@@ -80,7 +80,9 @@ run_build() (
         export OROS_PROCESS_CJC=$(command -v cjc)
         export PATH="$work/source/linux/process-cfg:$PATH"
     fi
-    cjpm build --verbose --target-dir "$work/$2"
+    # Parallel dependency scans can strand cjc on a full 8 KiB output pipe.
+    # Use the same serial build as the combined provider and bound the wait.
+    timeout -k 10s 600s cjpm build -j1 --verbose --target-dir "$work/$2"
 )
 # Check definitions and dependencies. The file lane's original control ABI
 # predates `ol_test_`; these symbols change execution, not just diagnostics.

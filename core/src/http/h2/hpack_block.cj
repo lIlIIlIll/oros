@@ -1,7 +1,7 @@
 /*
  * Adapted from Wirestack d496a242fec98cc3271f8f71b5a79a3aba60feea,
  * src/internal/http2/hpack_block.cj, under Apache-2.0. Modified for Oros: final
- * package `oros.http.h2`; no behavioural change.
+ * package `oros.http.h2`; consume excess message fields without losing indexes.
  *
  * Each connection owns one decoder per inbound compression direction and one
  * encoder per outbound direction; the dynamic table is per direction and is
@@ -35,56 +35,58 @@ public class HpackDecoder {
     public func updateAllowedTableCapacity(value: UInt64): Unit { table.updateAllowedCapacity(value) }
 
     public func decode(block: Array<Byte>): Array<HpackHeaderField> {
+        decodeMessage(block).getOrThrow({ => HpackException("HPACK header count exceeds the configured limit") })
+    }
+
+    /** None denotes a syntactically complete block exceeding the field count.
+     * Continue checking byte limits and updating the table for subsequent streams.
+     * An invalid representation or a hard byte limit still fails the connection. */
+    public func decodeMessage(block: Array<Byte>): ?Array<HpackHeaderField> {
         if (UInt64(block.size) > UInt64(limits.maxHeaderBlockBytes)) {
             throw HpackException("HPACK block exceeds the configured compressed limit")
         }
         let fields = ArrayList<HpackHeaderField>()
         var listBytes = 0u64
         var cursor: Int64 = 0
-        var sawHeader = false
+        var count = 0u64
         while (cursor < block.size) {
-            let first = block[cursor]
-            if ((first & 0x80u8) != 0u8) {
-                let indexed = decodeHpackInteger(block, cursor, 7u8)
-                if (indexed.value == 0u64) {
-                    throw HpackException("HPACK indexed field cannot use index zero")
-                }
-                let field = table.get(indexed.value)
-                appendDecodedField(fields, field, listBytes)
-                listBytes += field.tableSize
-                cursor = indexed.nextOffset
-                sawHeader = true
-            } else if ((first & 0x40u8) != 0u8) {
-                let decoded = decodeLiteral(block, cursor, 6u8, HpackIndexingMode.Incremental)
-                appendDecodedField(fields, decoded.field, listBytes)
-                listBytes += decoded.field.tableSize
-                let _ = table.record(decoded.field, HpackIndexingMode.Incremental)
-                cursor = decoded.nextOffset
-                sawHeader = true
-            } else if ((first & 0x20u8) != 0u8) {
-                if (sawHeader) {
-                    throw HpackException("HPACK table size update must precede every header field")
-                }
+            if ((block[cursor] & 0xe0u8) == 0x20u8) {
+                if (count != 0) { throw HpackException("HPACK table size update must precede every header field") }
                 let update = decodeHpackInteger(block, cursor, 5u8)
                 table.setCapacity(update.value)
                 cursor = update.nextOffset
-            } else {
-                let mode = if ((first & 0x10u8) != 0u8) {
-                    HpackIndexingMode.NeverIndexed
-                } else {
-                    HpackIndexingMode.WithoutIndexing
-                }
-                let decoded = decodeLiteral(block, cursor, 4u8, mode)
-                appendDecodedField(fields, decoded.field, listBytes)
-                listBytes += decoded.field.tableSize
-                cursor = decoded.nextOffset
-                sawHeader = true
+                continue
             }
+            let (field, next, insert) = decodeField(block, cursor)
+            let size = field.tableSize
+            if (size > UInt64(limits.maxHeaderListBytes) - listBytes) {
+                throw HpackException("HPACK header list exceeds the configured limit")
+            }
+            listBytes += size
+            count++
+            if (count <= UInt64(limits.maxHeaderFields)) { fields.add(field) }
+            if (insert) { let _ = table.record(field, HpackIndexingMode.Incremental) }
+            cursor = next
         }
-        fields.toArray()
+        if (count > UInt64(limits.maxHeaderFields)) { None<Array<HpackHeaderField>> } else { Some(fields.toArray()) }
     }
 
     public func dynamicEntry(index: UInt64): HpackHeaderField { table.get(index) }
+
+    private func decodeField(block: Array<Byte>, cursor: Int64): (HpackHeaderField, Int64, Bool) {
+        let first = block[cursor]
+        if ((first & 0x80u8) != 0u8) {
+            let indexed = decodeHpackInteger(block, cursor, 7u8)
+            if (indexed.value == 0u64) { throw HpackException("HPACK indexed field cannot use index zero") }
+            return (table.get(indexed.value), indexed.nextOffset, false)
+        }
+        let insert = (first & 0x40u8) != 0u8
+        let mode = if (insert) { HpackIndexingMode.Incremental }
+            else if ((first & 0x10u8) != 0u8) { HpackIndexingMode.NeverIndexed }
+            else { HpackIndexingMode.WithoutIndexing }
+        let decoded = decodeLiteral(block, cursor, if (insert) { 6u8 } else { 4u8 }, mode)
+        (decoded.field, decoded.nextOffset, insert)
+    }
 
     private func decodeLiteral(
         block: Array<Byte>,
@@ -118,21 +120,6 @@ public class HpackDecoder {
             HpackHeaderField(name, hpackUtf8(decodedValue.bytes, "value"), sensitive: sensitive),
             decodedValue.nextOffset
         )
-    }
-
-    private func appendDecodedField(
-        fields: ArrayList<HpackHeaderField>,
-        field: HpackHeaderField,
-        currentBytes: UInt64
-    ): Unit {
-        if (UInt64(fields.size) >= UInt64(limits.maxHeaderFields)) {
-            throw HpackException("HPACK header count exceeds the configured limit")
-        }
-        if (field.tableSize > UInt64(limits.maxHeaderListBytes) -
-            min(currentBytes, UInt64(limits.maxHeaderListBytes))) {
-            throw HpackException("HPACK header list exceeds the configured limit")
-        }
-        fields.add(field)
     }
 }
 

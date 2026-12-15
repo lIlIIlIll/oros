@@ -1,5 +1,22 @@
 # Oros 进度与恢复点
 
+**D-011／D-036：Linux 协议与安装复核通过，全量迁移仍未签收。** [593 项逐条处理](evidence/wirestack-d036-reconcile/dispositions.tsv)按旧文件和方法关联[主表](docs/oros/wirestack-assertions.tsv)，[七包余额](evidence/wirestack-d036-reconcile/assertion-balance.tsv)为 91 原文、460 定向、304 候选、229 未映射。新增 60 条运行证据，不将 111 条替代行为算作等价。54 条来自同源定向回归，6 条来自 AWS-LC 客户端首条记录、SPKI 及独立对端。未关闭项另有 304 条部分对照、77 条缺少落点或证据、14 条非 Linux 和 27 条性能或长稳义务。分类与主表状态是两个维度。
+
+- [定向及 Daily](evidence/wirestack-d036-reconcile/run.txt)：修复池中连接达到寿命后最后租约归还不回收、WebSocket 等待者无法被取消唤醒及活动 I/O 停止归类。过期回收被停止不重新无限等待，关闭竞争保留底层原因。普通 H1 零长度只认领不探读，TLS 区分单向告警与双向完成，gzip 源只释放一次。独立检视提出的上述边界及直接断言已复核。1,310 项定向通过，11 项各复跑 20 次通过；指定 Daily 1,933 项、194 场景、95 行全过，副本矩阵逐字节一致，另验真实 IPv4/IPv6 组播。
+- [独立协议和安装](evidence/wirestack-d036-peers/run.txt)：外部密钥构建复用进程扫描配置；轮换对端收到正常 TLS EOF 后先回告再等连接归零。597 项协议输入，7 项真实 TLS 池测试和 16 次单槽轮换通过，28 项证据反例均被拒。两轮 781 项打包输入、146 项制品与锁文件一致，导出归档 472 个成员。重定位和另配 TLS 的 43 条输出通过，移除 AWS-LC 后构建拒绝。标准归档不自带该选配组合。
+- [早期失败](evidence/wirestack-d036-reconcile/prior-attempts.sha256)单列。中间轮 M25 无关关闭 ack 早于原记录扣留，矩阵拒绝；另一轮并行依赖扫描的两个 stdout 管道各占满 8 KiB。最终轮未放宽判据，不能推断这两种验证环境风险已消失。旧超限文件按 cloc 的 C 近似口径 `http2_client.cj` 2052→2013、`websocket.cj` 1307→1306；池策略与快照归入 `http2_pool_policy.cj`。无正式语言感知度量，复杂度自动判定 `not-run`。
+- 下一步先核对 D-025 第 601 项的双向直连／代理实网证据；603 的非 DATA 所有者额度和 HTTP 逻辑请求观测需要另行确定接入契约。非 Linux 系统解析、正式性能对照和 24 小时混合长稳单独验收，不扩大 SUPPORT。
+
+**D-011／D-036：Linux 整合与交付验证通过，全量迁移未签收。** [断言余额](evidence/wirestack-d036-daily/assertion-balance.tsv)对应固定树 `d496a242` 的 1,084 条旧断言：91 条原文运行、400 条定向运行、88 条候选、505 条未映射。`verify_wirestack_intake.py` 已核对 397 个源输入及 329 个历史门禁路径（4 项原树缺席）。本轮增加 42 条有证据的映射；候选不是等价证明，未映射也不一定缺实现。
+
+- [Daily 和并发回归](evidence/wirestack-d036-daily/run.txt)：核心 1,894 项、194 场景、95 行矩阵通过，副本重放一致；[八包定向](evidence/wirestack-d036-daily/focused-results.tsv) 1,250 项通过，GOAWAY 与 SSE 原始用例各 100/100，[逐次日志摘要](evidence/wirestack-d036-daily/stress.sha256)。另用同一个 Daily ELF 验证 IPv4／IPv6 组播和广播。历史失败保留在以下条目。
+- [协议互操作](evidence/wirestack-d036-protocol/run.txt)：594 个冻结输入，与 Daily 重合的 421 项完全一致。修复 DNS 零作用域的端点匹配、TLS 对端告警后的应用写入与截断证据、H2 字段数超限误杀连接、上传正文错误扣除文件限额。保留压缩错误及保留态 Push 的连接级拒绝。非作者检视的 DNS 错源与 Push 错误优先级反例均已复审；上传提交的源码和真正的框架通过行都纳入验证。
+- [交付回执](evidence/wirestack-d036-delivery/run.txt)：`release_runner.py` 两轮打包 779 个输入、146 项制品／锁逐字节一致；[导出归档](evidence/wirestack-d036-delivery/export.sha256)重定位通过。选配 TLS 用标准归档的 Linux native、独立 AWS-LC 和协议构建的三个托管静态包另行消费，未将其算作标准归档自带能力。
+- [独立服务器工作负载](evidence/wirestack-d036-workloads/run.txt)：H1 16／64 MiB 流、单连接 H2 1／10／100 流正反序、100 个 H1 对照、TCP 短传输及 H1 2,000 次复用均通过功能判据。没有固定 stdx 对比、逐负载资源趋势或 24 小时安装制品混合稳定性结论。
+- 下一步按[逐条映射](docs/oros/wirestack-assertions.tsv)处理剩余 593 项，优先验证跨来源接纳、公平等待、HTTP 调用链观测与凭据归还。原 `std.net` 传输语义、TLS 单向告警与双向关闭、gzip 清理次数等差异须按 D-011 单独裁决，不能改写既有契约换取等价。非 Linux 解析器、完整选配安装与 W7 独立验收仍未关闭，不扩大 `SUPPORT.md`。
+
+**D-036 并发修复（待独立验收）。** 饱和队列用例超时发生在握手等待 ACK 时，尚未发起 GOAWAY：首请求因 ACK 占用唯一普通槽而报 `Http2WriteQueueFullException`。ACK 改为优先使用既有九字节专用槽，`queuedSettingsAckLeavesTheOnlyOrdinarySlotForTheFirstBatch` 在写任务启动前固定该窗口。SSE 关闭时即使不再发送 RST，短事件仍会留下待返还的连接信用；`closeAfterClientAbortSettlesPendingConnectionCredit` 固定中止先行，旧实现向已停止的调度器提交 WINDOW_UPDATE 失败。视图退役现在在写入接纳锁内区分停收与真实入队错误。下列 Daily 和双版本复核均为修复前证据，不作为修复后签收。
+
 **D-036：Wirestack 基础能力整合，定向验证，未签收。** [接口与消费边界](docs/oros/api.md#协议字段和可选能力)。源码清单摘要 `8e9f828b99fae71fad73a704d3dc0cdb97efeb708440f4b30731808d22c47816`。指定 Daily 下网络、TLS、HTTP 及子包同一批二进制串行通过 1,092 项；并行轮 `saturatedWriterStillQueuesTheBoundedGenerationGoAway` 超时一次，单测复跑 10 次通过，原因未定。中间轮 SSE 末帧失败后的关闭竞争在整合前也复现。H2 隔离协议、写调度器和 RFC 7541 表复核通过。服务器九组微基准原始表摘要 `e3ecdbad9b1243a92265b9dcb9cd842ab2e7dae782f2299f56c9fd1a5047d9b9`；帧头保留定长写入特化。下一步复核并发窗口，按 D-011 重做同源交付验证；不改变旧断言签收状态。
 
 **D-036 完整 Daily 与并发复核（未签收）。** 指定 Daily 核心 1,848 项、194 个场景和 95 项矩阵全部通过；531 个输入、6 项资格覆盖和 198 份日志复核通过，独立副本重放矩阵逐字节相同。`sources.sha256` 摘要 `59ca150ed96ee93e093ba2709231430b224a616835355308c9b6e1d236e7b8c6`，`daily-pass.sha256` 摘要 `bc7c875791cb058b4e82634290d94e8aa5c5aa9e76f394b831db55113133404f`。另用相同夹具、每例 15 秒、整合前后交替各 50 轮：GOAWAY 整合前超时一次、当前全过；SSE 整合前全过、当前一次在关闭时向不再接收帧的写调度器提交 RST。结合上一轮，两版都出现过这两种失败；不能据此判定发生率变化。`concurrency.tsv` 摘要 `9dd1011171c4a3fa33fba8268a2a929911d27df3c3556d57edd46073ca4052d6`。下一步定位 GOAWAY 等待点，复核 `Http2Connection.releaseView` 与写调度器终结的仲裁。

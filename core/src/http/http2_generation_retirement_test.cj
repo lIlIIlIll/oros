@@ -375,6 +375,171 @@ class Http2GenerationRetirementTest {
         }
     }
 
+    // Adapted from Wirestack src/internal/http1/http2_connection_pool_test.cj
+    // (d496a242, Apache-2.0). Lifetime starts at acquisition, not at last use.
+    @TestCase
+    func drainsExpiredHttp2ConnectionAfterActiveStreamCompletion(): Unit {
+        let time = ManualClock()
+        let assembly = H2GenAssembly(clockValue: time)
+        let pool = assembly.pool()
+        try {
+            let pending = spawnScoped { pool.openRequest("http://example.test/first", "GET",
+                endStreamOnHeaders: true) }
+            let wire = assembly.awaitWire()
+            assembly.handshake(wire, 2u32)
+            let first = pending.await()
+            let second = spawnScoped { pool.openRequest("http://example.test/second", "GET",
+                endStreamOnHeaders: true) }.await()
+            time.advance(Http2PoolPolicy().connectionLifetime)
+            @Expect(pool.observationSnapshot().availableStreams, 0)
+            peerRespond(wire, first.id, 204, [])
+            @Assert(first.awaitResponse().status, 204)
+            spawnScoped { first.close() }.await()
+            @Expect(wire.terminal.closeCalls, 0)
+            @Expect(pool.observationSnapshot().streamLeases, 1)
+            peerRespond(wire, second.id, 204, [])
+            @Assert(second.awaitResponse().status, 204)
+            spawnScoped { second.close() }.await()
+            @Expect(wire.terminal.closeCalls, 1)
+            @Expect(wire.terminal.abortCalls.load(), 0)
+            @Expect(pool.observationSnapshot().draining, 0)
+            @Expect(pool.observationSnapshot().streamLeases, 0)
+        } finally { assembly.cleanup(pool) }
+    }
+
+    @TestCase
+    func cancelledExpiryDrainKeepsItsSlotWithoutRejoiningTheBlockedWriter(): Unit {
+        let time = ManualClock()
+        let assembly = H2GenAssembly(clockValue: time)
+        let pool = assembly.pool()
+        try {
+            let opening = spawnScoped { pool.openRequest("http://example.test/start", "GET",
+                endStreamOnHeaders: true) }
+            let wire = assembly.awaitWire()
+            assembly.handshake(wire, 1u32)
+            let view = opening.await()
+            peerRespond(wire, view.id, 204, [])
+            @Assert(view.awaitResponse().status, 204)
+            time.advance(Http2PoolPolicy().connectionLifetime)
+            wire.writerBarrier.pause()
+            let stop = CancellationSource()
+            let closing = spawnScoped { view.close(options: IOOptions(token: stop.token)) }
+            try {
+                wire.writerBarrier.awaitPausedWrite()
+                stop.cancel()
+                let failure = @AssertThrows[IOException](closing.await())
+                @Expect(failure.kind == IOErrorKind.Cancelled && failure.transferred == 0)
+                let snapshot = pool.observationSnapshot()
+                @Expect(snapshot.draining == 1 && snapshot.streamLeases == 0 && snapshot.availableStreams == 0)
+                @Expect(wire.terminal.closeCalls, 0)
+            } finally { wire.writerBarrier.resume() }
+            spawnScoped { pool.close() }.await()
+            @Expect(wire.terminal.abortCalls.load() + wire.terminal.closeCalls, 1)
+        } finally { assembly.cleanup(pool) }
+    }
+
+    @TestCase
+    func expiredConnectionDoesNotContributeSnapshotCapacity(): Unit {
+        for (age in [false, true]) {
+            let time = ManualClock()
+            let assembly = H2GenAssembly(clockValue: time)
+            let policy = Http2PoolPolicy(maximumConnections: 1, maximumConnectionsPerOrigin: 1,
+                idleTimeout: 2 * Duration.second, connectionLifetime: 3 * Duration.second)
+            let pool = Http2Client(HttpRoute(assembly), policy: policy)
+            try {
+                let pending = spawnScoped { pool.openRequest("http://example.test/start", "GET",
+                    endStreamOnHeaders: true) }
+                let wire = assembly.awaitWire()
+                assembly.handshake(wire, 1u32)
+                let held = pending.await()
+                if (age) { time.advance(2 * Duration.second) }
+                peerRespond(wire, held.id, 204, [])
+                @Assert(held.awaitResponse().status, 204)
+                spawnScoped { held.close() }.await()
+                @Expect(pool.observationSnapshot().availableStreams, 1)
+                time.advance(if (age) { Duration.second } else { 2 * Duration.second })
+                let snapshot = pool.observationSnapshot()
+                @Expect(snapshot.availableStreams, 0)
+                @Expect(snapshot.draining, 1)
+                @Expect(wire.terminal.closeCalls, 0)
+                let next = spawnScoped { pool.openRequest("http://example.test/new", "GET",
+                    endStreamOnHeaders: true) }
+                let fresh = assembly.awaitWire(index: 1)
+                @Expect(wire.terminal.closeCalls, 1)
+                assembly.handshake(fresh, 1u32)
+                let view = next.await()
+                @Expect(view.id.value, 1u32)
+                peerRespond(fresh, view.id, 204, [])
+                @Assert(view.awaitResponse().status, 204)
+                spawnScoped { view.close() }.await()
+                @Expect(pool.observationSnapshot().availableStreams, 1)
+                @Expect(assembly.dialCount(), 2)
+            } finally { assembly.cleanup(pool) }
+        }
+    }
+
+    @TestCase
+    func cancelledCrossOriginWaiterClearsHttp2YieldAndRestoresSameKeyReuse(): Unit {
+        let assembly = H2GenAssembly()
+        let pool = assembly.pool()
+        try {
+            let opening = spawnScoped { pool.openRequest("http://example.test/first", "GET",
+                endStreamOnHeaders: true) }
+            let peer = assembly.awaitWire()
+            assembly.handshake(peer, 2u32)
+            let first = opening.await()
+            let held = spawnScoped { pool.openRequest("http://example.test/held", "GET") }.await()
+            let stop = CancellationSource()
+            let waiter = spawnScoped { pool.openRequest("http://other.test/wait", "GET",
+                options: IOOptions(token: stop.token)) }
+            pool.awaitWaitersForTest(1)
+            peerRespond(peer, first.id, 204, [])
+            @Assert(first.awaitResponse().status, 204)
+            spawnScoped { first.close() }.await()
+            let yielded = pool.observationSnapshot()
+            @Expect(yielded.draining == 1 && yielded.waiting == 1 && yielded.availableStreams == 0)
+            @Expect(yielded.streamLeases, 1)
+            stop.cancel()
+            let failure = @AssertThrows[IOException](waiter.await())
+            @Expect(failure.kind == IOErrorKind.Cancelled && failure.transferred == 0)
+            let restored = pool.observationSnapshot()
+            @Expect(restored.waiting == 0 && restored.draining == 0 && restored.availableStreams == 1)
+            let renewed = spawnScoped { pool.openRequest("http://example.test/refill", "GET",
+                options: IOOptions().withTimeout(Duration.second, pool.clock)) }.await()
+            @Expect(renewed.id.value, 5u32)
+            @Expect(assembly.dialCount(), 1)
+            @Expect(pool.observationSnapshot().streamLeases, 2)
+            spawnScoped { renewed.close(); held.close() }.await()
+        } finally { assembly.cleanup(pool) }
+    }
+
+    @TestCase
+    func fullBoundedPoolHonorsOneCallerDeadline(): Unit {
+        let time = ManualClock()
+        let assembly = H2GenAssembly(clockValue: time)
+        let pool = assembly.pool()
+        try {
+            let opening = spawnScoped { pool.openRequest("http://example.test/held", "GET") }
+            let peer = assembly.awaitWire()
+            assembly.handshake(peer, 1u32)
+            let held = opening.await()
+            let options = IOOptions(deadline: Some(time.now() + Duration.second))
+            let waiter = spawnScoped { pool.openRequest("http://example.test/wait", "GET", options: options) }
+            pool.awaitWaitersForTest(1)
+            time.advance(Duration.second)
+            let waited = @AssertThrows[IOException](waiter.await())
+            @Expect(waited.kind == IOErrorKind.TimedOut && waited.transferred == 0)
+            let expired = @AssertThrows[IOException](spawnScoped {
+                pool.openRequest("http://example.test/expired", "GET", options: options)
+            }.await())
+            @Expect(expired.kind == IOErrorKind.TimedOut && expired.transferred == 0)
+            @Expect(pool.observationSnapshot().waiting, 0)
+            @Expect(pool.observationSnapshot().streamLeases, 1)
+            @Expect(assembly.dialCount(), 1)
+            spawnScoped { held.close() }.await()
+        } finally { assembly.cleanup(pool) }
+    }
+
     /* The drain slot is separate from the ordinary queue: a full writer must
      * still carry the GOAWAY, and queue pressure never becomes an abort. */
     @TestCase

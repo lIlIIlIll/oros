@@ -345,6 +345,52 @@ class HttpOriginTest {
 @When[test]
 @Test
 class Http1ClientConnectionTest {
+    // Unlike the Wirestack request writer, ordinary Oros messages borrow
+    // exactly the declared prefix. The rest can belong to another message.
+    @TestCase
+    func zeroLengthClaimsTheBodyWithoutReadingTheNextByte(): Unit {
+        for (clientSide in [true, false]) {
+            let input = DirectBytesReader(ByteView("x"))
+            let body = Http1MessageBody(Some(0), { => input })
+            let fixture = ConnFixture(if (clientSide) { "HTTP/1.1 204 No Content\r\n\r\n" }
+                else { "GET / HTTP/1.1\r\nHost: example.test\r\n\r\n" })
+            if (clientSide) {
+                let connection = HttpClientConnection(HttpOrigin.parse("http://example.test/"), fixture.duplex())
+                try {
+                    let response = connection.sendRequest(Http1ClientRequest(HttpMethod("POST"), body: Some(body)))
+                    @Expect(response.head.status, 204)
+                    @Expect(response.release() == Http1Release.Reusable)
+                } finally { connection.close() }
+            } else {
+                let server = Http1ServerConnection(fixture.duplex())
+                try {
+                    let request = server.nextRequest().getOrThrow()
+                    @Expect(request.body.read([0u8], options: IOOptions()), 0)
+                    let release = server.sendResponse(Http1ServerResponse(200, reason: "OK", body: Some(body)))
+                    @Expect(release == Http1Release.Reusable)
+                } finally { server.close() }
+            }
+            let _ = @AssertThrows[HttpAssemblyException](body.open())
+            @Expect(input.readByte(), Some(b'x'))
+            @Expect(fixture.writer.text().endsWith("Content-Length: 0\r\n\r\n"))
+        }
+    }
+
+    // Adapted from Wirestack src/internal/http1/response_reader_test.cj (d496a242, Apache-2.0).
+    @TestCase
+    func received4xxAnd5xxRemainHttpResponses(): Unit {
+        for (status in [404u16, 500u16]) {
+            let fixture = ConnFixture("HTTP/1.1 ${status} Received\r\nContent-Length: 0\r\n\r\n")
+            let connection = HttpClientConnection(HttpOrigin.parse("http://example.test/"), fixture.duplex())
+            try {
+                let response = connection.sendRequest(Http1ClientRequest(HttpMethod("GET")))
+                @Expect(response.head.status, status)
+                @Expect(response.body.read([0u8], options: IOOptions()), 0)
+                @Expect(response.release() == Http1Release.Reusable)
+            } finally { connection.close() }
+        }
+    }
+
     @TestCase
     func twoSequentialResponsesReuseOneConnectionAndPipelinedBytesSurvive(): Unit {
         let fixture = ConnFixture(

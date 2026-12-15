@@ -1,0 +1,11 @@
+PASS linux-process
+PASS http-core
+loaded http_core=combined/oros/liboros.so
+PASS json-stream
+loaded json_stream=combined/oros/liboros.so
+PASS encoding-stream
+loaded encoding_stream=combined/oros/liboros.so
+PASS tools-explicit-current
+PASS tools
+loaded tools=combined/oros/liboros.so
+PASS relocation sha256=eaaa8aa632d2b370d6618b652ddb22e968817de6c96ab0b08a6d533da58a9526

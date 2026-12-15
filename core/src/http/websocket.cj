@@ -38,7 +38,7 @@ import std.collection.ArrayList
 
 import oros.bytes.ByteView
 import oros.crypto.{SecureRandom, Sha1Base64Digest}
-import oros.io.{DirectReader, DirectResource, DirectWriter, IOException, IOOptions}
+import oros.io.{DirectReader, DirectResource, DirectWriter, IOErrorKind, IOException, IOOptions}
 import oros.time.Clock
 import oros.encoding.{base64Encode, isCanonicalBase64}
 import std.sync.{Condition, Mutex}
@@ -398,36 +398,36 @@ public class WebSocketSession <: DirectResource {
     /* ---- admission ---- */
 
     private func acquireSlot(options: IOOptions, reader!: Bool): Unit {
-        var waiting = false
         synchronized(gate) {
             checkStopped(options)
             if (terminal) { throw webSocketClosed() }
-            let busy = if (reader) { readerActive || readerWaiting } else { writerActive || writerWaiting }
-            if (busy) {
-                if (if (reader) { readerWaiting } else { writerWaiting }) {
-                    throw WebSocketException(WebSocketErrorCode.CapacityExceeded,
-                        "WebSocket same-direction admission capacity is exhausted")
-                }
-                if (reader) { readerWaiting = true } else { writerWaiting = true }
-                waiting = true
-            } else {
-                if (reader) { readerActive = true } else { writerActive = true }
+            // A waiter owns the next turn even after the active call leaves.
+            let reserved = if (reader) { readerWaiting } else { writerWaiting }
+            if (reserved) {
+                throw WebSocketException(WebSocketErrorCode.CapacityExceeded,
+                    "WebSocket same-direction admission capacity is exhausted")
             }
+            let active = if (reader) { readerActive } else { writerActive }
+            if (!active) {
+                if (reader) { readerActive = true } else { writerActive = true }
+                return
+            }
+            if (reader) { readerWaiting = true } else { writerWaiting = true }
         }
-        if (!waiting) { return }
         try {
-            synchronized(gate) {
-                while ((if (reader) { readerActive } else { writerActive }) && !terminal) {
-                    checkStopped(options)
-                    let limit = options.deadline
-                    match (limit) {
-                        case Some(due) =>
-                            let remaining = due - clockValue.now()
-                            if (remaining <= Duration.Zero) { checkStopped(options) }
-                            changed.wait(timeout: remaining)
-                        case None => changed.wait()
+            options.withStopNotifications(clockValue, { =>
+                synchronized(gate) { changed.notifyAll() }
+            }, { =>
+                synchronized(gate) {
+                    while ((if (reader) { readerActive } else { writerActive }) && !terminal) {
+                        checkStopped(options)
+                        changed.wait()
                     }
                 }
+            })
+            // The waiting flag keeps this turn reserved until stop registration
+            // has detached successfully. A failed detach cannot leak an active slot.
+            synchronized(gate) {
                 checkStopped(options)
                 if (terminal) { throw webSocketClosed() }
                 if (reader) { readerActive = true } else { writerActive = true }
@@ -629,7 +629,7 @@ public class WebSocketSession <: DirectResource {
             let written = try {
                 writer.write(piece, options: options)
             } catch (error: IOException) {
-                throw transportFailure(error)
+                throw transportFailure(error, options)
             }
             if (written <= 0 || written > piece.size) {
                 throw WebSocketException(WebSocketErrorCode.TransportFailure,
@@ -715,7 +715,7 @@ public class WebSocketSession <: DirectResource {
             let count = try {
                 reader.read(target, options: options)
             } catch (error: IOException) {
-                throw transportFailure(error)
+                throw transportFailure(error, options)
             }
             if (count < 0 || count > target.size) {
                 throw WebSocketException(WebSocketErrorCode.TransportFailure,
@@ -817,8 +817,10 @@ public class WebSocketSession <: DirectResource {
         }
     }
 
-    private func transportFailure(error: IOException): WebSocketException {
-        if (httpStopKind(IOOptions(), clockValue) != 0) {
+    private func transportFailure(error: IOException, options: IOOptions): WebSocketException {
+        if (synchronized(gate) { terminal }) { return webSocketClosed(cause: Some(error)) }
+        if ((error.kind == IOErrorKind.Cancelled || error.kind == IOErrorKind.TimedOut) &&
+            httpStopKind(options, clockValue) != 0) {
             return WebSocketException(WebSocketErrorCode.ContextStopped,
                 "WebSocket operation context stopped during transport I/O", cause: Some(error))
         }
@@ -1575,8 +1577,8 @@ private func protocolClose(error: WebSocketException): ?UInt16 {
     }
 }
 
-private func webSocketClosed(): WebSocketException {
-    WebSocketException(WebSocketErrorCode.Closed, "WebSocket connection is closed")
+private func webSocketClosed(cause!: ?Exception = None): WebSocketException {
+    WebSocketException(WebSocketErrorCode.Closed, "WebSocket connection is closed", cause: cause)
 }
 
 /* Incremental UTF-8 validator shared by text payloads and close reasons. */

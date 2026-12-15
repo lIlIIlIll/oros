@@ -16,7 +16,18 @@ package oros.http
 
 import oros.text.asciiCaseEquals
 import std.collection.ArrayList
-import oros.http.h2.{HpackFieldEncoding, HpackHeaderField, Http2ErrorScope, Http2StreamId}
+import oros.http.h2.{HpackDecoder, HpackException, HpackFieldEncoding, HpackHeaderField, Http2ErrorCode,
+    Http2ErrorScope, Http2ProtocolException, Http2StreamId}
+
+func decodeHttp2Message(decoder: HpackDecoder, bytes: Array<Byte>): ?Array<HpackHeaderField> {
+    try { decoder.decodeMessage(bytes) } catch (failure: HpackException) {
+        throw Http2ProtocolException(Http2ErrorCode.CompressionError, Http2ErrorScope.Connection, failure.message)
+    }
+}
+
+func requireHttp2Fields(fields: ?Array<HpackHeaderField>, id: Http2StreamId): Array<HpackHeaderField> {
+    fields.getOrThrow({ => invalidHttp2Field(Http2ErrorScope.Stream(id), "HTTP/2 field count exceeds limit") })
+}
 
 /** One decoded request or response head. Values keep their on-wire spelling. */
 public class Http2HeaderList {

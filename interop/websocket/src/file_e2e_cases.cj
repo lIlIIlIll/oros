@@ -2,7 +2,8 @@ package oros_ws_interop
 
 import oros.concurrent.spawnScoped
 import oros.http.{Http1ClientRequest, HttpCleartextAssembly, HttpClient, HttpFileHandler, HttpFileHandlerMode,
-    HttpFileReader, HttpFileRoot, HttpFileUpload, HttpHeaders, HttpMethod, HttpRoute, MultipartPart, MultipartWriter}
+    HttpFileErrorCode, HttpFileException, HttpFileReader, HttpFileRoot, HttpFileUpload, HttpHeaders, HttpMethod,
+    HttpRoute, MultipartPart, MultipartWriter}
 import oros.io.IOOptions
 import oros.net.TcpListener
 import oros_linux.net.LinuxNetworkEngine
@@ -36,7 +37,10 @@ func verifyDownloadAfterRootClosed(engine: LinuxNetworkEngine, listener: TcpList
     expected: Array<Byte>): Unit {
     var refused = false
     try { let _ = HttpFileHandler(HttpFileHandlerMode.Download("../outside-fixture"), root) }
-    catch (_: IllegalArgumentException) { refused = true }
+    catch (error: HttpFileException) {
+        if (error.code != HttpFileErrorCode.UnsafeName) { throw error }
+        refused = true
+    }
     require(refused, "Unsafe download configuration was accepted")
     let handler = HttpFileHandler(HttpFileHandlerMode.Download("payload.bin"), RootClosesAfterOpen(root))
     let served = spawnScoped { serveOneRequest(listener, handler, engine.clock) }

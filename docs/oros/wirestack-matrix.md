@@ -171,6 +171,14 @@
 - **SU：打包失败前缀。** [747 输入与九个已验制品](../../evidence/wirestack-d011-packaging-su/run.txt)的工具例链接因空间不足失败，无打包封存。
 - **SV：还原完整 H2 请求线缆投影。** [117 项同源定向／独立签收](../../evidence/wirestack-d034-h2-head-projection-sv/run.txt)覆盖 419／422 与重验的五项 ST 旧映射；432 不计完成。累计 449 条完整证据、26 条候选、609 条未映射。
 
+## 按 Oros 契约核对剩余行为
+
+以 D-036 首轮的 491 条运行映射为起点，[逐项对照](../../evidence/wirestack-d036-reconcile/dispositions.tsv)列出当时未关闭的 593 条。按上游文件和方法与主表关联，`target` 是定位线索，不是通过证明。`对应` 需要主表的实测断言和源码回执；`替代` 说明 Oros 在何处有意采用不同契约，不算上游等价。`部分` 尚缺联合场景或断言，`缺失` 表示未找到相应落点或证据，二者都不能据此推断缺陷已确认。`平台` 和 `性能` 分开验收。
+
+- 普通已知长度的 HTTP 消息不探读下一字节；零长度仍认领一次。TLS 单向告警与双向完成不合并，gzip 转交的源只归还一次。上述差异不能靠重放旧断言消除。
+- [定向回归](../../evidence/wirestack-d036-reconcile/unit-cases.txt)覆盖连接寿命、退役时停止、HTTP/2 帧顺序和 EOF、WebSocket 单等待者、SSE 重连及 gzip 读取限额。[独立对端](../../evidence/wirestack-d036-peers/https.txt)区分公钥命中、错主机名、错摘要及不完整信任链。
+- [七包余额](../../evidence/wirestack-d036-reconcile/assertion-balance.tsv)按主表计算。Linux 运行不覆盖 Apple／Windows 系统解析器。既有服务器工作负载缺少本版正式对照、资源趋势和 24 小时安装制品混合长稳，不能据此宣告 W7 完成。
+
 ## 基础预算回归映射
 
 | 上游断言入口（`src/internal/transport/`） | Oros 实现／断言或尚缺证据 |

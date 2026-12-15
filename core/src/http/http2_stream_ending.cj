@@ -2,8 +2,34 @@
  * d496a242fec98cc3271f8f71b5a79a3aba60feea (Apache-2.0; see THIRD_PARTY_NOTICES.md). */
 package oros.http
 
-import oros.http.h2.Http2ErrorCode
+import oros.http.h2.{Http2ErrorCode, Http2Frame}
 import oros.io.{IOErrorKind, IOException}
+
+enum Http2ResetOrigin {
+    | Local
+    | Release(Bool)
+    | Peer
+    | GoAway
+
+    func isGoAway(): Bool { if (let GoAway <- this) { true } else { false } }
+
+    func sendsReset(): Bool {
+        match (this) {
+            case Local => true
+            case Release(send) => send
+            case _ => false
+        }
+    }
+
+    // Only a released view may discard unsendable credit. A failed RST or
+    // an unsettled GOAWAY exclusion must still reach the reset failure path.
+    func returnCredit(writer: Http2WriteScheduler, updates: Array<Http2Frame>): Unit {
+        for (frame in updates) {
+            if (let Release(_) <- this) { let _ = writer.tryEnqueueStreamControl(frame) }
+            else { let _ = writer.enqueueStreamControl(frame) }
+        }
+    }
+}
 
 /** Why one stream ended. Retained after cleanup so a waiter can classify it. */
 public enum Http2StreamEnding {

@@ -27,7 +27,12 @@ awk -v wraps="$wraps" '
         print "  oros_tls_pending_witness = { path = \"${OROS_TLS_PENDING_WITNESS_DIR}\" }"
     }
 ' "$root/interop/tls_external_key/cjpm.toml" > "$module/cjpm.toml"
-(cd -- "$module" && cjpm build --target-dir "$work/target") > "$work/build.log" 2>&1 || {
+(
+    cd -- "$module" || exit 1
+    export OROS_PROCESS_CJC=$(command -v cjc)
+    export PATH="$root/linux/process-cfg:$PATH"
+    timeout -k 10s 600s cjpm build -j1 --target-dir "$work/target"
+) > "$work/build.log" 2>&1 || {
     tail -n 40 "$work/build.log" >&2
     exit 1
 }

@@ -201,6 +201,17 @@ EVIDENCE = {
     'D028-h2-mtls-so': ('wirestack-d028-h2-mtls-so', 'sources.sha256'),
     'D011-h2-refresh-so': ('wirestack-d011-h2-refresh-so', 'sources.sha256'),
     'D034-h2-head-projection-sv': ('wirestack-d034-h2-head-projection-sv', 'sources.sha256'),
+    'D036-daily': ('wirestack-d036-daily', 'sources.sha256'),
+    'D036-resolver': ('wirestack-d036-daily', 'sources.sha256'),
+    'D036-gzip': ('wirestack-d036-protocol', 'inputs.sha256'),
+    'D036-authority': ('wirestack-d036-protocol', 'inputs.sha256'),
+    'D036-files': ('wirestack-d036-protocol', 'inputs.sha256'),
+    'D036-dns': ('wirestack-d036-protocol', 'inputs.sha256'),
+    'D036-reconcile': ('wirestack-d036-reconcile', 'sources.sha256'),
+    'D036-replay-https': ('wirestack-d036-peers', 'inputs.sha256'),
+    'D036-replay-authority': ('wirestack-d036-peers', 'inputs.sha256'),
+    'D036-replay-files': ('wirestack-d036-peers', 'inputs.sha256'),
+    'D036-replay-rotation': ('wirestack-d036-peers', 'inputs.sha256'),
 }
 
 NATIVE_H2_STATUS = {
@@ -237,7 +248,10 @@ PEER_LOG = {'D011-ticket-peers': 'https.txt', 'D011-route-peers': 'https.txt', '
             'D011-key-peer-fy': 'external-key.txt', 'D011-key-peer-gr': 'external-key.txt',
             'D011-key-peer-gt': 'external-key.txt', 'D011-tls-pending-gt': 'tls-pending-key.txt',
             'D011-gzip-members-ru': 'gzip.txt'}
-PEER_CANDIDATES = {'D011-gzip-members-ru'}
+PEER_LOG.update({'D036-gzip': 'gzip.txt', 'D036-authority': 'h2-inbound-budget-tls.txt', 'D036-dns': 'dns.txt'})
+PEER_LOG.update({'D036-replay-https': 'https.txt', 'D036-replay-authority': 'h2-inbound-budget-tls.txt',
+                 'D036-replay-rotation': 'server-rotation.txt'})
+PEER_CANDIDATES = {'D011-gzip-members-ru', 'D036-gzip'}
 
 PEER_COMPANIONS = {
     'D011-sse-peer-nj': ('examples/http_loopback/src/sse.cj', 'consumer/sse_interop.py', 'consumer/http_interop.py'),
@@ -273,6 +287,23 @@ PEER_COMPANIONS = {
     ),
 }
 PEER_COMPANIONS['D025-h2-direct-authority-qx'] = PEER_COMPANIONS['D025-h2-direct-authority-oy']
+PEER_COMPANIONS['D036-authority'] = PEER_COMPANIONS['D025-h2-direct-authority-qx']
+PEER_COMPANIONS['D036-replay-authority'] = PEER_COMPANIONS['D036-authority']
+PEER_COMPANIONS['D036-replay-rotation'] = (
+    'consumer/https_interop.py', 'consumer/tls_native_interop.py', 'consumer/h2_drain_interop.py',
+    'consumer/h2_interop.py', 'examples/https_loopback/src/main.cj', 'examples/https_loopback/src/rotating_server.cj',
+    'core/src/http/secure/server_listener.cj', 'core/src/http/secure/server_worker.cj',
+    'core/src/http/server_connection.cj', 'core/src/tls/connection.cj',
+)
+PEER_COMPANIONS['D036-replay-https'] = (
+    'consumer/tls_native_interop.py', 'examples/https_loopback/src/main.cj',
+    'examples/https_loopback/src/server.cj', 'core/src/tls/context.cj', 'core/src/tls/identity.cj',
+    'core/src/tls/connection.cj', 'tls/src/provider.cj', 'tls/native/aws_lc/oros_tls_provider.c',
+    'tls/native/aws_lc/oros_tls_provider.h',
+)
+PEER_COMPANIONS['D036-gzip'] = PEER_COMPANIONS['D011-gzip-members-ru']
+PEER_COMPANIONS['D036-dns'] = PEER_COMPANIONS['D011-dns-peer-qx'] + (
+    'core/src/net/dns_client.cj', 'core/src/net/dns_policy.cj', 'core/src/net/dns_wire.cj')
 
 # Some harnesses name their executed group differently from its Python entry.
 PEER_OUTPUT = {
@@ -281,9 +312,38 @@ PEER_OUTPUT = {
         'PASS http-gzip-members default=MemberLimit:10 exact=2:60:20 verified-eof=1',
 }
 
+for scenario in ('types', 'silent-pass', 'silent-server', 'refused'):
+    PEER_OUTPUT['D036-dns', f'consumer/dns_interop.py#serve@{scenario}'] = f'PASS DNS UDP/TCP {scenario}'
+
+PIN_TARGET = 'consumer/https_interop.py#pin_profiles@'
+PEER_OUTPUT['D036-replay-https', PIN_TARGET + 'hello'] = 'PASS client-hello modern strict13 pinned'
+for version in ('TLSv1_2', 'TLSv1_3'):
+    PEER_OUTPUT['D036-replay-https', PIN_TARGET + version] = (
+        f'PASS pin profiles {version}: matching leaf, wrong name, wrong digest, incomplete chain')
+
+GZIP_MEMBERS = 'consumer/gzip_interop.py#main@members'
+PEER_OUTPUT['D036-gzip', GZIP_MEMBERS] = PEER_OUTPUT['D011-gzip-members-ru', GZIP_MEMBERS]
+
+# The protocol runner executes all seven cases together. Preserve each
+# original case set, dependency closure and exact peer-event multiplicity.
+H2_REPLAYS = {
+    'D036-owners': 'D028-h2-owners-sg',
+    'D036-factory': 'D028-h2-factory-si',
+    'D036-rapid': 'D028-h2-rapid-sk',
+    'D036-mtls': 'D028-h2-mtls-so',
+}
+for replay, original in tuple(H2_REPLAYS.items()):
+    current = replay.replace('D036-', 'D036-replay-')
+    H2_REPLAYS[current] = original
+    EVIDENCE[replay] = ('wirestack-d036-protocol', 'inputs.sha256')
+    EVIDENCE[current] = ('wirestack-d036-peers', 'inputs.sha256')
+    NATIVE_H2_STATUS[replay] = NATIVE_H2_STATUS[original]
+    NATIVE_H2_STATUS[current] = NATIVE_H2_STATUS[original]
+
 NETWORK_SCENARIOS = {
     ('D011-network-mp', 'net-loopback'): ('net_loopback.cj', 'net-loopback.log', 'consumer/src/main.cj'),
     ('D011-resolver-ng', 'resolver-result-status'): ('resolver_status.cj', 'resolver-result-status.log', 'validate.sh'),
+    ('D036-resolver', 'resolver-result-status'): ('resolver_status.cj', 'resolver-result-status.log', 'validate.sh'),
     ('D011-udp-mp', 'net-udp-groups'): ('net_udp_multicast.cj', 'udp-groups-mp.txt', 'consumer/validate_udp_namespace.sh'),
 }
 NETWORK_RECEIPTS = {receipt for receipt, _ in NETWORK_SCENARIOS} | {'D011-udp-namespace-mp'}
@@ -372,6 +432,15 @@ def verify_peer_target(target, receipt):
         raise ValueError(f'missing peer assertion: {target}')
     lines = passing_peer_cases(receipt)
     expected = PEER_OUTPUT.get((receipt, target))
+    if receipt == 'D036-replay-https' and symbol == 'pin_profiles' and variant != 'hello':
+        if expected is None:
+            raise ValueError(f'unknown pin profile: {target}')
+        for host, root, outcome in (('peer', 'leaf', 'exact-body'), ('other', 'leaf', 'reject'),
+                                    ('peer', 'other', 'reject'), ('peer', 'unanchored', 'reject')):
+            event = (f'PASS HTTPS {variant} origin={host}.example.test root=pin:{root} extra=none '
+                     f'offer=http/1.1 alpn=http/1.1 outcome={outcome}')
+            if lines.count(event) != 1:
+                raise ValueError(f'{receipt}: missing or repeated pin exchange: {event}')
     if expected is not None:
         matches = lines.count(expected)
     else:
@@ -379,6 +448,52 @@ def verify_peer_target(target, receipt):
         matches = sum(line.partition(':')[0].replace('_', ' ') == prefix for line in lines if ':' in line)
     if matches != 1:
         raise ValueError(f'{receipt}: expected one successful peer exchange group for {target}')
+
+
+FILE_RECEIPTS = {'D036-files', 'D036-replay-files'}
+FILE_CASES = {
+    'confinedDownloadRejectsTraversalAndSymlinkWhileOpenBodyOutlivesHandler': (
+        'interop/websocket/src/file_e2e_cases.cj#verifyDownloadAfterRootClosed',
+        'PASS file-root-close download retains real TCP body after root retirement'),
+    'uploadPublishesOneCompleteBinaryFileAndNeverPublishesRejectedMultipart': (
+        'interop/websocket/src/file_e2e_cases.cj#verifyMultipartRejections',
+        'PASS file-multipart binary=exact multiple=400 unsafe-name=400 limit=413 staged=0'),
+    'uploadCommitChecksContextAfterDurabilityBeforePublication': (
+        'consumer/qualification/http_files_upload_lifecycle_test.cj#stagedUploadChecksStopAfterDurabilityBeforePublication',
+        'PASS optional upload checks cancellation and deadline after real durability'),
+}
+
+
+def verify_file_target(row):
+    case = FILE_CASES.get(row['upstream_case'])
+    if (not case or row['upstream_test'] != 'src/http/file_handler_test.cj' or
+            row['target_assertions'] != case[0] or row['status'] != 'targeted'):
+        raise ValueError(f'invalid file-service mapping: {row["upstream_case"]}')
+    path, symbol = case[0].split('#')
+    directory = ROOT / 'evidence' / EVIDENCE[row['evidence']][0]
+    digests = receipt_hashes(row['evidence'])
+    for name in (path, 'core/src/http/file_service.cj', 'core/src/http/multipart.cj',
+                 'interop/websocket/src/main.cj', 'validate_wirestack_protocols.sh',
+                 'linux/src/rooted_upload.cj', 'linux/oros_linux_http_files/src/http_files.cj',
+                 'linux/oros_linux_http_files/native/oros_http_files.c',
+                 'linux/oros_linux_http_files/validate_upload_lifecycle.sh',
+                 'consumer/qualification/http_files_upload_qualification.cj',
+                 'consumer/native/http_files_upload_lifecycle.c'):
+        if file_digest(ROOT / name) != digests.get(name):
+            raise ValueError(f'file service: tested source differs for {name}')
+    if not re.search(rf'^func {symbol}\(', (ROOT / path).read_text(), re.MULTILINE):
+        raise ValueError(f'missing file-service assertion: {case[0]}')
+    http = (directory / 'files-http.txt').read_text().splitlines()
+    guarded = (directory / 'files-guarded.txt').read_text().splitlines()
+    summary = ('[files-http] get=exact framing=single traversal=refused directory=refused '
+               'post=201 conflict=409 bytes=kept')
+    if path.startswith('consumer/'):
+        passed = re.compile(rf'\s*\[ PASSED \] CASE: {re.escape(symbol)} \(\d+ ns\)')
+        if sum(bool(passed.fullmatch(line)) for line in guarded) != 1:
+            raise ValueError(f'missing successful lifecycle case: {symbol}')
+    if (http.count('PASS files-http') != 1 or http.count(summary) != 1 or
+            (guarded if path.startswith('consumer/') else http).count(case[1]) != 1):
+        raise ValueError(f'missing or ambiguous file-service evidence for {symbol}')
 
 
 @cache
@@ -457,24 +572,25 @@ def verify_h2_peer_events(receipt):
             'RESTORED terminal=abrupt': 1,
             'PEER PASS h2-mtls accepts=3': 1,
         },
-    }[receipt]
+    }[H2_REPLAYS.get(receipt, receipt)]
     if any(lines.count(marker) != count for marker, count in expected.items()):
         raise ValueError(f'{receipt}: missing or ambiguous native H2 peer witness')
 
 
 def native_h2_dependencies(receipt):
+    group = H2_REPLAYS.get(receipt, receipt)
     sources = ('consumer/h2_client_publication_interop.py',
                'consumer/h2_client_security_interop.py', 'consumer/tls_native_interop.py')
-    if receipt == 'D028-h2-factory-si':
+    if group == 'D028-h2-factory-si':
         sources += ('consumer/h2_client_factory_interop.py',)
-    if receipt == 'D028-h2-rapid-sk':
+    if group == 'D028-h2-rapid-sk':
         sources += ('consumer/h2_client_rotation_material.py', 'core/src/http/client_resolver_epochs.cj',
                     'core/src/tls/context.cj', 'tls/src/provider.cj')
-    if receipt == 'D028-h2-mtls-so':
+    if group == 'D028-h2-mtls-so':
         sources += ('consumer/h2_client_mtls_rotation_interop.py', 'core/src/http/http2_reader.cj',
                     'core/src/http/http2_connection.cj', 'core/src/http/http2_connection_test.cj',
                     'core/src/tls/engine.cj', 'tls/src/provider.cj')
-    if receipt != 'D028-h2-native-rn':
+    if group != 'D028-h2-native-rn':
         sources += ('core/src/http/http2_client.cj',)
     if NATIVE_H2_STATUS[receipt] == 'targeted':
         sources += ('core/src/http/client_security_epochs.cj', 'core/src/http/client_security_pins.cj',
@@ -496,7 +612,12 @@ def verify_assertions(upstream):
     definitions = {}
     receipts = {key: set((ROOT / 'evidence' / directory / 'unit-cases.txt')
                          .read_text(encoding='utf-8').splitlines())
-                for key, (directory, _) in EVIDENCE.items() if key not in PEER_LOG and key not in NETWORK_RECEIPTS}
+                for key, (directory, _) in EVIDENCE.items()
+                if key not in PEER_LOG and key not in NETWORK_RECEIPTS and key not in FILE_RECEIPTS}
+    for replay, original in H2_REPLAYS.items():
+        if not receipts[original] <= receipts[replay]:
+            raise ValueError(f'{replay}: missing native H2 retest')
+        receipts[replay] = receipts[original]
     for row in rows:
         state, targets = row['status'], row['target_assertions']
         if state not in ('unmapped', 'candidate', 'targeted', 'verbatim-run') or (state == 'unmapped') != (targets == '-'):
@@ -505,6 +626,9 @@ def verify_assertions(upstream):
         if (state in ('targeted', 'verbatim-run') or receipt != '-') and receipt not in EVIDENCE:
             raise ValueError(f'unknown or absent execution evidence: {row["upstream_case"]}')
         if targets == '-':
+            continue
+        if receipt in FILE_RECEIPTS:
+            verify_file_target(row)
             continue
         if NATIVE_H2_STATUS.get(receipt) == 'targeted':
             names = [target.partition('#')[2] for target in targets.split(';')]

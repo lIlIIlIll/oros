@@ -148,8 +148,10 @@ public enum HttpFileHandlerMode {
 public class HttpFileHandler {
     public let mode: HttpFileHandlerMode
     public let root: HttpFileRoot
+    /* File payload bytes, excluding multipart metadata and delimiters. */
     public let maximumBytes: Int64
     public let bufferSize: Int64
+    private let maximumUploadBodyBytes: Int64
     public let maximumParts: Int64
     public let maximumHeaderBytes: Int64
     private let filenamePolicy: (String) -> Bool
@@ -168,9 +170,18 @@ public class HttpFileHandler {
             maximumHeaderBytes <= 0 || maximumHeaderBytes > 1024 * 1024) {
             throw IllegalArgumentException("file upload multipart limits are invalid")
         }
-        match (mode) {
-            case HttpFileHandlerMode.Download(path) => validateRelativePath(path)
-            case HttpFileHandlerMode.Upload => ()
+        // The bounds above cap metadata at 2^32 bytes. Wirestack also allows
+        // 4096 bytes for multipart delimiters, independently of the file cap.
+        let overhead = maximumParts * maximumHeaderBytes + 4096
+        maximumUploadBodyBytes = match (mode) {
+            case HttpFileHandlerMode.Download(path) =>
+                validateRelativePath(path)
+                maximumBytes
+            case HttpFileHandlerMode.Upload =>
+                if (maximumBytes > Int64.Max - overhead) {
+                    throw IllegalArgumentException("file upload multipart aggregate limit overflows")
+                }
+                maximumBytes + overhead
         }
         this.mode = mode
         this.root = root
@@ -242,7 +253,7 @@ public class HttpFileHandler {
         options: IOOptions): Http1ServerResponse {
         let limits = MultipartLimits(maximumParts: maximumParts,
             maximumHeaderBytes: maximumHeaderBytes, maximumHeaderCount: 32,
-            maximumPartBytes: maximumBytes, maximumBodyBytes: maximumBytes,
+            maximumPartBytes: maximumBytes, maximumBodyBytes: maximumUploadBodyBytes,
             readBufferBytes: bufferSize)
         let held = UploadRetirement()
         var accepted = false
@@ -262,11 +273,7 @@ public class HttpFileHandler {
     private func stageUploadBody(request: Http1ServerRequest, limits: MultipartLimits,
         options: IOOptions, held: UploadRetirement): Http1ServerResponse {
         try {
-            let opened = try {
-                MultipartReader.fromRequest(request, limits: limits)
-            } catch (error: MultipartException) {
-                return statusResponse(400, "Bad Request")
-            }
+            let opened = MultipartReader.fromRequest(request, limits: limits)
             held.reader = Some(opened)
             var stagedName: ?String = None<String>
             while (true) {

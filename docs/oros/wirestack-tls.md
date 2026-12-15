@@ -12,7 +12,7 @@
 | `src/internal/trust/{hostname,trust}_test.cj` `af8c24a4…`／`ef79ec13…` | `core/src/tls/identity_test.cj` |
 | `src/internal/tls_engine/context.cj` `6948fd27…` | `core/src/tls/context.cj` |
 | `src/internal/tls_engine/engine.cj` `84401dd3…` | `core/src/tls/engine.cj`、`connection.cj` |
-| `src/internal/tls_engine/connection.cj` `8640dff3…` | `core/src/tls/connection.cj` |
+| `src/internal/tls_engine/connection.cj` `8640dff3…` | `core/src/tls/connection.cj`、`session_lifecycle.cj`，关闭与截断回归在 `context_test.cj` |
 | `src/tls_contract.cj` `1cbeb940…`、`src/trust.cj` `f64b49d8…` | `context.cj`／`engine.cj` |
 | `native/tls/aws_lc/wirestack_tls_provider.{h,c}` `89bfa537…`／`6ef17497…` | `tls/native/aws_lc/oros_tls_provider.{h,c}`（`oros_tls_`／`OROS_TLS_`） |
 | `src/internal/tls_engine/package.cj` `1a6b9544…` | `tls/src/{ffi,provider}.cj` |

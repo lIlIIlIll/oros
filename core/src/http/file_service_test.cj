@@ -442,6 +442,52 @@ class HttpFileHandlerTest {
     }
 
     @TestCase
+    func multipartFramingDoesNotSpendTheFileByteAllowance(): Unit {
+        for ((limit, size, status) in [(0, 0, 201), (64, 5, 201), (64, 64, 201), (64, 65, 413)]) {
+            let root = MemoryFileRoot()
+            let handler = HttpFileHandler(HttpFileHandlerMode.Upload, root, maximumBytes: limit,
+                bufferSize: 4096, maximumParts: 4)
+            let payload = Array<Byte>(size, { index => UInt8(index) })
+            let body = multipartUploadBody("bnd", Some("upload.bin"), payload)
+            let peer = FilePeer.binary(uploadHead("bnd", body.size), body)
+            let server = peer.serve()
+            try {
+                let _ = handler.sendResponse(server, server.nextRequest().getOrThrow())
+                @Assert(peer.text().startsWith("HTTP/1.1 ${status} "))
+                if (status == 201) {
+                    @Assert(root.files.size, 1)
+                    @Expect(root.files[0][1], payload)
+                    @Expect(root.aborted, 0)
+                } else {
+                    @Expect(root.files.isEmpty())
+                    @Expect(root.aborted, 1)
+                }
+            } finally { server.close() }
+        }
+    }
+
+    @TestCase
+    func declaredMultipartOverflowRejectsBeforeOpeningAFile(): Unit {
+        let root = MemoryFileRoot()
+        let handler = HttpFileHandler(HttpFileHandlerMode.Upload, root,
+            maximumBytes: 64, maximumHeaderBytes: 128, maximumParts: 1)
+        let peer = FilePeer.binary(uploadHead("bnd", 64 + 128 + 4096 + 1, continueExpected: true), [],
+            expectContinue: true)
+        let server = peer.serve()
+        try {
+            let _ = handler.sendResponse(server, server.nextRequest().getOrThrow())
+            @Expect(peer.text().startsWith("HTTP/1.1 413 "))
+            @Expect(!peer.continueObserved && root.begunUploads.isEmpty())
+        } finally { server.close() }
+        let largest = Int64.Max - 128 - 4096
+        let exact = HttpFileHandler(HttpFileHandlerMode.Upload, root, maximumBytes: largest,
+            maximumHeaderBytes: 128, maximumParts: 1)
+        @Expect(exact.maximumBytes, largest)
+        let _ = @AssertThrows[IllegalArgumentException](HttpFileHandler(HttpFileHandlerMode.Upload, root,
+            maximumBytes: largest + 1, maximumHeaderBytes: 128, maximumParts: 1))
+    }
+
+    @TestCase
     func uploadPublishesOneCompleteBinaryFile(): Unit {
         let root = MemoryFileRoot()
         let handler = HttpFileHandler(HttpFileHandlerMode.Upload, root)

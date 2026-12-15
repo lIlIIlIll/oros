@@ -75,6 +75,32 @@ private func expectIdentityCode(code: TlsIdentityErrorCode, action: () -> Unit):
 
 /* ---- upstream cases ---- */
 
+// Reproduce the 2,048 default hostname mutations with an explicit verdict
+// for every input, not just equality of two calls to the same implementation.
+@When[test]
+@Test
+func hostnameMutationsHaveDeterministicTypedTerminals(): Unit {
+    for (index in 0..2048) {
+        match (index % 12) {
+            case 0 => expectDnsMatch(san(["example.com"]), "example.com", "example.com", false)
+            case 1 => expectDnsMatch(san(["*.example.org"]), "node${index}.example.org", "*.example.org", true)
+            case 2 => expectIdentityCode(TlsIdentityErrorCode.InvalidDnsSan, { => let _ = san(["foo*.example.org"]) })
+            case 3 => expectIdentityCode(TlsIdentityErrorCode.InvalidDnsSan, { => let _ = san(["*.*.example.org"]) })
+            case 4 => expectIdentityCode(TlsIdentityErrorCode.InvalidDnsSan, { => let _ = san(["*.com"]) })
+            case 5 => expectDnsMatch(san(["xn--bcher-kva.example"]), "XN--BCHER-KVA.EXAMPLE",
+                "xn--bcher-kva.example", false)
+            case 6 =>
+                let host = "host${index}.example"
+                expectDnsMatch(san([host]), host, host, false)
+            case 7 => expectIdentityCode(TlsIdentityErrorCode.InvalidDnsSan, { => let _ = san(["host_${index}.example"]) })
+            case 8 => expectIdentityCode(TlsIdentityErrorCode.InvalidDnsSan, { => let _ = san([".example.com"]) })
+            case 9 => expectDnsMatch(san(["example.com."]), "example.com.", "example.com", false)
+            case 10 => expectIdentityCode(TlsIdentityErrorCode.InvalidDnsSan, { => let _ = san(["a..example.com"]) })
+            case _ => expectDnsMismatch(san(["a${index}.example.com"]), "b${index}.example.com")
+        }
+    }
+}
+
 @When[test]
 @Test
 func exactDnsAndAsciiIdnaALabelMatchCaseInsensitively(): Unit {

@@ -151,13 +151,13 @@ public struct DnsClientConfig {
             maximumMessageBytes < 512 || maximumMessageBytes > DnsClientMaximumMessage) {
             throw IllegalArgumentException("DNS client settings exceed their bounds")
         }
-        let owned = nameservers.clone()
-        for (index in 0..owned.size) {
-            if (owned[index].port == 0) {
-                throw IllegalArgumentException("DNS server port must be nonzero")
-            }
-        }
-        this.servers = owned
+        this.servers = Array<IPSocketAddress>(nameservers.size, { index =>
+            let server = nameservers[index]
+            if (server.port == 0) { throw IllegalArgumentException("DNS server port must be nonzero") }
+            // Preserve ordering and retries; use the same scope identity as DNS policy.
+            let address = canonicalDnsPolicyAddress(server.address)
+            if (address == server.address) { server } else { IPSocketAddress(address, server.port) }
+        })
         this.namePolicy = namePolicy
         this.queryTimeout = queryTimeout
         this.attempts = attempts
@@ -184,9 +184,7 @@ public struct DnsClientConfig {
                 case None => continue
             }
             let endpoint = IPSocketAddress(address, DnsClientServerPort)
-            var duplicate = false
-            for (existing in servers) { if (existing == endpoint) { duplicate = true } }
-            if (!duplicate) { servers.add(endpoint) }
+            if (!servers.contains(endpoint)) { servers.add(endpoint) }
         }
         DnsClientConfig(nameservers: servers.toArray(), namePolicy: namePolicy)
     }
@@ -471,9 +469,7 @@ public class DnsClient <: Resolver {
             if (let Some(expiry) <- answer.expiresAt) { firstExpiry = Some(earliestExpiry(firstExpiry, expiry)) }
             for (address in answer.addresses) {
                 if (addresses.size >= 16) { break }
-                var duplicate = false
-                for (existing in addresses) { if (existing == address) { duplicate = true; break } }
-                if (!duplicate) { addresses.add(address) }
+                if (!addresses.contains(address)) { addresses.add(address) }
             }
             if (addresses.size >= 16) { break }
         }
@@ -682,7 +678,10 @@ public class DnsClient <: Resolver {
                 }
                 packets++
                 /* A datagram that does not come from the chosen server is noise. */
-                if (datagram.source != server) { continue }
+                let source = datagram.source
+                if (source.port != server.port || canonicalDnsPolicyAddress(source.address) != server.address) {
+                    continue
+                }
                 if (datagram.transferred >= 2 && (buffer[0] != request[0] || buffer[1] != request[1])) { continue }
                 if (datagram.truncated) {
                     malformed = Some(DnsError(DnsResolveReason.SystemFailure,

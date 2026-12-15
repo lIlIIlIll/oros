@@ -65,7 +65,7 @@ import oros.http.h2.{
 }
 @When[test]
 import oros.io.{DirectPipeReader, DirectPipeWriter, DirectResource, DirectReader, DirectWriter, IOFailureReason,
-    IOErrorKind, IOException, IOOptions, pipeDirectOnClock}
+    IOErrorKind, IOException, IOOptions, pipeDirectOnClock, readExactDirect}
 @When[test]
 import oros.testing.ManualClock
 @When[test]
@@ -457,6 +457,102 @@ class Http2ConnectionTest {
         } finally {
             fixture.close()
         }
+    }
+
+    private func expectStreamPrefix(stream: Http2Stream, expected: String): Unit {
+        let data = Array<Byte>(expected.size, repeat: 0)
+        spawnScoped { readExactDirect(stream.reader(), data) }.await()
+        @Expect(String.fromUtf8(data), expected)
+    }
+
+    // Adapted from Wirestack src/internal/http2/client_connection_test.cj
+    // (d496a242, Apache-2.0). The peer sees the stream IDs before replying.
+    @TestCase
+    func tenConcurrentRequestsShareOneConnectionAndMapOutOfOrderResponses(): Unit {
+        let fixture = ConnectionFixture(true, limits: Http2Limits(maxConcurrentStreams: 10u32))
+        try {
+            fixture.start()
+            fixture.handshake()
+            fixture.push(serializeHttp2Frame(encodeHttp2Settings([
+                Http2Setting(Http2SettingId.MaxConcurrentStreams, 10u32)])))
+            fixture.waitForPeerSettings()
+            let calls = Array<ScopeTask<Http2Stream>>(10, { index =>
+                spawnScoped { fixture.connection.openRequest("GET", "https", "example.test", "/${index}",
+                    endStreamOnHeaders: true) }
+            })
+            let decoder = HpackDecoder()
+            let paths = Array<String>(10, { index =>
+                let frame = fixture.inScope({ => fixture.transport.nextFrame() })
+                @Assert(http2FrameTypeCode(frame.header.frameType), 1u8)
+                @Assert(frame.header.streamId.value, UInt32(2 * index + 1))
+                validateHttp2RequestHead(decoder.decode(frame.payload), frame.header.streamId).path
+            })
+            for (reverse in 0..10) {
+                let index = 9 - reverse
+                let id = Http2StreamId(UInt32(2 * index + 1))
+                fixture.respondScoped(id, 200, [], endStream: false)
+                pushH2Data(fixture, id, paths[index], end: true)
+            }
+            for (index in 0..10) {
+                let stream = calls[index].await()
+                @Assert(stream.awaitResponse().status, 200)
+                expectStreamPrefix(stream, "/${index}")
+                @Expect(stream.reader().read([0u8], options: IOOptions()), 0)
+                stream.close()
+            }
+            @Expect(fixture.connection.acceptedStreams().isEmpty())
+            @Expect(fixture.connection.poolStreamSlots(), Some(10))
+        } finally { fixture.close() }
+    }
+
+    @TestCase
+    func declaredLengthDoesNotReleaseStreamBeforeWireEndStream(): Unit {
+        let fixture = ConnectionFixture(true)
+        try {
+            fixture.start()
+            fixture.handshake()
+            let stream = fixture.inScope({ => fixture.connection.openRequest("GET", "https", "example.test",
+                "/delayed", endStreamOnHeaders: true) })
+            fixture.respondScoped(stream.id, 200, [("content-length", "3")], endStream: false)
+            pushH2Data(fixture, stream.id, "abc", end: false)
+            expectStreamPrefix(stream, "abc")
+            @Expect(!stream.isPeerEnded)
+            @Expect(fixture.connection.acceptedStreams().size, 1)
+            pushH2Data(fixture, stream.id, "", end: true)
+            @Expect(stream.reader().read([0u8], options: IOOptions()), 0)
+            @Expect(stream.isPeerEnded)
+            stream.close()
+            @Expect(fixture.connection.acceptedStreams().isEmpty())
+        } finally { fixture.close() }
+    }
+
+    @TestCase
+    func transportEofOnlyPreservesBodiesWithAnActualEndStream(): Unit {
+        let fixture = ConnectionFixture(true)
+        try {
+            fixture.start()
+            fixture.handshake()
+            let streams = Array<Http2Stream>(2, { i => fixture.inScope({ =>
+                fixture.connection.openRequest("GET", "http", "example.test", "/${i}", endStreamOnHeaders: true)
+            }) })
+            for (i in 0..2) {
+                fixture.respondScoped(streams[i].id, 200, [("content-length", "3")], endStream: false)
+                pushH2Data(fixture, streams[i].id, "abc", end: i == 0)
+                @Expect(streams[i].awaitResponse().status, 200)
+            }
+            expectStreamPrefix(streams[1], "abc")
+            fixture.inScope({ => fixture.transport.finishPeerInput() })
+            // This read joins the reader's terminal notification, not just its phase transition.
+            let truncated = @AssertThrows[IOException](streams[1].reader().read([0u8], options: IOOptions()))
+            @Expect(truncated.transferred, 0)
+            @Expect(match (streams[1].endpoint) {
+                case Some(Http2StreamEnding.ConnectionClosed(_)) => true
+                case _ => false
+            })
+            expectStreamPrefix(streams[0], "abc")
+            @Expect(streams[0].reader().read([0u8], options: IOOptions()), 0)
+            for (stream in streams) { stream.close() }
+        } finally { fixture.close() }
     }
 
     @TestCase
@@ -2634,6 +2730,11 @@ class Http2ServerPushTest {
 
     @TestCase
     func responseHeadersOnReservedLocalPushFailAtConnectionScope(): Unit {
+        checkReservedPushHeaders(1)
+        checkReservedPushHeaders(129)
+    }
+
+    private func checkReservedPushHeaders(fieldCount: Int64): Unit {
         let fixture = ConnectionFixture(false, enablePush: true)
         try {
             fixture.start(); fixture.handshake()
@@ -2641,7 +2742,8 @@ class Http2ServerPushTest {
             let parent = makePushParent(fixture, encoder, 1u32)
             let pushed = pushHttp2(fixture.connection, parent, "http://example.test/child")
             let _ = expectPushPromise(fixture, HpackDecoder(), parent.id, "/child")
-            let unexpected = encoder.encode(encodeHttp2ResponseFields(200, []))
+            // Indexed :status 200 is valid HPACK even when the list is too long.
+            let unexpected = Array<Byte>(fieldCount, repeat: 0x88u8)
             fixture.push(testH2Frame(Http2FrameType.Headers, pushed.id, 4u8, unexpected))
             assertPushConnectionError(fixture)
         } finally { fixture.close() }

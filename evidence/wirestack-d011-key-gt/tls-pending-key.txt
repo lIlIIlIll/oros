@@ -1,0 +1,2 @@
+PASS qualify_one TLSv1_2: native refused once, no callback, peer terminated before host shutdown; pending-ciphertext=zero
+PASS qualify_one TLSv1_3: native refused once, no callback, peer terminated before host shutdown; pending-ciphertext=zero

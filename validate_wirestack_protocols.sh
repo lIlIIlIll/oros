@@ -44,7 +44,7 @@ cp -- "$tls/include/oros_tls_provider.h" "$work/tls-input/include/"
         linux/oros_linux_http_files/{cjpm.toml,build_native.sh,validate_native.sh,validate_upload_lifecycle.sh}
         consumer/native/{http_files_confined_open.c,http_files_upload_lifecycle.c,file_probe_transport.h}
         consumer/qualification/http_files_upload_{qualification,lifecycle_test}.cj)
-    sources+=(interop/tls_external_key/cjpm.toml interop/tls_external_key/src/main.cj
+    sources+=(linux/process-cfg/cjc interop/tls_external_key/cjpm.toml interop/tls_external_key/src/main.cj
         interop/tls_external_key/validate_pending.sh
         consumer/tls_external_key_interop.py consumer/tls_pending_key_interop.py consumer/native/tls_pending_key.c
         tls/native/aws_lc/oros_tls_provider.{c,h} consumer/negative/tls_external_callbacks.cj)
@@ -86,7 +86,12 @@ grep -Fxq 'source=0058686c2ce423c9c416c0597ae84bb30d07ee71271acf58e110f69f802f64
     cmp <(sha256sum oros_tls_provider.h oros_tls_provider.c) <(tail -n 2 "$work/tls-input/build-inputs.txt"))
 cmp "$work/tls-input/include/oros_tls_provider.h" "$work/src/tls/native/aws_lc/oros_tls_provider.h"
 check_tls_copy
-(cd "$work/src/examples/sync" && cjpm build --target-dir "$work/pure-export-target") > "$work/pure-export-build.log" 2>&1
+# Large packages can fill parallel CJPM dependency scan pipes before their readers start.
+build_consumer() (
+    cd "$work/src/$1"
+    timeout -k 10s 600s cjpm build -j1 --target-dir "$work/$2-target" > "$work/$2-build.log" 2>&1
+)
+build_consumer examples/sync pure-export
 pure="$work/pure-export-target/release/bin/main"
 timeout -k 2s 10s "$pure" net-export > "$work/pure-export.txt" 2> "$work/pure-export.stderr"
 grep -Fxq 'PASS pure bounded export: scoped Direct I/O, retained event order, no retry, joined close' "$work/pure-export.txt"
@@ -95,9 +100,9 @@ readelf --dynamic --wide "$pure" > "$work/pure-export-dynamic.log"
 if grep -Ei 'NEEDED.*(ssl|crypto|awslc|wirestack|oros_linux)' "$work/pure-export-dynamic.log"; then exit 1; fi
 bash "$work/src/linux/build_native.sh" "$work/native" > "$work/linux-build.log" 2>&1
 export OROS_NATIVE_DIR="$work/native"
-(cd "$work/src/examples/dns_loopback" && cjpm build --target-dir "$work/dns-target") > "$work/dns-build.log" 2>&1
+build_consumer examples/dns_loopback dns
 python3 "$work/src/consumer/dns_interop.py" "$work/dns-target/release/bin/main" | tee "$work/dns.txt"
-(cd "$work/src/examples/race_loopback" && cjpm build --target-dir "$work/race-target") > "$work/race-build.log" 2>&1
+build_consumer examples/race_loopback race
 python3 "$work/src/consumer/race_interop.py" "$work/race-target/release/bin/main" | tee "$work/race.txt"
 python3 "$work/src/consumer/dial_error_interop.py" "$work/race-target/release/bin/main" | tee "$work/dial-error.txt"
 python3 "$work/src/consumer/tcp_stream_error_interop.py" "$work/race-target/release/bin/main" | tee "$work/stream-error.txt"
@@ -112,7 +117,7 @@ cc -std=c17 -Wall -Wextra -Werror -pthread -I"$work/src/linux/native" \
 timeout -k 2s 30s "$work/unix-datagram-probe" > "$work/unix-datagram-kernel.txt" 2>&1
 grep -E '^UNIX DATAGRAM PROBE PASS checks=[1-9][0-9]* failures=0$' "$work/unix-datagram-kernel.txt"
 python3 "$work/src/consumer/unix_datagram_interop.py" "$work/race-target/release/bin/main" | tee "$work/unix-datagram.txt"
-(cd "$work/src/examples/h2_loopback" && cjpm build --target-dir "$work/h2-target") > "$work/h2-build.log" 2>&1
+build_consumer examples/h2_loopback h2
 h2="$work/h2-target/release/bin/main"
 nm "$h2" > "$work/h2-symbols.log"
 if grep -Eq ' (oros_tls_|SSL_(new|read|write|connect)|OPENSSL_init_ssl)' "$work/h2-symbols.log"; then echo 'cleartext linked native TLS' >&2; exit 1; fi
@@ -137,14 +142,14 @@ python3 "$work/src/consumer/h2_connect_interop.py" "$h2" | tee "$work/h2-connect
 python3 "$work/src/consumer/h2_websocket_interop.py" "$h2" | tee "$work/h2-websocket.txt"
 python3 "$work/src/consumer/h2_push_interop.py" "$h2" | tee "$work/h2-push.txt"
 python3 "$work/src/consumer/h2_opening_retry_interop.py" "$h2" | tee "$work/h2-opening-retry.txt"
-(cd "$work/src/examples/h2_gzip_loopback" && cjpm build --target-dir "$work/h2gzip-target") > "$work/h2gzip-build.log" 2>&1
+build_consumer examples/h2_gzip_loopback h2gzip
 h2gzip="$work/h2gzip-target/release/bin/main"
 nm "$h2gzip" > "$work/h2gzip-symbols.log"
 if grep -Eq ' (oros_tls_|SSL_(new|read|write|connect)|OPENSSL_init_ssl)' "$work/h2gzip-symbols.log"; then exit 1; fi
 readelf -d "$h2gzip" > "$work/h2gzip-dynamic.log"
 if grep -Ei 'NEEDED.*(ssl|crypto|awslc|wirestack)' "$work/h2gzip-dynamic.log"; then exit 1; fi
 python3 "$work/src/consumer/h2_gzip_interop.py" "$h2gzip" | tee "$work/h2gzip.txt"
-(cd "$work/src/examples/h2_sse_loopback" && cjpm build --target-dir "$work/h2sse-target") > "$work/h2sse-build.log" 2>&1
+build_consumer examples/h2_sse_loopback h2sse
 h2sse="$work/h2sse-target/release/bin/main"
 nm "$h2sse" > "$work/h2sse-symbols.log"
 if grep -Eq ' (oros_tls_|SSL_(new|read|write|connect)|OPENSSL_init_ssl)' "$work/h2sse-symbols.log"; then exit 1; fi
@@ -152,7 +157,7 @@ readelf -d "$h2sse" > "$work/h2sse-dynamic.log"
 if grep -Ei 'NEEDED.*(ssl|crypto|awslc|wirestack)' "$work/h2sse-dynamic.log"; then exit 1; fi
 python3 "$work/src/consumer/h2_sse_interop.py" "$h2sse" | tee "$work/h2sse.txt"
 python3 "$work/src/consumer/h2_sse_writer_interop.py" "$h2sse" | tee "$work/h2sse-writer.txt"
-(cd "$work/src/examples/http_loopback" && cjpm build --target-dir "$work/http-target") > "$work/http-build.log" 2>&1
+build_consumer examples/http_loopback http
 python3 "$work/src/consumer/gzip_interop.py" "$work/http-target/release/bin/main" | tee "$work/gzip.txt"
 python3 "$work/src/consumer/http1_continue_interop.py" "$work/http-target/release/bin/main" | tee "$work/h1-continue.txt"
 readelf -d "$work/http-target/release/bin/main" > "$work/http-dynamic.log"
@@ -180,7 +185,7 @@ python3 "$work/src/consumer/http1_retry_interop.py" "$work/http-target/release/b
 python3 "$work/src/consumer/http1_retry_budget_interop.py" "$work/http-target/release/bin/main" | tee "$work/http1-retry-budget.txt"
 bash "$work/src/linux/oros_linux_http_crypto/build_native.sh" "$work/http-crypto" > "$work/http-crypto-build.log" 2>&1
 export OROS_HTTP_CRYPTO_DIR="$work/http-crypto"
-(cd "$work/src/examples/websocket_loopback" && cjpm build --target-dir "$work/websocket-target") > "$work/websocket-build.log" 2>&1
+build_consumer examples/websocket_loopback websocket
 ws="$work/websocket-target/release/bin/main"
 nm "$ws" > "$work/websocket-symbols.log"; readelf -d "$ws" > "$work/websocket-dynamic.log"
 grep -Eq ' T oros_http_crypto_random$' "$work/websocket-symbols.log"
@@ -196,10 +201,9 @@ grep -Fxq 'PASS http-files native stage lease: close deferred before duplication
 grep -Fxq 'PASS http-files shared root: both acquisitions retained original identity; staged commit after close' \
     "$work/files-native.txt"
 (
-    cd "$work/src/interop/websocket"
     export LIBRARY_PATH="$OROS_NATIVE_DIR:$OROS_HTTP_CRYPTO_DIR:$work/files-native/archive"
-    cjpm build -j1 --target-dir "$work/files-target"
-) > "$work/files-build.log" 2>&1
+    build_consumer interop/websocket files
+)
 files="$work/files-target/release/bin/main"
 nm "$files" > "$work/files-symbols.log"
 grep -Eq ' T oros_http_files_upload_publish$' "$work/files-symbols.log"
@@ -218,7 +222,7 @@ cmp "$work/files-native/archive/liboros_http_files_native.a" "$work/files-guarde
 printf '%s\n' 'PASS file-service selected ABI 2, no legacy download, same Guarded archive, plain HTTP unselected'
 
 export OROS_TLS_NATIVE_DIR="$work/tls-input/lib"
-(cd "$work/src/examples/https_loopback" && cjpm build --target-dir "$work/https-target") > "$work/https-build.log" 2>&1
+build_consumer examples/https_loopback https
 https="$work/https-target/release/bin/main"
 nm "$https" > "$work/https-symbols.log"
 grep -Eq ' T oros_tls_engine_handshake_step$' "$work/https-symbols.log"
@@ -244,7 +248,7 @@ python3 "$work/src/consumer/h2_tls_opening_interop.py" "$https" | tee "$work/h2-
 python3 "$work/src/consumer/h2_tls_resolver_generation_interop.py" "$https" |
     tee "$work/h2-tls-resolver-generation.txt"
 python3 "$work/src/consumer/h2_connect_tls_interop.py" "$https" | tee "$work/h2-connect-tls.txt"
-(cd "$work/src/examples/tls_alpn_loopback" && cjpm build --target-dir "$work/alpn-target") > "$work/alpn-build.log" 2>&1
+build_consumer examples/tls_alpn_loopback alpn
 python3 "$work/src/consumer/tls_alpn_interop.py" "$work/alpn-target/release/bin/main" | tee "$work/tls-alpn.txt"
 python3 "$work/src/consumer/adaptive_pool_interop.py" "$work/alpn-target/release/bin/main" | tee "$work/adaptive-pool.txt"
 python3 "$work/src/consumer/adaptive_resolver_generation_interop.py" "$work/alpn-target/release/bin/main" |
@@ -253,7 +257,7 @@ python3 "$work/src/consumer/adaptive_retry_interop.py" "$work/alpn-target/releas
 python3 "$work/src/consumer/tls_route_profile_interop.py" "$work/alpn-target/release/bin/main" | tee "$work/tls-route-profile.txt"
 (
     cd "$work/src/examples/tls_alpn_loopback"
-    cjpm test --target-dir "$work/alpn-target" --no-run --no-progress --no-color
+    timeout -k 10s 600s cjpm test -j1 --target-dir "$work/alpn-target" --no-run --no-progress --no-color
 ) > "$work/h2-client-tls-build.log" 2>&1
 h2_client_tls_cases=strictHttp2GracefulTlsPublicationKeepsOldBodyAcrossNewerConnection
 h2_client_tls_cases+=,adaptiveHttp2GracefulTlsPublicationKeepsOldBodyAcrossNewerConnection
@@ -286,7 +290,13 @@ grep -Fxq 'PASS h2-client-rapid tls=2..101 dns=2 preflights=101+1 closed-copy-co
 grep -Fxq 'ANONYMOUS missing-client-certificate authenticated=false http=0' "$work/h2-client-tls.txt"
 grep -Fxq 'RESTORED authenticated leaf=exact resumed=false bytes=4' "$work/h2-client-tls.txt"
 grep -Fxq 'PEER PASS h2-mtls accepts=3' "$work/h2-client-tls.txt"
-(cd "$work/src/interop/tls_external_key" && cjpm build --target-dir "$work/external-key-target") > "$work/external-key-build.log" 2>&1
+# Only the external-key consumer opts into the process provider. The pinned
+# CJPM needs the same two cfg values during dependency scanning as compilation.
+(
+    export OROS_PROCESS_CJC=$(command -v cjc)
+    export PATH="$work/src/linux/process-cfg:$PATH"
+    build_consumer interop/tls_external_key external-key
+)
 python3 "$work/src/consumer/tls_external_key_interop.py" "$work/external-key-target/release/bin/main" | tee "$work/external-key.txt"
 bash "$work/src/interop/tls_external_key/validate_pending.sh" "$work/pending-key" | tee "$work/tls-pending-key.txt"
 negative="$work/tls-external-callbacks-negative.log"

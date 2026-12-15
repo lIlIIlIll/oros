@@ -1,0 +1,2 @@
+PASS delivery common=411 daily=127 packaging=371 scenarios=194 matrix=95 artifacts=146 overlays=6 logs=198
+eaaa8aa632d2b370d6618b652ddb22e968817de6c96ab0b08a6d533da58a9526  oros.tar

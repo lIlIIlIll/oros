@@ -375,6 +375,32 @@ class GzipHttp2PolicyTest {
     }
 
     @TestCase
+    func outputLimitReleasesOnlyItsHttp2StreamAndLeavesTheSiblingUsable(): Unit {
+        let member = gzipHttp2Bytes(gzipHttp2Fixture)
+        let harness = GzipHttp2Harness({ connection, stream =>
+            // Let the decoder's reset own the limited stream's termination.
+            let limited = stream.awaitRequest().path == "/limited"
+            gzipHttp2ServeBody(connection, stream, 200, [("content-encoding", "gzip")], member, endStream: !limited)
+        })
+        harness.run {
+            let limited = GzipHttp2Policy(limits: GzipLimits(maximumDecodedBytes: 4))
+            let rejected = limited.attach(harness.client.openRequest("GET", "http", "origin.test", "/limited",
+                regular: limited.requestFields(), endStreamOnHeaders: true), "GET")
+            let error = @AssertThrows[GzipException](gzipHttp2Drain(rejected))
+            @Expect(error.code, GzipErrorCode.OutputLimit)
+            @Expect(rejected.isClosed())
+            @Expect(harness.client.isRunning)
+
+            let siblingPolicy = GzipHttp2Policy()
+            let sibling = siblingPolicy.attach(harness.client.openRequest("GET", "http", "origin.test", "/sibling",
+                regular: siblingPolicy.requestFields(), endStreamOnHeaders: true), "GET")
+            @Expect(String.fromUtf8(gzipHttp2Drain(sibling).toArray()), "hello gzip")
+            @Expect(sibling.integrityVerified)
+            @Expect(harness.client.isRunning)
+        }
+    }
+
+    @TestCase
     func truncatedMemberAtStreamEndIsAFailureNotAnEof(): Unit {
         let member = gzipHttp2Bytes(gzipHttp2Fixture)
         let truncated = member[0..(member.size - 6)]

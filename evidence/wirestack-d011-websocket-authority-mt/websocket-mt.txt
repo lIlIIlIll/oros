@@ -1,0 +1,3 @@
+PASS upgrade HTTP1: real TCP; provider nonce and RFC accept; mixed-case Upgrade and subprotocol; fragmented UTF-8, interleaved Ping/masked Pong, text and binary; masked Close 1000 and TCP EOF
+PASS upgrade HTTP1_forward: real TCP; provider nonce and RFC accept; mixed-case Upgrade and subprotocol; fragmented UTF-8, interleaved Ping/masked Pong, text and binary; masked Close 1000 and TCP EOF
+PASS upgrade HTTP1_explicit_default: real TCP; provider nonce and RFC accept; mixed-case Upgrade and subprotocol; fragmented UTF-8, interleaved Ping/masked Pong, text and binary; masked Close 1000 and TCP EOF

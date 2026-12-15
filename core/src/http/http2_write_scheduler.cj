@@ -396,6 +396,13 @@ public class Http2WriteScheduler {
     // cleanup frames use bounded extra admission in the same scheduler.
     func enqueueStreamControl(frame: Http2Frame, check!: ?() -> Unit = None, after!: ?Http2WriteTicket = None):
         Http2WriteTicket {
+        if (let Some(ticket) <- tryEnqueueStreamControl(frame, check: check, after: after)) { return ticket }
+        throw IllegalStateException("HTTP/2 write scheduler is not accepting frames")
+    }
+
+    // None means admission has stopped, never saturation or a failed write.
+    func tryEnqueueStreamControl(frame: Http2Frame, check!: ?() -> Unit = None, after!: ?Http2WriteTicket = None):
+        ?Http2WriteTicket {
         let kind = http2FrameTypeCode(frame.header.frameType)
         let creditOrReset = (kind == 3u8 || kind == 8u8) && frame.header.length == 4u32
         let end = kind == 0u8 && frame.header.length == 0u32 && frame.header.flags.isEndStream()
@@ -403,50 +410,37 @@ public class Http2WriteScheduler {
             throw IllegalArgumentException("invalid HTTP/2 stream retirement frame")
         }
         synchronized(gate) {
-            if (!isSchedulerOpen(schedulerState)) {
-                throw IllegalStateException("HTTP/2 write scheduler is not accepting frames")
-            }
+            if (!isSchedulerOpen(schedulerState)) { return None }
             if (let Some(validate) <- check) { validate() }
             if (kind == 8u8 && let Some(existing) <- queuedCreditLocked(frame.header.streamId)) {
                 existing.addCredit(decodeHttp2WindowUpdate(frame))
-                return existing.ticket
+                return Some(existing.ticket)
             }
             let size = UInt64(frame.header.length) + Http2WriteEnvelopeBytes
             let ordinary = queueCapacityAvailableLocked(1, size, true) && chargeOutbound(size, None)
             var published = false
             try {
-                if (!ordinary) { requireRetirementSlotLocked() }
+                if (!ordinary) { requireRetirementSlot(limits, streamRetirementCount) }
                 let ticket = publishStreamControlLocked(frame, serializeHttp2Frame(frame), !ordinary, after: after)
                 published = true
-                ticket
+                Some(ticket)
             } finally { if (ordinary && !published) { returnOutbound(size, None) } }
         }
     }
 
-    private func requireRetirementSlotLocked(): Unit {
-        // Stream END/credit, pending admitted RST, plus the coalesced
-        // connection credit and one Push-parent fence.
-        let bound = 2 * (Int64(limits.maxConcurrentStreams) + Int64(limits.maxConcurrentPushes)) + 2
-        if (streamRetirementCount >= bound) {
-            throw Http2WriteQueueFullException("HTTP/2 stream retirement reserve exhausted")
-        }
-    }
-
-    // A prepared but unpublished batch owns ordinary capacity while a clock
-    // runs outside the gates. It cannot block the ACK that supersedes it.
+    // Readiness is published with the ACK still queued. Use its dedicated
+    // slot first so the first HEADERS can claim even a one-slot queue.
     func enqueueSettingsAck(): Http2WriteTicket {
         let frame = http2SettingsAck()
         synchronized(gate) {
-            if (!isSchedulerOpen(schedulerState)) {
-                throw IllegalStateException("HTTP/2 write scheduler is not accepting frames")
-            }
-            let ordinary = queueCapacityAvailableLocked(1, Http2WriteEnvelopeBytes, true) &&
+            requireSchedulerOpen(schedulerState)
+            let ordinary = settingsAckReserved && queueCapacityAvailableLocked(1, Http2WriteEnvelopeBytes, true) &&
                 chargeOutbound(Http2WriteEnvelopeBytes, None)
+            if (!ordinary && settingsAckReserved) {
+                throw Http2WriteQueueFullException("HTTP/2 SETTINGS ACK reserve exhausted")
+            }
             var published = false
             try {
-                if (!ordinary && settingsAckReserved) {
-                    throw Http2WriteQueueFullException("HTTP/2 SETTINGS ACK reserve exhausted")
-                }
                 let ticket = publishStreamControlLocked(frame, serializeHttp2Frame(frame), !ordinary)
                 published = true
                 ticket
@@ -667,9 +661,7 @@ public class Http2WriteScheduler {
     func publishHeaderBatch(batch: Http2PreparedHeaderBatch, cutoff!: ?Http2WriteCutoff = None,
         cancellation!: ?Http2HeadCancellation = None): Array<Http2WriteTicket> {
         synchronized(gate) {
-            if (!isSchedulerOpen(schedulerState)) {
-                throw IllegalStateException("HTTP/2 write scheduler is not accepting frames")
-            }
+            requireSchedulerOpen(schedulerState)
             if (batch.startsPush) {
                 if (let Http2PushPermission.Enabled <- pushPermission) { () }
                 else { throw IllegalStateException("peer did not permit HTTP/2 server push") }
@@ -726,9 +718,7 @@ public class Http2WriteScheduler {
             queueReserved = true
             let bytes = payload.serialize(header)
             let ticket = synchronized(gate) {
-                if (!isSchedulerOpen(schedulerState)) {
-                    throw IllegalStateException("HTTP/2 write scheduler is not accepting frames")
-                }
+                requireSchedulerOpen(schedulerState)
                 if (let Some(validate) <- check) { validate() }
                 let id = nextId
                 let successor = id + 1
@@ -766,9 +756,7 @@ public class Http2WriteScheduler {
         owner: ?Http2OutboundOwner
     ): Unit {
         synchronized(gate) {
-            if (!isSchedulerOpen(schedulerState)) {
-                throw IllegalStateException("HTTP/2 write scheduler is not accepting frames")
-            }
+            requireSchedulerOpen(schedulerState)
             if (let Some(stream) <- dataStream) {
                 let held = retainedByStream.get(stream).getOrDefault({ => 0u64 })
                 if (bytes > limits.maxRetainedDataBytes - min(held, limits.maxRetainedDataBytes)) {
@@ -1583,6 +1571,15 @@ private func preservesWrite(item: Http2QueuedWrite, value: ?Int64): Bool {
     }
 }
 
+private func requireRetirementSlot(limits: Http2ConnectionLimits, pending: Int64): Unit {
+    // Stream END/credit, pending admitted RST, plus the coalesced
+    // connection credit and one Push-parent fence.
+    let bound = 2 * (Int64(limits.maxConcurrentStreams) + Int64(limits.maxConcurrentPushes)) + 2
+    if (pending >= bound) {
+        throw Http2WriteQueueFullException("HTTP/2 stream retirement reserve exhausted")
+    }
+}
+
 private func isDataFrame(frameType: Http2FrameType): Bool {
     match (frameType) { case Http2FrameType.Data => true; case _ => false }
 }
@@ -1620,6 +1617,12 @@ private func isTerminalWriteState(state: Http2WriteState): Bool {
     }
 }
 
+private func requireSchedulerOpen(state: Http2WriteSchedulerState): Unit {
+    if (!isSchedulerOpen(state)) {
+        throw IllegalStateException("HTTP/2 write scheduler is not accepting frames")
+    }
+}
+
 private func isSchedulerOpen(state: Http2WriteSchedulerState): Bool {
     match (state) { case Http2WriteSchedulerState.Open => true; case _ => false }
 }
@@ -1637,9 +1640,5 @@ private func isSchedulerFailed(state: Http2WriteSchedulerState): Bool {
 }
 
 private func isSchedulerTerminal(state: Http2WriteSchedulerState): Bool {
-    match (state) {
-        case Http2WriteSchedulerState.Closed => true
-        case Http2WriteSchedulerState.Failed => true
-        case _ => false
-    }
+    isSchedulerClosed(state) || isSchedulerFailed(state)
 }

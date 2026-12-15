@@ -92,15 +92,24 @@ def wait_admission(probe, wire, count, generation):
             return
     raise AssertionError(f'listener did not account for {count} accepted sockets')
 
+
+def finish_sealed_peer(peer, wire):
+    # A seal can interrupt the pending request read, or precede that read
+    # and start a graceful TLS shutdown. In the latter case the server owns
+    # the slot until it receives our reciprocal close_notify.
+    try:
+        assert wire.read(1) == b'', 'sealed connection survived rotation'
+    except (ssl.SSLEOFError, ConnectionResetError):
+        return
+    peer.unwrap().close()
+
+
 def finish_idle_http1(work, endpoint, probe, control):
     with connected(work, endpoint, ssl.TLSVersion.TLSv1_3) as fresh, fresh.makefile('rb') as wire:
         fresh.sendall(request('/fresh'))
         assert b'connection: close\r\n' not in read_head(wire)
         control_command(b'G', probe, control, b'ROTATED 3')
-        try:
-            assert wire.read(1) == b'', 'old idle HTTP/1.1 survived replacement'
-        except (ssl.SSLEOFError, ConnectionResetError):
-            pass
+        finish_sealed_peer(fresh, wire)
         wait_admission(probe, control, 0, 3)
 
 def exercise_http1(binary, work, command):
@@ -332,10 +341,7 @@ def exercise_sole_slot(binary, work):
                 old.sendall(request('/fresh'))
                 assert b'connection: close\r\n' not in read_head(wire)
                 control_command(b'G', probe, control, f'ROTATED {generation}'.encode())
-                try:
-                    assert wire.read(1) == b'', 'sealed connection survived rotation'
-                except (ssl.SSLEOFError, ConnectionResetError):
-                    pass
+                finish_sealed_peer(old, wire)
                 wait_admission(probe, control, 0, generation)
         control_command(b'Q', probe, control, b'CLOSED 0 0 0 17')
     print('PASS exercise_sole_slot reuse: accept and rotation reap the original connection; 16 next-generation exchanges')

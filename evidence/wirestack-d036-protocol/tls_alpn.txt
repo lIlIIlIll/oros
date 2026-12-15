@@ -1,0 +1,41 @@
+PASS ALPN TLSv1_2 mode=select peer_alpn=h2 name=peer.example.test root=root outcome=h2
+PASS ALPN TLSv1_2 mode=select peer_alpn=http/1.1 name=peer.example.test root=root outcome=http/1.1
+PASS ALPN TLSv1_2 mode=select omitted-alpn outcome=authenticated-http/1.1
+PASS ALPN TLSv1_2 mode=select non-overlap=real-alert peer_alpn=h3 outcome=reject:NoSharedAlpn
+PASS ALPN TLSv1_2 mode=select peer_alpn=h2 name=other.example.test root=root outcome=reject:IdentityMismatch
+PASS ALPN TLSv1_2 mode=h1-none peer_alpn=none name=peer.example.test root=root outcome=http/1.1
+PASS ALPN TLSv1_2 mode=h1 peer_alpn=http/1.1 name=peer.example.test root=root outcome=http/1.1
+PASS ALPN TLSv1_2 mode=h1 peer_alpn=h2 name=peer.example.test root=root outcome=reject:NoSharedAlpn
+PASS ALPN TLSv1_2 mode=h2 peer_alpn=h2 name=peer.example.test root=root outcome=h2
+PASS ALPN TLSv1_2 mode=h2 peer_alpn=none name=peer.example.test root=root outcome=reject:NoSharedAlpn
+PASS ALPN TLSv1_2 mode=h2 peer_alpn=http/1.1 name=peer.example.test root=root outcome=reject:NoSharedAlpn
+PASS ALPN TLSv1_2 mode=guarded peer_alpn=h2 name=peer.example.test root=root outcome=h2
+PASS ALPN TLSv1_2 mode=guarded peer_alpn=none name=peer.example.test root=root outcome=http/1.1
+PASS ALPN TLSv1_2 mode=guarded peer_alpn=h2 name=other.example.test root=root outcome=reject:IdentityMismatch
+PASS ALPN TLSv1_2 mode=guarded peer_alpn=h2 name=peer.example.test root=untrusted outcome=reject:CertificateUntrusted
+PASS ALPN TLSv1_2 mode=guarded non-overlap=real-alert peer_alpn=h3 outcome=reject:NoSharedAlpn
+PASS guarded CONNECT TLSv1_2 protocol=h2 peer_alpn=h2 one_dial=true
+PASS guarded CONNECT TLSv1_2 protocol=http/1.1 peer_alpn=http/1.1 one_dial=true
+PASS guarded CONNECT TLSv1_2 protocol=http/1.1 peer_alpn=absent one_dial=true
+PASS guarded CONNECT TLSv1_2 protocol=reject peer_alpn=absent one_dial=true
+PASS ALPN TLSv1_3 mode=select peer_alpn=h2 name=peer.example.test root=root outcome=h2
+PASS ALPN TLSv1_3 mode=select peer_alpn=http/1.1 name=peer.example.test root=root outcome=http/1.1
+PASS ALPN TLSv1_3 mode=select omitted-alpn outcome=authenticated-http/1.1
+PASS ALPN TLSv1_3 mode=select non-overlap=real-alert peer_alpn=h3 outcome=reject:NoSharedAlpn
+PASS ALPN TLSv1_3 mode=select peer_alpn=h2 name=other.example.test root=root outcome=reject:IdentityMismatch
+PASS ALPN TLSv1_3 mode=h1-none peer_alpn=none name=peer.example.test root=root outcome=http/1.1
+PASS ALPN TLSv1_3 mode=h1 peer_alpn=http/1.1 name=peer.example.test root=root outcome=http/1.1
+PASS ALPN TLSv1_3 mode=h1 peer_alpn=h2 name=peer.example.test root=root outcome=reject:NoSharedAlpn
+PASS ALPN TLSv1_3 mode=h2 peer_alpn=h2 name=peer.example.test root=root outcome=h2
+PASS ALPN TLSv1_3 mode=h2 peer_alpn=none name=peer.example.test root=root outcome=reject:NoSharedAlpn
+PASS ALPN TLSv1_3 mode=h2 peer_alpn=http/1.1 name=peer.example.test root=root outcome=reject:NoSharedAlpn
+PASS ALPN TLSv1_3 mode=guarded peer_alpn=h2 name=peer.example.test root=root outcome=h2
+PASS ALPN TLSv1_3 mode=guarded peer_alpn=none name=peer.example.test root=root outcome=http/1.1
+PASS ALPN TLSv1_3 mode=guarded peer_alpn=h2 name=other.example.test root=root outcome=reject:IdentityMismatch
+PASS ALPN TLSv1_3 mode=guarded peer_alpn=h2 name=peer.example.test root=untrusted outcome=reject:CertificateUntrusted
+PASS ALPN TLSv1_3 mode=guarded non-overlap=real-alert peer_alpn=h3 outcome=reject:NoSharedAlpn
+PASS guarded CONNECT TLSv1_3 protocol=h2 peer_alpn=h2 one_dial=true
+PASS guarded CONNECT TLSv1_3 protocol=http/1.1 peer_alpn=http/1.1 one_dial=true
+PASS guarded CONNECT TLSv1_3 protocol=http/1.1 peer_alpn=absent one_dial=true
+PASS guarded CONNECT TLSv1_3 protocol=reject peer_alpn=absent one_dial=true
+PASS ALPN selection: an omitted extension is authenticated HTTP/1.1 on one connection, a real no_application_protocol alert is rejected, no fallback and no second dial

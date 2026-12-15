@@ -74,6 +74,7 @@ private class WsScriptedReader <: DirectReader {
     private let perRead: Int64
     private var consumed = 0
     var beforeRead: () -> Unit = { => () }
+    var beforeReadWithOptions: (IOOptions) -> Unit = { _ => () }
 
     private let clockSource: Clock
     public prop clock: Clock { get() { clockSource } }
@@ -88,6 +89,7 @@ private class WsScriptedReader <: DirectReader {
     public func read(destination: Array<Byte>, options!: IOOptions = IOOptions()): Int64 {
         if (destination.size == 0) { return 0 }
         beforeRead()
+        beforeReadWithOptions(options)
         let view = storage.view()
         if (consumed >= view.size) { return 0 }
         var want = min(destination.size, view.size - consumed)
@@ -102,12 +104,14 @@ private class WsScriptedReader <: DirectReader {
 @When[test]
 private class WsRecordingWriter <: DirectWriter {
     private let storage = ByteBuffer()
+    var beforeWriteWithOptions: (IOOptions) -> Unit = { _ => () }
 
     public prop clock: Clock {
         get() { SystemClock() }
     }
 
     public func write(source: ByteView, options!: IOOptions = IOOptions()): Int64 {
+        beforeWriteWithOptions(options)
         storage.append(source)
         source.size
     }
@@ -585,6 +589,191 @@ class WebSocketFramingTest {
         } finally {
             session.close(options: IOOptions())
         }
+    }
+
+    @TestCase
+    func cancellationDuringReadRetainsCallerStopAndAbortsOnce(): Unit {
+        let wire = WsWire()
+        let session = WebSocketSession(wire.duplex(), WebSocketRole.Server, None<WebSocketCrypto>)
+        let entered = WsCloseLatch()
+        let releaseRead = WsCloseLatch()
+        let stop = CancellationSource()
+        wire.reader.beforeReadWithOptions = { _ =>
+            entered.open()
+            releaseRead.wait()
+            throw IOException(IOErrorKind.Cancelled, 0)
+        }
+        let reading = spawnScoped {
+            try {
+                let _ = session.receive(options: IOOptions(token: stop.token))
+                None<WebSocketException>
+            } catch (error: WebSocketException) {
+                Some(error)
+            }
+        }
+        try {
+            entered.wait()
+            stop.cancel()
+            releaseRead.open()
+            let failure = reading.await().getOrThrow()
+            @Expect(failure.code, WebSocketErrorCode.ContextStopped)
+            @Expect((failure.cause.getOrThrow() as IOException).getOrThrow().kind, IOErrorKind.Cancelled)
+            @Expect(session.isClosed())
+            @Expect(wire.terminal.abortCalls, 1)
+        } finally {
+            releaseRead.open()
+            session.close()
+        }
+        @Expect(wire.terminal.abortCalls, 1)
+    }
+
+    @TestCase
+    func localCloseWinsCancellationDuringAnActiveRead(): Unit {
+        let wire = WsWire()
+        let session = WebSocketSession(wire.duplex(), WebSocketRole.Server, None<WebSocketCrypto>)
+        let entered = WsCloseLatch()
+        let releaseRead = WsCloseLatch()
+        let stop = CancellationSource()
+        wire.reader.beforeReadWithOptions = { _ =>
+            entered.open()
+            releaseRead.wait()
+            throw IOException(IOErrorKind.Cancelled, 0)
+        }
+        wire.terminal.onAbort = { =>
+            stop.cancel()
+            releaseRead.open()
+        }
+        let reading = spawnScoped {
+            try {
+                let _ = session.receive(options: IOOptions(token: stop.token))
+                None<WebSocketException>
+            } catch (error: WebSocketException) {
+                Some(error)
+            }
+        }
+        try {
+            entered.wait()
+            session.close()
+            @Expect(reading.await().getOrThrow().code, WebSocketErrorCode.Closed)
+            @Expect(stop.token.isCancellationRequested)
+            @Expect(wire.terminal.abortCalls, 1)
+        } finally {
+            releaseRead.open()
+            session.close()
+        }
+        @Expect(wire.terminal.abortCalls, 1)
+    }
+
+    @TestCase
+    func localClosePreservesTheActiveWritersPartialFailure(): Unit {
+        let wire = WsWire()
+        let session = WebSocketSession(wire.duplex(), WebSocketRole.Server, None<WebSocketCrypto>)
+        let failure = IOException(IOErrorKind.BrokenPipe, 1, nativeStatus: 32)
+        wire.writer.beforeWriteWithOptions = { _ =>
+            session.close()
+            throw failure
+        }
+        let error = @AssertThrows[WebSocketException](session.send(
+            WebSocketFrame(WebSocketOpcode.Binary, payload: [1u8])))
+        @Expect(error.code, WebSocketErrorCode.Closed)
+        @Expect(refEq(error.cause.getOrThrow(), failure))
+        @Expect(wire.terminal.abortCalls, 1)
+    }
+
+    @TestCase
+    func cancelledReaderWaiterReleasesItsAdmissionSlot(): Unit {
+        let clock = WsJoinClock(false)
+        let wire = WsWire(clock: clock)
+        wire.feed(wsMaskedFrame(0x02u8, true, [1u8]))
+        let activeEntered = WsCloseLatch()
+        let releaseActive = WsCloseLatch()
+        let waiterFinished = WsCloseLatch()
+        wire.reader.beforeReadWithOptions = { _ =>
+            activeEntered.open()
+            releaseActive.wait()
+        }
+        let session = WebSocketSession(wire.duplex(), WebSocketRole.Server, None<WebSocketCrypto>)
+        let active = spawnScoped { session.receive() }
+        activeEntered.wait()
+        let stop = CancellationSource()
+        let options = IOOptions(token: stop.token, deadline: Some(clock.now() + 30 * Duration.second))
+        let waiting = spawnScoped {
+            try {
+                let _ = session.receive(options: options)
+                None<WebSocketException>
+            } catch (error: WebSocketException) {
+                Some(error)
+            } finally {
+                waiterFinished.open()
+            }
+        }
+        try {
+            clock.checked[0].wait()
+            let overflow = @AssertThrows[WebSocketException](session.receive())
+            @Expect(overflow.code, WebSocketErrorCode.CapacityExceeded)
+            stop.cancel()
+            waiterFinished.wait()
+            @Expect(waiting.await().getOrThrow().code, WebSocketErrorCode.ContextStopped)
+            @Expect(!session.isClosed())
+            @Expect(wire.terminal.abortCalls, 0)
+            releaseActive.open()
+            @Expect(active.await().payload, [1u8])
+            wire.feed(wsMaskedFrame(0x02u8, true, [2u8]))
+            @Expect(session.receive().payload, [2u8])
+        } finally {
+            releaseActive.open()
+            session.close()
+        }
+        @Expect(wire.terminal.abortCalls, 1)
+    }
+
+    @TestCase
+    func cancelledWriterWaiterReleasesItsAdmissionSlot(): Unit {
+        let clock = WsJoinClock(false)
+        let wire = WsWire(clock: clock)
+        let activeEntered = WsCloseLatch()
+        let releaseActive = WsCloseLatch()
+        let waiterFinished = WsCloseLatch()
+        wire.writer.beforeWriteWithOptions = { _ =>
+            activeEntered.open()
+            releaseActive.wait()
+        }
+        let session = WebSocketSession(wire.duplex(), WebSocketRole.Server, None<WebSocketCrypto>)
+        let active = spawnScoped {
+            session.send(WebSocketFrame(WebSocketOpcode.Binary, payload: [1u8]))
+        }
+        activeEntered.wait()
+        let stop = CancellationSource()
+        let options = IOOptions(token: stop.token, deadline: Some(clock.now() + 30 * Duration.second))
+        let waiting = spawnScoped {
+            try {
+                session.send(WebSocketFrame(WebSocketOpcode.Binary, payload: [2u8]), options: options)
+                None<WebSocketException>
+            } catch (error: WebSocketException) {
+                Some(error)
+            } finally {
+                waiterFinished.open()
+            }
+        }
+        try {
+            clock.checked[0].wait()
+            let overflow = @AssertThrows[WebSocketException](session.send(
+                WebSocketFrame(WebSocketOpcode.Binary, payload: [4u8])))
+            @Expect(overflow.code, WebSocketErrorCode.CapacityExceeded)
+            stop.cancel()
+            waiterFinished.wait()
+            @Expect(waiting.await().getOrThrow().code, WebSocketErrorCode.ContextStopped)
+            @Expect(!session.isClosed())
+            @Expect(wire.terminal.abortCalls, 0)
+            releaseActive.open()
+            active.await()
+            session.send(WebSocketFrame(WebSocketOpcode.Binary, payload: [3u8]))
+            @Expect(wire.outbound(), [0x82u8, 0x01u8, 1u8, 0x82u8, 0x01u8, 3u8])
+        } finally {
+            releaseActive.open()
+            session.close()
+        }
+        @Expect(wire.terminal.abortCalls, 1)
     }
 
     @TestCase

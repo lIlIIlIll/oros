@@ -390,7 +390,12 @@ func rootFencePrecedesCloseDispatchAndStageClockCallbacks(): Unit {
     try {
         let provider = LinuxEngine(EngineLimits(32768, 2, 3), 4096, 8192, clock: clock)
         try {
-            unsafe { ol_http_upload_reset(PrepareCompleted) }
+            // Only reset the counters here. No participant in this scenario
+            // releases a parked prepare, including during the next case's setup.
+            unsafe {
+                ol_http_upload_reset(PrepareCompleted)
+                ol_http_upload_release()
+            }
             spawnScoped {
                 stageClockMayCloseRoot(provider, work, clock)
                 closeFencesBeforeClockRegistrationReturns(provider, work, clock)

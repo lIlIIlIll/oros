@@ -5,8 +5,9 @@ import oros.bytes.{ByteBuffer, ByteView}
 @When[test]
 import oros.concurrent.{CancellationSource, spawnScoped}
 @When[test]
-import oros.http.{Http1ClientRequest, HttpClient, HttpConnectionAssembly, HttpDuplex,
-    HttpHeaders, HttpLimits, HttpMethod, HttpOrigin, HttpRoute}
+import oros.http.{Http1ChunkErrorCode, Http1ChunkException, Http1ClientRequest, Http1TruncatedMessage,
+    HttpClient, HttpConnectionAssembly, HttpDuplex, HttpHeaders, HttpLimits, HttpMethod, HttpOrigin,
+    HttpRoute}
 @When[test]
 import oros.io.{DirectReader, DirectResource, DirectWriter, IOFailureReason, IOErrorKind, IOException, IOOptions}
 @When[test]
@@ -207,31 +208,39 @@ class SseSessionTest {
 
     @TestCase
     func stoppedBodyReadRetiresBeforeExplicitCloseReturnsAndKeepsClosedDistinctFromEof(): Unit {
-        spawnScoped {
-            let wire = Wire([sseHead + "Content-Length: 128\r\n\r\n"])
-            wire.beforeBody = { opts => wire.waitForStop(opts) }
-            let client = HttpClient(HttpRoute(wire))
-            let session = SseSession.oneShot(client, url, request)
-            let reading = spawnScoped { @AssertThrows[IOException](session.receive()) }
-            try {
-                wire.readStarted.wait()
-                let close = spawnScoped {
-                    session.close()
-                    if (!wire.readRetired.isOpen()) { throw IllegalStateException("SSE close returned with an active read") }
-                    if (wire.aborts != 1) { throw IllegalStateException("SSE close returned before HTTP transport retirement") }
-                }
-                wire.stopObserved.wait()
-                wire.releaseRead.signal()
-                let failure = reading.await()
-                close.await()
-                @Expect(failure.kind, IOErrorKind.Closed)
-                @Expect(failure.transferred, 0)
-                @Expect(refEq(@AssertThrows[IOException](session.receive()), failure))
-                @Expect(wire.aborts, 1)
-                @Expect(wire.closes, 0)
-                @Expect(wire.time.pending, 0)
-            } finally { wire.releaseRead.signal(); session.close() }
-        }.await()
+        for (resumable in [false, true]) {
+            spawnScoped {
+                let wire = Wire([sseHead + "Content-Length: 128\r\n\r\n"])
+                wire.beforeBody = { opts => wire.waitForStop(opts) }
+                let client = HttpClient(HttpRoute(wire))
+                let session = if (resumable) { SseSession.eventSource(client, url) }
+                    else { SseSession.oneShot(client, url, request) }
+                let reading = spawnScoped { @AssertThrows[IOException](session.receive()) }
+                try {
+                    wire.readStarted.wait()
+                    let close = spawnScoped {
+                        session.close()
+                        if (!wire.readRetired.isOpen()) {
+                            throw IllegalStateException("SSE close returned with an active read")
+                        }
+                        if (wire.aborts != 1) {
+                            throw IllegalStateException("SSE close returned before HTTP transport retirement")
+                        }
+                    }
+                    wire.stopObserved.wait()
+                    wire.releaseRead.signal()
+                    let failure = reading.await()
+                    close.await()
+                    @Expect(failure.kind, IOErrorKind.Closed)
+                    @Expect(failure.transferred, 0)
+                    @Expect(refEq(@AssertThrows[IOException](session.receive()), failure))
+                    @Expect(wire.aborts, 1)
+                    @Expect(wire.closes, 0)
+                    @Expect(wire.dials, 1)
+                    @Expect(wire.time.pending, 0)
+                } finally { wire.releaseRead.signal(); session.close() }
+            }.await()
+        }
     }
 
     @TestCase
@@ -404,6 +413,105 @@ class SseSessionTest {
         @Expect(wire.dials, 1)
         @Expect(wire.aborts, 1)
         @Expect(refEq(@AssertThrows[IOException](session.close()), bad))
+    }
+
+    @TestCase
+    func malformedChunkSizeIsNotAnEventSourceReconnect(): Unit {
+        let route = ReconnectRoute()
+        let _ = route.add([sseHead + "Transfer-Encoding: chunked\r\n\r\n", "zz\r\n"])
+        let _ = route.add([sseHead + "Content-Length: 0\r\n\r\n"])
+        let session = SseSession.eventSource(HttpClient(HttpRoute(route)), url,
+            policy: SseSessionPolicy(maximumReconnects: 2))
+        try {
+            let error = @AssertThrows[Http1ChunkException](session.receive())
+            @Expect(match (error.code) { case Http1ChunkErrorCode.InvalidChunkSize => true; case _ => false })
+            @Expect(session.reconnectCount, 0)
+            @Expect(route.dials, 1)
+            @Expect(session.isClosed())
+        } finally { session.close() }
+    }
+
+    @TestCase
+    func reconnectResendsParsedCursorWithoutApplicationAcknowledgement(): Unit {
+        spawnScoped {
+            let route = ReconnectRoute()
+            let firstData = "id: 7\ndata: same\n\n"
+            let secondData = "id: 7\ndata: same\n\n"
+            let first = route.add([sseHead + "Content-Length: ${firstData.size}\r\n\r\n", firstData])
+            let second = route.add([sseHead + "Content-Length: ${secondData.size}\r\n\r\n", secondData])
+            let policy = SseSessionPolicy(maximumReconnects: 1, initialRetryDelay: 10 * Duration.millisecond,
+                minimumRetryDelay: 10 * Duration.millisecond, maximumRetryDelay: 10 * Duration.millisecond,
+                jitterPermille: 0)
+            let session = SseSession.eventSource(HttpClient(HttpRoute(route)), url, policy: policy)
+            try {
+                let original = session.receive().getOrThrow()
+                @Expect(original.data, "same")
+                @Expect(original.lastEventId, "7")
+                @Expect(session.lastEventId, "7")
+                let duplicate = spawnScoped { session.receive().getOrThrow() }
+                let due = route.timing.alarmAt(1)
+                route.timing.time.advance(due - route.clock.now())
+                let replayed = duplicate.await()
+                @Expect(replayed.data, original.data)
+                @Expect(replayed.lastEventId, original.lastEventId)
+                @Expect(session.reconnectCount, 1)
+                @Expect(route.dials, 2)
+                let requests = first.outbound.takeArray()
+                let replayRequest = second.outbound.takeArray()
+                @Expect(!String.fromUtf8(requests).toAsciiLower().contains("last-event-id:"))
+                @Expect(String.fromUtf8(replayRequest).toAsciiLower().contains("last-event-id: 7\r\n"))
+            } finally { session.close() }
+        }.await()
+    }
+
+    @TestCase
+    func reconnectLimitRetiresEveryResponseWithoutAnExtraGet(): Unit {
+        spawnScoped {
+            let route = ReconnectRoute()
+            let first = route.add([sseHead + "Content-Length: 0\r\n\r\n"])
+            let second = route.add([sseHead + "Content-Length: 0\r\n\r\n"])
+            let policy = SseSessionPolicy(maximumReconnects: 1, initialRetryDelay: 10 * Duration.millisecond,
+                minimumRetryDelay: 10 * Duration.millisecond, maximumRetryDelay: 10 * Duration.millisecond,
+                jitterPermille: 0)
+            let session = SseSession.eventSource(HttpClient(HttpRoute(route)), url, policy: policy)
+            let receiving = spawnScoped {
+                @AssertThrows[SseException](session.receive())
+            }
+            try {
+                let due = route.timing.alarmAt(1)
+                route.timing.time.advance(due - route.clock.now())
+                let error = receiving.await()
+                @Expect(error.code, SseErrorCode.ReconnectLimit)
+                @Expect(session.reconnectCount, 1)
+                @Expect(route.dials, 2)
+                @Expect(first.closes, 1)
+                @Expect(second.closes, 1)
+                @Expect(route.timing.time.pending, 0)
+            } finally { session.close() }
+        }.await()
+    }
+
+    @TestCase
+    func oneShotPostReturnsTypedTruncationWithoutReplaying(): Unit {
+        let payload = "8\r\ndata:x\n\n\r\n"
+        let wire = Wire([sseHead + "Transfer-Encoding: chunked\r\n\r\n", payload, ""])
+        let client = HttpClient(HttpRoute(wire))
+        let post = Http1ClientRequest(HttpMethod("POST"))
+        let session = SseSession.oneShot(client, url, post,
+            policy: SseSessionPolicy(maximumReconnects: 3))
+        try {
+            @Expect(session.receive().getOrThrow().data, "x")
+            let error = @AssertThrows[Http1TruncatedMessage](session.receive())
+            @Expect(error.kind, IOErrorKind.UnexpectedEof)
+            @Expect(error.transferred, 0)
+            @Expect(error.causes.size, 1)
+            let cause = (error.causes[0] as Http1ChunkException).getOrThrow()
+            @Expect(match (cause.code) { case Http1ChunkErrorCode.UnexpectedEof => true; case _ => false })
+            @Expect(session.reconnectCount, 0)
+            @Expect(wire.dials, 1)
+            @Expect(wire.aborts, 1)
+            @Expect(wire.closes, 0)
+        } finally { session.close() }
     }
 
     @TestCase

@@ -26,7 +26,12 @@ PY
 (cd install; sha256sum --quiet -c SHA256SUMS)
 root=$PWD/install
 # The distributed static project selects the supplied native member, not a qualification archive.
-(cd "$root/examples/process"; OROS_NATIVE_DIR="$root/native" cjpm build --target-dir "$work/target/process") > process-build.log 2>&1
+(
+    cd "$root/examples/process"
+    OROS_PROCESS_CJC=$(command -v cjc)
+    export OROS_PROCESS_CJC PATH="$root/linux/process-cfg:$PATH"
+    OROS_NATIVE_DIR="$root/native" timeout -k 10s 600s cjpm build -j1 --target-dir "$work/target/process"
+) > process-build.log 2>&1
 timeout 30 "$work/target/process/release/bin/main" > process.log 2>&1
 grep -Fx 'PASS linux-process' process.log
 # For additional combined consumers, reuse the actual archived source and only change dependency selection.

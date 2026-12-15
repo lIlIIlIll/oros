@@ -1,0 +1,21 @@
+PASS optional native upload write, success/conflict publication and joined abort
+PASS optional upload checks cancellation and deadline after real durability
+PASS rooted file checks callbacks before leases and seals before native close dispatch
+PASS download clock registration preserves exception identity with zero lookup
+PASS download dispatcher rejects reentrant joined root close before side effects
+--------------------------------------------------------------------------------------------------
+TP: oros_linux_http_files, time elapsed: 92070073 ns, RESULT:
+    TCS: TestCase_stagedUploadAbortWaitsForExactlyOneNativeOwner, time elapsed: 18602582 ns, RESULT:
+    [ PASSED ] CASE: stagedUploadAbortWaitsForExactlyOneNativeOwner (17527814 ns)
+    TCS: TestCase_stagedUploadChecksStopAfterDurabilityBeforePublication, time elapsed: 25888393 ns, RESULT:
+    [ PASSED ] CASE: stagedUploadChecksStopAfterDurabilityBeforePublication (25559503 ns)
+    TCS: TestCase_rootFencePrecedesCloseDispatchAndStageClockCallbacks, time elapsed: 21819751 ns, RESULT:
+    [ PASSED ] CASE: rootFencePrecedesCloseDispatchAndStageClockCallbacks (21532826 ns)
+    TCS: TestCase_downloadPreservesClockRegistrationFailureWithoutLookup, time elapsed: 12731577 ns, RESULT:
+    [ PASSED ] CASE: downloadPreservesClockRegistrationFailureWithoutLookup (12443453 ns)
+    TCS: TestCase_downloadWakeRetirementCannotJoinItsDispatcher, time elapsed: 12552494 ns, RESULT:
+    [ PASSED ] CASE: downloadWakeRetirementCannotJoinItsDispatcher (12230997 ns)
+Summary: TOTAL: 5
+    PASSED: 5, SKIPPED: 0, ERROR: 0
+    FAILED: 0
+--------------------------------------------------------------------------------------------------

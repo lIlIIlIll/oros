@@ -19,6 +19,24 @@ import oros.time.Clock
 
 @When[test]
 @Test
+func queuedSettingsAckLeavesTheOnlyOrdinarySlotForTheFirstBatch(): Unit {
+    let wire = DirectMemoryStream()
+    let writer = Http2WriteScheduler(wire, limits: Http2ConnectionLimits(maxPendingWrites: 1u32))
+    let ping = encodeHttp2Ping(Array<Byte>(8, repeat: b'p'))
+    // No writer task yet: the ACK cannot leave the queue before admission.
+    let _ = writer.enqueueSettingsAck()
+    let _ = writer.enqueueControlBatch([ping])
+    let _ = @AssertThrows[Http2WriteQueueFullException](writer.enqueue(ping))
+    writer.close()
+    let _ = spawnScoped { writer.run() }.await()
+    let frames = Http2FrameParser().feed(wire.takeBytes())
+    @Assert(frames.size, 2)
+    @Expect(http2FrameTypeCode(frames[0].header.frameType) == 4u8 && frames[0].header.flags.isAck())
+    @Expect(http2FrameTypeCode(frames[1].header.frameType), 6u8)
+}
+
+@When[test]
+@Test
 func oneSettingsAckReserveRemainsChargedUntilItsPartialWriteSettles(): Unit {
     let wire = PausedSettingsAck()
     let budget = Http2OutboundLedger(Http2OutboundLimits(ordinaryControlBytes: 17u64))

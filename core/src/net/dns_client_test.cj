@@ -28,7 +28,11 @@ import oros.time.{Clock, SystemClock}
 @When[test]
 import std.collection.ArrayList
 @When[test]
-import std.net.{IPAddress, IPSocketAddress}
+import std.env.getVariable
+@When[test]
+import std.fs.{Directory, File, removeIfExists}
+@When[test]
+import std.net.{IPAddress, IPSocketAddress, IPv6Address}
 @When[test]
 import std.sync.{AtomicInt64, Monitor}
 @When[test]
@@ -1320,5 +1324,212 @@ class DnsZeroTtlTest {
             client.close()
             engine.shutdown()
         }
+    }
+}
+
+
+/*
+ * A nameserver that accepts the query and lets this attempt's own deadline
+ * expire. Advancing the caller's clock past the attempt share and rechecking
+ * the options produces the tracked expiry the client attributes to this
+ * attempt, which is what a real silent server looks like from here.
+ */
+@When[test]
+private class DnsSilentDatagram <: DatagramSocket {
+    private let time: ManualClock
+    private let advance: Duration
+    var sends = 0
+    var closes = 0
+
+    init(time: ManualClock, advance!: Duration) {
+        this.time = time
+        this.advance = advance
+    }
+
+    public prop clock: Clock { get() { time } }
+    public prop localAddress: IPSocketAddress { get() { IPSocketAddress("127.0.0.1", 40002) } }
+    public func sendTo(destination: IPSocketAddress, source: ByteView, options!: IOOptions): Unit {
+        options.checkActive(time)
+        sends++
+    }
+    public func receiveFrom(_: Array<Byte>, options!: IOOptions): Datagram {
+        options.checkActive(time)
+        time.advance(advance)
+        options.checkActive(time)
+        throw IllegalStateException("the attempt deadline did not expire")
+    }
+    public func close(): Unit { closes++ }
+}
+
+/*
+ * Upstream `silentDnsAttemptsLeaveBudgetForServerAndPassFailover`: one attempt's
+ * own share expiring must not end the logical lookup, so the next configured
+ * server (or the next pass over the same server) still gets its own budget and
+ * its answer is returned before the shorter caller deadline.
+ */
+@When[test]
+@Test
+func silentAttemptPassesFailoverToTheNextServer(): Unit {
+    for (retrySameServer in [false, true]) {
+        let clock = ManualClock()
+        let first = IPSocketAddress("192.0.2.53", 53)
+        let second = IPSocketAddress("192.0.2.54", 53)
+        let nameservers = if (retrySameServer) { [first] } else { [first, second] }
+        let answering = if (retrySameServer) { first } else { second }
+        let opened = AtomicInt64(0)
+        let engine = ProviderEngine(EngineLimits(16384, 4, 4), clock)
+        let dialer = DnsStreamDialer(engine, DnsStreamBinding(Array<Byte>()), timeSource: clock)
+        let client = DnsClient(config: DnsClientConfig(nameservers: nameservers,
+            attempts: if (retrySameServer) { 2 } else { 1 }, queryTimeout: Duration.second),
+            udp: { _ =>
+                if (opened.fetchAdd(1) == 0) { DnsSilentDatagram(clock, advance: 300 * Duration.millisecond) }
+                else { DnsScriptedDatagram({ request, _ => dnsAnswer(request, 88u8) }, timeSource: clock, peer: answering) }
+            }, tcp: dialer, ids: DnsFixedIds(), clock: clock)
+        try {
+            let until = clock.now() + 500 * Duration.millisecond
+            let answer = client.query("failover.test", DnsRecordType.A, options: IOOptions(deadline: Some(until)))
+            @Expect(clock.now() < until)
+            @Expect(answer.records.size, 1)
+            @Expect(answer.records[0].data(), [192u8, 0u8, 2u8, 88u8])
+            @Expect(opened.load(), 2)
+        } finally { client.close(); engine.shutdown() }
+    }
+}
+
+/*
+ * Upstream `exhaustedResponseCodesRetainTheLastRespondingNameserver` and
+ * `unsupportedResponseCodeRetainsRespondingNameserver`: SERVFAIL is transient,
+ * so the next configured server is tried and the last server that actually
+ * answered is retained; another non-zero RCODE is attributed to the one server
+ * that produced it.
+ */
+@When[test]
+private func dnsRcode(request: Array<Byte>, low: Byte): Array<Byte> {
+    let response = ArrayList<Byte>()
+    for (value in request) { response.add(value) }
+    response[2] = 0x81u8
+    response[3] = low
+    response[6] = 0u8
+    response[7] = 0u8
+    response[8] = 0u8
+    response[9] = 0u8
+    response[10] = 0u8
+    response[11] = 0u8
+    response.toArray()
+}
+
+@When[test]
+@Test
+func temporaryResponseCodesRetainTheLastRespondingServer(): Unit {
+    let clock = ManualClock()
+    let first = IPSocketAddress("192.0.2.53", 53)
+    let second = IPSocketAddress("192.0.2.54", 53)
+    let packets = AtomicInt64(0)
+    let sockets = AtomicInt64(0)
+    let engine = ProviderEngine(EngineLimits(16384, 4, 4), clock)
+    let dialer = DnsStreamDialer(engine, DnsStreamBinding(Array<Byte>()), timeSource: clock)
+    let client = DnsClient(config: DnsClientConfig(nameservers: [first, second], attempts: 1),
+        udp: { _ =>
+            /* One socket per attempt: the client owns and closes each exchange.
+             * The ordinal is the configured server order, so the answer's source
+             * matches the server this attempt selected. */
+            let server = if (sockets.fetchAdd(1) == 0) { first } else { second }
+            DnsScriptedDatagram({ request, _ =>
+                packets.fetchAdd(1)
+                dnsRcode(request, if (server == first) { 0x82u8 } else { 0x85u8 })
+            }, timeSource: clock, peer: server)
+        }, tcp: dialer, ids: DnsFixedIds(), clock: clock)
+    try {
+        let error = @AssertThrows[DnsError](client.query("servfail.test", DnsRecordType.A))
+        @Expect(dnsReasonIs(error, DnsResolveReason.TemporaryFailure))
+        @Expect(error.nameserver, Some(second))
+        @Expect(packets.load(), 2)
+    } finally { client.close(); engine.shutdown() }
+}
+
+@When[test]
+@Test
+func unsupportedResponseCodeIsAttributedToItsServer(): Unit {
+    let clock = ManualClock()
+    let engine = ProviderEngine(EngineLimits(16384, 4, 4), clock)
+    let dialer = DnsStreamDialer(engine, DnsStreamBinding(Array<Byte>()), timeSource: clock)
+    let client = DnsClient(config: DnsClientConfig(nameservers: [dnsServer()], attempts: 1),
+        udp: { _ => DnsScriptedDatagram({ request, _ => dnsRcode(request, 0x81u8) }, timeSource: clock) },
+        tcp: dialer, ids: DnsFixedIds(), clock: clock)
+    try {
+        let error = @AssertThrows[DnsError](client.resolveName("formerr.test"))
+        @Expect(dnsReasonIs(error, DnsResolveReason.SystemFailure))
+        @Expect(error.nameserver, Some(dnsServer()))
+    } finally { client.close(); engine.shutdown() }
+}
+
+/*
+ * Nameserver identity is a numeric endpoint. Upstream
+ * `directConfigRejectsUnsupportedNameserverZonesBeforeQueries`,
+ * `numericNameserverZonesUseCanonicalEndpointIdentity` and
+ * `equivalentNameserverScopesDoNotConsumeTheServerLimit` (Wirestack
+ * src/net/dns_resolver_test.cj): a numeric scope of zero is the same endpoint as
+ * no scope, the configured list is owned, and the eight-server bound holds.
+ */
+@When[test]
+@Test
+func nameserverZonesAreCanonicalAndOwned(): Unit {
+    let octets = Array<Byte>(16, repeat: 0u8)
+    octets[0] = 0xFEu8
+    octets[1] = 0x80u8
+    octets[15] = 1u8
+    let plain: IPAddress = IPv6Address.readBigEndian(octets)
+    let scopedOne: IPAddress = IPv6Address(octets, scopeId: Some(1u32))
+    let scopedZero: IPAddress = IPv6Address(octets, scopeId: Some(0u32))
+    @Expect(plain != scopedZero && plain != scopedOne)
+    let canonical = IPSocketAddress(plain, 53)
+    @Expect(IPSocketAddress(scopedZero, 53) != canonical)
+
+    let config = DnsClientConfig(nameservers: [IPSocketAddress(scopedZero, 53), canonical,
+        IPSocketAddress(scopedOne, 53)])
+    let retained = config.nameservers
+    @Assert(retained.size, 3)
+    @Expect(retained[0], canonical)
+    @Expect(retained[1], canonical)
+    @Expect(retained[2], IPSocketAddress(scopedOne, 53))
+
+    let input = [IPSocketAddress(scopedOne, 53)]
+    let owned = DnsClientConfig(nameservers: input)
+    input[0] = canonical
+    @Expect(owned.nameservers[0], IPSocketAddress(scopedOne, 53))
+    let handedOut = owned.nameservers
+    handedOut[0] = canonical
+    @Expect(owned.nameservers[0], IPSocketAddress(scopedOne, 53))
+
+    @AssertThrows[IllegalArgumentException](DnsClientConfig(nameservers: Array<IPSocketAddress>(9, { _ => canonical })))
+    @AssertThrows[IllegalArgumentException](DnsClientConfig(nameservers: [IPSocketAddress(plain, 0)]))
+}
+
+@When[test]
+@Test
+func dnsReplyMatchesCanonicalScopeButNotAnotherPortOrInterface(): Unit {
+    let bytes = Array<Byte>(16, repeat: 0u8)
+    bytes[0] = 0xfeu8
+    bytes[1] = 0x80u8
+    bytes[15] = 1u8
+    let plain = IPSocketAddress(IPv6Address.readBigEndian(bytes), 53)
+    let zero = IPSocketAddress(IPv6Address(bytes, scopeId: Some(0u32)), 53)
+    let other = IPSocketAddress(IPv6Address(bytes, scopeId: Some(2u32)), 53)
+    let wrongPort = IPSocketAddress(plain.address, 54)
+    for ((configured, source) in [(plain, zero), (zero, plain), (zero, zero), (other, other)]) {
+        let clock = ManualClock()
+        let engine = ProviderEngine(EngineLimits(16384, 4, 4), clock)
+        let dialer = DnsStreamDialer(engine, DnsStreamBinding(Array<Byte>()), timeSource: clock)
+        let wrongZone = if (configured == other) { zero } else { other }
+        let client = DnsClient(config: DnsClientConfig(nameservers: [configured], attempts: 1),
+            udp: { _ => DnsScriptedDatagram({ request, index => dnsAnswer(request, UInt8(index + 1)) },
+                timeSource: clock, sourceOf: { index =>
+                    if (index == 0) { wrongZone } else if (index == 1) { wrongPort } else { source }
+                }) }, tcp: dialer, ids: DnsFixedIds(), clock: clock)
+        try {
+            let answer = client.query("scope.test", DnsRecordType.A)
+            @Assert(answer.records.size, 1)
+            @Expect(answer.records[0].data(), [192u8, 0u8, 2u8, 3u8])
+        } finally { client.close(); engine.shutdown() }
     }
 }

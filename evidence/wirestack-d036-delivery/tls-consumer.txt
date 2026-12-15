@@ -1,0 +1,1 @@
+PASS relocated oros + oros_linux + oros_awslc: exact ALPN and adaptive pool results

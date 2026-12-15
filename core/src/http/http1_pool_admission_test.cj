@@ -490,6 +490,8 @@ class Http1ConfiguredPoolTest {
                 stop.cancel()
                 let error = waiting.await()
                 @Expect(error.kind == IOErrorKind.Cancelled && error.transferred == 0)
+                let snapshot = client.observationSnapshot()
+                @Expect(snapshot.queuedRequests == 0 && snapshot.leasedConnections == 1)
                 @Expect(route.count(), 1)
                 active.release()
                 requestPool(client, "http://example.test/two").release()

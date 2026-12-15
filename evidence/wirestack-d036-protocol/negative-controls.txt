@@ -1,0 +1,15 @@
+REJECT file service: tested source differs for linux/src/rooted_upload.cj
+REJECT file service: tested source differs for linux/oros_linux_http_files/src/http_files.cj
+REJECT file service: tested source differs for linux/oros_linux_http_files/native/oros_http_files.c
+REJECT missing successful lifecycle case: stagedUploadChecksStopAfterDurabilityBeforePublication
+REJECT missing successful lifecycle case: stagedUploadChecksStopAfterDurabilityBeforePublication
+REJECT missing or ambiguous file-service evidence for verifyMultipartRejections
+REJECT missing or ambiguous file-service evidence for verifyMultipartRejections
+REJECT missing or ambiguous file-service evidence for verifyDownloadAfterRootClosed
+REJECT missing or ambiguous file-service evidence for verifyDownloadAfterRootClosed
+REJECT D036-owners: missing or ambiguous native H2 peer witness
+REJECT D036-factory: missing or ambiguous native H2 peer witness
+REJECT D036-rapid: missing or ambiguous native H2 peer witness
+REJECT D036-mtls: missing or ambiguous native H2 peer witness
+REJECT D036-gzip: expected one successful peer exchange group for consumer/gzip_interop.py#main@members
+REJECT D036-authority: expected one successful peer exchange group for consumer/h2_inbound_budget_tls_interop.py#exercise@listener

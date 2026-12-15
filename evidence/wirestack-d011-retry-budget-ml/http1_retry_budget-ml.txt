@@ -1,0 +1,3 @@
+PASS exercise_retry_budget retry-expiry: same absolute deadline on both lookups, exact origin submissions
+PASS exercise_retry_budget redirect-expiry: same absolute deadline on both lookups, exact origin submissions
+PASS exercise_retry_budget retry-success: same absolute deadline on both lookups, exact origin submissions

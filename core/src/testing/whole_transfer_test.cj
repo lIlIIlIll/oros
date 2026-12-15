@@ -37,6 +37,46 @@ func exactTransferHonoursOffsetShortCountsAndEmptyWithoutIo(): Unit {
     }.await()
 }
 
+// Adapted from Wirestack src/internal/transport/scripted_transport_test.cj
+// at d496a242 (Apache-2.0). The Oros endpoints have independent scripts.
+@Test
+func shortReadAndWriteStepsAreConsumedInOrder(): Unit {
+    let input = ScriptedReader([Step.Emit([4u8, 5u8]), Step.Eof], chunk: 1)
+    let output = ScriptedWriter(perCall: 2)
+    let bytes = [0u8, 0u8]
+    @Expect(input.read(bytes), 1)
+    @Expect(bytes, [4u8, 0u8])
+    @Expect(input.read(bytes[1..]), 1)
+    @Expect(bytes, [4u8, 5u8])
+    @Expect(input.read(bytes), 0)
+    @Expect(output.write(ByteView([1u8, 2u8, 3u8])), 2)
+    @Expect(output.write(ByteView([3u8])), 1)
+    @Expect(output.toArray(), [1u8, 2u8, 3u8])
+}
+
+@Test
+func emptyIoDoesNotConsumeScriptAndEofIsExplicit(): Unit {
+    let input = ScriptedReader([Step.Emit([7u8]), Step.Eof])
+    let output = ScriptedWriter(perCall: 1, failAt: 1)
+    @Expect(input.read(Array<Byte>()), 0)
+    @Expect(output.write(ByteView.empty), 0)
+    @Expect(input.bytesConsumed, 0)
+    @Expect(output.bytesAccepted, 0)
+    @Expect(input.readByte(), Some(7u8))
+    @Expect(input.readByte(), None<Byte>)
+    let failure = @AssertThrows[IOException](output.write(ByteView([9u8, 10u8])))
+    @Expect(failure.transferred, 1)
+    @Expect(output.toArray(), [9u8])
+}
+
+@Test
+func invalidScriptBoundsFailBeforeAnyTransfer(): Unit {
+    let _ = @AssertThrows[IllegalArgumentException](ScriptedReader([Step.Eof], chunk: 0))
+    let _ = @AssertThrows[IllegalArgumentException](ScriptedReader([Step.Fail(IOErrorKind.Other, -1)]))
+    let _ = @AssertThrows[IllegalArgumentException](ScriptedWriter(perCall: 0))
+    let _ = @AssertThrows[IllegalArgumentException](ScriptedWriter(failAt: -1))
+}
+
 @Test
 func zeroReadIsEofAndZeroWriteIsNotSuccess(): Unit {
     spawnScoped {

@@ -323,6 +323,7 @@ class Http1BodyReaderTest {
             expectBodyBytes("prefetched payload", buffer.slice(0, 5), "head-")
             expectBodyCount("streamed read", reader.read(buffer, options: IOOptions()), 4)
             expectBodyBytes("streamed payload", buffer.slice(0, 4), "tail")
+            expectBodyTrue("payload alone cannot prove close-delimited EOF", !reader.isComplete)
             expectBodyCount("eof read", reader.read(buffer, options: IOOptions()), 0)
             expectBodyCount("close-delimited progress", reader.bodyBytesRead, 9)
             expectBodyTrue("close-delimited complete at eof", reader.isComplete)

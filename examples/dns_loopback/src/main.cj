@@ -43,9 +43,33 @@ private func verifyTimeout(client: DnsClient, clock: Clock, server: IPSocketAddr
     }
 }
 
+private func verifyUdpRefusal(client: DnsClient, last: IPSocketAddress, options: IOOptions): Unit {
+    try {
+        let _ = client.query("peer.example.test", DnsRecordType.A, options: options)
+        throw IllegalStateException("SERVFAIL and REFUSED were accepted")
+    } catch (error: DnsError) {
+        if (error.nameserver != Some(last)) { throw IllegalStateException("lost final responding DNS server") }
+        match (error.reason) {
+            case DnsResolveReason.TemporaryFailure => ()
+            case _ => throw error
+        }
+    }
+}
+
+private func verifySilentFailover(client: DnsClient, clock: Clock): Unit {
+    let until = clock.now() + 500 * Duration.millisecond
+    let answer = client.query("peer.example.test", DnsRecordType.A, options: IOOptions(deadline: Some(until)))
+    if (answer.records.size != 1 || answer.records[0].data() != [192u8, 0u8, 2u8, 44u8] || clock.now() >= until) {
+        throw IllegalStateException("silent DNS attempt consumed the caller budget")
+    }
+}
+
 main(args: Array<String>): Int64 {
     if (args.size != 2 && args.size != 3) { return 2 }
     let mode = args[1]
+    if ((mode == "silent-server" || mode == "refused" || mode == "tcp-stage-failover") != (args.size == 3)) {
+        return 2
+    }
     let server = IPSocketAddress("127.0.0.1", UInt16.parse(args[0]))
     let nameservers = if (args.size == 3) {
         [server, IPSocketAddress("127.0.0.1", UInt16.parse(args[2]))]
@@ -55,15 +79,21 @@ main(args: Array<String>): Int64 {
         try {
             let net = LinuxNetworkEngine(streams: streams)
             try {
-                let phaseLimited = mode == "deadline-stage" || mode == "tcp-stage-failover"
+                let silent = mode == "silent-pass" || mode == "silent-server"
+                let phaseLimited = mode == "deadline-stage" || mode == "tcp-stage-failover" || silent
                 let queryTimeout = if (phaseLimited) { 1 * Duration.second } else { 6 * Duration.second }
-                let config = DnsClientConfig(nameservers: nameservers, attempts: 1, maximumMessageBytes: 512,
-                    queryTimeout: queryTimeout)
+                let passes: Int64 = if (mode == "silent-pass") { 2 } else { 1 }
+                let config = DnsClientConfig(nameservers: nameservers, attempts: passes,
+                    maximumMessageBytes: 512, queryTimeout: queryTimeout)
                 let client = DnsClient(config: config, udp: { local => net.bindDatagram(local) },
                     tcp: net, ids: LinuxDnsTransactionIds(), clock: net.clock)
                 let options = IOOptions(deadline: Some(net.clock.now() + 6 * Duration.second))
                 try {
-                    if (mode == "deadline-stage" || mode == "deadline-total") {
+                    if (silent) {
+                        verifySilentFailover(client, net.clock)
+                    } else if (mode == "refused") {
+                        verifyUdpRefusal(client, nameservers[1], options)
+                    } else if (mode == "deadline-stage" || mode == "deadline-total") {
                         verifyTimeout(client, net.clock, server, mode == "deadline-total")
                     } else if (mode == "tcp-body-total") {
                         verifyTimeout(client, net.clock, server, true, prefix: Some(3))

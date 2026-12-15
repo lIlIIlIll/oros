@@ -1,6 +1,6 @@
 /*
  * Regression tests for provider-neutral context validation and the TLS pump,
- * adapted from Wirestack `src/internal/tls_engine/{context_test,engine_pump_test}.cj`
+ * adapted from Wirestack `src/internal/tls_engine/{context_test,engine_pump_test,connection_test}.cj`
  * and `src/tls/facade_test.cj` at commit
  * d496a242fec98cc3271f8f71b5a79a3aba60feea (Apache-2.0; see
  * THIRD_PARTY_NOTICES.md and docs/oros/wirestack-intake.md).
@@ -354,6 +354,14 @@ func alpnRejectsEmptyDuplicatesAndUndeclaredHttp2(): Unit {
     /* A 4096-byte wire budget, not a name-count budget. */
     let long = Array<String>(17, {index => "p${index}"})
     let _ = TlsClientContext.builder(capabilities).alpn(long).build()
+    let maximum = Array<String>(17, { index =>
+        String.fromUtf8(Array<Byte>(255, { offset => if (offset == 254) { UInt8(index + 65) } else { b'a' } }))
+    })
+    let exact = TlsClientContext.builder(capabilities).alpn(maximum[..16]).build()
+    @Expect(exact.alpnProtocols(), maximum[..16])
+    expectContextCode(TlsContextErrorCode.InvalidAlpn, { =>
+        let _ = TlsClientContext.builder(capabilities).alpn(maximum).build()
+    })
 }
 
 @When[test]
@@ -410,7 +418,9 @@ func serverRequiresIdentityAndMutualTlsRequiresClientTrust(): Unit {
         .clientAuthentication(ClientAuthentication.Required)
         .clientTrust(TlsTrustPolicy.pinnedPublicKeys([TlsSubjectPublicKeyPin(
             Array<Byte>(32, repeat: 7))]))
+        .alpn(["h2", "http/1.1"])
         .build()
+    @Expect(mTls.alpnProtocols(), ["h2", "http/1.1"])
     if (mTls.clientTrust.isNone()) {
         throw IllegalStateException("client trust must be retained for mutual TLS")
     }
@@ -687,6 +697,75 @@ func peerCloseNotifyIsACleanEndOfStream(): Unit {
     let (session, _) = sessionFor(ScriptedEngine([TlsPlaintextRead.PeerClosed]), Array<Byte>())
     let count = session.read(Array<Byte>(8, repeat: 0))
     if (count != 0) { throw IllegalStateException("clean end of stream returned ${count}") }
+}
+
+// The provider would consume a write even after returning the peer alert.
+// The session must refuse it without skipping its own shutdown alert.
+@When[test]
+@Test
+func peerCloseNotifySurvivesALaterWriteAttempt(): Unit {
+    let engine = ScriptedEngine([TlsPlaintextRead.PeerClosed])
+    let (session, duplex) = sessionFor(engine, Array<Byte>())
+    let before = duplex.writer.written.size
+    @Assert(session.read([0u8]), 0)
+    let failure = @AssertThrows[TlsException](session.write(ByteView([1u8, 2u8])))
+    @Expect(failure.tlsCode == TlsErrorCode.Closed && failure.transferred == 0)
+    @Expect(session.plaintextBytesWritten, 0)
+    @Expect(duplex.writer.written.size, before)
+    @Expect(duplex.resource.aborted, 0)
+    @Expect(session.read([0u8]), 0)
+    @Expect(session.closureEvidence.isNone())
+    session.close()
+    @Expect(duplex.writer.written.size, before + 2)
+    @Expect(session.state, TlsConnectionState.Closed)
+    session.abort()
+    @Expect(session.closureEvidence, Some(TlsClosureEvidence.CloseNotify))
+    @Expect(duplex.resource.aborted, 1)
+    @Expect(engine.isClosed())
+}
+
+@When[test]
+@Test
+func tcpEofDuringGracefulCloseRetainsTruncationAndStillReleasesEverything(): Unit {
+    let releases = AtomicInt64(0)
+    let engine = ScriptedEngine([], requireRecords: true, onClose: { => let _ = releases.fetchAdd(1) })
+    let (session, duplex) = sessionFor(engine, [1u8])
+    let failure = @AssertThrows[TlsException](session.close())
+    @Expect(failure.kind, IOErrorKind.UnexpectedEof)
+    @Expect(failure.tlsCode, TlsErrorCode.PeerClosedWithoutCloseNotify)
+    @Expect(session.closureEvidence, Some(TlsClosureEvidence.PeerClosedWithoutCloseNotify))
+    @Expect(session.isClosed() && engine.isClosed())
+    session.abort()
+    @Expect(duplex.resource.aborted, 1)
+    @Expect(releases.load(), 1)
+}
+
+@When[test]
+@Test
+func expiredCloseBudgetStillClosesTransportAndReleasesEngine(): Unit {
+    let releases = AtomicInt64(0)
+    let engine = ScriptedEngine([], onClose: { => let _ = releases.fetchAdd(1) })
+    let (session, duplex) = sessionFor(engine, [])
+    let before = duplex.writer.written.size
+    let failure = @AssertThrows[IOException](session.close(options: IOOptions(deadline: Some(session.clock.now()))))
+    @Expect(failure.kind, IOErrorKind.TimedOut)
+    @Expect(session.state, TlsConnectionState.Aborted)
+    @Expect(duplex.writer.written.size, before)
+    @Expect(duplex.resource.aborted, 1)
+    @Expect(releases.load(), 1)
+}
+
+@When[test]
+@Test
+func bareTransportEofRetainsTruncationEvidence(): Unit {
+    let (session, duplex) = sessionFor(ScriptedEngine([]), Array<Byte>())
+    expectTlsCode(TlsErrorCode.PeerClosedWithoutCloseNotify, { =>
+        let _ = session.read(Array<Byte>(8, repeat: 0))
+    })
+    if (session.closureEvidence != Some(TlsClosureEvidence.PeerClosedWithoutCloseNotify)) {
+        throw IllegalStateException("truncation evidence was lost: ${session.closureEvidence}")
+    }
+    if (duplex.resource.aborted != 1) { throw IllegalStateException("the duplex was not aborted once") }
 }
 
 @When[test]
@@ -1117,6 +1196,7 @@ private class ParkingReader <: DirectReader {
     private var released = false
     let immediate = ImmediateClock()
     var delivered: Int64 = 0
+    var record: ?Byte = None
 
     public prop clock: Clock { get() { immediate } }
 
@@ -1141,6 +1221,10 @@ private class ParkingReader <: DirectReader {
     public func read(destination: Array<Byte>, options!: IOOptions = IOOptions()): Int64 {
         park()
         delivered += 1
+        if (let Some(value) <- record && delivered == 1) {
+            destination[0] = value
+            return 1
+        }
         0
     }
 }
@@ -1160,6 +1244,57 @@ private class ParkingResource <: DirectResource {
         reader.releasePark()
     }
     public func isClosed(): Bool { aborts > 0 }
+}
+
+@When[test]
+@Test
+func oneReadAndOneWriteMayOverlapButSecondReadFailsImmediately(): Unit {
+    let engine = ScriptedEngine([TlsPlaintextRead.WantRead, TlsPlaintextRead.Data(1)])
+    let reader = ParkingReader()
+    reader.record = Some(42u8)
+    let resource = ParkingResource(reader)
+    let provider = DeclaredProvider(AllProviderBits, engine: engine)
+    let context = TlsClientContext.builder(scriptedCapabilities()).build()
+    let session = TlsSession.connect(provider, context, TlsReferenceIdentity.dns("example.test"),
+        reader, ScriptedWriter(), resource, ciphertextChunk: 32)
+    let output = [0u8]
+    let active = spawn { session.read(output) }
+    try {
+        reader.awaitPark()
+        @Expect(session.write(ByteView([7u8])), 1)
+        let busy = @AssertThrows[IOException](session.read([0u8]))
+        @Expect(busy.kind == IOErrorKind.Busy && busy.transferred == 0 && !session.isClosed())
+        reader.releasePark()
+        @Expect(active.get(), 1)
+        @Expect(output[0], b'a')
+        @Expect(session.ciphertextBytesFed, 1)
+    } finally {
+        reader.releasePark()
+        session.close()
+    }
+    @Expect(engine.isClosed() && resource.aborts == 1)
+}
+
+@When[test]
+@Test
+func cancelledCloseReleasesEngineWhenImmediateAbortCallbackThrows(): Unit {
+    let releases = AtomicInt64(0)
+    let engine = ScriptedEngine([], onClose: { => let _ = releases.fetchAdd(1) })
+    let resource = RefusingOnceResource(ParkingReader())
+    let provider = DeclaredProvider(AllProviderBits, engine: engine)
+    let context = TlsClientContext.builder(scriptedCapabilities()).build()
+    let session = TlsSession.connect(provider, context, TlsReferenceIdentity.dns("example.test"),
+        ScriptedReader([]), ScriptedWriter(), resource, ciphertextChunk: 32)
+    let stop = CancellationSource()
+    stop.cancel()
+    let error = @AssertThrows[IOException](session.close(options: IOOptions(token: stop.token)))
+    @Expect(error.kind == IOErrorKind.Cancelled && error.transferred == 0)
+    let refused = (session.transportStopFailure.getOrThrow() as IOException).getOrThrow()
+    @Expect(refused.kind, IOErrorKind.Faulted)
+    @Expect(session.isClosed() && engine.isClosed())
+    session.abort()
+    @Expect(resource.aborts, 2)
+    @Expect(releases.load(), 1)
 }
 
 @When[test]

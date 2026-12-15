@@ -2,12 +2,8 @@
  * Adapted from Wirestack d496a242fec98cc3271f8f71b5a79a3aba60feea,
  * src/internal/http2/goaway_test.cj, under Apache-2.0. Modified for Oros: final
  * package `oros.http.h2`. The write scheduler is absent, so frame delivery is
- * asserted through the returned outbound arrays instead of ticket states. The
- * `fabricatedReceiveResultCannotDrainAnOpenCoordinator` case keeps its intent
- * but is relaxed to "no GOAWAY evidence means no drain", because in this slice
- * the manager reads the validated GOAWAY from the state machine rather than a
- * fabricated result, so the old `IllegalStateException` no longer applies; the
- * assertion that the connection still accepts streams remains.
+ * asserted through the returned outbound arrays instead of ticket states.
+ * Missing and fabricated GOAWAY evidence are distinct cases.
  */
 internal package oros.http.h2
 
@@ -89,6 +85,18 @@ class Http2GoAwayManagerTest {
         @Expect(decoded.lastStreamId.value, 0u32)
         @Expect(!fixture.manager.acceptingNewStreams)
         expectGoAwayAdmissionClosed({ => let _ = fixture.manager.openLocal(RecordingGoAwayListener()) })
+    }
+
+    @TestCase
+    func fabricatedReceiveResultCannotDrainAnOpenCoordinator(): Unit {
+        let fixture = GoAwayFixture()
+        let fabricated = Http2ConnectionReceiveResult(
+            [], peerGoAway: Some(Http2GoAway(Http2StreamId(0u32), Http2ErrorCode.NoError, []))
+        )
+        let _ = @AssertThrows[IllegalStateException](fixture.manager.acceptPeer(fabricated))
+        @Expect(fixture.manager.acceptingNewStreams)
+        @Expect(fixture.manager.remoteGoAway.isNone())
+        @Expect(fixture.manager.openLocal(RecordingGoAwayListener()).stream.id.value, 1u32)
     }
 
     @TestCase

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Run the Oros HTTPS consumer against a foreign TLS + HTTP/1.1 peer on loopback."""
 import argparse
+import hashlib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from contextlib import contextmanager
@@ -59,7 +60,8 @@ def serve_h2(peer, authority):
 def exchange(binary, work, version, name, root, protocol, rejection=None, *, offer=None, source='der', extra=None, replace=None):
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.minimum_version = ctx.maximum_version = version
-    ctx.load_cert_chain(work / 'server.pem', work / 'server.key')
+    certificate = 'self.pem' if source == 'pin' and root != 'unanchored' else 'server.pem'
+    ctx.load_cert_chain(work / certificate, work / 'server.key')
     if protocol:
         ctx.set_alpn_protocols([protocol])
     sni = []
@@ -98,7 +100,8 @@ def exchange(binary, work, version, name, root, protocol, rejection=None, *, off
                         raise
 
         peer = threads.submit(serve)
-        rootfile = work / ({'bundle': f'{root}.pem', 'directory': f'{root}.dir', 'der': f'{root}.der'}[source])
+        suffix = {'bundle': 'pem', 'directory': 'dir', 'der': 'der', 'pin': 'sha256'}[source]
+        rootfile = work / f'{root}.{suffix}'
         command = [binary, f'https://{name}:{port}/binary?via=tls', rootfile, work / 'hosts',
                    offer or protocol or 'none', 'capture-bundle' if replace else source]
         if extra:
@@ -355,6 +358,34 @@ def mutual(binary, work, version, ca, protocol='h2', *, mode='h2'):
         print(f'PASS mutual {version.name}_h1: dual offer selects http/1.1; exact body and close_notify', flush=True)
 
 
+def pin_profiles(binary, work, wrong):
+    # Derive the expected SPKI from the independent server certificate, not the provider under test.
+    public = subprocess.check_output(['openssl', 'x509', '-in', work / 'server.pem', '-pubkey', '-noout'],
+                                     timeout=5)
+    spki = subprocess.check_output(['openssl', 'pkey', '-pubin', '-outform', 'DER'], input=public, timeout=5)
+    digest = hashlib.sha256(spki).digest()
+    pin = work / 'leaf.sha256'
+    pin.write_bytes(digest)
+    # The matching certificate is the only trust anchor. Use the same SPKI
+    # in a complete self-signed chain and in an issuer-signed, incomplete one.
+    (work / 'unanchored.sha256').write_bytes(digest)
+    # No issuer key-usage restriction: the leaf also signs its own certificate.
+    (work / 'self.ext').write_text(f'extendedKeyUsage=serverAuth\nsubjectAltName=DNS:{HOST}\n')
+    subprocess.run(['openssl', 'x509', '-req', '-in', 'server.csr', '-signkey', 'server.key',
+                    '-days', '1', '-extfile', 'self.ext', '-out', 'self.pem'],
+                   cwd=work, capture_output=True, timeout=5, check=True)
+    (work / 'other.sha256').write_bytes(bytes([digest[0] ^ 1]) + digest[1:])
+    hello = subprocess.check_output([binary, '--client-hello', pin], timeout=10)
+    assert hello == b'PASS client-hello modern strict13 pinned\n', hello
+    print(hello.decode('ascii').strip(), flush=True)
+    for version in (ssl.TLSVersion.TLSv1_2, ssl.TLSVersion.TLSv1_3):
+        exchange(binary, work, version, HOST, 'leaf', 'http/1.1', source='pin')
+        exchange(binary, work, version, wrong, 'leaf', 'http/1.1', b'TLS identity mismatch', source='pin')
+        exchange(binary, work, version, HOST, 'other', 'http/1.1', b'TLS certificate untrusted', source='pin')
+        exchange(binary, work, version, HOST, 'unanchored', 'http/1.1', b'TLS certificate untrusted', source='pin')
+        print(f'PASS pin profiles {version.name}: matching leaf, wrong name, wrong digest, incomplete chain', flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('consumer', type=Path)
@@ -391,6 +422,7 @@ def main():
                         '-trustout', '-out', work/'reject.pem'], check=True)
         wrong = 'other.example.test'
         (work / 'hosts').write_text(f'{LOOP} {HOST} {wrong}\n')
+        pin_profiles(binary, work, wrong)
         a, b = (work / 'root.pem').read_bytes(), (work / 'untrusted.pem').read_bytes()
         width = max(len(a), len(b))
         (work / 'rotating.pem').write_bytes(a.ljust(width, b'\n'))

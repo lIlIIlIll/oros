@@ -50,7 +50,7 @@
 | `src/internal/http2/stream_reset.cj` | `core/src/http/h2/stream_reset.cj` | 包名；返回待发帧而非入队 |
 | `src/internal/http2/goaway.cj` | `core/src/http/h2/goaway.cj` | 包名；返回待发帧；监听回调传 `Http2GoAwayRetryEvidence` |
 
-### 断言映射（90 个用例，全部通过）
+### 断言映射（首轮 90 个用例，后续增量另计）
 
 | 目标测试文件 | 上游测试 | 用例数 | 处理 |
 | --- | --- | ---: | --- |
@@ -66,9 +66,12 @@
 | `stream_lifecycle_test.cj` | 同名 | 9 | 8 个原样；终止广播用例改名为 `connectionTerminationClosesAndUnregistersEveryActiveStream`，断言不变 |
 | `stream_reset_test.cj` | 同名 | 5 | 上游 6 个中保留编解码、本地重置、对端重置、64 路并发竞态 4 个；ticket 状态改判返回的 RST／信用帧；服务端 body 唤醒与清理队列槽用例依赖被删的调度器／预算，随连接工作包重放；另加原因长度上限 |
 | `flow_control_test.cj` | 同名 | 13 | 原 15 个中删除阻塞预约、取消截止与最少服务等待者 3 个（其机制已不在切片内）；保留 12 个信用、作用域、溢出与清理断言，另加 1 个预留上限用例 |
-| `goaway_test.cj` | 同名 | 5 | 边界退休、收窄唤醒、本地 drain、竞态保留；排队 ticket 改判返回帧；伪造接收结果用例改为"无 peer GOAWAY 则不 drain" |
+| `goaway_test.cj` | 同名 | 6 | 边界退休、收窄唤醒、本地 drain、竞态；无 GOAWAY 不 drain，伪造接收结果须拒绝且仍能开流 |
+| `conformance_test.cj` | 同名 | 3 | 首帧和交错帧拒绝、延续边界、RST 与 GOAWAY 竞争后只终结一次并注销两种登记 |
+| `deterministic_fuzz_test.cj` | 同名 | 4 | 固定默认种子及变异、限额；额外验证字段数超限不能覆盖后续压缩错误 |
+| `termination_registry_test.cj` | `reader_loop_test.cj` | 1 | 终止监听器的容量、注销、并发胜序及迟到登记；不替代传输层生命周期 |
 
-未迁入本切片的测试文件（`client_connection_test.cj`、`client_mapping_test.cj`、`client_push*`、`server_*`、`write_scheduler_test.cj`、`health_close_test.cj`、`duplex_stream`、`reader_loop_test.cj`、`server_cancellation_test.cj`、`observability_test.cj`、`conformance_test.cj`、`deterministic_fuzz_test.cj`）依赖 transport、请求／响应映射、写调度或宿主预算，属连接工作包；`conformance_test.cj` 的帧序与延续断言已由本切片的 `connection_state_test` 与 `header_block_test` 覆盖，其余两用例依赖调度器与 `MemoryTransport`。
+实际读循环、请求／响应映射、Push、服务端取消、健康关闭、写调度和观测依赖连接工作包。`http2_head_mapping_test.cj` 在连接上验证尾部必须结束流、不能含伪字段或成帧字段，以及超限字段写入的 HPACK 动态索引仍能被兄弟流引用。解码器只保留限额内的字段，超出后仍检查余下压缩表示和字节预算，不发布截断字段列表。
 
 ## 4. RFC 表许可
 
@@ -92,7 +95,7 @@ bash supplemental/h2-slice-replay.sh "$out"
 
 指定 SDK（本切片已用此版本验证）：`$HOME/.codex/scripts/codex_cangjie_env --sdk-root "$HOME/cangjie_sdk/main/linux_x64/vanilla/20261126" -- bash -c '…'`，Cangjie `1.3.0-alpha.20261126001016`。
 
-当前结果：`TOTAL 90, PASSED 90`，RFC 表零差异。此结果只证明本切片的线格式、HPACK、SETTINGS、非阻塞流控与流／连接状态机断言成立。
+首轮结果：`TOTAL 90, PASSED 90`，RFC 表零差异。此结果只证明该轮切片的线格式、HPACK、SETTINGS、非阻塞流控与流／连接状态机断言成立。
 
 ## 6. 连接子包设计（设计评审放行；实现与验收另判）
 
