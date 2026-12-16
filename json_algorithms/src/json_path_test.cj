@@ -286,12 +286,6 @@ class JsonPathTest {
         longChain += "]"
         @Expect(@AssertThrows[JsonException](JsonPath.parse(longChain)).code, "invalid_json_path")
 
-        // F1: a 20000-deep negation chain exceeds the depth budget.
-        var negations = "$[?"
-        for (_ in 0..20000) { negations += "!" }
-        negations += "1==1]"
-        @Expect(@AssertThrows[JsonException](JsonPath.parse(negations)).code, "invalid_json_path")
-
         // F1: an oversized filter expression exceeds the byte budget.
         var padding = "$[?@.x == '"
         for (_ in 0..5000) { padding += "a" }
@@ -304,6 +298,39 @@ class JsonPathTest {
         let relaxed = JsonPathLimits(maxFilterExpressionBytes: 0)
         let parsed = JsonPath.parse(padding, limits: relaxed)
         @Expect(parsed.isSingular(), false)
+    }
+
+    @TestCase
+    func filterNegationRequiresGroupingForComparisonsAndNestedNegation(): Unit {
+        for (invalid in ["$[?!@.price < 10]", "$[?!!@.price]", "$[?! !@.price]"]) {
+            @Expect(@AssertThrows[JsonException](JsonPath.parse(invalid)).code, "invalid_json_path")
+        }
+        let root = JsonNode.parse("""
+        [{"price":5,"id":1},{"price":15,"id":2},{"id":3}]
+        """)
+        let comparison = JsonPath.parse("$[?!(@.price < 10)].id").collectValues(root)
+        @Assert(comparison.size, 2)
+        @Expect(comparison[0].asInt64(), 2)
+        @Expect(comparison[1].asInt64(), 3)
+        let existence = JsonPath.parse("$[?!@.price].id").collectValues(root)
+        @Assert(existence.size, 1)
+        @Expect(existence[0].asInt64(), 3)
+        @Expect(JsonPath.parse("$[?@.price != 5]").collectValues(root).size, 2)
+        @Expect(JsonPath.parse("$[?!match('x', 'y')]").collectValues(root).size, 3)
+    }
+
+    @TestCase
+    func groupedFilterNegationUsesDepthBudget(): Unit {
+        let expression = "$[?!(!(@.a))].id"
+        let rejected = @AssertThrows[JsonException](JsonPath.parse(expression, limits: JsonPathLimits(maxFilterDepth: 2)))
+        @Expect(rejected.code, "invalid_json_path")
+        @Expect(rejected.message.contains("2-level parse depth budget"), true)
+        let path = JsonPath.parse(expression, limits: JsonPathLimits(maxFilterDepth: 3))
+        let matches = path.collectValues(JsonNode.parse("""
+        [{"a":null,"id":1},{"id":2}]
+        """))
+        @Assert(matches.size, 1)
+        @Expect(matches[0].asInt64(), 1)
     }
 
     @TestCase

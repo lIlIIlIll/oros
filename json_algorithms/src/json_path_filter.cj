@@ -72,21 +72,26 @@ func validateJsonPathFilterSyntax(expression: JsonPathSourceSpan, budget: JsonPa
             return
         case None => ()
     }
-    if (text.startsWith("!")) {
-        budget.consumeOperator(expression)
-        validateJsonPathFilterSyntax(span.slice(1, text.size), budget)
-        budget.exitDepth()
-        return
-    }
     for (op in ["==", "!=", "<=", ">=", "<", ">"]) {
         match (findJsonPathTopLevelOperator(text, op)) {
             case Some(index) =>
+                if (text.startsWith("!")) { throw span.error("A negated comparison requires parentheses") }
                 validateJsonPathValue(span.slice(0, index), budget)
                 validateJsonPathValue(span.slice(index + op.size, text.size), budget)
                 budget.exitDepth()
                 return
             case None => ()
         }
+    }
+    if (text.startsWith("!")) {
+        let operand = span.slice(1, text.size).trimmed()
+        if (operand.text.startsWith("!")) {
+            throw operand.error("A nested negation requires parentheses")
+        }
+        budget.consumeOperator(expression)
+        validateJsonPathFilterSyntax(operand, budget)
+        budget.exitDepth()
+        return
     }
     validateJsonPathLogicalAtom(span, budget)
     budget.exitDepth()
