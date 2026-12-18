@@ -952,8 +952,9 @@ class JsonPathParser {
         }
         let start = offset
         while (offset < source.size && source[offset] != b',' && source[offset] != b']') { offset++ }
-        let raw = JsonPathSourceSpan(source[start..offset]).trimmed().text
-        if (raw.contains(":")) { return parseSlice(raw, start) }
+        let span = JsonPathSourceSpan(source[start..offset], byteOffset: sourceOffset + start).trimmed()
+        let raw = span.text
+        if (raw.contains(":")) { return parseSlice(span, start) }
         try {
             JsonPathSelector(JsonPathSelectorKind.Index, index: parseJsonPathInteger(raw, start))
         } catch (_: Exception) {
@@ -974,22 +975,22 @@ class JsonPathParser {
         failAt("Unterminated quoted member name", start)
     }
 
-    private func parseSlice(raw: String, startOffset: Int64): JsonPathSelector {
-        let pieces = splitJsonPathText(raw, b':')
+    private func parseSlice(span: JsonPathSourceSpan, startOffset: Int64): JsonPathSelector {
+        let pieces = splitJsonPathSpans(span, b':')
         if (pieces.size < 2 || pieces.size > 3) { failAt("Invalid array slice", startOffset) }
-        let start = parseOptionalInteger(pieces[0], startOffset)
-        let end = parseOptionalInteger(pieces[1], startOffset)
+        let start = parseOptionalInteger(pieces[0])
+        let end = parseOptionalInteger(pieces[1])
         let step = if (pieces.size == 3) {
-            match (parseOptionalInteger(pieces[2], startOffset)) { case Some(value) => value; case None => 1 }
+            match (parseOptionalInteger(pieces[2])) { case Some(value) => value; case None => 1 }
         } else { 1 }
         JsonPathSelector(JsonPathSelectorKind.Slice, start: start, end: end, step: step)
     }
 
-    private func parseOptionalInteger(raw: String, position: Int64): Option<Int64> {
-        let text = JsonPathSourceSpan(raw).trimmed().text
-        if (text.isEmpty()) { return None<Int64> }
-        try { Some(parseJsonPathInteger(text, position)) }
-        catch (_: Exception) { failAt("Invalid slice integer '${text}'", position) }
+    private func parseOptionalInteger(span: JsonPathSourceSpan): Option<Int64> {
+        let token = span.trimmed()
+        if (token.text.isEmpty()) { return None<Int64> }
+        try { Some(parseJsonPathInteger(token.text, token.byteOffset)) }
+        catch (_: Exception) { throw token.error("Invalid slice integer '${token.text}'") }
     }
 
     private func skipWhitespace(): Unit {
@@ -1135,10 +1136,19 @@ private func isJsonPathWhitespace(byte: Byte): Bool {
 }
 
 
-private func splitJsonPathText(text: String, separator: Byte): ArrayList<String> {
-    let result = ArrayList<String>(); var start: Int64 = 0; var index: Int64 = 0
-    while (index < text.size) { if (text[index] == separator) { result.add(text[start..index]); start = index + 1 }; index++ }
-    result.add(text[start..text.size]); result
+private func splitJsonPathSpans(span: JsonPathSourceSpan, separator: Byte): ArrayList<JsonPathSourceSpan> {
+    let result = ArrayList<JsonPathSourceSpan>()
+    var start: Int64 = 0
+    var index: Int64 = 0
+    while (index < span.text.size) {
+        if (span.text[index] == separator) {
+            result.add(span.slice(start, index))
+            start = index + 1
+        }
+        index++
+    }
+    result.add(span.slice(start, span.text.size))
+    result
 }
 
 
