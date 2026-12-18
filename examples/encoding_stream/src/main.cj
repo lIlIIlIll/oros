@@ -1,6 +1,7 @@
 package oros_encoding_stream_consumer
 
 import oros.bytes.ByteView
+import oros.encoding.Utf8ReplacementDecoder
 import oros.encoding.{EncodingError, base64DecodeStream, base64EncodeStream, formDecodeStream, formEncodeStream,
     hexDecodeStream, hexEncodeStream, percentDecodeStream, percentEncodeStream}
 import oros.io.{BytesReader, Flusher, IOErrorKind, IOException, MemoryStream, Reader, Writer}
@@ -362,6 +363,11 @@ private func documentedExample(): Unit {
 }
 
 main(): Int64 {
+    let decoder = Utf8ReplacementDecoder()
+    require(decoder.feed(ByteView([0xe1u8, 0x80])) == "", "premature replacement")
+    require(decoder.feed(ByteView("a")) == "\u{fffd}\u{fffd}a", "invalid prefix recovery")
+    require(decoder.feed(ByteView("中").slice(0, 2)) == "", "incomplete scalar")
+    require(decoder.finish() == "\u{fffd}" && decoder.finish() == "", "segment end")
     vectors()
     positions()
     limits()

@@ -1,6 +1,7 @@
 package oros.text
 
 import oros.bytes.{ByteBuffer, ByteView}
+import oros.text.utf8.utf8LeadShape
 
 /*
  * Pure operations on std String. Nothing here owns a stream, a buffer or a
@@ -28,13 +29,7 @@ public func isAscii(text: String): Bool {
 /* Byte width of the UTF-8 sequence starting at `offset`; 0 when invalid. */
 private func runeWidth(text: String, offset: Int64): Int64 {
     if (offset < 0 || offset >= text.size) { return 0 }
-    let lead = text[offset]
-    if (lead < 0x80) { return 1 }
-    if (lead < 0xc2) { return 0 }
-    if (lead < 0xe0) { return 2 }
-    if (lead < 0xf0) { return 3 }
-    if (lead < 0xf5) { return 4 }
-    0
+    utf8LeadShape(text[offset]).width
 }
 
 /*
