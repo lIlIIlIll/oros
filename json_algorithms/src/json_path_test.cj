@@ -95,6 +95,30 @@ class JsonPathTest {
     }
 
     @TestCase
+    func invalidSliceIntegersUseOriginalExpressionByteOffsets(): Unit {
+        for ((expression, expected) in [
+            ("$[  +1:3]", 4),
+            ("$[1:  +2]", 6),
+            ("$[1:3:  +1]", 8),
+            ("$['é'][?count(@.rows[1: +2]) > 0]", 25)
+        ]) {
+            let error = @AssertThrows[JsonException](JsonPath.parse(expression))
+            @Expect(error.code, "invalid_json_path")
+            @Expect(error.location.getOrThrow().byteOffset, expected)
+        }
+
+        let root = JsonNode.parse("[10,20,30,40]")
+        let forward = JsonPath.parse("$[:3: 2]").collect(root)
+        @Assert(forward.size, 2)
+        @Expect(forward[0].value.asInt64(), 10)
+        @Expect(forward[1].value.asInt64(), 30)
+        let reverse = JsonPath.parse("$[:: -1]").collect(root)
+        @Assert(reverse.size, 4)
+        @Expect(reverse[0].value.asInt64(), 40)
+        @Expect(reverse[3].value.asInt64(), 10)
+    }
+
+    @TestCase
     func runtimeSubqueryParseBudgetUsesOriginalExpressionByteOffset(): Unit {
         let path = JsonPath.parse("$['é'][? match( @.name,  value(@.patterns[? @ == 'ok']) )]")
         let root = JsonNode.parse("{\"é\":[{\"name\":\"ok\",\"patterns\":[\"ok\"]}]}")
