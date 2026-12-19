@@ -1,5 +1,7 @@
 # Oros 需求追踪矩阵
 
+[非网络增量复核](docs/oros/non-network-completeness.md#非网络增量复核)按 `ea48b6a` 核对 D-042（B1）、TC-01/02 与双工清理（B2）、Y02–Y08（B3）、注钟管道、字段工具、拆分取消及测试双工（B4）、TC-08 只读试用（E1）。编号沿用审查矩阵；[补验回执](evidence/non-network-ea48b6a/supplement.sha256)与原交付锚点分列，B3 不继承旧 Y08 资格。
+
 ## 终端消费扩展（D-043 至 D-045）
 
 下列各子项独立判定。独立消费与测试编号不代表签收；源码绑定和发布状态见 [PROGRESS](PROGRESS.md)。

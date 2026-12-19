@@ -55,7 +55,7 @@
 - 真实 DNS 对端及 HTTP/1.1、HTTP/2 处理器事件验证通过。轮换对端在首次满额拒绝后只读观察凭据回收，再一次发布第 65 代。并行基础库输入变化后重新冻结，定向 889 项，复跑 130 项，原生探针 269 项；最终 Daily 2,034 个核心用例、195 场景、95 行矩阵通过，副本重放一致。
 - [交付清单](evidence/wirestack-d041-daily/delivery.sha256)：两轮 816 项输入及 146 项制品与锁文件一致，490 个普通归档成员与解包字节匹配，重定位和选配 AWS-LC 独立消费通过。后续按上游键核对清理、网络与 TLS 生命周期、分层额度、客户端超时和观测差异；非 Linux、正式性能与 24 小时混合长稳仍单独验收。不扩大 SUPPORT。
 
-**D-042（P1-01／P2-01，待独立验收）。** [反向字节搜索和非空环境设置](docs/oros/api.md#反向搜索与环境设置)的独立消费入口为 `examples/bytes` 的 `byteStorageChecks` 与 `examples/tools` 的 `qualify-environment`。另由 TermCanvas 本地源码消费；公开分发、完整 SDK 和平台资格不随此次接入改变。
+**D-042（P1-01／P2-01，限定范围独立验收通过）。** [反向字节搜索和非空环境设置](docs/oros/api.md#反向搜索与环境设置)由 `examples/bytes` 的 `byteStorageChecks` 和 `examples/tools` 的 `qualify-environment` 验证。缺省、删除后直接查询由本轮补验，不回填旧打包记录。见[非网络增量复核](docs/oros/non-network-completeness.md#非网络增量复核)。
 
 **D-039／D-040：有界测试传输及选配的 HTTP 内容缓冲额度已通过 Linux 验证，Wirestack 全量迁移仍未签收。** [主表](docs/oros/wirestack-assertions.tsv) 1,084 条中，91 原文、514 定向、22 条按不同契约独立验证、280 候选、177 未映射。与 D-037／038 相比新增 30 条定向、22 条替代；[七包余额](evidence/wirestack-d040-daily/assertion-balance.tsv)仍有 457 条未关闭。替代不计等价。
 
@@ -311,6 +311,10 @@
 **试用入口：** [发布接收工具及实测记录](docs/oros/trial.md)。分别从归档安装纯库和显式 Linux provider，接收同一发布数据；后续优先处理真实接收端的权限、数值表示与测得的瓶颈，而不是扩展 P4。
 
 **历史恢复点（不继承）：** R1 归档 `2b14dc1d…` 的 188 项核心测试和迁移消费保留在[独立交付审查](docs/oros/delivery-audit.md)；更早 `E-P0-015` 指定 Daily 与两次生产构建的 81 项制品见[发布账本](docs/oros/release-ledger.md)。两者都不签收当前源码。
+
+## 非网络验收收尾
+
+`ea48b6a` 生产源码，Linux x86_64 GNU 指定 Daily。[分项裁决](docs/oros/non-network-completeness.md#非网络增量复核)及[补验回执摘要](evidence/non-network-ea48b6a/supplement.sha256)：B1、B2、B4 指定行为和 E1 只读试用通过；B3 功能补验通过，完整专项 `partial`。原读写入口遇到只读副本拒绝，三绑定目录能力与标准库逐次对照通过，无须扩展文件 API。下一步恢复打包缺失的 PSL 来源元数据，再按 Y07/Y08 余额补证。不覆盖并行 D-048，不扩大 SUPPORT。
 
 ## JSON 集成
 

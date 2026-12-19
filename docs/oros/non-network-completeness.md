@@ -2,7 +2,7 @@
 
 本次审查区分三个问题：**现在能调用什么、哪个版本已通过验收、还需要补实现还是补证据**。审查对象是 `0487e7ef476aed956fff4ac11027f44a1a29caab` 上的工作树，含未提交及未跟踪源码。扫描范围内有 39 个实际包，另核对 19 个只在设计中出现的包名。不是对当前 HEAD 的发布签收。
 
-**后续更新：** 单文件发布的早期清理（C1）已按 TC-09g 修复并通过定向复核，完整交付另验。D-042 的两个入口仍需独立验收（B1）；只读交付副本仍需验证现有目录能力是否满足 `trial`（E1）。下文审查输入摘要对应修复前快照。
+**最新判定：** [B1、B2、B4 和 E1 通过，B3 部分通过](#非网络增量复核)。C1 及回调双错已随 TC-09g/h 通过完整 Daily 与双轮打包。逐包表和末尾输入摘要保留初审时点；以下复核仅更新明确列出的义务。
 
 ## 判定口径
 
@@ -24,8 +24,39 @@
 - **L｜后续 Linux 合并候选。** [源码清单](../../evidence/wirestack-d011-observable/sources.sha256)、[场景](../../evidence/wirestack-d011-observable/scenarios.tsv)、[矩阵](../../evidence/wirestack-d011-observable/matrix.tsv)、[重定位](../../evidence/wirestack-d011-observable/base-relocation.tsv)、[交付摘要](../../evidence/wirestack-d011-observable/delivery.sha256)。只引用共享基础包、文件和进程结果。L 证明相应版本参加了哪些门槛，不为每个新 API 补发独立签收。
 - **平台。** F、Y、T、L 的 Linux 结论限 x86_64 GNU、Cangjie Daily `1.3.0-alpha.20261126001016`（cjnative）及各自明列的构建模式。Linux 进程后端显式选用 `orosProcess=enabled`，依赖 glibc 2.34 起的 `addclosefrom_np`。STS 1.2.0 为下游验证，不提升为支持基线；见 [SUPPORT](../../SUPPORT.md)。
 
+## 非网络增量复核
+
+对象为 `ea48b6a` 的生产实现，Linux x86_64 GNU、Daily `1.3.0-alpha.20261126001016`。复用 TC-09g/h 的 `release-anchor.json`（SHA-256 `b745e986afc6f20c8b004035c48547d68adc115b0167e17bda8193088dc0efd9`），逐门核对回执和事件清单。494 项共同输入及 137 项 Daily 附加输入与提交相同。下表为独立复核结论；[补验摘要](../../evidence/non-network-ea48b6a/supplement.sha256)以仓外补验目录为根，`scoped.sha256` 以其中 `src/` 为根。补验不改写原轮记录。
+
+| 项 | 判定 | 实现、直接断言与运行证据 |
+|---|---|---|
+| B1 | `pass` | [反向搜索](../../examples/bytes/src/storage.cj)验证重叠起点、空针、子视图和非法偏移。两轮 `bytes.log`、`tools.log` 一致。原环境示例未直接检查缺省和删除后的 `nonEmptyVariable`，故以[补强消费者](../../examples/tools/src/main.cj)另验两个变量的缺省、空值、修改、删除、旧快照与非法名称。 |
+| B2 | `pass` | `core-tests.log:36428–36430,36447–36451` 覆盖视图边界、非法短前缀、所有切点、尾段别名、重复结束及重启；`34250–34256` 七项双工清理均通过。两轮 `text.log` 和 `encoding-stream.log` 一致。字符串上限仅验证算术边界，不宣称实际分配超过 4 GiB。 |
+| B3 | `partial` | [JSON 功能补验](#json-功能补验)通过；不继承旧制品的专项资格。 |
+| B4 | `pass` | [wireFields](../../examples/tools/src/main.cj) 的 ASCII、十进制错误位置、Base64 尾位、CRC32、U24 双端序；另补短读不推进、短目标及超宽值不改写。[取消发布](../../examples/concurrent/src/main.cj)验证发布与投递分离及两种胜序；[管道](../../examples/pipe/src/main.cj)区分可见、消费、丢弃及同域截止，`pipe.log` 记录零待唤醒。Daily 双工、监听及清理见 `core-tests.log:34250–34286`。只认这些行为，不扩大为整套 P4 资格。 |
+| E1 | `pass` | [只读试用](#只读试用)满足现有需求，不新增后端。 |
+
+B1/B4 在隔离的 `examples/tools` 以 `cjpm build -j2` 构建，分别运行默认入口和 `qualify-environment`。后者清除 `NO_COLOR`、`CJ_TUI_FRAME_COALESCE_MS`，设置 `OROS_QUALIFY_TOOLS_ENV=explicit-external-value`，依次输出 `PASS tools-explicit-current` 和 `PASS tools`。新增断言对应 `main.cj` SHA-256 `46fb68dd3ddbe36de19dd69489908502cf60fbea55b4813984e3a596410b4bd1`，不是原两轮打包的源码。
+
+### JSON 功能补验
+
+- **Y02–Y04：** 同源 Daily 的 JSON 605 项、序列化 4 项及普通、combined 流消费可复用。[数值对照](../../json_qualification/make_value_vectors.py)与 `value_oracle` 新跑 4,594 例；[收据对照](../../trial/receipt_cases.py)在可写副本上用纯库与原 Linux 后端分别接受等价拼写、拒绝重算摘要后的数值变更。只读目录造成的权限拒绝不计作数值拒绝。
+- **Y05–Y06：** `examples/json_codec` 156 项、`json_algorithms` 132 项全过。`Json` 正编译，`YJson` 导入被拒。相同 combined 核心与独立程序，旧安装算法错误接受 `$.[0]`；新安装算法对该式和 `$[? @.[0]]` 分别报字节 2、6，对 `[11,[22]]` 的 `$[0]` 和 `$..[0]` 分别返回 `11` 和 `11,22`。
+- **标准语料：** [固定三份归档](yjson-intake.md)校验后运行 [run_standards.py](../../json_qualification/run_standards.py)。Pure 2,737、Formats 337，共 3,074 项有效性通过；另有 Pure 必选词汇表拒绝 2 项、可选忽略 2 项，均符合预期。
+- **Y07：** 复制打包 A 的已验证输入，将 `lib_json_path.cj` 和 `json_path_test.cj` 更新为 `ea48b6a` 版本。按原规则重写构建路径，复用 A 的 combined 库，重跑[选配安装](../../json_qualification/verify_packages.sh)与[六种独立消费](../../json_qualification/replay_consumers.py)。`lib/` 仅算法 `.a`、`.cjo` 与格式 `.so` 不同。普通优化版扫描器、Custom 和 yyjson 用例通过；默认命中 `scan_positive_integers_avx2`，强制标量未命中两个数字 AVX2 断点。两种 yyjson 版本的静、动态共链接通过。
+- **未重签 Y08：** [打包输入](../../release_inputs.py)要求 `third_party/public_suffix/source.json`。该文件在 A 中存在，SHA-256 为 `87fa851a09c1499cb204124308c56b31384a7527ea8bc74d17699f5d97ce381e`，但 `ea48b6a` 未跟踪，不能从干净检出复现整轮。须先恢复受审输入，另核对旧账本摘要错配，再补同源三门、导出回放、原生内存安全与差分、分配及独立服务器性能证据。历史映射不符不等于本轮功能失败。
+
+### 只读试用
+
+使用[首版交付](trial.md)的独立副本，先验 `DELIVERY-SHA256SUMS` 和解包 `SHA256SUMS`。本次编译的是当前库，历史归档只作被读数据。以非特权用户将副本普通文件设为 `0444`、目录设为 `0555`，结束后再次验摘要。
+
+- [原后端](../../trial/backend/src/main.cj)在可写副本成功；只读副本打开 `receipt.json` 报 `EACCES`、进度 0、退出 3。两绑定直接改用目录入口会被拒，须将 `EngineLimits(16384, 2, 2)` 的第三项改为 3。
+- 仓外试用副本保留 `trialcore.auditAll`，按每个绝对路径的父目录打开 `LinuxDirectory`，在 `spawnScoped` 内用 `readFileBytes` 读取单个名字、用 `openRead` 取得打开长度，关闭子文件再关闭目录并检查 `isClosed()`。三绑定运行与原可写后端输出逐字节一致，和[纯库](../../trial/pure/src/main.cj)的 41 项事实相同。另逐次对比 `StdSource`，15 次全文和 219 次长度均相同。
+- 独立跟踪只读后端一次运行：234 次文件、430 次目录打开均只读且逐次关闭成功，包含目录枚举。结论限可信目录下这组输入与权限，不是只读挂载验证，也不改变 `LinuxFileBackend.supportedModes` 或历史归档的能力。
+
 ## 逐包矩阵
 
+此表保留初审分类，B1–B4、E1 和 TC-09g/h 以后续[增量复核](#非网络增量复核)为准。
 包名链接指向实现。`tools` 指[独立工具消费方](../../examples/tools/src/main.cj)；`wireFields` 虽得名于协议，实际直接断言字节序、ASCII、区间数字、Base64、CRC32，不需要网络。涉及的工作包按[实施计划](../../IMPLEMENTATION_PLAN.md)与[追踪表](../../TRACEABILITY.md)定位。
 
 ### P1：基础类型、I/O 和测试
@@ -117,7 +148,7 @@
 - [独占创建](../../linux/native/ol_confined_open.h)之后，旧版 [`ol_stage_open`](../../linux/native/ol_file_publish.h) 取不到身份只关闭 fd，已知身份时忽略 `unlinkat` 的失败。两条路径均未移交 stage，旧版 [`beginStage`](../../linux/src/file_publish.cj) 只能上抛原错。[原有消费夹具](../../consumer/src/file_publish.cj)的部分写、刷新、关闭与替换物检查在身份建立之后。
 - 本次为仓外定向探针，非正式 Daily 新回执。82 项输入清单 SHA-256 `ea548ad76d37865eba0f990e46c7b32bdc805fd68147a70ac4599e0f4fd9157b`；三轮公开输出摘要均为 `2b5f6b7c59569648eaa34bb39415980f99ae50b3e4c0a26af4d9a505d963da92`，原生事件摘要均为 `c38291bf19b66ab747bc3bb581e6f00b1d5a5e0f38e1907016a93cc061cb7f32`。
 
-### B｜已经有实现，下一步不是重写
+### B｜初审时的补验清单
 
 | 编号 | 缺的是什么 | 最小核验动作 |
 |---|---|---|
@@ -140,7 +171,7 @@ TC-12 属下游装配，不增设 Oros 包。默认与 Linux 选配的编辑、�
 
 依据：[官方边界](design.md#4-官方边界与交付闭包)及[平台证据](platform.md)。标准库入口按本仓调用及公开文档索引核对；索引 `main` 仅供查名，不代替目标 Daily 的运行证据。
 
-### E｜仅两项有直接使用证据的设计问题
+### E｜初审时有直接使用证据的设计问题
 
 | 编号 | 真实消费者与现状 | 是否需要新增能力的判据 |
 |---|---|---|
