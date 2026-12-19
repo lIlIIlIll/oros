@@ -76,6 +76,10 @@ func wireFields(): Unit {
     for (text in ["Zh==", "Zm9=", "Zg", "Z===", "Zm=9", "Zg==AAAA", "____", "AA A"]) {
         require(!isCanonicalBase64(text), "invalid base64")
     }
+    checkU24Fields()
+}
+
+private func checkU24Fields(): Unit {
     let buffer = ByteBuffer()
     appendU16BE(buffer, 0x1234)
     appendU24(buffer, 0xabcdef, ByteOrder.Little)
@@ -88,6 +92,26 @@ func wireFields(): Unit {
     let bytes = buffer.toArray()
     putU24(bytes, 1, 0xabcdef, ByteOrder.Big)
     require(hexEncode(ByteView(bytes)) == "12abcdefab", "u24 offset")
+    let truncated = ByteCursor(ByteView(bytes))
+    require(truncated.u24() == 0x12abcd, "u24 prefix")
+    try {
+        truncated.u24()
+        throw IllegalStateException("truncated u24 accepted")
+    } catch (_: BinaryRangeError) {
+        require(truncated.position == 3 && truncated.u16() == 0xefab, "failed u24 consumed input")
+    }
+    try {
+        putU24(bytes, 3, 0x123456, ByteOrder.Little)
+        throw IllegalStateException("short u24 destination accepted")
+    } catch (_: BinaryRangeError) {
+        require(hexEncode(ByteView(bytes)) == "12abcdefab", "failed u24 changed destination")
+    }
+    try {
+        putU24(bytes, 1, 0x1000000, ByteOrder.Big)
+        throw IllegalStateException("oversized u24 store accepted")
+    } catch (_: BinaryRangeError) {
+        require(hexEncode(ByteView(bytes)) == "12abcdefab", "oversized u24 changed destination")
+    }
     try {
         appendU24(buffer, 0x1000000, ByteOrder.Big)
         throw IllegalStateException("oversized u24 accepted")
@@ -1319,15 +1343,15 @@ main(argv: Array<String>) {
         for (setting in ["NO_COLOR", "CJ_TUI_FRAME_COALESCE_MS"]) {
             removeVariable(setting)
             let absent = Environment.current()
-            require(getVariable(setting).isNone(), "setting initially absent")
+            require(getVariable(setting).isNone() && nonEmptyVariable(setting).isNone(), "setting initially absent")
             setVariable(setting, "")
             let empty = Environment.current()
             require(getVariable(setting) == Some("") && nonEmptyVariable(setting).isNone(), "explicit empty")
             setVariable(setting, "17")
             require(nonEmptyVariable(setting) == Some("17"), "changed setting")
             removeVariable(setting)
-            require(getVariable(setting).isNone() && absent.get(setting).isNone() &&
-                empty.get(setting) == Some(""), "deleted live setting and stable snapshots")
+            require(getVariable(setting).isNone() && nonEmptyVariable(setting).isNone(), "deleted live setting")
+            require(absent.get(setting).isNone() && empty.get(setting) == Some(""), "stable snapshots")
         }
         try {
             nonEmptyVariable(key + "\u{0}suffix")

@@ -18,6 +18,9 @@ __pycache__/
 # ignore rule excludes agent files.
 !/AGENTS.md
 
+# Required by the offline packaging gate, even with a global *.json exclusion.
+!/third_party/public_suffix/source.json
+
 # Public acceptance records and replay fixtures, not raw run logs.
 !/docs/oros/audit/independent-signoff.txt
 !/docs/oros/audit/independent-signoff-v2.txt
