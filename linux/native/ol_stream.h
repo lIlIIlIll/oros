@@ -40,7 +40,8 @@ enum {
      * ol_stream_tcp_apply_new() make one; the ordinary constructor refuses it,
      * so an option batch can never be submitted as data or half-close.
      */
-    OL_SOP_TCP_OPTIONS = 5
+    OL_SOP_TCP_OPTIONS = 5,
+    OL_SOP_SHUTDOWN_READ = 6 /* explicit Internet TCP adoption only */
 };
 
 /*
@@ -146,7 +147,10 @@ enum {
     OL_TEST_READ_BEFORE_CLAIM = 1,
     OL_TEST_READ_NO_PROGRESS = 2,
     OL_TEST_READ_RETRY_CLAIMED = 3,
-    OL_TEST_HALF_BEFORE_CLAIM = 4
+    OL_TEST_HALF_BEFORE_CLAIM = 4,
+    OL_TEST_READ_SHUTDOWN_BEFORE_CLAIM = 5,
+    OL_TEST_READ_SHUTDOWN_AFTER_CLAIM = 6,
+    OL_TEST_READ_SHUTDOWN_AFTER_SYSCALL = 7
 };
 int ol_test_stream_read_barrier_arm_point(int point);
 int ol_test_stream_read_barrier_wait(int timeout_ms);
@@ -161,6 +165,9 @@ int ol_test_stream_ack_barrier_wait(int timeout_ms);
 int ol_test_stream_ack_barrier_resume(void);
 /* Test-only count of actual TCP SHUT_WR syscall attempts. */
 int32_t ol_test_stream_shutdown_write_calls(void);
+/* Count only real SHUT_RD calls, excluding injected failures. */
+int32_t ol_test_stream_shutdown_read_calls(void);
+int ol_test_stream_fail_next_shutdown_read(int fd, int err);
 /* Test-only count of actual option getsockopt/setsockopt attempts. */
 int32_t ol_test_stream_tcp_option_calls(void);
 /*
@@ -331,7 +338,7 @@ int64_t ol_stream_request_overhead(void);
 
 /*
  * Creates a request. `size` must be positive for read and write, zero for the
- * two control operations. Returns NULL with errno set; ownership stays here.
+ * half-close and close operations. Returns NULL with errno set; ownership stays here.
  */
 void *ol_stream_request_new(void *stream, int op, int64_t size, int64_t key);
 
@@ -362,6 +369,9 @@ int ol_stream_request_stop(void *request, int stop_code);
  */
 int ol_stream_request_decide(void *request, int status, int64_t count);
 int ol_stream_request_status(void *request);
+/* Sealed SHUT_RD fact, independent of stop: -1 not executed, 0 success,
+ * positive errno on failure, -2 wrong request or not yet decided. */
+int32_t ol_stream_request_read_shutdown_result(void *request);
 
 /* Caller-supplied key, so a record can be matched to its admission. */
 int64_t ol_stream_request_key(void *request);

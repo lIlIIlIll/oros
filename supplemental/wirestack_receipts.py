@@ -170,6 +170,7 @@ EVIDENCE = {
     'D011-wire-network': ('wirestack-d011-wire', 'sources.sha256'),
     'D011-wire-provider': ('wirestack-d011-wire', 'protocol-inputs.sha256'),
     'D011-wire-files': ('wirestack-d011-wire', 'protocol-inputs.sha256'),
+    'D048-network': ('wirestack-d048-read', 'sources.sha256'),
     'D011-flow-network': ('wirestack-d011-flow', 'sources.sha256'),
     'D011-flow-dns': ('wirestack-d011-flow', 'protocol-inputs.sha256'),
     'D011-flow-files': ('wirestack-d011-flow', 'protocol-inputs.sha256'),
@@ -368,6 +369,11 @@ for scenario in ('net-stream-parity', 'net-loopback', 'resolver-result-status'):
     NETWORK_SCENARIOS['D011-wire-network', scenario] = NETWORK_SCENARIOS['D041-network', scenario]
 NETWORK_SCENARIOS['D011-wire-network', 'stream-wire-parity'] = (
     'stream_wire_parity.cj', 'stream-wire-parity.log', 'consumer/src/stream_matrix.cj')
+for (receipt, scenario), contract in tuple(NETWORK_SCENARIOS.items()):
+    if receipt in ('D011-flow-network', 'D011-wire-network'):
+        NETWORK_SCENARIOS['D048-network', scenario] = contract
+NETWORK_SCENARIOS['D048-network', 'net-read-shutdown'] = (
+    'net_read_shutdown.cj', 'net-read-shutdown.log', 'consumer/src/net_scenarios.cj')
 NETWORK_RECEIPTS = {receipt for receipt, _ in NETWORK_SCENARIOS} | {'D011-udp-namespace-mp'}
 
 # Capability identifiers in the pinned test inventory, grouped as in wirestack-matrix.md.

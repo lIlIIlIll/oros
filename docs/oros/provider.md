@@ -130,6 +130,10 @@ Linux 组合入口遵守 [Native I/O §1.1](native-io.md#11-linux-混合装配)�
 每个成员进入同一宿主语义路径：Async 热启动，Direct 在原任务协作等待，不要求构造公开 `Operation`。
 host 只校验声明；实际操作是否符合声明须由该 adapter 的资格轨迹证明。
 
+**D-048：TCP 读向结束。** 仅显式 TCP 装配可通过额外的 `AttachedTcpReadShutdown.invokeShutdownRead(admission, context, nativeBytes)` 提供读半关闭。它使用普通读槽、原生预留和原作用域，不加操作位，不占终结槽。已装配的旧 provider 不必实现该接口。适配器须在执行前确认宿主提供 `ProviderTcpReadShutdown` 并成功委托原请求；不得将未执行的请求交给系统。
+
+`ProviderTcpReadShutdown.publishReadShutdown(admission, completion, outcome)` 绑定同一请求的公开完成与执行事实。`TcpReadShutdownOutcome` 的 `NotExecuted` 表示确定未执行，`Succeeded` 表示内核已完成，`Failed(errno)` 保留真实正错误号。进度为零。认领前停止不执行；认领后停止仍可赢得公开结果，不能覆盖方向事实。原始记录须在 ack 前核对并保存；注销失败不撤销成功。归还读槽前发布方向状态，委托后仍须 `authorityRetired`。无法证明结果时隔离，不释放仍被引用的资源，不保证终结能返回。
+
 合法声明进入绑定事务。同一引擎内同一个 `ProviderBinding` 不能跨入口重复装配（含仍在装配中）：违者为 `IllegalStateException`；
 已停止接纳为 `Closed(0)`；该宿主的 `maxBindings` 耗尽为 `Busy(0)`，在 `attach` 前拒绝。绑定槽由文件与流共用，实际分配失败保留原异常。
 `attach` 接收绑定专属的 `ProviderHost`，不得提交 I/O 或转移句柄所有权。绑定提交与停接纳同锁互斥，

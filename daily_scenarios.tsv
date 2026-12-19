@@ -6,6 +6,7 @@ consumer	async-tools	async-tools.log
 consumer	async-text	async-text.log
 consumer	net-loopback	net-loopback.log
 consumer	net-stream-parity	net-stream-parity.log
+consumer	net-read-shutdown	net-read-shutdown.log
 consumer	net-sse-deadline	net-sse-deadline.log
 consumer	net-public-clock	net-public-clock.log
 consumer	net-public-close	net-public-close.log

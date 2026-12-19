@@ -193,6 +193,69 @@ static void no_prefetch_probe(void *engine, void *stream, int peer)
            (long long)second_read.last_poll_size, (long long)second_read_polls);
 }
 
+static void read_shutdown_probe(void *engine)
+{
+    int pair[2];
+    if (ol_test_tcp_pair(pair, 4096) != 0) {
+        check(0, "create TCP pair for receive shutdown");
+        return;
+    }
+    void *stream = ol_stream_from_fd_tcp(engine, pair[0], NULL);
+    if (stream == NULL) {
+        check(0, "adopt TCP pair for receive shutdown");
+        close(pair[0]);
+        close(pair[1]);
+        return;
+    }
+    const int before = ol_test_stream_shutdown_read_calls();
+    void *refused = ol_stream_request_new(stream, OL_SOP_SHUTDOWN_READ, 0, 199);
+    check(ol_stream_request_stop(refused, OL_SSTOP_TIMEOUT) == 1 &&
+          ol_stream_request_decide(refused, OL_SSTOP_CLOSED, 0) == 0 &&
+          ol_stream_request_status(refused) == OL_SSTOP_TIMEOUT &&
+          ol_stream_request_read_shutdown_result(refused) == -1,
+          "submission refusal preserves earlier timeout without executing shutdown");
+    ol_stream_request_free(refused);
+    const int points[] = {OL_TEST_READ_SHUTDOWN_BEFORE_CLAIM, OL_TEST_READ_SHUTDOWN_AFTER_CLAIM,
+                          OL_TEST_READ_SHUTDOWN_AFTER_SYSCALL};
+    const int outcomes[] = {-1, EINTR, 0};
+    for (int i = 0; i < 3; ++i) {
+        void *req = ol_stream_request_new(stream, OL_SOP_SHUTDOWN_READ, 0, 200 + i);
+        check(req != NULL && ol_stream_request_read_shutdown_result(req) == -2,
+              "undecided receive shutdown has no execution fact");
+        if (i == 1) {
+            check(ol_test_stream_fail_next_shutdown_read(pair[0], EINTR) == 0, "inject one interrupted shutdown");
+        }
+        check(ol_test_stream_read_barrier_arm_point(points[i]) == 0, "arm shutdown race");
+        check(ol_stream_submit(engine, req) == 0, "submit receive shutdown");
+        check(ol_test_stream_read_barrier_wait(2000) == 1, "poll thread reached shutdown race");
+        check(ol_stream_request_stop(req, OL_SSTOP_CANCELLED) == 1, "stop accepted before decision");
+        check(ol_test_stream_read_barrier_resume() == 0, "resume shutdown race");
+        check(ol_test_stream_wait_queue(engine, 1, 0, 2000) == 1, "shutdown record queued");
+        void *record = ol_stream_take(engine);
+        check(record == req && record != NULL && ol_stream_request_status(record) == OL_SSTOP_CANCELLED &&
+              ol_stream_request_count(record) == 0 && ol_stream_request_value(record) == 0 &&
+              ol_stream_request_read_shutdown_result(record) == outcomes[i],
+              "zero-progress cancellation preserves the independent shutdown outcome");
+        if (record == NULL) { break; }
+        if (i == 1) {
+            int kind, native;
+            int64_t bytes;
+            check(ol_stream_request_later_count(record) == 1 &&
+                  ol_stream_request_later(record, 0, &kind, &native, &bytes) == 0 &&
+                  native == EINTR && bytes == 0, "interrupted shutdown retained as secondary cause");
+        }
+        ol_stream_ack(engine, record);
+        ol_stream_request_free(record);
+        check(ol_test_stream_shutdown_read_calls() == before + (i == 2), "only the final retry called SHUT_RD");
+    }
+    void *read_req = ol_stream_request_new(stream, OL_SOP_READ, 1, 203);
+    check(ol_stream_submit(engine, read_req) == 0, "submit read after stopped successful shutdown");
+    take_settled(engine, read_req, OL_SSTOP_CLOSED, 0, "receive shutdown is not natural EOF");
+    check(ol_stream_release(stream) == 0, "release receive shutdown endpoint after retirement");
+    close(pair[0]);
+    close(pair[1]);
+}
+
 int main(void)
 {
     int sv[2];
@@ -222,6 +285,9 @@ int main(void)
         return 2;
     }
     no_prefetch_probe(engine, stream, sv[1]);
+    read_shutdown_probe(engine);
+    check(ol_stream_request_new(stream, OL_SOP_SHUTDOWN_READ, 0, 204) == NULL && errno == EINVAL,
+          "ordinary stream cannot request TCP receive shutdown");
 
     /* 1. A read with no data pending stays undecided rather than reporting EOF. */
     req = ol_stream_request_new(stream, OL_SOP_READ, 2, 1);

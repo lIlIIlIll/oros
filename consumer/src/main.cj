@@ -953,29 +953,7 @@ main(args: Array<String>): Int64 {
     probe.trace(3)
     let clock = ManualClock()
     if (scenario.startsWith("net-")) {
-        match (scenario) {
-            case "net-loopback" => linuxNetworkLoopback()
-            case "net-stream-parity" => linuxStreamParity()
-            case "net-sse-deadline" => linuxSseDeadline()
-            case "net-udp-groups" => linuxUdpMulticast(args[1])
-            case "net-public-clock" => linuxNetworkClockBudget()
-            case "net-public-close" => linuxNetworkCloseContended()
-            case "net-public-delivery" => linuxNetworkShutdownDelivery()
-            case "net-delivery-witness" => netDeliveryWitness()
-            case "net-close-staged" => linuxNetworkStagedClose()
-            case "net-settlement" => netSettlement()
-            case "net-retiring-credit" => netRetiringCredit()
-            case "net-cleanup" => netCleanup()
-            case "net-scope-admission" => linuxNetworkScopeAdmission()
-            case "net-shutdown-fence" => linuxNetworkStagedShutdown()
-            case "net-completion-fault" => linuxNetworkCompletionFault()
-            case "net-decided-errno" => netDecidedErrno()
-            case "net-hint-read-error" => linuxNetworkHintReadError()
-            case "net-final-hint" => linuxNetworkFinalHintFault()
-            case "net-registry-witness" => netRegistryVisibility()
-            case "net-registry-staging-refusal" => netRegistryStagingRefusal()
-            case _ => throw IllegalArgumentException("Unknown network scenario: ${scenario}")
-        }
+        runNetworkScenario(scenario, args)
         println("PASS ${scenario}")
         return 0
     }

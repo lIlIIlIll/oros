@@ -68,6 +68,8 @@ cc -std=c17 -O2 -g -Wall -Wextra -Werror -pthread -DOL_TEST_PROBES \
 cc -std=c17 -O2 -g -Wall -Wextra -Werror -pthread -DOL_TEST_PROBES -fdebug-prefix-map="$root"=. \
     -c "$root/linux/native/ol_stream.c" -o "$work/native/ol_stream.o"
 cc -std=c17 -O2 -g -Wall -Wextra -Werror -pthread -DOL_TEST_PROBES -fdebug-prefix-map="$root"=. \
+    -I"$root/linux/native" -c "$root/consumer/native/stream_tcp_fixture.c" -o "$work/native/stream_tcp_fixture.o"
+cc -std=c17 -O2 -g -Wall -Wextra -Werror -pthread -DOL_TEST_PROBES -fdebug-prefix-map="$root"=. \
     -Dwaitpid=ol_test_gate_waitpid -Dwaitid=ol_test_gate_waitid -c "$root/linux/native/ol_process.c" -o "$work/native/ol_process.o"
 cc -std=c17 -O2 -g -Wall -Wextra -Werror -pthread -fdebug-prefix-map="$root"=. \
     -c "$root/consumer/native/process_wait_gate.c" -o "$work/native/process_wait_gate.o"
@@ -82,7 +84,7 @@ cc -std=c17 -O2 -g -Wall -Wextra -Werror -pthread -DOL_TEST_PROBES -fdebug-prefi
 ar rcs "$work/native/liboros_linux_native.a" "$work/native/ol_stream.o" "$work/native/ol_native.o" "$work/native/ol_process.o" \
     "$work/native/ol_network.o" "$work/native/ol_resolver.o" "$work/native/process_wait_gate.o" \
     "$work/native/scope_probe.o" "$work/native/p1_probe.o" "$work/native/matrix_probe.o" \
-    "$work/native/ne12_probe.o" "$work/native/net_receive_error.o"
+    "$work/native/ne12_probe.o" "$work/native/net_receive_error.o" "$work/native/stream_tcp_fixture.o"
 
 # Only the qualification build swaps the host's no-op probe policy. Keep the
 # verified source snapshot intact so both sides of the overlay are reviewable.

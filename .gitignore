@@ -47,6 +47,17 @@ __pycache__/
 !/evidence/wirestack-d011-observable/unit-cases.txt
 !/evidence/wirestack-d011-observable/dial-error.txt
 !/evidence/wirestack-d011-observable/net-stream-parity.log
+!/evidence/wirestack-d048-read/net-read-shutdown.log
+!/evidence/wirestack-d048-read/stream-lane.log
+!/evidence/wirestack-d048-read/net-loopback.log
+!/evidence/wirestack-d048-read/net-stream-parity.log
+!/evidence/wirestack-d048-read/net-sse-deadline.log
+!/evidence/wirestack-d048-read/stream-wire-parity.log
+!/evidence/wirestack-d048-read/resolver-kernel.log
+!/evidence/wirestack-d048-read/resolver-result-status.log
+!/evidence/wirestack-d048-read/resolver-late-temporary.log
+!/evidence/wirestack-d048-read/resolver-late-candidates.log
+!/evidence/wirestack-d048-read/udp-groups.txt
 !/evidence/wirestack-d011-wire/unit-cases.txt
 !/evidence/wirestack-d011-wire/provider-cases.txt
 !/evidence/wirestack-d011-wire/h2-tls-opening.txt

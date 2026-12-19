@@ -72,6 +72,7 @@ struct ol_sreq {
     struct ol_sreq *q_next;
 
     int op;
+    int read_shutdown_result; /* SHUT_RD outcome before stop arbitration */
     int64_t size;
     int64_t key;
     uint8_t *buf;
@@ -125,7 +126,8 @@ enum ol_sread_end {
     OL_SREAD_OPEN,
     OL_SREAD_RESET_SEEN, /* another direction consumed the socket error */
     OL_SREAD_RESET_DRAINED,
-    OL_SREAD_EOF
+    OL_SREAD_EOF,
+    OL_SREAD_SHUTDOWN
 };
 
 struct ol_stream {
@@ -807,6 +809,9 @@ int ol_test_write_zero_arm(void)
 }
 static pthread_mutex_t g_stream_shutdown_probe_mu = PTHREAD_MUTEX_INITIALIZER;
 static int32_t g_stream_shutdown_probe_calls;
+static int32_t g_stream_shutdown_read_calls;
+static int g_stream_shutdown_read_fail_fd = -1;
+static int g_stream_shutdown_read_error;
 static int32_t g_stream_tcp_option_calls;
 static pthread_mutex_t g_stream_read_barrier_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_stream_read_barrier_cv = PTHREAD_COND_INITIALIZER;
@@ -830,6 +835,27 @@ int32_t ol_test_stream_tcp_option_calls(void)
     calls = g_stream_tcp_option_calls;
     pthread_mutex_unlock(&g_stream_shutdown_probe_mu);
     return calls;
+}
+
+int32_t ol_test_stream_shutdown_read_calls(void)
+{
+    pthread_mutex_lock(&g_stream_shutdown_probe_mu);
+    const int32_t calls = g_stream_shutdown_read_calls;
+    pthread_mutex_unlock(&g_stream_shutdown_probe_mu);
+    return calls;
+}
+
+int ol_test_stream_fail_next_shutdown_read(int fd, int err)
+{
+    if (fd < 0 || err <= 0) { return -EINVAL; }
+    pthread_mutex_lock(&g_stream_shutdown_probe_mu);
+    const int rc = g_stream_shutdown_read_fail_fd < 0 ? 0 : -EBUSY;
+    if (rc == 0) {
+        g_stream_shutdown_read_fail_fd = fd;
+        g_stream_shutdown_read_error = err;
+    }
+    pthread_mutex_unlock(&g_stream_shutdown_probe_mu);
+    return rc;
 }
 
 int32_t ol_test_stream_shutdown_write_calls(void)
@@ -1054,7 +1080,7 @@ static void ol_test_stream_read_barrier_pause(int point, int64_t bytes)
 int ol_test_stream_read_barrier_arm_point(int point)
 {
     int rc = 0;
-    if (point < OL_TEST_READ_POSITIVE || point > OL_TEST_HALF_BEFORE_CLAIM) {
+    if (point < OL_TEST_READ_POSITIVE || point > OL_TEST_READ_SHUTDOWN_AFTER_SYSCALL) {
         return -EINVAL;
     }
 
@@ -1156,7 +1182,8 @@ int ol_test_stream_read_barrier_resume(void)
 static void ol_test_stream_ack_barrier_pause(struct ol_sreq *r)
 {
     pthread_mutex_lock(&g_stream_ack_barrier_mu);
-    if (g_stream_ack_barrier_armed && r->op == OL_SOP_READ && r->count > 0) {
+    if (g_stream_ack_barrier_armed && ((r->op == OL_SOP_READ && r->count > 0) ||
+        (r->op == OL_SOP_SHUTDOWN_READ && r->read_shutdown_result == 0))) {
         g_stream_ack_barrier_reached = 1;
         pthread_cond_broadcast(&g_stream_ack_barrier_cv);
         while (!g_stream_ack_barrier_resumed) {
@@ -1332,7 +1359,7 @@ static struct ol_sreq *ol_sreq_bind(struct ol_stream *s, int op, int64_t size, i
 {
     struct ol_sreq *r;
 
-    if (s == NULL || op < OL_SOP_READ || op > OL_SOP_TCP_OPTIONS) {
+    if (s == NULL || op < OL_SOP_READ || op > OL_SOP_SHUTDOWN_READ) {
         errno = EINVAL;
         return NULL;
     }
@@ -1351,7 +1378,7 @@ static struct ol_sreq *ol_sreq_bind(struct ol_stream *s, int op, int64_t size, i
         errno = EBADF;
         return NULL;
     }
-    if (op == OL_SOP_TCP_OPTIONS && !s->tcp_profile) {
+    if ((op == OL_SOP_TCP_OPTIONS || op == OL_SOP_SHUTDOWN_READ) && !s->tcp_profile) {
         pthread_mutex_unlock(&s->mu);
         errno = EINVAL;
         return NULL;
@@ -1383,6 +1410,7 @@ static struct ol_sreq *ol_sreq_bind(struct ol_stream *s, int op, int64_t size, i
     r->stream = s;
     r->engine = s->engine;
     r->op = op;
+    r->read_shutdown_result = -1;
     r->size = size;
     r->key = key;
 #ifdef OL_TEST_PROBES
@@ -1628,10 +1656,12 @@ int ol_stream_request_stop(void *request, int stop_code)
     pthread_mutex_unlock(&e->mu);
 #ifdef OL_TEST_PROBES
     ol_strace(3, "stop offer key=%lld status=%d won=%d", (long long)r->key, stop_code, applied);
-    if (applied && r->op == OL_SOP_SHUTDOWN_WRITE) {
+    if (applied && (r->op == OL_SOP_SHUTDOWN_WRITE || r->op == OL_SOP_SHUTDOWN_READ)) {
         pthread_mutex_lock(&g_stream_read_barrier_mu);
-        if (g_stream_read_barrier_armed && g_stream_read_barrier_point == OL_TEST_HALF_BEFORE_CLAIM &&
-            g_stream_read_barrier_reached) {
+        const int match = r->op == OL_SOP_SHUTDOWN_WRITE ?
+            g_stream_read_barrier_point == OL_TEST_HALF_BEFORE_CLAIM :
+            g_stream_read_barrier_point >= OL_TEST_READ_SHUTDOWN_BEFORE_CLAIM;
+        if (g_stream_read_barrier_armed && match && g_stream_read_barrier_reached) {
             g_stream_half_stop = 1;
             pthread_cond_broadcast(&g_stream_read_barrier_cv);
         }
@@ -1653,6 +1683,16 @@ int ol_stream_request_status(void *request)
     status = r->decided ? r->status : OL_SSTATUS_NOT_DECIDED;
     pthread_mutex_unlock(&r->mu);
     return status;
+}
+
+int32_t ol_stream_request_read_shutdown_result(void *request)
+{
+    struct ol_sreq *r = request;
+    if (r == NULL || r->op != OL_SOP_SHUTDOWN_READ) { return -2; }
+    pthread_mutex_lock(&r->mu);
+    const int result = r->decided ? r->read_shutdown_result : -2;
+    pthread_mutex_unlock(&r->mu);
+    return result;
 }
 
 static int64_t ol_sreq_read_count(void *request, int which)
@@ -2415,26 +2455,6 @@ static int ol_sreq_take_stop(struct ol_sreq *r)
     return code;
 }
 
-int ol_stream_request_decide(void *request, int status, int64_t count)
-{
-    struct ol_sreq *r = request;
-
-    if (r == NULL) {
-        return -EINVAL;
-    }
-    pthread_mutex_lock(&r->mu);
-    if (r->decided || r->claimed) {
-        pthread_mutex_unlock(&r->mu);
-        return -EBUSY;
-    }
-    r->status = status;
-    r->count = count;
-    r->value = count;
-    r->decided = 1;
-    pthread_mutex_unlock(&r->mu);
-    return 0;
-}
-
 /* Caller holds r->mu; commits the chosen result fields without posting. */
 static void ol_sreq_store_result_locked(struct ol_sreq *r, int status, int64_t count)
 {
@@ -2467,6 +2487,40 @@ static void ol_sreq_add_later_locked(struct ol_sreq *r, int kind, int native, in
     }
 }
 
+static int ol_sreq_select_status_locked(struct ol_sreq *r, int status, int64_t count)
+{
+    if (r->stop_code == 0) { return status; }
+    if (status != 0 && status != r->stop_code) {
+        ol_sreq_add_later_locked(r, status > 0 ? OL_S_CAUSE_OTHER : status, status > 0 ? status : 0, count);
+    }
+    return r->stop_code;
+}
+
+int ol_stream_request_decide(void *request, int status, int64_t count)
+{
+    struct ol_sreq *r = request;
+
+    if (r == NULL) {
+        return -EINVAL;
+    }
+    pthread_mutex_lock(&r->mu);
+    if (r->decided || r->claimed) {
+        pthread_mutex_unlock(&r->mu);
+        return -EBUSY;
+    }
+    if (r->op == OL_SOP_SHUTDOWN_READ) {
+        /* Submission failed: no syscall, but a stop may already have won. */
+        ol_sreq_store_result_locked(r, ol_sreq_select_status_locked(r, status, 0), 0);
+    } else {
+        r->status = status;
+        r->count = count;
+        r->value = count;
+        r->decided = 1;
+    }
+    pthread_mutex_unlock(&r->mu);
+    return 0;
+}
+
 /*
  * Seals the record: stop selection, exact amount and ordered later causes are
  * committed under the request lock before the record is posted. `value` is the
@@ -2482,12 +2536,7 @@ static void ol_sreq_finish_full(struct ol_sreq *r, int status, int64_t count, in
         pthread_mutex_unlock(&r->mu);
         return;
     }
-    if (r->stop_code != 0) {
-        if (status != 0 && status != r->stop_code) {
-            ol_sreq_add_later_locked(r, status > 0 ? OL_S_CAUSE_OTHER : status, status > 0 ? status : 0, count);
-        }
-        status = r->stop_code;
-    }
+    status = ol_sreq_select_status_locked(r, status, count);
     r->failure_reason = status > 0 ? reason : OL_STREAM_REASON_NONE;
     ol_sreq_store_result_locked(r, status, count);
     if (status == 0) {
@@ -2571,6 +2620,10 @@ static int ol_stream_read_once(struct ol_sreq *r)
     pthread_mutex_unlock(&s->mu);
     if (fd < 0) {
         ol_sreq_finish(r, EBADF, 0);
+        return 1;
+    }
+    if (s->read_end == OL_SREAD_SHUTDOWN) {
+        ol_sreq_finish(r, OL_SSTOP_CLOSED, 0);
         return 1;
     }
     if (s->read_end == OL_SREAD_EOF || s->read_end == OL_SREAD_RESET_DRAINED) {
@@ -2755,6 +2808,51 @@ static int ol_stream_release_fd(struct ol_stream *s)
     pthread_mutex_unlock(&g_stream_test_records_mu);
 #endif
     return status;
+}
+
+static void ol_stream_shutdown_read(struct ol_sreq *r)
+{
+    struct ol_stream *s = r->stream;
+#ifdef OL_TEST_PROBES
+    ol_test_stream_read_barrier_pause(OL_TEST_READ_SHUTDOWN_BEFORE_CLAIM, 0);
+#endif
+    if (!ol_sreq_try_claim(r)) {
+        const int stop = ol_sreq_take_stop(r);
+        ol_sreq_finish(r, stop != 0 ? stop : EBUSY, 0);
+        return;
+    }
+    /* This poll worker also owns close and read_end. Never hold the endpoint
+     * lock across a barrier: independent writes must still be able to bind. */
+    pthread_mutex_lock(&s->mu);
+    const int fd = s->fd;
+    pthread_mutex_unlock(&s->mu);
+    if (fd < 0 || s->read_end == OL_SREAD_SHUTDOWN) {
+        ol_sreq_finish(r, fd < 0 ? EBADF : 0, 0);
+        return;
+    }
+    int status = 0;
+#ifdef OL_TEST_PROBES
+    ol_test_stream_read_barrier_pause(OL_TEST_READ_SHUTDOWN_AFTER_CLAIM, 0);
+    pthread_mutex_lock(&g_stream_shutdown_probe_mu);
+    if (g_stream_shutdown_read_fail_fd == fd) {
+        status = g_stream_shutdown_read_error;
+        g_stream_shutdown_read_fail_fd = -1;
+    } else {
+        g_stream_shutdown_read_calls++;
+    }
+    pthread_mutex_unlock(&g_stream_shutdown_probe_mu);
+    if (status == 0)
+#endif
+    {
+        status = shutdown(fd, SHUT_RD) == 0 ? 0 : errno;
+    }
+    /* Only the worker writes this field; finish publishes it with decided. */
+    r->read_shutdown_result = status;
+    if (status == 0) { s->read_end = OL_SREAD_SHUTDOWN; }
+#ifdef OL_TEST_PROBES
+    ol_test_stream_read_barrier_pause(OL_TEST_READ_SHUTDOWN_AFTER_SYSCALL, 0);
+#endif
+    ol_sreq_finish(r, status, 0);
 }
 
 static void ol_stream_shutdown_write(struct ol_sreq *r)
@@ -3205,7 +3303,7 @@ static void ol_sengine_control(struct ol_stream_engine *e)
     for (;;) {
         pthread_mutex_lock(&e->mu);
         for (r = e->q_head; r != NULL; r = r->q_next) {
-            if (r->op == OL_SOP_SHUTDOWN_WRITE || r->op == OL_SOP_CLOSE || r->op == OL_SOP_TCP_OPTIONS) {
+            if (!ol_sreq_uses_poll(r)) {
                 break;
             }
         }
@@ -3215,6 +3313,8 @@ static void ol_sengine_control(struct ol_stream_engine *e)
         }
         if (r->op == OL_SOP_SHUTDOWN_WRITE) {
             ol_stream_shutdown_write(r);
+        } else if (r->op == OL_SOP_SHUTDOWN_READ) {
+            ol_stream_shutdown_read(r);
         } else if (r->op == OL_SOP_TCP_OPTIONS) {
             ol_sopt_tcp_run(r);
         } else {
@@ -4044,172 +4144,6 @@ int ol_test_stream_wait_queue(void *engine, int queued, int broken, int timeout_
     pthread_mutex_unlock(&e->mu);
     return rc == ETIMEDOUT || rc == 0 ? ready : -rc;
 }
-
-int ol_test_tcp_connect(int port)
-{
-    struct sockaddr_in address;
-    int fd;
-
-    fd = socket(AF_INET, SOCK_STREAM, 0);
-    if (fd < 0) {
-        return -1;
-    }
-    memset(&address, 0, sizeof(address));
-    address.sin_family = AF_INET;
-    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    address.sin_port = htons((uint16_t)port);
-    if (connect(fd, (struct sockaddr *)&address, sizeof(address)) != 0) {
-        close(fd);
-        return -1;
-    }
-    (void)fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
-    return fd;
-}
-int ol_test_tcp_pair(int fds[2], int send_buffer)
-{
-    int listener = -1;
-    int client = -1;
-    int peer = -1;
-    int port;
-    int flags;
-    int rc = -EIO;
-
-    if (fds == NULL || send_buffer <= 0) {
-        return -EINVAL;
-    }
-    listener = ol_test_tcp_listen(&port);
-    if (listener < 0) {
-        rc = errno == 0 ? -EIO : -errno;
-        goto fail;
-    }
-    client = ol_test_tcp_connect(port);
-    if (client < 0) {
-        rc = errno == 0 ? -EIO : -errno;
-        goto fail;
-    }
-    peer = ol_test_tcp_accept(listener);
-    if (peer < 0) {
-        rc = errno == 0 ? -EIO : -errno;
-        goto fail;
-    }
-    if (setsockopt(client, SOL_SOCKET, SO_SNDBUF, &send_buffer, sizeof(send_buffer)) != 0) {
-        rc = -errno;
-        goto fail;
-    }
-    flags = fcntl(peer, F_GETFL, 0);
-    if (flags < 0 || fcntl(peer, F_SETFL, flags & ~O_NONBLOCK) != 0) {
-        rc = -errno;
-        goto fail;
-    }
-    close(listener);
-    fds[0] = client;
-    fds[1] = peer;
-    return 0;
-
-fail:
-    if (listener >= 0) {
-        close(listener);
-    }
-    if (client >= 0) {
-        close(client);
-    }
-    if (peer >= 0) {
-        close(peer);
-    }
-    return rc;
-}
-
-int64_t ol_test_tcp_fill_send_buffer(int fd)
-{
-    uint8_t bytes[16384];
-    int64_t total = 0;
-    const int64_t limit = INT64_C(64) * 1024 * 1024;
-
-    if (fd < 0) {
-        return -EINVAL;
-    }
-    memset(bytes, 0x61, sizeof(bytes));
-    while (total < limit) {
-        ssize_t n = send(fd, bytes, sizeof(bytes), MSG_NOSIGNAL);
-        if (n > 0) {
-            total += (int64_t)n;
-        } else if (n == 0) {
-            return -EIO;
-        } else if (errno == EINTR) {
-            continue;
-        } else if (errno == EAGAIN || errno == EWOULDBLOCK) {
-            return total;
-        } else {
-            return -errno;
-        }
-    }
-    return -ENOBUFS;
-}
-
-int ol_test_tcp_wait_reset(int fd, int timeout_ms)
-{
-    /* POLLERR observes the reset without clearing SO_ERROR before send. */
-    struct pollfd descriptor = {.fd = fd, .events = 0};
-    const int ready = poll(&descriptor, 1, timeout_ms);
-    return ready < 0 ? -errno : (ready == 1 && (descriptor.revents & POLLERR) != 0);
-}
-
-int ol_test_tcp_abort_peer(int fd)
-{
-    struct linger reset = {1, 0};
-
-    if (fd < 0) {
-        return -EINVAL;
-    }
-    if (setsockopt(fd, SOL_SOCKET, SO_LINGER, &reset, sizeof(reset)) != 0) {
-        return -errno;
-    }
-    return close(fd) == 0 ? 0 : -errno;
-}
-
-int ol_test_tcp_read_exact(int fd, unsigned char *buffer, int64_t count)
-{
-    int64_t offset = 0;
-
-    if (fd < 0 || count < 0 || (count > 0 && buffer == NULL)) {
-        return -EINVAL;
-    }
-    if ((uint64_t)count > (uint64_t)SIZE_MAX) {
-        return -EOVERFLOW;
-    }
-    while (offset < count) {
-        ssize_t n = read(fd, buffer + (size_t)offset, (size_t)(count - offset));
-        if (n > 0) {
-            offset += (int64_t)n;
-        } else if (n == 0) {
-            return -EPIPE;
-        } else if (errno != EINTR) {
-            return -errno;
-        }
-    }
-    return 0;
-}
-
-int ol_test_tcp_expect_eof(int fd)
-{
-    unsigned char byte;
-    ssize_t n;
-
-    if (fd < 0) {
-        return -EINVAL;
-    }
-    do {
-        n = read(fd, &byte, sizeof(byte));
-    } while (n < 0 && errno == EINTR);
-    if (n == 0) {
-        return 1;
-    }
-    if (n > 0) {
-        return 0;
-    }
-    return -errno;
-}
-
 
 int ol_test_stream_fd_kind(int fd)
 {

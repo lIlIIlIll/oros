@@ -67,6 +67,7 @@ class StreamOp {
     static let ShutdownWrite: Int32 = 3
     static let Close: Int32 = 4
     static let TcpOptions: Int32 = 5
+    static let ShutdownRead: Int32 = 6
     /* A record the lane never decided; only a fault can expose it. */
     static let NotDecided: Int32 = -4
 }
@@ -96,6 +97,11 @@ class StreamJob {
     let opcode: Int32
     let size: Int64
     let destination: Option<Array<Byte>>
+    var readOutcome: ?TcpReadShutdownOutcome = None
+
+    prop traced: Bool {
+        get() { opcode == StreamOp.Read || opcode == StreamOp.Write || opcode == StreamOp.ShutdownRead }
+    }
 
     init(host: ProviderHost, admission: Admission, request: CPointer<Unit>, key: Int64, opcode: Int32,
         size: Int64, destination: Option<Array<Byte>>, probe: Option<Instrumentation>) {
@@ -111,22 +117,26 @@ class StreamJob {
 
     /* Seal the host's stop route before freeing the delegated authority. */
     func publish(completion: Completion): Unit {
-        host.publish(admission, completion, true)
+        if (opcode == StreamOp.ShutdownRead) {
+            (host as ProviderTcpReadShutdown).getOrThrow().publishReadShutdown(admission, completion, readOutcome.getOrThrow())
+        } else {
+            host.publish(admission, completion, true)
+        }
         if (let Some(p) <- probe) {
-            if (opcode == StreamOp.Read || opcode == StreamOp.Write) {
+            if (traced) {
                 p.recordStreamEvent(key, "sealed", completion.transferred, 0)
                 p.pause(ProbePoint.AfterPublish)
             }
         }
         unsafe { ol_stream_request_free(request) }
         if (let Some(p) <- probe) {
-            if (opcode == StreamOp.Read || opcode == StreamOp.Write) {
+            if (traced) {
                 p.recordStreamEvent(key, "authority-enter", completion.transferred, 0)
             }
         }
         host.authorityRetired(admission)
         if (let Some(p) <- probe) {
-            if (opcode == StreamOp.Read || opcode == StreamOp.Write) {
+            if (traced) {
                 p.recordStreamEvent(key, "authority-return", completion.transferred, 0)
                 p.recordStreamEvent(key, "public-complete", completion.transferred, 0)
             }
@@ -292,7 +302,7 @@ public class LinuxStreamEngine {
     }
 
     /** Transfer an exclusively owned, already connected Internet TCP socket and expose
-     * the typed option facet. Same ownership and flag contract as `adopt`; the profile is
+     * options and read shutdown. Same ownership and flag contract as `adopt`; the profile is
      * verified natively from the socket identity (IPv4/IPv6 stream, protocol TCP), never
      * from a consumed SO_ERROR. Options are refused on an ordinary `adopt`. */
     public func adoptTcp(fd: Int32, capabilities: CapabilitySet): StreamViews {
@@ -396,9 +406,14 @@ public class LinuxStreamEngine {
             } else { None }
         }
         if (let Some(found) <- job) {
-            let settled = if (found.opcode == StreamOp.TcpOptions) { tcpCompletion(record) }
-                else { completionFor(record, found.size) }
+            let settled = if (found.opcode == StreamOp.TcpOptions || found.opcode == StreamOp.ShutdownRead) {
+                tcpCompletion(record)
+            } else { completionFor(record, found.size) }
             if (let Some(result) <- settled) {
+                if (found.opcode == StreamOp.ShutdownRead && !captureReadShutdown(found, result)) {
+                    faultRecord(key)
+                    return
+                }
                 synchronized(gate) { pending.remove(key) }
                 consume(found, record, result)
             } else {
@@ -604,7 +619,7 @@ public class LinuxStreamEngine {
 
     private func consume(job: StreamJob, record: CPointer<Unit>, completion: Completion): Unit {
         let count = completion.transferred
-        if (job.opcode == StreamOp.Read || job.opcode == StreamOp.Write) {
+        if (job.traced) {
             if (let Some(p) <- probe) { p.recordStreamEvent(job.key, "record", count, 0) }
         }
         if (let Some(destination) <- job.destination) {
@@ -621,7 +636,7 @@ public class LinuxStreamEngine {
             if (let Some(p) <- probe) { p.recordStreamEvent(job.key, "read-copy", count, copied) }
         }
         unsafe { ol_stream_ack(native, record) }
-        if (job.opcode == StreamOp.Read || job.opcode == StreamOp.Write) {
+        if (job.traced) {
             if (let Some(p) <- probe) { p.recordStreamEvent(job.key, "ack", count, 0) }
         }
         job.publish(completion)
@@ -706,36 +721,47 @@ public class LinuxStreamEngine {
                 } finally { releaseArrayRawData(tagPin) }
             }
         }
+        submitTcpRequest(host, admitted.admission, request, StreamOp.TcpOptions)
+    }
+
+    func submitTcpRequest(host: ProviderHost, admission: Admission, request: CPointer<Unit>, opcode: Int32): Unit {
+        let key = admission.sequence
         if (unsafe { request.isNull() }) {
             if (ObserveLinuxExit) { recordStreamAllocationFailure(allocationFailure) }
-            let result = host.decideBeforeDelegation(admitted.admission, Completion(0, raised: Some(allocationFailure)))
-            host.publish(admitted.admission, result, true)
+            rejectTcpRequest(host, admission, opcode, Completion(0, raised: Some(allocationFailure)))
             return
         }
         let job = try {
-            let prepared = StreamJob(host, admitted.admission, request, key, StreamOp.TcpOptions, 0,
-                Option<Array<Byte>>.None, probe)
+            let prepared = StreamJob(host, admission, request, key, opcode, 0, None, probe)
             if (ObserveLinuxExit) { checkStreamAuthorityPreparation() }
             synchronized(gate) { pending[key] = prepared }
-            host.delegate(admitted.admission, StreamAuthority(request))
+            host.delegate(admission, StreamAuthority(request))
             prepared
         } catch (failure: Exception) {
             discardPreparation(request, key)
-            let result = host.decideBeforeDelegation(admitted.admission, Completion(0, raised: Some(failure)))
-            host.publish(admitted.admission, result, true)
+            rejectTcpRequest(host, admission, opcode, Completion(0, raised: Some(failure)))
             return
         } catch (failure: Error) {
             discardPreparation(request, key)
-            let result = host.decideBeforeDelegation(admitted.admission, Completion(0, raisedError: Some(failure)))
-            host.publish(admitted.admission, result, true)
+            rejectTcpRequest(host, admission, opcode, Completion(0, raisedError: Some(failure)))
             return
         }
-        let submitted = unsafe { ol_stream_submit(native, request) }
+        let submitted = if (job.traced && let Some(p) <- probe) {
+            p.submitStream(key, 0, native, request)
+        } else { unsafe { ol_stream_submit(native, request) } }
         if (submitted != 0) {
-            synchronized(gate) { pending.remove(key) }
             let refusal = nmStatus(submitted)
             if (unsafe { ol_stream_request_decide(request, refusal, 0) } != 0) {
                 throw IllegalStateException("Delegated stream request was already decided")
+            }
+            synchronized(gate) { pending.remove(key) }
+            if (opcode == StreamOp.ShutdownRead) {
+                job.readOutcome = Some(TcpReadShutdownOutcome.NotExecuted)
+                let winner = unsafe { ol_stream_request_status(request) }
+                if (winner != refusal) {
+                    job.publish(Completion.forIOFailure(winner, 0, later1: Some((refusal, 0i32, 0i64))))
+                    return
+                }
             }
             job.publish(Completion(refusal))
         }
@@ -940,57 +966,5 @@ open class LinuxStreamAdapter <: AttachedProvider {
             if (let Some(receipt) <- (host as ProviderStreamRetirement)) { receipt.confirmStreamEndpointReleased() }
             if (let Some(witness) <- release) { witness.confirm() }
         }
-    }
-}
-
-/*
- * The opted-in facet for one connected TCP binding. It adds no second data
- * path: each call is one control admission routed through the same native
- * worker, the same authority and the same retirement as data, and only the
- * private control request layout differs.
- */
-class LinuxTcpStreamAdapter <: LinuxStreamAdapter & AttachedTcpStreamOptions {
-    private let tcpStream: CPointer<Unit>
-    private let tcpHost: ProviderHost
-
-    init(engine: LinuxStreamEngine, stream: CPointer<Unit>, host: ProviderHost, release: Option<StreamRelease>) {
-        super(engine, stream, host, release)
-        this.tcpStream = stream
-        this.tcpHost = host
-    }
-
-    public func invokeTcpOptionQuery(admitted: AdmittedRequest, option: ProviderTcpOption): Unit {
-        enter()
-        try {
-            let tag = match (option) {
-                case NoDelay => StreamTcpTag.NoDelay
-                case KeepAlive => StreamTcpTag.KeepAlive
-                case ReceiveBuffer => StreamTcpTag.ReceiveBuffer
-                case SendBuffer => StreamTcpTag.SendBuffer
-            }
-            engine.submitTcpOptions(tcpHost, admitted, tcpStream, [tag], [], true)
-        } finally { leave() }
-    }
-
-    public func invokeTcpOptionBatch(admitted: AdmittedRequest, settings: Array<ProviderTcpSetting>): Unit {
-        enter()
-        try {
-            /* Encode before returning: the host owns the array only for this call. */
-            let tags = Array<Int32>(settings.size, repeat: 0)
-            let values = Array<Int64>(settings.size, repeat: 0)
-            var index: Int64 = 0
-            for (setting in settings) {
-                let (tag, value) = match (setting) {
-                    case NoDelay(on) => (StreamTcpTag.NoDelay, if (on) { 1 } else { 0 })
-                    case KeepAlive(on) => (StreamTcpTag.KeepAlive, if (on) { 1 } else { 0 })
-                    case ReceiveBuffer(bytes) => (StreamTcpTag.ReceiveBuffer, Int64(bytes))
-                    case SendBuffer(bytes) => (StreamTcpTag.SendBuffer, Int64(bytes))
-                }
-                tags[index] = tag
-                values[index] = value
-                index++
-            }
-            engine.submitTcpOptions(tcpHost, admitted, tcpStream, tags, values, false)
-        } finally { leave() }
     }
 }

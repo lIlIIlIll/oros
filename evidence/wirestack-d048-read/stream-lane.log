@@ -1,0 +1,170 @@
+[olstream] engine poll started wake-read=5 wake-write=6
+[olstream] endpoint prepared fd=3
+[olstream] request prepared key=100 op=1 handle=240 payload=2
+[olstream] submit key=100 op=1
+[olstream] read attempt key=100 number=1
+[olstream] read fd=3 key=100 bytes=2
+[olstream] ack key=100 op=1
+[olstream] request prepared key=101 op=1 handle=240 payload=2
+[olstream] submit key=101 op=1
+[olstream] read attempt key=101 number=1
+[olstream] read fd=3 key=101 bytes=2
+[olstream] ack key=101 op=1
+[olstream] endpoint prepared fd=8
+[olstream] stop offer key=199 status=-2 won=1
+[olstream] unsubmitted request destroyed key=199 op=6
+[olstream] submit key=200 op=6
+[olstream] stop offer key=200 status=-1 won=1
+[olstream] ack key=200 op=6
+[olstream] submit key=201 op=6
+[olstream] stop offer key=201 status=-1 won=1
+[olstream] ack key=201 op=6
+[olstream] submit key=202 op=6
+[olstream] stop offer key=202 status=-1 won=1
+[olstream] ack key=202 op=6
+[olstream] request prepared key=203 op=1 handle=240 payload=1
+[olstream] submit key=203 op=1
+[olstream] ack key=203 op=1
+[olstream] endpoint detach caller-fd=8 status=0
+[olstream] request prepared key=1 op=1 handle=240 payload=2
+[olstream] submit key=1 op=1
+[olstream] read attempt key=1 number=1
+[olstream] read would block fd=3 key=1
+[olstream] read attempt key=1 number=2
+[olstream] read fd=3 key=1 bytes=2
+[olstream] ack key=1 op=1
+[olstream] request prepared key=2 op=1 handle=240 payload=2
+[olstream] submit key=2 op=1
+[olstream] read attempt key=2 number=1
+[olstream] ack key=2 op=1
+[olstream] endpoint prepared fd=4
+[olstream] request prepared key=3 op=2 handle=240 payload=3
+[olstream] submit key=3 op=2
+[olstream] write attempt key=3 number=1
+[olstream] write fd=4 key=3 bytes=3
+[olstream] ack key=3 op=2
+[olstream] request prepared key=4 op=1 handle=240 payload=4
+[olstream] stop offer key=4 status=-1 won=1
+[olstream] submit key=4 op=1
+[olstream] read denied key=4 attempts=0 stop=-1
+[olstream] ack key=4 op=1
+[olstream] submit key=5 op=3
+[olstream] ack key=5 op=3
+[olstream] request prepared key=6 op=1 handle=240 payload=2
+[olstream] submit key=6 op=1
+[olstream] read attempt key=6 number=1
+[olstream] read fd=4 key=6 bytes=2
+ok   no-prefetch initial probe snapshot
+ok   no request starts without a read registration or syscall
+ok   peer sent first prefix before a read request
+ok   no-prefetch first-send snapshot
+ok   first no-request idle round completed
+ok   no-prefetch first-idle snapshot
+ok   first prefix waits without a read registration or syscall
+ok   first bounded read request allocated
+ok   first bounded read borrows its two-byte destination
+ok   first bounded read submitted
+ok   first bounded read reports two bytes status=0 count=2
+ok   first generation consumes only the first prefix
+ok   no-prefetch first-read snapshot
+ok   first generation performs one two-byte read syscall
+ok   first generation registers only its two-byte read request
+ok   no-prefetch first-retirement snapshot
+ok   idle round follows first read retirement
+ok   no-prefetch inter-request snapshot
+ok   first read retirement starts a syscall-free interval
+ok   peer sent second prefix without a read request
+ok   no-prefetch second-send snapshot
+ok   second no-request idle round completed
+ok   no-prefetch second-idle snapshot
+ok   second prefix waits without a read registration or syscall
+ok   second bounded read request allocated
+ok   second bounded read borrows its two-byte destination
+ok   second bounded read submitted
+ok   second bounded read reports two bytes status=0 count=2
+ok   second generation consumes only the second prefix
+ok   no-prefetch second-read snapshot
+ok   second generation performs one two-byte read syscall
+ok   second generation registers only its two-byte read request
+[stream] no-prefetch idle-rounds=1,1 no-request-polls=0 no-request-reads=0 read-1=100:2:2 poll-1=100:2:1 read-2=101:2:2 poll-2=101:2:1
+ok   submission refusal preserves earlier timeout without executing shutdown
+ok   undecided receive shutdown has no execution fact
+ok   arm shutdown race
+ok   submit receive shutdown
+ok   poll thread reached shutdown race
+ok   stop accepted before decision
+ok   resume shutdown race
+ok   shutdown record queued
+ok   zero-progress cancellation preserves the independent shutdown outcome
+ok   only the final retry called SHUT_RD
+ok   undecided receive shutdown has no execution fact
+ok   inject one interrupted shutdown
+ok   arm shutdown race
+ok   submit receive shutdown
+ok   poll thread reached shutdown race
+ok   stop accepted before decision
+ok   resume shutdown race
+ok   shutdown record queued
+ok   zero-progress cancellation preserves the independent shutdown outcome
+ok   interrupted shutdown retained as secondary cause
+ok   only the final retry called SHUT_RD
+ok   undecided receive shutdown has no execution fact
+ok   arm shutdown race
+ok   submit receive shutdown
+ok   poll thread reached shutdown race
+ok   stop accepted before decision
+ok   resume shutdown race
+ok   shutdown record queued
+ok   zero-progress cancellation preserves the independent shutdown outcome
+ok   only the final retry called SHUT_RD
+ok   submit read after stopped successful shutdown
+ok   receive shutdown is not natural EOF status=-3 count=0
+ok   release receive shutdown endpoint after retirement
+ok   ordinary stream cannot request TCP receive shutdown
+ok   read request allocated
+ok   read submitted
+ok   empty socket does not decide a read
+ok   empty socket request still pending
+ok   peer wrote two bytes
+ok   read prefix of two bytes status=0 count=2
+ok   eof read request allocated
+ok   eof read submitted
+ok   real EOF is a successful zero read status=0 count=0
+ok   second endpoint adopted
+ok   write request allocated
+ok   write submitted
+ok   write reports the accepted count status=0 count=3
+ok   peer received exactly the written bytes
+ok   stoppable read allocated
+ok   stop latched before submission
+ok   stopped read submitted
+ok   stop before the permit decides Cancelled(0) status=-1 count=0
+ok   half-close request allocated
+ok   half-close submitted
+ok   half-close succeeds status=0 count=0
+ok   peer sees EOF after the half-close
+ok   read after half-close allocated
+ok   peer wrote into the still-open read direction
+ok   read after half-close submitted
+ok   read direction survived t[olstream] ack key=6 op=1
+[olstream] request prepared key=60 op=2 handle=240 payload=1
+[olstream] unsubmitted request destroyed key=60 op=2
+[olstream] submit key=7 op=4
+[olstream] endpoint close fd=4 status=0
+[olstream] ack key=7 op=4
+[olstream] engine joined
+[olstream] exit confirmation acknowledged
+[olstream] exit control retired
+[olstream] wake retired read=5 open=0 write=6 open=0
+[olstream] engine destroyed
+he half-close status=0 count=2
+ok   a request was allocated for the decide path
+ok   the authority decided an unsubmitted request
+ok   the decided status is readable
+ok   a second decision is rejected
+ok   close request allocated
+ok   close submitted
+ok   close succeeds status=0 count=0
+ok   close released the adopted descriptor
+ok   engine freed after the queue drained
+PROBE PASS

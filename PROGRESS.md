@@ -1,5 +1,13 @@
 # Oros 进度与恢复点
 
+**D-048：Linux Internet TCP 读半关闭已实现并通过本轮交付。** [应用入口](docs/oros/api.md)与[原始结果协议](docs/oros/provider.md)区分公开停止和实际执行。读占用返回 `Busy(0)`，两向结束仍需显式关闭。[62 条变动](evidence/wirestack-d048-read/changes.tsv)新增六项独立替代、56 项保留原判。[余额](evidence/wirestack-d048-read/assertion-balance.tsv)：99 原文、548 定向、87 替代、197 候选、153 未映射。替代不计等价，350 项仍待处理。
+
+- [验证范围与失败记录](evidence/wirestack-d048-read/scope.md)：Daily 2,146 核心、200 场景、97 行矩阵通过，十轮真实 TCP 及独立 UDP 命名空间通过。修复独立 HTTP/2 对端等待 PING ACK 时漏接下一请求，保留错误帧、流号、路径及信用断言。修订后完整协议和[双轮 146 制品及重定位消费](evidence/wirestack-d048-read/delivery.sha256)通过。下一步核对 W2 的地址值与系统解析器、W4 的旧入口和池语义；非 Linux、正式性能与混合长稳未签收。
+
+**D-011：TCP 实网、TLS 握手与连接池补证，先于 D-048。** [90 条变动](evidence/wirestack-d011-wire/changes.tsv)新增 10 定向、10 独立替代，其余 70 原判重绑。[余额](evidence/wirestack-d011-wire/assertion-balance.tsv)：99 原文、548 定向、81 替代、202 候选、154 未映射；356 项待处理，替代不计等价。
+
+- [合并 TC-09g/h 后的验证](evidence/wirestack-d011-wire/scope.md)：首轮 `process-observers` 在 `reapFaultBeforeExit` 关闭 stdin 时 `Cancelled(0)`，保留失败，不推断根因。相同输入串行 Daily 2,143 核心、199 场景、97 行矩阵通过。独立协议、[双轮 146 制品与重定位消费](evidence/wirestack-d011-wire/delivery.sha256)通过。HTTP/2 保留一体开流和显式监听预留，旧三项仍为候选。后续按 D-048 单独验证 TCP 读半关闭。
+
 **D-044 / TC-09g、TC-09h：完整 Daily 与双轮打包通过。** 指定 Linux x86_64 GNU Daily `1.3.0-alpha.20261126001016`；`release_runner.py` 对冻结工作树返回 `PASS delivery`。494 项共同输入、137 项 Daily 专属、374 项打包专属；结束时与工作树三组清单一致。2,143 项核心测试无跳过，199 个场景、97 行矩阵全部通过，独立重算一致。`FS-PUBLISH` 两种模式各 14 次重试、2 次保留替换物、7 条错误链，另有 6 次回调撤销、4 次附错。
 
 - 两轮各 865 项打包输入、146 项制品和锁文件逐字节相同。两轮正常文件消费者均链接 `ol_file_stage_begin_v2`，未发现旧入口和新增资格探针；`atomic-file`、`supervised-tool` 均通过。`release-anchor.json` SHA-256 `b745e986afc6f20c8b004035c48547d68adc115b0167e17bda8193088dc0efd9`，`artifacts.sha256` 摘要 `5fb065a210d50e0e435c8b98b6a0b5479de7a4463bf92495ee0530b6f61adee9`。下列定向复核的完整三门待办已完成；后续交付复核以该锚点为准，不外推其他平台或独立协议门。

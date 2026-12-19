@@ -57,6 +57,11 @@ public struct TcpConnection {
     public prop socketOptions: Option<TcpStreamOptions> {
         get() { tcpStreamOptions(views) }
     }
+
+    /** Borrow the binding's optional receive shutdown; this connection still owns both views. */
+    public prop readShutdown: Option<TcpReadShutdown> {
+        get() { tcpReadShutdown(views) }
+    }
 }
 
 public interface TcpDialer <: ClockedIO {

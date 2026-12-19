@@ -225,6 +225,10 @@
 
 开流与初始首部提交仍由连接统一仲裁，不引入先认领后执行的第二个调用入口。上游读取器另需一个连接级监听器，而 Oros 连接直接通知所属流；显式预留不代表默认加一。上游两流已认领时的提交、取消顺序和默认监听容量仍为候选。
 
+## D-048：TCP 读半关闭
+
+[独立消费](../../consumer/src/net_read_shutdown.cj)通过真实 TCP 验证接管、方向竞争、停止后的内核事实、退役及描述符复用。上游六项按[替代行为](../../evidence/wirestack-d048-read/changes.tsv)独立裁决，不计等价；其余网络项随消费分派重放，保留原判。见[工作包余额](../../evidence/wirestack-d048-read/assertion-balance.tsv)。
+
 ## 基础预算回归映射
 
 | 上游断言入口（`src/internal/transport/`） | Oros 实现／断言或尚缺证据 |

@@ -13,7 +13,7 @@ from h2.connection import H2Connection
 from h2.events import ConnectionTerminated, RequestReceived, StreamEnded, StreamReset
 from h2.settings import SettingCodes, Settings
 
-from h2_inbound_budget_interop import expect_data_refused
+from h2_inbound_budget_interop import expect_refusal_and_next_request
 from h2_retry_interop import Peer
 from https_proxy_interop import accept_connect, accept_many
 from tls_native_interop import HOST, LOOP, material
@@ -122,8 +122,7 @@ def budget_origin(raw, tls, authority, held):
             peer.respond(3, b'r')
         else:
             assert peer.until_end({1: '/denied'}, check_head=check_origin) == (1, b'y')
-            expect_data_refused(peer, 1, 7)
-            assert peer.until_end({3: '/recovered'}, check_head=check_origin) == (3, b'')
+            expect_refusal_and_next_request(peer, 1, 7, '/recovered', check_head=check_origin)
             peer.wire.send_headers(3, [(':status', '200'), ('content-length', '1')])
             peer.wire.send_data(3, b'z', pad_length=1, end_stream=True)
             peer.flush()

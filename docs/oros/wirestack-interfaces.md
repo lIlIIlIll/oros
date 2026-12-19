@@ -31,6 +31,8 @@ HTTP 解析器、帧和连接状态默认与所属包同包组织。不跨兄弟
 
 **TCP 存续期选项（W2 设计）。** `TcpConnection` 从现有视图计算可选的 TCP 选项能力；未显式装配的通用双工不提供它。`oros.net` 拥有应用选项、单位和输入校验；`oros.io` 只承载封闭的 provider 选项协议，不反向依赖 `net`。连接上的一批配置使用一个短生命周期接纳、原停止源和时钟，先快照和校验全部输入，随后每个 syscall 与停止竞争。侦听器查询在获取端点上另行 pin，与 accept 双向互斥；IPv4 查询 `Ipv6Only` 在系统调用前拒绝。原绑定的控制能力没有单独终结入口，也不能绕过数据、半关闭及终结仲裁。
 
+**TCP 读半关闭（D-048）。** `TcpConnection.readShutdown` 与 `tcpReadShutdown(views)` 借用同一宿主读槽，未装配时为 `None`。与旧 `TcpStream` 不同：不唤醒在途读，已结束的底层空读也报 `Closed(0)`，不生成旧错误坐标，双向结束后仍由资源所有者显式关闭。[使用限制](api.md)与[执行事实](provider.md)分别约束调用方和 provider。
+
 ### Unix 获取与数据报（W2 设计，不是支持声明）
 
 `oros.net.UnixEndpoint` 保持 pathname、abstract、unnamed 可区分；Linux native 记录只携带带标签、精确长度的地址字节，不导出 `sockaddr`。abstract 保留内含和尾随 NUL；unnamed 是可观察结果，不是拨号或监听目标。pathname 不做词法规范化，关闭不 unlink；即使 bind 已生效但停止先于交付，节点也归路径所有者处置。

@@ -1,0 +1,156 @@
+mutation	result	diagnostic
+169-status	rejected	changed Wirestack mapping
+170-status	rejected	changed Wirestack mapping
+171-status	rejected	changed Wirestack mapping
+172-status	rejected	changed Wirestack mapping
+174-status	rejected	changed Wirestack mapping
+629-status	rejected	changed Wirestack mapping
+637-status	rejected	changed Wirestack mapping
+822-status	rejected	changed Wirestack mapping
+823-status	rejected	changed Wirestack mapping
+824-status	rejected	changed Wirestack mapping
+829-status	rejected	changed Wirestack mapping
+830-status	rejected	changed Wirestack mapping
+831-status	rejected	changed Wirestack mapping
+832-status	rejected	changed Wirestack mapping
+833-status	rejected	changed Wirestack mapping
+834-status	rejected	changed Wirestack mapping
+856-status	rejected	changed Wirestack mapping
+866-status	rejected	changed Wirestack mapping
+867-status	rejected	changed Wirestack mapping
+868-status	rejected	changed Wirestack mapping
+869-status	rejected	changed Wirestack mapping
+870-status	rejected	changed Wirestack mapping
+871-status	rejected	changed Wirestack mapping
+872-status	rejected	changed Wirestack mapping
+873-status	rejected	changed Wirestack mapping
+874-status	rejected	changed Wirestack mapping
+875-status	rejected	changed Wirestack mapping
+876-status	rejected	changed Wirestack mapping
+877-status	rejected	changed Wirestack mapping
+878-status	rejected	changed Wirestack mapping
+879-status	rejected	changed Wirestack mapping
+880-status	rejected	changed Wirestack mapping
+881-status	rejected	changed Wirestack mapping
+883-status	rejected	changed Wirestack mapping
+884-status	rejected	changed Wirestack mapping
+937-status	rejected	changed Wirestack mapping
+938-status	rejected	changed Wirestack mapping
+939-status	rejected	changed Wirestack mapping
+956-status	rejected	changed Wirestack mapping
+957-status	rejected	changed Wirestack mapping
+958-status	rejected	changed Wirestack mapping
+959-status	rejected	changed Wirestack mapping
+960-status	rejected	changed Wirestack mapping
+964-status	rejected	changed Wirestack mapping
+965-status	rejected	changed Wirestack mapping
+966-status	rejected	changed Wirestack mapping
+976-status	rejected	changed Wirestack mapping
+977-status	rejected	changed Wirestack mapping
+978-status	rejected	changed Wirestack mapping
+980-status	rejected	changed Wirestack mapping
+981-status	rejected	changed Wirestack mapping
+982-status	rejected	changed Wirestack mapping
+983-status	rejected	changed Wirestack mapping
+987-status	rejected	changed Wirestack mapping
+994-status	rejected	changed Wirestack mapping
+995-status	rejected	changed Wirestack mapping
+996-status	rejected	changed Wirestack mapping
+997-status	rejected	changed Wirestack mapping
+1002-status	rejected	changed Wirestack mapping
+1003-status	rejected	changed Wirestack mapping
+1052-status	rejected	changed Wirestack mapping
+1061-status	rejected	changed Wirestack mapping
+evidence/wirestack-d048-read/review.sha256	rejected	wirestack-d048-read: review.sha256 differs from the reviewed snapshot
+evidence/wirestack-d048-read/assertion-balance.tsv	rejected	wirestack-d048-read: changed review input assertion-balance.tsv
+evidence/wirestack-d048-read/attempts.sha256	rejected	wirestack-d048-read: changed review input attempts.sha256
+evidence/wirestack-d048-read/changes.tsv	rejected	wirestack-d048-read: changed review input changes.tsv
+evidence/wirestack-d048-read/daily-pass.sha256	rejected	wirestack-d048-read: changed review input daily-pass.sha256
+evidence/wirestack-d048-read/events.sha256	rejected	wirestack-d048-read: changed review input events.sha256
+evidence/wirestack-d048-read/frame-order.check	rejected	wirestack-d048-read: changed review input frame-order.check
+evidence/wirestack-d048-read/matrix-rejections.tsv	rejected	wirestack-d048-read: changed review input matrix-rejections.tsv
+evidence/wirestack-d048-read/matrix.tsv	rejected	wirestack-d048-read: changed review input matrix.tsv
+evidence/wirestack-d048-read/namespace-inputs.sha256	rejected	wirestack-d048-read: changed review input namespace-inputs.sha256
+evidence/wirestack-d048-read/net-loopback.log	rejected	wirestack-d048-read: changed review input net-loopback.log
+evidence/wirestack-d048-read/net-read-shutdown.log	rejected	wirestack-d048-read: changed review input net-read-shutdown.log
+evidence/wirestack-d048-read/net-sse-deadline.log	rejected	wirestack-d048-read: changed review input net-sse-deadline.log
+evidence/wirestack-d048-read/net-stream-parity.log	rejected	wirestack-d048-read: changed review input net-stream-parity.log
+evidence/wirestack-d048-read/peer-runs.sha256	rejected	wirestack-d048-read: changed review input peer-runs.sha256
+evidence/wirestack-d048-read/protocol-inputs.sha256	rejected	wirestack-d048-read: changed review input protocol-inputs.sha256
+evidence/wirestack-d048-read/protocol-results.sha256	rejected	wirestack-d048-read: changed review input protocol-results.sha256
+evidence/wirestack-d048-read/resolver-kernel.log	rejected	wirestack-d048-read: changed review input resolver-kernel.log
+evidence/wirestack-d048-read/resolver-late-candidates.log	rejected	wirestack-d048-read: changed review input resolver-late-candidates.log
+evidence/wirestack-d048-read/resolver-late-temporary.log	rejected	wirestack-d048-read: changed review input resolver-late-temporary.log
+evidence/wirestack-d048-read/resolver-result-status.log	rejected	wirestack-d048-read: changed review input resolver-result-status.log
+evidence/wirestack-d048-read/runs.sha256	rejected	wirestack-d048-read: changed review input runs.sha256
+evidence/wirestack-d048-read/scenarios.tsv	rejected	wirestack-d048-read: changed review input scenarios.tsv
+evidence/wirestack-d048-read/sources.sha256	rejected	wirestack-d048-read: changed review input sources.sha256
+evidence/wirestack-d048-read/stream-lane.log	rejected	wirestack-d048-read: changed review input stream-lane.log
+evidence/wirestack-d048-read/stream-wire-parity.log	rejected	wirestack-d048-read: changed review input stream-wire-parity.log
+evidence/wirestack-d048-read/stress.sha256	rejected	wirestack-d048-read: changed review input stress.sha256
+evidence/wirestack-d048-read/udp-groups.txt	rejected	wirestack-d048-read: changed review input udp-groups.txt
+evidence/wirestack-d048-read/witnesses.tsv	rejected	wirestack-d048-read: changed review input witnesses.tsv
+evidence/wirestack-d011-wire/changes.tsv	rejected	wirestack-d011-wire: changed review input changes.tsv
+evidence/wirestack-d011-wire/delivery.sha256	rejected	wirestack-d011-wire: delivery.sha256 differs from the reviewed snapshot
+evidence/wirestack-d011-wire/review.sha256	rejected	wirestack-d011-wire: review.sha256 differs from the reviewed snapshot
+consumer/h2_inbound_budget_interop.py	rejected	read shutdown: tested source differs for consumer/h2_inbound_budget_interop.py
+consumer/h2_tls_pool_interop.py	rejected	read shutdown: tested source differs for consumer/h2_tls_pool_interop.py
+consumer/native/stream_probe.c	rejected	read shutdown: tested source differs for consumer/native/stream_probe.c
+consumer/native/stream_tcp_fixture.c	rejected	read shutdown: tested source differs for consumer/native/stream_tcp_fixture.c
+consumer/src/main.cj	rejected	read shutdown: tested source differs for consumer/src/main.cj
+consumer/src/net_read_shutdown.cj	rejected	read shutdown: tested source differs for consumer/src/net_read_shutdown.cj
+consumer/src/net_scenarios.cj	rejected	read shutdown: tested source differs for consumer/src/net_scenarios.cj
+core/src/io/contracts.cj	rejected	read shutdown: tested source differs for core/src/io/contracts.cj
+core/src/io/engine.cj	rejected	read shutdown: tested source differs for core/src/io/engine.cj
+core/src/io/provider_admission.cj	rejected	read shutdown: tested source differs for core/src/io/provider_admission.cj
+core/src/io/provider_binding_host.cj	rejected	read shutdown: tested source differs for core/src/io/provider_binding_host.cj
+core/src/io/tcp_read_shutdown.cj	rejected	read shutdown: tested source differs for core/src/io/tcp_read_shutdown.cj
+core/src/io/tcp_read_shutdown_test.cj	rejected	read shutdown: tested source differs for core/src/io/tcp_read_shutdown_test.cj
+core/src/net/endpoint.cj	rejected	read shutdown: tested source differs for core/src/net/endpoint.cj
+core/src/net/tcp_read_shutdown.cj	rejected	read shutdown: tested source differs for core/src/net/tcp_read_shutdown.cj
+daily_scenarios.tsv	rejected	read shutdown: tested source differs for daily_scenarios.tsv
+linux/native/ol_stream.c	rejected	read shutdown: tested source differs for linux/native/ol_stream.c
+linux/native/ol_stream.h	rejected	read shutdown: tested source differs for linux/native/ol_stream.h
+linux/src/stream.cj	rejected	read shutdown: tested source differs for linux/src/stream.cj
+linux/src/stream_tcp.cj	rejected	read shutdown: tested source differs for linux/src/stream_tcp.cj
+matrix.py	rejected	read shutdown: tested source differs for matrix.py
+validate.sh	rejected	read shutdown: tested source differs for validate.sh
+assertion-balance.tsv:2:missing	rejected	work package balance differs from assertion map
+assertion-balance.tsv:2:repeat	rejected	work package balance differs from assertion map
+assertion-balance.tsv:2:changed	rejected	work package balance differs from assertion map
+assertion-balance.tsv:3:missing	rejected	work package balance differs from assertion map
+assertion-balance.tsv:3:repeat	rejected	work package balance differs from assertion map
+assertion-balance.tsv:3:changed	rejected	work package balance differs from assertion map
+assertion-balance.tsv:4:missing	rejected	work package balance differs from assertion map
+assertion-balance.tsv:4:repeat	rejected	work package balance differs from assertion map
+assertion-balance.tsv:4:changed	rejected	work package balance differs from assertion map
+assertion-balance.tsv:5:missing	rejected	work package balance differs from assertion map
+assertion-balance.tsv:5:repeat	rejected	work package balance differs from assertion map
+assertion-balance.tsv:5:changed	rejected	work package balance differs from assertion map
+assertion-balance.tsv:6:missing	rejected	work package balance differs from assertion map
+assertion-balance.tsv:6:repeat	rejected	work package balance differs from assertion map
+assertion-balance.tsv:6:changed	rejected	work package balance differs from assertion map
+assertion-balance.tsv:7:missing	rejected	work package balance differs from assertion map
+assertion-balance.tsv:7:repeat	rejected	work package balance differs from assertion map
+assertion-balance.tsv:7:changed	rejected	work package balance differs from assertion map
+assertion-balance.tsv:8:missing	rejected	work package balance differs from assertion map
+assertion-balance.tsv:8:repeat	rejected	work package balance differs from assertion map
+assertion-balance.tsv:8:changed	rejected	work package balance differs from assertion map
+witnesses.tsv:2:missing	rejected	wire replay: missing, changed or repeated external witness
+witnesses.tsv:2:repeat	rejected	wire replay: missing, changed or repeated external witness
+witnesses.tsv:2:changed	rejected	wire replay: missing, changed or repeated external witness
+witnesses.tsv:3:missing	rejected	wire replay: missing, changed or repeated external witness
+witnesses.tsv:3:repeat	rejected	wire replay: missing, changed or repeated external witness
+witnesses.tsv:3:changed	rejected	wire replay: missing, changed or repeated external witness
+witnesses.tsv:4:missing	rejected	wire replay: missing, changed or repeated external witness
+witnesses.tsv:4:repeat	rejected	wire replay: missing, changed or repeated external witness
+witnesses.tsv:4:changed	rejected	wire replay: missing, changed or repeated external witness
+witnesses.tsv:5:missing	rejected	wire replay: missing, changed or repeated external witness
+witnesses.tsv:5:repeat	rejected	wire replay: missing, changed or repeated external witness
+witnesses.tsv:5:changed	rejected	wire replay: missing, changed or repeated external witness
+witnesses.tsv:6:missing	rejected	wire replay: missing, changed or repeated external witness
+witnesses.tsv:6:repeat	rejected	wire replay: missing, changed or repeated external witness
+witnesses.tsv:6:changed	rejected	wire replay: missing, changed or repeated external witness
+witnesses.tsv:7:missing	rejected	wire replay: missing, changed or repeated external witness
+witnesses.tsv:7:repeat	rejected	wire replay: missing, changed or repeated external witness
+witnesses.tsv:7:changed	rejected	wire replay: missing, changed or repeated external witness

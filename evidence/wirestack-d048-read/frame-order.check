@@ -1,0 +1,10 @@
+PASS ack-first
+REJECT ack-first reset
+REJECT ack-first credit
+REJECT ack-first path
+REJECT ack-first ack
+PASS request-first
+REJECT request-first reset
+REJECT request-first credit
+REJECT request-first path
+REJECT request-first ack

@@ -1,0 +1,15 @@
+line	mutation	row	diagnostic
+23	remove	NET-TCP	Expected event missing or duplicated in: net-read-shutdown
+23	repeat	NET-TCP	Expected event missing or duplicated in: net-read-shutdown
+24	remove	NET-TCP	Expected event missing or duplicated in: net-read-shutdown
+24	repeat	NET-TCP	Expected event missing or duplicated in: net-read-shutdown
+25	remove	NET-TCP	Expected event missing or duplicated in: net-read-shutdown
+25	repeat	NET-TCP	Expected event missing or duplicated in: net-read-shutdown
+26	remove	NET-TCP	Expected event missing or duplicated in: net-read-shutdown
+26	repeat	NET-TCP	Expected event missing or duplicated in: net-read-shutdown
+27	remove	NET-TCP	Expected event missing or duplicated in: net-read-shutdown
+27	repeat	NET-TCP	Expected event missing or duplicated in: net-read-shutdown
+28	remove	NET-TCP	Expected event missing or duplicated in: net-read-shutdown
+28	repeat	NET-TCP	Expected event missing or duplicated in: net-read-shutdown
+29	remove	NET-TCP	Expected event missing or duplicated in: net-read-shutdown
+29	repeat	NET-TCP	Expected event missing or duplicated in: net-read-shutdown

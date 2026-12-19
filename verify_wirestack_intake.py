@@ -44,6 +44,9 @@ PINNED_RESOURCE_DELIVERY = '1b4e69d9aac4548266a9982a856c7372bcd40ed4e1dfc1a11f0a
 PINNED_OBSERVABLE_REVIEW = '5f18fa3cafbc66c094454bc2b6058755eb1d038f6b8e52994d3b32a2c3e7ddac'
 PINNED_OBSERVABLE_DELIVERY = 'ca9eb42083b7d7483421ecbb1fe5024754adb0bcf7e693f826fa5aa6bd1de578'
 PINNED_WIRE_REVIEW = '39c3627a3ef5ac5efa7fbf6c778f251533ade09b719370d57adfe252f3b3dc32'
+PINNED_WIRE_DELIVERY = '636c760a999a0bc932ca4fd5b3df8b6064c2d1104e0615feaaaf196a7c870dde'
+PINNED_RECEIVE_REVIEW = 'd8cb39747b288f6948b69f918c387f238dddfc4d59d0f43f3e656c17598f8101'
+PINNED_RECEIVE_DELIVERY = 'd03d39b880b0dec692dd57514c1f09a3beefd0942a717646b13300165a63973a'
 
 # Compare only conventionally indented, multiline, argument-free test bodies.
 # No identifier substitutions, comment/whitespace normalization or inference
@@ -87,19 +90,23 @@ def verify_network_target(target, receipt):
         raise ValueError(f'invalid network assertion: {target}')
     name, symbol, scenario = match.groups()
     selected = NETWORK_SCENARIOS.get((receipt, scenario))
-    socket_batch = receipt == 'D011-flow-network' and scenario == 'net-stream-parity' and name == 'net_socket_parity.cj'
-    hosts = receipt == 'D011-wire-network' and scenario == 'stream-wire-parity' and name == 'stream_hosts_parity.cj'
+    socket_batch = (receipt in ('D011-flow-network', 'D048-network') and
+                    scenario == 'net-stream-parity' and name == 'net_socket_parity.cj')
+    hosts = (receipt in ('D011-wire-network', 'D048-network') and
+             scenario == 'stream-wire-parity' and name == 'stream_hosts_parity.cj')
     if selected is None or (name != selected[0] and not (socket_batch or hosts)):
         raise ValueError(f'invalid network scenario: {receipt} {target}')
     log, dispatcher = selected[1:]
     path = f'consumer/src/{name}'
     inputs = {path, dispatcher, 'consumer/src/main.cj'}
+    if receipt == 'D048-network' and scenario.startswith('net-'):
+        inputs.add('consumer/src/net_scenarios.cj')
     if scenario == 'resolver-result-status':
         inputs.update(('consumer/native/resolver_status_fixture.c', 'linux/native/ol_resolver.c',
                        'linux/native/ol_resolver.h', 'linux/src/net/resolver/system_resolver.cj', 'matrix.py'))
         inputs.update(('consumer/native/resolver_probe.c', 'daily_scenarios.tsv'))
     digests = receipt_hashes(receipt)
-    if receipt in ('D041-network', 'D011-flow-network') and scenario == 'net-udp-groups':
+    if scenario == 'net-udp-groups' and log == 'udp-groups.txt':
         namespace = ROOT / 'evidence' / EVIDENCE[receipt][0] / 'namespace-inputs.sha256'
         digests = {**digests, dispatcher: manifest_hashes(namespace).get(dispatcher)}
     for item in inputs:
@@ -112,9 +119,10 @@ def verify_network_target(target, receipt):
     lines = (directory / log).read_text().splitlines()
     if lines.count(f'PASS {scenario}') != 1:
         raise ValueError(f'{receipt}: missing or ambiguous successful network scenario {scenario}')
-    if receipt == 'D011-flow-network':
+    if receipt in ('D011-flow-network', 'D048-network'):
         verify_flow_events(scenario, lines)
-    if receipt == 'D011-observable-network':
+    if receipt == 'D011-observable-network' or (receipt == 'D048-network' and symbol in (
+            'parityBind', 'parityAcceptStops', 'parityCloseAccept')):
         events = {
             'parityBind': '[parity] backlog=bounded bind=Cancelled,TimedOut,EADDRINUSE connect=Cancelled(0) recovered=u',
             'parityAcceptStops': '[parity] accept=Cancelled(0),TimedOut(0) recovered=r',
@@ -122,13 +130,14 @@ def verify_network_target(target, receipt):
         }
         if symbol not in events or lines.count(events[symbol]) != 1:
             raise ValueError(f'{receipt}: missing or repeated listener event for {symbol}')
-    if receipt in ('D037-network', 'D041-network', 'D011-flow-network', 'D011-wire-network') and scenario == 'net-loopback':
+    if receipt != 'D011-network-mp' and scenario == 'net-loopback':
         for event in ('tcp options accepted noDelay=0/1 keepAlive=1/0 payload=o',
                       'tcp listener-query live-accept=Busy(0) recovered=1',
                       'udp refusals invalid-buffer=refused oversize=MessageTooLarge(0) max=65507 after=after'):
             if lines.count('[net] ' + event) != 1:
                 raise ValueError(f'{receipt}: missing or repeated network event: {event}')
-    if receipt in ('D041-network', 'D011-flow-network', 'D011-wire-network') and scenario == 'resolver-result-status':
+    if scenario == 'resolver-result-status' and receipt in (
+            'D041-network', 'D011-flow-network', 'D011-wire-network', 'D048-network'):
         if lines.count('[resolver-detail] distinct-owners localhost=idle shutdown=frozen') != 1:
             raise ValueError('D-041: missing or ambiguous system resolver observation')
     if symbol == 'verifyTcpDualStack' and lines.count('[net] tcp dual-stack v6-only=parallel-v4-bind dual=v4:G,v6:H') != 1:
@@ -465,11 +474,16 @@ def verify_reviewed_mappings(rows):
     verify_review_manifest(observable, PINNED_OBSERVABLE_DELIVERY, 'delivery.sha256')
     wire = ROOT / 'evidence' / EVIDENCE['D011-wire-core'][0]
     verify_review_manifest(wire, PINNED_WIRE_REVIEW)
-    verify_mapping_batches(rows, (directory, parity, flow, admission, resources, observable, wire))
+    verify_review_manifest(wire, PINNED_WIRE_DELIVERY, 'delivery.sha256')
+    receive = ROOT / 'evidence' / EVIDENCE['D048-network'][0]
+    verify_review_manifest(receive, PINNED_RECEIVE_REVIEW)
+    verify_review_manifest(receive, PINNED_RECEIVE_DELIVERY, 'delivery.sha256')
+    verify_mapping_batches(rows, (directory, parity, flow, admission, resources, observable, wire, receive))
     verify_flow_inputs(flow, admission, resources)
     verify_observable_inputs(observable)
     verify_wire_inputs(wire)
-    verify_assertion_balance(rows, wire)
+    verify_receive_inputs(receive)
+    verify_assertion_balance(rows, receive)
 
 
 def verify_assertion_balance(rows, directory):
@@ -500,14 +514,14 @@ def verify_mapping_batches(rows, batches):
         item = reviewed.pop((row['upstream_test'], row['upstream_case']), None)
         if item is None:
             if (row['evidence'].startswith(('D041-', 'D011-parity', 'D011-flow-', 'D046-', 'D047-',
-                                            'D011-observable-', 'D011-wire-'))
+                                            'D011-observable-', 'D011-wire-', 'D048-'))
                     or row['status'] == 'alternative-verified'):
                 raise ValueError('unreviewed Wirestack mapping')
             continue
         if any(item[k] != row[k] for k in ('target_assertions', 'status', 'evidence')):
             raise ValueError('changed Wirestack mapping')
         if item['status'] == 'alternative-verified' and (
-                item['decision'] not in ('D-003', 'D-007', 'D-011', 'D-025', 'D-037', 'D-039', 'D-041', 'D-046')
+                item['decision'] not in ('D-003', 'D-007', 'D-011', 'D-025', 'D-037', 'D-039', 'D-041', 'D-046', 'D-048')
                 or not item['difference'].strip('- ')
                 or item['review'] != 'accepted-alternative'):
             raise ValueError('D-039: alternative requires a contract conflict and independent review')
@@ -572,9 +586,6 @@ def verify_wire_inputs(directory):
     for path in daily.keys() & peers.keys():
         if daily[path] != peers[path]:
             raise ValueError(f'inconsistent Daily and peer source for {path}')
-    for path, digest in (daily | peers).items():
-        if file_digest(ROOT / path) != digest:
-            raise ValueError(f'wire replay: tested source differs for {path}')
     results = manifest_hashes(directory / 'protocol-results.sha256')
     for name in ('files-http.txt', 'files-guarded.txt', 'files-native.txt'):
         if file_digest(directory / name) != results.get(name):
@@ -582,7 +593,31 @@ def verify_wire_inputs(directory):
     verify_wire_events(directory)
 
 
-def verify_wire_events(directory):
+def verify_receive_inputs(directory):
+    daily = receipt_hashes('D048-network')
+    peers = manifest_hashes(directory / 'protocol-inputs.sha256')
+    if not (receipt_hashes('D011-wire-core').keys() <= daily.keys()
+            and receipt_hashes('D011-wire-provider').keys() <= peers.keys()):
+        raise ValueError('read shutdown: missing previous inputs')
+    if not all(daily[path] == peers[path] for path in daily.keys() & peers.keys()):
+        raise ValueError('read shutdown: Daily and protocol inputs disagree')
+    for path, digest in (daily | peers).items():
+        if file_digest(ROOT / path) != digest:
+            raise ValueError(f'read shutdown: tested source differs for {path}')
+    verify_wire_events(directory, 'D048-network')
+    with (directory / 'matrix.tsv').open(newline='') as source:
+        rows = list(csv.DictReader(source, delimiter='\t'))
+    for log in ('net-read-shutdown.log', 'stream-lane.log'):
+        require_matrix_witness(rows, 'NET-TCP', log)
+        verify_daily_network_events(directory, log, log.removesuffix('.log'))
+    native = (directory / 'stream-lane.log').read_text().splitlines()
+    if (native.count('PROBE PASS') != 1 or
+            native.count('ok   zero-progress cancellation preserves the independent shutdown outcome') != 3 or
+            native.count('ok   interrupted shutdown retained as secondary cause') != 1):
+        raise ValueError('read shutdown: missing or repeated stop race')
+
+
+def verify_wire_events(directory, receipt='D011-wire-core'):
     # The full compiler log includes private paths. Bind the reviewed, projected
     # diagnostics to the original log digest and to the exact passing matrix row.
     sealed = manifest_hashes(directory / 'daily-pass.sha256')
@@ -597,7 +632,7 @@ def verify_wire_events(directory):
     expected = []
     for target, (matrix, name, lines) in WIRE_EXTERNAL.items():
         path = target.partition('#')[0]
-        if path not in receipt_hashes('D011-wire-core') or name not in events:
+        if path not in receipt_hashes(receipt) or name not in events:
             raise ValueError(f'wire replay: missing input or original log for {target}')
         expected.extend(dict(matrix=matrix, log=name, sha256=events[name], event=line) for line in lines)
         require_matrix_witness(rows, matrix, name)
@@ -683,11 +718,11 @@ def verify_mapping(row, upstream, definitions, receipts):
             raise ValueError(f'{receipt}: incomplete or duplicated native H2 case mapping')
     for target in targets.split(';'):
         if receipt in NETWORK_RECEIPTS:
-            if receipt == 'D011-wire-network' and target in WIRE_EXTERNAL:
+            if receipt in ('D011-wire-network', 'D048-network') and target in WIRE_EXTERNAL:
                 # verify_wire_events requires the complete set, not just the referenced event.
                 continue
             if state != 'targeted' and receipt not in (
-                    'D041-network', 'D011-flow-network', 'D011-observable-network', 'D011-wire-network'):
+                    'D041-network', 'D011-flow-network', 'D011-observable-network', 'D011-wire-network', 'D048-network'):
                 raise ValueError(f'{receipt}: network evidence must use targeted status')
             verify_network_target(target, receipt)
             continue

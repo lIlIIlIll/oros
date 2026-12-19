@@ -158,6 +158,12 @@ Linux `beforePublish` 抛出 `Exception` 且撤销也失败时，捕获到的仍
 
 已显式装配的 Internet TCP 连接（拨号或接受）通过 `TcpConnection.socketOptions` 提供 `TcpStreamOptions`。`get` 返回 no-delay／keepalive 的实际 0 或 1，以及内核有效缓冲字节数；`configure` 先校验整批和重复项，再按顺序应用，停止或内核错误不撤销已生效的前缀。选项调用仍由连接的 `IOOptions`、任务作用域与绑定所有者管理；与在途非空 I/O 或首次写半关闭竞争返回 `Busy(0)`，已完成的写半关闭不影响选项查询或配置。普通流装配不提供这个能力。
 
+**选配读半关闭（D-048）。** Linux Internet TCP 拨号或接受后，用 `TcpConnection.readShutdown` 取得 `Option<TcpReadShutdown>`。`LinuxStreamEngine.adoptTcp` 和 `LinuxCombined.adoptTcp` 返回的视图使用 `oros.net.tcpReadShutdown(views)`。普通 `adopt`、管道及不支持该操作的绑定返回 `None`。查询不做 I/O。能力借用原绑定和时钟，无独立终结权。只在仍独占裸传输时调用，不能绕过已经接管连接的 HTTP、TLS 或缓冲读取器。
+
+在 `spawnScoped` 内调用 `shutdownRead(options: IOOptions())`，协作等待并丢弃未来输入。它不发送 FIN，也不撤回已交付的字节。与在途读、首次读半关闭或连接选项操作互斥，冲突或普通额度不足立即报 `Busy(0)`；要中断旧读，请先取消并等待其退役。写向仍可用。成功后重复调用无操作，原 Async 和 Direct 读入口即使传空数组也报 `Closed(0)`，不同于自然 EOF。两向均结束仍须 `close` 或 `abort`。未读数据可能使最终关闭表现为对端复位。
+
+停止在内核认领前胜出时不关闭读向。认领后，即便调用报告取消、超时或注销失败，内核也可能已经成功关闭读向；可在仍开放的连接上用有效上下文重复调用。系统调用失败保留原生状态，不自动重试。整连接终结后调用报 `Closed(0)`。
+
 `LinuxTcpListener.accept(options: …)` 允许同一监听器并发接收。每次接收单独占用引擎额度，容量耗尽报 `Busy(0)`。成功的调用各自移交一条连接，不保证调用顺序与连接到达顺序一致。
 
 `LinuxTcpListener.getOption(name, options: …)` 在活跃作用域查询监听器的地址／端口复用、两个缓冲和 IPv6-only；后者只适用于 IPv6 监听器。查询与该端点的 accept pin 互斥，不读取或改变已移交的 TCP 流选项。布尔值是实际 `0`／`1`，缓冲值以字节计；IPv4 的 IPv6-only 查询无系统调用，以 `UnsupportedFamily(0)` 拒绝。

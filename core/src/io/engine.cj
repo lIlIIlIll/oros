@@ -20,7 +20,7 @@ enum ResourceKind {
 
 private enum BindingFacet { | Basic | TcpOptions | FileOpening }
 
-private enum FileInvocation { | Request(OperationRequest) | Bootstrap }
+private enum FileInvocation { | Request(OperationRequest) | Bootstrap | ShutdownRead }
 
 private const TerminalOnlyFileOperations: UInt64 = 256
 
@@ -86,6 +86,8 @@ class FileState <: CallbackWaitSet {
     var controlSlot: Option<Admission> = None
     /* Set only by the TCP option assembly entry point. */
     var tcpOptionsBound = false
+    var readShutdownBound = false
+    var finishedReading = false
     /* The binding this state was assembled from; one binding assembles once. */
     let binding: ProviderBinding
     var adapter: Option<AttachedProvider> = None
@@ -194,51 +196,6 @@ func sameBinding(left: ProviderBinding, right: ProviderBinding): Bool {
         case (Some(x), Some(y)) => refEq(x, y)
         case _ => false
     }
-}
-
-/* One admission's stop view, backed by the notifier above. */
-class AdmissionStopContext <: StopContext {
-    private let notifier: StopNotifier
-
-    init(notifier: StopNotifier) { this.notifier = notifier }
-
-    public func state(): StopState { notifier.snapshot() }
-
-    public func register(onStop: () -> Unit): RegistrationToken { notifier.register(onStop) }
-
-    public func unregister(token: RegistrationToken): Unit { token.fire() }
-}
-
-class BindingHost <: ProviderHost & ProviderStreamRetirement {
-    private let state: FileState
-
-    init(state: FileState) { this.state = state }
-
-    private func check(admission: Admission): Unit {
-        if (!refEq(admission.resource, state)) { throw IllegalStateException("Wrong resource completion port") }
-    }
-
-    public func delegate(admission: Admission, authority: RequestAuthority): Unit {
-        check(admission)
-        state.engine.delegate(admission, authority)
-    }
-
-    public func decideBeforeDelegation(admission: Admission, candidate: Completion): Completion {
-        check(admission)
-        state.engine.decideBeforeDelegation(admission, candidate)
-    }
-
-    public func publish(admission: Admission, completion: Completion, retired: Bool): Unit {
-        check(admission)
-        state.engine.publish(admission, completion, retired)
-    }
-
-    public func authorityRetired(admission: Admission): Unit {
-        check(admission)
-        state.engine.authorityRetired(admission)
-    }
-
-    public func confirmStreamEndpointReleased(): Unit { state.engine.confirmStreamEndpointReleased(state) }
 }
 
 /*
@@ -477,6 +434,7 @@ public class ProviderEngine {
                     if ((adapter as AttachedTcpStreamOptions).isNone()) {
                         throw IllegalArgumentException("A TCP option binding must attach an AttachedTcpStreamOptions adapter")
                     }
+                    state.readShutdownBound = adapter is AttachedTcpReadShutdown
                 case BindingFacet.FileOpening =>
                     if ((adapter as AttachedOpeningFile).isNone()) {
                         throw IllegalArgumentException("An opening file must attach an AttachedOpeningFile adapter")
@@ -990,10 +948,8 @@ public class ProviderEngine {
      */
     private func ordinaryRefusal(s: FileState, slot: Int64, empty: Bool, halfClose: Bool): Int32 {
         if (ordinaryFenced(s)) { return IOErrorKind.Closed.statusCode }
-        if (let FinishedWrite <- s.streamWrite) {
-            if (slot == s.streamWriteSlot()) {
-                return if (halfClose) { 0 } else { IOErrorKind.Closed.statusCode }
-            }
+        if (directionFinished(s, slot)) {
+            return if (halfClose) { 0 } else { IOErrorKind.Closed.statusCode }
         }
         if (!empty) {
             /*
@@ -1069,28 +1025,34 @@ public class ProviderEngine {
         }
     }
 
+    func shutdownRead(s: FileState, options: IOOptions): Unit {
+        checkDeadline(options)
+        let current = requireIOScope()
+        startOrdinary(s, FileInvocation.ShutdownRead, options, current, false, { _ => () }).await()
+    }
+
     private func startOrdinary<T>(s: FileState, invocation: FileInvocation, options: IOOptions, current: TaskScope,
         empty: Bool, project: (Int64) -> T): Operation<T> {
-        let (slot, halfClose) = match (invocation) {
-            case FileInvocation.Request(OperationRequest.ShutdownWrite) => (s.streamWriteSlot(), true)
-            case FileInvocation.Request(request) => (s.slotOf(request), false)
-            case FileInvocation.Bootstrap => (0, false)
+        let (slot, shuttingWrite, shuttingRead) = match (invocation) {
+            case FileInvocation.Request(OperationRequest.ShutdownWrite) => (s.streamWriteSlot(), true, false)
+            case FileInvocation.ShutdownRead => (0, false, true)
+            case FileInvocation.Request(request) => (s.slotOf(request), false, false)
+            case FileInvocation.Bootstrap => (0, false, false)
         }
+        let halfClose = shuttingWrite || shuttingRead
         let (status, noWork) = synchronized(gate) {
             let refusal = ordinaryRefusal(s, slot, empty, halfClose)
-            let shortCircuit = empty || (halfClose && finishedWriting(s))
-            (refusal, shortCircuit)
+            (refusal, empty || (halfClose && directionFinished(s, slot)))
         }
         /*
          * Reserved result storage is the first fallible step, exactly as before:
          * a refusal still makes this a completed observation and admits nothing.
          */
-        if (status != 0 || noWork) {
-            let completed = Operation<T>.reserve(project, None, Some({ => storage.prepare() }))
-            completed.finish(Completion(status))
-            return completed
-        }
         let op = Operation<T>.reserve(project, None, Some({ => storage.prepare() }))
+        if (status != 0 || noWork) {
+            op.finish(Completion(status))
+            return op
+        }
         /*
          * Everything the dispatch needs is prepared before the ordinary budget
          * or the slot is charged. A failure here therefore leaves no counter, no
@@ -1105,9 +1067,11 @@ public class ProviderEngine {
             case FileInvocation.Request(WriteAt(_, source)) => (Direction.Write, source.size, true)
             case FileInvocation.Request(request) => (directionOf(request), 0, false)
             case FileInvocation.Bootstrap => (Direction.Control, 0, false)
+            case FileInvocation.ShutdownRead => (Direction.Read, 0, false)
         }
         let a = Admission(sequence, current.identity, s, { completion => op.finish(completion) },
             payloadLimit: limit, isWrite: isWrite)
+        a.shuttingRead = shuttingRead
         op.bindReservedStop({ kind => requestStop(a, kind) })
         op.bindWaitKey(a)
         /* The verdict belongs to the calling task, not to whoever dispatches. */
@@ -1119,7 +1083,7 @@ public class ProviderEngine {
             refreshParentStop(a)
             synchronized(gate) {
                 let refusal = ordinaryRefusal(s, slot, false, halfClose)
-                let alreadyFinished = halfClose && finishedWriting(s)
+                let alreadyFinished = halfClose && directionFinished(s, slot)
                 let rejection = if (refusal != 0) { refusal } else if (alreadyFinished) { 0i32 } else { a.stops }
                 let accepted = rejection == 0 && !alreadyFinished
                 if (accepted) {
@@ -1127,7 +1091,7 @@ public class ProviderEngine {
                     ordinaryBytes += s.reservedBytes(slot)
                     a.admitting = false
                     s.slots[slot] = Some(a)
-                    if (halfClose) { s.streamWrite = StreamWriteState.FinishingWrite }
+                    if (shuttingWrite) { s.streamWrite = StreamWriteState.FinishingWrite }
                 }
                 (rejection, accepted, a.winningDeadline)
             }
@@ -1146,9 +1110,10 @@ public class ProviderEngine {
         op
     }
 
-    private func finishedWriting(s: FileState): Bool {
+    private func directionFinished(s: FileState, slot: Int64): Bool {
+        if (slot == 0 && s.finishedReading) { return true }
         match (s.streamWrite) {
-            case FinishedWrite => true
+            case FinishedWrite => slot == s.streamWriteSlot()
             case _ => false
         }
     }
@@ -1352,11 +1317,13 @@ public class ProviderEngine {
                 case FileInvocation.Request(request) => adapter.invoke(AdmittedRequest(a, prepared, request, bytes))
                 case FileInvocation.Bootstrap =>
                     (adapter as AttachedOpeningFile).getOrThrow().invokeOpen(a, prepared, bytes)
+                case FileInvocation.ShutdownRead =>
+                    (adapter as AttachedTcpReadShutdown).getOrThrow().invokeShutdownRead(a, prepared, bytes)
             }
-        } catch (_: Exception) {
-            faultDispatch(a)
-        } catch (_: Error) {
-            faultDispatch(a)
+        } catch (e: Exception) {
+            dispatchFailed(a, Completion(0, raised: Some(e)))
+        } catch (e: Error) {
+            dispatchFailed(a, Completion(0, raisedError: Some(e)))
         } finally {
             synchronized(gate) {
                 s.invoking--
@@ -1386,6 +1353,19 @@ public class ProviderEngine {
         synchronized(gate) {
             admissionStopped = true
             gate.notifyAll()
+        }
+    }
+
+    private func dispatchFailed(a: Admission, failure: Completion): Unit {
+        // A delegated request can still execute. Only the original authority
+        // can resolve it; never infer non-execution from an escaping exception.
+        let neverDelegated = synchronized(gate) {
+            a.shuttingRead && !a.delegated && !a.settling && !a.published && !a.invalidReadRecord
+        }
+        if (neverDelegated) {
+            publish(a, failure, true, readOutcome: Some(TcpReadShutdownOutcome.NotExecuted))
+        } else {
+            faultDispatch(a)
         }
     }
 
@@ -1466,13 +1446,16 @@ public class ProviderEngine {
         if (let FinishingWrite <- s.streamWrite) {
             if (found == s.streamWriteSlot()) { s.streamWrite = StreamWriteState.FinishedWrite }
         }
+        if (let Some(TcpReadShutdownOutcome.Succeeded) <- a.readOutcome) {
+            s.finishedReading = true
+        }
         s.slots[found] = None
         ordinaryCount--
         ordinaryBytes -= s.reservedBytes(found)
         gate.notifyAll()
     }
 
-    func publish(a: Admission, completion: Completion, retired: Bool): Unit {
+    func publish(a: Admission, completion: Completion, retired: Bool, readOutcome!: ?TcpReadShutdownOutcome = None): Unit {
         let observed = synchronized(gate) {
             let live = if (a.terminal) { a.resource.terminal } else { liveAdmission(a) }
             let dataSuccess = a.payloadLimit > 0 && completion.status == 0 &&
@@ -1499,11 +1482,13 @@ public class ProviderEngine {
             }
             if (!retired || a.settling || a.published || live.isNone() || !refEq(live.getOrThrow(), a) ||
                 completion.transferred < 0 || completion.transferred > a.payloadLimit ||
-                !causesValid ||
+                !causesValid || !validReceiveRecord(a, completion, readOutcome) ||
                 (dataSuccess && (completion.value != completion.transferred || (a.isWrite && completion.transferred == 0)))) {
+                if (a.shuttingRead) { a.invalidReadRecord = true }
                 faulted = true
                 throw IllegalStateException("Invalid or stale completion record")
             }
+            a.readOutcome = readOutcome
             a.settling = true
             a.authority = None
             // An accepted delegated stop can be reported with a native prefix.
