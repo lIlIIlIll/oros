@@ -2,11 +2,35 @@ package oros_http_core_example
 
 import oros.bytes.{ByteView, compare}
 import oros.concurrent.spawnScoped
-import oros.http.{CookieJar, HttpOrigin}
-import oros.time.UtcClock
+import oros.http.{CookieJar, Http1PoolPolicy, Http2PoolPolicy, HttpAdmissionGroup, HttpBufferBudget, HttpOrigin,
+    HttpRequestPolicy}
+import oros.time.{SystemClock, UtcClock}
 import std.time.DateTime
 import oros.http.{Http1BodyReader, Http1MessageBody, Http1ResponseHeadParser, HttpMethod}
-import oros.io.{DirectBytesReader, IOOptions}
+import oros.io.{DirectBytesReader, IOException, IOErrorKind, IOOptions}
+
+private func sharedAdmission(): Bool {
+    let group = HttpAdmissionGroup(1)
+    let requests = HttpRequestPolicy()
+    let h1 = Http1PoolPolicy(group, base: Http1PoolPolicy(requests))
+    let h2 = Http2PoolPolicy(requests, base: Http2PoolPolicy(group))
+    if (!refEq(h1.requests.getOrThrow(), requests) || !refEq(h2.requests.getOrThrow(), requests)) { return false }
+    let budget = HttpBufferBudget(group, 8u64, maximumWaiters: 1)
+    let clock = SystemClock()
+    let held = budget.reserve(4u64, clock)
+    try {
+        group.seal()
+        let unexpected = budget.reserve(1u64, clock)
+        unexpected.close()
+        return false
+    } catch (failure: IOException) {
+        if (failure.kind != IOErrorKind.Closed || failure.transferred != 0 ||
+            budget.snapshot().reservedBytes != 4u64) { return false }
+    } finally { held.close() }
+    let snapshot = group.snapshot()
+    snapshot.isSealed && snapshot.waiting == 0 && snapshot.highWaterWaiters == 0 &&
+        budget.snapshot().reservedBytes == 0u64
+}
 
 private func snapshotSurvivesSourceReuse(): Bool {
     let buffer = "[abc]".toArray()
@@ -47,7 +71,7 @@ main(): Int64 {
     }.await()
     if (response.head.status != 200 || count != 0 || !body.isReusable || body.bodyBytesRead != 3 ||
         compare(body.messageRemainder, ByteView("NEXT")) != EQ) { return 1 }
-    if (!snapshotSurvivesSourceReuse()) { return 1 }
+    if (!snapshotSurvivesSourceReuse() || !sharedAdmission()) { return 1 }
     println("PASS http-core")
     return 0
 }

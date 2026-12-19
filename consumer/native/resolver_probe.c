@@ -37,6 +37,17 @@ static int failures;
 static void retire(void *engine, const char *label);
 static int wait_destroyable(void *engine);
 
+static int snapshot_is(void *engine, uint64_t live, uint64_t queued, uint64_t running)
+{
+    const uint64_t snapshot = ol_resolver_work_snapshot(engine);
+
+    if (snapshot == UINT64_MAX) {
+        return 0;
+    }
+    return (snapshot & 0x1FFFFu) == live && ((snapshot >> 17) & 0x1FFFFu) == queued &&
+        (snapshot >> 34) == running;
+}
+
 static void check(int ok, const char *fmt, ...)
 {
     va_list ap;
@@ -185,6 +196,7 @@ static void configuration(void)
     check(ol_resolver_new(4, 1, 0, &error) == NULL && error == -EINVAL, "zero addresses is refused");
     check(ol_resolver_new(4, 1, 33, &error) == NULL && error == -EINVAL, "33 addresses is refused");
     check(ol_resolver_take_wake_fd(NULL) == -EBADF, "NULL engine has no wake descriptor");
+    check(ol_resolver_work_snapshot(NULL) == UINT64_MAX, "NULL engine has no work snapshot");
     check(ol_resolver_request_overhead() > 0, "request overhead is positive");
 }
 
@@ -287,6 +299,7 @@ static void staging_boundaries(void)
         return;
     }
     wake_fd = ol_resolver_take_wake_fd(engine);
+    check(ol_resolver_work_snapshot(engine) == 0, "boundary engine starts with an empty snapshot");
     memset(host, 'a', sizeof(host));
 
     check(ol_resolver_prepare_query(NULL, 1, 4, OL_RESOLVER_FAMILY_ANY, &error) == NULL && error == -EBADF,
@@ -303,6 +316,7 @@ static void staging_boundaries(void)
     first = ol_resolver_prepare_query(engine, 1, 4, OL_RESOLVER_FAMILY_ANY, &error);
     second = ol_resolver_prepare_query(engine, 2, 4, OL_RESOLVER_FAMILY_ANY, &error);
     check(first != NULL && second != NULL && error == 0, "two requests admitted");
+    check(snapshot_is(engine, 2, 0, 0), "two staged requests count as live only");
     check(ol_resolver_prepare_query(engine, 3, 4, OL_RESOLVER_FAMILY_ANY, &error) == NULL && error == -EBUSY,
           "third request is refused as Busy while two are live");
     check(ol_resolver_request_host(first, host, 0) == -EINVAL, "zero-length host is refused");
@@ -327,13 +341,17 @@ static void staging_boundaries(void)
             release(engine, record);
         }
     }
+    check(snapshot_is(engine, 1, 0, 0), "after ack only the unsubmitted request remains live");
     /* second was never submitted: freeing it rolls its reservation back. */
     check(ol_resolver_free(second) == 0, "unsubmitted request freed");
+    check(snapshot_is(engine, 0, 0, 0), "unsubmitted rollback clears the live count");
     request = ol_resolver_prepare_query(engine, 4, 4, OL_RESOLVER_FAMILY_ANY, &error);
     check(request != NULL, "freed reservation is reusable");
+    check(snapshot_is(engine, 1, 0, 0), "reusable reservation is live again");
     if (request != NULL) {
         check(ol_resolver_free(request) == 0, "unsubmitted request freed again");
     }
+    check(snapshot_is(engine, 0, 0, 0), "second rollback clears the live count");
     retire(engine, "case");
     close(wake_fd);
 }
@@ -406,15 +424,19 @@ static void stopped_request_is_reusable(void)
         usleep(1000);
     }
     check(ol_resolver_test_claim_reached(engine) == 1, "worker parked before its claim");
+    check(snapshot_is(engine, 1, 0, 1), "dequeued unclaimed request counts as running");
     check(ol_resolver_request_stop(stopped, OL_RESOLVER_CLOSED) == 1, "admitted request stopped");
+    check(snapshot_is(engine, 1, 0, 1), "stopping a request leaves it running until posted");
     check(ol_resolver_test_release_claim(engine) == 0, "claim gate released");
     record = await_record(engine, wake_fd);
     check(record == stopped && ol_resolver_result_status(record) == OL_RESOLVER_CLOSED,
           "already-admitted stop wins with its own class");
     check(ol_resolver_result_count(record) == 0, "stopped admitted request publishes no address");
+    check(snapshot_is(engine, 1, 0, 0), "posted record is no longer running before ack");
     if (record != NULL) {
         release(engine, record);
     }
+    check(snapshot_is(engine, 0, 0, 0), "ack clears the stopped request from the snapshot");
 
     /* The only slot is free again and the same worker resolves for real. */
     reused = submit_host(engine, 2, "127.0.0.1", 4444, 8);
@@ -455,16 +477,20 @@ static void stop_before_claim(void)
         usleep(1000);
     }
     check(ol_resolver_test_claim_reached(engine) == 1, "worker reached the claim point");
+    check(snapshot_is(engine, 1, 0, 1), "claim window keeps the request live and running");
     check(ol_resolver_request_stop(request, OL_RESOLVER_CANCELLED) == 1, "stop latched before the claim");
+    check(snapshot_is(engine, 1, 0, 1), "cancelled-before-claim request remains running until post");
     check(ol_resolver_test_release_claim(engine) == 0, "claim gate released");
     record = await_record(engine, wake_fd);
     check(record == request, "claim-gate completion belongs to its request");
     check(ol_resolver_result_status(record) == OL_RESOLVER_CANCELLED, "stop class wins before the claim");
     check(ol_resolver_result_count(record) == 0, "a stopped lookup has no addresses");
     check(ol_resolver_test_lookup_calls() == before, "no getaddrinfo call was made for the stopped request");
+    check(snapshot_is(engine, 1, 0, 0), "claim-gate completion stops running on post");
     if (record != NULL) {
         release(engine, record);
     }
+    check(snapshot_is(engine, 0, 0, 0), "claim-gate ack clears the snapshot");
     retire(engine, "case");
     close(wake_fd);
 }
@@ -494,9 +520,11 @@ static void stop_after_result(const char *host, int expected_native, int stop)
         usleep(1000);
     }
     check(ol_resolver_test_result_reached(request) == 1, "worker returned from getaddrinfo");
+    check(snapshot_is(engine, 1, 0, 1), "result window keeps the request live and running");
     check(ol_resolver_test_lookup_calls() == before + 1, "the real lookup was made exactly once");
     check(ol_resolver_request_stop(request, stop) == 1, "%s latched after the call",
           stop == OL_RESOLVER_TIMEOUT ? "timeout" : "cancellation");
+    check(snapshot_is(engine, 1, 0, 1), "post-call stop leaves the request running until post");
     check(ol_resolver_test_release_result(request) == 0, "result gate released");
     record = await_record(engine, wake_fd);
     check(record == request, "result-gate completion belongs to its request");
@@ -506,9 +534,11 @@ static void stop_after_result(const char *host, int expected_native, int stop)
     check(ol_resolver_result_native(record) == expected_native &&
               ol_resolver_result_error_class(record) == OL_RESOLVER_ERROR_UNCLASSIFIED,
           "stopped lookup preserves raw status %d without publishing a lookup failure class", expected_native);
+    check(snapshot_is(engine, 1, 0, 0), "result-gate completion stops running on post");
     if (record != NULL) {
         release(engine, record);
     }
+    check(snapshot_is(engine, 0, 0, 0), "result-gate ack clears the snapshot");
     retire(engine, "case");
     close(wake_fd);
 }
@@ -537,8 +567,11 @@ static void stop_drains_queue(void)
         usleep(1000);
     }
     check(ol_resolver_test_claim_reached(engine) == 1, "worker parked at the claim point");
+    check(snapshot_is(engine, 1, 0, 1), "drain claim window counts one running request");
     second = submit_host(engine, 2, "localhost", 81, 8);
+    check(snapshot_is(engine, 2, 1, 1), "submit adds one queued request beside the running one");
     ol_resolver_stop(engine);
+    check(snapshot_is(engine, 2, 1, 1), "engine stop does not end running or queued work");
     check(ol_resolver_submit(engine, second) == -EBUSY, "already submitted request is not re-accepted");
     check(ol_resolver_test_release_claim(engine) == 0, "claim gate released");
     a = await_record(engine, wake_fd);
@@ -554,6 +587,7 @@ static void stop_drains_queue(void)
     if (b != NULL) {
         release(engine, b);
     }
+    check(snapshot_is(engine, 0, 0, 0), "drained and acked work clears the snapshot");
     retire(engine, "drain");
     close(wake_fd);
 }
@@ -594,7 +628,9 @@ static void retire(void *engine, const char *label)
     void *confirmation;
     int32_t outcome = 0;
 
+    check(snapshot_is(engine, 0, 0, 0), "%s: snapshot is empty before retirement", label);
     ol_resolver_stop(engine);
+    check(snapshot_is(engine, 0, 0, 0), "%s: stop leaves the empty snapshot intact", label);
     confirmation = ol_resolver_request_shutdown(engine);
     check(confirmation != NULL, "%s: exit confirmation exists", label);
     for (int i = 0; i < PROBE_WAIT_MS && (outcome = ol_resolver_exit_outcome(confirmation)) == 0; i++) {
@@ -605,11 +641,13 @@ static void retire(void *engine, const char *label)
         return;
     }
     check(ol_resolver_exit_stage(engine) >= OL_RESOLVER_EXIT_JOINED, "%s: joined stage reached", label);
+    check(snapshot_is(engine, 0, 0, 0), "%s: snapshot stays empty after workers joined", label);
     check(ol_resolver_ack_exit(engine) == 0, "%s: exit acknowledged after every record retired", label);
     if (!wait_destroyable(engine)) {
         check(0, "%s: engine never became destroyable", label);
         return;
     }
+    check(snapshot_is(engine, 0, 0, 0), "%s: snapshot stays empty at destroyable stage", label);
     check(ol_resolver_destroy(engine) == 0, "%s: engine destroyed", label);
 }
 

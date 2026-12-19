@@ -33,10 +33,7 @@ import oros.http.h2.{
     Http2ErrorCode,
     Http2ErrorScope,
     Http2ProtocolException,
-    Http2Flags,
     Http2Frame,
-    Http2FrameHeader,
-    Http2FrameType,
     Http2FlowController,
     Http2GoAway,
     Http2HeaderBlock,
@@ -56,59 +53,6 @@ import oros.http.h2.{
 import oros.io.{IOErrorKind, IOException, IOOptions}
 import oros.time.Clock
 
-
-/** One connection-level failure with the protocol code that caused it. */
-public class Http2ConnectionException <: Exception {
-    public let code: Http2ErrorCode
-    public let scope: String
-
-    public init(code: Http2ErrorCode, scope: String, message: String) {
-        super(message)
-        this.code = code
-        this.scope = scope
-    }
-
-    protected override func getClassName(): String { "Http2ConnectionException" }
-}
-
-private enum Http2LocalDrain {
-    | Accepting
-    | BeforeStart
-    | Pending(Http2Frame)
-    | Queued
-
-    func sealed(): Bool { if (let Accepting <- this) { false } else { true } }
-}
-
-enum Http2ResponseOwnership { | Keep | TakeTunnel | SendBody }
-
-/** Server receive limits and optional wire capabilities, shared by cleartext
- * and the TLS server assembly. Extended CONNECT is not advertised by default. */
-public struct Http2ServerConfiguration {
-    public let connectionLimits: Http2ConnectionLimits
-    public let healthPolicy: ?Http2HealthPolicy
-    public let allowExtendedConnect: Bool
-    public let allowPush: Bool
-    public let outboundLimits: Http2OutboundLimits
-
-    public init(connectionLimits!: Http2ConnectionLimits = Http2ConnectionLimits(), healthPolicy!: ?Http2HealthPolicy = None,
-        allowExtendedConnect!: Bool = false, allowPush!: Bool = false,
-        outboundLimits!: Http2OutboundLimits = Http2OutboundLimits.serverDefault()) {
-        if (allowPush && connectionLimits.maxPushesPerRequest == 0u32) {
-            throw IllegalArgumentException("HTTP/2 Push requires positive configured limits")
-        }
-        this.connectionLimits = connectionLimits
-        this.healthPolicy = healthPolicy
-        this.allowExtendedConnect = allowExtendedConnect
-        this.allowPush = allowPush
-        this.outboundLimits = outboundLimits
-    }
-}
-
-enum Http2ConnectionFeatures {
-    | Client(?Http2HealthPolicy, ?Http2PushReception, ?(Http2OutboundLedger, Http2OutboundOwner))
-    | Server(Http2ServerConfiguration, ?HttpServerGeneration)
-}
 
 /**
  * One HTTP/2 connection over prior-knowledge TCP or an authenticated h2 TLS channel.
@@ -140,6 +84,11 @@ public class Http2Connection {
     private let poolWake: ?() -> Unit
     private let serverGeneration: ?HttpServerGeneration
     private let clientOutboundOwner: ?Http2OutboundOwner
+    // Assigned by the pool before publication, stable across stream reuse.
+    var observationId: ?Int64 = None
+    // Stable owner key for pooled stream charges; standalone connections leave it unset.
+    var resourceKey: ?HttpResourceKey = None
+    var openingCharge: ?Http2StreamActivation = None
     private let bufferLedger: ?Http2OutboundLedger
     private let health: ?Http2HealthWatch
     private let allowExtendedConnect: Bool
@@ -347,15 +296,32 @@ public class Http2Connection {
             synchronized(gate) {
                 while (true) {
                     options.checkActive(clock)
-                    requireStartedLocked()
-                    let drained = goAwaySeen.isSome() || localDrain.sealed()
-                    if (drained || peerTerminated) {
-                        if (!drained && let Some(failure) <- preReadyReadFailure) { throw failure }
-                        throw IOException(IOErrorKind.Closed, "HTTP/2 peer stopped accepting streams")
-                    }
-                    if (peerReady) { break }
+                    if (readyLocked()) { break }
                     gate.wait()
                 }
+            }
+        })
+    }
+
+    private func readyLocked(): Bool {
+        requireStartedLocked()
+        let drained = goAwaySeen.isSome() || localDrain.sealed()
+        if (drained || peerTerminated) {
+            if (!drained && let Some(failure) <- preReadyReadFailure) { throw failure }
+            throw IOException(IOErrorKind.Closed, "HTTP/2 peer stopped accepting streams")
+        }
+        peerReady
+    }
+
+    // The physical opening bounds this wait. SETTINGS and termination signal the pool.
+    func awaitPooledReady(group: HttpAdmissionGroup, options: IOOptions, caller: CancellationToken): Unit {
+        options.withStopNotifications(clock, group.signal, { =>
+            while (true) {
+                let observed = group.version()
+                options.checkActive(clock)
+                if (synchronized(gate) { readyLocked() }) { return }
+                group.check(options, caller: caller)
+                group.waitForChange(observed)
             }
         })
     }
@@ -419,10 +385,15 @@ public class Http2Connection {
                     flow.applyPeerSettings(update)
                     registry.updatePeerMaxConcurrentStreams(update.peer.maxConcurrentStreams)
                     encoder.updatePeerTableCapacity(UInt64(update.peer.headerTableSize))
-                    let _ = writer.enqueueSettingsAck()
+                    let _ = writer.enqueueSettingsAck(activation: openingCharge)
+                    openingCharge = None
                     peerReady = true
                     peerExtendedConnect = update.peer.enableConnectProtocol
                     gate.notifyAll()
+                } else {
+                    // The machine validated the sole local SETTINGS ACK. Apply
+                    // its receive delta before dispatching the next wire frame.
+                    flow.updateLocalInitialWindowSize(machine.localSettings.initialWindowSize)
                 }
                 return result
             }
@@ -449,7 +420,7 @@ public class Http2Connection {
         options!: IOOptions = IOOptions()
     ): Http2Stream {
         options.checkActive(writer.clock)
-        if (!isClientRole(role)) { throw IllegalStateException("Only an HTTP/2 client opens requests") }
+        if (!isHttp2ClientRole(role)) { throw IllegalStateException("Only an HTTP/2 client opens requests") }
         if (method == "CONNECT") { throw IllegalArgumentException("use Http2Connection.connect for a logical tunnel") }
         let fields = encodeHttp2RequestFields(method, scheme, authority, path, regular)
         openPreparedRequest(Http2OutgoingRequest(method, fields, endStreamOnHeaders), options)
@@ -460,12 +431,12 @@ public class Http2Connection {
     public func connect(target: Http2ConnectTarget, regular!: Array<(String, String)> = [],
         options!: IOOptions = IOOptions()): Http2ConnectResult {
         options.checkActive(clock)
-        if (!isClientRole(role)) { throw IllegalStateException("Only an HTTP/2 client opens tunnels") }
+        if (!isHttp2ClientRole(role)) { throw IllegalStateException("Only an HTTP/2 client opens tunnels") }
         awaitHttp2Connect(openPreparedConnect(http2ConnectRequest(target, regular), options), options)
     }
 
     func openPreparedConnect(request: Http2OutgoingRequest, options: IOOptions): Http2Stream {
-        if (!isClientRole(role)) { throw IllegalStateException("Only an HTTP/2 client opens tunnels") }
+        if (!isHttp2ClientRole(role)) { throw IllegalStateException("Only an HTTP/2 client opens tunnels") }
         awaitReady(options: options)
         openPreparedRequest(request, options)
     }
@@ -506,6 +477,21 @@ public class Http2Connection {
                     Some(max(0, min(Int64(registry.peerMaxConcurrentStreams) - registry.activeLocalCount, freeWireSlots())))
                 case _ => None<Int64>
             }
+        }
+    }
+
+    // Called under the pool gate before an idle connection can be reclaimed.
+    // Stale registry entries and promised pushes are conservatively retained.
+    func permitsIdleReclaim(): Bool {
+        synchronized(gate) {
+            // A drained or GOAWAY connection is a victim, not a reuse candidate.
+            if (!started || !peerReady || !streams.isEmpty() || registry.activeCount != 0) { return false }
+            if (let Some(pushes) <- outgoingPushes && pushes.hasOutstanding()) { return false }
+            if (let Some(pushes) <- incomingPushes &&
+                (pushes.hasOutstanding() || pushes.retiredParents.count() != 0)) { return false }
+            // Pre-ACK reset IDs only classify late promises on a connection
+            // without a push consumer. They do not own application resources.
+            true
         }
     }
 
@@ -558,24 +544,25 @@ public class Http2Connection {
 
     internal func tryOpenPooledRequest(request: Http2OutgoingRequest, options: IOOptions,
         caller!: CancellationToken = CancellationToken.none,
-        authority!: ?HttpConfigurationFence = None): ?Http2Stream {
+        authority!: ?HttpConfigurationFence = None,
+        group!: ?HttpAdmissionGroup = None): ?Http2Stream {
         if (let Some(timeout) <- request.writeTimeout) {
             let writing = options.withTimeout(timeout, clock)
             if (writing.deadline != options.deadline) {
                 return tryOpenWithWriteCutoff(request, options,
-                    Http2WriteCutoff(writing, caller: caller, authority: authority), authority)
+                    Http2WriteCutoff(writing, caller: caller, authority: authority), authority, group)
             }
         }
-        tryOpenBeforeWriteCutoff(request, options, caller, authority)
+        tryOpenBeforeWriteCutoff(request, options, caller, authority, group)
     }
 
     /* The staged branch needs the fence twice: once inside the cutoff for the
      * last commit read, and once to install on the stream it publishes, so a
      * timed pending registration is not left unfenced. */
     private func tryOpenWithWriteCutoff(request: Http2OutgoingRequest, options: IOOptions,
-        cutoff: Http2WriteCutoff, authority: ?HttpConfigurationFence): ?Http2Stream {
+        cutoff: Http2WriteCutoff, authority: ?HttpConfigurationFence, group: ?HttpAdmissionGroup): ?Http2Stream {
         let wake = clock.scheduleWake(cutoff.deadline, cutoff.expire)
-        let view = try { stagePooledRequest(request, options, cutoff, authority) }
+        let view = try { stagePooledRequest(request, options, cutoff, authority, group) }
             catch (failure: Exception) { retireHttpStageWake(Some(wake), false); throw failure }
             catch (failure: Error) { retireHttpStageWake(Some(wake), false); throw failure }
         try { wake.cancelWake() }
@@ -589,50 +576,57 @@ public class Http2Connection {
     }
 
     private func tryOpenBeforeWriteCutoff(request: Http2OutgoingRequest, options: IOOptions,
-        caller: CancellationToken, authority: ?HttpConfigurationFence): ?Http2Stream {
+        caller: CancellationToken, authority: ?HttpConfigurationFence, group: ?HttpAdmissionGroup): ?Http2Stream {
         options.checkActive(clock)
         try {
             synchronized(gate) {
-                if (!canAdmitPooledHeadLocked(request)) { return None }
-                if (let Some(state) <- machine.tryOpenLocalStream(registry, endStream: request.ends)) {
-                    Some(publishRequestLocked(state, request, options, caller: caller, authority: authority))
+                if (!canAdmitPooledHeadLocked(request, group, options, caller)) { return None }
+                if (group.isSome() && registry.nextLocalStreamCandidate().isNone()) { return None }
+                let opening = Http2StreamOpening.reserve(group, resourceKey, options, caller, authority)
+                if (let Some(state) <- opening.open(machine, registry, request.ends)) {
+                    Some(publishRequestLocked(state, request, options, opening: opening))
                 } else { None<Http2Stream> }
             }
         } finally { retireFailedReset() }
     }
 
-    private func canAdmitPooledHeadLocked(request: Http2OutgoingRequest): Bool {
+    private func canAdmitPooledHeadLocked(request: Http2OutgoingRequest, group: ?HttpAdmissionGroup,
+        options: IOOptions, caller: CancellationToken): Bool {
         if (finishRequested || peerTerminated || !peerReady || generationSealed || localDrain.sealed()) { return false }
         match (writer.state) { case Http2WriteSchedulerState.Open => (); case _ => return false }
         if (let Some(watch) <- health && !watch.usable()) { return false }
         if (request.usesExtendedConnect) { requirePeerConnectLocked() }
         reapEndedLocked()
+        if (let Some(bound) <- group) { bound.check(options, caller: caller) }
         freeWireSlots() != 0
     }
 
     private func stagePooledRequest(request: Http2OutgoingRequest, options: IOOptions,
-        cutoff: Http2WriteCutoff, authority: ?HttpConfigurationFence): ?Http2Stream {
+        cutoff: Http2WriteCutoff, authority: ?HttpConfigurationFence, group: ?HttpAdmissionGroup): ?Http2Stream {
         try {
             while (true) {
                 let (candidate, draft, frames) = synchronized(gate) {
-                    if (!canAdmitPooledHeadLocked(request)) { return None }
+                    if (group.isSome()) { cutoff.checkActive() }
+                    if (!canAdmitPooledHeadLocked(request, group, options, cutoff.caller)) { return None }
                     match (registry.nextLocalStreamCandidate()) {
                         case None => return None
                         case Some(id) =>
                             let encoded = encoder.prepare(request.fields)
-                            (id, encoded, headerFrames(id, encoded.bytes(), request.ends))
+                            (id, encoded, http2HeaderFrames(limits, machine, id, encoded.bytes(), request.ends))
                     }
                 }
                 let batch = writer.prepareHeaderBatch(frames)
                 try {
                     cutoff.sample(clock)
                     synchronized(gate) {
-                        if (!canAdmitPooledHeadLocked(request)) { return None }
+                        if (group.isSome()) { cutoff.checkActive() }
+                        if (!canAdmitPooledHeadLocked(request, group, options, cutoff.caller)) { return None }
                         let id = registry.nextLocalStreamCandidate()
                         if (id.isNone()) { return None }
                         if (id.getOrThrow().value != candidate.value || !encoder.isCurrent(draft)) { continue }
-                        if (let Some(state) <- machine.tryOpenLocalStream(registry, endStream: request.ends)) {
-                            return Some(publishRequestLocked(state, request, options, authority: authority,
+                        let opening = Http2StreamOpening.reserve(group, resourceKey, options, cutoff.caller, authority)
+                        if (let Some(state) <- opening.open(machine, registry, request.ends)) {
+                            return Some(publishRequestLocked(state, request, options, opening: opening,
                                 prepared: Some((draft, batch, cutoff))))
                         }
                         return None
@@ -644,12 +638,14 @@ public class Http2Connection {
     }
 
     private func publishRequestLocked(state: Http2StreamStateMachine, request: Http2OutgoingRequest,
-        options: IOOptions, caller!: CancellationToken = CancellationToken.none,
-        authority!: ?HttpConfigurationFence = None,
+        options: IOOptions, opening!: Http2StreamOpening = Http2StreamOpening(CancellationToken.none, None, None),
         prepared!: ?(HpackEncodingDraft, Http2PreparedHeaderBatch, Http2WriteCutoff) = None): Http2Stream {
+        let authority = opening.authority
+        var published = false
         try {
             flow.openStream(state.id)
             let created = Http2Stream(state.id, flow, writer, state, connectionLimits, writer.clock, connection: Some(this))
+            if (let Some(charge) <- opening.resourceCharge) { created.ownResourceCharge(charge) }
             created.outboundOwner = clientOutboundOwner
             if (let Some(fence) <- authority) { created.installConfigurationFence(fence) }
             if (let Some((_, _, writing)) <- prepared) { created.initialWriteCutoff = Some(writing.deadline) }
@@ -661,21 +657,30 @@ public class Http2Connection {
             }
             if (request.ends) { created.markLocalEnd() }
             streams.add(created)
+            let activation = if (let Some(held) <- opening.resourceCharge) { Some<Http2StreamActivation>(held) }
+                else { None<Http2StreamActivation> }
             let receipts = match (prepared) {
                 case Some((draft, batch, writing)) =>
-                    let result = writer.publishHeaderBatch(batch, cutoff: Some(writing))
+                    let result = writer.publishHeaderBatch(batch, cutoff: Some(writing),
+                        activation: activation)
                     encoder.commit(draft)
                     result
                 case None => encoder.encodeAndPublish(request.fields, { block =>
-                    writer.enqueueTransactionalHeaderBatch(headerFrames(state.id, ByteView(block), request.ends),
-                        cancellation: Some(Http2HeadCancellation(options.token, caller, authority: authority)))
+                    writer.enqueueTransactionalHeaderBatch(http2HeaderFrames(limits, machine, state.id, ByteView(block), request.ends),
+                        cancellation: Some(Http2HeadCancellation(options.token, opening.caller, authority: authority)),
+                        activation: activation)
                 })
             }
             if (request.confirmHead) { created.initialHeadWrites = receipts }
             publishedLocal = state.id.value
+            published = true
             created
-        } catch (error: Exception) { retractOpenLocked(state.id); throw error }
-          catch (error: Error) { retractOpenLocked(state.id); throw error }
+        } finally {
+            if (!published) {
+                retractOpenLocked(state.id)
+                opening.release()
+            }
+        }
     }
 
     // Still under the connection gate: no reader may claim the staged view.
@@ -694,7 +699,7 @@ public class Http2Connection {
 
     /** Claims the next validated inbound request once. Stopping this wait does not reset a stream. */
     public func acceptRequest(options!: IOOptions = IOOptions()): Http2Stream {
-        if (isClientRole(role)) { throw IllegalStateException("Only an HTTP/2 server accepts requests") }
+        if (isHttp2ClientRole(role)) { throw IllegalStateException("Only an HTTP/2 server accepts requests") }
         options.withStopNotifications(clock, { => synchronized(gate) { gate.notifyAll() } }, { =>
             synchronized(gate) {
                 while (true) {
@@ -793,7 +798,7 @@ public class Http2Connection {
             let owned = Http2OutgoingPush(this, stream)
             let written = encoder.encodeAndPublish(fields, { block =>
                 options.checkActive(clock)
-                let frames = headerFrames(parent.id, ByteView(block), false, promised: Some(state.id))
+                let frames = http2HeaderFrames(limits, machine, parent.id, ByteView(block), false, promised: Some(state.id))
                 let entries = writer.enqueueTransactionalHeaderBatch(frames)
                 entries[entries.size - 1]
             })
@@ -807,7 +812,7 @@ public class Http2Connection {
     private func writeResponseHead(stream: Http2Stream, status: Int64, regular: Array<(String, String)>,
         endStreamOnHeaders: Bool, options: IOOptions, ownership!: Http2ResponseOwnership): Unit {
         options.checkActive(writer.clock)
-        if (isClientRole(role)) { throw IllegalStateException("Only an HTTP/2 server sends response heads") }
+        if (isHttp2ClientRole(role)) { throw IllegalStateException("Only an HTTP/2 server sends response heads") }
         if (status == 101 || (status < 200 && endStreamOnHeaders)) {
             throw IllegalArgumentException("HTTP/2 forbids 101 and informational END_STREAM")
         }
@@ -839,7 +844,7 @@ public class Http2Connection {
                 let reserved = stream.isLocalPushLocked() && stream.isReservedPush()
                 if (reserved) { registry.checkReservedLocalOpening(stream.id) }
                 let ticket = encoder.encodeAndPublish(fields, { block =>
-                    let frames = headerFrames(stream.id, ByteView(block), endStreamOnHeaders)
+                    let frames = http2HeaderFrames(limits, machine, stream.id, ByteView(block), endStreamOnHeaders)
                     let tickets = writer.enqueueTransactionalHeaderBatch(frames)
                     tickets[tickets.size - 1]
                 })
@@ -938,7 +943,7 @@ public class Http2Connection {
     }
 
     private func locallyInitiated(id: Http2StreamId): Bool {
-        ((id.value & 1u32) != 0u32) == isClientRole(role)
+        ((id.value & 1u32) != 0u32) == isHttp2ClientRole(role)
     }
 
     private func previouslyOpenedLocked(id: Http2StreamId): Bool {
@@ -981,7 +986,7 @@ public class Http2Connection {
                 let id = frame.header.streamId
                 if (id.isConnection()) { flow.receiveWindowUpdate(frame) }
                 else if (let Some(stream) <- findStreamLocked(id)) {
-                    if (isClientRole(role) && stream.isReservedPush()) { throw idleFrame() }
+                    if (isHttp2ClientRole(role) && stream.isReservedPush()) { throw idleFrame() }
                     flow.receiveWindowUpdate(frame)
                 } else if (!previouslyOpenedLocked(id) && !machine.excludesPeerStreamAfterLocalGoAway(id)) { throw idleFrame() }
             }
@@ -1023,7 +1028,7 @@ public class Http2Connection {
             case None =>
                 if (previouslyOpenedLocked(block.streamId) || finishRequested ||
                     machine.excludesPeerStreamAfterLocalGoAway(block.streamId)) { return None<Http2Frame> }
-                if (isClientRole(role) || locallyInitiated(block.streamId)) { throw idleFrame() }
+                if (isHttp2ClientRole(role) || locallyInitiated(block.streamId)) { throw idleFrame() }
                 acceptFirstRequestLocked(block, fields)
         }
     }
@@ -1154,7 +1159,13 @@ public class Http2Connection {
                         resetLocked(id, Http2ErrorCode.StreamClosed)
                         return
                     }
-                    if (length != 0) { flow.receiveData(id, length) }
+                    if (length != 0 && !chargeHttp2Data(flow, id, length)) {
+                        // The stream check failed before either debit. Even an
+                        // invalid frame spends connection credit (RFC 9113 §6.9).
+                        for (reply in flow.discardClosedData(length)) { let _ = writer.enqueueStreamControl(reply) }
+                        resetLocked(id, Http2ErrorCode.FlowControlError)
+                        return
+                    }
                     if (end) { gate.notifyAll() }
                     let outcome = try { acceptReceivedBody(stream, frame, start, bodyLength, end) }
                     catch (_: Http2HeadException) { resetLocked(id, Http2ErrorCode.ProtocolError); return }
@@ -1180,21 +1191,6 @@ public class Http2Connection {
                     if (!previouslyOpenedLocked(id) && !machine.excludesPeerStreamAfterLocalGoAway(id)) { throw idleFrame() }
                     for (reply in flow.discardClosedData(length)) { let _ = writer.enqueueStreamControl(reply) }
             }
-        }
-    }
-
-    private func acceptReceivedBody(stream: Http2Stream, frame: Http2Frame, start: Int64, length: Int64,
-        end: Bool): Http2ReceivedDisposition {
-        if (length == 0) { return stream.acceptData(Some(ByteView.empty), 0, end, None) }
-        if (frame.wasReceiveRejected) { return stream.acceptData(None, length, end, None) }
-        let (data, claim) = frame.takeDataBody(start, length)
-        var retained = false
-        try {
-            let outcome = stream.acceptData(Some(data), length, end, claim)
-            if (let Http2ReceivedDisposition.Retained <- outcome) { retained = true }
-            outcome
-        } finally {
-            if (!retained && let Some(discarded) <- claim) { discarded.release() }
         }
     }
 
@@ -1268,12 +1264,12 @@ public class Http2Connection {
     internal func queueLocalGoAway(): Unit {
         synchronized(gate) {
             if (finishRequested) { return }
-            if (!started && !isClientRole(role)) {
+            if (!started && !isHttp2ClientRole(role)) {
                 localDrain = Http2LocalDrain.BeforeStart
                 return
             }
             requireStartedLocked()
-            queueDrainLocked(reserved: !isClientRole(role) || clientOutboundOwner.isSome())
+            queueDrainLocked(reserved: !isHttp2ClientRole(role) || clientOutboundOwner.isSome())
         }
     }
 
@@ -1431,7 +1427,7 @@ public class Http2Connection {
         for (index in 0..streams.size) {
             let stream = streams[index]
             if (stream.id.value != streamId.value) { continue }
-            let mayHavePromise = origin.sendsReset() && isClientRole(role) && locallyInitiated(streamId) &&
+            let mayHavePromise = origin.sendsReset() && isHttp2ClientRole(role) && locallyInitiated(streamId) &&
                 !stream.isPeerEnded && machine.acknowledgedPush
             stream.awaitingAccept = false
             stream.acceptReset(code, fromGoAway: origin.isGoAway())
@@ -1489,41 +1485,4 @@ public class Http2Connection {
             throw IllegalStateException("HTTP/2 connection is draining")
         }
     }
-
-    private func headerFrames(
-        streamId: Http2StreamId,
-        encodedBlock: ByteView,
-        endStream: Bool, promised!: ?Http2StreamId = None
-    ): Array<Http2Frame> {
-        let frames = ArrayList<Http2Frame>()
-        let chunk = Int64(min(limits.maxFrameSize, machine.peerSettings.maxFrameSize))
-        var offset: Int64 = 0
-        var first = true
-        while (first || offset < encodedBlock.size) {
-            let prefix = if (first && promised.isSome()) { 4 } else { 0 }
-            let take = min(encodedBlock.size - offset, chunk - prefix)
-            let payload = Array<Byte>(prefix + take, repeat: 0u8)
-            if (prefix != 0) {
-                let id = promised.getOrThrow().value
-                payload[0] = UInt8(id >> 24)
-                payload[1] = UInt8((id >> 16) & 0xffu32)
-                payload[2] = UInt8((id >> 8) & 0xffu32)
-                payload[3] = UInt8(id & 0xffu32)
-            }
-            for (index in 0..take) { payload[prefix + index] = encodedBlock[offset + index] }
-            offset += take
-            var flags: Byte = if (offset == encodedBlock.size) { 0x04u8 } else { 0u8 }
-            if (first && endStream) { flags = flags | 0x01u8 }
-            let kind = if (!first) { Http2FrameType.Continuation }
-                else if (prefix == 0) { Http2FrameType.Headers } else { Http2FrameType.PushPromise }
-            frames.add(Http2Frame(Http2FrameHeader(UInt32(payload.size), kind, Http2Flags(raw: flags), streamId,
-                limits: limits), payload))
-            first = false
-        }
-        frames.toArray()
-    }
-}
-
-private func isClientRole(role: Http2ConnectionRole): Bool {
-    match (role) { case Http2ConnectionRole.Client => true; case _ => false }
 }

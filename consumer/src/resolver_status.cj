@@ -10,6 +10,12 @@ func verifyResolverResultStatus(): Unit {
     spawnScoped {
         let resolver = LinuxSystemResolver(requestCapacity: 1, workerCount: 1, maxAddresses: 4)
         try {
+            let initial = resolver.resourceSnapshot()
+            let other = LinuxSystemResolver(requestCapacity: 1, workerCount: 1)
+            try {
+                require(initial.isLive && initial.ownerId > 0 && initial.ownerId != other.resourceSnapshot().ownerId,
+                    "system resolver owners must be distinct")
+            } finally { other.shutdown() }
             for ((host, expected) in [("absent", "name"), ("empty", "no-data"), ("later", "temporary"),
                 ("family", "family"), ("system", "system"), ("other", "unknown")]) {
                 let error = try {
@@ -21,9 +27,19 @@ func verifyResolverResultStatus(): Unit {
             }
             verifyOrderedSystemResults(resolver)
             verifyDetailedLocalhost(resolver)
+            let idle = resolver.resourceSnapshot()
+            require(idle.isLive && idle.ownerId == initial.ownerId && idle.sampledAt >= initial.sampledAt &&
+                idle.runningWork == 0 && idle.queuedQueries == 0 && idle.activeQueries == 0 &&
+                idle.cacheEntries == 0 && idle.rejectedQueries == 0, "localhost resource snapshot was not idle")
+            resolver.shutdown()
+            let last = resolver.resourceSnapshot()
+            require(!last.isLive && last.ownerId == initial.ownerId && last.activeQueries == 0 &&
+                last.sampledAt >= idle.sampledAt, "resolver did not freeze after drain")
+            resolver.shutdown()
+            verifyClosedSystemResolver(resolver)
+            require(resolver.resourceSnapshot().sampledAt == last.sampledAt, "historical time changed")
+            println("[resolver-detail] distinct-owners localhost=idle shutdown=frozen")
         } finally { resolver.shutdown() }
-        resolver.shutdown()
-        verifyClosedSystemResolver(resolver)
     }.await()
 }
 

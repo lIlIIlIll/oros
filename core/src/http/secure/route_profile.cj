@@ -37,7 +37,7 @@ import oros.http.{HttpAssemblyErrorCode, HttpAssemblyException, HttpAuthenticate
     HttpPhysicalRetirementEvidence, HttpPhysicalRetirementRecovery}
 import oros.io.{DirectReader, DirectResource, DirectStream, DirectStreamWriter, DirectWriteShutdown, DirectWriter,
     IOErrorKind, IOException, IOOptions}
-import oros.net.{NetworkObserver, NetworkTimeoutPolicy, Resolver, TcpDialer, TcpRacePolicy}
+import oros.net.{NetworkObserver, NetworkTimeoutPolicy, Resolver, TcpDialRetirement, TcpDialer, TcpRacePolicy}
 import oros.time.Clock
 import oros.tls.{TlsClientContext, TlsClientContextPreflight, TlsConnectRetirement, TlsErrorCode, TlsException,
     TlsLocalIdentity, TlsProvider, TlsSecurityProfile, TlsTrustPolicy}
@@ -613,11 +613,14 @@ func admissionAfterFailure(use: ?HttpTlsUse, retirement: ?TlsConnectRetirement):
 class HttpTlsOpening {
     var unconsumed: ?DirectResource
     var transferred = false
+    let tcpRetirement: ?TcpDialRetirement
     private let guard: Option<(HttpDuplex) -> HttpDuplex>
 
-    init(unconsumed!: ?DirectResource = None, guardWire!: Option<(HttpDuplex) -> HttpDuplex> = None) {
+    init(unconsumed!: ?DirectResource = None, guardWire!: Option<(HttpDuplex) -> HttpDuplex> = None,
+        tcpRetirement!: ?TcpDialRetirement = None) {
         this.unconsumed = unconsumed
         guard = guardWire
+        this.tcpRetirement = tcpRetirement
     }
 
     func guardWire(raw: HttpDuplex): HttpDuplex {

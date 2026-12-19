@@ -1,6 +1,7 @@
 package oros.io
 
 import oros.bytes.{ByteBuffer, ByteView}
+import std.io.InputStream
 @When[test]
 import std.unittest.*
 @When[test]
@@ -57,8 +58,8 @@ func boundedReadToEndSize(accumulated: Int64, remaining: Int64, chunkSize: Int64
     room
 }
 
-/* Reads to EOF or consumes the first representable byte beyond maxBytes. */
-public func readToEnd(maxBytes!: Int64, from!: Reader): Array<Byte> {
+/* Shared bounded collection; the callback receives each target and bytes already held. */
+private func collectBytes(maxBytes: Int64, read: (Array<Byte>, Int64) -> Int64): Array<Byte> {
     if (maxBytes < 0) { throw IllegalArgumentException("Negative limit") }
     let out = ByteBuffer()
     /* Each request stays within the remaining allowance plus one probe byte. */
@@ -72,12 +73,7 @@ public func readToEnd(maxBytes!: Int64, from!: Reader): Array<Byte> {
         }
         /* A shared descriptor, so the reader writes into the work buffer. */
         let target = chunk.slice(0, want)
-        let count = try {
-            from.read(target)
-        } catch (e: IOException) {
-            requireToolPrefix(e.transferred, want, "Reader")
-            throw IOException(e.kind, out.length + e.transferred, nativeStatus: e.nativeStatus, causes: [e])
-        }
+        let count = read(target, out.length)
         requireToolCount(count, want, "Reader")
         if (count == 0) { break }
         if (count > remaining) {
@@ -93,6 +89,23 @@ public func readToEnd(maxBytes!: Int64, from!: Reader): Array<Byte> {
         out.append(ByteView(chunk).slice(0, count))
     }
     out.takeArray()
+}
+
+/* Reads to EOF or consumes the first representable byte beyond maxBytes. */
+public func readToEnd(maxBytes!: Int64, from!: Reader): Array<Byte> {
+    collectBytes(maxBytes, { target, accumulated =>
+        try {
+            from.read(target)
+        } catch (e: IOException) {
+            requireToolPrefix(e.transferred, target.size, "Reader")
+            throw IOException(e.kind, accumulated + e.transferred, nativeStatus: e.nativeStatus, causes: [e])
+        }
+    })
+}
+
+/* Collects standard input without inferring progress; failures keep their original identity. */
+public func readStreamToEnd(from: InputStream, maxBytes!: Int64): Array<Byte> {
+    collectBytes(maxBytes, { target, _ => from.read(target) })
 }
 
 /* The default workspace is privately owned and can be moved into a failure. */

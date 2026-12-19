@@ -149,7 +149,7 @@ PACKAGING_EXTRAS = (
     'json_qualification/compare_java_fixtures.py', 'json_qualification/replay_seven_preflight.py',
 )
 DAILY_SCENARIO_PLAN = 'daily_scenarios.tsv'
-DAILY_EXTRAS = ('validate.sh', 'release_gate.sh', DAILY_SCENARIO_PLAN,
+DAILY_EXTRAS = ('validate.sh', 'release_gate.sh', DAILY_SCENARIO_PLAN, PROCESS_SCAN_WRAPPER,
                 'matrix.py', 'release_inputs.py', 'verify_delivery.py')
 
 PRODUCTION_FIXED_LOGS = (

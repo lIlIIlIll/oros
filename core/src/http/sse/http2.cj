@@ -112,8 +112,8 @@ public class SseHttp2Session <: DirectResource {
         let lifetime = options.withTimeout(policy.maximumDuration, stream.clock)
         lifetime.checkClock(stream.clock)
         let body = SseHttp2IdleBody(stream.reader(), policy.bodyReadIdle)
-        let reader = SseEventReader(body, limits: limits, readBufferBytes: readBufferBytes, lastEventId: lastEventId)
-        SseHttp2Session(stream, reader, limits.maximumRetainedBytes + UInt64(readBufferBytes), lifetime)
+        let reader = SseEventReader(body, limits, lastEventId, readBufferBytes, SseSourceMode.OpenStream, policy.buffers)
+        SseHttp2Session(stream, reader, reader.reservationBytes, lifetime)
     }
 
     /**

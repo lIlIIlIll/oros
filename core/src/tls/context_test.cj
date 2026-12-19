@@ -429,24 +429,69 @@ func serverRequiresIdentityAndMutualTlsRequiresClientTrust(): Unit {
 @When[test]
 @Test
 func keyLogIsRefusedWithoutTheProviderCapability(): Unit {
-    let withoutKeyLog = TlsCapabilities.fromManifest(DeclaredProvider(1u64 << 3 | 1u64 << 4).manifest())
-    expectContextCode(TlsContextErrorCode.UnsupportedCapability, { =>
-        let _ = TlsClientContext.builder(withoutKeyLog)
-            .trust(TlsTrustPolicy.customRoots(TlsCertificateChain([testCertificate()])))
-            .withKeyLog().build()
-    })
+    // Enable custom roots as well as both versions: trust is validated before logging.
+    let withoutKeyLog = TlsCapabilities.fromManifest(DeclaredProvider(0x3ffu64).manifest())
+    let builder = TlsClientContext.builder(withoutKeyLog)
+        .trust(TlsTrustPolicy.customRoots(TlsCertificateChain([testCertificate()])))
+    let _ = builder.build()
+    let failure = @AssertThrows[TlsContextException](builder.withKeyLog().build())
+    @Expect(failure.code == TlsContextErrorCode.UnsupportedCapability)
+    @Expect(failure.capability == Some(TlsCapability.KeyLog))
 }
 
 @When[test]
 @Test
 func clientIdentityRequiresTheClientCertificateCapability(): Unit {
-    let withoutClientCert = TlsCapabilities.fromManifest(
-        DeclaredProvider(1u64 << 3 | 1u64 << 4).manifest())
-    expectContextCode(TlsContextErrorCode.UnsupportedCapability, { =>
-        let _ = TlsClientContext.builder(withoutClientCert)
-            .trust(TlsTrustPolicy.customRoots(TlsCertificateChain([testCertificate()])))
-            .identity(testIdentity()).build()
+    // Custom roots must succeed before the builder checks the client identity.
+    let provider = DeclaredProvider(0x1fdu64)
+    let builder = TlsClientContext.builder(provider.capabilities())
+        .trust(TlsTrustPolicy.customRoots(TlsCertificateChain([testCertificate()])))
+    let _ = builder.build()
+    let identity = testIdentity()
+    try {
+        let failure = @AssertThrows[TlsContextException](builder.identity(identity).build())
+        @Expect(failure.code == TlsContextErrorCode.UnsupportedCapability)
+        @Expect(failure.capability == Some(TlsCapability.ClientCertificate))
+    } finally { identity.privateKey.close() }
+}
+
+@When[test]
+@Test
+func externalRsaIdentityRequiresAnExplicitDecryptorCapability(): Unit {
+    let provider = DeclaredProvider(0x1ffu64)
+    let key = TlsPrivateKey.external(provider, [1u8, 2u8], [TlsSignatureAlgorithm.RsaPkcs1Sha256],
+        RecordingSigner([1u8]), decryptor: FixedDecryptor([1u8]))
+    try {
+        let identity = TlsLocalIdentity(TlsCertificateChain([testCertificate()]), key)
+        let failure = @AssertThrows[TlsContextException](
+            TlsServerContext.builder(provider.capabilities()).identity(identity).build())
+        @Expect(failure.code == TlsContextErrorCode.UnsupportedCapability)
+        @Expect(failure.capability == Some(TlsCapability.ExternalDecryptor))
+    } finally { key.close() }
+}
+
+@When[test]
+@Test
+func modernContextRemainsIndependentOfAllConcurrentAlpnCopies(): Unit {
+    let protocols = ["h2", "http/1.1"]
+    let context = TlsClientContext.builder(scriptedCapabilities()).alpn(protocols).build()
+    protocols[0] = "mutated"
+    let first = context.alpnProtocols()
+    first[0] = "also-mutated"
+    let security = context.security
+    @Expect(security.minimumVersion == TlsVersion.Tls12 && security.maximumVersion == TlsVersion.Tls13)
+    @Expect(!security.compressionEnabled && !security.renegotiationEnabled &&
+        !security.nullOrAnonymousCiphersEnabled && !security.zeroRttEnabled)
+    let readers = Array<Future<Bool>>(32, { _ =>
+        spawn {
+            let names = context.alpnProtocols()
+            let intact = names == ["h2", "http/1.1"] && context.capabilities.supports(TlsCapability.Tls13)
+            names[1] = "changed"
+            intact
+        }
     })
+    for (reader in readers) { @Expect(reader.get(Duration.second)) }
+    @Expect(context.alpnProtocols(), ["h2", "http/1.1"])
 }
 
 @When[test]
@@ -1495,18 +1540,21 @@ func sessionCacheIsBoundedAndPartitionsEveryDimension(): Unit {
     let cache = TlsSessionCache(maximumEntries: 2, maximumEncodedBytes: 64,
         maximumOneSessionBytes: 32)
     let base = TlsSessionKey("example.test", "http/1.1", "trust-a", "client", "aws-lc", "modern", 1u64)
-    let other = TlsSessionKey("example.test", "http/1.1", "trust-b", "client", "aws-lc", "modern", 1u64)
-    if (!cache.put(base, Array<Byte>(16, repeat: 1), 60u64)) {
-        throw IllegalStateException("a fitting ticket must be stored")
+    let ticket = Array<Byte>(16, repeat: 1)
+    @Assert(cache.put(base, ticket, 60u64))
+    for (other in [
+        TlsSessionKey("other.test", "http/1.1", "trust-a", "client", "aws-lc", "modern", 1u64),
+        TlsSessionKey("example.test", "h2", "trust-a", "client", "aws-lc", "modern", 1u64),
+        TlsSessionKey("example.test", "http/1.1", "trust-b", "client", "aws-lc", "modern", 1u64),
+        TlsSessionKey("example.test", "http/1.1", "trust-a", "other", "aws-lc", "modern", 1u64),
+        TlsSessionKey("example.test", "http/1.1", "trust-a", "client", "other", "modern", 1u64),
+        TlsSessionKey("example.test", "http/1.1", "trust-a", "client", "aws-lc", "strict", 1u64),
+        TlsSessionKey("example.test", "http/1.1", "trust-a", "client", "aws-lc", "modern", 2u64)
+    ]) {
+        @Expect(cache.take(other).isNone())
+        @Expect(cache.snapshot().entries, 1)
     }
-    /* A different trust identity must not see it. */
-    if (cache.take(other).isSome()) {
-        throw IllegalStateException("a ticket must not cross the trust partition")
-    }
-    match (cache.take(base)) {
-        case Some(value) => if (value.size != 16) { throw IllegalStateException("ticket bytes changed") }
-        case None => throw IllegalStateException("the stored ticket was lost")
-    }
+    @Expect(cache.take(base).getOrThrow(), ticket)
     /* Entry ceiling: the third distinct key evicts the oldest. */
     let k1 = TlsSessionKey("a.test", "", "", "", "p", "s", 1u64)
     let k2 = TlsSessionKey("b.test", "", "", "", "p", "s", 1u64)

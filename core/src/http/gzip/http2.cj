@@ -37,7 +37,8 @@ package oros.http.gzip
 
 import std.collection.ArrayList
 import std.sync.AtomicBool
-import oros.http.{Http2HeaderList, Http2ResponseHead, Http2Stream, HttpHeader, HttpHeaders, HttpLimits}
+import oros.http.{Http2HeaderList, Http2ResponseHead, Http2Stream, HttpBufferBudget, HttpBufferLease,
+    HttpHeader, HttpHeaders, HttpLimits}
 import oros.io.{DirectReader, DirectResource, IOErrorKind, IOException, IOOptions}
 import oros.time.Clock
 
@@ -55,12 +56,16 @@ private let gzipHttp2FieldOverhead: Int64 = 4
 public class GzipHttp2Policy {
     private let limits: GzipLimits
     private let passThroughUnsupported: Bool
+    private let buffers: ?HttpBufferBudget
 
     /** Creates one policy; absolute limits always win over the pass-through flag.
      * @param limits Absolute input/output and fixed-work bounds for the decoder.
      * @param passThroughUnsupported Return unknown or layered codings raw when true.
+     * @param buffers Borrowed content budget. Only gzip streams reserve storage, after the final head.
      */
-    public init(limits!: GzipLimits = GzipLimits(), passThroughUnsupported!: Bool = false) {
+    public init(limits!: GzipLimits = GzipLimits(), passThroughUnsupported!: Bool = false,
+        buffers!: ?HttpBufferBudget = None) {
+        this.buffers = buffers
         this.limits = limits
         this.passThroughUnsupported = passThroughUnsupported
     }
@@ -102,6 +107,7 @@ public class GzipHttp2Policy {
      */
     public func attach(stream: Http2Stream, method: String, options!: IOOptions = IOOptions()): GzipHttp2Response {
         var handedOff = false
+        var reserved: ?HttpBufferLease = None
         try {
             let head = stream.awaitResponse(options: options)
             let bodyless = method == "HEAD" || head.status < 200 || head.status == 204 ||
@@ -119,7 +125,13 @@ public class GzipHttp2Policy {
             let view = gzipHttp2HeaderView(head.fields, decoded)
             let body = stream.reader()
             let decoder = if (decoded) {
+                if (let Some(budget) <- buffers) {
+                    reserved = Some(budget.reserveForOpenStream(
+                        limits.maximumRetainedBytes, stream.clock, options: options))
+                }
+                let lease = reserved
                 Some(GzipDecoder(body, limits, { verified =>
+                    if (let Some(held) <- lease) { held.close() }
                     if (verified) { stream.close(options: options) } else { stream.abort() }
                 }))
             } else { None<GzipDecoder> }
@@ -128,6 +140,7 @@ public class GzipHttp2Policy {
             response
         } finally {
             if (!handedOff) {
+                if (let Some(held) <- reserved) { held.close() }
                 try { stream.close(options: options) } catch (_: Exception) {} catch (_: Error) {}
             }
         }

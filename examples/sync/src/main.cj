@@ -2,6 +2,7 @@ package oros_sync_example
 
 import oros.bytes.ByteView
 import oros.io.*
+import std.io.{InputStream, OutputStream}
 
 func require(ok: Bool, message: String): Unit {
     if (!ok) { throw IllegalStateException(message) }
@@ -431,6 +432,115 @@ private class TextFailureSink <: Writer & Flusher & Resource {
     public func close(): Unit { closes++ }
 }
 
+
+class ScriptedInput <: InputStream {
+    private let script: Array<Int64>
+    private let backing: Array<Byte>
+    private let failure: ?IOException
+    private var turn: Int64 = 0
+    private var position: Int64 = 0
+    var calls: Int64 = 0
+
+    init(script: Array<Int64>, backing: Array<Byte>, failure!: ?IOException = None) {
+        this.script = script
+        this.backing = backing
+        this.failure = failure
+    }
+
+    public func read(destination: Array<Byte>): Int64 {
+        calls++
+        if (turn < script.size) {
+            let scripted = script[turn]
+            turn++
+            if (scripted < 0) {
+                if (let Some(error) <- failure) { throw error }
+                return scripted
+            }
+            if (scripted > destination.size) { return scripted }
+            let count = min(scripted, backing.size - position)
+            for (i in 0..count) { destination[i] = backing[position + i] }
+            position += count
+            return count
+        }
+        let count = min(destination.size, backing.size - position)
+        for (i in 0..count) { destination[i] = backing[position + i] }
+        position += count
+        count
+    }
+}
+
+/* The probe consumes exactly one extra byte, not the following suffix. */
+func standardInput(): Unit {
+    let exact = ScriptedInput([], [0x61, 0x62, 0x63])
+    requireBytes(readStreamToEnd(exact, maxBytes: 3), [0x61, 0x62, 0x63], "readStreamToEnd exact bytes")
+    let source = ScriptedInput([], [0x61, 0x62, 0x63, 0x64, 0x5a])
+    expectIO(IOErrorKind.LimitExceeded, 4, { => readStreamToEnd(source, maxBytes: 3); () })
+    let tail = Array<Byte>(1, repeat: 0)
+    require(source.read(tail) == 1 && tail[0] == 0x5a, "readStreamToEnd must stop after one probe byte")
+    require(readStreamToEnd(ScriptedInput([], []), maxBytes: 0).size == 0, "zero limit empty stream")
+    expectIO(IOErrorKind.LimitExceeded, 1, { => readStreamToEnd(ScriptedInput([], [0x61]), maxBytes: 0); () })
+    let short = ScriptedInput([1, 1, 0], [0x78, 0x78])
+    requireBytes(readStreamToEnd(short, maxBytes: 3), [0x78, 0x78], "short reads continue")
+    let original = IOException(IOErrorKind.Other, "original")
+    let failed = ScriptedInput([-1], [], failure: original)
+    try {
+        readStreamToEnd(failed, maxBytes: 5)
+        throw IllegalStateException("stream failure lost")
+    } catch (e: IOException) {
+        require(refEq(e, original) && e.kind == IOErrorKind.Other && e.transferred == 0,
+            "stream failure identity, kind or progress changed")
+    }
+    let negative = ScriptedInput([], [], failure: original)
+    try { readStreamToEnd(negative, maxBytes: -1); throw IllegalStateException("negative limit accepted") }
+    catch (_: IllegalArgumentException) {}
+    require(negative.calls == 0, "negative limit reached stream")
+    for (count in [-1, 7]) {
+        let illegal = ScriptedInput([count], [0x78])
+        let rejected = try { readStreamToEnd(illegal, maxBytes: 5); false } catch (_: IllegalStateException) { true }
+        require(rejected, "invalid stream count accepted")
+    }
+}
+
+private class ShortOutput <: Writer & Flusher {
+    private let sink = MemoryStream()
+    private let accept: Int64
+    var writes: Int64 = 0
+    var flushes: Int64 = 0
+
+    init(accept: Int64) { this.accept = accept }
+
+    public func write(source: ByteView): Int64 {
+        writes++
+        let count = if (source.size < accept) { source.size } else { accept }
+        if (count > 0) { sink.write(source.slice(0, count)) }
+        count
+    }
+
+    public func flush(): Unit { flushes++ }
+    func contents(): Array<Byte> { sink.toArray() }
+}
+
+/* Standard output adapts through whole writes and explicit flushes only. */
+func standardOutput(): Unit {
+    let sink = ShortOutput(2)
+    let output: OutputStream = asOutputStream(sink)
+    output.write([0x61, 0x62, 0x63, 0x64, 0x65])
+    requireBytes(sink.contents(), [0x61, 0x62, 0x63, 0x64, 0x65], "short writes must complete")
+    require(sink.flushes == 0, "write must not flush")
+    output.flush()
+    require(sink.flushes == 1, "explicit flush forwarding")
+
+    let zero = ShortOutput(0)
+    let blocked: OutputStream = asOutputStream(zero)
+    expectIO(IOErrorKind.WriteZero, 0, { => blocked.write([0x61]); () })
+    let memory = MemoryStream()
+    let owned: OutputStream = asOutputStream(memory)
+    owned.write([0x61, 0x62])
+    owned.flush()
+    requireBytes(memory.toArray(), [0x61, 0x62], "adapter bytes")
+    require(memory.length == 2, "adapter write changed the source length")
+}
+
 /* UTF-8 writing keeps no buffer and reports progress. */
 func textWriter(): Unit {
     let sink = MemoryStream()
@@ -487,6 +597,8 @@ main(args: Array<String>): Int64 {
     bytesReader()
     byteQueue()
     streamExtras()
+    standardInput()
+    standardOutput()
     tools()
     textLayer()
     textBoundaries()

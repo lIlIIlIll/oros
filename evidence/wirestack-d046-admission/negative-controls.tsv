@@ -1,0 +1,115 @@
+mutation	result	diagnostic
+27-status	rejected	changed Wirestack mapping
+28-status	rejected	changed Wirestack mapping
+30-status	rejected	changed Wirestack mapping
+32-status	rejected	changed Wirestack mapping
+33-status	rejected	changed Wirestack mapping
+35-status	rejected	changed Wirestack mapping
+39-status	rejected	changed Wirestack mapping
+51-status	rejected	changed Wirestack mapping
+52-status	rejected	changed Wirestack mapping
+57-status	rejected	changed Wirestack mapping
+58-status	rejected	changed Wirestack mapping
+61-status	rejected	changed Wirestack mapping
+63-status	rejected	changed Wirestack mapping
+84-status	rejected	changed Wirestack mapping
+85-status	rejected	changed Wirestack mapping
+87-status	rejected	changed Wirestack mapping
+105-status	rejected	changed Wirestack mapping
+129-status	rejected	changed Wirestack mapping
+131-status	rejected	changed Wirestack mapping
+168-status	rejected	changed Wirestack mapping
+264-status	rejected	changed Wirestack mapping
+265-status	rejected	changed Wirestack mapping
+268-status	rejected	changed Wirestack mapping
+269-status	rejected	changed Wirestack mapping
+270-status	rejected	changed Wirestack mapping
+271-status	rejected	changed Wirestack mapping
+273-status	rejected	changed Wirestack mapping
+274-status	rejected	changed Wirestack mapping
+275-status	rejected	changed Wirestack mapping
+276-status	rejected	changed Wirestack mapping
+291-status	rejected	changed Wirestack mapping
+292-status	rejected	changed Wirestack mapping
+294-status	rejected	changed Wirestack mapping
+295-status	rejected	changed Wirestack mapping
+296-status	rejected	changed Wirestack mapping
+297-status	rejected	changed Wirestack mapping
+300-status	rejected	changed Wirestack mapping
+302-status	rejected	changed Wirestack mapping
+305-status	rejected	changed Wirestack mapping
+306-status	rejected	changed Wirestack mapping
+307-status	rejected	changed Wirestack mapping
+398-status	rejected	changed Wirestack mapping
+399-status	rejected	changed Wirestack mapping
+400-status	rejected	changed Wirestack mapping
+401-status	rejected	changed Wirestack mapping
+402-status	rejected	changed Wirestack mapping
+403-status	rejected	changed Wirestack mapping
+404-status	rejected	changed Wirestack mapping
+405-status	rejected	changed Wirestack mapping
+406-status	rejected	changed Wirestack mapping
+409-status	rejected	changed Wirestack mapping
+410-status	rejected	changed Wirestack mapping
+415-status	rejected	changed Wirestack mapping
+416-status	rejected	changed Wirestack mapping
+417-status	rejected	changed Wirestack mapping
+420-status	rejected	changed Wirestack mapping
+425-status	rejected	changed Wirestack mapping
+429-status	rejected	changed Wirestack mapping
+431-status	rejected	changed Wirestack mapping
+433-status	rejected	changed Wirestack mapping
+434-status	rejected	changed Wirestack mapping
+435-status	rejected	changed Wirestack mapping
+436-status	rejected	changed Wirestack mapping
+437-status	rejected	changed Wirestack mapping
+480-status	rejected	changed Wirestack mapping
+482-status	rejected	changed Wirestack mapping
+495-status	rejected	changed Wirestack mapping
+523-status	rejected	changed Wirestack mapping
+535-status	rejected	changed Wirestack mapping
+536-status	rejected	changed Wirestack mapping
+541-status	rejected	changed Wirestack mapping
+548-status	rejected	changed Wirestack mapping
+549-status	rejected	changed Wirestack mapping
+551-status	rejected	changed Wirestack mapping
+552-status	rejected	changed Wirestack mapping
+553-status	rejected	changed Wirestack mapping
+554-status	rejected	changed Wirestack mapping
+555-status	rejected	changed Wirestack mapping
+578-status	rejected	changed Wirestack mapping
+580-status	rejected	changed Wirestack mapping
+581-status	rejected	changed Wirestack mapping
+582-status	rejected	changed Wirestack mapping
+600-status	rejected	changed Wirestack mapping
+605-status	rejected	changed Wirestack mapping
+610-status	rejected	changed Wirestack mapping
+612-status	rejected	changed Wirestack mapping
+614-status	rejected	changed Wirestack mapping
+1065-status	rejected	changed Wirestack mapping
+1066-status	rejected	changed Wirestack mapping
+1068-status	rejected	changed Wirestack mapping
+evidence/wirestack-d046-admission/review.sha256	rejected	wirestack-d046-admission: review.sha256 differs from the reviewed snapshot
+evidence/wirestack-d046-admission/assertion-balance.tsv	rejected	wirestack-d046-admission: changed review input assertion-balance.tsv
+evidence/wirestack-d046-admission/attempts.sha256	rejected	wirestack-d046-admission: changed review input attempts.sha256
+evidence/wirestack-d046-admission/binaries.sha256	rejected	wirestack-d046-admission: changed review input binaries.sha256
+evidence/wirestack-d046-admission/changes.tsv	rejected	wirestack-d046-admission: changed review input changes.tsv
+evidence/wirestack-d046-admission/daily-pass.sha256	rejected	wirestack-d046-admission: changed review input daily-pass.sha256
+evidence/wirestack-d046-admission/events.sha256	rejected	wirestack-d046-admission: changed review input events.sha256
+evidence/wirestack-d046-admission/h2-client-tls.txt	rejected	wirestack-d046-admission: changed review input h2-client-tls.txt
+evidence/wirestack-d046-admission/matrix.tsv	rejected	wirestack-d046-admission: changed review input matrix.tsv
+evidence/wirestack-d046-admission/protocol-inputs.sha256	rejected	wirestack-d046-admission: changed review input protocol-inputs.sha256
+evidence/wirestack-d046-admission/protocol-results.sha256	rejected	wirestack-d046-admission: changed review input protocol-results.sha256
+evidence/wirestack-d046-admission/scenarios.tsv	rejected	wirestack-d046-admission: changed review input scenarios.tsv
+evidence/wirestack-d046-admission/sources.sha256	rejected	wirestack-d046-admission: changed review input sources.sha256
+evidence/wirestack-d046-admission/stress.sha256	rejected	wirestack-d046-admission: changed review input stress.sha256
+evidence/wirestack-d046-admission/targeted.sha256	rejected	wirestack-d046-admission: changed review input targeted.sha256
+evidence/wirestack-d046-admission/unit-cases.txt	rejected	wirestack-d046-admission: changed review input unit-cases.txt
+evidence/wirestack-d011-flow/changes.tsv	rejected	missing reviewed mapping
+evidence/wirestack-d011-flow/files-guarded.txt	rejected	flow replay: peer log differs for files-guarded.txt
+core/src/http/http_admission_group.cj	rejected	flow replay: tested source differs for core/src/http/http_admission_group.cj
+core/src/http/http1_client_pool.cj	rejected	flow replay: tested source differs for core/src/http/http1_client_pool.cj
+core/src/http/http2_client.cj	rejected	flow replay: tested source differs for core/src/http/http2_client.cj
+core/src/http/http2_connection.cj	rejected	flow replay: tested source differs for core/src/http/http2_connection.cj
+core/src/http/gzip/http2.cj	rejected	flow replay: tested source differs for core/src/http/gzip/http2.cj
+core/src/http/sse/event_reader.cj	rejected	flow replay: tested source differs for core/src/http/sse/event_reader.cj

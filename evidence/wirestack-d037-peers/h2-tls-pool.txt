@@ -1,0 +1,4 @@
+PASS main h2_tls_pool: one authenticated ALPN h2 session for streams 1, 3 and 5; GOAWAY, close_notify, EOF
+PASS main h2_connect_pool: anonymous TLS reused, two isolated authenticated sessions, 407 without TLS, all terminals retired
+PASS route_budget direct: retained=5 route=14 receive=7 reset=7 credit=3 recovered=3
+PASS route_budget proxy: retained=5 route=14 receive=7 reset=7 credit=3 recovered=3

@@ -179,6 +179,52 @@
 - [定向回归](../../evidence/wirestack-d036-reconcile/unit-cases.txt)覆盖连接寿命、退役时停止、HTTP/2 帧顺序和 EOF、WebSocket 单等待者、SSE 重连及 gzip 读取限额。[独立对端](../../evidence/wirestack-d036-peers/https.txt)区分公钥命中、错主机名、错摘要及不完整信任链。
 - [七包余额](../../evidence/wirestack-d036-reconcile/assertion-balance.tsv)按主表计算。Linux 运行不覆盖 Apple／Windows 系统解析器。既有服务器工作负载缺少本版正式对照、资源趋势和 24 小时安装制品混合长稳，不能据此宣告 W7 完成。
 
+## D-037：完整请求与 DATA 分账
+
+[完整请求策略](api.md#完整请求的额度和事件d-037)按发起源站计费，和连接池、流与 DATA 记账分别验证。一次重定向再重试只申请一份；最终响应归还、接纳封存和等待者停止有独立断言。严格 H2 与自适应客户端都在逻辑请求之下分配尝试。HTTP/2 同源直连和代理的额度竞争由真实账本测试；[独立对端](../../evidence/wirestack-d037-peers/h2-tls-pool.txt)分别让直连和 CONNECT 先持有额度，验证第二条路由的拒绝与恢复。每条路由选用不同目标；这不是对同一源站动态修改代理策略。
+
+[七包余额](../../evidence/wirestack-d037-core/assertion-balance.tsv)沿用上游文件和方法作键。流、逻辑请求、缓冲预留不是等价资源。SSE 和 gzip 的请求额度不能证明旧版通用缓冲池的接纳；HTTP 逻辑事件不能证明服务端钩子或物理池探针。Linux 以外平台、性能对照和 24 小时长稳单独验收。
+
+## D-039：有界测试传输与替代验收
+
+`alternative-verified` 只表示**已按 Oros 的不同契约验证**。按上游文件与方法逐条核对[冲突依据、目标断言和独立复核结论](../../evidence/wirestack-d039-daily/changes.tsv)，不计入 `targeted` 或 `verbatim-run`。缺能力、仅部分复现或未完成复核的项目仍是 `candidate` 或 `unmapped`。[七包余额](../../evidence/wirestack-d039-daily/assertion-balance.tsv)分开统计这些状态。主表重绑不改变旧回执的源码边界。
+
+[内存双工](api.md#有界双工测试orostesting)验证脚本、FIFO、并发和停止，不替代 Linux TCP。`net-stream-parity` 使用真实回环和接纳屏障，独立验证监听、停止、复用、半关闭与读竞争。DNS 通过注入报文验证跨地址族缓存失效；不是系统解析器的平台验证。HTTP/2 的接收拒绝结束该流，不在同一条已复位流上重投；长度错误归还连接窗口并移除旧流。
+
+## D-040：gzip 与 SSE 共享内容预算
+
+[显式借用的预算](api.md#共享-http-内容缓冲额度d-040)先于 HTTP/1 发送接纳；等待不占用请求、连接或 DATA 额度。gzip 占满预算时，使用同一预算的 SSE 在取得额度前不得发送请求。按固定上游键，[本轮复核](../../evidence/wirestack-d040-daily/changes.tsv)重新绑定 D-039 和受影响的内容测试；[七包余额](../../evidence/wirestack-d040-daily/assertion-balance.tsv)另计替代项。SSE 的不可接纳申请和取消排队已有直接断言；gzip 的调用方绝对截止不证明另有较短的客户端请求总超时。旧版按路由／源站分级的统一缓冲池仍未签收。
+
+## D-041：解析器和服务端观察
+
+[观察协议](api.md#按需观察解析器和服务端d-041)按实际所有者取样。系统解析通过真实 localhost 和原生领取、停止、确认窗口验证；UDP 对端等待第二个查询排队后再放行或关闭，分别核对过期时间复用及零拒绝排空。服务端通过文件重放和 TLS 轮换验证回调成对、真实流号、响应转换前的失败及重入观察。它们不能证明客户端与服务端之间共享追踪标识、全局池钩子或提前放弃系统解析。见[逐条映射](../../evidence/wirestack-d041-daily/changes.tsv)和[七包余额](../../evidence/wirestack-d041-daily/assertion-balance.tsv)。
+
+## D-011：Linux 现有契约补证
+
+[补证清单](../../evidence/wirestack-d011-linux-parity/changes.tsv)按上游文件和方法覆盖相同键的旧判定。短写的 HTTP/1 请求按对端实收字节判定；HTTP/2 复位后验证兄弟流和新流，接收额度分别验证解析预扣、移交和末字节归还。网络诊断、TLS 关闭和 gzip 首读等契约差异单列替代，不增加等价通过数。[实测范围](../../evidence/wirestack-d011-linux-parity/scope.md)及[七包余额](../../evidence/wirestack-d011-linux-parity/assertion-balance.tsv)。
+
+## D-011：双工清理、网络接纳和 HTTP/2 初始流窗
+
+[本轮明细](../../evidence/wirestack-d011-flow/changes.tsv)按同一上游键更新前两批结果；仅换用新回执的项目不计新增。`MemoryDuplex` 用包内有界注册表管理延迟唤醒，两个方向各一槽，关闭仍须等待真实管道退役。Linux TCP 允许两个接收并行提交，与上游单接收者不同；见 [D-041 补充](../../DECISIONS.md#d-041-补充linux-tcp-接纳保持多路)。TLS 等待处理器和传输终结的时点分别判定。HTTP/2 按[对端确认及本地接收窗口](wirestack-http2.md#本地初始流窗口与接收信用)核对小窗 POST、流级复位与连接级 GOAWAY。见[七包余额](../../evidence/wirestack-d011-flow/assertion-balance.tsv)。
+
+## D-046：跨资源接纳组
+
+[组封存](api.md#同时停止多个-http-客户端接纳d-046)只统一停止接纳的时点和等待上限。三源争用后取消补位、连接与流及内容缓冲同时等待后封存，分别覆盖上游 `http_resource_budget_test.cj` 的两项义务。组满报 `Busy(0)`，回收由各账本分别证明，不等价于上游错误分类或统一 owner 快照。见[逐键裁决](../../evidence/wirestack-d046-admission/changes.tsv)与[七包余额](../../evidence/wirestack-d046-admission/assertion-balance.tsv)。
+
+## D-047：选配 HTTP 分层计量与同池回收
+
+[分层计量](api.md#跨池限制连接请求和-http2-流d-047)分别限制物理槽、完整请求和主动流，不改变各自的所有权。按源站和路由核对预留、激活、峰值与归还；真实 TCP 验证空闲项只在本池回收。[回执](../../evidence/wirestack-d047-resources/scope.md)按同键重绑 89 项，新增一项定向验证。`retainedLeaseClosesExactlyOnceAcrossConcurrentOwners` 仍未关闭，重复释放与多个所有者独立释放不是同一契约。
+
+## D-011：Linux 传输、TLS 与 HTTP 可观察行为
+
+[逐项裁决](../../evidence/wirestack-d011-observable/changes.tsv)分别记录协议等价断言和独立复核的替代行为。接收停止不附加旧监听器坐标，拒接保留 Linux 原生错误；TLS 预停止只覆盖显式接管路径。HTTP/1 排空后由使用者释放，升级会话不持有完整请求，HTTP/2 读取器借用传输。以上差异不计作等价通过。见[七包余额](../../evidence/wirestack-d011-observable/assertion-balance.tsv)。
+
+## D-011：实际传输、原生握手与池的退役
+
+[回归清单](../../evidence/wirestack-d011-wire/changes.tsv)将连接级暂存与请求级暂存、调用方取消与握手取消、正文读取结束与响应释放分开核对。`stream-wire-parity` 核对偏移窗口、实际复制次数、晚到终结和 hosts 拨号；监听器选项另验原生标志及编译拒绝。TLS 在真实握手步骤区分协议不相交和 HTTP 选路失败。HTTP/2 则按对端实际提供的流槽验证换连、退役和兄弟流；[余额](../../evidence/wirestack-d011-wire/assertion-balance.tsv)保留未验证项。
+
+开流与初始首部提交仍由连接统一仲裁，不引入先认领后执行的第二个调用入口。上游读取器另需一个连接级监听器，而 Oros 连接直接通知所属流；显式预留不代表默认加一。上游两流已认领时的提交、取消顺序和默认监听容量仍为候选。
+
 ## 基础预算回归映射
 
 | 上游断言入口（`src/internal/transport/`） | Oros 实现／断言或尚缺证据 |

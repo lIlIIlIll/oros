@@ -1,0 +1,147 @@
+mutation	result	diagnostic
+63-status	rejected	changed Wirestack mapping
+169-status	rejected	changed Wirestack mapping
+170-status	rejected	changed Wirestack mapping
+171-status	rejected	changed Wirestack mapping
+172-status	rejected	changed Wirestack mapping
+174-status	rejected	changed Wirestack mapping
+250-status	rejected	changed Wirestack mapping
+252-status	rejected	changed Wirestack mapping
+253-status	rejected	changed Wirestack mapping
+254-status	rejected	changed Wirestack mapping
+352-status	rejected	changed Wirestack mapping
+355-status	rejected	changed Wirestack mapping
+356-status	rejected	changed Wirestack mapping
+357-status	rejected	changed Wirestack mapping
+358-status	rejected	changed Wirestack mapping
+359-status	rejected	changed Wirestack mapping
+360-status	rejected	changed Wirestack mapping
+361-status	rejected	changed Wirestack mapping
+407-status	rejected	changed Wirestack mapping
+452-status	rejected	changed Wirestack mapping
+453-status	rejected	changed Wirestack mapping
+456-status	rejected	changed Wirestack mapping
+457-status	rejected	changed Wirestack mapping
+458-status	rejected	changed Wirestack mapping
+459-status	rejected	changed Wirestack mapping
+461-status	rejected	changed Wirestack mapping
+462-status	rejected	changed Wirestack mapping
+463-status	rejected	changed Wirestack mapping
+464-status	rejected	changed Wirestack mapping
+465-status	rejected	changed Wirestack mapping
+543-status	rejected	changed Wirestack mapping
+545-status	rejected	changed Wirestack mapping
+629-status	rejected	changed Wirestack mapping
+637-status	rejected	changed Wirestack mapping
+654-status	rejected	changed Wirestack mapping
+656-status	rejected	changed Wirestack mapping
+657-status	rejected	changed Wirestack mapping
+658-status	rejected	changed Wirestack mapping
+660-status	rejected	changed Wirestack mapping
+668-status	rejected	changed Wirestack mapping
+669-status	rejected	changed Wirestack mapping
+670-status	rejected	changed Wirestack mapping
+671-status	rejected	changed Wirestack mapping
+672-status	rejected	changed Wirestack mapping
+741-status	rejected	changed Wirestack mapping
+742-status	rejected	changed Wirestack mapping
+743-status	rejected	changed Wirestack mapping
+744-status	rejected	changed Wirestack mapping
+745-status	rejected	changed Wirestack mapping
+746-status	rejected	changed Wirestack mapping
+747-status	rejected	changed Wirestack mapping
+748-status	rejected	changed Wirestack mapping
+749-status	rejected	changed Wirestack mapping
+762-status	rejected	changed Wirestack mapping
+764-status	rejected	changed Wirestack mapping
+799-status	rejected	changed Wirestack mapping
+829-status	rejected	changed Wirestack mapping
+830-status	rejected	changed Wirestack mapping
+831-status	rejected	changed Wirestack mapping
+832-status	rejected	changed Wirestack mapping
+833-status	rejected	changed Wirestack mapping
+834-status	rejected	changed Wirestack mapping
+856-status	rejected	changed Wirestack mapping
+867-status	rejected	changed Wirestack mapping
+869-status	rejected	changed Wirestack mapping
+870-status	rejected	changed Wirestack mapping
+871-status	rejected	changed Wirestack mapping
+872-status	rejected	changed Wirestack mapping
+873-status	rejected	changed Wirestack mapping
+874-status	rejected	changed Wirestack mapping
+875-status	rejected	changed Wirestack mapping
+876-status	rejected	changed Wirestack mapping
+877-status	rejected	changed Wirestack mapping
+878-status	rejected	changed Wirestack mapping
+879-status	rejected	changed Wirestack mapping
+883-status	rejected	changed Wirestack mapping
+884-status	rejected	changed Wirestack mapping
+888-status	rejected	changed Wirestack mapping
+893-status	rejected	changed Wirestack mapping
+895-status	rejected	changed Wirestack mapping
+896-status	rejected	changed Wirestack mapping
+900-status	rejected	changed Wirestack mapping
+901-status	rejected	changed Wirestack mapping
+910-status	rejected	changed Wirestack mapping
+920-status	rejected	changed Wirestack mapping
+921-status	rejected	changed Wirestack mapping
+956-status	rejected	changed Wirestack mapping
+957-status	rejected	changed Wirestack mapping
+958-status	rejected	changed Wirestack mapping
+960-status	rejected	changed Wirestack mapping
+964-status	rejected	changed Wirestack mapping
+965-status	rejected	changed Wirestack mapping
+966-status	rejected	changed Wirestack mapping
+976-status	rejected	changed Wirestack mapping
+978-status	rejected	changed Wirestack mapping
+980-status	rejected	changed Wirestack mapping
+981-status	rejected	changed Wirestack mapping
+982-status	rejected	changed Wirestack mapping
+983-status	rejected	changed Wirestack mapping
+1052-status	rejected	changed Wirestack mapping
+1061-status	rejected	changed Wirestack mapping
+evidence/wirestack-d011-flow/review.sha256	rejected	wirestack-d011-flow: review.sha256 differs from the reviewed snapshot
+evidence/wirestack-d011-flow/assertion-balance.tsv	rejected	wirestack-d011-flow: changed review input assertion-balance.tsv
+evidence/wirestack-d011-flow/attempts.sha256	rejected	wirestack-d011-flow: changed review input attempts.sha256
+evidence/wirestack-d011-flow/binaries.sha256	rejected	wirestack-d011-flow: changed review input binaries.sha256
+evidence/wirestack-d011-flow/changes.tsv	rejected	wirestack-d011-flow: changed review input changes.tsv
+evidence/wirestack-d011-flow/daily-pass.sha256	rejected	wirestack-d011-flow: changed review input daily-pass.sha256
+evidence/wirestack-d011-flow/dns.txt	rejected	wirestack-d011-flow: changed review input dns.txt
+evidence/wirestack-d011-flow/events.sha256	rejected	wirestack-d011-flow: changed review input events.sha256
+evidence/wirestack-d011-flow/h2-client-tls.txt	rejected	wirestack-d011-flow: changed review input h2-client-tls.txt
+evidence/wirestack-d011-flow/matrix.tsv	rejected	wirestack-d011-flow: changed review input matrix.tsv
+evidence/wirestack-d011-flow/namespace-inputs.sha256	rejected	wirestack-d011-flow: changed review input namespace-inputs.sha256
+evidence/wirestack-d011-flow/net-loopback.log	rejected	wirestack-d011-flow: changed review input net-loopback.log
+evidence/wirestack-d011-flow/net-sse-deadline.log	rejected	wirestack-d011-flow: changed review input net-sse-deadline.log
+evidence/wirestack-d011-flow/net-stream-parity.log	rejected	wirestack-d011-flow: changed review input net-stream-parity.log
+evidence/wirestack-d011-flow/protocol-inputs.sha256	rejected	wirestack-d011-flow: changed review input protocol-inputs.sha256
+evidence/wirestack-d011-flow/protocol-results.sha256	rejected	wirestack-d011-flow: changed review input protocol-results.sha256
+evidence/wirestack-d011-flow/resolver-kernel.log	rejected	wirestack-d011-flow: changed review input resolver-kernel.log
+evidence/wirestack-d011-flow/resolver-late-candidates.log	rejected	wirestack-d011-flow: changed review input resolver-late-candidates.log
+evidence/wirestack-d011-flow/resolver-late-temporary.log	rejected	wirestack-d011-flow: changed review input resolver-late-temporary.log
+evidence/wirestack-d011-flow/resolver-result-status.log	rejected	wirestack-d011-flow: changed review input resolver-result-status.log
+evidence/wirestack-d011-flow/scenarios.tsv	rejected	wirestack-d011-flow: changed review input scenarios.tsv
+evidence/wirestack-d011-flow/sources.sha256	rejected	wirestack-d011-flow: changed review input sources.sha256
+evidence/wirestack-d011-flow/stress.sha256	rejected	wirestack-d011-flow: changed review input stress.sha256
+evidence/wirestack-d011-flow/udp-groups.txt	rejected	wirestack-d011-flow: changed review input udp-groups.txt
+evidence/wirestack-d011-flow/unit-cases.txt	rejected	wirestack-d011-flow: changed review input unit-cases.txt
+evidence/wirestack-d011-flow/files-http.txt	rejected	wirestack-d011-flow: changed review input files-http.txt
+evidence/wirestack-d011-flow/files-guarded.txt	rejected	wirestack-d011-flow: changed review input files-guarded.txt
+evidence/wirestack-d011-flow/files-native.txt	rejected	wirestack-d011-flow: changed review input files-native.txt
+evidence/wirestack-d041-daily/files-http.txt	rejected	wirestack-d041-daily: changed review input files-http.txt
+evidence/wirestack-d041-daily/files-guarded.txt	rejected	wirestack-d041-daily: changed review input files-guarded.txt
+linux/oros_linux_http_files/native/oros_http_files.c	rejected	flow replay: tested source differs for linux/oros_linux_http_files/native/oros_http_files.c
+core/src/http/h2/flow_control.cj	rejected	flow replay: tested source differs for core/src/http/h2/flow_control.cj
+consumer/qualification/network_qualification.cj	rejected	flow replay: tested source differs for consumer/qualification/network_qualification.cj
+net-stream-parity-12-omit	rejected	net-stream-parity: missing or repeated event: [parity] udp=clamped effective=8192,8192 ttl=255,0 ipv6-hops=255 prefix=1 stopped=no-effect
+net-stream-parity-12-duplicate	rejected	net-stream-parity: missing or repeated event: [parity] udp=clamped effective=8192,8192 ttl=255,0 ipv6-hops=255 prefix=1 stopped=no-effect
+net-stream-parity-13-omit	rejected	net-stream-parity: missing or repeated event: [parity] overlap=submitted:2 distinct=2 delivery=a,b
+net-stream-parity-13-duplicate	rejected	net-stream-parity: missing or repeated event: [parity] overlap=submitted:2 distinct=2 delivery=a,b
+net-stream-parity-15-omit	rejected	net-stream-parity: missing or repeated event: [parity] record=16384 first=partial echo=exact subrange=1..4 guards=both
+net-stream-parity-15-duplicate	rejected	net-stream-parity: missing or repeated event: [parity] record=16384 first=partial echo=exact subrange=1..4 guards=both
+net-stream-parity-16-omit	rejected	net-stream-parity: missing or repeated event: [parity] observed=one-winner route=correlated payload=11,22 fin=1 endpoints=stable
+net-stream-parity-16-duplicate	rejected	net-stream-parity: missing or repeated event: [parity] observed=one-winner route=correlated payload=11,22 fin=1 endpoints=stable
+net-sse-deadline-0-omit	rejected	net-sse-deadline: missing or repeated event: [sse] get=1 parent=100ms retry=1000ms reconnects=0 requests=0 buffers=0 alarms=0
+net-sse-deadline-0-duplicate	rejected	net-sse-deadline: missing or repeated event: [sse] get=1 parent=100ms retry=1000ms reconnects=0 requests=0 buffers=0 alarms=0
+net-sse-deadline-1-omit	rejected	net-sse-deadline: missing or repeated event: [sse] post=1 event=x chunk=UnexpectedEof(0) reconnects=0 requests=0 buffers=0
+net-sse-deadline-1-duplicate	rejected	net-sse-deadline: missing or repeated event: [sse] post=1 event=x chunk=UnexpectedEof(0) reconnects=0 requests=0 buffers=0

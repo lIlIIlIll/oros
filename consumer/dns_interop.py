@@ -37,7 +37,39 @@ def answer(query, family, ttl, address):
     return response(query, 0x8180, 1, rr)
 
 
+def observe_queue(udp, tcp, mode):
+    control, _ = tcp.accept()
+    with control:
+        control.settimeout(8)
+        first, sender = udp.recvfrom(512)
+        question(first, 1)
+        control.sendall(b'Q')
+        if mode in ('snapshot-close', 'caller-cancel'):
+            assert control.recv(1) == b''
+            return
+        assert exact(control, 1) == b'R'
+        udp.sendto(answer(first, 1, 30, '192.0.2.55'), sender)
+        # The A record is retained. Uncacheable AAAA NODATA is queried on
+        # each lookup, including the queued lookup and the later cache check.
+        for _ in range(3):
+            query, peer = udp.recvfrom(512)
+            question(query, 28)
+            udp.sendto(response(query, 0x8180), peer)
+        assert control.recv(1) == b''
+
+
 def serve(udp, tcp, mode):
+    if mode == 'query-cache':
+        # An explicit packet query must not prime the resolver cache. The
+        # second lookup must reuse both families, with no additional packets.
+        for kind, address in ((1, '192.0.2.44'), (1, '192.0.2.44'), (28, '2001:db8::44')):
+            packet, sender = udp.recvfrom(512)
+            question(packet, kind)
+            udp.sendto(answer(packet, kind, 10, address), sender)
+        return
+    if mode in ('snapshot-cache', 'snapshot-close', 'caller-cancel'):
+        observe_queue(udp, tcp, mode)
+        return
     if mode == 'types':
         # Every modeled QTYPE, including the unmodeled 65280, must reach the
         # peer as itself; the reply echoes the question and carries no answer.
@@ -149,7 +181,8 @@ def main():
     binary = parser.parse_args().consumer.resolve(strict=True)
     modes = ('dual', 'alias', 'types', 'wrong-tc', 'noise', 'malformed', 'oversized', 'repeat-tc', 'wrong-id',
              'short-length', 'deadline-stage', 'deadline-total', 'tcp-body-total', 'tcp-stage-failover',
-             'silent-server', 'silent-pass', 'refused')
+             'silent-server', 'silent-pass', 'refused', 'snapshot-cache', 'snapshot-close',
+             'caller-cancel', 'query-cache')
     for mode in modes:
         with socket.socket() as tcp, socket.socket(type=socket.SOCK_DGRAM) as udp, \
                 socket.socket(type=socket.SOCK_DGRAM) as alternate, ThreadPoolExecutor(2) as pool:

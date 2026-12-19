@@ -52,6 +52,8 @@ static _Atomic int command_read;
 static _Atomic int interrupt_final_call;
 static _Atomic int final_call_interrupted;
 static _Thread_local int deny_setfl;
+/* Borrow the socket only during the synchronous listener setup on this thread. */
+static _Thread_local int *listener_socket;
 
 enum connect_probe_path { DIRECT_ERROR, SOCKET_ERROR, SO_ERROR_QUERY_ERROR, PEER_QUERY_ERROR, SOCKET_CREATE_ERROR };
 static _Atomic(void *) connect_probe_request;
@@ -69,7 +71,11 @@ int __wrap_socket(int family, int type, int protocol)
         errno = connect_probe_errno;
         return -1;
     }
-    return __real_socket(family, type, protocol);
+    int fd = __real_socket(family, type, protocol);
+    if (listener_socket && family == AF_INET && (type & ~(SOCK_CLOEXEC | SOCK_NONBLOCK)) == SOCK_STREAM) {
+        *listener_socket = fd;
+    }
+    return fd;
 }
 
 int __real_connect(int fd, const struct sockaddr *addr, socklen_t length);
@@ -466,6 +472,13 @@ static void verify_tcp_configuration(int dialed, int accepted)
     close(reference);
 }
 
+static int nonblocking_cloexec(int fd)
+{
+    int status = fcntl(fd, F_GETFL);
+    int descriptor = fcntl(fd, F_GETFD);
+    return status >= 0 && descriptor >= 0 && (status & O_NONBLOCK) && (descriptor & FD_CLOEXEC);
+}
+
 static void tcp_pair(void)
 {
     int32_t error = 0;
@@ -504,7 +517,10 @@ static void tcp_pair(void)
     check(ol_net_listener_configured(engine, addr, bind_address, &setup, &error) == NULL && error == -EOPNOTSUPP,
           "tcp options: IPv6-only is unsupported on IPv4 before creating the listener");
     setup.ipv6_only = -1;
+    int observed_listener = -1;
+    listener_socket = &observed_listener;
     listener = ol_net_listener_configured(engine, addr, bind_address, &setup, &error);
+    listener_socket = NULL;
     check(listener != NULL, "tcp: listener bound to 127.0.0.1:0 (error=%d)", error);
     if (listener == NULL) {
         teardown(engine, wake_fd);
@@ -515,11 +531,16 @@ static void tcp_pair(void)
     check(local.count == 4 && local.family == OL_NET_FAMILY_INET && listen_port > 0,
           "tcp: listener reports the kernel port (octets=%d port=%d)", local.count, listen_port);
     check(ol_net_endpoint_closed(listener) == 0, "tcp: listener starts open");
+    check(observed_listener >= 0 && int_option(observed_listener, SOL_SOCKET, SO_ACCEPTCONN) == 1 &&
+          nonblocking_cloexec(observed_listener), "tcp: listening descriptor is nonblocking and close-on-exec");
     bind_address[1] = listen_port;
     void *same_port = ol_net_listener_configured(engine, addr, bind_address, &setup, &error);
     check(same_port != NULL && read_addr(same_port, OL_NET_ADDR_LOCAL).port == listen_port,
           "tcp options: a second real listener binds the same TCP port through SO_REUSEPORT");
     if (same_port != NULL) {
+        int32_t reuse = 0;
+        check(ol_net_tcp_listener_option(same_port, OL_NET_TCP_LISTENER_REUSE_PORT, &reuse) == 0 && reuse == 1,
+              "tcp options: second listener reports SO_REUSEPORT enabled");
         retire_endpoint(same_port);
     }
 
@@ -582,10 +603,8 @@ static void tcp_pair(void)
         const int64_t deadline = now_ms() + PROBE_WAIT_MS;
         int ready = 0;
 
-        check((fcntl(connected_fd, F_GETFL) & O_NONBLOCK) != 0,
-              "tcp: the dialed descriptor is non-blocking");
-        check((fcntl(accepted_fd, F_GETFD) & FD_CLOEXEC) != 0,
-              "tcp: the accepted descriptor is close-on-exec");
+        check(nonblocking_cloexec(connected_fd), "tcp: dialed descriptor is nonblocking and close-on-exec");
+        check(nonblocking_cloexec(accepted_fd), "tcp: accepted descriptor is nonblocking and close-on-exec");
 
         check(write(connected_fd, "hi", 2) == 2, "tcp: the dialed end wrote over the real connection");
         while (!ready && now_ms() < deadline) {

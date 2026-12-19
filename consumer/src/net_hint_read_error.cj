@@ -189,6 +189,7 @@ func linuxNetworkHintReadError(): Unit {
 }
 
 private func finalHintFailureRound(reportRefusal: ?Error): Unit {
+    let atRead = Latch()
     let firstRead = Latch()
     let releaseRead = Latch()
     let followerEntered = Latch()
@@ -197,6 +198,7 @@ private func finalHintFailureRound(reportRefusal: ?Error): Unit {
     try {
         armNetworkFinalHintFaultForQualification()
         wrapNextNetworkHintReadForQualification({ read =>
+            atRead.open()
             let count = read()
             readCount[0] = count
             firstRead.open()
@@ -206,6 +208,9 @@ private func finalHintFailureRound(reportRefusal: ?Error): Unit {
         let net = LinuxNetworkEngine(streams: streams, requestCapacity: 5)
         let destroyed = unsafe { ol_test_net_completed_destroys() }
         try {
+            // Otherwise the dispatcher's initial queue drain can retire the
+            // original request without ever entering the wrapped hint read.
+            atRead.wait()
             let loop = IPSocketAddress("127.0.0.1", 0)
             let receiver = net.bindDatagram(loop)
             let firstPort = net.listen(loop).localAddress

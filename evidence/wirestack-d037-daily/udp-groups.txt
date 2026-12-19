@@ -1,0 +1,6 @@
+PASS independent AF_INET multicast route
+PASS independent AF_INET6 multicast route
+[udp multicast] family=4 join=received leave=not-delivered capacity=16
+[udp multicast] family=6 join=received leave=not-delivered capacity=16
+[udp broadcast] disabled=EACCES enabled=received disabled-again=EACCES
+PASS net-udp-groups

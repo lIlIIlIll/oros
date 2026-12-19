@@ -120,6 +120,19 @@ private class PoolRoute <: HttpConnectionAssembly {
 }
 
 @When[test]
+private class AdmissionPoolClock <: Clock {
+    let manual = ManualClock()
+    private let registrations = PoolWitness()
+    public func now(): MonotonicInstant { manual.now() }
+    public func scheduleWake(at: MonotonicInstant, onDue: () -> Unit): WakeToken {
+        let wake = manual.scheduleWake(at, onDue)
+        registrations.mark()
+        wake
+    }
+    func awaitRegistrations(required: Int64): Unit { registrations.awaitCount(required: required) }
+}
+
+@When[test]
 private class UnconfirmedProviderClose <: ProviderBinding & AttachedProvider {
     private var host: ?ProviderHost = None
     var closes = 0
@@ -980,4 +993,248 @@ class Http1ConfiguredPoolTest {
             } finally { client.close() }
         }.await()
     }
+}
+
+@When[test]
+private func groupedPool(route: PoolRoute, group: HttpAdmissionGroup, waiters!: Int64 = 1): HttpClient {
+    let base = Http1PoolPolicy(maximumConnections: 1, maximumConnectionsPerOrigin: 1,
+        maximumIdleConnections: 1, maximumWaiters: waiters)
+    HttpClient(HttpRoute(route), poolPolicy: Some(Http1PoolPolicy(group, base: base)))
+}
+
+// The H2 peer has one occupied stream and one waiting checkout in this same group.
+@When[test]
+func sealWithConnectionRequestAndBufferWaiters(group: HttpAdmissionGroup): Unit {
+    let clock = AdmissionPoolClock()
+    let route = PoolRoute(clock)
+    let physical = groupedPool(route, group)
+    let logical = HttpClient(HttpRoute(route), poolPolicy: Some(Http1PoolPolicy(group,
+        base: Http1PoolPolicy(HttpRequestPolicy(maximumRequests: 1, maximumRequestsPerOrigin: 1)))))
+    let buffer = HttpBufferBudget(group, 8u64, maximumWaiters: 1)
+    let held = buffer.reserve(8u64, clock)
+    let first = requestPool(physical, "http://example.test/held")
+    let second = requestPool(logical, "http://example.test/logical")
+    let options = IOOptions(deadline: Some(clock.now() + Duration.second))
+    let connection = spawnScoped { requestPool(physical, "http://example.test/next", options: options) }
+    let request = spawnScoped { requestPool(logical, "http://example.test/next", options: options) }
+    let bytes = spawnScoped { buffer.reserve(1u64, clock, options: options) }
+    try {
+        clock.awaitRegistrations(3)
+        @Expect(group.snapshot().waiting, 4)
+        group.seal()
+        @Expect(@AssertThrows[IOException](connection.await()).kind, IOErrorKind.Closed)
+        @Expect(@AssertThrows[IOException](request.await()).kind, IOErrorKind.Closed)
+        @Expect(@AssertThrows[IOException](bytes.await()).kind, IOErrorKind.Closed)
+        @Expect(physical.observationSnapshot().leasedConnections, 1)
+        @Expect(buffer.snapshot().reservedBytes, 8u64)
+        @Expect(logical.requestSnapshot().getOrThrow().activeRequests, 1)
+        @Expect(route.count(), 2)
+        @Expect(clock.manual.pending, 0)
+    } finally {
+        group.seal()
+        held.close()
+        let _ = first.release()
+        let _ = second.release()
+        physical.close()
+        logical.close()
+    }
+    @Expect(buffer.snapshot().reservedBytes, 0u64)
+    let retired = physical.observationSnapshot()
+    @Expect(retired.leasedConnections + retired.idleConnections + retired.connectingConnections +
+        retired.drainingConnections + retired.queuedRequests, 0)
+    let released = logical.requestSnapshot().getOrThrow()
+    @Expect(released.activeRequests + released.owners, 0)
+    @Expect(group.snapshot().highWaterWaiters, 4)
+}
+
+// Adapted from Wirestack d496a242 src/internal/http_resource_budget_test.cj (Apache-2.0).
+@When[test]
+@Test
+func cancelledAdmissionRemovesItsWaiterAndWaiterCapIsHard(): Unit {
+    spawnScoped {
+        let group = HttpAdmissionGroup(1)
+        let route = PoolRoute(ManualClock())
+        let client = groupedPool(route, group, waiters: 2)
+        let held = requestPool(client, "http://holder.test/")
+        let parked = PoolWitness()
+        client.testPoolBoundary({ step => if (step == "park") { parked.mark() } })
+        let stop = CancellationSource()
+        let waiting = spawnScoped {
+            requestPool(client, "http://waiter.test/", options: IOOptions(token: stop.token))
+        }
+        try {
+            parked.awaitCount()
+            let full = @AssertThrows[IOException](requestPool(client, "http://overflow.test/"))
+            @Expect(full.kind == IOErrorKind.Busy && full.transferred == 0)
+            @Expect(group.snapshot().waiting, 1)
+            stop.cancel()
+            @Expect(@AssertThrows[IOException](waiting.await()).kind, IOErrorKind.Cancelled)
+            @Expect(group.snapshot().waiting + client.observationSnapshot().queuedRequests, 0)
+            @Expect(route.count(), 1)
+            let _ = held.release()
+            let next = requestPool(client, "http://waiter.test/")
+            @Expect(next.head.status, 204u16)
+            let _ = next.release()
+            @Expect(route.count(), 2)
+        } finally { group.seal(); client.close() }
+        let retired = client.observationSnapshot()
+        @Expect(retired.leasedConnections + retired.idleConnections + retired.connectingConnections +
+            retired.drainingConnections + retired.queuedRequests, 0)
+        @Expect(group.snapshot().waiting, 0)
+    }.await()
+}
+
+@When[test]
+@Test
+func h1GroupSealWakesQueuedCheckoutWithoutClosingThePool(): Unit {
+    spawnScoped {
+        let group = HttpAdmissionGroup(1)
+        let route = PoolRoute(ManualClock())
+        let client = groupedPool(route, group)
+        let active = requestPool(client, "http://example.test/active")
+        let parked = PoolWitness()
+        client.testPoolBoundary({ step => if (step == "park") { parked.mark() } })
+        let waiting = spawnScoped {
+            @AssertThrows[IOException](requestPool(client, "http://example.test/waiting"))
+        }
+        try {
+            parked.awaitCount()
+            @Expect(group.snapshot().waiting, 1)
+            group.seal()
+            let closed = waiting.await()
+            @Expect(closed.kind == IOErrorKind.Closed && closed.transferred == 0)
+            let sealed = group.snapshot()
+            @Expect(sealed.isSealed && sealed.waiting == 0 && sealed.highWaterWaiters == 1)
+            @Expect(route.count(), 1)
+            @Expect(client.observationSnapshot().leasedConnections, 1)
+            @Expect(active.release() == Http1Release.Reusable)
+        } finally { client.close() }
+    }.await()
+}
+
+@When[test]
+@Test
+func h1QueueRegistrationFailureReturnsTheSharedTicketForTheNextWaiter(): Unit {
+    spawnScoped {
+        let group = HttpAdmissionGroup(1)
+        let route = PoolRoute(ManualClock())
+        let client = groupedPool(route, group)
+        let active = requestPool(client, "http://example.test/active")
+        let fault = IllegalStateException("injected H1 admission registration failure")
+        client.testPoolBoundary({ step => if (step == "register") { throw fault } })
+        try {
+            let failed = @AssertThrows[IllegalStateException](
+                requestPool(client, "http://example.test/failed"))
+            @Expect(refEq(failed, fault))
+            @Expect(group.snapshot().waiting, 0)
+
+            let parked = PoolWitness()
+            client.testPoolBoundary({ step => if (step == "park") { parked.mark() } })
+            let waiting = spawnScoped { requestPool(client, "http://example.test/retry") }
+            parked.awaitCount()
+            @Expect(group.snapshot().waiting, 1)
+            @Expect(active.release() == Http1Release.Reusable)
+            waiting.await().release()
+            let settled = group.snapshot()
+            @Expect(settled.waiting == 0 && settled.highWaterWaiters == 1)
+            @Expect(route.count(), 1)
+        } finally { client.close() }
+    }.await()
+}
+
+@When[test]
+@Test
+func h1RequestAndPhysicalWaitsShareTheGroupWhileLocalFullKeepsItsError(): Unit {
+    spawnScoped {
+        let group = HttpAdmissionGroup(1)
+        let clock = AdmissionPoolClock()
+        let route = PoolRoute(clock)
+        let physical = groupedPool(route, group)
+        let requestQuota = HttpRequestPolicy(maximumRequests: 1, maximumRequestsPerOrigin: 1,
+            maximumOwners: 1, maximumWaiters: 1)
+        let requestBase = Http1PoolPolicy(group, base: Http1PoolPolicy(maximumConnections: 1,
+            maximumConnectionsPerOrigin: 1, maximumIdleConnections: 1, maximumWaiters: 1))
+        let logical = HttpClient(HttpRoute(route),
+            poolPolicy: Some(Http1PoolPolicy(requestQuota, base: requestBase)))
+        let noWaiter = groupedPool(route, group, waiters: 0)
+        let logicalActive = requestPool(logical, "http://example.test/logical")
+        let stopLogical = CancellationSource()
+        let logicalWaiting = spawnScoped {
+            @AssertThrows[IOException](requestPool(logical, "http://example.test/logical-wait",
+                options: IOOptions(token: stopLogical.token,
+                    deadline: Some(clock.now() + Duration.second))))
+        }
+        var physicalActive: ?Http1Response = None
+        var noWaiterActive: ?Http1Response = None
+        var logicalJoined = false
+        try {
+            clock.awaitRegistrations(1)
+            @Expect(group.snapshot().waiting, 1)
+            physicalActive = Some(requestPool(physical, "http://example.test/physical"))
+
+            let stopPhysical = CancellationSource()
+            physical.testPoolBoundary({ step => if (step == "register") { stopPhysical.cancel() } })
+            let full = @AssertThrows[IOException](requestPool(physical, "http://example.test/physical-wait",
+                options: IOOptions(token: stopPhysical.token)))
+            @Expect(full.kind == IOErrorKind.Busy && full.transferred == 0)
+            @Expect(group.snapshot().waiting, 1)
+
+            noWaiterActive = Some(requestPool(noWaiter, "http://example.test/local-full"))
+            let localFull = @AssertThrows[HttpAssemblyException](
+                requestPool(noWaiter, "http://example.test/local-full-wait"))
+            @Expect(localFull.code == HttpAssemblyErrorCode.MessageFailed)
+            @Expect(group.snapshot().waiting, 1)
+
+            stopLogical.cancel()
+            let cancelled = logicalWaiting.await()
+            logicalJoined = true
+            @Expect(cancelled.kind == IOErrorKind.Cancelled && cancelled.transferred == 0)
+            @Expect(group.snapshot().waiting, 0)
+        } finally {
+            stopLogical.cancel()
+            if (!logicalJoined) { let _ = logicalWaiting.await() }
+            if (let Some(response) <- physicalActive) { let _ = response.release() }
+            if (let Some(response) <- noWaiterActive) { let _ = response.release() }
+            let _ = logicalActive.release()
+            physical.close()
+            noWaiter.close()
+            logical.close()
+        }
+    }.await()
+}
+
+@When[test]
+@Test
+func h1GroupTicketSettlesWhenCancellationRacesCheckoutGrant(): Unit {
+    spawnScoped {
+        let group = HttpAdmissionGroup(1)
+        let route = PoolRoute(ManualClock())
+        let client = groupedPool(route, group)
+        try {
+            for (_ in 0..5) {
+                let active = requestPool(client, "http://example.test/active")
+                let parked = PoolWitness()
+                client.testPoolBoundary({ step => if (step == "park") { parked.mark() } })
+                let stop = CancellationSource()
+                let waiting = spawnScoped {
+                    try {
+                        requestPool(client, "http://example.test/racing",
+                            options: IOOptions(token: stop.token)).release()
+                        true
+                    } catch (failure: IOException) {
+                        if (failure.kind == IOErrorKind.Cancelled && failure.transferred == 0) { false }
+                        else { throw failure }
+                    }
+                }
+                parked.awaitCount()
+                let returning = spawnScoped { active.release() }
+                stop.cancel()
+                @Expect(returning.await() == Http1Release.Reusable)
+                let _ = waiting.await()
+                @Expect(group.snapshot().waiting, 0)
+                @Expect(route.count(), 1)
+            }
+            @Expect(group.snapshot().highWaterWaiters, 1)
+        } finally { client.close() }
+    }.await()
 }

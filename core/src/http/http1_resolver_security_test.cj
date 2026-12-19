@@ -201,6 +201,7 @@ func resolverRetainsOnlyActuallyUnconfirmedTcpDisposalWithoutReplacingThePrimary
         (true, false, false), (false, false, false), (true, true, false), (true, false, true)
     ]) {
         spawnScoped { verifyResolverDisposal(ioStop, alreadyClosed, endpointReleased) }.await()
+        spawnScoped { verifyResolverDisposal(ioStop, alreadyClosed, endpointReleased, metered: true) }.await()
     }
     spawnScoped { verifyNoWireResolverFailure() }.await()
 }
@@ -212,7 +213,8 @@ private func resolverRacingClient(dialer: ResolverTestDialer): HttpClient {
 }
 
 @When[test]
-private func verifyResolverDisposal(ioStop: Bool, alreadyClosed: Bool, endpointReleased: Bool): Unit {
+private func verifyResolverDisposal(ioStop: Bool, alreadyClosed: Bool, endpointReleased: Bool,
+    metered!: Bool = false): Unit {
     let clock = ResolverRaceFaultClock()
     let engine = ProviderEngine(EngineLimits(16384, 4, 4), clock)
     let wire = ResolverTestStream("")
@@ -228,7 +230,13 @@ private func verifyResolverDisposal(ioStop: Bool, alreadyClosed: Bool, endpointR
         }
         if (ioStop) { source.cancel() } else { clock.trigger.store(true) }
     }
-    let client = resolverRacingClient(dialer)
+    let caps = HttpResourceCaps(1, 1, 1)
+    let group = HttpAdmissionGroup(HttpResourcePolicy(caps, caps, caps, 1), 0)
+    let client = if (metered) {
+        let route = HttpRoute(HttpCleartextAssembly(dialer, resolver: Some<Resolver>(dialer),
+            race: Some(TcpRacePolicy())))
+        HttpClient(route, poolPolicy: Some(Http1PoolPolicy(group, base: Http1PoolPolicy(HttpRequestPolicy()))))
+    } else { resolverRacingClient(dialer) }
     let options = IOOptions(token: source.token, deadline: Some(clock.now() + Duration.second))
     try {
         if (ioStop) {
@@ -241,6 +249,12 @@ private func verifyResolverDisposal(ioStop: Bool, alreadyClosed: Bool, endpointR
         @Expect(wire.closes.load() == 1 && dialer.dials.load() == 1)
         let change = client.rotateResolver(dialer, side: HttpDnsRoute.Origin, mode: HttpPoolRetirementMode.SecurityReplacement)
         @Expect(change.previous.isRetired == endpointReleased)
+        if (metered) {
+            let snapshot = group.resourceSnapshot().getOrThrow()
+            @Expect(snapshot.total.reservedConnections, if (endpointReleased) { 0 } else { 1 })
+            @Expect(snapshot.total.activeConnections + snapshot.total.activeRequests, 0)
+            @Expect(snapshot.routes.isEmpty() == endpointReleased)
+        }
         if (endpointReleased) {
             @Expect(client.observationSnapshot().drainingConnections, 0)
             change.previous.awaitRetired()

@@ -30,6 +30,12 @@
 3. **HPACK 表分别列源。** Appendix A 与 Appendix B 逐项对照 RFC 文本后再落表，许可与归属见 [`third_party/rfc7541/LICENSE`](../../third_party/rfc7541/LICENSE)；该许可只覆盖两张表，同文件其余代码仍是 Apache-2.0。每连接每方向一个编解码器与动态表，压缩块、解码头列表、动态表与头字段数各有独立上限。
 4. **流控只保留不等待的部分。** `tryReserveSend` 立即返回许可或 `None`；等待资格的登记、排序及临时发放与信用在同一 monitor 上原子仲裁。父包连接层负责实际等待、`IOOptions` 和通知解绑；协议切片不创建任务、调用时钟或等待信用。`beginSend` 在信用不足时返回 false 并保持预留；连接／流窗口仍约束 DATA（含填充），取消只返还一次，零增量与 31 位溢出仍分连接级／流级归错。
 
+### 本地初始流窗口与接收信用
+
+`Http2Limits.initialWindowSize` 调整每条流的接收窗口，不改变连接初始的 65,535 字节。增窗从接收首帧时即可使用；缩窗在对端确认本地 SETTINGS 后生效，确认前已发送的 DATA 仍按旧窗口接收。确认时既有流保留先前收取和归还的差额，新流直接使用新值。缩窗后余额可以为负，此时允许零长度 END_STREAM，不允许继续发送有负载的 DATA。对端发来的非 ACK SETTINGS 只调整本端发送方向。
+
+消费后的流信用从一开始就按通告窗口的一半（至少一字节）合并，避免小窗口耗尽后双方互等。仅流超窗时，按完整 DATA 负载（含填充）结算连接信用，向违规流发送 `RST_STREAM(FLOW_CONTROL_ERROR)`，其他流可继续。连接也超窗时以连接错误为先，发送 `GOAWAY(FLOW_CONTROL_ERROR)`。参见 [RFC 9113 §6.9](https://www.rfc-editor.org/rfc/rfc9113#section-6.9)。
+
 ## 3. 逐文件映射
 
 来源均为 Wirestack `d496a242fec98cc3271f8f71b5a79a3aba60feea`。生产文件首部注明源路径、Apache-2.0 与本次修改点；测试文件同样注明，并保留 `@Expect` 与既有断言。

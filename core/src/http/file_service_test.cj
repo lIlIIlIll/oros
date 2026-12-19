@@ -20,6 +20,10 @@ package oros.http
 @When[test]
 import oros.bytes.{ByteBuffer, ByteView}
 @When[test]
+import oros.concurrent.spawnScoped
+@When[test]
+import oros.testing.ManualClock
+@When[test]
 import oros.io.{DirectReader, DirectResource, DirectWriter, IOErrorKind, IOException, IOOptions}
 @When[test]
 import oros.time.{Clock, SystemClock}
@@ -40,6 +44,7 @@ private class MemoryFileStream <: HttpFileStream {
     let abortCalls = ArrayList<Int64>()
 
     init(bytes: Array<Byte>) { this.bytes = bytes }
+    prop bytesRead: Int64 { get() { offset } }
 
     public prop clock: Clock { get() { SystemClock() } }
 
@@ -322,6 +327,97 @@ private func headEndOf(bytes: Array<Byte>): Int64 {
 
 @Test
 class HttpFileHandlerTest {
+    // Wirestack src/http/body_test.cj, d496a242. Verify ownership as well as bytes.
+    @TestCase
+    func fileBodyStreamsAndReopensWithoutEagerReads(): Unit {
+        spawnScoped { verifyReplayReaders() }.await()
+    }
+
+    private func verifyReplayReaders(): Unit {
+        let root = MemoryFileRoot()
+        root.put("body", "streamed-file".toArray())
+        let file = HttpFileBody(root, "body", maximumBytes: 13)
+        @Expect(root.readers[0].isClosed())
+        @Expect(root.readers[0].bytesRead, 0)
+        let first = file.open()
+        try {
+            let second = file.open()
+            try {
+                let prefix = Array<Byte>(3, repeat: 0)
+                @Expect(first.read(prefix, options: IOOptions()), 3)
+                @Expect(String.fromUtf8(prefix), "str")
+                let rest = Array<Byte>(10, repeat: 0)
+                @Expect(first.read(rest, options: IOOptions()), 10)
+                @Expect(String.fromUtf8(rest), "eamed-file")
+                let whole = Array<Byte>(13, repeat: 0)
+                @Expect(second.read(whole, options: IOOptions()), 13)
+                @Expect(String.fromUtf8(whole), "streamed-file")
+            } finally { second.close(options: IOOptions()) }
+        } finally { first.close(options: IOOptions()) }
+        let foreignBudget = IOOptions(deadline: Some(ManualClock().now()))
+        let _ = @AssertThrows[IllegalArgumentException](first.read([], options: foreignBudget))
+        let closed = @AssertThrows[IOException](first.read([0u8], options: IOOptions()))
+        @Expect(closed.kind == IOErrorKind.Closed && closed.transferred == 0)
+        @Expect(root.readers.toArray().all({ stream => stream.closes.size == 1 }))
+    }
+
+    @TestCase
+    func fileBodyRejectsOversizeAndChangesBeforeOpen(): Unit {
+        let root = MemoryFileRoot()
+        root.put("body", "before".toArray())
+        let _ = @AssertThrows[IllegalArgumentException](HttpFileBody(root, "body", maximumBytes: -1))
+        let unsafePath = @AssertThrows[HttpFileException](HttpFileBody(root, "../body", maximumBytes: 16))
+        @Expect(unsafePath.code, HttpFileErrorCode.UnsafeName)
+        @Expect(root.openedPaths.isEmpty())
+        let tooLarge = @AssertThrows[HttpFileException](HttpFileBody(root, "body", maximumBytes: 5))
+        @Expect(tooLarge.code, HttpFileErrorCode.TooLarge)
+        let file = HttpFileBody(root, "body", maximumBytes: 16)
+        root.files[0] = ("body", "after-change".toArray())
+        let changed = @AssertThrows[IOException](file.open())
+        @Expect(changed.kind == IOErrorKind.InvalidData && changed.transferred == 0)
+        @Expect(root.readers.toArray().all({ stream => stream.closes.size == 1 && stream.bytesRead == 0 }))
+    }
+
+    @TestCase
+    func failedFileAcquisitionDoesNotSpendTheNextReplay(): Unit {
+        let root = MemoryFileRoot()
+        root.put("body", [7u8])
+        let file = HttpFileBody(root, "body", maximumBytes: 1)
+        root.files.clear()
+        file.withBody({ body =>
+            let missing = @AssertThrows[HttpFileException](body.open())
+            @Expect(missing.code, HttpFileErrorCode.NotFound)
+            root.put("body", [7u8])
+            let stream = body.open()
+            let received = [0u8]
+            let count = spawnScoped { stream.read(received, options: IOOptions()) }.await()
+            @Expect(count == 1 && received[0] == 7u8)
+        })
+        @Expect(root.openedPaths.size, 3)
+        @Expect(root.readers.size, 2)
+        @Expect(root.readers.toArray().all({ reader => reader.closes.size == 1 }))
+    }
+
+    @TestCase
+    func scopedFileReplayClosesEachAttemptAndSealsEscapedFactory(): Unit {
+        let root = MemoryFileRoot()
+        root.put("body", [])
+        let file = HttpFileBody(root, "body", maximumBytes: 0)
+        let escaped = ArrayList<Http1MessageBody>()
+        let primary = IllegalStateException("application failure")
+        let failure = @AssertThrows[IllegalStateException](file.withBody({ body =>
+            escaped.add(body)
+            let _ = body.open()
+            let _ = body.open()
+            @Expect(root.readers[1].isClosed() && !root.readers[2].isClosed())
+            throw primary
+        }))
+        @Expect(refEq(failure, primary))
+        let _ = @AssertThrows[IllegalStateException](escaped[0].open())
+        @Expect(root.readers.size, 3)
+        @Expect(root.readers.toArray().all({ stream => stream.closes.size == 1 }))
+    }
+
     @TestCase
     func downloadStreamsThroughServerWithOneContentLength(): Unit {
         let root = MemoryFileRoot()

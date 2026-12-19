@@ -1,0 +1,117 @@
+mutation	result	diagnostic
+9-status	rejected	D-041: missing, reordered or unreviewed mapping
+39-status	rejected	D-041: missing, reordered or unreviewed mapping
+921-status	rejected	D-041: missing, reordered or unreviewed mapping
+637-evidence	rejected	D-041: missing, reordered or unreviewed mapping
+920-target_assertions	rejected	D-041: missing, reordered or unreviewed mapping
+921-evidence	rejected	D-041: missing, reordered or unreviewed mapping
+957-status	rejected	D-041: missing, reordered or unreviewed mapping
+missing-qualified-case	rejected	D041-core: no passing case for core/src/http/secure/handler_failure_test.cj#handlerFailureProducesBounded500AndCloses
+evidence/wirestack-d039-daily/review.sha256	rejected	wirestack-d039-daily: review.sha256 differs from the reviewed snapshot
+evidence/wirestack-d039-daily/changes.tsv	rejected	wirestack-d039-daily: changed review input changes.tsv
+evidence/wirestack-d039-daily/daily-pass.sha256	rejected	wirestack-d039-daily: changed review input daily-pass.sha256
+evidence/wirestack-d039-daily/events.sha256	rejected	wirestack-d039-daily: changed review input events.sha256
+evidence/wirestack-d039-daily/matrix.tsv	rejected	wirestack-d039-daily: changed review input matrix.tsv
+evidence/wirestack-d039-daily/namespace-inputs.sha256	rejected	wirestack-d039-daily: changed review input namespace-inputs.sha256
+evidence/wirestack-d039-daily/net-stream-parity.log	rejected	wirestack-d039-daily: changed review input net-stream-parity.log
+evidence/wirestack-d039-daily/scenarios.tsv	rejected	wirestack-d039-daily: changed review input scenarios.tsv
+evidence/wirestack-d039-daily/sources.sha256	rejected	wirestack-d039-daily: changed review input sources.sha256
+evidence/wirestack-d039-daily/udp-groups.txt	rejected	wirestack-d039-daily: changed review input udp-groups.txt
+evidence/wirestack-d039-daily/unit-cases.txt	rejected	wirestack-d039-daily: changed review input unit-cases.txt
+evidence/wirestack-d039-daily/delivery.sha256	rejected	wirestack-d039-daily: delivery.sha256 differs from the reviewed snapshot
+evidence/wirestack-d039-daily/scope.md	rejected	wirestack-d039-daily: changed review input scope.md
+evidence/wirestack-d039-daily/base-relocation.tsv	rejected	wirestack-d039-daily: changed review input base-relocation.tsv
+evidence/wirestack-d039-daily/export.sha256	rejected	wirestack-d039-daily: changed review input export.sha256
+evidence/wirestack-d039-daily/gates.sha256	rejected	wirestack-d039-daily: changed review input gates.sha256
+evidence/wirestack-d039-daily/installation.sha256	rejected	wirestack-d039-daily: changed review input installation.sha256
+evidence/wirestack-d039-daily/relocation.sha256	rejected	wirestack-d039-daily: changed review input relocation.sha256
+evidence/wirestack-d039-daily/protocol-results.sha256	rejected	wirestack-d039-daily: changed review input protocol-results.sha256
+evidence/wirestack-d039-daily/negative-controls.tsv	rejected	wirestack-d039-daily: changed review input negative-controls.tsv
+evidence/wirestack-d039-daily/prior-attempts.sha256	rejected	wirestack-d039-daily: changed review input prior-attempts.sha256
+evidence/wirestack-d039-daily/assertion-balance.tsv	rejected	wirestack-d039-daily: changed review input assertion-balance.tsv
+evidence/wirestack-d039-daily/protocol-inputs.sha256	rejected	wirestack-d039-daily: changed review input protocol-inputs.sha256
+evidence/wirestack-d039-daily/stress-binaries.sha256	rejected	wirestack-d039-daily: changed review input stress-binaries.sha256
+evidence/wirestack-d039-daily/stress-cases.tsv	rejected	wirestack-d039-daily: changed review input stress-cases.tsv
+evidence/wirestack-d039-daily/stress.sha256	rejected	wirestack-d039-daily: changed review input stress.sha256
+evidence/wirestack-d039-daily/targeted-8.sha256	rejected	wirestack-d039-daily: changed review input targeted-8.sha256
+evidence/wirestack-d039-daily/targeted-9.sha256	rejected	wirestack-d039-daily: changed review input targeted-9.sha256
+evidence/wirestack-d039-daily/targeted-11.sha256	rejected	wirestack-d039-daily: changed review input targeted-11.sha256
+evidence/wirestack-d039-daily/targeted-logs.sha256	rejected	wirestack-d039-daily: changed review input targeted-logs.sha256
+evidence/wirestack-d039-daily/entrypoints.sha256	rejected	wirestack-d039-daily: changed review input entrypoints.sha256
+evidence/wirestack-d039-daily/net-loopback.log	rejected	Daily network event log differs for net-loopback.log
+evidence/wirestack-d039-daily/resolver-kernel.log	rejected	Daily network event log differs for resolver-kernel.log
+evidence/wirestack-d039-daily/resolver-result-status.log	rejected	Daily network event log differs for resolver-result-status.log
+evidence/wirestack-d039-daily/resolver-late-temporary.log	rejected	Daily network event log differs for resolver-late-temporary.log
+evidence/wirestack-d039-daily/resolver-late-candidates.log	rejected	Daily network event log differs for resolver-late-candidates.log
+evidence/wirestack-d040-daily/review.sha256	rejected	wirestack-d040-daily: review.sha256 differs from the reviewed snapshot
+evidence/wirestack-d040-daily/assertion-balance.tsv	rejected	wirestack-d040-daily: changed review input assertion-balance.tsv
+evidence/wirestack-d040-daily/binaries.sha256	rejected	wirestack-d040-daily: changed review input binaries.sha256
+evidence/wirestack-d040-daily/changes.tsv	rejected	wirestack-d040-daily: changed review input changes.tsv
+evidence/wirestack-d040-daily/daily-pass.sha256	rejected	wirestack-d040-daily: changed review input daily-pass.sha256
+evidence/wirestack-d040-daily/events.sha256	rejected	wirestack-d040-daily: changed review input events.sha256
+evidence/wirestack-d040-daily/gzip.txt	rejected	wirestack-d040-daily: changed review input gzip.txt
+evidence/wirestack-d040-daily/matrix.tsv	rejected	wirestack-d040-daily: changed review input matrix.tsv
+evidence/wirestack-d040-daily/namespace-inputs.sha256	rejected	wirestack-d040-daily: changed review input namespace-inputs.sha256
+evidence/wirestack-d040-daily/net-stream-parity.log	rejected	wirestack-d040-daily: changed review input net-stream-parity.log
+evidence/wirestack-d040-daily/protocol-inputs.sha256	rejected	wirestack-d040-daily: changed review input protocol-inputs.sha256
+evidence/wirestack-d040-daily/scenarios.tsv	rejected	wirestack-d040-daily: changed review input scenarios.tsv
+evidence/wirestack-d040-daily/sources.sha256	rejected	wirestack-d040-daily: changed review input sources.sha256
+evidence/wirestack-d040-daily/stress-cases.tsv	rejected	wirestack-d040-daily: changed review input stress-cases.tsv
+evidence/wirestack-d040-daily/stress.sha256	rejected	wirestack-d040-daily: changed review input stress.sha256
+evidence/wirestack-d040-daily/udp-groups.txt	rejected	wirestack-d040-daily: changed review input udp-groups.txt
+evidence/wirestack-d040-daily/unit-cases.txt	rejected	wirestack-d040-daily: changed review input unit-cases.txt
+evidence/wirestack-d040-daily/delivery.sha256	rejected	wirestack-d040-daily: delivery.sha256 differs from the reviewed snapshot
+evidence/wirestack-d040-daily/scope.md	rejected	wirestack-d040-daily: changed review input scope.md
+evidence/wirestack-d040-daily/base-relocation.tsv	rejected	wirestack-d040-daily: changed review input base-relocation.tsv
+evidence/wirestack-d040-daily/export.sha256	rejected	wirestack-d040-daily: changed review input export.sha256
+evidence/wirestack-d040-daily/gates.sha256	rejected	wirestack-d040-daily: changed review input gates.sha256
+evidence/wirestack-d040-daily/installation.sha256	rejected	wirestack-d040-daily: changed review input installation.sha256
+evidence/wirestack-d040-daily/relocation.sha256	rejected	wirestack-d040-daily: changed review input relocation.sha256
+evidence/wirestack-d040-daily/protocol-results.sha256	rejected	wirestack-d040-daily: changed review input protocol-results.sha256
+evidence/wirestack-d040-daily/negative-controls.tsv	rejected	wirestack-d040-daily: changed review input negative-controls.tsv
+evidence/wirestack-d040-daily/attempts.sha256	rejected	wirestack-d040-daily: changed review input attempts.sha256
+evidence/wirestack-d040-daily/net-loopback.log	rejected	Daily network event log differs for net-loopback.log
+evidence/wirestack-d040-daily/resolver-kernel.log	rejected	Daily network event log differs for resolver-kernel.log
+evidence/wirestack-d040-daily/resolver-result-status.log	rejected	Daily network event log differs for resolver-result-status.log
+evidence/wirestack-d040-daily/resolver-late-temporary.log	rejected	Daily network event log differs for resolver-late-temporary.log
+evidence/wirestack-d040-daily/resolver-late-candidates.log	rejected	Daily network event log differs for resolver-late-candidates.log
+evidence/wirestack-d041-daily/review.sha256	rejected	wirestack-d041-daily: review.sha256 differs from the reviewed snapshot
+evidence/wirestack-d041-daily/changes.tsv	rejected	wirestack-d041-daily: changed review input changes.tsv
+evidence/wirestack-d041-daily/assertion-balance.tsv	rejected	wirestack-d041-daily: changed review input assertion-balance.tsv
+evidence/wirestack-d041-daily/sources.sha256	rejected	wirestack-d041-daily: changed review input sources.sha256
+evidence/wirestack-d041-daily/daily-pass.sha256	rejected	wirestack-d041-daily: changed review input daily-pass.sha256
+evidence/wirestack-d041-daily/events.sha256	rejected	wirestack-d041-daily: changed review input events.sha256
+evidence/wirestack-d041-daily/matrix.tsv	rejected	wirestack-d041-daily: changed review input matrix.tsv
+evidence/wirestack-d041-daily/scenarios.tsv	rejected	wirestack-d041-daily: changed review input scenarios.tsv
+evidence/wirestack-d041-daily/namespace-inputs.sha256	rejected	wirestack-d041-daily: changed review input namespace-inputs.sha256
+evidence/wirestack-d041-daily/udp-groups.txt	rejected	wirestack-d041-daily: changed review input udp-groups.txt
+evidence/wirestack-d041-daily/unit-cases.txt	rejected	wirestack-d041-daily: changed review input unit-cases.txt
+evidence/wirestack-d041-daily/net-stream-parity.log	rejected	wirestack-d041-daily: changed review input net-stream-parity.log
+evidence/wirestack-d041-daily/resolver-notify-fault.log	rejected	wirestack-d041-daily: changed review input resolver-notify-fault.log
+evidence/wirestack-d041-daily/protocol-inputs.sha256	rejected	wirestack-d041-daily: changed review input protocol-inputs.sha256
+evidence/wirestack-d041-daily/protocol-results.sha256	rejected	wirestack-d041-daily: changed review input protocol-results.sha256
+evidence/wirestack-d041-daily/dns.txt	rejected	wirestack-d041-daily: changed review input dns.txt
+evidence/wirestack-d041-daily/server-rotation.txt	rejected	wirestack-d041-daily: changed review input server-rotation.txt
+evidence/wirestack-d041-daily/files-http.txt	rejected	wirestack-d041-daily: changed review input files-http.txt
+evidence/wirestack-d041-daily/files-guarded.txt	rejected	wirestack-d041-daily: changed review input files-guarded.txt
+evidence/wirestack-d041-daily/gzip.txt	rejected	wirestack-d041-daily: changed review input gzip.txt
+evidence/wirestack-d041-daily/h2-inbound-budget-tls.txt	rejected	wirestack-d041-daily: changed review input h2-inbound-budget-tls.txt
+evidence/wirestack-d041-daily/stress.sha256	rejected	wirestack-d041-daily: changed review input stress.sha256
+evidence/wirestack-d041-daily/stress-cases.tsv	rejected	wirestack-d041-daily: changed review input stress-cases.tsv
+evidence/wirestack-d041-daily/targeted.sha256	rejected	wirestack-d041-daily: changed review input targeted.sha256
+evidence/wirestack-d041-daily/prior-and-replay.sha256	rejected	wirestack-d041-daily: changed review input prior-and-replay.sha256
+evidence/wirestack-d041-daily/prior-rotation.sha256	rejected	wirestack-d041-daily: changed review input prior-rotation.sha256
+evidence/wirestack-d041-daily/prior-drift.sha256	rejected	wirestack-d041-daily: changed review input prior-drift.sha256
+evidence/wirestack-d041-daily/qualified.sha256	rejected	wirestack-d041-daily: changed review input qualified.sha256
+linux/native/ol_resolver.c	rejected	D-041: tested source differs for linux/native/ol_resolver.c
+linux/native/ol_resolver_request.c	rejected	D-041: tested source differs for linux/native/ol_resolver_request.c
+linux/native/ol_resolver_internal.h	rejected	D-041: tested source differs for linux/native/ol_resolver_internal.h
+linux/src/net/resolver/system_resolver.cj	rejected	D-041: tested source differs for linux/src/net/resolver/system_resolver.cj
+core/src/net/dns_admission.cj	rejected	D-041: tested source differs for core/src/net/dns_admission.cj
+core/src/net/resolver_observation.cj	rejected	D-041: tested source differs for core/src/net/resolver_observation.cj
+core/src/http/secure/server_worker.cj	rejected	D-041: tested source differs for core/src/http/secure/server_worker.cj
+consumer/dns_interop.py	rejected	D-041: tested source differs for consumer/dns_interop.py
+consumer/qualification/network_qualification.cj	rejected	D-041: tested source differs for consumer/qualification/network_qualification.cj
+examples/dns_loopback/src/observation.cj	rejected	D-041: tested source differs for examples/dns_loopback/src/observation.cj
+interop/websocket/src/file_replay.cj	rejected	D-041: tested source differs for interop/websocket/src/file_replay.cj
+examples/https_loopback/src/rotating_server.cj	rejected	D-041: tested source differs for examples/https_loopback/src/rotating_server.cj

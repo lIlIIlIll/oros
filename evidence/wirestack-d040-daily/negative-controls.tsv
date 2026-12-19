@@ -1,0 +1,40 @@
+mutation	result	diagnostic
+9-status	rejected	D-040: missing, reordered or unreviewed mapping
+10-evidence	rejected	D-040: missing, reordered or unreviewed mapping
+957-status	rejected	D-040: missing, reordered or unreviewed mapping
+741-status	rejected	D-040: missing, reordered or unreviewed mapping
+917-target_assertions	rejected	D-040: missing, reordered or unreviewed mapping
+956-evidence	rejected	D-040: missing, reordered or unreviewed mapping
+missing-d039-root	rejected	wirestack-d039-daily: review manifest differs from the reviewed snapshot
+changed-prior-net-loopback.log	rejected	Daily network event log differs for net-loopback.log
+changed-prior-resolver-result-status.log	rejected	Daily network event log differs for resolver-result-status.log
+changed-prior-resolver-kernel.log	rejected	Daily network event log differs for resolver-kernel.log
+changed-prior-resolver-late-temporary.log	rejected	Daily network event log differs for resolver-late-temporary.log
+changed-prior-resolver-late-candidates.log	rejected	Daily network event log differs for resolver-late-candidates.log
+duplicate-review.sha256	rejected	wirestack-d040-daily: review manifest differs from the reviewed snapshot
+empty-review.sha256	rejected	wirestack-d040-daily: review manifest differs from the reviewed snapshot
+duplicate-changes.tsv	rejected	wirestack-d040-daily: changed review input changes.tsv
+empty-changes.tsv	rejected	wirestack-d040-daily: changed review input changes.tsv
+duplicate-unit-cases.txt	rejected	wirestack-d040-daily: changed review input unit-cases.txt
+empty-unit-cases.txt	rejected	wirestack-d040-daily: changed review input unit-cases.txt
+duplicate-net-stream-parity.log	rejected	wirestack-d040-daily: changed review input net-stream-parity.log
+empty-net-stream-parity.log	rejected	wirestack-d040-daily: changed review input net-stream-parity.log
+duplicate-namespace-inputs.sha256	rejected	wirestack-d040-daily: changed review input namespace-inputs.sha256
+empty-namespace-inputs.sha256	rejected	wirestack-d040-daily: changed review input namespace-inputs.sha256
+duplicate-sources.sha256	rejected	wirestack-d040-daily: changed review input sources.sha256
+empty-sources.sha256	rejected	wirestack-d040-daily: changed review input sources.sha256
+duplicate-udp-groups.txt	rejected	wirestack-d040-daily: changed review input udp-groups.txt
+empty-udp-groups.txt	rejected	wirestack-d040-daily: changed review input udp-groups.txt
+duplicate-matrix.tsv	rejected	wirestack-d040-daily: changed review input matrix.tsv
+empty-matrix.tsv	rejected	wirestack-d040-daily: changed review input matrix.tsv
+duplicate-protocol-inputs.sha256	rejected	wirestack-d040-daily: changed review input protocol-inputs.sha256
+empty-protocol-inputs.sha256	rejected	wirestack-d040-daily: changed review input protocol-inputs.sha256
+duplicate-gzip.txt	rejected	wirestack-d040-daily: changed review input gzip.txt
+empty-gzip.txt	rejected	wirestack-d040-daily: changed review input gzip.txt
+changed-core/src/http/http2_outbound_limits.cj	rejected	D-040: tested source differs for core/src/http/http2_outbound_limits.cj
+changed-linux/src/net/network_native.cj	rejected	D-040: tested source differs for linux/src/net/network_native.cj
+changed-consumer/qualification/network_qualification.cj	rejected	D-040: tested source differs for consumer/qualification/network_qualification.cj
+changed-core/src/http/http_buffer_budget.cj	rejected	D-040: tested source differs for core/src/http/http_buffer_budget.cj
+changed-core/src/http/gzip/client.cj	rejected	D-040: tested source differs for core/src/http/gzip/client.cj
+changed-core/src/http/sse/event_reader.cj	rejected	D-040: tested source differs for core/src/http/sse/event_reader.cj
+changed-examples/http_loopback/src/gzip.cj	rejected	D-040: tested source differs for examples/http_loopback/src/gzip.cj

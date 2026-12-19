@@ -38,6 +38,7 @@ func qualifyHttpPool(first: String, second: String, third: String): Int64 {
                 requireFixture("retiring client returned to its idle cache", !isReusableRelease(again.release(options: options)))
                 requireFixture("native retirement did not clear the drain count", client.observationSnapshot().drainingConnections == 0)
             } finally { client.close(options: options) }
+            qualifySharedOwners(net, first, second)
         } finally { net.shutdown() }
     } finally { streams.shutdown() }
     println("PASS http1-configured-pool")

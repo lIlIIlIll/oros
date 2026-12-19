@@ -3,11 +3,11 @@ package oros.http.secure
 import oros.bytes.ByteView
 import oros.http.{Http1ConnectionOwnership, Http2Connection, Http2ConnectionLimits, HttpAdaptiveSecuringAssembly,
     HttpAssemblyErrorCode, HttpAssemblyException, HttpAuthenticatedSelection, HttpClientConnection, HttpDuplex,
-    HttpGuardedDirectSecuringAssembly, HttpLimits, HttpOrigin, HttpPhysicalRetirementEvidence,
-    HttpPhysicalRetirementRecovery, HttpTunnelSecuringAssembly}
+    HttpLimits, HttpOrigin, HttpPhysicalRetirementEvidence,
+    HttpPhysicalRetirementRecovery, HttpTcpRetirementGuardedDirectSecuringAssembly, HttpTunnelSecuringAssembly}
 import oros.io.{DirectReader, DirectResource, DirectWriter, IOOptions}
 import oros.net.{NetworkBudget, NetworkObserver, NetworkStage, NetworkTimeoutPolicy, Resolver, TcpConnector, TcpDialer,
-    TcpRacePolicy}
+    TcpDialRetirement, TcpRacePolicy}
 import oros.time.Clock
 import oros.tls.{TlsClientContext, TlsConnectRetirement, TlsErrorCode, TlsException, TlsHandshakeInfo, TlsProvider,
     TlsReferenceIdentity, TlsSession}
@@ -256,7 +256,7 @@ public class HttpAdaptiveTlsAssembly <: HttpAdaptiveSecuringAssembly {
 }
 
 /** HTTP/1.1 over an explicitly selected TLS provider. Neither the provider nor the dialer is owned. */
-public class HttpsAssembly <: HttpTunnelSecuringAssembly & HttpGuardedDirectSecuringAssembly {
+public class HttpsAssembly <: HttpTcpRetirementGuardedDirectSecuringAssembly & HttpTunnelSecuringAssembly {
     private let channel: AuthenticatedHttpChannel
     private var admission: ?HttpTlsRouteLease = None
 
@@ -299,6 +299,15 @@ public class HttpsAssembly <: HttpTunnelSecuringAssembly & HttpGuardedDirectSecu
         let retirement = tlsClientRetirement(admission)
         registerRetirementCheck(retirement.requireNativeRetirement)
         assembleCharged(origin, options, HttpTlsOpening(guardWire: Some(guardWire)), retirement)
+    }
+
+    protected func assembleGuardedWithTcpRetirement(origin: HttpOrigin, tcpRetirement: TcpDialRetirement,
+        guardWire: (HttpDuplex) -> HttpDuplex, registerRetirementCheck: (() -> Unit) -> Unit,
+        options: IOOptions): HttpDuplex {
+        let retirement = tlsClientRetirement(admission)
+        registerRetirementCheck(retirement.requireNativeRetirement)
+        assembleCharged(origin, options,
+            HttpTlsOpening(guardWire: Some(guardWire), tcpRetirement: Some(tcpRetirement)), retirement)
     }
 
     private func assembleCharged(origin: HttpOrigin, options: IOOptions, opening: HttpTlsOpening,
@@ -576,7 +585,11 @@ private class AuthenticatedHttpChannel {
         }
         try {
             let reference = referenceFor(origin)
-            let connection = connector.connect(origin.endpointHost, UInt16(origin.port), options: options)
+            let connection = if (let Some(witness) <- opening.tcpRetirement) {
+                connector.connect(origin.endpointHost, UInt16(origin.port), witness, options: options)
+            } else {
+                connector.connect(origin.endpointHost, UInt16(origin.port), options: options)
+            }
             let direct = connection.views.direct
             opening.unconsumed = Some(direct)
             let raw = HttpDuplex.of(direct)

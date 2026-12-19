@@ -1,0 +1,1 @@
+PASS dial_error refused: Linux Other(0), ECONNREFUSED, TcpConnect/ConnectRefused and exact attempted peer; no endpoint classification for pre-stopped dial; same socket then listens and transfers bytes

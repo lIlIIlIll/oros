@@ -1,8 +1,40 @@
 package oros.http
 
 import oros.bytes.ByteView
-import oros.http.h2.Http2DataClaim
+import oros.http.h2.{Http2DataClaim, Http2ErrorCode, Http2ErrorScope, Http2FlowController, Http2Frame,
+    Http2ProtocolException, Http2StreamId}
 import oros.io.{IOErrorKind, IOException}
+
+// Only an overdrawn stream may recover by reset. A connection overrun must
+// reach the reader's GOAWAY path, including when both windows are exhausted.
+func chargeHttp2Data(flow: Http2FlowController, id: Http2StreamId, length: Int64): Bool {
+    try {
+        flow.receiveData(id, length)
+        true
+    } catch (error: Http2ProtocolException) {
+        match ((error.scope, error.code)) {
+            case (Http2ErrorScope.Stream(_), Http2ErrorCode.FlowControlError) => false
+            case _ => throw error
+        }
+    }
+}
+
+// The parser owns a claim until takeDataBody. Retain it only while the
+// application can still read bytes from the transferred frame.
+func acceptReceivedBody(stream: Http2Stream, frame: Http2Frame, start: Int64, length: Int64,
+    end: Bool): Http2ReceivedDisposition {
+    if (length == 0) { return stream.acceptData(Some(ByteView.empty), 0, end, None) }
+    if (frame.wasReceiveRejected) { return stream.acceptData(None, length, end, None) }
+    let (data, claim) = frame.takeDataBody(start, length)
+    var retained = false
+    try {
+        let outcome = stream.acceptData(Some(data), length, end, claim)
+        if (let Http2ReceivedDisposition.Retained <- outcome) { retained = true }
+        outcome
+    } finally {
+        if (!retained && let Some(discarded) <- claim) { discarded.release() }
+    }
+}
 
 private class Http2ReceivedChunk {
     Http2ReceivedChunk(let bytes: ByteView, let claim: ?Http2DataClaim) {}

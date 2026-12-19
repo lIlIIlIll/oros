@@ -280,7 +280,7 @@ class SseSessionTest {
                 response
             }
             let lifetime = IOOptions().withTimeout(Duration.minute, wire.time)
-            let session = SseSession.withHttpResponse(wire.time, open, lifetime, None, SseLimits(), 256)
+            let session = SseSession.withHttpResponse(wire.time, open, lifetime, SseSessionPolicy(), SseLimits(), 256)
             let reading = spawnScoped { @AssertThrows[IOException](session.receive()) }
             try {
                 wire.readStarted.wait() // Set only after HttpClient returned a response.

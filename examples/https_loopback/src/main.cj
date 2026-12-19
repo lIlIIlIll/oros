@@ -114,6 +114,14 @@ main(args: Array<String>): Int64 {
         spawnScoped { runHttp1Stages(args[1], args[2], args[3]) }.await()
         return 0
     }
+    if (args.size == 5 && args[0] == "--h2-route-budget") {
+        let provider = openAwsLcProvider()
+        try {
+            let context = clientContext(provider, trustPolicy(args[4], "der", None<String>), ["h2"])
+            spawnScoped { runRouteBudget(provider, context, args[1], args[2], args[3]) }.await()
+            return 0
+        } finally { provider.close() }
+    }
     if (args.size == 4 && args[0] == "--h2-pool") {
         let provider = openAwsLcProvider()
         try {

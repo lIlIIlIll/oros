@@ -49,6 +49,7 @@ flowchart TB
     io --> time
     io --> concurrent
     fs --> path
+    fs --> bytes
     fs --> io
     testing --> bytes
     testing --> time

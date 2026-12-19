@@ -783,6 +783,22 @@ stream_copy_trace = ','.join((
     '4:authority-return:bytes=3:iterations=0', '4:public-complete:bytes=3:iterations=0',
 ))
 
+
+def wire_copy_events():
+    """One three-byte admission bound, including both offset subranges."""
+    events = []
+    for key, size in enumerate((3, 3, 2, 3, 3), start=1):
+        stages = ['enqueue', 'record', 'ack', 'sealed', 'authority-enter', 'authority-return', 'public-complete']
+        if key == 5:
+            stages.insert(2, 'read-copy')
+        else:
+            stages.insert(0, 'write-copy')
+        for stage in stages:
+            iterations = size if stage.endswith('-copy') else 0
+            events.append(f'{key}:{stage}:bytes={size}:iterations={iterations}')
+    return ','.join(events)
+
+
 stream_cases = {
     'SR-BIND': (
         ['stream-bind'],
@@ -800,7 +816,8 @@ stream_cases = {
     'SR-SURFACE': (
         ['stream-bind', 'stream-surface-negative', 'budget-negative'],
         [('stream-bind', r'^\[stream\] surface profiles=read,write,duplex facades=async,direct$'),
-         ('budget-negative', r"no matching constructor for call 'AdmittedRequest'")]
+         ('budget-negative', r"no matching constructor for call 'AdmittedRequest'"),
+         ('stream-surface-negative', r"^error: 'NoDelay' is not a member of enum 'TcpListenerOptionName'$")]
         + [('stream-surface-negative', rf"^error: '{member}' is not a member of class '{facade}'$")
            for facade in ('AsyncStream', 'DirectStream')
            for member in ('seek', 'length', 'readAt', 'writeAt', 'flush')],
@@ -949,8 +966,12 @@ stream_cases = {
          for resource in ('tcp', 'pipe')],
         'TCP and OS pipe deliver a real positive prefix after a ManualClock deadline wins, reject a foreign clock before either facade dispatches, and quiet an earlier successful read’s unused deadline before it can affect a new generation.'),
     'SR-COPY': (
-        ['stream-copy-records', 'core-lifecycle-tests'],
+        ['stream-copy-records', 'stream-wire-parity', 'core-lifecycle-tests'],
         [
+            ('stream-wire-parity', r'^\[stream\] copy-trace events=' + re.escape(wire_copy_events()) + r'$'),
+            ('stream-wire-parity', r'^\[wire\] payload=3,3,2 subrange=3,3 guards=both late-abort=EOF$'),
+            ('stream-wire-parity', r'^\[wire\] terminal=close,abort detached=1,1 read=Closed\(0\) write=Closed\(0\)$'),
+            ('stream-wire-parity', r'^\[wire\] abort-first=1 late-close=closed peer=EOF$'),
             ('stream-copy-records', r'^\[stream\] copy-records first-count=2 first-prefix=true old-key-inject=0,0 same-key-inject=0 fake-pending=true fake-held=true fake-retired=1 fake-acks=3 fake-frees=3 fake-buffer-gets=0 next-count=2 next-prefix=true second-buffer-gets=1 replay-arm=0 barrier-arm=0 replay-reached=1 third-submitted=1 replay-before-pending=true replay-before-held=true replay-before-buffer-gets=0 replay-acks=1 replay-frees=1 replay-after-pending=true replay-after-held=true replay-after-buffer-gets=0 third-count=2 third-prefix=true read-buffer-gets=1 write-count=3 write-prefix=true sentinels-intact=true write-buffer-gets=1$'),
             ('stream-copy-records', r'^\[stream\] copy-events ordinary-completions=2 ordinary-bytes=16384 seal-reached=true sealed-pending=true busy-at-seal=true busy-rejected=true first-completed=true reissued=true public-completed=4 await-exact=true await-events=1:await:2,2:await:2,3:await:2,4:await:3$'),
             ('stream-copy-records', r'^\[stream\] copy-trace events=' + re.escape(stream_copy_trace) + r'$'),
@@ -1121,6 +1142,21 @@ stream_cases = {
          ('core-lifecycle-tests', r'^\s+\[ PASSED \] CASE: reservedOperationSurvivesFutureReservationRefusal \('),
          ('core-lifecycle-tests', r'^cjpm test success$')],
         'The production consumer cannot name or inject the core completion-reservation policy. Test-only refusal remains in core unit tests and covers pre-attach ownership plus mixed shutdown.'),
+    'FS-PUBLISH': (
+        ['fs-publish'],
+        [('fs-publish', r'^\[publish\] early replace=false retries=14 foreign=2 chains=7$'),
+         ('fs-publish', r'^\[publish\] early replace=true retries=14 foreign=2 chains=7$'),
+         ('fs-publish', r'^\[publish\] callback aborts=6 attached=4$'),
+         ('fs-publish', r'^\[publish\] partial=2 committed=0 original=kept temporary=0$'),
+         ('fs-publish', r'^\[publish\] create-race=refused replace=1 rechecked=1$'),
+         ('fs-publish', r'^PASS fs-publish$')],
+        'Both modes preserve early errors, foreign entries and retries; partial writes and racing creation do not publish.'),
+    'PROC-TOOL': (
+        ['process-tool-run'],
+        [('process-tool-run', r'^\[tool\] stdout=5 stderr=3 retained=3,0 overflow=1 end=Finished$'),
+         ('process-tool-run', r'^\[tool\] term=1 kill=1 reaped=1 after-release=0$'),
+         ('process-tool-run', r'^PASS process-tool-run$')],
+        'Exact limits permit truncation; TERM then KILL precede release and one actual reap.'),
     'PROC-ARGS': (
         ['process-argument-boundaries', 'process-literal', 'process-admission'],
         [('process-argument-boundaries', rf'^\[process\] invalid={field} pipe2=0 spawn=0$')
@@ -1150,8 +1186,14 @@ stream_cases = {
         'Whole-plan reservation refuses before any spawn. The downstream launch barrier consumes the measured upstream EAGAIN at full OS pipe capacity; relay proves full delivery and original reaps return the quota.'),
     'NET-TCP': (
         ['network-kernel', 'net-loopback', 'net-public-close', 'net-public-delivery', 'net-delivery-witness',
-         'net-close-staged', 'net-settlement', 'net-cleanup'],
-        [('network-kernel', r'^ok\s+tcp: the accepted descriptor delivered the real bytes$'),
+         'net-close-staged', 'net-settlement', 'net-cleanup', 'net-stream-parity', 'net-sse-deadline',
+         'stream-wire-parity'],
+        [('stream-wire-parity', r'^\[wire\] hosts=old,new,stable expired=TimedOut\(0\) dns=2 attempts=2 transfer=3,2 endpoints=stable$'),
+         ('network-kernel', r'^ok\s+tcp: the accepted descriptor delivered the real bytes$'),
+         ('network-kernel', r'^ok\s+tcp: listening descriptor is nonblocking and close-on-exec$'),
+         ('network-kernel', r'^ok\s+tcp: dialed descriptor is nonblocking and close-on-exec$'),
+         ('network-kernel', r'^ok\s+tcp: accepted descriptor is nonblocking and close-on-exec$'),
+         ('network-kernel', r'^ok\s+tcp options: second listener reports SO_REUSEPORT enabled$'),
          ('network-kernel', r'^ok\s+tcp: listener descriptor really closed$'),
          ('network-kernel', r'^ok\s+close-accept: the class is Closed, not a descriptor error \(status=-3\)$'),
          ('network-kernel', r'^ok\s+ownership: original listener closed after rollback$'),
@@ -1161,6 +1203,20 @@ stream_cases = {
          ('network-kernel', r'^ok\s+quiesce: the outstanding record was acknowledged$'),
          ('network-kernel', r'^ok\s+quiesce: destroy is refused while an acknowledged handle is still allocated$'),
          ('net-loopback', r'^\[net\] tcp endpoints=reciprocal listener=Closed admitted=live fin=a,EOF reverse=b$'),
+         ('net-stream-parity', r'^\[parity\] backlog=bounded bind=Cancelled,TimedOut,EADDRINUSE connect=Cancelled\(0\) recovered=u$'),
+         ('net-stream-parity', r'^\[parity\] accept=Cancelled\(0\),TimedOut\(0\) recovered=r$'),
+         ('net-stream-parity', r'^\[parity\] overlap=submitted:2 distinct=2 delivery=a,b$'),
+         ('net-sse-deadline', r'^\[sse\] get=1 parent=100ms retry=1000ms reconnects=0 requests=0 buffers=0 alarms=0$'),
+         ('net-sse-deadline', r'^\[sse\] post=1 event=x chunk=UnexpectedEof\(0\) reconnects=0 requests=0 buffers=0$'),
+         ('net-stream-parity', r'^\[parity\] udp=clamped effective=8192,8192 ttl=255,0 ipv6-hops=255 prefix=1 stopped=no-effect$'),
+         ('net-stream-parity', r'^\[parity\] accept-close=Closed\(0\) next=Closed\(0\)$'),
+         ('net-stream-parity', r'^\[parity\] empty=0,0 exact=5,3 peer=EOF endpoints=reciprocal$'),
+         ('net-stream-parity', r'^\[parity\] record=16384 first=partial echo=exact subrange=1\.\.4 guards=both$'),
+         ('net-stream-parity', r'^\[parity\] observed=one-winner route=correlated payload=11,22 fin=1 endpoints=stable$'),
+         ('net-stream-parity', r'^\[parity\] read=TimedOut\(0\),Cancelled\(0\) resumed=33 competitor=Busy\(0\) active=v$'),
+         ('net-stream-parity', r'^\[parity\] half-close=a,FIN reverse=b$'),
+         ('net-stream-parity', r'^\[parity\] abort-first=true pending=Closed\(0\) next=Closed\(0\)$'),
+         ('net-stream-parity', r'^\[parity\] abort-first=false pending=Closed\(0\) next=Closed\(0\)$'),
          ('net-public-close', r'^\[net\] close-contended closers=2 live=Busy stop=Closed transferred=0 third=returned quota=2,2\+1=Busy delivery=none$'),
          ('net-close-staged', r'^\[net\] staged-accept fenced=Closed close-pending=true submit=Closed\(0\) errno=125 reused=2$'),
          ('net-close-staged', r'^\[net\] close-followers live=Busy closers=2 follower=waiting both-pending=true original=Closed\(0\)$'),
@@ -1222,6 +1278,11 @@ stream_cases = {
         ['resolver-kernel', 'resolver-notify-fault', 'resolver-result-status', 'resolver-late-temporary',
          'resolver-late-candidates'],
         [('resolver-kernel', r'^ok\s+' + re.escape(event) + '$') for event in (
+            'two staged requests count as live only',
+            'drain claim window counts one running request',
+            'submit adds one queued request beside the running one',
+            'engine stop does not end running or queued work',
+            'drained and acked work clears the snapshot',
             'each concurrent record belongs to its own request',
             'an unresolvable name reports UNRESOLVED with its raw EAI code',
             'no getaddrinfo call was made for the stopped request',
@@ -1254,6 +1315,7 @@ stream_cases = {
         + [('resolver-result-status', r'^\[resolver-detail\] ' + re.escape(event) + '$') for event in (
             'ordered=v6,v4 duplicate=1 prefix=1,2 scopes=7,9 snapshot=owned',
             'localhost=loopback queried-host=localhost expiration=absent',
+            'distinct-owners localhost=idle shutdown=frozen',
             'bounds=invalid-app-and-engine shutdown=repeat closed=both')],
         'Separates native stop and quiescence, hint failures, and stable system DNS status with exact libc witnesses. Managed selection and link isolation use the packaging gate.'),
     'PROC-ADMIT-IO': (
@@ -1466,9 +1528,16 @@ with (root / 'matrix.tsv').open('w') as destination:
             out.writerow((name, 'fail', ','.join(runs[s]['log'] for s in scenarios), 'Missing original process ownership events'))
             rows.append('fail')
             continue
-        if name in ('PROC-EXIT', 'PROC-STOP') and not exact_order(scenarios[0], [
+        # Native stderr and managed stdout are independently buffered. Verify
+        # each channel's sequence without imposing a cross-channel flush order.
+        if name == 'PROC-TOOL' and not exact_order(scenarios[0], [
+                rf'^\[tool-control\] event={event} count=1$' for event in range(1, 5)]):
+            out.writerow((name, 'fail', runs[scenarios[0]]['log'], 'Missing or misordered group control events'))
+            rows.append('fail')
+            continue
+        if name in ('PROC-EXIT', 'PROC-STOP', 'FS-PUBLISH', 'PROC-TOOL') and not exact_order(scenarios[0], [
                 pattern for scenario, pattern in expectations if scenario == scenarios[0]]):
-            out.writerow((name, 'fail', runs[scenarios[0]]['log'], 'Misordered process observation events'))
+            out.writerow((name, 'fail', runs[scenarios[0]]['log'], 'Misordered observation events'))
             rows.append('fail')
             continue
         if name == 'PROC-STOP' and not exact_order('process-backpressure', [

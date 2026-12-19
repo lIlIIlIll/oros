@@ -1,0 +1,7 @@
+PASS linux-process
+PASS http-core
+PASS json-stream
+PASS encoding-stream
+PASS tools-explicit-current
+PASS tools
+PASS relocation sha256=e25c862a3daa42339b36a2905472e4a59c66b940ec0b3ed7d741b5fc47e9feed

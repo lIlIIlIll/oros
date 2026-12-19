@@ -16,6 +16,10 @@ foreign {
     func ol_proc_stage_set(plan: CPointer<Unit>, stage: Int32, field: Int32, index: Int32,
         data: CPointer<Byte>, size: Int64): Int32
     func ol_proc_submit(plan: CPointer<Unit>): Int32
+    func ol_proc_tool_enable(plan: CPointer<Unit>): Int32
+    func ol_proc_tool_signal(plan: CPointer<Unit>, force: Int32): Int32
+    func ol_proc_tool_release(plan: CPointer<Unit>): Int32
+    func ol_proc_tool_cancel_launch(plan: CPointer<Unit>): Int32
     func ol_proc_take(engine: CPointer<Unit>, record: CPointer<Int64>): Int32
     func ol_proc_take_fault(engine: CPointer<Unit>): Int32
     func ol_proc_take_fd(plan: CPointer<Unit>, channel: Int32): Int32

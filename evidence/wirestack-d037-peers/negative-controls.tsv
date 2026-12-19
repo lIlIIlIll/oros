@@ -1,0 +1,19 @@
+mutation	file	rejection
+missing	provider-cases.txt	D037-provider: missing, duplicate or unexpected provider case
+duplicate	provider-cases.txt	D037-provider: missing, duplicate or unexpected provider case
+missing	peers.txt	D037-factory: missing or ambiguous native H2 peer witness
+duplicate	peers.txt	D037-factory: missing or ambiguous native H2 peer witness
+missing	https.txt	D037-https: expected one successful peer exchange group for consumer/https_interop.py#pin_profiles@TLSv1_2
+duplicate	https.txt	D037-https: expected one successful peer exchange group for consumer/https_interop.py#pin_profiles@TLSv1_2
+missing	adaptive-resolver-generation.txt	D037-resolver: expected one successful peer exchange group for consumer/adaptive_resolver_generation_interop.py#exercise@adaptive_resolver_generation
+duplicate	adaptive-resolver-generation.txt	D037-resolver: expected one successful peer exchange group for consumer/adaptive_resolver_generation_interop.py#exercise@adaptive_resolver_generation
+missing	net-loopback.log	Daily network event log differs for net-loopback.log
+duplicate	net-loopback.log	Daily network event log differs for net-loopback.log
+source	consumer/tls_provider_material.py	D037-provider: provider input differs for consumer/tls_provider_material.py
+source	examples/https_loopback/src/tls_provider_test.cj	D037-provider: provider input differs for examples/https_loopback/src/tls_provider_test.cj
+source	tls/native/aws_lc/oros_tls_provider.c	D037-provider: provider input differs for tls/native/aws_lc/oros_tls_provider.c
+missing	files-http.txt	missing or repeated file replay exchange
+duplicate	files-http.txt	missing or repeated file replay exchange
+source	interop/websocket/src/file_replay.cj	file replay: input differs for interop/websocket/src/file_replay.cj
+source	core/src/http/file_body.cj	file replay: input differs for core/src/http/file_body.cj
+source	core/src/http/secure/server_worker.cj	file replay: input differs for core/src/http/secure/server_worker.cj

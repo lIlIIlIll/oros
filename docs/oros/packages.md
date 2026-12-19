@@ -18,7 +18,7 @@ P1 为首期主线，P2 为工具开发链及纯库支撑，P3 为网络和应�
 | oros.text | 标准 String 上的纯扫描、Unicode／UTF-8、转义和视图工具 | [见基础依赖图](design.md#2-基础依赖图) | P1 |
 | oros.concurrent | 取消通知、任务作用域、Channel、背压、并发限额和通用完成设施 | [见基础依赖图](design.md#2-基础依赖图) | P1 |
 | oros.io | Sync／Direct／Async 能力、短传输、精确进度、流缓冲与生命周期 | [见基础依赖图](design.md#2-基础依赖图) | P1 |
-| oros.fs | 文件的 `oros.io` 能力实现（随机访问、精确进度、Async／Direct、停止与退役）；目录、真路径、`FileInfo`、临时资源直接用 `std.fs`；watch／mmap／锁按后端声明。设计见 [fs.md](fs.md) | [见基础依赖图](design.md#2-基础依赖图) | P1 |
+| oros.fs | 文件的 `oros.io` 能力实现及可信父目录内的单文件读取、发布；目录管理、真路径、`FileInfo`、临时目录直接用 `std.fs`；watch／mmap／锁按后端声明。设计见 [fs.md](fs.md) | oros.path、oros.io、oros.bytes | P1 |
 | oros.testing | 脚本化 I/O、错误／短传输注入、fake clock、退役和资源断言 | [见基础依赖图](design.md#2-基础依赖图) | P1 |
 | oros.io.native | 可选 Native Engine provider：OS 等待、命令与完成队列、通知桥、native buffer 与原请求退役 | oros.io、oros.bytes、oros.time、oros.concurrent | P1，可选 |
 | oros.binary | 大小端、定宽数、varint、位字段和二进制游标；不管理存储所有权 | oros.bytes | P2 |

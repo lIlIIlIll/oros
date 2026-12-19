@@ -3,6 +3,7 @@
  * d496a242fec98cc3271f8f71b5a79a3aba60feea (Apache-2.0). */
 package oros.http
 
+import oros.io.IOOptions
 import std.collection.ArrayList
 
 /** Opt-in hard bounds for the client's assembled connections and waiters.
@@ -13,6 +14,31 @@ public class Http1PoolPolicy {
     public let maximumIdleConnections: Int64
     public let maximumWaiters: Int64
     public let idleTimeout: Duration
+    /** Optional logical admission, independent of the physical connection cap. */
+    public let requests: ?HttpRequestPolicy
+    let group: ?HttpAdmissionGroup
+
+    /** Keep the supplied physical limits and opt into per-client request accounting. */
+    public init(requests: HttpRequestPolicy, base!: Http1PoolPolicy = Http1PoolPolicy()) {
+        this(base, Some(requests), base.group)
+    }
+
+    /** Bind shared admission without replacing an existing request policy.
+     * @throws IllegalArgumentException if base already belongs to a group. */
+    public init(group: HttpAdmissionGroup, base!: Http1PoolPolicy = Http1PoolPolicy()) {
+        this(base, base.requests, Some(group))
+        if (base.group.isSome()) { throw IllegalArgumentException("HTTP/1 admission group already bound") }
+    }
+
+    private init(base: Http1PoolPolicy, requests: ?HttpRequestPolicy, group: ?HttpAdmissionGroup) {
+        maximumConnections = base.maximumConnections
+        maximumConnectionsPerOrigin = base.maximumConnectionsPerOrigin
+        maximumIdleConnections = base.maximumIdleConnections
+        maximumWaiters = base.maximumWaiters
+        idleTimeout = base.idleTimeout
+        this.requests = requests
+        this.group = group
+    }
 
     public init(maximumConnections!: Int64 = 128, maximumConnectionsPerOrigin!: Int64 = 16,
         maximumIdleConnections!: Int64 = 32, maximumWaiters!: Int64 = 256,
@@ -28,6 +54,8 @@ public class Http1PoolPolicy {
         this.maximumIdleConnections = maximumIdleConnections
         this.maximumWaiters = maximumWaiters
         this.idleTimeout = idleTimeout
+        requests = None
+        group = None
     }
 }
 
@@ -37,6 +65,14 @@ open class HttpPoolWaiter<Claim> {
     let origin: HttpOrigin
     let thread: Thread
     var granted: ?Claim = None
+    var groupTicket: ?HttpAdmissionTicket = None
+
+    func leaveGroup(): Unit {
+        if (let Some(ticket) <- groupTicket) {
+            ticket.leave()
+            groupTicket = None
+        }
+    }
 
     init(origin: HttpOrigin) {
         this.origin = origin
@@ -87,11 +123,18 @@ class HttpAdmissionQueue<W, Claim> where W <: HttpPoolWaiter<Claim> {
 
     func watchedCount(): Int64 { watched.size }
     func queuedCount(): Int64 { queued }
-    func seal(): Unit { origins.clear(); queued = 0 }
+    func seal(): Unit {
+        for (waiter in watched) { waiter.leaveGroup() }
+        origins.clear()
+        queued = 0
+    }
 
     func sealMatching(affected: (W) -> Bool): Unit {
         // Eligibility changes now; notification ownership remains in
         // watched until each waiting scope exits.
+        for (waiter in watched) {
+            if (waiter.groupTicket.isSome() && affected(waiter)) { waiter.leaveGroup() }
+        }
         var keep: Int64 = 0
         for (index in 0..origins.size) {
             let group = origins[index]
@@ -104,18 +147,26 @@ class HttpAdmissionQueue<W, Claim> where W <: HttpPoolWaiter<Claim> {
         while (origins.size > keep) { let _ = origins.remove(at: origins.size - 1) }
     }
 
-    func watch(waiter: W): Unit {
-        watched.add(waiter)
-        try { enqueue(waiter) } catch (failure: Exception) {
-            watched.remove(at: watched.size - 1)
-            throw failure
-        } catch (failure: Error) {
-            watched.remove(at: watched.size - 1)
-            throw failure
+    func watch(waiter: W, group: ?HttpAdmissionGroup, options: IOOptions): Unit {
+        beginWatch(waiter, group, options)
+        var queuedHere = false
+        try {
+            enqueue(waiter)
+            queuedHere = true
+        } finally {
+            if (!queuedHere) {
+                watched.remove(at: watched.size - 1)
+                waiter.leaveGroup()
+            }
         }
     }
 
-    func beginWatch(waiter: W): Unit { watched.add(waiter) }
+    func beginWatch(waiter: W, group: ?HttpAdmissionGroup, options: IOOptions): Unit {
+        if (let Some(bound) <- group) { waiter.groupTicket = Some(bound.register(options)) }
+        let previous = watched.size
+        try { watched.add(waiter) }
+        finally { if (watched.size == previous) { waiter.leaveGroup() } }
+    }
 
     func enqueue(waiter: W): Unit {
         for (queue in origins) {
@@ -157,6 +208,7 @@ class HttpAdmissionQueue<W, Claim> where W <: HttpPoolWaiter<Claim> {
     }
 
     private func removeQueued(waiter: W, rotate!: Bool): Unit {
+        waiter.leaveGroup()
         for (i in 0..origins.size) {
             let queue = origins[i]
             if (!queue.origin.sameOrigin(waiter.origin)) { continue }

@@ -5,6 +5,8 @@ consumer	async-buffers	async-buffers.log
 consumer	async-tools	async-tools.log
 consumer	async-text	async-text.log
 consumer	net-loopback	net-loopback.log
+consumer	net-stream-parity	net-stream-parity.log
+consumer	net-sse-deadline	net-sse-deadline.log
 consumer	net-public-clock	net-public-clock.log
 consumer	net-public-close	net-public-close.log
 consumer	net-public-delivery	net-public-delivery.log
@@ -40,6 +42,7 @@ consumer	process-fault-sigpipe	process-fault-sigpipe.log
 consumer	process-observers	process-observers.log
 consumer	process-exit-windows	process-exit-windows.log
 consumer	process-wait-fence	process-wait-fence.log
+consumer	process-tool-run	process-tool-run.log
 consumer	resolver-notify-fault	resolver-notify-fault.log
 consumer	resolver-result-status	resolver-result-status.log
 consumer	smoke	smoke.log
@@ -133,6 +136,7 @@ consumer	stream-read-eof	stream-read-eof.log
 consumer	stream-read-eof-pipe	stream-read-eof-pipe.log
 consumer	stream-read-stop	stream-read-stop.log
 consumer	stream-copy-records	stream-copy-records.log
+consumer	stream-wire-parity	stream-wire-parity.log
 consumer	stream-write-progress	stream-write-progress.log
 consumer	stream-write-stop-partial	stream-write-stop-partial.log
 consumer	stream-clock-tcp	stream-clock-tcp.log
@@ -156,6 +160,7 @@ consumer	stream-dropped-tcp	stream-dropped-tcp.log
 consumer	stream-dropped-pipe	stream-dropped-pipe.log
 consumer	stream-observers	stream-observers.log
 consumer	stream-independent-reads	stream-independent-reads.log
+consumer	fs-publish	fs-publish.log
 consumer	fs-open	fs-open.log
 consumer	fs-share	fs-share.log
 consumer	fs-progress	fs-progress.log

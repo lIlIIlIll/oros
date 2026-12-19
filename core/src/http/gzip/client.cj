@@ -2,7 +2,8 @@
  * (Apache-2.0). A selected codec owns an Oros HTTP message, not its connection pool. */
 package oros.http.gzip
 
-import oros.http.{Http1BodyFraming, Http1ClientRequest, Http1Response, HttpClient, HttpHeaders, HttpLimits, HttpTrailer}
+import oros.http.{Http1BodyFraming, Http1ClientRequest, Http1Response, HttpBufferBudget, HttpBufferLease,
+    HttpClient, HttpHeaders, HttpLimits, HttpTrailer}
 import oros.io.{IOErrorKind, IOException, IOOptions}
 import std.sync.AtomicBool
 
@@ -12,29 +13,55 @@ public class GzipClient {
     private let limits: GzipLimits
     private let passThroughUnsupported: Bool
 
-    public init(client: HttpClient, limits!: GzipLimits = GzipLimits(), passThroughUnsupported!: Bool = false) {
-        this.client = client; this.limits = limits; this.passThroughUnsupported = passThroughUnsupported
+    private let buffers: ?HttpBufferBudget
+
+    /** Borrow the optional shared budget. Non-HEAD requests reserve the decoder bound
+     * before sending; only a decoded response retains that charge after handoff. */
+    public init(client: HttpClient, limits!: GzipLimits = GzipLimits(), passThroughUnsupported!: Bool = false,
+        buffers!: ?HttpBufferBudget = None) {
+        this.client = client
+        this.limits = limits
+        this.passThroughUnsupported = passThroughUnsupported
+        this.buffers = buffers
     }
 
     public func request(url: String, request: Http1ClientRequest, options!: IOOptions = IOOptions()): GzipResponse {
         let outgoing = gzipOffer(request, client.limits)
-        let wire = client.request(url, outgoing, options: options)
+        let lease = if (request.method.value != "HEAD" && let Some(budget) <- buffers) {
+            Some(budget.reserve(limits.maximumRetainedBytes, client.clock, options: options))
+        } else { None<HttpBufferLease> }
+        var opened = false
+        let wire = try {
+            let response = client.request(url, outgoing, options: options)
+            opened = true
+            response
+        } finally {
+            if (!opened && let Some(held) <- lease) { held.close() }
+        }
+        attach(wire, request.method.value, lease, options)
+    }
+
+    private func attach(wire: Http1Response, method: String, lease: ?HttpBufferLease, options: IOOptions): GzipResponse {
         var handedOff = false
+        var retained = false
         try {
             let status = wire.head.status
-            let bodyless = request.method.value == "HEAD" || status < 200 || status == 204 || status == 205 || status == 304 ||
+            let bodyless = method == "HEAD" || status < 200 || status == 204 || status == 205 || status == 304 ||
                 wire.head.framing == Http1BodyFraming.Tunnel
             let decode = !bodyless && selectCoding(wire.head.headers, passThroughUnsupported)
             let headers = if (decode) { gzipDecodedHeaders(wire.head.headers, client.limits) } else { wire.head.headers }
             let decoder = if (decode) {
                 Some(GzipDecoder(wire, limits, { verified =>
+                    if (let Some(held) <- lease) { held.close() }
                     if (verified) { wire.close(options: options) } else { wire.abort() }
                 }))
             } else { None<GzipDecoder> }
             let response = GzipResponse(wire, headers, decoder, options)
+            retained = decode
             handedOff = true
             response
         } finally {
+            if (!retained && let Some(held) <- lease) { held.close() }
             if (!handedOff) {
                 try { wire.abort() } catch (_: Exception) {} catch (_: Error) {}
             }

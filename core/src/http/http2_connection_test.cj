@@ -1709,6 +1709,193 @@ class Http2ClientPoolTest {
             assembly.cleanup(client)
         }
     }
+
+    @TestCase
+    func sealedGroupInterruptsAdaptiveFirstSettingsWaitWithoutUsingWaiterCapacity(): Unit {
+        let group = HttpAdmissionGroup(0)
+        let assembly = ScriptedH2Assembly()
+        let policy = Http2PoolPolicy(group, base: Http2PoolPolicy(maximumConnections: 1,
+            maximumConnectionsPerOrigin: 1, maximumWaiters: 0))
+        let client = HttpAdaptiveClient(HttpRoute(assembly, adaptive: Some(assembly)), policy: policy)
+        let request = Http1ClientRequest(HttpMethod("GET"))
+        let options = IOOptions().withTimeout(5 * Duration.second, client.clock)
+        try {
+            let opening = spawnScoped {
+                client.request("https://example.test/wait-settings", request, options: options)
+            }
+            let peer = assembly.awaitWire()
+            let startup = spawnScoped { peer.readClientBytes() }.await()
+            @Expect(startup[0..24] == http2ClientPreface())
+            @Expect(group.snapshot().waiting, 0)
+            group.seal()
+            let refused = @AssertThrows[IOException](opening.await())
+            @Expect(refused.kind.statusCode, IOErrorKind.Closed.statusCode)
+            @Expect(group.snapshot().isSealed)
+            @Expect(group.snapshot().waiting, 0)
+            @Expect(assembly.dialCount(), 1)
+        } finally { assembly.cleanup(client) }
+    }
+
+    @TestCase
+    func publishedCancellationBeatsGroupSealBeforeSettingsWithoutDelivery(): Unit {
+        let group = HttpAdmissionGroup(0)
+        let assembly = ScriptedH2Assembly()
+        let client = Http2Client(HttpRoute(assembly), policy: Http2PoolPolicy(group))
+        let stop = CancellationSource()
+        let ticket = stop.preparePublication()
+        try {
+            let opening = spawnScoped {
+                client.openRequest("http://example.test/no-settings", "GET", options: IOOptions(token: stop.token))
+            }
+            let peer = assembly.awaitWire()
+            let startup = spawnScoped { peer.readClientBytes() }.await()
+            @Expect(startup[0..24] == http2ClientPreface())
+            @Expect(ticket.publish())
+            group.seal()
+            let refused = @AssertThrows[IOException](opening.await())
+            @Expect(refused.kind == IOErrorKind.Cancelled && refused.transferred == 0)
+            @Expect(client.observationSnapshot().connecting, 0)
+        } finally { ticket.deliver(); assembly.cleanup(client) }
+    }
+
+    @TestCase
+    func fullGroupStillAdmitsAnEligibleIndependentOrigin(): Unit {
+        let group = HttpAdmissionGroup(1)
+        let assembly = ScriptedH2Assembly()
+        let policy = Http2PoolPolicy(group, base: Http2PoolPolicy(maximumConnections: 2,
+            maximumConnectionsPerOrigin: 1, maximumWaiters: 1))
+        let client = Http2Client(HttpRoute(assembly), policy: policy)
+        try {
+            let first = spawnScoped { client.openRequest("http://a.test/first", "GET") }
+            assembly.handshake(assembly.awaitWire(), 1u32)
+            let held = first.await()
+            let pending = spawnScoped { client.openRequest("http://a.test/blocked", "GET") }
+            client.awaitWaitersForTest(1)
+            let other = spawnScoped { client.openRequest("http://b.test/other", "GET") }
+            assembly.handshake(assembly.awaitWire(index: 1), 1u32)
+            let independent = other.await()
+            @Expect(group.snapshot().waiting, 1)
+            group.seal()
+            @Expect(@AssertThrows[IOException](pending.await()).kind, IOErrorKind.Closed)
+            @Expect(client.observationSnapshot().streamLeases, 2)
+            spawnScoped { held.close(); independent.close() }.await()
+        } finally { group.seal(); assembly.cleanup(client) }
+    }
+
+    @TestCase
+    func zeroPeerStreamSlotsRefuseFirstPooledStreamWhenTheGroupCannotWait(): Unit {
+        let group = HttpAdmissionGroup(0)
+        let assembly = ScriptedH2Assembly()
+        let policy = Http2PoolPolicy(group, base: Http2PoolPolicy(maximumConnections: 1,
+            maximumConnectionsPerOrigin: 1, maximumWaiters: 0))
+        let client = Http2Client(HttpRoute(assembly), policy: policy)
+        try {
+            let opening = spawnScoped { client.openRequest("http://example.test/no-stream-slot", "GET") }
+            let peer = assembly.awaitWire()
+            let startup = spawnScoped { peer.readClientBytes() }.await()
+            @Expect(startup[0..24] == http2ClientPreface())
+            assembly.sendSettings(peer, 0u32)
+            let refused = @AssertThrows[IOException](opening.await())
+            @Expect(refused.kind.statusCode, IOErrorKind.Busy.statusCode)
+            @Expect(refused.transferred, 0)
+            @Expect(group.snapshot().waiting, 0)
+            @Expect(client.observationSnapshot().streamLeases, 0)
+            @Expect(assembly.dialCount(), 1)
+        } finally { assembly.cleanup(client) }
+    }
+
+    @TestCase
+    func sealingTheGroupRefusesNewStreamsButLeavesAnAdmittedStreamUsable(): Unit {
+        let group = HttpAdmissionGroup(0)
+        let assembly = ScriptedH2Assembly()
+        let policy = Http2PoolPolicy(group, base: Http2PoolPolicy(maximumConnections: 1,
+            maximumConnectionsPerOrigin: 1, maximumWaiters: 0))
+        let client = Http2Client(HttpRoute(assembly), policy: policy)
+        try {
+            let opening = spawnScoped { client.openRequest("http://example.test/already-open", "GET") }
+            let peer = assembly.awaitWire()
+            assembly.handshake(peer, 2u32)
+            let held = opening.await()
+            let headers = spawnScoped { peer.requireFrame(1u8) }.await()
+            @Expect(headers.header.streamId.value, held.id.value)
+
+            client.beforeReusedHeadersForTest = { => group.seal() }
+            let refused = @AssertThrows[IOException](
+                client.openRequest("http://example.test/after-seal", "GET"))
+            @Expect(refused.kind.statusCode, IOErrorKind.Closed.statusCode)
+            @Expect(group.snapshot().isSealed)
+            @Expect(group.snapshot().waiting, 0)
+            @Expect(assembly.dialCount(), 1)
+            @Expect(client.observationSnapshot().streamLeases, 1)
+            @Expect(!peer.terminal.isClosed())
+
+            let encoded = HpackEncoder().encode(encodeHttp2ResponseFields(204, []))
+            let reply = serializeHttp2Frame(Http2Frame(Http2FrameHeader(UInt32(encoded.size),
+                Http2FrameType.Headers, Http2Flags(raw: 5u8), held.id), encoded))
+            spawnScoped { peer.pushServerBytes(reply) }.await()
+            let response = spawnScoped { held.awaitResponse() }.await()
+            @Expect(response.status, 204)
+            spawnScoped { held.close() }.await()
+        } finally {
+            client.beforeReusedHeadersForTest = None
+            assembly.cleanup(client)
+        }
+    }
+
+    @TestCase
+    func closeAdmissionWakesConnectionStreamAndBufferWaiters(): Unit {
+        let group = HttpAdmissionGroup(4)
+        let assembly = ScriptedH2Assembly()
+        let policy = Http2PoolPolicy(group, base: Http2PoolPolicy(maximumConnections: 1,
+            maximumConnectionsPerOrigin: 1, maximumWaiters: 1))
+        let client = Http2Client(HttpRoute(assembly), policy: policy)
+        try {
+            let opening = spawnScoped { client.openRequest("http://example.test/held", "GET") }
+            let peer = assembly.awaitWire()
+            assembly.handshake(peer, 1u32)
+            let held = opening.await()
+            let waiting = spawnScoped { client.openRequest("http://example.test/waiting", "GET") }
+            client.awaitWaitersForTest(1)
+            @Expect(group.snapshot().waiting, 1)
+            spawnScoped { sealWithConnectionRequestAndBufferWaiters(group) }.await()
+            let refused = @AssertThrows[IOException](waiting.await())
+            @Expect(refused.kind.statusCode, IOErrorKind.Closed.statusCode)
+            @Expect(group.snapshot().waiting, 0)
+            @Expect(client.observationSnapshot().streamLeases, 1)
+            @Expect(assembly.dialCount(), 1)
+            spawnScoped { held.close() }.await()
+            @Expect(client.observationSnapshot().streamLeases, 0)
+        } finally { assembly.cleanup(client) }
+    }
+
+    @TestCase
+    func groupSealingAfterReplacementPlanningRetiresIncumbentWithoutPromotingReplacement(): Unit {
+        let group = HttpAdmissionGroup(1)
+        let assembly = ScriptedH2Assembly()
+        let policy = Http2PoolPolicy(group, base: Http2PoolPolicy(maximumConnections: 1,
+            maximumConnectionsPerOrigin: 1, maximumWaiters: 1))
+        let client = Http2Client(HttpRoute(assembly), policy: policy)
+        try {
+            let opening = spawnScoped { client.openRequest("http://example.test/incumbent", "GET") }
+            let peer = assembly.awaitWire()
+            assembly.handshake(peer, 1u32)
+            let held = opening.await()
+            spawnScoped { held.close() }.await()
+
+            client.beforeGrantedStartForTest = { => group.seal() }
+            let refused = @AssertThrows[IOException](spawnScoped {
+                client.openRequest("http://other.example.test/replacement", "GET")
+            }.await())
+            @Expect(refused.kind.statusCode, IOErrorKind.Closed.statusCode)
+            @Expect(group.snapshot().isSealed)
+            @Expect(group.snapshot().waiting, 0)
+            @Expect(assembly.dialCount(), 1)
+            @Expect(peer.terminal.isClosed())
+        } finally {
+            client.beforeGrantedStartForTest = None
+            assembly.cleanup(client)
+        }
+    }
 }
 
 @When[test]
@@ -1731,7 +1918,7 @@ private func acceptH2ProxyTunnel(peer: ScriptedTransport): String {
 }
 
 @When[test]
-private class ScriptedH2Assembly <: HttpConnectionAssembly {
+private class ScriptedH2Assembly <: HttpConnectionAssembly & HttpAdaptiveSecuringAssembly {
     private let gate = Monitor()
     private let transports = ArrayList<ScriptedTransport>()
     private let origins = ArrayList<HttpOrigin>()
@@ -1744,6 +1931,12 @@ private class ScriptedH2Assembly <: HttpConnectionAssembly {
         synchronized(gate) { transports.add(transport); origins.add(origin); gate.notifyAll() }
         HttpDuplex(transport.reader, transport.writer, transport.terminal)
     }
+    public func authenticateAdaptive(_: HttpOrigin, wire: HttpDuplex,
+        registerRetirementCheck: (() -> Unit) -> Unit, _: IOOptions): HttpAuthenticatedSelection {
+        registerRetirementCheck({ => () })
+        HttpAuthenticatedSelection.Http2(wire)
+    }
+
     func pool(waiters!: Int64 = 1): Http2Client {
         Http2Client(HttpRoute(this), policy: Http2PoolPolicy(maximumConnections: 1, maximumConnectionsPerOrigin: 1,
             maximumWaiters: waiters))
@@ -1780,6 +1973,13 @@ private class ScriptedH2Assembly <: HttpConnectionAssembly {
             finally { for (transport in transports) { transport.closePipes() } }
         }.await()
     }
+    func cleanup(client: HttpAdaptiveClient): Unit {
+        spawnScoped {
+            try { client.close() }
+            finally { for (transport in transports) { transport.closePipes() } }
+        }.await()
+    }
+
 }
 
 @When[test]
@@ -1878,7 +2078,7 @@ private class HeaderPreparationClock <: Clock {
 }
 
 @When[test]
-private class ConnectionFixture {
+class ConnectionFixture {
     let connection: Http2Connection
     let transport: ScriptedTransport
     private var scopeTask: ?ScopeTask<Unit> = None<ScopeTask<Unit>>
@@ -1941,6 +2141,11 @@ private class ConnectionFixture {
     func respondScoped(streamId: Http2StreamId, status: Int64, fields: Array<(String, String)>, endStream!: Bool = true): Unit {
         inScope({ => respond(streamId, status, fields, endStream: endStream) })
     }
+
+    func nextFrame(kind: Byte): Http2Frame { inScope({ => transport.requireFrame(kind) }) }
+    func pauseWriter(): Unit { transport.writerBarrier.pause() }
+    func awaitWriter(): Unit { transport.writerBarrier.awaitWrite() }
+    func resumeWriter(): Unit { transport.writerBarrier.resume() }
 
     func waitForTermination(): Unit {
         let deadline = SystemClock().now() + Duration.second * 5
@@ -2006,7 +2211,7 @@ private func isResetRaceWriterOpen(value: Http2WriteSchedulerState): Bool {
 }
 
 @When[test]
-private class ScriptedTransport {
+class ScriptedTransport {
     let reader: DirectReader
     private let inboundWriter: DirectPipeWriter
     private let outboundReader: DirectPipeReader
@@ -2099,7 +2304,7 @@ private class H2EofFailureReader <: DirectReader {
 }
 
 @When[test]
-private class ScriptedWriteBarrier <: DirectWriter {
+class ScriptedWriteBarrier <: DirectWriter {
     private let target: DirectWriter
     private let gate = Monitor()
     private var paused = false
@@ -2129,7 +2334,7 @@ private class ScriptedWriteBarrier <: DirectWriter {
 }
 
 @When[test]
-private class ScriptedTerminal <: DirectResource {
+class ScriptedTerminal <: DirectResource {
     private let gate = Monitor()
     private var closeCount: Int64 = 0
     private var closeRetired = false

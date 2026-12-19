@@ -58,19 +58,19 @@ public struct Http2ManagedDataLimits {
 
 // All components come from one admitted origin or a validated request authority.
 struct Http2OutboundOwner {
-    let origin: Http2DataOrigin
+    let origin: HttpOriginKey
     let route: String
 
     init(host: String, port: Int64, secure: Bool, proxy!: ?String = None) {
-        origin = Http2DataOrigin(host, port, secure)
+        origin = HttpOriginKey(host, port, secure)
         route = proxy.getOrDefault({ => "" })
     }
 }
 
-struct Http2DataOrigin <: Equatable<Http2DataOrigin> & Hashable {
-    Http2DataOrigin(let host: String, let port: Int64, let secure: Bool) {}
+struct HttpOriginKey <: Equatable<HttpOriginKey> & Hashable {
+    HttpOriginKey(let host: String, let port: Int64, let secure: Bool) {}
 
-    public operator func ==(other: Http2DataOrigin): Bool {
+    public operator func ==(other: HttpOriginKey): Bool {
         host == other.host && port == other.port && secure == other.secure
     }
 
@@ -116,7 +116,7 @@ class Http2OutboundLedger {
     let limits: Http2OutboundLimits
     private let managed: Http2ManagedDataLimits
     private let gate = Mutex()
-    private let origins = HashMap<Http2DataOrigin, Http2OriginData>()
+    private let origins = HashMap<HttpOriginKey, Http2OriginData>()
     private var owners = 0
     private var data = 0u64
     private var received = 0u64

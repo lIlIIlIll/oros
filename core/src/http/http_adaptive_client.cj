@@ -35,37 +35,67 @@ public class HttpAdaptiveClient <: DirectResource {
     public prop clock: Clock { get() { pool.clock } }
 
     /** The body is opened only after authenticated protocol selection. An
-     * explicit retry permits a settled exchange, not a failed TLS handshake. */
+     * explicit retry permits a settled exchange, not a failed TLS handshake.
+     * One logical request covers both protocols: neither ALPN selection nor a
+     * retry opens a second admission. */
     public func request(url: String, request: Http1ClientRequest, options!: IOOptions = IOOptions(),
         retry!: ?HttpRetryPolicy = None): HttpAdaptiveResponse {
         let origin = HttpOrigin.parse(url)
-        options.checkActive(clock)
+        checkHttpRequestEntry(pool.requests, options, clock)
         checkCompleteRequest(request)
+        let lease = pool.beginRequest(origin, options, HttpClientSecurityRole.Adaptive)
+        var delivered = false
+        try {
+            let response = performRequest(origin, request, options, retry, lease)
+            if (let Some(active) <- lease) { let _ = active.deliver(response) }
+            delivered = true
+            response
+        } finally { if (!delivered && let Some(active) <- lease) { active.fail() } }
+    }
+
+    private func performRequest(origin: HttpOrigin, request: Http1ClientRequest, options: IOOptions,
+        retry: ?HttpRetryPolicy, lease: ?HttpRequestLease): HttpAdaptiveResponse {
         pool.withResolverPlan(origin, { epoch =>
             if (let Some(policy) <- retry && policy.permits(request) && policy.maximumAttempts > 1) {
-                requestWithRetries(origin, epoch, request, options, policy.maximumAttempts)
-            } else { pool.requestAuthenticated(origin, epoch, request, options) }
+                requestWithRetries(origin, epoch, request, options, policy.maximumAttempts, lease)
+            } else { attemptAdaptive(origin, epoch, request, options, lease, None<HttpAdaptiveRetryEvidence>) }
         })
     }
 
+    /* One call of `requestAuthenticated` selects a protocol and completes the
+     * response head under one lease; it is exactly one attempt, whichever
+     * protocol ALPN chose. */
+    private func attemptAdaptive(origin: HttpOrigin, epoch: HttpRequestEpoch, request: Http1ClientRequest,
+        options: IOOptions, lease: ?HttpRequestLease,
+        evidence: ?HttpAdaptiveRetryEvidence): HttpAdaptiveResponse {
+        if (let Some(active) <- lease) {
+            return active.attempt({ => pool.requestAuthenticated(origin, epoch, request, options, evidence: evidence) })
+        }
+        pool.requestAuthenticated(origin, epoch, request, options, evidence: evidence)
+    }
+
     private func requestWithRetries(origin: HttpOrigin, epoch: HttpRequestEpoch, request: Http1ClientRequest,
-        options: IOOptions, maximumAttempts: Int64): HttpAdaptiveResponse {
+        options: IOOptions, maximumAttempts: Int64, lease: ?HttpRequestLease): HttpAdaptiveResponse {
         var original: ?Exception = None
         for (_ in 1..maximumAttempts) {
             let evidence = HttpAdaptiveRetryEvidence()
-            try { return pool.requestAuthenticated(origin, epoch, request, options, evidence: Some(evidence)) }
+            try {
+                return attemptAdaptive(origin, epoch, request, options, lease, Some(evidence))
+            }
             catch (failure: HttpResolverLegSealed) { throw original.getOrDefault({ => failure }) }
             catch (failure: Exception) {
                 if (!evidence.authorizes(failure) || !pool.canRetryExchange(options, epoch)) { throw failure }
                 original = Some(failure)
             }
         }
-        try { pool.requestAuthenticated(origin, epoch, request, options) }
+        try { attemptAdaptive(origin, epoch, request, options, lease, None<HttpAdaptiveRetryEvidence>) }
         catch (failure: HttpResolverLegSealed) { throw original.getOrDefault({ => failure }) }
     }
 
     /** Snapshots physical slots; available streams includes idle H1 connections as one each. */
     public func observationSnapshot(): Http2PoolSnapshot { pool.observationSnapshot() }
+    /** Snapshots the one logical ledger both protocols share. */
+    public func requestSnapshot(): ?HttpRequestSnapshot { pool.requestSnapshot() }
     /** Replaces only the chosen DNS leg for future authenticated exchanges. */
     public func rotateResolver(resolver: Resolver, side!: HttpDnsRoute,
         options!: IOOptions = IOOptions()): HttpResolverPublication {

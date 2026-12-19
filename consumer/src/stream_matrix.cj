@@ -895,6 +895,9 @@ func streamTerminalScopeRegistrationFailure(clock: ManualClock): Unit {
 
 func runStreamMatrix(scenario: String, clock: ManualClock): Bool {
     match (scenario) {
+        case "stream-wire-parity" =>
+            streamWireParity(clock)
+            true
         case "stream-admission" =>
             streamAdmission(clock)
             true

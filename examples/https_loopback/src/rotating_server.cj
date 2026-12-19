@@ -5,7 +5,7 @@ import oros.concurrent.spawnScoped
 import oros.http.Http1ServerResponse
 import oros.http.secure.{HttpServer, HttpServerHandlers, HttpServerRotationPolicy}
 import oros.io.{EngineLimits, IOErrorKind, IOException, IOOptions, readExactDirect, writeAllDirect}
-import oros.net.TcpListener
+import oros.net.{NetworkEvent, NetworkEventKind, NetworkEventOutcome, NetworkEventSink, NetworkObserver, TcpListener}
 import oros.time.Clock
 import oros.tls.{ClientAuthentication, TlsProvider, TlsServerContext, TlsVersion}
 import oros_awslc.openAwsLcProvider
@@ -14,6 +14,60 @@ import oros_linux.net.LinuxNetworkEngine
 import std.env.getStdOut
 import std.net.IPSocketAddress
 import std.sync.Monitor
+
+// Handler tasks can complete out of order. Match their own start, not the
+// last start observed on a different stream or connection.
+private class RotationEvents <: NetworkEventSink {
+    private let current = ThreadLocal<NetworkEvent>()
+    private let returned = ThreadLocal<Bool>()
+    private let gate = Monitor()
+    private var started = 0
+    private var invoked = 0
+    private var paired = 0
+    private var invalid = false
+
+    public func emit(event: NetworkEvent): Unit {
+        synchronized(gate) {
+            match ((event.kind, event.outcome)) {
+                case (RequestStarted, Started) =>
+                    if (current.get().isSome()) { invalid = true }
+                    started++
+                    current.set(Some(event))
+                case (RequestCompleted, Succeeded) | (RequestCompleted, Failed) =>
+                    if (let Some(start) <- current.get() && start.connectionId == event.connectionId &&
+                        start.requestId == event.requestId && start.streamId == event.streamId) {
+                        let succeeded = match (event.outcome) { case Succeeded => true; case _ => false }
+                        if (returned.get() != Some(succeeded)) { invalid = true }
+                        paired++
+                    } else { invalid = true }
+                    current.set(None<NetworkEvent>)
+                    returned.set(None<Bool>)
+                case _ => invalid = true
+            }
+        }
+    }
+
+    func handle<T>(stream: ?Int64, action: () -> T): T {
+        let event = current.get().getOrThrow()
+        if (event.requestId.isNone() || event.connectionId.isNone() || event.streamId != stream ||
+            event.attemptId.isSome()) {
+            throw IllegalStateException("wrong handler event identity")
+        }
+        synchronized(gate) { invoked++ }
+        returned.set(Some(false))
+        let value = action()
+        returned.set(Some(true))
+        value
+    }
+
+    func verify(): Unit {
+        synchronized(gate) {
+            if (invalid || started != invoked || paired != invoked) {
+                throw IllegalStateException("unpaired server handler event")
+            }
+        }
+    }
+}
 
 private class RotationWitness {
     private let gate = Monitor()
@@ -115,18 +169,23 @@ private func qualifyRotation(net: LinuxNetworkEngine, provider: TlsProvider, cre
     try {
         let control = net.listen(IPSocketAddress("127.0.0.1", 0))
         try {
+            let events = RotationEvents()
             let witness = RotationWitness()
             let handlers = HttpServerHandlers(
                 { request, options =>
-                    witness.handle(request.head.target, net.clock, options)
-                    Http1ServerResponse(204, reason: "No Content")
+                    events.handle(None<Int64>, { =>
+                        witness.handle(request.head.target, net.clock, options)
+                        Http1ServerResponse(204, reason: "No Content")
+                    })
                 },
                 { exchange, options =>
-                    witness.handle(exchange.stream.awaitRequest(options: options).path, net.clock, options)
-                    exchange.sendHead(204, endStream: true, options: options)
+                    events.handle(Some(Int64(exchange.stream.id.value)), { =>
+                        witness.handle(exchange.stream.awaitRequest(options: options).path, net.clock, options)
+                        exchange.sendHead(204, endStream: true, options: options)
+                    })
                 })
             let server = HttpServer(listener, handlers, tls: Some((provider, credentials.initial)),
-                maximumConnections: maximumConnections)
+                maximumConnections: maximumConnections, observer: Some(NetworkObserver(events)))
             credentials.initial.identity.privateKey.close()
             getStdOut().write("${listener.localAddress.port} ${control.localAddress.port}\n".toArray())
             let running = spawnScoped { server.serve() }
@@ -139,6 +198,7 @@ private func qualifyRotation(net: LinuxNetworkEngine, provider: TlsProvider, cre
                     catch (failure: IOException) { if (failure.kind != IOErrorKind.Closed) { throw failure } }
                 }
             }
+            events.verify()
         } finally { control.close() }
     } finally { listener.close() }
 }

@@ -31,6 +31,30 @@ public class NetworkObserver {
         connection = Some((id, clock))
     }
 
+    // A shared HTTP client needs a fresh logical identity even when the
+    // underlying DNS/TCP observer was constructed for a particular dial.
+    protected func nextProtocolId(): Int64 { ids.reserve() }
+
+    protected func reportProtocol(kind: NetworkEventKind, outcome: NetworkEventOutcome,
+        request: Int64, attempt: ?Int64, clock: Clock, stream!: ?(Int64, Int64) = None): Unit {
+        emitRequest(kind, outcome, request, attempt, clock, (stream.map { pair => pair[0] }, stream.map { pair => pair[1] }))
+    }
+
+    protected func reportHandler(kind: NetworkEventKind, outcome: NetworkEventOutcome,
+        request: Int64, connection: Int64, clock: Clock, stream!: ?Int64 = None): Unit {
+        if (connection == 0) { return }
+        emitRequest(kind, outcome, request, None, clock, (Some(connection), stream))
+    }
+
+    private func emitRequest(kind: NetworkEventKind, outcome: NetworkEventOutcome, request: Int64,
+        attempt: ?Int64, clock: Clock, peer: (?Int64, ?Int64)): Unit {
+        if (request == 0 || attempt == Some(0)) { return }
+        try {
+            sink.emit(NetworkEvent(kind, outcome, requestId: Some(request), attemptId: attempt,
+                connectionId: peer[0], streamId: peer[1], trace: trace, occurredAt: Some(clock.now())))
+        } catch (_: Exception) { () } catch (_: Error) { () }
+    }
+
     // Reserve one correlation identity; it does not certify a live socket.
     func forConnection(clock: Clock): NetworkObserver { NetworkObserver(this, ids.reserve(), clock) }
 

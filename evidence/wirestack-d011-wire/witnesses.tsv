@@ -1,0 +1,7 @@
+matrix	log	sha256	event
+NET-TCP	network-kernel.log	acf1bccebab586a632bcb87b746a9d2fc16ad4a2f3ce1ac85c5c93667f5b0bee	ok   tcp: listening descriptor is nonblocking and close-on-exec
+NET-TCP	network-kernel.log	acf1bccebab586a632bcb87b746a9d2fc16ad4a2f3ce1ac85c5c93667f5b0bee	ok   tcp: dialed descriptor is nonblocking and close-on-exec
+NET-TCP	network-kernel.log	acf1bccebab586a632bcb87b746a9d2fc16ad4a2f3ce1ac85c5c93667f5b0bee	ok   tcp: accepted descriptor is nonblocking and close-on-exec
+NET-TCP	network-kernel.log	acf1bccebab586a632bcb87b746a9d2fc16ad4a2f3ce1ac85c5c93667f5b0bee	ok   tcp options: a second real listener binds the same TCP port through SO_REUSEPORT
+NET-TCP	network-kernel.log	acf1bccebab586a632bcb87b746a9d2fc16ad4a2f3ce1ac85c5c93667f5b0bee	ok   tcp options: second listener reports SO_REUSEPORT enabled
+SR-SURFACE	stream-surface-negative.log	c2ee370a9d675394b5f42d301f3c7192723f5f512cbbb4e6cce9fddc25fb1578	error: 'NoDelay' is not a member of enum 'TcpListenerOptionName'

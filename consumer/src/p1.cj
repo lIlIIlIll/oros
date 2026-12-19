@@ -104,7 +104,7 @@ private func p1ExpectAuthorityFailure(original: Error, body: () -> Unit): Unit {
     throw IllegalStateException("authority preparation reported success")
 }
 
-private func p1AllocationError(): OutOfMemoryError {
+func p1AllocationError(): OutOfMemoryError {
     // Generate a real SDK Error without exhausting the process heap.
     try {
         let bytes = Array<Byte>(Int64.Max, repeat: 0).size

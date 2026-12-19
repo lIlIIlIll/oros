@@ -44,24 +44,24 @@ class TextFault {
 func encodeRuneInto(value: Rune, into: Array<Byte>): Int64 {
     let code = UInt32(value)
     if (code < 0x80) {
-        into[0] = Byte(code)
+        into[0] = UInt8(code)
         return 1
     }
     if (code < 0x800) {
-        into[0] = Byte(0xc0 | (code >> 6))
-        into[1] = Byte(0x80 | (code & 0x3f))
+        into[0] = UInt8(0xc0 | (code >> 6))
+        into[1] = UInt8(0x80 | (code & 0x3f))
         return 2
     }
     if (code < 0x10000) {
-        into[0] = Byte(0xe0 | (code >> 12))
-        into[1] = Byte(0x80 | ((code >> 6) & 0x3f))
-        into[2] = Byte(0x80 | (code & 0x3f))
+        into[0] = UInt8(0xe0 | (code >> 12))
+        into[1] = UInt8(0x80 | ((code >> 6) & 0x3f))
+        into[2] = UInt8(0x80 | (code & 0x3f))
         return 3
     }
-    into[0] = Byte(0xf0 | (code >> 18))
-    into[1] = Byte(0x80 | ((code >> 12) & 0x3f))
-    into[2] = Byte(0x80 | ((code >> 6) & 0x3f))
-    into[3] = Byte(0x80 | (code & 0x3f))
+    into[0] = UInt8(0xf0 | (code >> 18))
+    into[1] = UInt8(0x80 | ((code >> 12) & 0x3f))
+    into[2] = UInt8(0x80 | ((code >> 6) & 0x3f))
+    into[3] = UInt8(0x80 | (code & 0x3f))
     4
 }
 

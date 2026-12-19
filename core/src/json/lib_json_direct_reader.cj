@@ -539,7 +539,7 @@ class JsonDirectReader <: JsonReader & GeneratedReadStateV1Owner {
     private func walkRawValue(depth: Int64, maxDepth: Int64, materialize!: Bool): Option<JsonNode> {
         let next = source.peekOrEnd()
         if (next < 0) { fail("Unexpected end of input") }
-        let current = Byte(next)
+        let current = UInt8(next)
         match (current) {
             case b'n' =>
                 expectLiteral("null")

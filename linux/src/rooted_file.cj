@@ -4,7 +4,10 @@ import oros.io.{Admission, AdmittedRequest, AttachedOpeningFile, AttachedProvide
     Completion, DirectResource, IOErrorKind, IOFailureReason, IOException, IOOptions, ProviderBinding, ProviderFileTerminal,
     ProviderHost, ProviderReadOnlyFile}
 import oros.concurrent.{TaskScope, spawnScoped}
+import oros.fs.FileSnapshotSource
+import oros.io.readExactDirect
 import oros.time.Clock
+import std.env.getWorkingDirectory
 import std.sync.Monitor
 
 foreign {
@@ -16,9 +19,9 @@ foreign {
     func ol_rooted_request_block_bytes(): Int64
 }
 
-@When[orosHttpFiles == "enabled"]
 foreign {
     func ol_directory_lease(directory: CPointer<Unit>, borrowed: CPointer<Int32>): Int32
+    func ol_directory_verify(directory: CPointer<Unit>): Int32
 }
 
 private let MaxRootedNameBytes: Int64 = 4096
@@ -27,7 +30,8 @@ let FileCloseOpcode: Int32 = 11
 
 /* An already opened directory. The pointer may be borrowed only under gate
  * until the native request has taken its own lease. No fd escapes this type. */
-public class LinuxDirectory <: DirectResource {
+public class LinuxDirectory <: DirectResource & FileSnapshotSource {
+    private var publishing = false
     private let engine: LinuxEngine
     private let gate = Monitor()
     private var root: ?CPointer<Unit>
@@ -62,20 +66,82 @@ public class LinuxDirectory <: DirectResource {
         }
     }
 
-    // Internal to the selected ABI bridge. The native archive takes over
-    // the lease and drops it after acquiring its independent staging fd.
-    @When[orosHttpFiles == "enabled"]
-    func acquireStageLease(): CPointer<Unit> {
+    // A successful lease is consumed by exactly one native verify/begin call.
+    func acquireDirectoryLease(): CPointer<Unit> {
         synchronized(gate) {
-            if (!owner().admitsDependents()) { throw LinuxStageException(LinuxFileFailure.Closed) }
-            if (let Some(directory) <- root) {
+            if (owner().admitsDependents() && let Some(directory) <- root) {
                 let status = unsafe { ol_directory_lease(directory, CPointer<Int32>()) }
                 if (status == 0) { return directory }
-                throw LinuxStageException(LinuxFileFailure.Storage, nativeStatus: status)
+                throw IOException(IOErrorKind.Other, 0, nativeStatus: status)
             }
-            throw LinuxStageException(LinuxFileFailure.Closed)
+            throw IOException(IOErrorKind.Closed, 0)
         }
     }
+
+    @When[orosHttpFiles == "enabled"]
+    func acquireStageLease(): CPointer<Unit> {
+        try { acquireDirectoryLease() } catch (error: IOException) {
+            if (error.kind == IOErrorKind.Closed) { throw LinuxStageException(LinuxFileFailure.Closed) }
+            throw LinuxStageException(LinuxFileFailure.Storage, nativeStatus: error.nativeStatus)
+        }
+    }
+
+    func checkChild(name: String, options: IOOptions): Unit {
+        if (name.isEmpty() || name.size > MaxRootedNameBytes || name == "." || name == "..") {
+            throw IllegalArgumentException("Expected a single child name")
+        }
+        for (i in 0..name.size) {
+            let b = name[i]
+            if (b < 0x20 || b == 0x7f || b == b'/' || b == b'\\') {
+                throw IllegalArgumentException("Invalid child name byte")
+            }
+        }
+        engine.requireOutsideFileDispatcher()
+        if (TaskScope.current().isNone()) { throw IllegalStateException("No registered Oros task scope") }
+        options.checkActive(clock)
+    }
+
+    private func verifyRoot(progress: Int64): Unit {
+        let lease = try { acquireDirectoryLease() } catch (error: IOException) {
+            throw error.rebasedTransfer(progress)
+        }
+        let status = unsafe { ol_directory_verify(lease) }
+        if (status < 0) { throw IOException(IOErrorKind.Other, progress, nativeStatus: -status) }
+    }
+
+    /// Reads the regular file's opening extent exactly. Growth is ignored;
+    /// premature EOF fails. This does not freeze concurrent content changes.
+    public func readFileBytes(name: String, maxBytes: Int64, options!: IOOptions): Array<Byte> {
+        if (maxBytes < 0) { throw IllegalArgumentException("Negative snapshot bound") }
+        checkChild(name, options)
+        verifyRoot(0)
+        let (file, length) = openRead(name, maxBytes, options: options)
+        var complete = false
+        try {
+            let bytes = Array<Byte>(length, repeat: 0)
+            readExactDirect(file, bytes, options: options)
+            verifyRoot(length)
+            complete = true
+            bytes
+        } finally {
+            if (complete) {
+                try { file.close() } catch (error: IOException) { throw error.rebasedTransfer(length) }
+            } else {
+                try { file.close() } catch (_: Exception) { () } catch (_: Error) { () }
+            }
+        }
+    }
+
+    func claimPublish(): LinuxEngine {
+        synchronized(gate) {
+            if (publishing) { throw IOException(IOErrorKind.Busy, 0) }
+            publishing = true
+        }
+        engine
+    }
+
+    func finishPublish(): Unit { synchronized(gate) { publishing = false } }
+
     func seal(): Unit { synchronized(gate) { root = None } }
     public func close(options!: IOOptions = IOOptions()): Unit {
         engine.requireOutsideFileDispatcher()
@@ -92,9 +158,12 @@ public class LinuxDirectory <: DirectResource {
         if (path.size == 0 || path.size > MaxRootedNameBytes || path.contains("\u{0}")) {
             throw IOException(IOErrorKind.InvalidData, 0)
         }
+        // Bind the spelling to the caller's cwd without normalizing symlinks
+        // or '..'. A later cwd change must not redirect identity verification.
+        let absolute = if (path.startsWith("/")) { path } else { getWorkingDirectory().join(path).toString() }
         let status = Array<Int32>(1, repeat: 0)
         let directory = unsafe {
-            let c = LibC.mallocCString(path)
+            let c = LibC.mallocCString(absolute)
             try {
                 let pin = acquireArrayRawData(status)
                 try { ol_directory_open_status(c, CPointer<Int32>(pin.pointer)) }

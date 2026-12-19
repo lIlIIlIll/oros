@@ -223,6 +223,13 @@ class Http2PeerPushes {
             return
         }
     }
+
+    func hasOutstanding(): Bool {
+        for ((_, selected) in pushes) {
+            if (!selected.isClosed()) { return true }
+        }
+        false
+    }
 }
 
 func http2ParentPushOrigin(request: Http2OutgoingRequest): ?HttpOrigin {

@@ -3,7 +3,10 @@ package oros_linux_file_example
 import oros.bytes.ByteView
 import oros.concurrent.spawnScoped
 import oros.io.{CapabilitySet, EngineLimits, IOOptions, SeekFrom}
-import oros_linux.LinuxCombined
+import oros.fs.FilePublishMode
+import oros_linux.{LinuxCombined, LinuxDirectory, LinuxEngine}
+import std.env.getTempDirectory
+import std.fs.{Directory, remove}
 
 foreign {
     func pipe(fds: CPointer<Int32>): Int32
@@ -50,6 +53,34 @@ func readPipe(engine: LinuxCombined): Unit {
     }
 }
 
+private func atomicFile(): Unit {
+    let directory = Directory.createTemp(getTempDirectory())
+    try {
+        let engine = LinuxEngine(EngineLimits(4096, 2, 4), 2, 2048)
+        try {
+            let root = engine.openDirectory(directory.toString())
+            try {
+                spawnScoped {
+                    let options = IOOptions()
+                    root.writeAtomically("note", ByteView.empty, FilePublishMode.CreateOnly, { => () }, options: options)
+                    if (root.readFileBytes("note", 0, options: options).size != 0) {
+                        throw IllegalStateException("Nonempty new file")
+                    }
+                    root.writeAtomically("note", ByteView("a中"), FilePublishMode.Replace, { =>
+                        if (root.readFileBytes("note", 0, options: options).size != 0) {
+                            throw IllegalStateException("Stage became visible before publication")
+                        }
+                    }, options: options)
+                    if (String.fromUtf8(root.readFileBytes("note", 4, options: options)) != "a中") {
+                        throw IllegalStateException("Incomplete atomic replacement")
+                    }
+                }.await()
+            } finally { root.close() }
+        } finally { engine.shutdown() }
+    } finally { remove(directory, recursive: true) }
+    println("PASS atomic-file")
+}
+
 main(args: Array<String>) {
     if (args.size != 1) { throw IllegalArgumentException("Expected an existing writable file path") }
     let engine = LinuxCombined(EngineLimits(4096, 1, 2), 2, 2048)
@@ -80,6 +111,7 @@ main(args: Array<String>) {
     } finally {
         engine.shutdown()
     }
+    atomicFile()
     println("PASS linux-mixed")
     println("PASS linux-file")
 }

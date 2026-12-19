@@ -1,5 +1,36 @@
 # Oros API 入口与迁移
 
+## 终端输入和输出
+
+- `oros.text.scanUtf8(source: ByteView, from!: Int64 = 0): Utf8Step` 从字节偏移检查至多四字节。`Scalar(rune, width)` 表示完整标量；空尾或仍合法的短前缀返回 `NeedMore`；`Invalid(required)` 表示已经判错，参数是首字节要求的宽度（非法首字节为 1），不是恢复步长。偏移不在闭区间 `[0, source.size]` 抛 `IndexOutOfBoundsException`。调用期间借用，不消费、不保存输入。[独立消费](../../examples/text/src/main.cj)。
+- `oros.encoding.Utf8ReplacementDecoder()` 每条推送流使用一个实例，串行调用 `feed(chunk: ByteView): String`。非法序列逐字节替换为 U+FFFD，空块不冲刷；至多保留三个未完成字节的副本。`finish(): String` 对残缺前缀只返回一次 U+FFFD，之后可复用。单次输出超过 SDK 字符串上限抛 `IllegalArgumentException`，保留调用前尾状态。严格读取仍用 `Utf8Reader`。[独立消费](../../examples/encoding_stream/src/main.cj)。
+
+### 借用标准流
+
+`oros.io.readStreamToEnd(from: InputStream, maxBytes!: Int64): Array<Byte>` 同步读到 EOF。负限额在读取前抛 `IllegalArgumentException`，短读继续；为区分恰好到限和超限，最多多读一个可表示的字节。超限报 `IOException(LimitExceeded)`，进度为实读量；非法计数报 `IllegalStateException`，底层异常原样传播。限额约束结果长度，不约束数组容量。
+
+`oros.io.asOutputStream<W>(writer: W): OutputStream where W <: Writer & Flusher` 把短写补成整写。零进展和失败保留 `writeAll` 的累计前缀；仅显式刷新时调用 `flush`。两个适配入口都不接管关闭权，见[同步消费](../../examples/sync/src/main.cj)。
+
+### 值工具
+
+- `oros.text.parse.integerLiteral(text: String, start: Int64, end: Int64): Int64` 在半开字节区间接受可选负号、十进制或 `0b`、`0o`、`0x`（大小写均可）。不接受空白和正号。下划线只能分隔同进制数字，起始零后不能紧接下划线。`ParseError` 报原串绝对偏移：范围错指边界，缺数码指区间末端，非法分隔指下划线，尾随和溢出指首个出错字节。[解析消费](../../examples/tools/src/main.cj)。
+- `oros.env.expandUserHome(text: String): String` 仅为 `~`、`~/` 前缀查询一次系统主目录，保留其后拼写，传播系统错误。不会规范化或检查文件。
+- `oros.text.CaseInsensitiveQuery(needle: String).matches(text: String): Bool` 等价于两串按 SDK 整串小写后做包含判断，空查询为真。可复用，不做 Unicode 规范化或位置映射。全 ASCII 最坏 O(n×m)，不复制候选。[搜索消费](../../examples/text/src/main.cj)。
+
+### 单命令受管执行
+
+`oros.process.ToolRunner.runTool(program: ToolProgram, environment: Environment, input: ByteView, limits: ToolLimits, options!: IOOptions): ToolResult` 仅用于显式选择的进程引擎。在 `spawnScoped` 中传同域绝对期限。`Absolute(Args)` 使用绝对路径，`SearchPath(Args, base)` 按显式 `PATH` 逐个启动裸命令，空项和相对项以绝对 `base` 为基准。不切换目录，不隐式启动 shell。启动前拒绝、`ProcessLaunchError` 和 `ProcessWaitError` 不伪造退出值。
+
+`ToolLimits(retain, stdoutLimit, combinedLimit)` 的两个观察上限非负且前者不大于后者，保留量不能超过相应上限。`ProcessCaptureBuffers.forTool(input, limits, chunkBytes, onLimit)` 在两路中只通知一次，回调不得阻塞；同一字节同时超限取 `OutputLimit`。普通捕获仍只截留。`ToolResult(end, capture, controlError)` 的 `Finished` 不代表退出成功，还需检查真实退出、各路结束和释放。`Cancelled`、`TimedOut`、`StdoutLimit`、`OutputLimit`、`DrainTimeout`、`EngineStopped` 分别记录中断原因。主动清组不交付完整成功；截止触发收尾，不限定回收耗时。[纯策略](../../examples/process_policy/src/main.cj)和 [Linux 消费](../../examples/process/src/main.cj)。
+
+### 可信父目录内的单文件操作
+
+`oros.fs.FileSnapshotSource.readFileBytes(name, maxBytes, options:)` 按打开时的普通文件长度读取，不承诺版本一致。`AtomicFilePublisher.writeAtomically(name, source, mode, beforePublish, options:)` 借用 `ByteView`，同步写完并关闭暂存文件后调用复查，失败保留原目标。`FilePublishMode.CreateOnly` 拒绝覆盖，`Replace` 允许替换普通文件。受管作用域内调用，元数据可能阻塞，进度是暂存已接受量而非提交证明。见[名字、停止和发布限制](fs.md#单文件事务候选)与 [Linux 消费](../../examples/linux_file/src/main.cj)。
+
+Linux 暂存获取失败保留原始 `nativeStatus` 和零进度；清理也失败时，`causes` 先列主错，再按清理顺序列出次错。身份无法确认时不会仅凭名字删除；可能残留暂存项。见 [TC-09g](fs.md#单文件事务候选)。
+
+Linux `beforePublish` 抛出 `Exception` 且撤销也失败时，捕获到的仍是原异常；从 `causedBy` 读取撤销的 `IOException`，再往下是原原因链。不要并发复用该异常。`Error` 无此通道，仍原样传播。见 [TC-09h](fs.md#单文件事务候选)。
+
 ## 选择要链接的库
 
 | 需要 | 选择 | 运行边界 |
@@ -7,6 +38,19 @@
 | 内存字节、文本、同步 I/O、JSON、CLI、URI、HTTP/1.1 协议 | `core/` 的 `oros` 静态源码，或纯库 combined 的 `liboros.so` 和同版 `.cjo` | 不创建 Linux I/O 引擎；不提供 TLS、系统 DNS 或子进程实现。 |
 | 编写可控时钟或短 I/O 测试 | 静态源码，显式 `import oros.testing` | 测试支持不是普通库的依赖，不在 combined 中。它不同于只在验收时替换的原生资格钩子。 |
 | 已存在文件、TCP、OS pipe、UDP、进程或系统解析 | 静态 `oros` + `oros_linux`，显式选择所需能力，并链接所附 native 归档 | 安装及重定位命令见制品 `README.txt`。文件的 M1–M36 不授予流、网络、进程或解析器。已打开端点见[移交已有描述符](#移交已有描述符-adopt-与-adoptstream)。 |
+
+### 有界双工测试（`oros.testing`）
+
+在 `spawnScoped` 中使用 `MemoryDuplex.pair()`。两条管道各有 `capacity` 字节（默认 4096），每次最多传 `maxChunk` 字节；两者必须为正。一读一写可并行，同向重叠报 `Busy(0)`。`shutdownWrite()` 只结束写向，接收方读完前缀后得到 EOF；`close()` 关闭两向，`abort()` 中止管道。关闭会唤醒本端正在等待的延迟步骤，等待在途操作退出。双方使用传入的同一时钟。
+
+- `readSteps`、`writeSteps` 各自最多 1024 步，构造时复制，仅作用于返回的第一端。空操作不消耗步骤。`TransferStep.Short(n)` 限制一次传输（`n > 0`）；`Failure(error)` 原样抛出零进度异常，`Reset(error)` 还中止双向，对端按管道规则收到 `BrokenPipe`。`Eof` 只能放在读脚本末尾。非法脚本或非正容量抛 `IllegalArgumentException`。
+- `Delay(gate)` 在 `TransferGate(capacity: 64)` 排队。`awaitPending(count, clock, options: ...)` 等待 `1..=capacity` 个在排操作，`pendingCount` 是当前数量。`releaseNext()` 按 FIFO 放行一个，空队列返回 `false`，不预存许可。队满报 `Busy(0)`，停止会移除等待者。
+- `MemoryListener(backlog: 16, maxDeferred: 16)` 的 `connect()` 返回客户端，服务端由监听器持有直至 `accept(options: ...)` 成功。`connect(deferred: true)` 另占延迟名额，`publishNext()` 按序发布一个，空时返回 `false`。`queuedCount` 包含未发布的 `pendingCount`；队首不可越过。满额或第二个并发 `accept` 报 `Busy(0)`。取消或超时不领取连接；`close()` 唤醒接受者并中止未领取端，不关闭已交接端。放行、取消移除及领取最坏按队列长度线性处理。
+
+### 反向搜索与环境设置
+
+- `oros.bytes.lastIndexOf(haystack: ByteView, needle: ByteView, from!: Int64): ?Int64` 返回最后一个起点不超过 `from` 的匹配，允许重叠；找不到返回 `None`。偏移相对当前视图，以字节计。`from` 必须在 `0..=haystack.size`，越界抛 `IndexOutOfBoundsException`。空模式匹配 `from`。只在调用期间借用两个视图，不分配副本；最坏时间为两者长度的乘积。
+- `oros.env.nonEmptyVariable(name: String): ?String` 每次只读当前进程的一个设置，未设置或值为空返回 `None`，不去除空白。名称含 NUL 抛 `IllegalArgumentException`，其他读取错误原样传播。需要区分空值与缺省时使用 `std.env.getVariable`；需要固定多次查询结果时用 `Environment.current()`。
 
 ### 协议字段和可选能力
 
@@ -20,6 +64,7 @@
 ### DNS 与 TCP 观测
 
 - `DnsClientConfig(nameservers: …)` 保存独立快照，保留尝试顺序；IPv6 数值作用域 `0` 与未指定作用域使用同一端点标识。显式列表仍限制为八项，不自动合并重复尝试。
+- `DnsClient.close()` 封存接纳并唤醒排队者。封存时仍在排队的查询以 `DnsResolveReason.Closed` 退出，不会访问名称服务器。已占工作名额的查询由关闭发起取消；若该取消胜出，报告 `Cancelled`。关闭等待两类查询退役后才返回。
 
 - `TcpConnector(dialer, resolver: …, timeouts: …, observer: …, race: …).connect(host, port, options: …)` 是已配置的 DNS＋TCP 路由；明文和认证 HTTP 装配共用它。只对主机名调用显式 resolver，DNS 与 TCP 阶段各从同一调用选项收紧，互不消耗对方的阶段限额。停用或异域选项在解析、拨号及观测前拒绝；竞速及要求作用域的底层 dialer 必须在调用方的 `spawnScoped` 内使用。
 - `connector.withResolver(resolver)` 返回只替换解析器的新 `TcpConnector`；原连接器的解析器及两者的拨号、超时、竞速和观察者配置不变。它不会修改运行中 HTTP 池的配置。
@@ -59,6 +104,36 @@
 - `Completion.forIOFailure` 要求首因及每个已提供的后因均为非零状态，进度非负，后因不得超过总进度。未知的非零码（包括 `Int32.Min`）是 `Other`；只有 `Completion.seekOutOfRange()` 表达动态 seek 参数越界。普通成功仍用 `Completion(0, ...)`。
 - `Completion.laterCauseCount` 只计实际填写的后因，可用 `0..laterCauseCount` 迭代 `laterCause(i)`。负数、未填写位置和超大下标一律抛 `IndexOutOfBoundsException`，不会返回空槽或重复最后一项。
 
+### 同时停止多个 HTTP 客户端接纳（D-046）
+
+创建 `HttpAdmissionGroup(maximumWaiters)`，把**同一个实例**传给 `Http1PoolPolicy(group, base: physical)`、`Http2PoolPolicy(group, base: physical)` 和 `HttpBufferBudget(group, maximumBytes, maximumWaiters: localLimit)`。池的 `base` 可省略；可先后组合逻辑请求策略和组，重新绑定已有组的策略抛 `IllegalArgumentException`。自适应池的两个协议共享绑定。原构造方式不加入组。
+
+组上限为 0..65536，越界抛 `IllegalArgumentException`，零仅允许立即接纳。池、逻辑请求和内容预算保持各自限额及排队次序。组满报 `Busy(0)`；局部也满时保留局部错误（HTTP/1 物理队列为 `MessageFailed`）。沿用调用方取消和截止，已胜停止优先于封存，封存优先于容量拒绝。HTTP/2 首 SETTINGS 等待响应封存但不占等待额，首流等待对端并发槽只计组额。已经持有流的 HTTP/2 gzip、SSE 对组内预算不排队，无法立即扣费时返回 `Busy(0)` 并收回该流。HTTP/1 内容仍可在发送前排队。
+
+调用 `seal()` 永久拒绝新的接纳并唤醒等待者，失败为 `Closed(0)`。已获得的许可继续有效；需要新许可的重试、重连和开流仍须重新接纳。封存不取消已启动的 I/O，不等待清理，不替调用方关闭池、预算、响应或流。关闭其中一个资源不封组。不得在持有其他等待者释放资源所需的租约时反向等待。
+
+`seal()` 可并发、重复调用。`snapshot(): HttpAdmissionSnapshot` 在组锁内一次读取 `isSealed`、可获准的 `waiting` 和 `highWaterWaiters`，成本为常数。封存后 `waiting` 立即为零，不代表通知已经注销或资源已退役。参见[独立消费示例](../../examples/http_core/src/main.cj)。
+
+### 跨池限制连接、请求和 HTTP/2 流（D-047）
+
+`HttpAdmissionGroup(resources, maximumWaiters)` 在 D-046 的接纳组上启用分层计量。`resources` 使用 `HttpResourcePolicy(connections, requests, streams, maximumOwners)`；前三项各是独立的 `HttpResourceCaps(total, perOrigin, perRoute)`，依次为组总数、每源站数、每源站同一路由数。三个 `Int64` 满足 `1 ≤ perRoute ≤ perOrigin ≤ total ≤ 65536`，`maximumOwners` 为 1..65536 个非空路由行。越界抛 `IllegalArgumentException`。例如 `HttpResourceCaps(3, 2, 1)` 允许同源直连与代理各一条，换客户端不会重置这两个上限。
+
+把同一计量组传给各池策略，并组合 `HttpRequestPolicy`。缺少逻辑请求策略或不能证明传输退役的装配在客户端构造时抛 `IllegalArgumentException`，不接管 TLS 绑定。未绑定计量组时保持原行为。组只统计池物理槽，不把 TCP 竞速的多个候选当作独立连接；完整请求从逻辑接纳到最终释放计一次，重定向保持初始源站和路由。每次实际拨号及主动 H2 开流按当次目标计，分配流号前检查额度。预留计入上限，连接装配完成（H2 首 SETTINGS 就绪）和流首 HEADERS 提交后分别转为活动。空闲、正在排空、仍在隔离或已移交给升级协议的物理槽在确认退役前继续计费。收到 FIN 不代替关闭应用流。独立直连、推送、服务端和内容字节不计入这三类资源。
+
+计量额满时，若同池空闲连接足以解除限制，客户端自动认领并退役它们，再按原截止重判。腾出路由行须该行全部占用都可由本池回收；不驱逐其他池、已借出或未确认退役的资源。回收不保证下一次申请成功，其他调用可先取得空出的组额度。逻辑接纳和当次物理接纳分别最多回收一批；不能满足时返回 `Busy(0)`，真实清理失败按原失败报告，不因此重发 HTTP。跨源重定向仍持有初始逻辑行，不能通过关闭其空闲连接来删除该行。
+
+`resourceSnapshot(): ?HttpResourceSnapshot` 在未配置计量时返回 `None`。启用后一次读取组总量 `total`、源站行 `origins: Array<HttpOriginUsage>`、路由行 `routes: Array<HttpRouteUsage>`、`isSealed`、`waiting` 和系统单调时点 `sampledAt`。`origin` 只含协议、小写主机和有效端口；路由的 `proxy` 为代理端点标识或直连的 `None`。请按敏感网络信息管理。行的 `counts` 和组总量均为 `HttpResourceCounts`，含 `reservedConnections`、`activeConnections`、`activeRequests`、`reservedStreams`、`activeStreams` 及 `highWaterConnections`、`highWaterRequests`、`highWaterStreams`。峰值包含预留；组峰值保留，行峰值随空行回收。查询为 O(当前行数)，不保证顺序；修改返回数组不影响计量。参见[同池自动回收示例](../../examples/http_loopback/src/resource_policy.cj)。
+
+### 完整请求的额度和事件（D-037）
+
+`HttpClient` 使用 `Http1PoolPolicy(requests, base: physical)`；`Http2Client` 和 `HttpAdaptiveClient` 使用 `Http2PoolPolicy(requests, base: physical)`。`base` 可省略，保留对应池的物理默认值。未选配时 `requestSnapshot()` 返回 `None`，不会排逻辑请求队列。策略可复用，账本按客户端隔离；自适应客户端的两个协议共用一份。
+
+`HttpRequestPolicy` 的命名参数为 `maximumRequests`（默认 128）、`maximumRequestsPerOrigin`（16）、`maximumOwners`（128）、`maximumWaiters`（256）及 `observer: ?NetworkObserver`（`None`）。上限均为 65536，只有等待数可为零；单源上限不得超过总数。越界抛 `IllegalArgumentException`。源站按协议、ASCII 不区分大小写的主机和有效端口区分。重定向仍占初始源站的一份，重试不重复申请。隧道、升级和低层 `openRequest` 不计入。
+
+额度不足按可接纳源站轮转，同源先进先出，等待继续使用原 `IOOptions`。队列满返回 `Busy(0)`；停止、超时、池封存分别为 `Cancelled`、`TimedOut`、`Closed`，不占用新连接。完整请求执行中或事件回调内，同线程重入同一客户端的完整请求抛 `IllegalStateException`。请求失败立即归还；成功后必须释放最终响应或关闭流，仅读到 EOF、收到取消或关闭池不会代替归还。
+
+`requestSnapshot(): ?HttpRequestSnapshot` 在池锁下读取 `activeRequests`、`owners`（有活动请求的源站数）、`queuedRequests`、`highWaterRequests`、`rejectedRequests`（只计容量拒绝，饱和于 `Int64.Max`）和 `isSealed`。接收器在锁外同步执行，可查询快照，不得阻塞请求进展。`RequestStarted` 到 `RequestCompleted` 共享请求 ID；每次尝试有一对独立关联的 `AttemptStarted` 和 `AttemptCompleted`。交付后 `BodyStarted` 到 `BodyCompleted` 跟踪正文，未消费完即释放记 `Discarded`。HTTP/2 交付和正文事件的流号以连接 ID 为作用域。接收器抛错不改变请求结果。
+
 ### HTTP/1.1 连接的使用与归还
 
 源码消费可在构造 `HttpCleartextAssembly(dialer, timeouts, resolver: …)` 时传入 `oros.net.NetworkTimeoutPolicy`。`dns` 限额仅对实际解析生效；`tcpConnect` 限额覆盖整组地址，不会因一次拒绝连接而重置。两者都是可选的正时长，不能延长调用者 `IOOptions.deadline`。单次拨号失败保留原异常；多次失败以最后的类别和实计量报告，`causes` 先列末错，再列此前按尝试顺序出现的异常。该入口是顺序尝试，不是 Happy Eyeballs。
@@ -83,6 +158,8 @@
 
 已显式装配的 Internet TCP 连接（拨号或接受）通过 `TcpConnection.socketOptions` 提供 `TcpStreamOptions`。`get` 返回 no-delay／keepalive 的实际 0 或 1，以及内核有效缓冲字节数；`configure` 先校验整批和重复项，再按顺序应用，停止或内核错误不撤销已生效的前缀。选项调用仍由连接的 `IOOptions`、任务作用域与绑定所有者管理；与在途非空 I/O 或首次写半关闭竞争返回 `Busy(0)`，已完成的写半关闭不影响选项查询或配置。普通流装配不提供这个能力。
 
+`LinuxTcpListener.accept(options: …)` 允许同一监听器并发接收。每次接收单独占用引擎额度，容量耗尽报 `Busy(0)`。成功的调用各自移交一条连接，不保证调用顺序与连接到达顺序一致。
+
 `LinuxTcpListener.getOption(name, options: …)` 在活跃作用域查询监听器的地址／端口复用、两个缓冲和 IPv6-only；后者只适用于 IPv6 监听器。查询与该端点的 accept pin 互斥，不读取或改变已移交的 TCP 流选项。布尔值是实际 `0`／`1`，缓冲值以字节计；IPv4 的 IPv6-only 查询无系统调用，以 `UnsupportedFamily(0)` 拒绝。
 
 ### Linux UDP 控制和数据报
@@ -98,6 +175,14 @@
 `LinuxNetworkEngine.connectUnix(peer, options: …)` 接受已命名的 Unix 端点，须在活跃的 `spawnScoped` 内执行。它不解析主机名或自动清理 pathname；停止、期限及引擎关闭均由原获取记录仲裁。成功的 `UnixConnection` 保留内核报告的 `localAddress`、`remoteAddress`（可能 unnamed）和由同一流宿主接管的 `views`。失败不交付描述符，获取没有数据传输量，实际原生错误仍携带 errno。对 pathname 的关闭和停止不 unlink，即使 bind 已完成但端点未交付也由路径所有者清理。交付资格以 [D-011 证据矩阵](wirestack-matrix.md) 为准。
 
 `LinuxNetworkEngine.listenUnix(address, backlog: 128, options: …)` 同样需要活跃作用域；backlog 为 `1..65535`，不接受 unnamed。Linux pathname 查找可在内核等待：绑定与 pathname 拨号共享单个 worker 槽；槽正在使用时返回 `Busy(0)`，不排入第二项。取消会阻止尚未获得执行许可的绑定；如果 VFS 已接纳，等待同一调用的真实返回，收回晚到的描述符，不撤销内核已创建的节点。`LinuxUnixListener.accept(options:)` 返回 `UnixConnection`，原生 stop／移交和其它流相同。`close()` 拒绝并退役未移交的获取；已接管的连接独立关闭。
+
+### 按需观察解析器和服务端（D-041）
+
+`DnsClient.resourceSnapshot()` 和 `LinuxSystemResolver.resourceSnapshot()` 均返回不可变的 `oros.net.ResolverResourceSnapshot`。可并发读取，不执行查询，也不调用应用时钟。`ownerId` 在进程内标识一个解析器；`sampledAt` 使用系统单调域，不可拿来延长查询截止。`activeQueries` 包括 `queuedQueries` 和 `runningWork`。DNS 的运行数为占用工作名额的调用，`cacheEntries` 为保留条目数，不保证每条尚未过期。Linux 的活动数从原生准备至确认或回滚，运行数从工作线程出队至发布完成，排队数不含在途和待确认结果；取消不提前退账。`rejectedQueries` 仅计超过接纳容量的拒绝，饱和于 `Int64.Max`。关闭排空后 `isLive` 为 `false`，后续读取保持原值，不代表工作线程已经成功退出。
+
+自有解析器可为每个实例创建一个 `ResolverObservation()`。在同一个接纳锁内调用 `recordRejection()` 和 `sample(active, queued, running, cached, live: ...)`，自行保存关闭样本。不一致或负计数抛 `IllegalArgumentException`。Linux 消费者须同时更新 native 归档，旧归档没有 `ol_resolver_work_snapshot`。
+
+`oros.http.secure.HttpServer(listener, handlers, observer: Some(observer))` 借用 `NetworkObserver`，默认关闭观察。HTTP/1、HTTP/2 在调用应用处理器前后同步发出 `RequestStarted`／`RequestCompleted`；同一对事件共享 `requestId`、`connectionId`，仅 HTTP/2 有 `streamId`。`Succeeded` 表示处理器正常返回，不保证响应已发出；应用异常即使转为 500 也报告 `Failed`。接收器可读取 `resourceSnapshot()`，不得阻塞服务或等待自身退出。观察失败不覆盖应用结果，事件可能丢失。事件不携带 URL、头或正文。调用方需同版重编。
 
 ### Linux Unix 数据报
 
@@ -211,6 +296,14 @@ HTTP/2 每流最多接收 16 个信息响应，最终头的 `informational` 保�
 
 `Http1MessageBody.snapshot(source: ByteView)` 在构造时只复制该视图范围，长度按字节计。复制期间不得并发写入源；返回后可以复用原缓冲区。每次 `open()` 从该私有快照的第一个字节开始，不再次复制正文；可重开不自动授权客户端重投。`bytes(source, ownership: …)` 保持借用、默认一次性；使用不可变字符串视图或需要零复制时可沿用。`MultipartPart(name, bytes: …)` 复制数组，之后修改输入不会改变编码结果。
 
+### 共享 HTTP 内容缓冲额度（D-040）
+
+创建一个 `HttpBufferBudget(maximumBytes, maximumWaiters: 0)`，把**同一实例**传给 `GzipClient(client, buffers: Some(budget))`、`GzipHttp2Policy(buffers: Some(budget))` 和 `SseSessionPolicy(budget, base: policy)`。可跨客户端共享，默认不启用。新增参数和策略字段要求同版重编。此额度不占用连接、逻辑请求或 HTTP/2 DATA 额度，也不限制应用持有的事件和输出数组。
+
+- `maximumBytes` 为正 `UInt64`，等待上限为 `0..=65536`。`reserve(bytes, clock, options: ...)` 返回 `HttpBufferLease`，调用方用 `finally` 调用 `close()` 归还；并发重复归还只结算一次。零字节、超过总量、非法构造参数或异域截止抛 `IllegalArgumentException`。已有排队者时按 FIFO 等待，不能立即接纳且队满报 `Busy(0)`。取消和到期分别报 `Cancelled(0)` 和 `TimedOut(0)`。时钟回调同步重入同一预算的申请抛 `IllegalStateException`。等待者退出最坏线性移除；不要持有释放所需的资源再阻塞申请。
+- `snapshot()` 在锁内一次读取 `reservedBytes`、`highWaterBytes`、`waiting`、`isClosed`。由预算所有者调用 `close()` 幂等封存；等待者和新申请报 `Closed(0)`，已发租约仍有效。关闭单个客户端不会封存共享预算。
+- HTTP/1 gzip 在非 HEAD 请求发出前预留 `GzipLimits.maximumRetainedBytes`，不解码时立即归还；HTTP/2 在接收最终响应头后只为需解码的流申请。SSE 首次拉取正文前申请 `SseLimits.maximumRetainedBytes + readBufferBytes`，HTTP/1 在发出首个请求前申请，重连和退避保留一份。已打开的 HTTP/2 流被拒绝时只退役该流。解码结束、失败或关闭时先释放编解码缓冲，再归还额度；终态游标和重试元数据不计入。裸解码器和独立 `SseEventReader` 不自动申请。
+
 ### HTTP/2 内容与 WebSocket
 
 `SseHttp2Session.resumeFields(lastEventId: …)` 生成 `Accept` 和可选的 `Last-Event-ID`；调用方用它打开不带正文的 GET，再用 `SseHttp2Session.attach(stream, lastEventId: …)` 移交一个逻辑流。干净 EOF 和 `204` 先归还流，再公布终态。H2 不自动重投，应用可从已解析游标发起新请求。
@@ -224,6 +317,16 @@ HTTP/2 每流最多接收 16 个信息响应，最终头的 `informational` 保�
 `Http2PoolPolicy.connectionLifetime` 从取得物理槽位起算，不因复用重置。达到期限后不再分配新流；现有流可继续使用，最后一个租约归还时发起回收。若关闭在排空期间被取消，尚未退役的连接仍占物理槽，后续获取或显式关闭负责回收。
 
 `WebSocketSession` 每个方向允许一个活动操作和一个等待者。等待者取消或到期只撤销自己的等待，不中止活动操作；同方向第三个请求立即得到 `CapacityExceeded`。活动传输因调用方停止而失败时返回 `ContextStopped`；若本地关闭先取得终结权，则返回 `Closed`。两者都通过 `cause` 保留底层 `IOException` 及其进度。
+
+### 处理器异常和文件重放（D-038）
+
+文件获取、读取及关闭可能等待 I/O，应在 `spawnScoped` 中执行。
+
+`oros.http.secure.HttpServerHandlers(http1, http2)` 默认传播异常。显式指定 `http1Failure: Http1HandlerFailure.Respond500` 时，HTTP/1 处理器的普通应用异常改为固定的 `500 Internal Server Error`、`Content-Length: 0`、`Connection: close`；不返回异常文本，不接收下一个请求。`Propagate` 保持原策略。I/O、HTTP/1 解析、分帧、分块、装配异常和 `Error` 不转换；停止、代次撤销和发送失败仍按原协议处理。HTTP/2 不受影响。
+
+`oros.http.HttpFileBody(root, path, maximumBytes: limit, options: budget)` 借用 `HttpFileRoot`，只接受安全相对路径和非负字节上限。构造时开关一次文件取得 `length`，不读取内容；负数抛 `IllegalArgumentException`，路径和上限拒绝分别为 `HttpFileException` 的 `UnsafeName` 和 `TooLarge`。每次 `open(options: budget)` 独立重开并返回调用方必须关闭的 `HttpFileStream`，最多读 `length` 字节。上限内长度改变抛 `InvalidData(0)`。同长度替换不能被识别，调用方必须保证文件稳定。
+
+`file.withBody({ body => … }, options: budget)` 在同步回调内提供可重放的 `Http1MessageBody`，可用于 HTTP/1、HTTP/2 和自适应请求。按顺序使用，在回调内释放响应；每次重开前和退出时关闭前一条流。回调失败优先于清理失败。不得并发打开、保留读者或带出描述符，作用域结束后再打开抛 `IllegalStateException`。文件打开使用显式传入的预算，不自动继承协议阶段上限；重放能力不隐式启用重试。示例见 `interop/websocket/src/file_replay.cj`。
 
 ### HTTP/1.1 文件服务与 WebSocket 服务端握手
 

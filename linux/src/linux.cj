@@ -209,7 +209,11 @@ public class LinuxEngine {
     public func openExisting(path: String): FileViews {
         /* Positional argument is the test fixture's import position, not policy. */
         let initial = if (let Some(p) <- probe) { p.initialPosition } else { 0 }
-        let native = openNative(path, initial)
+        bindOwnedFile(openNative(path, initial))
+    }
+
+    // Ownership transfers on entry, including binding and reservation failures.
+    func bindOwnedFile(native: CPointer<Unit>): FileViews {
         var reservation: Int64 = -1
         var committed = false
         try {

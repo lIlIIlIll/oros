@@ -29,7 +29,8 @@ mkdir -- "$work/source"
     cd "$root"
     mapfile -d '' -t files < <(find core linux consumer examples/pipe -type f ! -path '*/target/*' \
         \( -name '*.cj' -o -name '*.c' -o -name '*.h' -o -name cjpm.toml \) -print0 | sort -z)
-    files=(validate.sh release_gate.sh daily_scenarios.tsv matrix.py release_inputs.py verify_delivery.py linux/src/cfg.toml "${files[@]}")
+    files=(validate.sh release_gate.sh daily_scenarios.tsv matrix.py release_inputs.py verify_delivery.py
+        linux/src/cfg.toml linux/process-cfg/cjc "${files[@]}")
     sha256sum "${files[@]}" > "$work/sources.sha256"
     cp --parents -- "${files[@]}" "$work/source"
     cd "$work/source"
@@ -54,9 +55,9 @@ rm -rf -- "$work/core-test-target"
 
 # Syscall and completion-delivery faults are injected only in the consumer archive.
 cc -std=c17 -O2 -g -Wall -Wextra -Werror -pthread -fdebug-prefix-map="$root"=. -DOL_TEST_PROBES \
-    -Dpread=ol_probe_pread -Dpwrite=ol_probe_pwrite -Dclose=ol_probe_close \
+    -Dpread=ol_probe_pread -Dpwrite=ol_probe_pwrite -Drenameat=ol_probe_renameat \
     -Dol_engine_take=ol_engine_take_uninstrumented -Dol_request_new=ol_request_new_uninstrumented \
-    -c "$root/linux/native/ol_native.c" -o "$work/native/ol_native.o"
+    -c "$root/consumer/native/file_publish_probe.c" -o "$work/native/ol_native.o"
 cc -std=c17 -O2 -g -Wall -Wextra -Werror -pthread -c "$root/consumer/native/scope_probe.c" -o "$work/native/scope_probe.o"
 cc -std=c17 -O2 -g -Wall -Wextra -Werror -pthread -c "$root/consumer/native/p1_probe.c" -o "$work/native/p1_probe.o"
 cc -std=c17 -O2 -g -Wall -Wextra -Werror -pthread -DOL_TEST_PROBES \
@@ -76,7 +77,8 @@ cc -std=c17 -O2 -g -Wall -Wextra -Werror -pthread -DOL_TEST_PROBES -fdebug-prefi
 cc -std=c17 -O2 -g -Wall -Wextra -Werror -pthread \
     -c "$root/consumer/native/net_receive_error.c" -o "$work/native/net_receive_error.o"
 cc -std=c17 -O2 -g -Wall -Wextra -Werror -pthread -DOL_TEST_PROBES -fdebug-prefix-map="$root"=. \
-    -c "$root/linux/native/ol_resolver.c" -o "$work/native/ol_resolver.o"
+    -r -nostdlib "$root/linux/native/ol_resolver.c" "$root/linux/native/ol_resolver_request.c" \
+    -o "$work/native/ol_resolver.o"
 ar rcs "$work/native/liboros_linux_native.a" "$work/native/ol_stream.o" "$work/native/ol_native.o" "$work/native/ol_process.o" \
     "$work/native/ol_network.o" "$work/native/ol_resolver.o" "$work/native/process_wait_gate.o" \
     "$work/native/scope_probe.o" "$work/native/p1_probe.o" "$work/native/matrix_probe.o" \
@@ -92,7 +94,13 @@ while IFS=: read -r source target; do
 done < "$work/qualification-overlays.tsv"
 (
     cd "$work/qualification/consumer"
-    cjpm build --target-dir "$work/target"
+    # The process-enabled consumer needs the same flags during dependency scans.
+    export OROS_PROCESS_CJC
+    OROS_PROCESS_CJC=$(type -P cjc)
+    chmod 700 "$root/linux/process-cfg/cjc"
+    export PATH="$root/linux/process-cfg:$PATH"
+    [[ $(type -P cjc) == "$root/linux/process-cfg/cjc" ]]
+    timeout -k 10s 600s cjpm build -j1 --target-dir "$work/target"
 ) > "$work/build.log" 2>&1 || { cat "$work/build.log" >&2; exit 1; }
 consumer="$work/target/release/bin/main"
 if [[ ! -x "$consumer" ]]; then
@@ -373,7 +381,8 @@ done
 (
     unset LIBRARY_PATH OROS_NATIVE_DIR
     cd "$root/examples/pipe"
-    cjpm build --target-dir "$work/managed-pipe-target"
+    # The pure consumer also scans core, without the process configuration.
+    timeout -k 10s 600s cjpm build -j1 --target-dir "$work/managed-pipe-target"
 ) > "$work/managed-pipe-build.log" 2>&1 || { cat "$work/managed-pipe-build.log" >&2; exit 1; }
 status=pass
 timeout 15s "$work/managed-pipe-target/release/bin/main" > "$work/managed-pipe.log" 2>&1 || status="fail:$?"

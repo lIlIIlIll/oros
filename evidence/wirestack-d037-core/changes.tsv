@@ -1,0 +1,35 @@
+package	upstream_test	upstream_case	previous	status	evidence	basis
+W6	src/gzip/native_test.cj	dataAdmissionUsesSameRequestTimeoutAndParentCancellationBeforeSend	unmapped	candidate	D037-core	发送前停止及满额均无拨号或协商字段。验证的是逻辑请求额度，不是 gzip 缓冲预留。
+W4	src/http/body_test.cj	fileBodyStreamsAndReopensWithoutEagerReads	unmapped	targeted	D037-core	构造时只查长度；两次打开游标独立，各自只关闭一次，释放后读取拒绝。
+W4	src/http/body_test.cj	fileBodyRejectsOversizeAndChangesBeforeOpen	unmapped	targeted	D037-core	拒绝不安全路径、负数、越界和重开时长度变化；同长度不是内容保证。
+W4	src/http/message_test.cj	boundedDrainCompletesOnlyWhenEofIsProven	unmapped	candidate	D037-core	定长正文按剩余字节数判定完成并保留未读后缀；未覆盖所有未知长度 EOF。
+W6	src/http/observability_test.cj	retriesRedirectsAndBodyKeepOneLogicalRequest	unmapped	candidate	D037-core	重定向和重试共享请求 ID，三次尝试独立；未覆盖服务端钩子、指定 ID 和异常响应。
+W6	src/http/observability_test.cj	poolHookAloneKeepsRequestAndDistinctRedirectAttempts	unmapped	candidate	D037-core	显式观察器关联跨跳尝试；不是独立池钩子。
+W2	src/internal/common/host_name_test.cj	acceptsAsciiALabelAndExactDnsLengthBoundaries	candidate	targeted	D037-core	A-label 大小写、尾点、63 字节标签及 253 字节全名经编码回读。
+W2	src/internal/common/host_name_test.cj	rejectsOneByteBeyondLabelAndHostLimits	candidate	targeted	D037-core	64 字节标签及 254 字节全名均拒绝。
+W4	src/internal/http1/proxy_literal_connect_deadline_test.cj	httpsProxyLiteralDialAppliesTcpConnectCapWithoutCallerDeadline	unmapped	targeted	D037-core	字面代理地址只使用 TCP 阶段上限，未经过源站 DNS 或 TLS。
+W4	src/internal/http1/proxy_literal_connect_deadline_test.cj	httpsLiteralProxyDialTimesOutAtTcpConnectCap	unmapped	targeted	D037-core	手动时钟越过代理拨号上限后超时，未交付隧道，池无占用。
+W4	src/internal/http1/request_writer_test.cj	fixedBodyLimitRejectsBeforeConsumingOrCommittingRequest	unmapped	candidate	D037-core	接收端定长和出站分块限额分别拒绝；没有证明出站定长在写头前拒绝。
+W4	src/internal/http1/server_connection_test.cj	handlerFailureProducesBounded500AndCloses	unmapped	targeted	D037-core	显式 Respond500 返回固定空正文并封存流水线；默认传播，I/O 失败保留身份。
+W4	src/internal/http1/server_writer_test.cj	headResponseNeverTransfersRepresentationBytes	candidate	targeted	D037-core	HEAD 保留表示长度，未打开正文，流水线后继响应字节精确。
+W4	src/internal/http_resource_budget_test.cj	receivedDataHonorsRouteOriginAndAggregateOwnerBudgets	unmapped	targeted	D037-core	直连 4、代理 2、异源 4；验证归还复用和双向竞争，另有两种实网顺序。
+W4	src/internal/http_resource_budget_test.cj	ownerRowsStayWithinConfiguredBoundAndRecycleAfterRelease	unmapped	targeted	D037-core	同源大小写和默认端口合并，所有者满时拒绝新源，最后归还后可复用。
+W4	src/internal/http_resource_budget_test.cj	eligibleOtherOwnerPreventsOneBusyOwnerFromStarvingWaiters	candidate	targeted	D037-core	三个等待者按同源、异源、同源依次取得额度，结束后无登记。
+W4	src/internal/http_resource_budget_test.cj	deadlineAdmissionRemovesWaiterWithoutGrantingResource	candidate	targeted	D037-core	手动时钟推进后超时，不授予，清除等待与闹钟。
+W4	src/internal/http_resource_budget_test.cj	grantRacingCancellationCompletesAndReleasesExactlyOnce	candidate	targeted	D037-core	32 轮授予与取消竞争，只有成功释放或 Cancelled(0)，余额为零。
+W4	src/internal/http_resource_budget_test.cj	concurrentRequestStormNeverExceedsAggregateOrOwnerCaps	unmapped	targeted	D037-core	16 个任务各申请 32 次，两个源各获 16，拒绝 480，归还全部额度。
+W4	src/internal/http_resource_budget_test.cj	closeAdmissionWakesRequestWaitersAndPreservesHeldLease	candidate	targeted	D037-core	封存唤醒等待者并拒绝后来请求；已交付响应仍由原调用方归还。
+W3	src/internal/tls_engine/connection_test.cj	concurrentCloseAndAbortReleaseUnderlyingResourcesOnce	candidate	targeted	D037-core	100 轮并发关闭和中止，两个任务正常结束，引擎和传输各释放一次。
+W3	src/internal/tls_engine/connection_test.cj	closeCancellationInterruptsAnExistingBackgroundReadWithinTheBound	unmapped	candidate	D037-core	取消关闭自身等待的对端记录，不等同于打断已存在的后台读。
+W3	src/internal/tls_engine/connection_test.cj	closeCancellationDoesNotWaitBehindAnExistingCiphertextWrite	unmapped	candidate	D037-core	写占用期间不并发写关闭记录；不视作上游后台泵的同一时序。
+W3	src/internal/tls_engine/connection_test.cj	peerWaitingGracefulCloseStaysBoundedByTheCallerBudget	unmapped	candidate	D037-core	已覆盖取消，未证明原等待对端的全部墙钟上界。
+W3	src/internal/tls_engine/engine_pump_test.cj	realAwsLcEnginesExchangeCloseNotifyInBothDirections	candidate	targeted	D037-provider	TLS 1.2 和 1.3 实际双端引擎分别发出和接收关闭记录并达到 Complete。
+W3	src/internal/tls_engine/m3_028_fuzz_test.cj	recordMutationsHaveDeterministicTypedTerminals	unmapped	targeted	D037-provider	512 轮记录变异，各由两个独立服务端引擎处理；初始化失败不计分类。
+W3	src/internal/tls_engine/m3_028_fuzz_test.cj	handshakeMutationsHaveDeterministicTypedTerminals	unmapped	targeted	D037-provider	512 轮握手变异，各由两个独立服务端引擎处理；初始化失败不计分类。
+W3	src/internal/tls_engine/m3_028_fuzz_test.cj	certificateAdapterMutationsHaveDeterministicTypedTerminals	unmapped	targeted	D037-provider	512 轮 DER 变异两次分类，空输入由真实证书构造器拒绝。
+W2	src/internal/transport_stdnet/m9_002_option_execution_test.cj	blockedAcceptRejectsQueryAndRemainsUsable	unmapped	targeted	D037-network	接纳已登记时查询被拒绝，随后交付连接、传输 11 并恢复查询。
+W3	src/internal/trust/trust_test.cj	pinAlgorithmAndScopeAreExplicitAndMalformedPinsFail	candidate	targeted	D037-provider	SHA-256 固定长度及叶／任意证书作用域明确，拒绝 0、31、33 字节。
+W2	src/net/m9_002_socket_option_test.cj	acceptedOptionsOverrideDefaultsBeforePublication	unmapped	targeted	D037-network	客户端选用 TcpSocketOptions() 默认值；接纳端覆写再改回，核实双向数据。不推断未选配的系统默认值。
+W6	src/sse/native_session_test.cj	unadmittableBufferFailsWithoutWaiterOrRequest	unmapped	candidate	D037-core	SSE 请求额度用尽时不拨号；没有旧缓冲池预留。
+W6	src/sse/native_session_test.cj	managedBufferAdmissionCancellationReleasesRealWaiterWithoutSending	unmapped	candidate	D037-core	取消等待者后未请求、未残留注册；不视为缓冲池等价。
+W3	src/tls/package_test.cj	returnsDefensiveCopiesOfRuntimeInventories	unmapped	targeted	D037-core	修改返回的 TLS、HTTP 及功能清单副本均不改变下一次读取。

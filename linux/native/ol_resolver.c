@@ -15,7 +15,7 @@
 
 #define _GNU_SOURCE
 
-#include "ol_resolver.h"
+#include "ol_resolver_internal.h"
 
 #include <errno.h>
 #include <netdb.h>
@@ -28,106 +28,6 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
-#define OL_RESOLVER_MAX_REQUESTS (1 << 16)
-#define OL_RESOLVER_MAX_WORKERS 32
-#define OL_RESOLVER_MAX_ADDR 32
-
-#define OL_RESOLVER_TAG_REQUEST 0x52455331
-
-struct ol_resolver_engine;
-struct ol_resolver_request;
-
-struct ol_resolver_addr {
-    int family; /* OL_RESOLVER_FAMILY_INET or _INET6 */
-    int port;
-    int32_t scope_id;
-    uint8_t octets[16];
-};
-
-struct ol_resolver_request {
-    int32_t tag;
-    struct ol_resolver_engine *engine;
-    struct ol_resolver_request *q_next;
-
-    int64_t key;
-    char host[OL_RESOLVER_MAX_HOST + 1];
-    int host_set;
-    int port;
-    int max_addresses;
-    int lookup_family; /* libc family fixed at admission */
-
-    struct ol_resolver_addr addresses[OL_RESOLVER_MAX_ADDR];
-    int64_t count;
-    int64_t duplicates;
-
-    pthread_mutex_t mu;
-    int stop_code;
-    int claimed;
-    int decided;
-    int status;
-    int native; /* raw EAI_* on OL_RESOLVER_UNRESOLVED, or errno of a refusal */
-    int system_errno; /* errno captured at EAI_SYSTEM, not an EAI_* value */
-
-    int submitted;
-    int acked;
-    int taken;
-
-#ifdef OL_TEST_PROBES
-    int test_result_armed;
-    int test_result_reached;
-    int test_result_release;
-#endif
-};
-
-struct ol_resolver_exit {
-    _Atomic int join_outcome; /* 0 pending, 1 joined, negative errno */
-};
-
-struct ol_resolver_engine {
-    pthread_mutex_t mu;
-    pthread_cond_t cv;
-
-    struct ol_resolver_request *q_head;
-    struct ol_resolver_request *q_tail;
-    int q_count;
-
-    struct ol_resolver_request *done_head;
-    struct ol_resolver_request *done_tail;
-    int done_count;
-
-    int64_t request_capacity;
-    int worker_count;
-    int32_t address_limit;
-
-    int live_count; /* staged/submitted requests, from prepare until ack */
-    int handles;    /* allocated request handles, from prepare until free */
-    int unacked;    /* taken records not yet acknowledged */
-
-    struct pthread_array {
-        pthread_t thread;
-    } *workers;
-
-    int stopping;
-    int closed;
-    int stage;
-    int exit_acked;
-    int refs;
-
-    int out[2];
-    int out_taken;
-    int armed;
-    int fault;
-    int fault_reported;
-
-    struct ol_resolver_exit *exit;
-
-#ifdef OL_TEST_PROBES
-    int test_claim_armed;
-    int test_claim_reached;
-    int test_claim_release;
-    int test_manager_held;
-#endif
-};
 
 static _Atomic int g_resolver_trace;
 #ifdef OL_TEST_PROBES
@@ -160,25 +60,6 @@ static void ol_rtrace(int level, const char *fmt, ...)
 /* Helpers                                                                   */
 /* ------------------------------------------------------------------------- */
 
-static int ol_resolver_engine_enter(struct ol_resolver_engine *e)
-{
-    int ok;
-
-    pthread_mutex_lock(&e->mu);
-    ok = !e->closed;
-    if (ok) {
-        e->refs++;
-    }
-    pthread_mutex_unlock(&e->mu);
-    return ok;
-}
-
-static void ol_resolver_engine_leave(struct ol_resolver_engine *e)
-{
-    pthread_mutex_lock(&e->mu);
-    e->refs--;
-    pthread_mutex_unlock(&e->mu);
-}
 
 static int ol_resolver_make_channel(int fds[2])
 {
@@ -244,6 +125,17 @@ static void ol_resolver_arm_locked(struct ol_resolver_engine *e)
 }
 
 
+
+uint64_t ol_resolver_work_snapshot(void *engine)
+{
+    struct ol_resolver_engine *e = engine;
+
+    if (e == NULL) {
+        return UINT64_MAX;
+    }
+    return atomic_load_explicit(&e->work_snapshot, memory_order_acquire);
+}
+
 /* Only the worker that dequeued the request can publish it. */
 static void ol_resolver_post(struct ol_resolver_engine *e, struct ol_resolver_request *r)
 {
@@ -255,6 +147,8 @@ static void ol_resolver_post(struct ol_resolver_engine *e, struct ol_resolver_re
     }
     e->done_tail = r;
     e->done_count++;
+    e->running--;
+    ol_resolver_publish_work_locked(e);
     ol_resolver_arm_locked(e);
     pthread_cond_broadcast(&e->cv);
     pthread_mutex_unlock(&e->mu);
@@ -474,6 +368,8 @@ static void *ol_resolver_worker_main(void *arg)
             e->q_tail = NULL;
         }
         e->q_count--;
+        e->running++;
+        ol_resolver_publish_work_locked(e);
         r->q_next = NULL;
         stopping = e->stopping;
         pthread_mutex_unlock(&e->mu);
@@ -520,6 +416,7 @@ void *ol_resolver_new(int64_t request_capacity, int64_t worker_count, int32_t ad
         errno = ENOMEM;
         return NULL;
     }
+    atomic_init(&e->work_snapshot, 0);
     e->request_capacity = request_capacity;
     e->worker_count = (int)worker_count;
     e->address_limit = address_limit;
@@ -723,344 +620,13 @@ void *ol_resolver_prepare_query(void *engine, int64_t key, int32_t max_addresses
     r->lookup_family = lookup_family;
     e->live_count++;
     e->handles++;
+    ol_resolver_publish_work_locked(e);
     pthread_mutex_unlock(&e->mu);
     ol_resolver_engine_leave(e);
     ol_rtrace(3, "prepared key=%lld max=%d", (long long)key, max_addresses);
     return r;
 }
 
-int32_t ol_resolver_request_host(void *request, const uint8_t *bytes, int32_t size)
-{
-    struct ol_resolver_request *r = request;
-
-    if (r == NULL || r->tag != OL_RESOLVER_TAG_REQUEST || bytes == NULL || size <= 0) {
-        return -EINVAL;
-    }
-    if (size > OL_RESOLVER_MAX_HOST) {
-        return -E2BIG;
-    }
-    for (int32_t i = 0; i < size; i++) {
-        if (bytes[i] == 0) {
-            return -EINVAL;
-        }
-    }
-    memcpy(r->host, bytes, (size_t)size);
-    r->host[size] = '\0';
-    r->host_set = 1;
-    return 0;
-}
-
-int32_t ol_resolver_request_port(void *request, int32_t port)
-{
-    struct ol_resolver_request *r = request;
-
-    if (r == NULL || r->tag != OL_RESOLVER_TAG_REQUEST || port < 0 || port > 65535) {
-        return -EINVAL;
-    }
-    r->port = port;
-    return 0;
-}
-
-int32_t ol_resolver_submit(void *engine, void *request)
-{
-    struct ol_resolver_engine *e = engine;
-    struct ol_resolver_request *r = request;
-    int stopping;
-
-    if (e == NULL || r == NULL || r->tag != OL_RESOLVER_TAG_REQUEST || r->engine != e) {
-        return -EINVAL;
-    }
-    if (!ol_resolver_engine_enter(e)) {
-        return -EBADF;
-    }
-    pthread_mutex_lock(&e->mu);
-    pthread_mutex_lock(&r->mu);
-    if (r->submitted) {
-        pthread_mutex_unlock(&r->mu);
-        pthread_mutex_unlock(&e->mu);
-        ol_resolver_engine_leave(e);
-        return -EBUSY;
-    }
-    if (!r->host_set) {
-        pthread_mutex_unlock(&r->mu);
-        pthread_mutex_unlock(&e->mu);
-        ol_resolver_engine_leave(e);
-        return -EINVAL;
-    }
-    stopping = e->stopping;
-    if (stopping || r->stop_code != 0) {
-        pthread_mutex_unlock(&r->mu);
-        pthread_mutex_unlock(&e->mu);
-        ol_resolver_engine_leave(e);
-        return -ECANCELED;
-    }
-    r->submitted = 1;
-    if (e->q_tail == NULL) {
-        e->q_head = r;
-    } else {
-        e->q_tail->q_next = r;
-    }
-    e->q_tail = r;
-    e->q_count++;
-    /* The worker waits on this predicate; no command fd or extra write. */
-    pthread_cond_broadcast(&e->cv);
-    pthread_mutex_unlock(&r->mu);
-    pthread_mutex_unlock(&e->mu);
-    ol_resolver_engine_leave(e);
-    return 0;
-}
-
-int32_t ol_resolver_request_stop(void *request, int32_t stop_code)
-{
-    struct ol_resolver_request *r = request;
-    struct ol_resolver_engine *e;
-    int applied = 0;
-
-    if (r == NULL || r->tag != OL_RESOLVER_TAG_REQUEST) {
-        return -EINVAL;
-    }
-    e = r->engine;
-    pthread_mutex_lock(&e->mu);
-    pthread_mutex_lock(&r->mu);
-    if (!r->decided && r->stop_code == 0) {
-        r->stop_code = stop_code;
-        applied = 1;
-    }
-    pthread_mutex_unlock(&r->mu);
-    /* Wake workers that have not popped this request yet, and any worker
-     * parked on a test gate. */
-    pthread_cond_broadcast(&e->cv);
-    pthread_mutex_unlock(&e->mu);
-    return applied;
-}
-
-/* ------------------------------------------------------------------------- */
-/* Results                                                                   */
-/* ------------------------------------------------------------------------- */
-
-void *ol_resolver_take(void *engine)
-{
-    struct ol_resolver_engine *e = engine;
-    struct ol_resolver_request *r;
-
-    if (e == NULL) {
-        return NULL;
-    }
-    pthread_mutex_lock(&e->mu);
-    r = e->done_head;
-    if (r != NULL) {
-        e->done_head = r->q_next;
-        if (e->done_head == NULL) {
-            e->done_tail = NULL;
-        }
-        e->done_count--;
-        r->q_next = NULL;
-        pthread_mutex_lock(&r->mu);
-        r->taken = 1;
-        pthread_mutex_unlock(&r->mu);
-        e->unacked++;
-        if (e->done_head == NULL) {
-            e->armed = 0;
-        }
-    } else {
-        e->armed = 0;
-    }
-    pthread_mutex_unlock(&e->mu);
-    return r;
-}
-
-int32_t ol_resolver_take_fault(void *engine)
-{
-    struct ol_resolver_engine *e = engine;
-    int fault;
-
-    if (e == NULL) {
-        return 0;
-    }
-    pthread_mutex_lock(&e->mu);
-    fault = e->fault_reported ? 0 : e->fault;
-    if (fault != 0) {
-        e->fault_reported = 1;
-    }
-    pthread_mutex_unlock(&e->mu);
-    return fault > 0 ? -fault : fault;
-}
-
-int32_t ol_resolver_result_status(void *request)
-{
-    struct ol_resolver_request *r = request;
-    int status;
-
-    if (r == NULL || r->tag != OL_RESOLVER_TAG_REQUEST) {
-        return OL_RESOLVER_NOT_DECIDED;
-    }
-    pthread_mutex_lock(&r->mu);
-    status = r->decided ? r->status : OL_RESOLVER_NOT_DECIDED;
-    pthread_mutex_unlock(&r->mu);
-    return status;
-}
-
-int32_t ol_resolver_result_native(void *request)
-{
-    struct ol_resolver_request *r = request;
-    int native;
-
-    if (r == NULL || r->tag != OL_RESOLVER_TAG_REQUEST) {
-        return 0;
-    }
-    pthread_mutex_lock(&r->mu);
-    native = r->decided ? r->native : 0;
-    pthread_mutex_unlock(&r->mu);
-    return native;
-}
-
-static int ol_resolver_classify_native(int native)
-{
-    if (native == EAI_AGAIN) { return OL_RESOLVER_ERROR_TEMPORARY; }
-    if (native == EAI_NONAME) { return OL_RESOLVER_ERROR_NAME_NOT_FOUND; }
-    if (native == EAI_FAMILY) { return OL_RESOLVER_ERROR_FAMILY; }
-    if (native == EAI_SYSTEM) { return OL_RESOLVER_ERROR_SYSTEM; }
-#if defined(EAI_NODATA) && EAI_NODATA != EAI_NONAME
-    if (native == EAI_NODATA) { return OL_RESOLVER_ERROR_NO_DATA; }
-#endif
-    if (native == 0) { return OL_RESOLVER_ERROR_NO_DATA; }
-    return OL_RESOLVER_ERROR_UNCLASSIFIED;
-}
-
-int32_t ol_resolver_result_error_class(void *request)
-{
-    struct ol_resolver_request *r = request;
-    if (r == NULL || r->tag != OL_RESOLVER_TAG_REQUEST) { return OL_RESOLVER_ERROR_UNCLASSIFIED; }
-    pthread_mutex_lock(&r->mu);
-    int category = r->decided && r->status == OL_RESOLVER_UNRESOLVED
-        ? ol_resolver_classify_native(r->native) : OL_RESOLVER_ERROR_UNCLASSIFIED;
-    pthread_mutex_unlock(&r->mu);
-    return category;
-}
-
-int32_t ol_resolver_result_system_errno(void *request)
-{
-    struct ol_resolver_request *r = request;
-    if (r == NULL || r->tag != OL_RESOLVER_TAG_REQUEST) { return 0; }
-    pthread_mutex_lock(&r->mu);
-    int error = r->decided ? r->system_errno : 0;
-    pthread_mutex_unlock(&r->mu);
-    return error;
-}
-
-int64_t ol_resolver_result_count(void *request)
-{
-    struct ol_resolver_request *r = request;
-    int64_t count;
-
-    if (r == NULL || r->tag != OL_RESOLVER_TAG_REQUEST) {
-        return 0;
-    }
-    pthread_mutex_lock(&r->mu);
-    count = r->decided && r->status == 0 ? r->count : 0;
-    pthread_mutex_unlock(&r->mu);
-    return count;
-}
-
-int64_t ol_resolver_result_duplicates(void *request)
-{
-    struct ol_resolver_request *r = request;
-    if (r == NULL || r->tag != OL_RESOLVER_TAG_REQUEST) { return 0; }
-    pthread_mutex_lock(&r->mu);
-    int64_t duplicates = r->decided && r->status == 0 ? r->duplicates : 0;
-    pthread_mutex_unlock(&r->mu);
-    return duplicates;
-}
-
-int32_t ol_resolver_result_address(void *request, int32_t index, uint8_t *octets, int32_t capacity,
-                                   int32_t *family, int32_t *port, int32_t *scope_id)
-{
-    struct ol_resolver_request *r = request;
-    struct ol_resolver_addr address;
-    int count;
-
-    if (r == NULL || r->tag != OL_RESOLVER_TAG_REQUEST || octets == NULL || index < 0) {
-        return -EINVAL;
-    }
-    pthread_mutex_lock(&r->mu);
-    if (!r->decided || r->status != 0 || index >= r->count) {
-        pthread_mutex_unlock(&r->mu);
-        return -EINVAL;
-    }
-    address = r->addresses[index];
-    count = address.family == OL_RESOLVER_FAMILY_INET6 ? 16 : 4;
-    pthread_mutex_unlock(&r->mu);
-    if (capacity < count) {
-        return -ERANGE;
-    }
-    memcpy(octets, address.octets, (size_t)count);
-    if (family != NULL) {
-        *family = address.family;
-    }
-    if (port != NULL) {
-        *port = address.port;
-    }
-    if (scope_id != NULL) {
-        *scope_id = address.scope_id;
-    }
-    return count;
-}
-
-int32_t ol_resolver_ack(void *engine, void *request)
-{
-    struct ol_resolver_engine *e = engine;
-    struct ol_resolver_request *r = request;
-
-    if (e == NULL || r == NULL || r->tag != OL_RESOLVER_TAG_REQUEST || r->engine != e) {
-        return -EINVAL;
-    }
-    pthread_mutex_lock(&e->mu);
-    pthread_mutex_lock(&r->mu);
-    if (r->acked || !r->submitted || !r->decided || !r->taken) {
-        pthread_mutex_unlock(&r->mu);
-        pthread_mutex_unlock(&e->mu);
-        return -EINVAL;
-    }
-    r->acked = 1;
-    e->unacked--;
-    pthread_mutex_unlock(&r->mu);
-    e->live_count--;
-    pthread_cond_broadcast(&e->cv);
-    pthread_mutex_unlock(&e->mu);
-    return 0;
-}
-
-int32_t ol_resolver_free(void *request)
-{
-    struct ol_resolver_request *r = request;
-    struct ol_resolver_engine *e;
-    int submitted;
-    int acked;
-
-    if (r == NULL || r->tag != OL_RESOLVER_TAG_REQUEST) {
-        return -EINVAL;
-    }
-    e = r->engine;
-    pthread_mutex_lock(&e->mu);
-    pthread_mutex_lock(&r->mu);
-    submitted = r->submitted;
-    acked = r->acked;
-    if (submitted && !acked) {
-        pthread_mutex_unlock(&r->mu);
-        pthread_mutex_unlock(&e->mu);
-        return -EBUSY;
-    }
-    pthread_mutex_unlock(&r->mu);
-    if (!submitted) {
-        e->live_count--;
-        pthread_cond_broadcast(&e->cv);
-    }
-    e->handles--;
-    pthread_mutex_unlock(&e->mu);
-    pthread_mutex_destroy(&r->mu);
-    free(r);
-    return 0;
-}
 
 /* ------------------------------------------------------------------------- */
 /* Stop and exit handshake                                                   */
@@ -1237,105 +803,3 @@ int32_t ol_resolver_destroy(void *engine)
     return 0;
 }
 
-/* ------------------------------------------------------------------------- */
-/* Qualification instrumentation (instrumented archive only)                 */
-/* ------------------------------------------------------------------------- */
-
-#ifdef OL_TEST_PROBES
-int32_t ol_resolver_test_manager_held(void *engine)
-{
-    struct ol_resolver_engine *e = engine;
-    pthread_mutex_lock(&e->mu);
-    int held = e->test_manager_held;
-    pthread_mutex_unlock(&e->mu);
-    return held;
-}
-
-int32_t ol_resolver_test_arm_claim_gate(void *engine)
-{
-    struct ol_resolver_engine *e = engine;
-
-    if (e == NULL) {
-        return -EINVAL;
-    }
-    pthread_mutex_lock(&e->mu);
-    e->test_claim_armed = 1;
-    e->test_claim_reached = 0;
-    e->test_claim_release = 0;
-    pthread_mutex_unlock(&e->mu);
-    return 0;
-}
-
-int32_t ol_resolver_test_claim_reached(void *engine)
-{
-    struct ol_resolver_engine *e = engine;
-    int reached;
-
-    if (e == NULL) {
-        return 0;
-    }
-    pthread_mutex_lock(&e->mu);
-    reached = e->test_claim_reached;
-    pthread_mutex_unlock(&e->mu);
-    return reached;
-}
-
-int32_t ol_resolver_test_release_claim(void *engine)
-{
-    struct ol_resolver_engine *e = engine;
-
-    if (e == NULL) {
-        return -EINVAL;
-    }
-    pthread_mutex_lock(&e->mu);
-    e->test_claim_release = 1;
-    pthread_cond_broadcast(&e->cv);
-    pthread_mutex_unlock(&e->mu);
-    return 0;
-}
-
-int32_t ol_resolver_test_arm_result_gate(void *request)
-{
-    struct ol_resolver_request *r = request;
-
-    if (r == NULL || r->tag != OL_RESOLVER_TAG_REQUEST) {
-        return -EINVAL;
-    }
-    pthread_mutex_lock(&r->engine->mu);
-    r->test_result_armed = 1;
-    r->test_result_reached = 0;
-    r->test_result_release = 0;
-    pthread_mutex_unlock(&r->engine->mu);
-    return 0;
-}
-
-int32_t ol_resolver_test_result_reached(void *request)
-{
-    struct ol_resolver_request *r = request;
-    int reached;
-
-    if (r == NULL || r->tag != OL_RESOLVER_TAG_REQUEST) {
-        return 0;
-    }
-    pthread_mutex_lock(&r->engine->mu);
-    reached = r->test_result_reached;
-    pthread_mutex_unlock(&r->engine->mu);
-    return reached;
-}
-
-int32_t ol_resolver_test_release_result(void *request)
-{
-    struct ol_resolver_request *r = request;
-    struct ol_resolver_engine *e;
-
-    if (r == NULL || r->tag != OL_RESOLVER_TAG_REQUEST) {
-        return -EINVAL;
-    }
-    e = r->engine;
-    pthread_mutex_lock(&e->mu);
-    r->test_result_release = 1;
-    pthread_cond_broadcast(&e->cv);
-    pthread_mutex_unlock(&e->mu);
-    return 0;
-}
-#endif

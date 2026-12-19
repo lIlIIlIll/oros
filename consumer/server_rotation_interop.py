@@ -301,15 +301,24 @@ def exercise_capacity(binary, work):
                 control_command(b'G', probe, control, f'ROTATED {generation + 1}'.encode())
         control_command(b'L', probe, control, b'REFUSED 64 0 64 64')
         sockets.pop(0).close()
+        # Rotation refusal and its later resource sample are not atomic.
+        # Observe the wire's removal and then its credential's reclamation
+        # without letting another rotation or accept drive either step.
         deadline = time.monotonic() + 8
+        previous = 64
         while time.monotonic() < deadline:
-            probe.sendall(b'L')
+            probe.sendall(b'B')
             answer = control.readline(128)
-            if answer == b'ROTATED 65\n':
+            if answer == b'LIVE 63 0 63 64\n':
                 break
-            assert answer == b'REFUSED 64 0 64 64\n'
+            assert answer in (b'LIVE 64 0 64 64\n', b'LIVE 63 0 64 64\n'), answer
+            connections = int(answer.split()[1])
+            assert connections <= previous, answer
+            previous = connections
         else:
             raise AssertionError('retired credential pin did not return without another accept')
+        control_command(b'L', probe, control, b'ROTATED 65')
+        assert time.monotonic() < deadline, 'replacement did not complete within the reclaim budget'
         sockets.append(owners.enter_context(socket.create_connection((LOOP, endpoint), timeout=8)))
         wait_admission(probe, control, 64, 65)
         control_command(b'Q', probe, control, b'CLOSED 0 0 0 65')

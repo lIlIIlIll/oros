@@ -4,6 +4,9 @@
 #include <pthread.h>
 #include <signal.h>
 #include <sys/types.h>
+#include <sys/prctl.h>
+#include <stdint.h>
+#include <stdio.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -34,6 +37,73 @@ static int stolen, retries;
 /* A healthy PID is already parked. Select the next different PID and let a
  * competing owner consume it before the engine's own waitid. */
 static int steal_other, other_reaps;
+
+/* Only the explicitly armed run contributes to the ordered control trace. */
+static int tool_events[6];
+static int tool_recording;
+static int tool_park, tool_entered;
+
+void ol_test_tool_park(void) {
+    pthread_mutex_lock(&mu);
+    tool_entered = 0;
+    tool_park = 1;
+    pthread_mutex_unlock(&mu);
+}
+
+void ol_test_tool_entered(void) {
+    pthread_mutex_lock(&mu);
+    while (!tool_entered) pthread_cond_wait(&cv, &mu);
+    pthread_mutex_unlock(&mu);
+}
+
+void ol_test_tool_event(int event) {
+    pthread_mutex_lock(&mu);
+    if (event == 6 && tool_park) {
+        tool_entered = 1;
+        pthread_cond_broadcast(&cv);
+        while (tool_park) pthread_cond_wait(&cv, &mu);
+    } else if (event == 7) {
+        tool_park = 0;
+        pthread_cond_broadcast(&cv);
+    } else if (tool_recording && event >= 1 && event <= 4) {
+        if (event <= 2 && tool_events[3]) tool_events[5]++;
+        tool_events[event]++;
+        fprintf(stderr, "[tool-control] event=%d count=%d\n", event, tool_events[event]);
+    }
+    pthread_mutex_unlock(&mu);
+}
+
+int32_t ol_test_tool_counter(int32_t event) {
+    pthread_mutex_lock(&mu);
+    if (!event) tool_recording = 1;
+    if (event == 5) tool_recording = 0;
+    int count = tool_events[event];
+    pthread_mutex_unlock(&mu);
+    return count;
+}
+
+int32_t ol_test_tool_subreaper(void) {
+    return prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0);
+}
+
+/* Reap only the fixture's own adopted child. The escaped session is never
+ * targeted by production supervision. */
+int32_t ol_test_tool_collect(const char *path, int32_t escaped) {
+    pid_t pid;
+    int status;
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return -1;
+    ssize_t n = read(fd, &pid, sizeof(pid));
+    close(fd);
+    if (n != sizeof(pid) || pid <= 1) return -2;
+    pid_t result = waitpid(pid, &status, WNOHANG);
+    if (result < 0) return -3;
+    if (result == 0) {
+        if (escaped && kill(pid, SIGKILL) != 0) return -4;
+        do { result = waitpid(pid, &status, 0); } while (result < 0 && errno == EINTR);
+    }
+    return result == pid && WIFSIGNALED(status) ? WTERMSIG(status) : -5;
+}
 
 static int arm_generation(pid_t pid) {
     pthread_mutex_lock(&mu);

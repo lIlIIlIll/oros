@@ -1,5 +1,66 @@
 # Oros 进度与恢复点
 
+**D-044 / TC-09g、TC-09h：完整 Daily 与双轮打包通过。** 指定 Linux x86_64 GNU Daily `1.3.0-alpha.20261126001016`；`release_runner.py` 对冻结工作树返回 `PASS delivery`。494 项共同输入、137 项 Daily 专属、374 项打包专属；结束时与工作树三组清单一致。2,143 项核心测试无跳过，199 个场景、97 行矩阵全部通过，独立重算一致。`FS-PUBLISH` 两种模式各 14 次重试、2 次保留替换物、7 条错误链，另有 6 次回调撤销、4 次附错。
+
+- 两轮各 865 项打包输入、146 项制品和锁文件逐字节相同。两轮正常文件消费者均链接 `ol_file_stage_begin_v2`，未发现旧入口和新增资格探针；`atomic-file`、`supervised-tool` 均通过。`release-anchor.json` SHA-256 `b745e986afc6f20c8b004035c48547d68adc115b0167e17bda8193088dc0efd9`，`artifacts.sha256` 摘要 `5fb065a210d50e0e435c8b98b6a0b5479de7a4463bf92495ee0530b6f61adee9`。下列定向复核的完整三门待办已完成；后续交付复核以该锚点为准，不外推其他平台或独立协议门。
+
+**D-044 / TC-09h：Linux 复查回调双错已定向验证。** [回调与撤销](docs/oros/fs.md#单文件事务候选)保留原异常身份与旧原因链。Daily 资格消费者 `fs-publish` 三轮各记录 `callback aborts=6 attached=4`，覆盖两种模式、实际替换触发 `ESTALE`、普通异常与 I/O 异常附错、原 `Error` 保留及同根重试。TC-09g 和另七个文件相关场景通过。`FS-PUBLISH` 单行重放通过；缺失、重复、换序、错计数及 TC-09g 旧日志均被拒绝。
+
+- 正常静态文件示例和移除暂存名的独立调用在指定 Daily 与 STS 1.2.0 上通过。旧版调用无法取得 `ENOENT` 次错，新版可取且旧原因不丢。五项改动清单 SHA-256 `a841c143503bd918444956835bf215854f23512a23385091970bc4618aa848f4`，首轮 `fs-publish.log` 摘要 `9eeb908cffc890a3dec7816fea475387baacf4dee79e7bd7699d957dd878bd86`。下一步随 TC-09g 验证新冻结候选的完整交付，不扩大 SDK 支持。
+
+**D-044 / TC-09g：Linux 暂存获取失败的定向复核通过，未重签整库。** [设计与限制](docs/oros/fs.md#单文件事务候选)及[前后对照](docs/oros/non-network-completeness.md#c1linux-发布失败后的暂存清理)。独立设计和实现复核覆盖原 fd 身份恢复、四项次错顺序、资格注入和替换物保留。非网络矩阵的原始快照与既有 Daily 回执不改写。
+
+- 指定 Daily 下使用 `validate.sh` 的资格归档、覆盖层和消费者，`fs-publish` 三轮各两种模式 × 14 个失败窗口，84 次原目标保持、零进度、复查未执行、同根重试成功。其余 `fs-open/share/progress/close`、`p1-eintr`、`p1-close-eio`、`smoke` 通过。单行重放 `FS-PUBLISH` 通过；缺失、重复、错计数、倒序和旧日志共八个反例均拒绝。
+- `examples/linux_file` 在 Daily 和 STS 1.2.0 上分别以正常静态归档通过，含 `PASS atomic-file`，未链接资格探针。八项实现与回归输入清单 SHA-256 `0fa6789da089b7d2e4167e360bce5042400ed323dd3084ae789d3c33916345d9`，定向校验清单 `736f4fc458af823ded2b232face031411672349f60fe2a91d27ebddae937960b`。下一步在新冻结候选重跑完整 Daily 和双打包，检查 `ol_file_stage_begin_v2` 同版链接；不把 STS 定向结果列为支持。
+
+**D-011：W1–W6 Linux 可观察行为补证，未完成全量迁移。** [58 条变动](evidence/wirestack-d011-observable/changes.tsv)新增 3 定向、12 独立替代、43 原判重绑。[七包余额](evidence/wirestack-d011-observable/assertion-balance.tsv)：99 原文、538 定向、71 替代、217 候选、159 未映射。替代不计等价通过，仍有 376 项待处理。
+
+- [本轮验证](evidence/wirestack-d011-observable/scope.md)：六包 1,068 项；Daily 2,134 核心、198 场景、97 行矩阵通过。独立协议全输入匹配；[双轮 146 项制品、重定位和 TLS 消费](evidence/wirestack-d011-observable/delivery.sha256)通过。仅本轮包含后续并行 UTF-8 调整。下一步评审 `Http2Connection.tryOpenPooledRequest` 的一体开流与 `Http2StreamTerminationRegistry` 的显式预留；不以普通并发替代两个已认领流的先后顺序，不把显式预留计作默认容量。跨平台、同机性能和混合长稳另验收。
+
+**D-047：选配 HTTP 分层计量与同池回收通过 Linux 交付验证，Wirestack 全量迁移仍未签收。** [本轮明细](evidence/wirestack-d047-resources/changes.tsv)重绑 89 项，新增一项分层限额定向证据。[余额](evidence/wirestack-d047-resources/assertion-balance.tsv)：99 原文、535 定向、59 独立替代、227 候选、164 未映射；391 项仍待处理。替代不计等价通过。
+
+- [验证范围](evidence/wirestack-d047-resources/scope.md)：定向 963 项、复跑 220 项，最终 Daily 2,132 核心、198 场景、97 行矩阵通过。[独立协议](evidence/wirestack-d047-resources/protocol-results.sha256)、[双轮 146 制品、重定位与 TLS 消费](evidence/wirestack-d047-resources/delivery.sha256)通过。首次通知注销期间取消会立即归还回收批次等待票；HTTP/1 换槽保留原排队顺位。下一步按固定上游键处理 W1 生命周期及 W2–W6 差异，不以重复释放代替多所有者租约。其他平台、正式性能和长稳仍另验收。
+
+**D-046：选配 HTTP 接纳组通过 Linux 合并树交付，Wirestack 全量迁移未签收。** [接纳组](docs/oros/api.md#同时停止多个-http-客户端接纳d-046)统一等待上限和封存时点，不合并物理、逻辑及缓冲账本。[90 条变动](evidence/wirestack-d046-admission/changes.tsv)新增两项替代，88 项重绑。[余额](evidence/wirestack-d046-admission/assertion-balance.tsv)：99 原文、534 定向、59 独立替代、228 候选、164 未映射，392 项待处理。
+
+- [验证范围](evidence/wirestack-d046-admission/scope.md)：定向 941 项、接纳复跑 210 项、Daily 2,110 核心、198 场景、97 行矩阵全过。独立协议、[双轮 146 制品与选配 TLS 安装](evidence/wirestack-d046-admission/delivery.sha256)通过。下一步按固定上游键核对 W1 生命周期、W2 网络与 W3–W6 未覆盖项。D-046 不替代分层计量、共享所有权、非 Linux、性能和长稳验收。
+
+**D-011：双工清理、Linux 网络和 HTTP/2 小窗修复通过合并树交付，非全量迁移签收。** [101 条变动](evidence/wirestack-d011-flow/changes.tsv)中新增 8 原文、10 定向、25 独立替代，58 项重绑。[余额](evidence/wirestack-d011-flow/assertion-balance.tsv)：99 原文、534 定向、57 独立替代、230 候选、164 未映射。替代不计等价。下一步按上游文件和方法核对 394 项；跨平台、正式性能及长稳另验。
+
+- [验收范围](evidence/wirestack-d011-flow/scope.md)：HTTP/2 以已确认的本地设置调整接收窗口，流超窗复位不连累兄弟流，连接超窗发送 GOAWAY。按 D-041 保留多路接纳，真实双提交后再拨号。测试双工只在包内登记延迟清理。旧隔离树缺两场景及定向 multipart 超时保留记录。
+- [合并交付](evidence/wirestack-d011-flow/delivery.sha256)：Daily 2,089 核心、198 场景、97 行矩阵全过，独立协议、双轮 146 制品、重定位及选配 TLS 消费通过。文件服务保留 D-041 原判并校验合并后新原生实现和两轮对端事件。
+
+**D-043 至 D-045：冻结候选通过 Linux 交付门，非当前工作树整体签收。** [TC-01 至 TC-12](TRACEABILITY.md#终端消费扩展d-043-至-d-045) 的设计和实现已分域检视。Linux x86_64 GNU 上 Daily `1.3.0-alpha.20261126001016` 与 STS `1.2.0` 均通过 `examples/linux_file` 和 `examples/process`；STS 只用于本地下游验证，不扩大 SUPPORT。
+
+- 首轮 `release_runner.py` 冻结清单（分组按路径排序的 JSON SHA-256 前缀：common `0157174c7c68`，daily `8e7907636cb0`，packaging `ffc366c4a433`）核心 2,078/2,078，消费与门槛 196/197，矩阵 96/97。`net-stream-parity` 首轮和原程序隔离复跑均退出 124，最后进入第一次带停止的 accept；未进入打包。新增 `FS-PUBLISH`、`PROC-TOOL` 通过。后续补测延迟通知的取消、改名后返回前取消及计时器注销异常，定向均通过，旧回执不替代新候选。
+- 网络夹具修正为等待两个并发 accept 提交后再连接。下一轮 Daily 通过；独立检视发现暂存刷新与关闭同时失败时丢失次错，停止该轮打包。仅变更 `linux/src/file_publish.cj` 和 `consumer/src/file_publish.cj` 后，实测原始 ENOSPC、次错 EIO 与原文件保留。
+- 最终 `release_runner.py` 锚点 SHA-256 `401a20a027a0cf78ce994158ce5a964b722c0c42f19e0493c8eeb5c7869b8a4a`，Daily 回执 `5bbf0359a8f72dc6bfde1986f7cf32067ccee424c205382fb6bdb7a0ae1aa201`。2,078 项核心测试、197 个场景、97 行矩阵通过；两轮 146 项制品及锁文件一致，`artifacts.sha256` 摘要 `a58863d1c62c9022bab2c846d0cb4687c47d44568c7969311c60b3667f9fd762`。独立副本删、重复、倒置新增事件的九个反例均拒绝。
+- 独立协议门通过（`inputs.sha256` 摘要 `56481d1f447a34de63cf730b80648592e776ff372ea8d1ca6ad321946472d9a1`）；共享输入仅差独立文件发布的双错处理，HTTP 上传不调用该入口。下游 207 项输入的路径到 SHA-256 排序 JSON 摘要为 `0bfd1190f8afce27153dde7a4e9bce8f8af725b964e9ce5bfaca548fc80d12aa`。默认和选配 Studio 分别通过 23、30 项，真实 PTY 保存重开、冲突、退出恢复、默认链接隔离及三份 API 契约核对通过。独立下游与快速入门通过。仅本地使用，不发布下游或私有源码。
+- 复审修正见追踪矩阵。`cloc 2.10` 相对 `2d72159e7c58` 的文件代码行：`ol_native.c` 2422 → 2363，`ol_process.c` 1893 → 1870；按目录租约、发布、信号控制和回收职责拆分内部头文件。历史超限未扩张；未校准的仓颉度量、认知复杂度与圈复杂度记 `not-run`，不声明自动通过。后续并行 HTTP/2、SSE、测试与 TLS 输入变化须按新清单验收；本轮不覆盖这些差异。
+
+**D-011：Linux 现有契约补证，非全量签收。** [17 项差异](evidence/wirestack-d011-linux-parity/changes.tsv)中 7 项定向、10 项独立替代。[余额](evidence/wirestack-d011-linux-parity/assertion-balance.tsv)：91 原文、524 定向、32 替代、265 候选、172 未映射。新增两份 HTTP 测试，未改生产源码。定向 696 项通过；首轮 Daily 的 SSE 逐切分用例超时，原程序单跑三次通过，同源原限重跑 2,039 项、195 场景、95 行矩阵通过，原因未定。[证据范围](evidence/wirestack-d011-linux-parity/scope.md)。下一步按上游键核对剩余 437 项；W7、非 Linux、性能和长稳另验。
+
+**D-041：选配解析器快照与服务端处理器事件已通过 Linux 验证，Wirestack 全量迁移仍未签收。** [复核边界](evidence/wirestack-d041-daily/scope.md)及[逐项映射](evidence/wirestack-d041-daily/changes.tsv)。新增系统解析完成、DNS 排队与缓存、关闭排空三条定向证据。[余额](evidence/wirestack-d041-daily/assertion-balance.tsv)：91 原文、517 定向、22 独立替代、278 候选、176 未映射。替代不算等价；454 条仍未关闭。
+
+- 真实 DNS 对端及 HTTP/1.1、HTTP/2 处理器事件验证通过。轮换对端在首次满额拒绝后只读观察凭据回收，再一次发布第 65 代。并行基础库输入变化后重新冻结，定向 889 项，复跑 130 项，原生探针 269 项；最终 Daily 2,034 个核心用例、195 场景、95 行矩阵通过，副本重放一致。
+- [交付清单](evidence/wirestack-d041-daily/delivery.sha256)：两轮 816 项输入及 146 项制品与锁文件一致，490 个普通归档成员与解包字节匹配，重定位和选配 AWS-LC 独立消费通过。后续按上游键核对清理、网络与 TLS 生命周期、分层额度、客户端超时和观测差异；非 Linux、正式性能与 24 小时混合长稳仍单独验收。不扩大 SUPPORT。
+
+**D-042（P1-01／P2-01，待独立验收）。** [反向字节搜索和非空环境设置](docs/oros/api.md#反向搜索与环境设置)的独立消费入口为 `examples/bytes` 的 `byteStorageChecks` 与 `examples/tools` 的 `qualify-environment`。另由 TermCanvas 本地源码消费；公开分发、完整 SDK 和平台资格不随此次接入改变。
+
+**D-039／D-040：有界测试传输及选配的 HTTP 内容缓冲额度已通过 Linux 验证，Wirestack 全量迁移仍未签收。** [主表](docs/oros/wirestack-assertions.tsv) 1,084 条中，91 原文、514 定向、22 条按不同契约独立验证、280 候选、177 未映射。与 D-037／038 相比新增 30 条定向、22 条替代；[七包余额](evidence/wirestack-d040-daily/assertion-balance.tsv)仍有 457 条未关闭。替代不计等价。
+
+- [D-039](evidence/wirestack-d039-daily/scope.md)：测试双工复用真实管道，补齐监听队列、故障注入和 FIFO 放行。独立复审修正半关闭占槽与升级后加入的 close 结果；补测 Linux TCP、DNS 跨族缓存失效、TLS 双方释放、H2 跨连接接收与错误后连接窗口回收、gzip 首错。D-039 的 2,019 项 Daily、320 次复跑与两轮制品保留原绑定。
+- [D-040](evidence/wirestack-d040-daily/scope.md)：HTTP/1 和 HTTP/2 的 gzip、SSE 显式共用 `HttpBufferBudget`，不改变默认行为或合并物理池与逻辑请求账本。复审修正截止样本过期后误接纳及编码拒绝时退额晚于 abort。独立对端确认 gzip 占满时 SSE 不发送。三包 843 项、44 项各复跑 10 次；最终 Daily 2,031 项、195 场景、95 行矩阵通过，副本重放一致；独立协议、双轮 810 输入／146 制品、485 成员重定位与选配 TLS 安装消费通过。[新旧证据核验](evidence/wirestack-d040-daily/negative-controls.tsv)的 39 个反例均拒绝。
+- [D-039 交付清单](evidence/wirestack-d039-daily/delivery.sha256)与 [D-040 交付清单](evidence/wirestack-d040-daily/delivery.sha256)各自固定，与断言复核摘要分开。补测两份交付清单及其 28 个成员变异，连同原 39 项共拒绝 69 项。`verify_wirestack_intake.py` 按 cloc 2.10 为 772 行；保留统一的上游键与回执分派入口，已拆分逐行核验、证据读取，并复用新旧网络事件和摘要校验逻辑。
+- 下一步按上游文件和方法核对未关闭项。W1／W2 尚有完成清理、网络错误坐标与解析器差异；W3 缺部分身份与生命周期证据；W4–W6 仍有代理与源站分层额度、独立客户端总超时、服务端与解析器观察等。非 Linux、正式性能和 24 小时安装长稳单独验收。不扩大 SUPPORT。语言感知复杂度门禁 `not-run`。
+
+**D-037／D-038：Linux 请求接纳、逻辑观测、文件重放与可选 500 已验证，Wirestack 全量迁移未签收。** [34 条变动](evidence/wirestack-d037-core/changes.tsv)中 24 条新增定向证据、10 条仅为候选。[主表](docs/oros/wirestack-assertions.tsv)共 1,084 条，91 原文、484 定向、304 候选、205 未映射；[七包余额](evidence/wirestack-d037-core/assertion-balance.tsv)仍有 509 条未关闭。旧版统一缓冲池、服务端钩子等不能由逻辑请求额度替代。
+
+- [核心](evidence/wirestack-d037-core/scope.txt)：HTTP/1、严格 H2 和自适应客户端按发起源站接纳；修复时钟及嵌套观察重入、无效路由优先级和 H2 流关联。按 D-038 显式选择应用异常响应；文件经借用根独立重开，长度变化拒绝，重开失败后可再尝试。增量复审覆盖首次时钟采样、文件异域检查和恢复；前读者关闭失败分支仅静态核对。七包 1,220 项、22 项各复跑 20 次通过。cloc 近似口径下 `connection.cj`、`http2_client.cj`、`http1_client_pool.cj` 和 `http2_exchange.cj` 均缩小，语言感知复杂度自动判定仍为 `not-run`。
+- [最终 Daily](evidence/wirestack-d037-daily/scope.txt)：1,982 项、194 场景、95 行全过，副本矩阵一致。早期 `net-final-hint` 两种次序均有读入口未到达的超时；补真实读取入口屏障后，最终消费二进制复跑 20 次通过。进程依赖扫描复用冻结开关；托管管道及组合 JSON 消费出现并行扫描管道写满，改为限时串行，保留失败摘要。未改生产派发器或放宽判据。
+- [协议及安装](evidence/wirestack-d037-peers/scope.txt)：真实直连和 CONNECT 两种顺序、跨 ALPN 切换、文件重放、500 关闭及 AWS-LC 验证通过；18 项证据反例均拒绝。受信入口双轮 800 输入、146 制品及锁文件一致，481 成员导出可重定位。独立选配 TLS 安装 45 行输出一致，缺库拒绝。未扩大 SUPPORT。
+- 下一步按上游路径和方法继续核对 W1/W2 原生解析和传输、W4/W5 连接资源与流生命周期、W6 观测和内容差异；非 Linux 平台、性能对照与 24 小时混合长稳仍独立验收。
+
 **D-011／D-036：Linux 协议与安装复核通过，全量迁移仍未签收。** [593 项逐条处理](evidence/wirestack-d036-reconcile/dispositions.tsv)按旧文件和方法关联[主表](docs/oros/wirestack-assertions.tsv)，[七包余额](evidence/wirestack-d036-reconcile/assertion-balance.tsv)为 91 原文、460 定向、304 候选、229 未映射。新增 60 条运行证据，不将 111 条替代行为算作等价。54 条来自同源定向回归，6 条来自 AWS-LC 客户端首条记录、SPKI 及独立对端。未关闭项另有 304 条部分对照、77 条缺少落点或证据、14 条非 Linux 和 27 条性能或长稳义务。分类与主表状态是两个维度。
 
 - [定向及 Daily](evidence/wirestack-d036-reconcile/run.txt)：修复池中连接达到寿命后最后租约归还不回收、WebSocket 等待者无法被取消唤醒及活动 I/O 停止归类。过期回收被停止不重新无限等待，关闭竞争保留底层原因。普通 H1 零长度只认领不探读，TLS 区分单向告警与双向完成，gzip 源只释放一次。独立检视提出的上述边界及直接断言已复核。1,310 项定向通过，11 项各复跑 20 次通过；指定 Daily 1,933 项、194 场景、95 行全过，副本矩阵逐字节一致，另验真实 IPv4/IPv6 组播。

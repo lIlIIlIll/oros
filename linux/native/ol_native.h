@@ -8,9 +8,8 @@
  * whose listener, token and authentication live entirely in this library.
  *
  * Contract summary (see docs/oros/native-io.md):
- *   - Every exported call is a synchronous, non-blocking FFI entry: it performs
- *     bounded state operations only, never waits for I/O, never joins threads and
- *     never calls back into managed code.
+ *   - Request submission and completion do not block for I/O. Provisioning
+ *     and explicit directory metadata transactions may wait for the VFS.
  *   - Engine, file and request handles are opaque C pointers. No managed
  *     reference crosses this boundary.
  *   - A command is admitted only while the engine accepts work. A rejected
@@ -395,6 +394,24 @@ void *ol_file_prepare_rooted(void);
  * that reference this file have been decided and acked.
  */
 void ol_file_dispose(void *file);
+
+/* Synchronous metadata operations, returning zero or negative errno. Both
+ * verify and begin consume a lease. Only successful publication consumes the
+ * stage; abort consumes it unconditionally. The file has separate ownership. */
+int32_t ol_directory_verify(void *lease);
+/* On failure both handles are NULL. The return value is the primary error;
+ * each cleanup field is zero or negative errno, in cleanup order. */
+struct ol_stage_result {
+    void *stage;
+    void *file;
+    int32_t removal;
+    int32_t pin_close;
+    int32_t file_close;
+    int32_t directory_close;
+};
+int32_t ol_file_stage_begin_v2(void *lease, const uint8_t *name, int64_t size, struct ol_stage_result *out);
+int32_t ol_file_stage_publish(void *stage, int32_t replace);
+int32_t ol_file_stage_abort(void *stage);
 
 /* ------------------------------------------------------------------------- */
 /* Request                                                                    */

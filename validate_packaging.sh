@@ -245,7 +245,7 @@ chmod 700 "$work/combined-tools/cjc"
     OROS_REAL_CJC=$(type -P cjc)
     export OROS_REAL_CJC OROS_COMBINED_ROOT="$PWD" OROS_COMBINED_INPUTS="$work/combined-input-paths.log"
     # CJPM's final --whole-archive list follows package completion order.
-    PATH="$work/combined-tools:$PATH" cjpm build -j1 --target-dir "$work/combined-target"
+    PATH="$work/combined-tools:$PATH" timeout -k 10s 600s cjpm build -j1 --target-dir "$work/combined-target"
 ) > "$work/combined-build.log" 2>&1
 grep -Fxq 'src/io' "$work/combined-input-paths.log"
 combined_library="$combined_delivery/oros/liboros.so"
@@ -275,7 +275,8 @@ for example in "${combined_examples[@]}"; do
   path-option = ["../oros"]
 MANIFEST
     target="$work/combined-${example//_/-}-target"
-    (cd "$consumer"; cjpm build --target-dir "$target") > "$work/combined-$example-build.log" 2>&1
+    # Parallel CJO scans can fill both output pipes before CJPM starts draining.
+    (cd "$consumer"; timeout -k 10s 600s cjpm build -j1 --target-dir "$target") > "$work/combined-$example-build.log" 2>&1
     binary="$target/release/bin/main"
     inspect_binary "$binary" "$work/combined-$example"
     grep -Fq 'Shared library: [liboros.so]' "$work/combined-$example.dynamic"
@@ -346,6 +347,7 @@ fi
 printf 'AAAAAAA' > "$work/file"
 timeout 15s "$linux" "$work/file" > "$work/linux.log" 2>&1
 grep -Fx 'PASS linux-file' "$work/linux.log"
+[[ $(grep -Fxc 'PASS atomic-file' "$work/linux.log") == 1 ]]
 grep -Fx 'PASS linux-mixed' "$work/linux.log"
 [[ $(cat "$work/file") == AabAAAA ]]
 if ! expect_compile_rejection cjc --output-type=staticlib --import-path="$work/linux-target/release" \
@@ -390,6 +392,7 @@ for mode in open closed; do
 done
 printf 'PASS production-inheritance\n'
 grep -Fx 'PASS linux-process' "$work/linux-process.log"
+[[ $(grep -Fxc 'PASS supervised-tool' "$work/linux-process.log") == 1 ]]
 
 OROS_NATIVE_DIR="$work/native" run_build process_tool process-tool-target > "$work/process-tool-build.log" 2>&1
 tool="$work/process-tool-target/release/bin/main"
@@ -569,6 +572,7 @@ if ! expect_compile_rejection cjc --output-type=staticlib --import-path="$work/l
     exit 1
 fi
 grep -Fq "undeclared identifier 'armProcessQualification'" "$work/process-qualification-surface.log"
+grep -Fq "undeclared identifier 'beforeToolSubmission'" "$work/process-qualification-surface.log"
 grep -Fq "undeclared identifier 'parkProcessWakeFailure'" "$work/process-qualification-surface.log"
 printf 'PASS process-qualification-surface\n'
 if ! expect_compile_rejection cjc --output-type=staticlib --import-path="$work/linux-process-target/release" \

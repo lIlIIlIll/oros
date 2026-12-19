@@ -52,7 +52,7 @@ cp -- "$tls/include/oros_tls_provider.h" "$work/tls-input/include/"
         core/cjpm.toml linux/cjpm.toml tls/cjpm.toml
         examples/{dns,race,https,h2,h2_gzip,h2_sse,http,websocket}_loopback/cjpm.toml
         consumer/{dns,race,race_route,tls_native,https,ticket,route,h2,gzip,sse,sse_limits,websocket,wss}_interop.py
-        consumer/native/websocket_crypto_abi.c
+        consumer/native/websocket_crypto_abi.c consumer/tls_provider_material.py
         consumer/{dial_error,tcp_stream_error,sse_writer,http1_pool,forward_proxy,connect,https_proxy,h2_drain,h2_pool,h2_tls_pool,h2_health,h2_gzip,wss_proxy}_interop.py
         consumer/{h2_connect,h2_connect_tls,h2_sse,h2_sse_writer,h2_websocket,h2_push}_interop.py
         consumer/{http,http1_continue,https_continue,http1_stage,http_upgrade}_interop.py
@@ -214,6 +214,7 @@ for scenario in files files-http; do
     timeout -k 2s 25s "$files" "$scenario" "$work/$scenario-root" | tee "$work/$scenario.txt"
     grep -Fxq "PASS $scenario" "$work/$scenario.txt"
 done
+grep -Fxq 'PASS file-replay passes=2 handler-error=500 connection=close active=0' "$work/files-http.txt"
 grep -Fxq 'PASS file-root-close download retains real TCP body after root retirement' "$work/files-http.txt"
 grep -Fxq 'PASS file-multipart binary=exact multiple=400 unsafe-name=400 limit=413 staged=0' "$work/files-http.txt"
 bash "$work/src/linux/oros_linux_http_files/validate_upload_lifecycle.sh" "$work/files-guarded" |
@@ -224,6 +225,13 @@ printf '%s\n' 'PASS file-service selected ABI 2, no legacy download, same Guarde
 export OROS_TLS_NATIVE_DIR="$work/tls-input/lib"
 build_consumer examples/https_loopback https
 https="$work/https-target/release/bin/main"
+(
+    cd "$work/src/examples/https_loopback"
+    unset OROS_TLS_TEST_MATERIAL OROS_TLS_PROVIDER_MATERIAL
+    timeout -k 10s 600s cjpm test -j1 --target-dir "$work/https-target" --no-progress --no-color --timeout-each=30s
+) > "$work/provider-tests.log" 2>&1
+grep -Fq 'PASSED: 9, SKIPPED: 0, ERROR: 0' "$work/provider-tests.log"
+grep -Eq '^\s*\[ PASSED \] CASE: disjointAlpnIsRefusedDuringTheNativeHandshake \([0-9]+ ns\)$' "$work/provider-tests.log"
 nm "$https" > "$work/https-symbols.log"
 grep -Eq ' T oros_tls_engine_handshake_step$' "$work/https-symbols.log"
 grep -Eq ' T oros_tls_websocket_random$' "$work/https-symbols.log"

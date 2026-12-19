@@ -955,6 +955,8 @@ main(args: Array<String>): Int64 {
     if (scenario.startsWith("net-")) {
         match (scenario) {
             case "net-loopback" => linuxNetworkLoopback()
+            case "net-stream-parity" => linuxStreamParity()
+            case "net-sse-deadline" => linuxSseDeadline()
             case "net-udp-groups" => linuxUdpMulticast(args[1])
             case "net-public-clock" => linuxNetworkClockBudget()
             case "net-public-close" => linuxNetworkCloseContended()
@@ -980,6 +982,7 @@ main(args: Array<String>): Int64 {
     if (scenario.startsWith("process-")) {
         unsafe { ol_stream_trace_set(3) }
         match (scenario) {
+            case "process-tool-run" => processToolRun(args[1], args[2])
             case "process-argument-boundaries" => processArgumentBoundaries(args[1])
             case "process-capture-progress" => processCaptureProgress(args[1], args[2])
             case "process-six-lanes" => processSixLanes(args[1])
@@ -1007,6 +1010,12 @@ main(args: Array<String>): Int64 {
      * The `oros.fs` end-to-end cases need their own engine because they open
      * through the `oros.fs` selection surface rather than `openExisting`.
      */
+    if (scenario == "fs-publish") {
+        let engine = linuxEngineWithProbe(EngineLimits(2048, 2, 4), 2, 2048, probe: Some(probe), clock: clock)
+        try { fsPublish(engine, probe, args[1]) } finally { engine.shutdown() }
+        println("PASS ${scenario}")
+        return 0
+    }
     if (scenario.startsWith("fs-")) {
         let fsEngine = linuxEngineWithProbe(EngineLimits(2048, 2, 2), 2, 2048, probe: Some(probe), clock: clock)
         try {

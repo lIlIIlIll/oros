@@ -3,190 +3,14 @@
 package oros.http
 
 import std.collection.ArrayList
-import std.deriving.Derive
 import std.sync.Monitor
-import oros.concurrent.{CancellationPublication, CancellationSource, CancellationToken, TaskScope, spawnScoped,
+import oros.concurrent.{CancellationSource, CancellationToken, TaskScope, spawnScoped,
     spawnScopedAfterDrain}
 import std.sync.AtomicBool
 import oros.http.h2.{Http2ConnectionRole, Http2Limits}
 import oros.io.{DirectResource, IOErrorKind, IOException, IOOptions}
 import oros.net.{NetworkStage, Resolver}
 import oros.time.{Clock, MonotonicInstant}
-
-private enum Http2PoolPhase {
-    | Opening
-    | Serving
-    | Disposing
-    | Quarantined
-}
-
-private enum PooledHttpTransport {
-    | Unbound
-    | Http1(HttpClientConnection)
-    | Http2(Http2Connection)
-}
-
-private class PooledHttp2 {
-    let origin: HttpOrigin
-    let epoch: HttpRequestEpoch
-    let born: MonotonicInstant
-    var reusable: Bool
-    var phase = Http2PoolPhase.Opening
-    var claimant: ?Thread = Some(Thread.currentThread)
-    var wire: ?DirectResource = None
-    var intermediate: ?HttpAssemblyRetirement = None
-    // The opening owns this view across every notification-detach boundary.
-    var openingView: ?Http2Stream = None
-    var transport = PooledHttpTransport.Unbound
-    var refreshGeneration: UInt64 = 0
-    var streamSlots: ?Int64 = None
-    var replacement: ?PooledHttp2 = None
-    var leases: Int64 = 1
-    var idleSince: ?MonotonicInstant = None
-    var yielding = false
-    // Only the owner that claims dispatch can enqueue the pool drain. The
-    // connection, not this claim, records whether its writer accepted it.
-    var drainDispatched = false
-    var firstHeadersCommitted = false
-    var abortDispatched = false
-    // A security publication selected this physical slot. The marker, not the
-    // pool-wide generation latch, is what a deferred worker samples, so a
-    // TLS/DNS replacement reaches a worker already inside disposal.
-    var securitySelected = false
-    var pinsReturned = false
-
-    prop resolverEpoch: HttpResolverEpoch { get() { epoch.dns } }
-
-    init(origin: HttpOrigin, epoch: HttpRequestEpoch, born: MonotonicInstant, reusable: Bool) {
-        this.origin = origin
-        this.epoch = epoch
-        this.born = born
-        this.reusable = reusable
-    }
-
-    func http2(): Http2Connection {
-        if (let PooledHttpTransport.Http2(connection) <- transport) { return connection }
-        throw IllegalStateException("physical HTTP slot does not own HTTP/2")
-    }
-
-    func expired(now: MonotonicInstant, policy: Http2PoolPolicy): Bool {
-        if (now - born >= policy.connectionLifetime) { return true }
-        if (let Some(idle) <- idleSince && leases == 0) { now - idle >= policy.idleTimeout } else { false }
-    }
-}
-
-private enum Http2PoolPlan {
-    | Dial(PooledHttp2)
-    | Open(PooledHttp2)
-    | Reclaim(PooledHttp2, PooledHttp2)
-}
-
-private enum Http2PoolChoice {
-    | Dial
-    | Open(PooledHttp2)
-    | Reclaim(PooledHttp2)
-}
-
-private class Http2PoolWaiter <: HttpPoolWaiter<Http2PoolPlan> {
-    let fresh: Bool
-    let epoch: HttpRequestEpoch
-    prop resolverEpoch: HttpResolverEpoch { get() { epoch.dns } }
-    init(origin: HttpOrigin, epoch: HttpRequestEpoch, fresh: Bool) {
-        super(origin)
-        this.epoch = epoch
-        this.fresh = fresh
-    }
-}
-
-/* Accepting admits new starts; Draining refuses starts but delivers work that
- * already won one; Revoking additionally denies delivery. Escalation is one
- * way, and the latch changes eligibility, never physical accounting. */
-@Derive[Equatable]
-private enum Http2Generation { | Accepting | Draining | Revoking }
-
-private enum Http2GenerationAction { | None | Drain | Revoke }
-
-/* One selective configuration cutover over the existing roster. Targets are
- * claimed under the pool gate; their retirement and stop delivery run outside. */
-private class Http2ConfigurationRevocation {
-    let cohort: HttpConfigurationCohort
-    let ticket: CancellationPublication
-    let boundary: String
-    let finishLocked: () -> Unit
-
-    init(cohort: HttpConfigurationCohort, boundary: String, finishLocked!: () -> Unit = { => () }) {
-        this.cohort = cohort
-        this.ticket = cohort.preparePublication()
-        this.boundary = boundary
-        this.finishLocked = finishLocked
-    }
-}
-
-private enum Http2SelectionAction { | Claim | Escalate | Skip }
-
-private class Http2ConfigurationCutover {
-    let selects: (HttpRequestEpoch) -> Bool
-    let seals: (Http2PoolWaiter) -> Bool
-    let install: () -> Unit
-    let revocation: ?Http2ConfigurationRevocation
-    let security: Bool
-    let targets = ArrayList<PooledHttp2>()
-
-    init(selects: (HttpRequestEpoch) -> Bool, seals: (Http2PoolWaiter) -> Bool, install: () -> Unit,
-        revocation: ?Http2ConfigurationRevocation, security: Bool) {
-        this.selects = selects
-        this.seals = seals
-        this.install = install
-        this.revocation = revocation
-        this.security = security
-    }
-}
-
-// Pool gate publishes completion only after the terminal worker's scope drains.
-private class Http2DnsDisposal {
-    var retired = false
-    var finished = false
-    var failure: ?() -> Nothing = None
-}
-
-private class Http2DisposalAttempt {
-    var beforeTerminal = false
-    func beginTerminal(): Unit { beforeTerminal = false }
-}
-
-/* One settled application view of the current generation. The record outlives
- * the connection's stream-registry entry, so a fully received unread body
- * stays reachable for revocation after wire detachment. */
-private class Http2PooledView {
-    let stream: Http2Stream
-    let epoch: HttpRequestEpoch
-    var published = false
-
-    init(stream: Http2Stream, epoch: HttpRequestEpoch) {
-        this.stream = stream
-        this.epoch = epoch
-    }
-}
-
-/* The pair's immutable stop set for one attempt. Wake forwarding only serves
- * existing waits; admission reads the original authorities at the commit. */
-private func epochFence(epoch: HttpRequestEpoch, pool!: ?AtomicBool = None): HttpConfigurationFence {
-    HttpConfigurationFence(pool, Some(epoch.dns.cohort.token),
-        tls: epoch.tls.map { security => security.cohort.token })
-}
-
-/* A sealed member denies a *new* start, reuse or retry. Completion of a start
- * that already won a graceful permit is not a new start. */
-private func requireEpochAdmission(epoch: HttpRequestEpoch): Unit {
-    if (epoch.dns.sealed) { throw HttpResolverLegSealed() }
-    if (let Some(security) <- epoch.tls) {
-        if (security.sealed) { throw HttpResolverLegSealed() }
-    }
-}
-
-/* Final handoff authority. Only an actual security stop denies an already
- * committed response or stream; a graceful generation may finish delivering. */
-private func requireEpochDelivery(epoch: HttpRequestEpoch): Unit { epoch.requireUnrevoked() }
 
 /** Owns HTTP/2 prior-knowledge connections over the supplied Direct TCP
  * assembly. An opened stream is one lease, released by closing that view.
@@ -203,12 +27,13 @@ public class Http2Client <: DirectResource {
     private let gate = Monitor()
     private let entries = ArrayList<PooledHttp2>()
     private let admission = HttpAdmissionQueue<Http2PoolWaiter, Http2PoolPlan>()
+    private let roster: Http2PoolRoster
     private let lifetime = CancellationSource()
     private var retiring = false
     private var rosterVersion: UInt64 = 0
+    private var admissionVersion: UInt64 = 0
     private var notifying: ?Thread = None
     private var closed = false
-    private var yielding: ?(Http2PoolWaiter, PooledHttp2) = None
     // One-way generation latch. `generationRevoked` is the lock-free cell read
     // by every settled H2 view and by adaptive H1 body reads.
     private var generation = Http2Generation.Accepting
@@ -220,18 +45,30 @@ public class Http2Client <: DirectResource {
     private let pooledViews = ArrayList<Http2PooledView>()
     // Fixed by offline preparation; None for a route-only pool without TLS.
     private var generationRole: ?HttpClientSecurityRole = None
+    /* D-037: one logical request ledger per pool, shared by both selected
+     * protocols. Absent unless the policy opted in, so the default path adds
+     * no per-request work. */
+    let requests: ?HttpRequestLedger
 
     public init(route: HttpRoute, policy!: Http2PoolPolicy = Http2PoolPolicy(),
         connectionLimits!: Http2ConnectionLimits = Http2ConnectionLimits(),
         healthPolicy!: ?Http2HealthPolicy = None) {
+        checkResourceRoute(route, policy.group, policy.requests)
         clockSource = route.clock
         resolverEpochs = HttpResolverEpochs(route, guardDial: true)
         tlsEpochs = None
         this.policy = policy
+        roster = Http2PoolRoster(policy, entries, admission)
         this.connectionLimits = connectionLimits
         this.healthPolicy = healthPolicy
         limits = Http2Limits()
         outboundLedger = Http2OutboundLedger(policy.outboundLimits)
+        requests = if (let Some(config) <- policy.requests) {
+            Some(HttpRequestLedger(config, gate, clockSource, group: policy.group))
+        } else { None<HttpRequestLedger> }
+        if (let Some(group) <- policy.group && group.metered) {
+            requests.getOrThrow().bindResources(route, claimIdleForRequest, policy.maximumConnections)
+        }
     }
 
     /** Admits one offline-prepared strict HTTP/2 binding. The same pool, gate
@@ -252,6 +89,7 @@ public class Http2Client <: DirectResource {
         policy!: Http2PoolPolicy = Http2PoolPolicy(),
         connectionLimits!: Http2ConnectionLimits = Http2ConnectionLimits(),
         healthPolicy!: ?Http2HealthPolicy = None) {
+        checkResourceRoute(route, policy.group, policy.requests)
         if (role == HttpClientSecurityRole.Http1) {
             throw IllegalArgumentException("A strict HTTP/2 pool requires HTTP/2 prepared security")
         }
@@ -260,11 +98,18 @@ public class Http2Client <: DirectResource {
         resolverEpochs = HttpResolverEpochs(route, guardDial: true)
         tlsEpochs = Some(HttpClientTlsEpochs.prepared(security, role: role))
         this.policy = policy
+        roster = Http2PoolRoster(policy, entries, admission)
         this.connectionLimits = connectionLimits
         this.healthPolicy = healthPolicy
         limits = Http2Limits()
         outboundLedger = Http2OutboundLedger(policy.outboundLimits)
+        requests = if (let Some(config) <- policy.requests) {
+            Some(HttpRequestLedger(config, gate, clockSource, group: policy.group))
+        } else { None<HttpRequestLedger> }
         generationRole = Some(role)
+        if (let Some(group) <- policy.group && group.metered) {
+            requests.getOrThrow().bindResources(route, claimIdleForRequest, policy.maximumConnections)
+        }
     }
 
     @When[test]
@@ -296,36 +141,65 @@ public class Http2Client <: DirectResource {
     public func request(url: String, request: Http1ClientRequest, options!: IOOptions = IOOptions(),
         retry!: ?HttpRetryPolicy = None): Http2Stream {
         let origin = HttpOrigin.parse(url)
-        options.checkActive(clock)
+        checkHttpRequestEntry(requests, options, clock)
         checkCompleteRequest(request)
         let prepared = adaptiveH2Request(origin, request)
-        withResolverPlan(origin, { epoch => requestOnResolver(origin, epoch, request, prepared, options, retry) })
+        let attempts = if (let Some(policy) <- retry && policy.permits(request)) { policy.maximumAttempts } else { 1 }
+        let lease = beginRequest(origin, options, HttpClientSecurityRole.Http2)
+        var delivered = false
+        try {
+            let response = withResolverPlan(origin, { epoch =>
+                requestOnResolver(epoch, request, options, lease, { opening =>
+                    openOnResolver(origin, epoch, prepared, options, evidence: opening)
+                }, attempts) })
+            if (let Some(active) <- lease) { let _ = active.deliver(response) }
+            delivered = true
+            response
+        } finally { if (!delivered && let Some(active) <- lease) { active.fail() } }
     }
 
-    private func requestOnResolver(origin: HttpOrigin, epoch: HttpRequestEpoch, request: Http1ClientRequest,
-        prepared: Http2OutgoingRequest, options: IOOptions, retry: ?HttpRetryPolicy): Http2Stream {
-        let attempts = if (let Some(policy) <- retry && policy.permits(request)) { policy.maximumAttempts } else { 1 }
+    func beginRequest(origin: HttpOrigin, options: IOOptions, role: HttpClientSecurityRole): ?HttpRequestLease {
+        if (let Some(ledger) <- requests) {
+            if (tlsEpochs.isNone() || !origin.isSecure) {
+                let route = synchronized(gate) { resolverEpochs.forOrigin(origin).openingRoute }
+                if (role == HttpClientSecurityRole.Adaptive) { route.checkAdaptiveRoute(origin) }
+                else { route.checkHttp2Route(origin) }
+            }
+            return Some(ledger.begin(origin, options))
+        }
+        None
+    }
+
+    private func requestOnResolver(epoch: HttpRequestEpoch, request: Http1ClientRequest,
+        options: IOOptions, lease: ?HttpRequestLease, acquireStream: (?Http1AttemptEvidence) -> Http2Stream,
+        attempts: Int64): Http2Stream {
         var original: ?Exception = None
         for (attempt in 1..=attempts) {
             let opening = if (attempt < attempts) { Some(Http1AttemptEvidence()) } else { None<Http1AttemptEvidence> }
-            let stream = try { openOnResolver(origin, epoch, prepared, options, evidence: opening) }
-                catch (failure: HttpResolverLegSealed) { throw original.getOrDefault({ => failure }) }
-                catch (failure: Exception) {
-                    if (let Some(evidence) <- opening && retryableOpeningFailure(failure, evidence) &&
-                        canRetryExchange(options, epoch)) {
-                        original = Some(failure)
-                        continue
+            var succeeded = false
+            if (let Some(active) <- lease) { active.beginAttempt() }
+            try {
+                let stream = try { acquireStream(opening) }
+                    catch (failure: HttpResolverLegSealed) { throw original.getOrDefault({ => failure }) }
+                    catch (failure: Exception) {
+                        if (let Some(evidence) <- opening && retryableOpeningFailure(failure, evidence) &&
+                            canRetryExchange(options, epoch)) {
+                            original = Some(failure)
+                            continue
+                        }
+                        throw failure
                     }
-                    throw failure
+                match (completeH2Exchange(stream, request.body, options, { => authorizeCompleteDelivery(epoch, options) },
+                    headersTimeout: request.timeouts.cap(NetworkStage.ResponseHeaders),
+                    duringWriteWake: { action => duringUploadWake(epoch, action) })) {
+                    case Http2CompleteAttempt.Response(response) =>
+                        succeeded = true
+                        return response
+                    case Http2CompleteAttempt.Excluded(error) =>
+                        if (attempt == attempts || !canRetryExchange(options, epoch)) { throw error }
+                        original = Some(error)
                 }
-            match (completeH2Exchange(stream, request.body, options, { => authorizeCompleteDelivery(epoch, options) },
-                headersTimeout: request.timeouts.cap(NetworkStage.ResponseHeaders),
-                duringWriteWake: { action => duringUploadWake(epoch, action) })) {
-                case Http2CompleteAttempt.Response(response) => return response
-                case Http2CompleteAttempt.Excluded(error) =>
-                    if (attempt == attempts || !canRetryExchange(options, epoch)) { throw error }
-                    original = Some(error)
-            }
+            } finally { if (let Some(active) <- lease) { active.endAttempt(succeeded) } }
         }
         throw IllegalStateException("unreachable HTTP/2 retry limit")
     }
@@ -355,7 +229,7 @@ public class Http2Client <: DirectResource {
         }
         try { return body(epoch) }
         finally {
-            synchronized(gate) { endPlanningLocked(epoch, thread); gate.notifyAll() }
+            synchronized(gate) { endPlanningLocked(epoch, thread); notifyPoolWaitersLocked() }
             if (epoch.tls.isSome()) { releaseReadyTls() }
         }
     }
@@ -387,7 +261,7 @@ public class Http2Client <: DirectResource {
             }
             if (let Some(epoch) <- next) {
                 let failure = captureHttpRetirementFailure(epoch.binding.retire)
-                synchronized(gate) { ledger.settle(epoch, failure); gate.notifyAll() }
+                synchronized(gate) { ledger.settle(epoch, failure); notifyPoolWaitersLocked() }
             } else { return }
         }
     }
@@ -427,6 +301,10 @@ public class Http2Client <: DirectResource {
                     gateGrantedStart(Http2PoolPlan.Reclaim(old, replacement), epoch)
                     dispose(old, graceful: true, replacement: Some(replacement), options: options)
                     return openFirst(replacement, request, proxy, options, evidence, fence)
+                case Http2PoolPlan.ResourceReclaim(batch) =>
+                    gateGrantedStart(Http2PoolPlan.ResourceReclaim(batch), epoch)
+                    reclaimResources(batch, options)
+                    return openFirst(batch.replacement, request, proxy, options, evidence, fence)
             }
         }
         throw IllegalStateException("unreachable HTTP/2 pool acquisition")
@@ -485,6 +363,10 @@ public class Http2Client <: DirectResource {
                     gateGrantedStart(Http2PoolPlan.Reclaim(old, entry), epoch)
                     dispose(old, graceful: true, replacement: Some(entry), options: options)
                     return openAdaptive(entry, request, proxy, options, evidence, fence)
+                case Http2PoolPlan.ResourceReclaim(batch) =>
+                    gateGrantedStart(Http2PoolPlan.ResourceReclaim(batch), epoch)
+                    reclaimResources(batch, options)
+                    return openAdaptive(batch.replacement, request, proxy, options, evidence, fence)
                 case Http2PoolPlan.Open(entry) =>
                     if (let PooledHttpTransport.Http1(connection) <- entry.transport) {
                         gateGrantedStart(Http2PoolPlan.Open(entry), epoch)
@@ -541,6 +423,7 @@ public class Http2Client <: DirectResource {
                     catch (failure: Error) { let _ = abandonOpening(entry); throw failure }
                 synchronized(gate) {
                     entry.transport = PooledHttpTransport.Http1(connection)
+                    if (let Some(charge) <- entry.resourceCharge) { charge.activate() }
                     rosterVersion++
                 }
                 exchangeHttp1(entry, connection, entry.origin, request, options, evidence, fence)
@@ -631,7 +514,7 @@ public class Http2Client <: DirectResource {
             requireEpochDelivery(entry.epoch)
             entry.streamSlots = Some(0)
             entry.phase = Http2PoolPhase.Serving
-            gate.notifyAll()
+            notifyPoolWaitersLocked()
         }
     }
 
@@ -639,7 +522,7 @@ public class Http2Client <: DirectResource {
         let released = synchronized(gate) {
             if (let Some(owner) <- entry.claimant && owner.id == Thread.currentThread.id) {
                 entry.claimant = None
-                gate.notifyAll()
+                notifyPoolWaitersLocked()
                 true
             } else { false }
         }
@@ -649,7 +532,7 @@ public class Http2Client <: DirectResource {
     private func drainHttp1(entry: PooledHttp2): Unit {
         synchronized(gate) {
             entry.streamSlots = None
-            gate.notifyAll()
+            notifyPoolWaitersLocked()
         }
     }
 
@@ -659,17 +542,17 @@ public class Http2Client <: DirectResource {
         let (closeHere, keep) = synchronized(gate) {
             returnLeaseLocked(entry)
             revoking = generation == Http2Generation.Revoking
-            if (closed) { gate.notifyAll(); (false, false) }
+            if (closed) { notifyPoolWaitersLocked(); (false, false) }
             else if (let Http1TransportEnd.Unconfirmed(_) <- fate) {
                 entry.phase = Http2PoolPhase.Quarantined
-                gate.notifyAll()
+                notifyPoolWaitersLocked()
                 (false, false)
             }
             else if (reusable && entry.reusable && !retiring && generation == Http2Generation.Accepting &&
                 !entry.epoch.sealed) {
                 entry.streamSlots = Some(1)
                 entry.phase = Http2PoolPhase.Serving
-                gate.notifyAll()
+                notifyPoolWaitersLocked()
                 (false, true)
             } else {
                 let _ = claimDisposal(entry)
@@ -708,7 +591,7 @@ public class Http2Client <: DirectResource {
             resolverEpochs.reserve(side)
         }
         try { publishResolver(reservation, resolver, mode, options) }
-        finally { synchronized(gate) { resolverEpochs.cancelReservation(reservation); gate.notifyAll() } }
+        finally { synchronized(gate) { resolverEpochs.cancelReservation(reservation); notifyPoolWaitersLocked() } }
     }
 
     private func publishResolver(reservation: HttpResolverReservation, resolver: Resolver,
@@ -779,7 +662,7 @@ public class Http2Client <: DirectResource {
         } finally {
             if (!committed) {
                 if (reserved && let Some(ledger) <- tlsEpochs) {
-                    synchronized(gate) { ledger.cancelReservation(); gate.notifyAll() }
+                    synchronized(gate) { ledger.cancelReservation(); notifyPoolWaitersLocked() }
                 }
                 let _ = captureHttpRetirementFailure(binding.retire)
             }
@@ -855,11 +738,9 @@ public class Http2Client <: DirectResource {
                     let _ = wave.ticket.publish()
                 }
                 admission.sealMatching(change.seals)
-                if (let Some((owner, entry)) <- yielding && change.seals(owner)) {
-                    entry.yielding = false
-                    yielding = None
-                }
-                gate.notifyAll()
+                roster.withdraw(change.selects)
+                roster.clearYield(change.seals)
+                notifyPoolWaitersLocked()
             }
             return
         }
@@ -899,7 +780,7 @@ public class Http2Client <: DirectResource {
                 synchronized(gate) {
                     wave.cohort.notificationOwner = None
                     wave.finishLocked()
-                    gate.notifyAll()
+                    notifyPoolWaitersLocked()
                 }
             }
         }
@@ -1064,9 +945,10 @@ public class Http2Client <: DirectResource {
         options.checkClock(clock)
         synchronized(gate) {
             retiring = true
-            admission.seal()
+            roster.seal()
+            if (let Some(ledger) <- requests) { ledger.sealLocked() }
             sealTlsLocked()
-            gate.notifyAll()
+            notifyPoolWaitersLocked()
         }
         retireIdle(options)
         releaseReadyTls()
@@ -1082,7 +964,7 @@ public class Http2Client <: DirectResource {
         options!: IOOptions = IOOptions()): HttpPoolRetirement {
         options.checkClock(clock)
         checkGenerationReentry()
-        var action = Http2GenerationAction.None
+        var action = Http2GenerationAction.NoAction
         var receipt: ?HttpPoolRetirement = None
         synchronized(gate) {
             match (mode) {
@@ -1090,20 +972,22 @@ public class Http2Client <: DirectResource {
                     if (generation == Http2Generation.Accepting) {
                         generation = Http2Generation.Draining
                         retiring = true
-                        admission.seal()
+                        roster.seal()
+                        if (let Some(ledger) <- requests) { ledger.sealLocked() }
                         action = Http2GenerationAction.Drain
-                        gate.notifyAll()
+                        notifyPoolWaitersLocked()
                     }
                 case HttpPoolRetirementMode.SecurityReplacement =>
                     if (generation != Http2Generation.Revoking) {
                         generation = Http2Generation.Revoking
                         generationRevoked.store(true)
                         retiring = true
-                        admission.seal()
+                        roster.seal()
+                        if (let Some(ledger) <- requests) { ledger.sealLocked() }
                         sealTlsLocked()
                         generationNotifier = Some(Thread.currentThread)
                         action = Http2GenerationAction.Revoke
-                        gate.notifyAll()
+                        notifyPoolWaitersLocked()
                     }
             }
             receipt = match (generationReceipt) {
@@ -1118,7 +1002,7 @@ public class Http2Client <: DirectResource {
         match (action) {
             case Http2GenerationAction.Drain => drainGeneration(options)
             case Http2GenerationAction.Revoke => revokeGeneration(options)
-            case Http2GenerationAction.None => ()
+            case Http2GenerationAction.NoAction => ()
         }
         match (receipt) {
             case Some(value) => value
@@ -1235,12 +1119,12 @@ public class Http2Client <: DirectResource {
 
     private func settleReturnedClaim(entry: PooledHttp2): Unit {
         let action = synchronized(gate) {
-            if (closed || entry.claimant.isSome()) { Http2GenerationAction.None }
+            if (closed || entry.claimant.isSome()) { Http2GenerationAction.NoAction }
             else if (generation == Http2Generation.Revoking && let Http2PoolPhase.Serving <- entry.phase) {
                 let _ = claimDisposal(entry)
                 Http2GenerationAction.Revoke
             } else if (claimGenerationDrainLocked(entry)) { Http2GenerationAction.Drain }
-            else { Http2GenerationAction.None }
+            else { Http2GenerationAction.NoAction }
         }
         // A failed cleanup continues to hold its physical entry and is
         // observable by close; never replace an admission's original cause.
@@ -1251,7 +1135,7 @@ public class Http2Client <: DirectResource {
                     entry.http2().queueGenerationDrain()
                     retireIdle(IOOptions())
                 })
-            case Http2GenerationAction.None =>
+            case Http2GenerationAction.NoAction =>
                 if (synchronized(gate) { (generation == Http2Generation.Draining || entry.epoch.sealed) &&
                     entry.leases == 0 }) {
                     let _ = captureHttpRetirementFailure({ => retireIdle(IOOptions()) })
@@ -1299,7 +1183,7 @@ public class Http2Client <: DirectResource {
                 } else { break }
             }
         } finally {
-            synchronized(gate) { generationNotifier = None; gate.notifyAll() }
+            synchronized(gate) { generationNotifier = None; notifyPoolWaitersLocked() }
             releaseReadyTls()
         }
         if (let Some(raise) <- primary) { raise() }
@@ -1371,7 +1255,7 @@ public class Http2Client <: DirectResource {
     }
 
     private func wakeRetirementObservers(): Unit {
-        synchronized(gate) { generationWakeEpoch++; gate.notifyAll() }
+        synchronized(gate) { generationWakeEpoch++; notifyPoolWaitersLocked() }
     }
 
     /* The start arbitration point. A grant that reaches here only after the
@@ -1411,6 +1295,12 @@ public class Http2Client <: DirectResource {
         Array<Http2HealthPoll>(serving.size, { index => serving[index].pollHealth(options: options).getOrThrow() })
     }
 
+    /** Snapshots this pool's logical request ledger, if the policy configured
+     * one; no address, target or header value is exposed. */
+    public func requestSnapshot(): ?HttpRequestSnapshot {
+        requests.map { ledger => ledger.snapshot() }
+    }
+
     public func observationSnapshot(): Http2PoolSnapshot {
         synchronized(gate) {
             let now = clock.now()
@@ -1443,7 +1333,7 @@ public class Http2Client <: DirectResource {
         options.checkClock(clock)
         let stopFailure = if (walkPoolOwners(beginClosing: true)) {
             try { captureHttpRetirementFailure(lifetime.cancel) }
-            finally { synchronized(gate) { notifying = None; gate.notifyAll() } }
+            finally { synchronized(gate) { notifying = None; notifyPoolWaitersLocked() } }
         } else { None<() -> Nothing> }
         let terminalFailure = captureHttpRetirementFailure(
             { => options.withStopNotifications(clock, wakeRetirementObservers, { => closeEntries(options) }) })
@@ -1483,9 +1373,10 @@ public class Http2Client <: DirectResource {
                     notifying = Some(thread)
                     closed = true
                     retiring = true
-                    admission.seal()
+                    roster.seal()
+                    if (let Some(ledger) <- requests) { ledger.sealLocked() }
                     sealTlsLocked()
-                    gate.notifyAll()
+                    notifyPoolWaitersLocked()
                     return true
                 }
                 let entry = entries[index]
@@ -1562,69 +1453,79 @@ public class Http2Client <: DirectResource {
     public func abort(): Unit { close() }
 
     private func acquire(origin: HttpOrigin, epoch: HttpRequestEpoch, fresh: Bool, options: IOOptions): Http2PoolPlan {
-        let ready = synchronized(gate) {
+        while (true) {
+            let version = synchronized(gate) { admissionVersion }
+            let now = clock.now()
             options.checkActive(clock)
-            if (retiring) { throw IOException(IOErrorKind.Closed, 0) }
-            requireEpochAdmission(epoch)
-            if (admission.queuedCount() == 0) {
-                let now = clock.now()
-                updateYield(now)
-                if (let Some(selected) <- plan(origin, epoch, fresh, now)) { Some(admit(selected, origin, epoch, fresh, now)) }
-                else { None<Http2PoolPlan> }
-            } else { None<Http2PoolPlan> }
-        }
-        if (let Some(claimed) <- ready) { return claimed }
-        let waiter = Http2PoolWaiter(origin, epoch, fresh)
-        synchronized(gate) {
-            if (retiring) { throw IOException(IOErrorKind.Closed, 0) }
-            requireEpochAdmission(epoch)
-            if (admission.watchedCount() >= policy.maximumWaiters) { throw IOException(IOErrorKind.Busy, 0) }
-            admission.beginWatch(waiter)
-        }
-        try { options.withStopNotifications(clock, wake, { =>
-            synchronized(gate) {
-                var queued = false
-                try {
-                    while (true) {
-                        options.checkActive(clock)
-                        if (retiring) { throw IOException(IOErrorKind.Closed, 0) }
-                        // Re-read the captured pair on every waiter wake.
-                        requireEpochAdmission(epoch)
-                        let now = clock.now()
-                        updateYield(now)
-                        let first = admission.firstEligible({ pending =>
-                            plan(pending.origin, pending.epoch, pending.fresh, now).isSome() })
-                        let ownsTurn = if (let Some(pending) <- first) { refEq(pending, waiter) }
-                            else { !queued && !admission.hasQueuedOrigin(origin) }
-                        if (ownsTurn && let Some(selected) <- plan(origin, epoch, fresh, now)) {
-                            let claimed = admit(selected, origin, epoch, fresh, now)
-                            admission.grant(waiter, claimed)
-                            return claimed
-                        }
-                        if (!queued) {
-                            admission.enqueue(waiter)
-                            queued = true
-                            updateYield(now)
-                            gate.notifyAll()
-                        }
-                        gate.wait()
-                    }
-                    throw IllegalStateException("unreachable HTTP/2 pool wait")
-                } finally {
-                    if (queued) {
-                        admission.leaveQueue(waiter)
-                        if (let Some((owner, entry)) <- yielding && refEq(owner, waiter)) {
-                            entry.yielding = false
-                            yielding = None
-                        }
-                        updateYield(clock.now())
-                        gate.notifyAll()
+            let waiter = synchronized(gate) {
+                if (version != admissionVersion) { continue }
+                requirePoolAdmission(epoch, options)
+                if (admission.queuedCount() == 0 || policy.group.isSome()) {
+                    roster.updateYield(now)
+                    if (roster.ownsTurn(origin, None, now) && let Some(choice) <- roster.plan(origin, epoch, fresh, now)) {
+                        return admit(choice, Http2PoolIntent(origin, epoch, fresh, now), options, None)
                     }
                 }
+                if (admission.watchedCount() >= policy.maximumWaiters) { throw IOException(IOErrorKind.Busy, 0) }
+                let pending = Http2PoolWaiter(origin, epoch, fresh)
+                admission.beginWatch(pending, policy.group, options)
+                pending
             }
-        }) } catch (error: Exception) { returnUnobserved(waiter.granted); throw error }
-             catch (error: Error) { returnUnobserved(waiter.granted); throw error }
-        finally { synchronized(gate) { admission.detach(waiter); gate.notifyAll() } }
+            try {
+                return options.withStopNotifications(clock, { =>
+                    synchronized(gate) { waiter.withdrawReclaimTicket(); notifyPoolWaitersLocked() }
+                }, { => waitForPoolPlan(waiter, options) })
+            } catch (error: Exception) { returnUnobserved(waiter.granted); throw error }
+              catch (error: Error) { returnUnobserved(waiter.granted); throw error }
+            finally { synchronized(gate) { admission.detach(waiter); notifyPoolWaitersLocked() } }
+        }
+        throw IllegalStateException("unreachable HTTP/2 acquisition")
+    }
+
+    private func requirePoolAdmission(epoch: HttpRequestEpoch, options: IOOptions): Unit {
+        if (retiring) { throw IOException(IOErrorKind.Closed, 0) }
+        requireEpochAdmission(epoch)
+        checkPoolAdmission(policy.group, options)
+    }
+
+    private func waitForPoolPlan(waiter: Http2PoolWaiter, options: IOOptions): Http2PoolPlan {
+        var queued = false
+        try {
+            while (true) {
+                let version = synchronized(gate) { admissionVersion }
+                let now = clock.now()
+                options.checkActive(clock)
+                let observed = synchronized(gate) {
+                    if (version != admissionVersion) { continue }
+                    requirePoolAdmission(waiter.epoch, options)
+                    roster.updateYield(now)
+                    let position = if (queued) { Some(waiter) } else { None<Http2PoolWaiter> }
+                    if (roster.ownsTurn(waiter.origin, position, now) &&
+                        let Some(choice) <- roster.plan(waiter.origin, waiter.epoch, waiter.fresh, now)) {
+                        let intent = Http2PoolIntent(waiter.origin, waiter.epoch, waiter.fresh, now)
+                        let claimed = admit(choice, intent, options, waiter.groupTicket)
+                        if (let Http2PoolPlan.ResourceReclaim(_) <- claimed) { waiter.groupTicket = None }
+                        admission.grant(waiter, claimed)
+                        return claimed
+                    }
+                    if (!queued) {
+                        admission.enqueue(waiter)
+                        queued = true
+                        roster.updateYield(now)
+                        notifyPoolWaitersLocked()
+                    }
+                    if (let Some(group) <- policy.group) { group.version() } else { gate.wait(); continue }
+                }
+                if (let Some(group) <- policy.group) { group.waitForChange(observed) }
+            }
+            throw IllegalStateException("unreachable HTTP/2 pool wait")
+        } finally {
+            synchronized(gate) {
+                admission.leaveQueue(waiter)
+                roster.clearYield({ owner => refEq(owner, waiter) })
+                notifyPoolWaitersLocked()
+            }
+        }
     }
 
     private func returnUnobserved(plan: ?Http2PoolPlan): Unit {
@@ -1632,83 +1533,108 @@ public class Http2Client <: DirectResource {
             match (claim) {
                 case Http2PoolPlan.Dial(entry) => let _ = abandonOpening(entry)
                 case Http2PoolPlan.Open(entry) =>
-                    synchronized(gate) { entry.claimant = None; returnLeaseLocked(entry); gate.notifyAll() }
+                    synchronized(gate) { entry.claimant = None; returnLeaseLocked(entry); notifyPoolWaitersLocked() }
                     settleReturnedClaim(entry)
                 case Http2PoolPlan.Reclaim(entry, _) =>
                     synchronized(gate) {
                         entry.claimant = None
                         entry.replacement = None
                         entry.phase = Http2PoolPhase.Serving
-                        gate.notifyAll()
+                        notifyPoolWaitersLocked()
                     }
                     settleReturnedClaim(entry)
+                case Http2PoolPlan.ResourceReclaim(batch) =>
+                    synchronized(gate) {
+                        roster.endReclaim(batch)
+                        for (entry in batch.victims) {
+                            entry.claimant = None
+                            entry.phase = Http2PoolPhase.Serving
+                        }
+                        notifyPoolWaitersLocked()
+                    }
+                    for (entry in batch.victims) { settleReturnedClaim(entry) }
             }
         }
     }
 
-    /* Reuse, reclaim and opening eligibility compare the object identity of
-     * both captured authorities, never their generation numbers alone. */
-    private func plan(origin: HttpOrigin, epoch: HttpRequestEpoch, fresh: Bool, now: MonotonicInstant):
-        ?Http2PoolChoice {
-        var count: Int64 = 0
-        var opening = false
-        var crossOriginIdle: ?PooledHttp2 = None
-        var sameOriginStale: ?PooledHttp2 = None
-        var sameOriginFresh: ?PooledHttp2 = None
-        for (entry in entries) {
-            let same = entry.origin.sameOrigin(origin)
-            let sameEpoch = entry.epoch.matches(epoch)
-            if (same) { count++ }
-            if (let Some(replacement) <- entry.replacement && replacement.origin.sameOrigin(origin)) {
-                if (!same) { count++ }
-                if (replacement.epoch.matches(epoch)) { opening = true }
+    private func admit(choice: Http2PoolChoice, intent: Http2PoolIntent, options: IOOptions,
+        ticket: ?HttpAdmissionTicket): Http2PoolPlan {
+        admissionVersion++
+        if (let Http2PoolChoice.Open(entry) <- choice) {
+            if (let Some(waiter) <- ticket) { waiter.claim(options) }
+            entry.claimant = Some(Thread.currentThread)
+            entry.leases++
+            pinEpoch(intent.epoch)
+            return Http2PoolPlan.Open(entry)
+        }
+        let next = intent.opening()
+        if (let Some(group) <- policy.group && group.metered) {
+            if (let Some(batch) <- roster.prepare(next, options, ticket)) {
+                for (victim in batch.victims) { let _ = claimDisposal(victim) }
+                return Http2PoolPlan.ResourceReclaim(batch)
             }
-            match (entry.phase) {
-                case Http2PoolPhase.Opening => if (same && sameEpoch) { opening = true }
-                case Http2PoolPhase.Serving =>
-                    if (entry.claimant.isSome()) { continue }
-                    if (entry.yielding && !yieldedTo(entry, origin)) { continue }
-                    let available = entry.streamSlots
-                    if (same) {
-                        if (!sameEpoch || !entry.reusable || entry.expired(now, policy) || available.isNone()) {
-                            if (entry.leases == 0 && sameOriginStale.isNone()) { sameOriginStale = Some(entry) }
-                        } else if (fresh) {
-                            if (entry.leases == 0 && sameOriginFresh.isNone()) { sameOriginFresh = Some(entry) }
-                        } else if (available.getOrThrow() > 0) { return Some(Http2PoolChoice.Open(entry)) }
-                    } else if (entry.leases == 0 && crossOriginIdle.isNone()) { crossOriginIdle = Some(entry) }
-                case _ => ()
+        } else {
+            if (let Some(waiter) <- ticket) { waiter.claim(options) }
+            if (let Http2PoolChoice.Reclaim(old) <- choice) {
+                old.replacement = Some(next)
+                let _ = claimDisposal(old)
+                return Http2PoolPlan.Reclaim(old, next)
             }
         }
-        if (opening) { return None<Http2PoolChoice> }
-        if (let Some(entry) <- sameOriginStale) { return Some(Http2PoolChoice.Reclaim(entry)) }
-        if (entries.size < policy.maximumConnections && count < policy.maximumConnectionsPerOrigin) {
-            return Some(Http2PoolChoice.Dial)
-        }
-        if (let Some(entry) <- sameOriginFresh) { return Some(Http2PoolChoice.Reclaim(entry)) }
-        if (count >= policy.maximumConnectionsPerOrigin) { return None<Http2PoolChoice> }
-        if (let Some(entry) <- crossOriginIdle) { return Some(Http2PoolChoice.Reclaim(entry)) }
-        None<Http2PoolChoice>
+        installOpening(next)
+        Http2PoolPlan.Dial(next)
     }
 
-    private func admit(selected: Http2PoolChoice, origin: HttpOrigin, epoch: HttpRequestEpoch, fresh: Bool,
-        now: MonotonicInstant): Http2PoolPlan {
-        match (selected) {
-            case Http2PoolChoice.Dial =>
-                let entry = PooledHttp2(origin, epoch, now, !fresh)
-                entries.add(entry)
-                pinOpening(entry)
-                rosterVersion++
-                Http2PoolPlan.Dial(entry)
-            case Http2PoolChoice.Open(entry) =>
-                entry.claimant = Some(Thread.currentThread)
-                entry.leases++
-                pinEpoch(epoch)
-                Http2PoolPlan.Open(entry)
-            case Http2PoolChoice.Reclaim(entry) =>
-                let replacement = PooledHttp2(origin, epoch, now, !fresh)
-                entry.replacement = Some(replacement)
-                let _ = claimDisposal(entry)
-                Http2PoolPlan.Reclaim(entry, replacement)
+    private func installOpening(entry: PooledHttp2): Unit {
+        let previous = entries.size
+        try { entries.add(entry) }
+        finally {
+            if (previous == entries.size && let Some(charge) <- entry.resourceCharge) { charge.release() }
+        }
+        pinOpening(entry)
+        rosterVersion++
+    }
+
+    private func claimIdleForRequest(origin: HttpOrigin, options: IOOptions,
+        now: MonotonicInstant): ?HttpIdleBatch {
+        requireGenerationStartLocked()
+        let key = HttpResourceKey(origin, resolverEpochs.forOrigin(origin).openingRoute)
+        if (let Some(victims) <- roster.requestVictims(origin, key, now, options)) {
+            let batch = physicalBatch(victims, options)
+            for (entry in victims) { let _ = claimDisposal(entry) }
+            notifyPoolWaitersLocked()
+            return Some(batch)
+        }
+        None<HttpIdleBatch>
+    }
+
+    private func physicalBatch(victims: Array<PooledHttp2>, options: IOOptions): HttpIdleBatch {
+        HttpIdleBatch(Array<() -> Unit>(victims.size, { index =>
+            let entry = victims[index]
+            { =>
+                disposeIdle(entry, true, options)
+                synchronized(gate) {
+                    if (entry.resourceCharge.isSome()) {
+                        throw IllegalStateException("HTTP/2 idle connection did not retire")
+                    }
+                }
+            }
+        }))
+    }
+
+    private func reclaimResources(batch: Http2ResourceReclamation, options: IOOptions): Unit {
+        try {
+            batch.run(physicalBatch(batch.victims, options), clock, options)
+            let next = batch.replacement
+            options.checkActive(clock)
+            synchronized(gate) {
+                requirePoolAdmission(next.epoch, options)
+                roster.chargeReplacement(next, options, batch.ticket)
+                installOpening(next)
+            }
+        } finally {
+            if (!batch.started) { returnUnobserved(Some(Http2PoolPlan.ResourceReclaim(batch))) }
+            else { synchronized(gate) { roster.endReclaim(batch); notifyPoolWaitersLocked() } }
         }
     }
 
@@ -1734,44 +1660,6 @@ public class Http2Client <: DirectResource {
         if (entry.epoch.tls.isSome()) { releaseReadyTls() }
     }
 
-    private func updateYield(now: MonotonicInstant): Unit {
-        // Keep a starving origin's claim even as the selected physical slot
-        // becomes idle. Clear it only when that waiter detaches.
-        if (yielding.isSome()) { return }
-        if (entries.size < policy.maximumConnections) { return }
-        let blocked = admission.firstEligible({ pending =>
-            if (plan(pending.origin, pending.epoch, pending.fresh, now).isSome()) { return false }
-            var same: Int64 = 0
-            for (entry in entries) {
-                if (entry.origin.sameOrigin(pending.origin)) {
-                    same++
-                    match (entry.phase) { case Http2PoolPhase.Opening => return false; case _ => () }
-                } else if (let Some(next) <- entry.replacement && next.origin.sameOrigin(pending.origin)) {
-                    return false
-                }
-            }
-            same < policy.maximumConnectionsPerOrigin
-        })
-        if (let Some(waiter) <- blocked) {
-            for (entry in entries) {
-                match (entry.phase) {
-                    case Http2PoolPhase.Serving =>
-                        if (!entry.origin.sameOrigin(waiter.origin)) {
-                            entry.yielding = true
-                            yielding = Some((waiter, entry))
-                            return
-                        }
-                    case _ => ()
-                }
-            }
-        }
-    }
-
-    private func yieldedTo(entry: PooledHttp2, origin: HttpOrigin): Bool {
-        if (let Some((owner, target)) <- yielding) { refEq(entry, target) && owner.origin.sameOrigin(origin) }
-        else { false }
-    }
-
     private func openFirst(entry: PooledHttp2, request: Http2OutgoingRequest, proxyPlan: ?Http1ProxyRequest,
         options: IOOptions, evidence: ?Http1AttemptEvidence, fence: HttpConfigurationFence): Http2Stream {
         try {
@@ -1781,10 +1669,11 @@ public class Http2Client <: DirectResource {
             // cleanup completes.
             let view = options.withAdditionalCancellation(lifetime.token, { outer => fence.withWake(outer, { active =>
                 active.checkActive(clock)
-                let needsReceipt = entry.origin.isSecure || proxyPlan.isSome() || entry.epoch.tls.isSome()
+                let metered = policy.group.map { group => group.metered } ?? false
+                let needsReceipt = metered || entry.origin.isSecure || proxyPlan.isSome() || entry.epoch.tls.isSome()
                 let intermediate = if (needsReceipt) {
-                    Some(HttpAssemblyRetirement(trackOpeningAbort: entry.epoch.tls.isSome(),
-                        trackTcp: entry.epoch.tls.isSome()))
+                    Some(HttpAssemblyRetirement(trackOpeningAbort: metered || entry.epoch.tls.isSome(),
+                        trackTcp: metered || entry.epoch.tls.isSome()))
                 } else { None<HttpAssemblyRetirement> }
                 synchronized(gate) { entry.intermediate = intermediate }
                 let route = entry.epoch.openingRoute
@@ -1825,12 +1714,21 @@ public class Http2Client <: DirectResource {
         let connection = Http2Connection(Http2ConnectionRole.Client, duplex, limits, connectionLimits,
             poolWake: Some({ => refreshSlots(entry) }),
             features: Http2ConnectionFeatures.Client(healthPolicy, None, Some((outboundLedger, owner))))
+        if (let Some(charge) <- entry.resourceCharge) {
+            connection.resourceKey = Some(charge.key)
+            connection.openingCharge = Some<Http2StreamActivation>(charge)
+        }
+        if (let Some(config) <- policy.requests && let Some(observer) <- config.observer) {
+            let id = observer.nextProtocolId()
+            if (id > 0) { connection.observationId = Some(id) }
+        }
         synchronized(gate) {
             entry.transport = PooledHttpTransport.Http2(connection)
             rosterVersion++
         }
         connection.startPooled(options, fence)
-        connection.awaitReady(options: options)
+        if (let Some(group) <- policy.group) { connection.awaitPooledReady(group, options, caller) }
+        else { connection.awaitReady(options: options) }
         connection.requirePeerConnectCapability(request)
         awaitFirstStream(entry, connection, request, options, caller, fence)
     }
@@ -1839,23 +1737,42 @@ public class Http2Client <: DirectResource {
         options: IOOptions, caller: CancellationToken, fence: HttpConfigurationFence): Http2Stream {
         options.withStopNotifications(clock, wake, { =>
             while (true) {
-                synchronized(gate) {
-                    while (true) {
-                        options.checkActive(clock)
-                        if (closed) { throw IOException(IOErrorKind.Closed, 0) }
-                        let slots = connection.poolStreamSlots().getOrThrow({ => IOException(IOErrorKind.Closed, 0) })
-                        if (slots > 0) { break }
-                        gate.wait()
-                    }
-                }
+                awaitFirstSlot(connection, options, caller)
                 if (let Some(view) <- connection.tryOpenPooledRequest(request, options, caller: caller,
-                    authority: Some(fence))) {
+                    authority: Some(fence), group: policy.group)) {
                     return prepareFirstView(entry, connection, view)
                 }
+                // SETTINGS may have removed the slot. A new wait needs a new ticket.
                 refreshSlots(entry)
             }
             throw IllegalStateException("unreachable first HTTP/2 stream wait")
         })
+    }
+
+    private func awaitFirstSlot(connection: Http2Connection, options: IOOptions, caller: CancellationToken): Unit {
+        var ticket: ?HttpAdmissionTicket = None
+        try {
+            while (true) {
+                let version = synchronized(gate) { admissionVersion }
+                options.checkActive(clock)
+                let observed = synchronized(gate) {
+                    if (version != admissionVersion) { continue }
+                    if (closed) { throw IOException(IOErrorKind.Closed, 0) }
+                    let slots = connection.poolStreamSlots().getOrThrow({ => IOException(IOErrorKind.Closed, 0) })
+                    if (let Some(group) <- policy.group) {
+                        group.check(options, caller: caller)
+                        if (slots > 0) { return }
+                        if (ticket.isNone()) { ticket = Some(group.register(options, caller: caller)) }
+                        group.version()
+                    } else {
+                        if (slots > 0) { return }
+                        gate.wait()
+                        continue
+                    }
+                }
+                if (let Some(group) <- policy.group) { group.waitForChange(observed) }
+            }
+        } finally { if (let Some(active) <- ticket) { active.leave() } }
     }
 
     private func prepareFirstView(entry: PooledHttp2, connection: Http2Connection, view: Http2Stream): Http2Stream {
@@ -1884,7 +1801,8 @@ public class Http2Client <: DirectResource {
             }
             observeReusedHeaders()
             let connection = entry.http2()
-            let offered = connection.tryOpenPooledRequest(request, options, authority: Some(fence))
+            let offered = connection.tryOpenPooledRequest(request, options, authority: Some(fence),
+                group: policy.group)
             if (let Some(created) <- offered) {
                 view = Some(created)
                 settle(entry, created, options)
@@ -1898,7 +1816,7 @@ public class Http2Client <: DirectResource {
                 if (let Some(stream) <- view) {
                     try { stream.abort() } catch (_: Exception) {} catch (_: Error) {}
                 }
-                synchronized(gate) { entry.claimant = None; returnLeaseLocked(entry); gate.notifyAll() }
+                synchronized(gate) { entry.claimant = None; returnLeaseLocked(entry); notifyPoolWaitersLocked() }
                 settleReturnedClaim(entry)
             }
         }
@@ -1921,7 +1839,7 @@ public class Http2Client <: DirectResource {
                     view.published = false
                     removePooledView(view)
                     returnLeaseLocked(entry)
-                    gate.notifyAll()
+                    notifyPoolWaitersLocked()
                     (retiring || !entry.reusable || entry.epoch.sealed) && !closed && entry.leases == 0
                 }
                 if (sweep) { retireIdle(releaseOptions) }
@@ -1940,7 +1858,7 @@ public class Http2Client <: DirectResource {
             entry.phase = Http2PoolPhase.Serving
             entry.idleSince = None
             entry.claimant = None
-            gate.notifyAll()
+            notifyPoolWaitersLocked()
         }
         settleReturnedClaim(entry)
     }
@@ -2109,7 +2027,7 @@ public class Http2Client <: DirectResource {
                 synchronized(gate) {
                     settleDisposalLocked(entry, cleanup.retired, None, false)
                     cleanup.finished = true
-                    gate.notifyAll()
+                    notifyPoolWaitersLocked()
                 }
                 releaseBindingsFor(entry)
             })
@@ -2117,7 +2035,7 @@ public class Http2Client <: DirectResource {
             cleanup
         } finally {
             if (!started) {
-                synchronized(gate) { settleDisposalLocked(entry, false, None, true); gate.notifyAll() }
+                synchronized(gate) { settleDisposalLocked(entry, false, None, true); notifyPoolWaitersLocked() }
             }
         }
     }
@@ -2176,12 +2094,14 @@ public class Http2Client <: DirectResource {
             completed = true
         } finally {
             if (let Some(opening) <- entry.intermediate) { opening.finishOpening() }
-            if (let Some(cleanup) <- owned) {
-                cleanup.retired = retired
-            } else {
-                settleDisposal(entry, retired, if (completed) { replacement } else { None }, attempt.beforeTerminal)
-            }
-            releaseBindingsFor(entry)
+            try {
+                if (let Some(cleanup) <- owned) {
+                    cleanup.retired = retired
+                } else {
+                    settleDisposal(entry, retired, if (completed) { replacement } else { None },
+                        attempt.beforeTerminal, options)
+                }
+            } finally { releaseBindingsFor(entry) }
         }
     }
 
@@ -2236,7 +2156,29 @@ public class Http2Client <: DirectResource {
     }
 
     private func settleDisposal(entry: PooledHttp2, retired: Bool, replacement: ?PooledHttp2,
-        beforeTerminal: Bool): Unit {
+        beforeTerminal: Bool, options: IOOptions): Unit {
+        if (retired && let Some(next) <- replacement && let Some(group) <- policy.group) {
+            var authorized = false
+            try {
+                options.checkActive(clock)
+                synchronized(gate) {
+                    requireGenerationStartLocked()
+                    requireEpochAdmission(next.epoch)
+                    group.check(options)
+                    authorized = true
+                    settleDisposalLocked(entry, true, replacement, beforeTerminal)
+                    notifyPoolWaitersLocked()
+                }
+            } finally {
+                if (!authorized) {
+                    synchronized(gate) {
+                        settleDisposalLocked(entry, true, None, beforeTerminal)
+                        notifyPoolWaitersLocked()
+                    }
+                }
+            }
+            return
+        }
         let handoff = synchronized(gate) {
             if (!retired && beforeTerminal && (generation == Http2Generation.Draining || entry.epoch.sealed) &&
                 !closed && generation != Http2Generation.Revoking) {
@@ -2244,7 +2186,7 @@ public class Http2Client <: DirectResource {
                 true
             } else {
                 settleDisposalLocked(entry, retired, replacement, beforeTerminal)
-                gate.notifyAll()
+                notifyPoolWaitersLocked()
                 false
             }
         }
@@ -2259,6 +2201,10 @@ public class Http2Client <: DirectResource {
             entry.phase = if (beforeTerminal) { Http2PoolPhase.Serving } else { Http2PoolPhase.Quarantined }
             entry.claimant = None
             return
+        }
+        if (let Some(charge) <- entry.resourceCharge) {
+            charge.release()
+            entry.resourceCharge = None
         }
         for (index in 0..entries.size) {
             if (!refEq(entry, entries[index])) { continue }
@@ -2291,77 +2237,16 @@ public class Http2Client <: DirectResource {
             let slots = connection.poolStreamSlots()
             synchronized(gate) {
                 if (generation == entry.refreshGeneration) { entry.streamSlots = slots }
-                gate.notifyAll()
+                notifyPoolWaitersLocked()
             }
         }
     }
 
-    private func wake(): Unit { synchronized(gate) { gate.notifyAll() } }
-}
-
-/* The adaptive-selected HTTP/1 leg stays an ordinary response, not a physical
- * transfer. Its head writer, exchange wake, body reads and return path read the
- * same combined fence the H2 views use. */
-private class HttpAdaptiveH1Checkout <: Http1PoolLease {
-    private let authorize: (IOOptions) -> Unit
-    private let retirement: HttpAdaptiveH1Retirement
-    private let leave: () -> Unit
-    private let drain: () -> Unit
-    private let fence: HttpConfigurationFence
-    private let returned = AtomicBool(false)
-    var unpublished: ?Http1Response = None
-
-    init(connection: HttpClientConnection, authorize: (IOOptions) -> Unit, retirement: HttpAdaptiveH1Retirement,
-        leave: () -> Unit, drain: () -> Unit, fence: HttpConfigurationFence) {
-        super(connection)
-        this.authorize = authorize
-        this.retirement = retirement
-        this.leave = leave
-        this.drain = drain
-        this.fence = fence
+    private func notifyPoolWaitersLocked(): Unit {
+        admissionVersion++
+        gate.notifyAll()
+        if (let Some(group) <- policy.group) { group.signal() }
     }
 
-    public func authorizeDelivery(options: IOOptions): Unit { authorize(options) }
-    public override func revocationFence(): ?HttpConfigurationFence { Some(fence) }
-    public func returnToPool(options: IOOptions): Bool {
-        if (returned.swap(true)) { false } else { retirement.settle(options) }
-    }
-    public override func withResponseRelease<T>(body: () -> T): T { retirement.owner.run(body) }
-    public func leaveCheckout(): Unit { leave() }
-    public func markDraining(): Unit { drain() }
-}
-
-private struct HttpAdaptiveH1Retirement {
-    HttpAdaptiveH1Retirement(let settle: (IOOptions) -> Bool, let owner: Http2EpochRelease) {}
-}
-
-/* A held application response keeps both captured authorities pinned, so a
- * configuration receipt cannot turn retired while that body is still owned. */
-private class Http2EpochRelease {
-    Http2EpochRelease(let gate: Monitor, let epochs: HttpResolverEpochs, let epoch: HttpRequestEpoch,
-        let releaseBindings: () -> Unit) {}
-
-    func run<T>(body: () -> T): T {
-        let thread = Thread.currentThread.id
-        let held: Bool = synchronized(gate) {
-            let alreadyReturned = epoch.tls.map { security => security.sealed && !security.hasPins } ?? false
-            if (alreadyReturned || epoch.dns.retired()) { false } else {
-                epoch.dns.beginPlanning(thread)
-                if (let Some(security) <- epoch.tls) { security.beginPlanning(thread) }
-                true
-            }
-        }
-        if (!held) { return body() }
-        try { body() }
-        finally {
-            synchronized(gate) {
-                epochs.endPlanning(epoch.dns, thread)
-                if (let Some(security) <- epoch.tls) { security.endPlanning(thread) }
-                gate.notifyAll()
-            }
-            // The last application owner just released its pin. A sealed
-            // generation becomes retirable here, never by a receipt observer.
-            if (epoch.tls.isSome()) { releaseBindings() }
-        }
-    }
+    private func wake(): Unit { synchronized(gate) { notifyPoolWaitersLocked() } }
 }

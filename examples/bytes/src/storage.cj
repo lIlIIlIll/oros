@@ -1,6 +1,6 @@
 package oros_bytes_example
 
-import oros.bytes.{ByteBuffer, ByteView, compare, endsWith, indexOf, startsWith}
+import oros.bytes.{ByteBuffer, ByteView, compare, endsWith, indexOf, lastIndexOf, startsWith}
 
 /* Growth must not mutate the array a retained view still reads. */
 private func retainedViewAcrossGrowth(): Unit {
@@ -86,6 +86,16 @@ private func ordering(): Unit {
     require(indexOf(ByteView("aaa"), ByteView("aa"), from: 1) == Some(1), "search start ignored")
     require(indexOf(a, ByteView(""), from: 3) == Some(3), "empty needle should match the end")
     expectRangeError({ => indexOf(a, ByteView("a"), from: 4); () })
+    let part = ByteView("xababax").slice(1, 5)
+    let aba = ByteView("aba")
+    require(lastIndexOf(part, aba, from: part.size) == Some(2), "last overlapping match")
+    require(lastIndexOf(part, aba, from: 2) == Some(2), "inclusive start, not end")
+    require(lastIndexOf(part, aba, from: 1) == Some(0), "earlier match")
+    require(lastIndexOf(part, ByteView("ax"), from: 5).isNone(), "search escaped view")
+    require(lastIndexOf(part, ByteView.empty, from: 5) == Some(5), "empty at end")
+    require(lastIndexOf(ByteView.empty, aba, from: 0).isNone(), "needle longer than view")
+    expectRangeError({ => lastIndexOf(part, aba, from: -1); () })
+    expectRangeError({ => lastIndexOf(part, ByteView.empty, from: Int64.Max); () })
 }
 
 func byteStorageChecks(): Unit {

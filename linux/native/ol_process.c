@@ -70,6 +70,33 @@
 #define OL_PROC_MAX_CHILDREN 32
 
 /*
+ * Native control state for one explicitly managed single stage. It lives in
+ * an ol_proc_plan and every field is protected by the engine mutex.
+ *
+ * Disabled -> Armed -> Bound -> Released is the only forward order. `lost`
+ * permanently withdraws signal authority without preventing release or the
+ * final reap. `term_sent`/`kill_sent` make each signal at most once for this
+ * generation. Only the native owner sends signals, always to the process group
+ * created for this supervised stage.
+ */
+enum ol_proc_tool_state {
+    OL_TOOL_DISABLED = 0,
+    OL_TOOL_ARMED = 1,
+    OL_TOOL_BOUND = 2,
+    OL_TOOL_RELEASED = 3
+};
+
+struct ol_proc_tool_control {
+    int32_t state;
+    int32_t lost;
+    int32_t launch_claimed;
+    int32_t launch_sealed;
+    int32_t term_sent;
+    int32_t kill_sent;
+    pid_t pid;
+};
+
+/*
  * Closed aggregate bounds. They are fixed multiples of the engine's declared
  * `max_children` (mc), never a tuning knob, and cover exactly two generations:
  *
@@ -232,6 +259,7 @@ struct ol_proc_plan {
     int32_t launch_ok;
     int32_t launch_index; /* stages successfully started == PID count */
     int32_t stop_latched;  /* a stop refused a later claim of this plan */
+    struct ol_proc_tool_control tool;
 
     /*
      * Event store: the launch record at slot 0 plus at most two facts per child
@@ -337,6 +365,7 @@ static void ol_proc_emit_locked(struct ol_proc_engine *e, struct ol_proc_plan *p
 static void ol_proc_ready_locked(struct ol_proc_engine *e, struct ol_proc_plan *p);
 static int ol_proc_engine_enter(struct ol_proc_engine *e);
 static void ol_proc_engine_leave(struct ol_proc_engine *e);
+#include "ol_process_tool.h"
 static void ol_proc_break_notify_locked(struct ol_proc_engine *e, int error);
 
 /* wake_pipe[0] also interrupts authentication on shutdown. Producers only
@@ -574,6 +603,7 @@ static void ol_proc_slot_finish(struct ol_proc_slot *s, struct ol_proc_plan *p, 
 
     pthread_mutex_lock(&e->mu);
     if (kind == OL_PROC_WAIT_FAILURE) {
+        ol_proc_tool_lost_locked(&p->tool);
         e->fatal = 1;
         pthread_mutex_lock(&s->mu);
         s->poisoned = 1;
@@ -593,57 +623,7 @@ static void ol_proc_slot_finish(struct ol_proc_slot *s, struct ol_proc_plan *p, 
     pthread_mutex_unlock(&e->mu);
 }
 
-/*
- * Observes and reaps exactly this slot's PID. waitid(WNOWAIT) leaves the child
- * reapable so the exit value is published before the reaping wait; the reap is
- * the second, separate step.
- */
-static void ol_proc_wait_child(struct ol_proc_slot *s, struct ol_proc_plan *p, pid_t pid,
-                               int32_t index)
-{
-    siginfo_t info;
-    int rc;
-
-    memset(&info, 0, sizeof(info));
-    for (;;) {
-        rc = waitid(P_PID, (id_t)pid, &info, WEXITED | WNOWAIT);
-        if (rc == 0 || errno != EINTR) {
-            break;
-        }
-    }
-    if (rc != 0) {
-        /*
-         * ECHILD (or any other refusal) means this PID is no longer ours to
-         * reap. It is an owned failure, never a reaped child: the slot is
-         * poisoned, its credit is not returned and it is never reused.
-         */
-        ol_proc_slot_finish(s, p, pid, index, OL_PROC_WAIT_FAILURE, (int64_t)errno, 0);
-        return;
-    }
-    const int signalled = info.si_code == CLD_KILLED || info.si_code == CLD_DUMPED;
-    if (info.si_pid != pid || (!signalled && info.si_code != CLD_EXITED)) {
-        ol_proc_slot_finish(s, p, pid, index, OL_PROC_WAIT_FAILURE, EPROTO, 0);
-        return;
-    }
-    const int kind = signalled ? OL_PROC_SIGNALLED : OL_PROC_EXITED;
-    /* Exit is sealed as soon as waitid observed it; the reap is separate and
-     * the PID credit stays charged until it actually succeeds. */
-    pthread_mutex_lock(&s->engine->mu);
-    ol_proc_emit_locked(s->engine, p, kind, index, (int64_t)info.si_status);
-    pthread_mutex_unlock(&s->engine->mu);
-
-    for (;;) {
-        int status;
-        if (waitpid(pid, &status, 0) == pid) {
-            ol_proc_slot_finish(s, p, pid, index, OL_PROC_REAPED, 0, 1);
-            return;
-        }
-        if (errno != EINTR) {
-            ol_proc_slot_finish(s, p, pid, index, OL_PROC_WAIT_FAILURE, (int64_t)errno, 1);
-            return;
-        }
-    }
-}
+#include "ol_process_wait.h"
 
 /*
  * One slot's worker loop. The slot is bound only between a successful spawn and
@@ -1403,44 +1383,6 @@ static int ol_proc_stage_actions(posix_spawn_file_actions_t *fa, const struct ol
     return rc;
 }
 
-/*
- * Child signal state: SIGPIPE and SIGCHLD are unblocked and reset to their
- * default dispositions, so a pipeline stage sees normal pipe semantics even if
- * the host blocked them before spawning.
- */
-static int ol_proc_spawn_attr(posix_spawnattr_t *attr)
-{
-    sigset_t mask;
-    sigset_t def;
-    int rc;
-
-    rc = posix_spawnattr_init(attr);
-    if (rc != 0) {
-        return rc;
-    }
-    rc = pthread_sigmask(SIG_SETMASK, NULL, &mask);
-    if (rc != 0) {
-        (void)posix_spawnattr_destroy(attr);
-        return rc;
-    }
-    (void)sigdelset(&mask, SIGPIPE);
-    (void)sigdelset(&mask, SIGCHLD);
-    sigemptyset(&def);
-    (void)sigaddset(&def, SIGPIPE);
-    (void)sigaddset(&def, SIGCHLD);
-    rc = posix_spawnattr_setsigmask(attr, &mask);
-    if (rc == 0) {
-        rc = posix_spawnattr_setsigdefault(attr, &def);
-    }
-    if (rc == 0) {
-        rc = posix_spawnattr_setflags(attr, POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF);
-    }
-    if (rc != 0) {
-        (void)posix_spawnattr_destroy(attr);
-        return rc;
-    }
-    return 0;
-}
 
 /* ------------------------------------------------------------------------- */
 /* Launch                                                                    */
@@ -1492,11 +1434,22 @@ static int ol_proc_claim_stage(struct ol_proc_plan *p, int32_t next, int *child_
         rc = ol_proc_stage_actions(&fa, p, next);
     }
 
+#ifdef OL_TEST_PROBES
+    if (ol_proc_tool_managed(&p->tool)) { ol_proc_tool_probe_event(6); }
+#endif
     /* Claim and stop arbitration share one lock window: a stop that is already
      * latched refuses this stage before any system call, and once claimed the
      * spawn result is accounted for even if a stop arrives meanwhile. */
     pthread_mutex_lock(&e->mu);
-    if (e->fenced || e->retiring || e->fatal || p->stop_latched) {
+    if (ol_proc_tool_managed(&p->tool)) {
+        int claim = ol_proc_tool_claim_locked(&p->tool);
+        if (claim != 0 || p->stages != 1 || next != 0 ||
+            e->fenced || e->retiring || e->fatal || p->stop_latched) {
+            p->stop_latched = 1;
+            ol_proc_tool_cancel_locked(&p->tool);
+            rc = ECANCELED;
+        }
+    } else if (e->fenced || e->retiring || e->fatal || p->stop_latched) {
         /* Latch for this plan: later stages refuse in the same window. */
         p->stop_latched = 1;
         rc = ECANCELED;
@@ -1520,6 +1473,12 @@ static int ol_proc_claim_stage(struct ol_proc_plan *p, int32_t next, int *child_
     }
     /* The PID enters its reserved slot before the next child can exist. */
     ol_proc_slot_bind(p->slots[next], p, next, pid);
+    if (ol_proc_tool_managed(&p->tool)) {
+        pthread_mutex_lock(&e->mu);
+        ol_proc_tool_bind_locked(&p->tool, pid);
+        pthread_cond_broadcast(&e->cv);
+        pthread_mutex_unlock(&e->mu);
+    }
     return 0;
 }
 
@@ -1546,7 +1505,7 @@ static void ol_proc_launch(struct ol_proc_plan *p)
 
     err = -ol_proc_wait_policy_ok();
     if (err == 0) {
-        err = ol_proc_spawn_attr(&attr);
+        err = ol_proc_spawn_attr(&attr, ol_proc_tool_managed(&p->tool));
         attr_ready = err == 0;
     }
     for (int32_t s = 0; s < stages && err == 0; s++) {
@@ -1601,6 +1560,16 @@ static void ol_proc_launch(struct ol_proc_plan *p)
     }
 
     pthread_mutex_lock(&e->mu);
+    if (ol_proc_tool_managed(&p->tool)) {
+        p->tool.launch_claimed = 0;
+        if (err != 0) {
+            p->tool.launch_sealed = 1;
+            if (started == 0) {
+                (void)ol_proc_tool_fail_launch_locked(&p->tool);
+                pthread_cond_broadcast(&e->cv);
+            }
+        }
+    }
     p->launch_index = started;
     p->launch_ok = err == 0 ? 1 : 0;
     p->launch_published = 1;
@@ -1834,6 +1803,11 @@ int32_t ol_proc_take_fd(void *plan, int32_t channel)
     ol_proc_engine_leave(e);
     return fd;
 }
+
+/* ------------------------------------------------------------------------- */
+/* Managed tool control                                                      */
+/* ------------------------------------------------------------------------- */
+
 
 /* ------------------------------------------------------------------------- */
 /* Retirement                                                                */

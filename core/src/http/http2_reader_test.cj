@@ -8,7 +8,7 @@ import oros.bytes.{ByteBuffer, ByteView}
 @When[test]
 import oros.http.h2.{Http2ConnectionCompletion, Http2ConnectionReceiveResult, Http2ConnectionRole,
     Http2ConnectionStateMachine, Http2Flags, Http2Frame, Http2FrameHeader, Http2FrameType,
-    Http2StreamId, Http2StreamTerminationListener, Http2StreamTerminationRegistry, encodeHttp2Settings,
+    Http2Limits, Http2StreamId, Http2StreamTerminationListener, Http2StreamTerminationRegistry, encodeHttp2Settings,
     http2ClientPreface, http2ErrorCodeToWire, http2FrameTypeCode, serializeHttp2Frame}
 @When[test]
 import oros.io.{DirectBytesReader, DirectReader, IOOptions}
@@ -119,6 +119,27 @@ class Http2ConnectionReaderTest {
             @Expect(events.codes.toArray(), if (invalid) { Array<Byte>() } else { [4u8] })
             @Expect(events.terminals, 1)
         }
+    }
+
+    @TestCase
+    func readerNotifiesTheReservedListenerBeyondTheStreamLimit(): Unit {
+        let limits = Http2Limits(maxConcurrentStreams: 1u32)
+        let registry = Http2StreamTerminationRegistry(limits.maxConcurrentStreams, reservedListeners: 1u32)
+        let machine = Http2ConnectionStateMachine(Http2ConnectionRole.Client)
+        let _ = machine.start()
+        let events = ReaderEvents()
+        let reader = Http2ConnectionReader(input([]), machine, events, registry, limits: limits)
+        let stream = ReaderEvents()
+        let reserved = ReaderEvents()
+        let first = registry.register(stream)
+        let second = registry.register(reserved)
+        @Expect(registry.activeCount, 2)
+        let _ = @AssertThrows[IllegalStateException](registry.register(ReaderEvents()))
+        let _ = reader.run(options: IOOptions())
+        first.unregister()
+        second.unregister()
+        @Expect(registry.activeCount == 0 && stream.notifications == 1 && reserved.notifications == 1)
+        @Expect(events.terminals, 1)
     }
 
     @TestCase

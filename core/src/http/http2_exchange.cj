@@ -26,15 +26,11 @@ import oros.http.h2.{
     Http2DataClaim,
     Http2ErrorCode,
     Http2ErrorScope,
-    Http2Flags,
     Http2Frame,
-    Http2FrameHeader,
-    Http2FrameType,
     Http2FlowController,
     Http2GoAway,
     Http2GoAwayRequestDisposition,
     Http2GoAwayRetryEvidence,
-    Http2SendPermit,
     Http2StreamId,
     Http2StreamRegistry,
     Http2StreamState,
@@ -65,6 +61,7 @@ public class Http2Stream <: DirectResource {
     let writer: Http2WriteScheduler
     private let machine: Http2StreamStateMachine
     private let connection: ?Http2Connection
+    prop observationId: ?Int64 { get() { connection.flatMap { parent => parent.observationId } } }
     private var bodyCredit: ?Http2BodyCredit = None
     let limits: Http2ConnectionLimits
     let clockSource: Clock
@@ -128,6 +125,12 @@ public class Http2Stream <: DirectResource {
     // observed denial is latched and outlives the fence itself.
     private var configurationRevoked = false
     private var generationDiscarded = false
+    // D-037: set once by the pool on the view the caller receives. The quota
+    // returns at this view's own terminal, after the body outcome is known.
+    private var requestLease: ?HttpRequestLease = None
+    // The stream owns its optional group permit from local reservation through
+    // the consumer view's terminal close, independently of wire END_STREAM.
+    private var streamResourceCharge: ?HttpResourceCharge = None
 
     @When[test]
     internal func streamRegistryCountForTest(): Int64 { connection.getOrThrow().streamRegistryCountForTest() }
@@ -772,6 +775,14 @@ public class Http2Stream <: DirectResource {
         if (generationIsRevokedLocked()) { throw IOException(IOErrorKind.Closed, 0) }
     }
 
+    // Bound only to the final response before it becomes visible to the caller.
+    func bindRequest(lease: HttpRequestLease): Unit { synchronized(gate) { requestLease = Some(lease) } }
+
+    // Called before publication. Activation follows successful HEADERS submission.
+    func ownResourceCharge(charge: HttpResourceCharge): Unit {
+        synchronized(gate) { streamResourceCharge = Some(charge) }
+    }
+
     /**
      * Security replacement of the owning generation. New reads fail before
      * copying; blocked readers wake; the unread suffix and its detached
@@ -810,9 +821,13 @@ public class Http2Stream <: DirectResource {
         options.checkClock(clockSource)
         let releaseFault = if (let Some(parent) <- connection) { parent.releaseView(this, adopted: adopted) }
             else { synchronized(gate) { checkViewLocked(adopted) }; None<() -> Nothing> }
-        let (released, creditFault) = synchronized(gate) {
+        let (released, creditFault, receipt, consumed, streamCharge) = synchronized(gate) {
+            let complete = requestLease.isSome() && peerEnded && inbound.isEmpty && ending.isNone() &&
+                !generationIsRevokedLocked() && !generationDiscarded
             let credit = captureHttpRetirementFailure(retireLocalViewLocked)
             while (writeActive) { gate.wait() }
+            let charge = streamResourceCharge
+            streamResourceCharge = None<HttpResourceCharge>
             let completed = onViewRetired
             // Latch the denial before dropping the fence: releasing the object
             // must not make a previously revoked head visible again.
@@ -822,10 +837,19 @@ public class Http2Stream <: DirectResource {
             }
             onViewRetired = None
             duringViewRetirement = None
-            (completed, credit)
+            let logical = requestLease
+            requestLease = None
+            (completed, credit, logical, complete, charge)
         }
-        try { if (let Some(onRelease) <- released) { onRelease(options) } }
-        finally {
+        var returned = false
+        try {
+            if (let Some(onRelease) <- released) { onRelease(options) }
+            returned = true
+        } finally {
+            if (let Some(charge) <- streamCharge) { charge.release() }
+            if (let Some(lease) <- receipt) {
+                lease.finish(consumed && returned && creditFault.isNone() && releaseFault.isNone())
+            }
             if (let Some(raise) <- releaseFault) { raise() }
             if (let Some(raise) <- creditFault) { raise() }
         }
@@ -856,131 +880,4 @@ private func pushWriteRetired(ticket: ?Http2WriteTicket): Bool {
     if (let Some(written) <- ticket) {
         match (written.state) { case Http2WriteState.Queued | Http2WriteState.Writing => false; case _ => true }
     } else { true }
-}
-
-class Http2StreamReceiver <: DirectReader {
-    private let owner: Http2Stream
-    private let adopted: Bool
-
-    init(owner: Http2Stream, adopted!: Bool = false) { this.owner = owner; this.adopted = adopted }
-
-    public prop clock: Clock { get() { owner.clock } }
-
-    public func read(destination: Array<Byte>, options!: IOOptions): Int64 {
-        options.checkActive(owner.clock)
-        if (destination.isEmpty()) {
-            return synchronized(owner.gate) {
-                owner.checkViewLocked(adopted)
-                owner.requireGenerationViewLocked()
-                0
-            }
-        }
-        options.withStopNotifications(owner.clock, { => owner.wake() }, { =>
-            synchronized(owner.gate) {
-                owner.checkViewLocked(adopted)
-                owner.requireGenerationViewLocked()
-                if (owner.readActive) { throw IOException(IOErrorKind.Busy, 0) }
-                owner.readActive = true
-                try {
-                    while (owner.inbound.isEmpty && !owner.peerEnded && owner.ending.isNone() && !owner.closed &&
-                        !owner.generationIsRevokedLocked()) {
-                        options.checkActive(owner.clock)
-                        owner.gate.wait()
-                    }
-                    options.checkActive(owner.clock)
-                    owner.requireGenerationViewLocked()
-                    if (owner.closed) { throw IOException(IOErrorKind.Closed, 0) }
-                    if (let Some(reason) <- owner.ending) { throw endingFailure(reason) }
-                    let count = min(owner.inbound.length, destination.size)
-                    if (count > 0) {
-                        owner.consumeCredit(count)
-                        owner.inbound.consume(destination, count)
-                    }
-                    count
-                } finally {
-                    owner.readActive = false
-                }
-            }
-        })
-    }
-
-}
-
-class Http2StreamWriter <: DirectWriter {
-    private let owner: Http2Stream
-    private let adopted: Bool
-
-    init(owner: Http2Stream, adopted!: Bool = false) { this.owner = owner; this.adopted = adopted }
-
-
-    public prop clock: Clock { get() { owner.clock } }
-
-    public func write(source: ByteView, options!: IOOptions): Int64 {
-        options.checkActive(owner.clock)
-        synchronized(owner.gate) {
-            owner.checkViewLocked(adopted)
-            owner.requireGenerationViewLocked()
-            if (source.size == 0) { return 0 }
-            if (owner.closed) {
-                throw IOException(IOErrorKind.Closed, "HTTP/2 stream is closed")
-            }
-            if (owner.localEnded || owner.localEndTicket.isSome()) {
-                throw owner.outboundClosureLocked()
-            }
-            if (owner.ending.isSome()) {
-                throw endingFailure(owner.ending.getOrThrow())
-            }
-            if (owner.writeActive) {
-                throw IOException(IOErrorKind.Busy, "HTTP/2 stream already has an active writer")
-            }
-            owner.writeActive = true
-        }
-        try {
-            let remaining = owner.awaitFinalHead(options)
-            if (let Some(bytes) <- remaining && source.size > bytes) {
-                throw IllegalArgumentException("HTTP/2 DATA would exceed the declared response length")
-            }
-            let chunk = owner.writer.dataPayloadLimit(source.size)
-            while (true) {
-                let allowed = match (reserveHttp2Send(owner.flow, owner.id, chunk, options, owner.clock)) {
-                    case Some(permit) => permit
-                    case None =>
-                        synchronized(owner.gate) {
-                            owner.requireGenerationViewLocked()
-                            if (let Some(reason) <- owner.ending) { throw endingFailure(reason) }
-                            if (owner.localEnded) { throw owner.outboundClosureLocked() }
-                        }
-                        throw IOException(IOErrorKind.Closed, "HTTP/2 DATA admission has ended")
-                }
-                try {
-                    if (let Some(count) <- submit(source, allowed, options)) {
-                        if (let Some(bytes) <- remaining) { owner.accountSent(count, bytes) }
-                        return count
-                    }
-                } catch (failure: IOException) {
-                    if (let Some(bytes) <- remaining) { owner.accountSent(failure.transferred, bytes) }
-                    throw failure
-                }
-            }
-            throw IllegalStateException("unreachable HTTP/2 DATA completion")
-        } finally {
-            synchronized(owner.gate) { owner.writeActive = false; owner.gate.notifyAll() }
-        }
-    }
-
-    private func submit(source: ByteView, allowed: Http2SendPermit, options: IOOptions): ?Int64 {
-        var handedOff = false
-        let ticket = try {
-            let validate = { => options.checkActive(owner.clock) }
-            synchronized(owner.gate) {
-                owner.requireGenerationViewLocked()
-                if (owner.closed) { throw IOException(IOErrorKind.Closed, 0) }
-                if (owner.localEnded) { throw owner.outboundClosureLocked() }
-                if (let Some(reason) <- owner.ending) { throw endingFailure(reason) }
-                handedOff = true
-                owner.writer.enqueueDataChecked(source, allowed, validate, owner: owner.outboundOwner)
-            }
-        } finally { if (!handedOff) { let _ = allowed.cancel() } }
-        ticket.awaitData(allowed.amount, options)
-    }
 }

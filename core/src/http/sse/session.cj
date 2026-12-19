@@ -4,7 +4,7 @@
 package oros.http.sse
 
 import oros.http.{Http1ClientRequest, Http1ExchangeRetirementFailure, Http1RequestAttempt, Http1Response, HttpClient,
-    HttpHeaders, HttpMethod, HttpOrigin}
+    HttpBufferBudget, HttpHeaders, HttpMethod, HttpOrigin}
 import oros.io.{DirectReader, DirectResource, IOErrorKind, IOException, IOOptions}
 import oros.time.Clock
 
@@ -17,6 +17,20 @@ public struct SseSessionPolicy {
     public let minimumRetryDelay: Duration
     public let maximumRetryDelay: Duration
     public let jitterPermille: Int64
+    let buffers: ?HttpBufferBudget
+
+    /** Borrow a content budget across the entire session, including reconnects.
+     * The first pull reserves the codec bound plus the read chunk, not a request slot. */
+    public init(buffers: HttpBufferBudget, base!: SseSessionPolicy = SseSessionPolicy()) {
+        this.buffers = Some(buffers)
+        maximumDuration = base.maximumDuration
+        bodyReadIdle = base.bodyReadIdle
+        maximumReconnects = base.maximumReconnects
+        initialRetryDelay = base.initialRetryDelay
+        minimumRetryDelay = base.minimumRetryDelay
+        maximumRetryDelay = base.maximumRetryDelay
+        jitterPermille = base.jitterPermille
+    }
 
     public init(maximumDuration!: Duration = 5 * Duration.minute, bodyReadIdle!: ?Duration = None,
         maximumReconnects!: Int64 = 0, initialRetryDelay!: Duration = Duration.second,
@@ -41,6 +55,7 @@ public struct SseSessionPolicy {
         this.minimumRetryDelay = minimumRetryDelay
         this.maximumRetryDelay = maximumRetryDelay
         this.jitterPermille = jitterPermille
+        buffers = None
     }
 }
 
@@ -68,7 +83,7 @@ public class SseSession {
         let outgoing = Http1ClientRequest(request.method, request.timeouts, continueWait: request.continueWait,
             headers: headers.build(), body: request.body)
         withHttpResponse(client.clock, { child => client.request(url, outgoing, options: child) }, lifetime,
-            policy.bodyReadIdle, limits, readBufferBytes)
+            policy, limits, readBufferBytes)
     }
 
     /** Starts a lazy, bodyless HTTP/1 GET. Owns Accept and Last-Event-ID.
@@ -102,14 +117,15 @@ public class SseSession {
         }
         let body = SseHttpBody(client.clock, open, lifetime, policy.bodyReadIdle, singleUse: false)
         let driver = SseReconnect(body, policy)
-        SseSession(SseEventReader(body, limits, "", readBufferBytes, false, Some(driver)), lifetime)
+        SseSession(SseEventReader(body, limits, "", readBufferBytes, SseSourceMode.Resumable(driver),
+            policy.buffers), lifetime)
     }
 
     internal static func withHttpResponse(clock: Clock, open: (IOOptions) -> Http1Response, lifetime: IOOptions,
-        bodyReadIdle: ?Duration, limits: SseLimits, readBufferBytes: Int64): SseSession {
+        policy: SseSessionPolicy, limits: SseLimits, readBufferBytes: Int64): SseSession {
         let body = SseHttpBody(clock, { _, options, _ => Http1RequestAttempt.Response(open(options)) },
-            lifetime, bodyReadIdle, singleUse: true)
-        SseSession(SseEventReader(body, limits: limits, readBufferBytes: readBufferBytes, leaveOpen: false), lifetime)
+            lifetime, policy.bodyReadIdle, singleUse: true)
+        SseSession(SseEventReader(body, limits, "", readBufferBytes, SseSourceMode.Owned, policy.buffers), lifetime)
     }
 
     public prop lastEventId: String { get() { reader.lastEventId } }

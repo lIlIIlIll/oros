@@ -1,0 +1,31 @@
+ok   result-gate engine starts
+ok   result gate armed
+ok   host copied
+ok   port copied
+ok   request submitted
+[resolver-fixture] ordered requested=any candidates=3
+ok   worker returned from getaddrinfo
+ok   result window keeps the request live and running
+ok   the real lookup was made exactly once
+ok   cancellation latched after the call
+ok   post-call stop leaves the request running until post
+ok   result gate released
+[resolver-fixture] candidates list freed
+ok   result-gate completion belongs to its request
+ok   latched stop overrides the real result
+ok   overridden result publishes no address
+ok   overridden result publishes no duplicates
+ok   stopped lookup preserves raw status 0 without publishing a lookup failure class
+ok   result-gate completion stops running on post
+ok   record acknowledged
+ok   record freed
+ok   result-gate ack clears the snapshot
+ok   case: snapshot is empty before retirement
+ok   case: stop leaves the empty snapshot intact
+ok   case: exit confirmation exists
+ok   case: joined stage reached
+ok   case: snapshot stays empty after workers joined
+ok   case: exit acknowledged after every record retired
+ok   case: snapshot stays empty at destroyable stage
+ok   case: engine destroyed
+RESOLVER LATE CANDIDATES PASS

@@ -34,7 +34,7 @@ cc -std=c17 -O2 -g -Wall -Wextra -Werror -pthread -fdebug-prefix-map="$root"=. -
 # The system resolver is its own archive member: a consumer that never names
 # `oros_linux.net.resolver` does not pull this backend into the final ELF.
 cc -std=c17 -O2 -g -Wall -Wextra -Werror -pthread -fdebug-prefix-map="$root"=. -fdebug-prefix-map="$PWD"=. \
-    -c "$root/native/ol_resolver.c" -o "$out/ol_resolver.o"
+    -r -nostdlib "$root/native/ol_resolver.c" "$root/native/ol_resolver_request.c" -o "$out/ol_resolver.o"
 # Drain nm even on a match: grep -q can otherwise mask a match with SIGPIPE
 # under pipefail. Inspect both definitions and dependencies before archiving.
 #

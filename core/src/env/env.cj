@@ -1,14 +1,25 @@
 package oros.env
 
 import std.collection.{ArrayList, HashMap}
-import std.env.{getVariable, getVariables}
+import std.env.{getHomeDirectory, getVariable, getVariables}
 
-// Read only the requested setting when an empty value means absence.
-protected func nonEmptyVariable(name: String): ?String {
+/// Reads one live process setting. Missing and empty values both return None.
+/// No snapshot or caching; std.env errors (including a NUL in the name) propagate.
+public func nonEmptyVariable(name: String): ?String {
     match (getVariable(name)) {
         case Some(value) where !value.isEmpty() => Some(value)
         case _ => None
     }
+}
+
+/// Expands only a leading `~` or `~/` with the live process home directory.
+/// Other text is returned unchanged without querying the environment.
+public func expandUserHome(text: String): String {
+    if (text == "~") { return getHomeDirectory().toString() }
+    if (text.size >= 2 && text[0] == 0x7E && text[1] == 0x2F) {
+        return getHomeDirectory().toString() + text[1..]
+    }
+    text
 }
 
 /*

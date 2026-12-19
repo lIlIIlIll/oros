@@ -24,9 +24,17 @@
 package oros.http.sse
 
 import oros.concurrent.CancellationSource
+import oros.http.{HttpBufferBudget, HttpBufferLease}
 import oros.io.{DirectReader, DirectResource, IOErrorKind, IOException, IOOptions}
 import oros.time.Clock
 import std.sync.Monitor
+
+enum SseSourceMode {
+    | Borrowed
+    | Owned
+    | OpenStream
+    | Resumable(SseReconnect)
+}
 
 /*
  * One SSE body as an event source. It never waits on its own: `nextEvent` reads
@@ -51,6 +59,10 @@ public class SseEventReader {
     private var releaseError: ?Error = None
 
     private let readBufferBytes: Int64
+    private let buffers: ?HttpBufferBudget
+    private let reserveForOpenStream: Bool
+    private var reservation: ?HttpBufferLease = None
+    let reservationBytes: UInt64
     private var buffer = Array<Byte>()
     private var offset: Int64 = 0
     private var count: Int64 = 0
@@ -71,11 +83,14 @@ public class SseEventReader {
      */
     public init(source: DirectReader, limits!: SseLimits = SseLimits(), lastEventId!: String = "",
         readBufferBytes!: Int64 = 16 * 1024, leaveOpen!: Bool = true) {
-        this(source, limits, lastEventId, readBufferBytes, leaveOpen, None)
+        this(source, limits, lastEventId, readBufferBytes,
+            if (leaveOpen) { SseSourceMode.Borrowed } else { SseSourceMode.Owned }, None)
     }
 
     internal init(source: DirectReader, limits: SseLimits, lastEventId: String,
-        readBufferBytes: Int64, leaveOpen: Bool, reconnect: ?SseReconnect) {
+        readBufferBytes: Int64, mode: SseSourceMode, buffers: ?HttpBufferBudget) {
+        let leaveOpen = match (mode) { case Borrowed | OpenStream => true; case _ => false }
+        let reserveForOpenStream = match (mode) { case OpenStream => true; case _ => false }
         if (readBufferBytes < 1 || readBufferBytes > 1024 * 1024) {
             throw IllegalArgumentException("SSE read buffer must be between 1 byte and 1 MiB")
         }
@@ -87,7 +102,10 @@ public class SseEventReader {
         this.leaveOpen = leaveOpen
         this.decoder = SseDecoder(limits: limits, lastEventId: lastEventId)
         this.readBufferBytes = readBufferBytes
-        this.reconnect = reconnect
+        this.reserveForOpenStream = reserveForOpenStream
+        this.reconnect = match (mode) { case Resumable(driver) => Some(driver); case _ => None<SseReconnect> }
+        this.buffers = buffers
+        reservationBytes = limits.maximumRetainedBytes + UInt64(readBufferBytes)
     }
 
     public prop clock: Clock { get() { clockValue } }
@@ -203,7 +221,16 @@ public class SseEventReader {
                 resumeAfter(driver, Some(failure.error), options)
                 continue
             }
-            if (buffer.isEmpty()) { buffer = Array<Byte>(readBufferBytes, repeat: 0u8) }
+            if (buffer.isEmpty()) {
+                if (let Some(budget) <- buffers) {
+                    reservation = Some(if (reserveForOpenStream) {
+                        budget.reserveForOpenStream(reservationBytes, clockValue, options: options)
+                    } else {
+                        budget.reserve(reservationBytes, clockValue, options: options)
+                    })
+                }
+                buffer = Array<Byte>(readBufferBytes, repeat: 0u8)
+            }
             let result = readNext(options)
             let filled = result.count
             if (filled < 0 || filled > buffer.size) { throw IllegalStateException("Reader returned an invalid byte count") }
@@ -329,6 +356,10 @@ public class SseEventReader {
         offset = 0
         count = 0
         pendingFailure = None
+        if (let Some(lease) <- reservation) {
+            reservation = None
+            lease.close()
+        }
     }
 
     private func closedState(): IOException {

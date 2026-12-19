@@ -7,9 +7,8 @@
  *   file      descriptor, shared logical cursor, closed-once state
  *   request   native buffer, single authoritative arbitration block, gate probes
  *
- * No exported entry blocks on I/O, joins a thread, or calls into managed code.
- * All OS I/O happens on worker threads; only requests that passed their claim
- * (commit point) reach a system call.
+ * Data I/O runs on workers after claim. Directory provisioning and D-044
+ * metadata transactions are synchronous; neither calls into managed code.
  */
 
 #define _GNU_SOURCE
@@ -165,6 +164,7 @@ struct ol_directory_file {
     struct ol_file file;
     struct ol_request *deferred_close;
     int leases;
+    char path[];
 };
 
 struct ol_file_exit {
@@ -556,24 +556,6 @@ void *ol_file_prepare_rooted(void)
     return ol_file_new(-1, 0, OL_FILE_SNAPSHOT, sizeof(struct ol_snapshot_file));
 }
 
-void *ol_directory_open_status(const char *path, int32_t *error)
-{
-    if (path == NULL) {
-        if (error != NULL) { *error = EINVAL; }
-        errno = EINVAL;
-        return NULL;
-    }
-    int fd;
-    do {
-        fd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
-    } while (fd < 0 && errno == EINTR);
-    struct ol_file *f = fd < 0 ? NULL : ol_file_new(fd, 0, OL_FILE_DIRECTORY, sizeof(struct ol_directory_file));
-    int cause = f == NULL ? errno : 0;
-    if (f == NULL && fd >= 0) { close(fd); }
-    if (error != NULL) { *error = cause; }
-    if (cause != 0) { errno = cause; }
-    return f;
-}
 
 void *ol_file_open_status(const char *path, int64_t initial_position, int32_t *error)
 {
@@ -627,53 +609,7 @@ void ol_file_dispose(void *file)
     ol_file_unref(f);
 }
 
-int ol_directory_lease(void *directory, int *borrowed)
-{
-    struct ol_file *f = directory;
-    if (f == NULL || f->mode != OL_FILE_DIRECTORY) { return EINVAL; }
-    struct ol_directory_file *root = directory;
-    pthread_mutex_lock(&f->mu);
-    int result = 0;
-    if (f->closing || f->closed) {
-        result = OL_STOP_CLOSED;
-    } else if (f->refs == INT_MAX) {
-        result = EAGAIN;
-    } else {
-        f->refs++;
-        root->leases++;
-        if (borrowed != NULL) { *borrowed = f->fd; }
-    }
-    pthread_mutex_unlock(&f->mu);
-    return result;
-}
-
-/* The caller already holds an actual lease, so close cannot write fd. */
-int ol_directory_leased_fd(const void *directory)
-{
-    return ((const struct ol_file *)directory)->fd;
-}
-
-void ol_directory_unlease(void *directory)
-{
-    struct ol_directory_file *root = directory;
-    pthread_mutex_lock(&root->file.mu);
-    root->leases--;
-    struct ol_request *close_node = NULL;
-    if (root->leases == 0) {
-        close_node = root->deferred_close;
-        root->deferred_close = NULL;
-    }
-    pthread_mutex_unlock(&root->file.mu);
-    if (close_node != NULL) {
-        struct ol_engine *e = close_node->engine;
-        pthread_mutex_lock(&e->mu);
-        e->deferred_closes--;
-        ol_link_control_locked(e, close_node);
-        if (e->stopping) { pthread_cond_broadcast(&e->cv_work); }
-        pthread_mutex_unlock(&e->mu);
-    }
-    ol_file_unref(&root->file);
-}
+#include "ol_directory_lifetime.h"
 
 int ol_request_rooted_attach(void *request, void *directory)
 {
@@ -1152,6 +1088,7 @@ static void ol_count_syscall(struct ol_engine *e)
     pthread_mutex_unlock(&e->mu);
 }
 
+#include "ol_file_publish.h"
 #include "ol_file_worker.h"
 
 static int64_t ol_io_once(struct ol_engine *e, struct ol_request *r, int fd, int64_t off, int is_write, int *err)

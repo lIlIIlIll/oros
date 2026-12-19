@@ -250,8 +250,64 @@ static int write_after_reader_close(void) {
     return 127; /* The expected signal never returns to user code. */
 }
 
+/* Fill both outputs before accepting input: a sequential pump would deadlock. */
+static int tool_duplex(void) {
+    char bytes[4096];
+    memset(bytes, 'D', sizeof(bytes));
+    for (int i = 0; i < 64; ++i) {
+        if (write_all(1, bytes, sizeof(bytes)) || write_all(2, bytes, sizeof(bytes))) return 101;
+    }
+    size_t total = 0;
+    ssize_t n;
+    while ((n = read_some(0, bytes, sizeof(bytes))) > 0) total += (size_t)n;
+    return n == 0 && total == 262144 ? 0 : 102;
+}
+
+static int tool_descendant(const char *control, int escape) {
+    int ready[2];
+    if (pipe2(ready, O_CLOEXEC)) return 103;
+    pid_t child = fork();
+    if (child < 0) return 104;
+    if (child == 0) {
+        close(ready[0]);
+        if (escape && setsid() < 0) _exit(105);
+        /* Also bound the escaped fixture if the qualification owner crashes. */
+        alarm(10);
+        int fd = open(control, O_WRONLY | O_TRUNC | O_CLOEXEC);
+        pid_t pid = getpid();
+        if (fd < 0 || write_all(fd, (const char *)&pid, sizeof(pid)) || close(fd)) _exit(106);
+        if (write_all(ready[1], "R", 1)) _exit(107);
+        close(ready[1]);
+        for (;;) pause();
+    }
+    close(ready[1]);
+    char mark;
+    return read_some(ready[0], &mark, 1) == 1 && mark == 'R' ? 0 : 108;
+}
+
 int main(int argc, char **argv) {
     if (argc < 2) return 80;
+    if (strcmp(argv[1], "tool-duplex") == 0) return tool_duplex();
+    if (strcmp(argv[1], "tool-park") == 0) { for (;;) pause(); }
+    if (strcmp(argv[1], "tool-callback") == 0) {
+        if (write_all(1, "abcdef", 6) || !wait_for_reader_close()) return 111;
+        /* Do not drain input: only withdrawing the blocked writer can give HUP. */
+        struct pollfd input = { .fd = STDIN_FILENO };
+        int ready;
+        do { ready = poll(&input, 1, -1); } while (ready < 0 && errno == EINTR);
+        return ready == 1 && (input.revents & POLLHUP) ? 0 : 112;
+    }
+    if (strcmp(argv[1], "tool-exact") == 0) return write_all(1, "abcde", 5) || write_all(2, "xyz", 3);
+    if (strcmp(argv[1], "tool-error") == 0) return write_all(2, "123456789", 9);
+    if (strcmp(argv[1], "tool-limit") == 0) {
+        if (signal(SIGTERM, SIG_IGN) == SIG_ERR || write_all(1, "abcdef", 6)) return 109;
+        for (;;) pause();
+    }
+    if (strcmp(argv[1], "tool-args") == 0) {
+        return argc == 4 && !*argv[2] && !strcmp(argv[3], ";$HOME *") ? 127 : 110;
+    }
+    if (argc == 3 && !strcmp(argv[1], "tool-held")) return tool_descendant(argv[2], 0);
+    if (argc == 3 && !strcmp(argv[1], "tool-escape")) return tool_descendant(argv[2], 1);
     if (strcmp(argv[1], "write-after-close") == 0) return write_after_reader_close();
     if (strcmp(argv[1], "wait-for-local-close") == 0) {
         char byte;

@@ -174,6 +174,21 @@ public func indexOf(haystack: ByteView, needle: ByteView, from!: Int64 = 0): Opt
     None
 }
 
+/// Last match whose starting byte is at most `from` (inclusive, 0..=haystack.size).
+/// An empty needle matches at `from`. Invalid offsets throw IndexOutOfBoundsException.
+/// Borrows both views for the call; no copies, O(n*m) worst-case time.
+public func lastIndexOf(haystack: ByteView, needle: ByteView, from!: Int64): Option<Int64> {
+    if (from < 0 || from > haystack.size) { throw IndexOutOfBoundsException("Search start out of bounds") }
+    if (needle.size == 0) { return Some(from) }
+    let last = haystack.size - needle.size
+    var start = if (from < last) { from } else { last }
+    while (start >= 0) {
+        if (startsWith(haystack.slice(start, needle.size), needle)) { return Some(start) }
+        start--
+    }
+    None
+}
+
 public func startsWith(value: ByteView, prefix: ByteView): Bool {
     if (prefix.size > value.size) { return false }
     for (i in 0..prefix.size) {

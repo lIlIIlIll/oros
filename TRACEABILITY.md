@@ -1,5 +1,45 @@
 # Oros 需求追踪矩阵
 
+## 终端消费扩展（D-043 至 D-045）
+
+下列各子项独立判定。独立消费与测试编号不代表签收；源码绑定和发布状态见 [PROGRESS](PROGRESS.md)。
+
+|义务族|独立判据（按后缀区分）|场景／测试|
+|---|---|---|
+|TC-01|a 视图边界；b 早判非法；c Alt 等宽后恢复|S001–002 / T001|
+|TC-02|a 跨块无别名；b 单字节替换；c 结束重启；d 长度失败不提交|S001–002 / T001|
+|TC-03|a 负限不读；b 只探一字节；c 原异常；d 非法计数拒绝|S003 / T002|
+|TC-04|a 整写；b 精确失败；c 显式刷新；d 无可写字符串别名|S004 / T002|
+|TC-05|a 绝对边界；b STS 词法；c 极值和溢出；d 前缀不变|S005 / T003|
+|TC-06|a 缺省与空；b 快照；c 仅展开主目录前缀|S006 / T003|
+|TC-07|a SDK 等价；b 敏感搜索；c 筛选顺序|S007 / T004|
+|TC-08|a 名字和域；b 普通文件；c 限额；d 增长与截断；e 释放|S008 / T005|
+|TC-09|a 独占；b 精确写；c 复查；d 原子提交；e 身份清理；f 迟停|S009 / T005|
+|TC-09g|暂存获取失败保留主错与有序次错；原 fd 恢复身份只用于清理；不删替换物；同根复用|S009 / T005|
+|TC-09h|复查异常保持身份，撤销失败时保留原原因链和 I/O 进度；Error 不被覆盖；只撤销一次|S009 / T005|
+|TC-10|a 显式搜索；b 提交与回滚；c 真实退出；d 逐路观察；e 合计仲裁|S010–011 / T006|
+|TC-11|a 停止胜序；b 封存禁发；c 唯一回收；d 排空；e 槽位复用|S012 / T006|
+|TC-12|a 保存冲突；b 剪贴板分类；c 默认链接隔离；d 终端恢复；e 构造回滚|S013–014 / T007|
+|TC-10f|提交后认领前取消或到期，零启动|S012 / T006|
+|TC-11f|主动清组后即使 EOF 也不是 Finished|S012 / T006|
+|TC-12f|父目录被替换时拒绝发布，保留 dirty|S013 / T007|
+
+### 实现、断言和复核入口
+
+|义务|实现与断言|执行范围|
+|---|---|---|
+|TC-01、02|`text/utf8_scan`、`encoding/utf8_decoder` 同名包内测试；`examples/text`、`examples/encoding_stream`；下游 `AuditInputTest`、`Utf8StreamDecoderTest` 和 `Audit20261003PtyUtf8Test`|逐切点、空块、缓存别名、错误重扫及重启。02d 以 `checkedOutputSize` 验证算术，未构造超过 4 GiB 的真实字符串。|
+|TC-03、04|`io/tools`、`io/standard_stream` → `standard_stream_test`、`examples/sync`；下游 `capabilities_render_test`、`media_boundary_test`、`MarkdownStudioSyntaxConfigBoundaryTest`|探测后后缀、负计数、真实短写前缀与保留数组、配置与媒体上限。|
+|TC-05、06|`text/parse/parse`、`env/env` → `integer_literal_test`、`expand_user_home_test`、`examples/tools qualify-environment`；下游 `GifAsciiOptionParsingTest`|STS 字面量差分、区间、实时点查与快照。独立进程检查 NO_COLOR；调试器观察帧预算缺省、空、17、删除分别为 32、0、17、32。|
+|TC-07|`text/search` → `search_test`、`examples/text`；下游 `InteractionBoundaryTest` 与 `WorkbenchModelTest`|整串小写差分、动作、标签和数字 ID。|
+|TC-08、09|`rooted_file.cj`、`file_publish.cj`、`ol_file_publish.h` → `consumer/src/file_publish.cj`、`examples/linux_file`|`fs-publish.log` / `FS-PUBLISH`：打开后增长和缩短、写入 2 字节后失败、刷新与关闭失败、替换暂存项、冲突与重入。`ol_probe_renameat` 在实际改名成功后、返回前扣留，取消不改写成功。|
+|TC-09g|`ol_file_stage_begin_v2`、`ol_remove_stage`、`stageFailure` → `consumer/native/file_publish_probe.c`、`consumer/src/file_publish_early.cj`|`FS-PUBLISH` 分模式核对 14 次失败后重试、2 次替换物保留、7 条错误链。真实关闭后注错；不以历史无 early 事件的结果代证。|
+|TC-09h|`abortPublication` → `callbackFailures`、`publishChecks`、`ol_test_stage_aborts`|`FS-PUBLISH`：两种模式各抛普通异常、I/O 异常、Error，实际替换暂存文件。6 次撤销、4 个 `ESTALE` 次错、原异常和替换物保留；撤销成功不改旧链。|
+|TC-10、11|`process/tool`、`process/capture`、`linux/src/tool_*`、`ol_process_tool.h`、`ol_process_wait.h` → `capture_test`、`examples/process_policy`、`examples/process`、`consumer/src/tool_run.cj`|`process-tool-run.log` / `PROC-TOOL`：发布取消但延迟通知、认领前撤销、权限、无解释器、退出 127、三路背压和封存回收。原生信号与回收按同一通道核序。|
+|TC-12|下游 `examples/markdown_studio/src/file_studio_test.cj`、`linux/integration_test.cj`、`build_linux.sh`|默认和选配真实 PTY、保存与冲突、缺失文件父目录替换、驻留写入者和链接隔离。构造失败回滚按所有权逆序检视，未注入所有分配故障。|
+
+独立检视及复审：标准流用真实写入前缀、负返回量和不会自捕的拒绝断言；暂存文件保持 inode 引用并保留清理错误；进程在预留后重采停止，按真实启动失败身份重试，并在控制关闭完成后合并释放错误；下游在首次检查缺失文档前绑定父目录。相应定向复审无遗留阻塞项，不代替发布证据。
+
 [十四篇提案](docs/oros/design.md#4-官方边界与交付闭包)给出规范；[实施计划](IMPLEMENTATION_PLAN.md)分配责任，[验收标准](ACCEPTANCE.md)定义判定。此页是全库能力族的索引；工作包开工时把适用要求拆成原子义务，未拆项不能判通过。历史 E 组及原始日志索引见 [PROGRESS.md](PROGRESS.md)，仅适用于对应的冻结输入。整改候选的验证及裁决见[独立交付审查](docs/oros/delivery-audit.md)。
 
 ## 依赖与实施顺序

@@ -21,7 +21,8 @@ private class ResolverStagingClock <: Clock {
     let base = ManualClock()
     let registered = Latch()
     let proceed = Latch()
-    public func now(): MonotonicInstant { base.now() }
+    var onSample: () -> Unit = { => () }
+    public func now(): MonotonicInstant { onSample(); base.now() }
     public func scheduleWake(at: MonotonicInstant, onDue: () -> Unit): WakeToken {
         let alarm = base.scheduleWake(at, onDue)
         registered.open()
@@ -33,6 +34,7 @@ private class ResolverStagingClock <: Clock {
 private func expiredDuringStaging(): Unit {
     let clock = ResolverStagingClock()
     let engine = LinuxSystemResolver(requestCapacity: 1, workerCount: 1, clock: clock)
+    clock.onSample = { => require(engine.resourceSnapshot().isLive, "staging clock lost its live resolver") }
     let alarm = clock.base.holdNextAlarm()
     let before = unsafe { ol_resolver_test_lookup_calls() }
     try {
@@ -43,6 +45,13 @@ private func expiredDuringStaging(): Unit {
             })
         }
         clock.registered.wait()
+        let staged = engine.resourceSnapshot()
+        require(staged.activeQueries == 1 && staged.runningWork == 0 && staged.queuedQueries == 0,
+            "an unsubmitted reservation was counted as running")
+        spawnScoped {
+            expectIO(IOErrorKind.Busy, 0, { => engine.resolve("localhost", 80, options: IOOptions()); () })
+        }.await()
+        require(engine.resourceSnapshot().rejectedQueries == 1, "missing resolver capacity refusal")
         let delivery = spawn { clock.base.advance() }
         alarm.claimed.wait() // Time advanced; the callback has not reached the resolver.
         clock.proceed.open()
@@ -51,6 +60,8 @@ private func expiredDuringStaging(): Unit {
         alarm.resume.open()
         delivery.get()
         original.await()
+        let retired = engine.resourceSnapshot()
+        require(retired.activeQueries == 0 && retired.rejectedQueries == 1, "staged cancellation leaked admission")
         let next = spawnScoped { engine.resolve("127.0.0.1", 86, options: IOOptions()) }.await()
         require(next.size == 1 && next[0] == IPSocketAddress("127.0.0.1", 86) &&
             unsafe { ol_resolver_test_lookup_calls() } == before + 1, "staged expiry lost the sole slot")

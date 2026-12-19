@@ -1,0 +1,3 @@
+[net] final-hint peer-EOF=0 shutdown=Faulted(0) errno=32 observers=2 same=true original=Closed(0) sentinel=5859 rebind=ok
+[net] final-hint-report peer-EOF=0 shutdown=Error observers=2 same=true destroy=1 rebind=3
+PASS net-final-hint

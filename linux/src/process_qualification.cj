@@ -12,6 +12,7 @@ func noteProcessReap(): Unit {}
 func noteProcessBeforeCommit(_: Bool): Unit {}
 func noteProcessAfterCommit(_: Bool): Unit {}
 func noteProcessStagesSnapshotted(): Unit {}
+func noteToolBeforeSubmit(): Unit {}
 func noteProcessCaptureTaskExited(): Unit {}
 func noteProcessBeforeCaptureExit(): Unit {}
 func noteProcessBeforeReferenceReturn(): Unit {}

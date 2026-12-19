@@ -4,7 +4,7 @@ import oros.concurrent.{CancellationSource, ScopeTask, TaskScope, spawnScoped, s
 import oros.http.{Http1ChunkException, Http1FramingException, Http1ParseException, Http2ServerConfiguration,
     HttpServerAdmission, HttpServerGeneration, HttpServerGenerationState}
 import oros.io.{DirectStream, IOErrorKind, IOException, IOOptions}
-import oros.net.TcpListener
+import oros.net.{NetworkObserver, TcpListener}
 import oros.time.Clock
 import oros.tls.{TlsProvider, TlsServerContext}
 import std.collection.{ArrayList, HashSet}
@@ -51,7 +51,8 @@ class ServerCredentialEpoch {
 public class HttpServer {
     private static let RetainedGenerationLimit: Int64 = 64
     private let listener: TcpListener
-    let handlers: HttpServerHandlers
+    private let handlers: HttpServerHandlers
+    let observer: ?NetworkObserver
     let http2Configuration: Http2ServerConfiguration
     private let connectionLimit: Int64
     private let admission: HttpServerAdmission
@@ -75,9 +76,13 @@ public class HttpServer {
     private var stopClaimed = false
     private var acceptEpoch: UInt64 = 0
 
+    /** An optional borrowed observer receives handler start and return, not wire completion.
+     * Its sink may read resourceSnapshot but must not block serving or join the current handler. */
     public init(listener: TcpListener, handlers: HttpServerHandlers,
         tls!: ?(TlsProvider, TlsServerContext) = None, maximumConnections!: Int64 = 128,
-        http2Configuration!: Http2ServerConfiguration = Http2ServerConfiguration()) {
+        http2Configuration!: Http2ServerConfiguration = Http2ServerConfiguration(),
+        observer!: ?NetworkObserver = None) {
+        this.observer = observer
         if (maximumConnections <= 0 || maximumConnections > 4096) {
             throw IllegalArgumentException("HTTP server connection limit must be in 1..4096")
         }
@@ -174,7 +179,7 @@ public class HttpServer {
     private func registerAcceptedWire(raw: DirectStream): (HttpServerWire, Bool) {
         synchronized(gate) {
             accepted = Some(raw)
-            let wire = HttpServerWire(raw, active)
+            let wire = HttpServerWire(raw, active, handlers)
             wires.add(wire)
             active.connections++
             accepted = None

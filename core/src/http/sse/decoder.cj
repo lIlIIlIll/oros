@@ -195,7 +195,6 @@ public class SseDecoder {
         if (closed) { return }
         closed = true
         releaseBuffersLocked()
-        pendingId = ""
         cursor = ""
         retry = None<UInt64>
     }
@@ -224,6 +223,7 @@ public class SseDecoder {
         blockBytes = 0
         bomSize = 0
         eventName = ""
+        pendingId = ""
     }
 
     private func accept(byte: Byte): ?SseEvent {

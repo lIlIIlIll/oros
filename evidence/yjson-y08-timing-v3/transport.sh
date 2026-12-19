@@ -58,6 +58,13 @@ require_manifest() {
         [[ -n $path && $path != /* ]] || fail "unsafe executable manifest path"
         case /$path/ in */../*) fail "unsafe executable manifest path" ;; esac
         case $path in ./*) path=${path#./} ;; esac
+        # Reject every non-canonical spelling of a member: relative segments,
+        # repeated or leading/trailing slashes, or anything outside the
+        # allowed character set. Without this one file could appear twice
+        # under two names and slip past the duplicate check.
+        [[ $path =~ ^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$ ]] ||
+            fail "non-canonical executable manifest path: $path"
+        case /$path/ in */./*|*/../*) fail "non-canonical executable manifest path: $path" ;; esac
         [[ -z ${seen[$path]+x} ]] || fail "duplicate executable manifest entry: $path"
         seen[$path]=1
         case $path in

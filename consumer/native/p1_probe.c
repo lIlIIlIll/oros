@@ -3,11 +3,13 @@
 #include <errno.h>
 #include <pthread.h>
 #include <stdatomic.h>
+#include <stdio.h>
+#include <time.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
-/* Linked only by validate.sh, which redirects these three provider calls. */
-enum { INTERRUPT_READ = 1, INTERRUPT_WRITE = 2, FAIL_CLOSE = 3, ZERO_WRITE = 4 };
+/* Linked only by validate.sh, which redirects the provider calls. */
+enum { INTERRUPT_READ = 1, INTERRUPT_WRITE = 2, FAIL_CLOSE = 3, ZERO_WRITE = 4, HOLD_COMMIT = 5 };
 
 static atomic_int next_fault;
 static atomic_int entered;
@@ -55,6 +57,34 @@ int ol_p1_close_attempts(void)
 int ol_p1_eio(void)
 {
     return EIO;
+}
+
+/* Observe the actual commit before allowing the wrapper to return. */
+int ol_probe_renameat(int from, const char *source, int to, const char *target)
+{
+    int rc = renameat(from, source, to, target);
+    int fault = HOLD_COMMIT;
+    if (rc == 0 && atomic_compare_exchange_strong(&next_fault, &fault, 0)) {
+        pthread_mutex_lock(&gate);
+        atomic_store(&entered, 1);
+        pthread_cond_broadcast(&resumed);
+        while (!released) { pthread_cond_wait(&resumed, &gate); }
+        pthread_mutex_unlock(&gate);
+    }
+    return rc;
+}
+
+int ol_p1_await_commit(void)
+{
+    struct timespec deadline;
+    if (clock_gettime(CLOCK_REALTIME, &deadline)) { return 0; }
+    deadline.tv_sec += 4;
+    pthread_mutex_lock(&gate);
+    int rc = 0;
+    while (!atomic_load(&entered) && !rc) { rc = pthread_cond_timedwait(&resumed, &gate, &deadline); }
+    int observed = atomic_load(&entered);
+    pthread_mutex_unlock(&gate);
+    return observed;
 }
 
 static int interrupt_once(int fault)

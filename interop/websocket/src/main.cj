@@ -559,6 +559,7 @@ func serveFilesOverHttp(rootPath: String): Unit {
                     require(readPublished(root, "report.bin") == uploadBytes,
                         "a refused publish replaced the existing file")
 
+                    verifyFileReplay(engine, root, payload)
                     verifyMultipartRejections(engine, listener, root, rootPath)
                     verifyDownloadAfterRootClosed(engine, listener, root, payload)
 

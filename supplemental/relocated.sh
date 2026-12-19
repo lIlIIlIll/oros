@@ -49,7 +49,7 @@ if not sep or after.strip() != 'oros = { path = "../../core" }':
 Path(sys.argv[2]).write_text(before + '[target.x86_64-unknown-linux-gnu.bin-dependencies]\n  path-option = ["../../install/combined/oros"]\n')
 PY
     fi
-    (cd "$project"; cjpm build --target-dir "$work/target/$name") > "$name-build.log" 2>&1
+    (cd "$project"; timeout -k 10s 600s cjpm build -j1 --target-dir "$work/target/$name") > "$name-build.log" 2>&1
     exe="$work/target/$name/release/bin/main"
     readelf -d "$exe" > "$name.dynamic"; grep -Fq 'Shared library: [liboros.so]' "$name.dynamic"
     libs="$root/combined/oros${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"

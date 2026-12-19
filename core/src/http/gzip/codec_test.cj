@@ -495,8 +495,16 @@ class GzipCodecTest {
         let failing = GzipDecoder(failedSource, leaveOpen: false)
         let error = @AssertThrows[GzipException](gzipDrain(failing))
         @Expect(error.code, GzipErrorCode.ChecksumMismatch)
+        @Expect(failing.decodedBytes, 10)
+        @Expect(failing.isClosed && failedSource.isClosed() && !failing.integrityVerified)
         @Expect(failedSource.closes, 1)
-        @Expect(!failing.integrityVerified)
+        let sentinel = [77u8]
+        let repeated = @AssertThrows[GzipException](failing.read(sentinel))
+        @Expect(repeated.code, GzipErrorCode.ChecksumMismatch)
+        @Expect(repeated.transferred == 0 && sentinel[0] == 77u8)
+        let cleanup = @AssertThrows[IllegalStateException](failing.close())
+        @Expect(refEq(cleanup, @AssertThrows[IllegalStateException](failing.close())))
+        @Expect(failedSource.closes, 1)
     }
 
     @TestCase

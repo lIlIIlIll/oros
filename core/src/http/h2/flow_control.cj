@@ -148,7 +148,8 @@ public class Http2FlowController {
     private var detachedBytes: Int64 = 0
     private var reservedConnectionBytes: Int64 = 0
     private var sendInitialStreamWindow: Int64 = Http2DefaultWindow
-    private var receiveInitialStreamWindow: Int64 = Http2DefaultWindow
+    private var receiveInitialStreamWindow: Int64
+    private var streamUpdateThreshold: Int64
     private var peerMaxFrameSize: Int64 = 16384
     private var sendStallCount: Int64 = 0
     private var nextPermitId: Int64 = 1
@@ -179,6 +180,12 @@ public class Http2FlowController {
         }
         this.limits = limits
         maximumStreamCount = Int64(maximumStreams)
+        // The peer may have sent under the RFC default before seeing our
+        // initial SETTINGS. Accept that prefix until ACK, but return consumed
+        // credit at the advertised cadence even if consumption precedes ACK.
+        let advertised = Int64(limits.initialWindowSize)
+        receiveInitialStreamWindow = max(Http2DefaultWindow, advertised)
+        streamUpdateThreshold = max(1, advertised / 2)
     }
 
     public func openStream(streamId: Http2StreamId): Unit {
@@ -447,6 +454,7 @@ public class Http2FlowController {
             requireFlowOpenLocked()
             let nextInitial = Int64(value)
             let delta = nextInitial - receiveInitialStreamWindow
+            if (delta == 0) { return }
             for (stream in streams) {
                 let next = stream.receiveWindow + delta
                 if (next > Http2MaxWindow || next < -Http2MaxWindow) {
@@ -455,6 +463,7 @@ public class Http2FlowController {
             }
             for (stream in streams) { stream.receiveWindow += delta }
             receiveInitialStreamWindow = nextInitial
+            streamUpdateThreshold = max(1, nextInitial / 2)
         }
     }
 
@@ -469,7 +478,9 @@ public class Http2FlowController {
             if (flowControlledBytes > receiveConnectionWindow) {
                 throw flowConnectionError("HTTP/2 DATA exceeded the connection receive window")
             }
-            if (flowControlledBytes > stream.receiveWindow) {
+            // A shrink can leave a negative window. Empty END_STREAM costs
+            // nothing, unlike an empty body with a nonzero padding envelope.
+            if (flowControlledBytes > 0 && flowControlledBytes > stream.receiveWindow) {
                 throw flowStreamError(streamId, "HTTP/2 DATA exceeded the stream receive window")
             }
             receiveConnectionWindow -= flowControlledBytes
@@ -535,8 +546,7 @@ public class Http2FlowController {
             pendingConnectionReceiveCredit += bytes
             stream.pendingReceiveCredit += bytes
             let updates = ArrayList<Http2Frame>()
-            let streamThreshold = max(1, receiveInitialStreamWindow / 2)
-            if (force || stream.pendingReceiveCredit >= streamThreshold) {
+            if (force || stream.pendingReceiveCredit >= streamUpdateThreshold) {
                 let credit = stream.pendingReceiveCredit
                 if (stream.receiveWindow > Http2MaxWindow - credit) {
                     throw IllegalStateException("HTTP/2 stream receive credit accounting overflow")

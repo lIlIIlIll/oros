@@ -3,8 +3,9 @@ package oros_consumer
 import oros.bytes.ByteView
 import oros.concurrent.{CancellationSource, spawnScoped}
 import oros.io.{IOErrorKind, IOException, IOOptions}
-import oros.net.{DatagramSocket, NetworkErrorCode, NetworkIOException, TcpListenOptions, TcpListener, TcpSocketOptions,
-    UdpBindOptions, UdpSocketOptionName, UdpSocketSetting}
+import oros.net.{DatagramSocket, NetworkErrorCode, NetworkIOException, TcpConnection, TcpListenOptions, TcpListener,
+    TcpListenerOptionName, TcpSocketOptions, TcpStreamOptionName, TcpStreamSetting, UdpBindOptions,
+    UdpSocketOptionName, UdpSocketSetting}
 import oros_linux.LinuxStreamEngine
 import oros_linux.net.{LinuxNetworkEngine, LinuxUdpSocket, armStagedShutdownForQualification,
     awaitStagedShutdownForQualification, releaseStagedShutdownForQualification}
@@ -36,12 +37,167 @@ func linuxNetworkLoopback(): Unit {
             netLoopback(net, listener, first, second)
             spawnScoped { =>
                 verifyTcpDualStack(net)
+                verifyAcceptedSocketOptions(net, loop)
+                verifyListenerQueryHoldsTheAccept(loop)
+                verifyUdpFailureRecovery(net, loop)
                 verifyUdpPeerControl(net, loop)
                 verifyUdpPeerControl(net, IPSocketAddress("::1", 0))
             }.await()
         } finally { net.shutdown() }
     } finally { streams.shutdown() }
     reentrantUdpPeerClockCanClose()
+}
+
+/*
+ * The listener's accepted profile and the client's own profile are different
+ * on purpose: `noDelay` and `keepAlive` are inverted. Both are read back from
+ * the kernel on the two connected sockets, so a provider that silently used
+ * one profile for both, or applied the accepted profile after publication,
+ * fails here.
+ */
+private func verifyAcceptedSocketOptions(net: LinuxNetworkEngine, loop: IPSocketAddress): Unit {
+    let options = IOOptions().withTimeout(5 * Duration.second, net.clock)
+    let listener = net.listen(loop, TcpListenOptions(
+        accepted: Some(TcpSocketOptions(noDelay: false, keepAlive: true))))
+    try {
+        require(listener.getOption(TcpListenerOptionName.ReuseAddress) == 1, "listener lost address reuse")
+        let outgoing = net.connect(listener.localAddress, TcpSocketOptions(), options: options)
+        try {
+            let incoming = listener.accept(options: options)
+            try {
+                let client = outgoing.socketOptions.getOrThrow()
+                let accepted = incoming.socketOptions.getOrThrow()
+                require(client.get(TcpStreamOptionName.NoDelay, options: options) == 1 &&
+                    accepted.get(TcpStreamOptionName.NoDelay, options: options) == 0 &&
+                    client.get(TcpStreamOptionName.KeepAlive, options: options) == 0 &&
+                    accepted.get(TcpStreamOptionName.KeepAlive, options: options) == 1,
+                    "accepted-socket options did not override the client defaults")
+                accepted.configure([TcpStreamSetting.NoDelay(true), TcpStreamSetting.KeepAlive(false)], options: options)
+                require(accepted.get(TcpStreamOptionName.NoDelay, options: options) == 1 &&
+                    accepted.get(TcpStreamOptionName.KeepAlive, options: options) == 0,
+                    "accepted socket did not take its live settings")
+                verifyAcceptedByte(outgoing, incoming, 17u8, options)
+                require(incoming.views.direct.writer.getOrThrow().write(ByteView("o"), options: options) == 1,
+                    "the accepted stream lost its write after option application")
+                let byte = Array<Byte>(1, repeat: 0)
+                require(outgoing.views.direct.reader.getOrThrow().read(byte, options: options) == 1 &&
+                    byte[0] == b'o', "the accepted stream lost its byte after option application")
+            } finally { incoming.views.direct.close(options: options) }
+        } finally { outgoing.views.direct.close(options: options) }
+    } finally { listener.close() }
+    println("[net] tcp options accepted noDelay=0/1 keepAlive=1/0 payload=o")
+}
+
+private func verifyAcceptedByte(client: TcpConnection, peer: TcpConnection, value: Byte, options: IOOptions): Unit {
+    require(client.views.direct.writer.getOrThrow().write(ByteView([value]), options: options) == 1,
+        "client did not send the witness byte")
+    let received = [0u8]
+    require(peer.views.direct.reader.getOrThrow().read(received, options: options) == 1 && received[0] == value,
+        "accepted socket lost the witness byte")
+}
+
+/*
+ * A listener option query is exclusive with one live accept on that listener.
+ *
+ * Liveness is not a delay: `AcceptParkClock` parks the accept inside its own
+ * deadline registration, which the engine performs after the request was
+ * pinned, prepared and charged. A query issued while that clock is parked
+ * therefore competes with an admitted accept and must be refused with the
+ * structured `Busy`. Dialing then delivers that accept, and the same listener
+ * answers queries again.
+ */
+private class AcceptParkClock <: Clock {
+    private let system = SystemClock()
+    private let gate = Monitor()
+    private var entered = false
+    private var released = false
+
+    public func now(): MonotonicInstant { system.now() }
+
+    public func scheduleWake(at: MonotonicInstant, onDue: () -> Unit): WakeToken {
+        synchronized(gate) {
+            entered = true
+            gate.notifyAll()
+            while (!released) { gate.wait() }
+        }
+        system.scheduleWake(at, onDue)
+    }
+
+    func awaitParked(): Unit { synchronized(gate) { while (!entered) { gate.wait() } } }
+
+    func release(): Unit { synchronized(gate) { released = true; gate.notifyAll() } }
+}
+
+private func verifyListenerQueryHoldsTheAccept(loop: IPSocketAddress): Unit {
+    let clock = AcceptParkClock()
+    let streams = LinuxStreamEngine(clock: clock)
+    try {
+        let net = LinuxNetworkEngine(streams: streams)
+        try {
+            spawnScoped { =>
+                let options = IOOptions(deadline: Some(clock.now() + 5 * Duration.second))
+                let listener = net.listen(loop)
+                try {
+                    require(listener.getOption(TcpListenerOptionName.ReuseAddress) == 1 &&
+                        listener.getOption(TcpListenerOptionName.ReusePort) == 0,
+                        "listener did not report its own bound policy")
+                    let accepting = spawnScoped { listener.accept(options: options) }
+                    clock.awaitParked()
+                    try {
+                        expectIO(IOErrorKind.Busy, 0,
+                            { => listener.getOption(TcpListenerOptionName.ReceiveBuffer); () })
+                        expectIO(IOErrorKind.Busy, 0,
+                            { => listener.getOption(TcpListenerOptionName.ReuseAddress); () })
+                    } finally { clock.release() }
+                    let outgoing = net.connect(listener.localAddress, options: options)
+                    try {
+                        let incoming = accepting.await()
+                        try {
+                            require(incoming.remoteAddress == outgoing.localAddress,
+                                "the parked accept delivered another peer")
+                            verifyAcceptedByte(outgoing, incoming, 11u8, options)
+                        } finally { incoming.views.direct.close(options: options) }
+                    } finally { outgoing.views.direct.close(options: options) }
+                    require(listener.getOption(TcpListenerOptionName.SendBuffer) > 0 &&
+                        listener.getOption(TcpListenerOptionName.ReuseAddress) == 1,
+                        "listener option query did not recover after the accept retired")
+                } finally { listener.close() }
+            }.await()
+        } finally { net.shutdown() }
+    } finally { streams.shutdown() }
+    println("[net] tcp listener-query live-accept=Busy(0) recovered=1")
+}
+
+private func verifyUdpFailureRecovery(net: LinuxNetworkEngine, loop: IPSocketAddress): Unit {
+    let options = IOOptions().withTimeout(5 * Duration.second, net.clock)
+    let sender = net.bindUdp(loop, options: options)
+    try {
+        let peer = net.bindUdp(loop, options: options)
+        try {
+            verifyUdpFailureKeepsTheSocket(sender, peer, options)
+            verifyDatagramOwnership(sender, peer, options)
+        }
+        finally { peer.close() }
+    } finally { sender.close() }
+    println("[net] udp refusals invalid-buffer=refused oversize=MessageTooLarge(0) max=65507 after=after")
+}
+
+// Wirestack m8_002_udp_test.cj (d496a242, Apache-2.0): keep two received
+// datagrams live across another receive, including a nonzero send offset.
+private func verifyDatagramOwnership(sender: LinuxUdpSocket, peer: LinuxUdpSocket, options: IOOptions): Unit {
+    let framed = ByteView([0xffu8, 1u8, 2u8, 0xffu8])
+    require(sender.sendTo(peer.localAddress, framed.slice(1, 2), options: options) == 2, "UDP slice length")
+    require(sender.sendTo(peer.localAddress, ByteView([3u8, 4u8, 5u8]), options: options) == 3, "UDP length")
+    let first = peer.receive(8, options: options)
+    let second = peer.receive(3, options: options)
+    require(first.datagram.source == sender.localAddress && second.datagram.source == sender.localAddress &&
+        !first.datagram.truncated && !second.datagram.truncated, "UDP source or exact-capacity truncation")
+    require(first.payload.toArray() == [1u8, 2u8] && second.payload.toArray() == [3u8, 4u8, 5u8],
+        "UDP slice crossed a datagram boundary")
+    require(sender.sendTo(peer.localAddress, ByteView([9u8, 8u8]), options: options) == 2, "UDP successor length")
+    let third = peer.receive(8, options: options)
+    require(third.payload.toArray() == [9u8, 8u8] && first.payload.toArray() == [1u8, 2u8] &&
+        second.payload.toArray() == [3u8, 4u8, 5u8], "UDP receive overwrote a retained payload")
 }
 
 private func verifyTcpDualStack(net: LinuxNetworkEngine): Unit {
@@ -55,6 +211,7 @@ private func verifyTcpDualStack(net: LinuxNetworkEngine): Unit {
 
     let dual = net.listen(wildcard, TcpListenOptions(ipv6Only: Some(false)))
     try {
+        require(dual.getOption(TcpListenerOptionName.Ipv6Only) == 0, "dual-stack listener reported IPv6-only")
         let options = IOOptions().withTimeout(5 * Duration.second, net.clock)
         verifyTcpDualPeer(net, dual, IPSocketAddress("127.0.0.1", dual.localAddress.port), 71u8, options)
         verifyTcpDualPeer(net, dual, IPSocketAddress("::1", dual.localAddress.port), 72u8, options)
@@ -191,6 +348,8 @@ private func verifyUdpPeerChanges(local: LinuxUdpSocket, first: LinuxUdpSocket, 
     udpPayload(local, other.localAddress, "accepted", options)
     local.disconnect(options: options)
     require(local.remoteAddress.isNone() && local.localAddress == bound, "disconnect changed the binding")
+    local.disconnect(options: options)
+    require(local.remoteAddress.isNone() && local.localAddress == bound, "repeated disconnect changed the binding")
     let refused = try { let _ = local.send(ByteView("no peer"), options: options); false }
         catch (failure: NetworkIOException) {
             match (failure.code) { case NetworkErrorCode.NotConnected => failure.transferred == 0; case _ => false }
@@ -203,7 +362,7 @@ private func verifyUdpPeerChanges(local: LinuxUdpSocket, first: LinuxUdpSocket, 
     let _ = other.sendTo(bound, ByteView("z"), options: options)
     udpPayload(local, other.localAddress, "z", options)
     require(prefix.payload[0] == 120u8, "receiving another datagram changed a retained payload")
-    let _ = local.sendTo(first.localAddress, ByteView("c"), options: options)
+    require(local.sendTo(first.localAddress, ByteView("c"), options: options) == 1, "sendTo after disconnect")
     udpPayload(first, bound, "c", options)
     let wildcard = IPSocketAddress(if (bound.isIPv6()) { "::" } else { "0.0.0.0" }, first.localAddress.port)
     local.connect(wildcard, options: options)
@@ -230,6 +389,87 @@ private func checkUdpPeerWhileReadStaged(socket: LinuxUdpSocket): Unit {
     require(storage[0] == 0xffu8, "staged receive or contending control changed the destination")
 }
 
+/*
+ * A refused input keeps the bound socket usable. Neither refusal below reaches
+ * the kernel as a partial send: the static batch is rejected by Oros and the
+ * oversized datagram is refused before any syscall. Afterwards the same socket
+ * still transmits a real datagram to a real peer, including the largest IPv4
+ * UDP payload, which proves both the recovery and the exact size bound.
+ */
+private func verifyUdpFailureKeepsTheSocket(socket: LinuxUdpSocket, peer: LinuxUdpSocket, options: IOOptions): Unit {
+    let refusedBatch = try {
+        socket.configure([UdpSocketSetting.ReceiveBuffer(0)], options: options)
+        false
+    } catch (_: IllegalArgumentException) { true }
+    require(refusedBatch, "an invalid UDP buffer size reached the kernel")
+    let oversize = ByteView(Array<Byte>(65508, repeat: 0x41))
+    let refusedSend = try {
+        let _ = socket.sendTo(peer.localAddress, oversize, options: options)
+        false
+    } catch (failure: NetworkIOException) {
+        match (failure.code) {
+            case NetworkErrorCode.MessageTooLarge => failure.transferred == 0 && failure.nativeStatus == 0
+            case _ => false
+        }
+    }
+    require(refusedSend, "an oversized IPv4 datagram was not refused before the kernel")
+    let maximum = ByteView(Array<Byte>(65507, { index => UInt8(index % 251) }))
+    require(socket.sendTo(peer.localAddress, maximum, options: options) == 65507,
+        "the largest IPv4 UDP payload was not transmitted whole")
+    let whole = peer.receive(65507, options: options)
+    require(whole.datagram.source == socket.localAddress && whole.datagram.datagramBytes == 65507 &&
+        !whole.datagram.truncated && whole.payload.size == maximum.size,
+        "the maximum datagram did not arrive whole from the refused socket")
+    require(socket.sendTo(peer.localAddress, ByteView("after"), options: options) == 5,
+        "a refused input left the UDP socket unusable")
+    let tail = peer.receive(8, options: options)
+    require(String.fromUtf8(tail.payload.toArray()) == "after", "the socket did not send after its refusals")
+    for (index in 0..maximum.size) {
+        require(whole.payload[index] == maximum[index], "a later receive changed the retained UDP payload")
+    }
+}
+
+/*
+ * The closed UDP setting set is validated as a whole before any syscall, and a
+ * setting that belongs to the other address family is refused as unsupported
+ * rather than silently ignored. Every refusal is checked for "current value
+ * unchanged" so a partially applied batch would fail here.
+ */
+private func verifyUdpOptionDomainRules(socket: LinuxUdpSocket, ipv6: Bool, options: IOOptions): Unit {
+    let before = socket.getOption(UdpSocketOptionName.ReceiveBuffer, options: options)
+    for (rejectedSize in [-1i64, 0i64, Int64(Int32.Max) + 1]) {
+        let refused = try {
+            socket.configure([UdpSocketSetting.ReceiveBuffer(rejectedSize)], options: options)
+            false
+        } catch (_: IllegalArgumentException) { true }
+        require(refused, "UDP receive buffer ${rejectedSize} reached the kernel")
+        require(socket.getOption(UdpSocketOptionName.ReceiveBuffer, options: options) == before,
+            "a refused UDP buffer size changed the socket")
+    }
+    let duplicate = try {
+        socket.configure([UdpSocketSetting.ReceiveBuffer(4096), UdpSocketSetting.ReceiveBuffer(8192)],
+            options: options)
+        false
+    } catch (_: IllegalArgumentException) { true }
+    require(duplicate && socket.getOption(UdpSocketOptionName.ReceiveBuffer, options: options) == before,
+        "a duplicated UDP setting mutated the socket")
+    let crossFamily = try {
+        let wrongFamily: Array<UdpSocketSetting> = if (ipv6) {
+            [UdpSocketSetting.Broadcast(true)]
+        } else { [UdpSocketSetting.MulticastHopLimit(1u8)] }
+        socket.configure(wrongFamily, options: options)
+        false
+    } catch (failure: NetworkIOException) {
+        /* The refusal is decided before any syscall, so it carries no errno. */
+        match (failure.code) {
+            case NetworkErrorCode.Unsupported => failure.transferred == 0 && failure.nativeStatus == 0
+            case _ => false
+        }
+    }
+    require(crossFamily && socket.getOption(UdpSocketOptionName.ReceiveBuffer, options: options) == before,
+        "a setting from the other family was accepted or changed the socket")
+}
+
 private func verifyUdpKernelSettings(socket: LinuxUdpSocket, ipv6: Bool, options: IOOptions): Unit {
     let initialLoopback = socket.getOption(UdpSocketOptionName.MulticastLoopback, options: options)
     let failed = try {
@@ -247,6 +487,7 @@ private func verifyUdpKernelSettings(socket: LinuxUdpSocket, ipv6: Bool, options
         socket.getOption(UdpSocketOptionName.MulticastLoopback, options: options) == 1 - initialLoopback &&
         socket.getOption(UdpSocketOptionName.ReceiveBuffer, options: options) >= 8192,
         "runtime UDP settings did not reach the kernel")
+    verifyUdpOptionDomainRules(socket, ipv6, options)
     if (!ipv6) {
         socket.configure([UdpSocketSetting.Broadcast(true)], options: options)
         require(socket.getOption(UdpSocketOptionName.Broadcast, options: options) == 1, "UDP broadcast did not turn on")

@@ -3,10 +3,12 @@ package oros_https_loopback_example
 import oros.http.{Http1ClientRequest, Http1PoolPolicy, Http1Release,
     HttpCleartextAssembly, HttpClient, HttpHeaders, HttpMethod, HttpOrigin, HttpProxyAuthorizationProvider,
     HttpProxyConfig, HttpProxyConnectException, HttpProxyEndpoint, HttpRoute, WebSocketUrl}
-import oros.http.{Http2Client, Http2PoolPolicy, Http2Stream}
+import oros.http.{Http2Client, Http2ManagedDataLimits, Http2OutboundLimits, Http2PoolPolicy, Http2Stream,
+    Http2StreamEnding, Http2WriteQueueFullException, NoProxyPolicy}
+import oros.bytes.ByteView
 import oros.http.secure.Http2TlsConnector
 import oros.http.secure.HttpsAssembly
-import oros.io.IOOptions
+import oros.io.{IOException, IOOptions, readExactDirect}
 import oros.net.Resolver
 import oros.time.Clock
 import oros.tls.{TlsClientContext, TlsErrorCode, TlsException, TlsProvider}
@@ -166,6 +168,79 @@ func runH2TlsPool(provider: TlsProvider, context: TlsClientContext, base: String
         } finally { net.shutdown() }
     } finally { streams.shutdown() }
     println("PASS h2 TLS pool AWS-LC")
+}
+
+// Both origins select the same listener, one directly by IP and one through CONNECT.
+func runRouteBudget(provider: TlsProvider, context: TlsClientContext, first: String, second: String,
+    proxyAddress: String): Unit {
+    let streams = LinuxStreamEngine()
+    try {
+        let net = LinuxNetworkEngine(streams: streams)
+        try {
+            let endpoint = HttpOrigin.parse(proxyAddress)
+            let proxy = HttpProxyConfig(HttpProxyEndpoint.address(IPSocketAddress(endpoint.endpointHost,
+                UInt16(endpoint.port)).address, UInt16(endpoint.port)), noProxy: NoProxyPolicy([endpoint.endpointHost]))
+            let route = HttpRoute(HttpCleartextAssembly(net), proxy: Some(proxy),
+                secureHttp2: Some(Http2TlsConnector(provider, context, net)))
+            let caps = Http2ManagedDataLimits(receiveBytes: 7u64, bytesPerRoute: 14u64, bytesPerOrigin: 20u64)
+            let policy = Http2PoolPolicy(maximumConnections: 2, maximumConnectionsPerOrigin: 1,
+                outboundLimits: Http2OutboundLimits(managedData: Some(caps)))
+            let pool = Http2Client(route, policy: policy)
+            let options = IOOptions().withTimeout(12 * Duration.second, net.clock)
+            try {
+                contendOnRoutes(pool, first, second, options)
+                requireProxyFixture(pool.observationSnapshot().streamLeases == 0, "leaked route lease")
+                pool.retire(options: options)
+            } finally { pool.close(options: options) }
+        } finally { net.shutdown() }
+    } finally { streams.shutdown() }
+    println("PASS h2 route budget")
+}
+
+private func contendOnRoutes(pool: Http2Client, first: String, second: String, options: IOOptions): Unit {
+    let held = pool.openRequest(first + "/held", "GET", endStreamOnHeaders: true, options: options)
+    try {
+        let prefix = [0u8]
+        requireProxyFixture(held.awaitResponse(options: options).status == 200 &&
+            held.reader().read(prefix, options: options) == 1 && prefix[0] == b'a' &&
+            held.isPeerEnded && held.bufferedBytes == 2, "missing retained padded frame")
+        let stalled = pool.openRequest(first + "/resume", "PUT", options: options)
+        try {
+            // All five receive bytes remain charged. Even a one-byte DATA needs ten bytes.
+            try {
+                let _ = stalled.output().write(ByteView("x"), options: options)
+                throw IllegalStateException("outbound DATA overran the route")
+            } catch (_: Http2WriteQueueFullException) { () }
+            let other = pool.openRequest(second + "/denied", "PUT", options: options)
+            try { verifyRouteRefusal(other, options) } finally { other.close(options: options) }
+            let tail = [0u8, 0u8]
+            readExactDirect(held.reader(), tail, options: options)
+            requireProxyFixture(tail == [b'b', b'c'] && held.reader().read(prefix, options: options) == 0,
+                "retained prefix changed")
+            writeRouteByte(stalled, options)
+            requireH2Reply(stalled, b'r', options)
+        } finally { stalled.close(options: options) }
+    } finally { held.close(options: options) }
+    let recovered = pool.openRequest(second + "/recovered", "GET", endStreamOnHeaders: true, options: options)
+    requireH2Reply(recovered, b'z', options)
+}
+
+private func writeRouteByte(stream: Http2Stream, options: IOOptions): Unit {
+    requireProxyFixture(stream.output().write(ByteView("y"), options: options) == 1, "lost upload")
+    stream.endLocalStream(options: options)
+}
+
+private func verifyRouteRefusal(stream: Http2Stream, options: IOOptions): Unit {
+    writeRouteByte(stream, options)
+    requireProxyFixture(stream.awaitResponse(options: options).status == 200, "expected a response head")
+    try {
+        let _ = stream.reader().read([0u8], options: options)
+        throw IllegalStateException("second route bypassed the shared receive cap")
+    } catch (failure: IOException) {
+        requireProxyFixture(failure.transferred == 0 && stream.bufferedBytes == 0, "delivered refused DATA")
+        if (let Some(Http2StreamEnding.Reset(_)) <- stream.endpoint) { return }
+        throw failure
+    }
 }
 
 private func requireH2Reply(stream: Http2Stream, expected: Byte, options: IOOptions): Unit {

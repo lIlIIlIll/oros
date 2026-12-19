@@ -90,7 +90,7 @@ def serve(server, work, name, payload, permit, retired):
             peer.unwrap().close()
 
 
-def one_order(binary, work, first, second):
+def one_order(binary, work, first, second, mode):
     permit = threading.Event()
     permit.set()
     first_retired = threading.Event()
@@ -100,7 +100,7 @@ def one_order(binary, work, first, second):
         y = threads.submit(serve, b, work, second, b'def', first_retired, second_retired)
         url = lambda sock: f'https://{HOST}:{sock.getsockname()[1]}/binary'
         result = subprocess.run([binary, url(a), str(work / 'root.der'), str(work / 'hosts'),
-                                 'pool-cross', first, url(b)], capture_output=True, timeout=25)
+                                 mode, first, url(b)], capture_output=True, timeout=25)
         assert result.returncode == 0, (result.stdout, result.stderr[-2000:])
         x.result()
         y.result()
@@ -113,7 +113,11 @@ def one_order(binary, work, first, second):
             duplicate.close()
             raise AssertionError('unexpected fallback, replay, or second dial')
     assert b'PASS adaptive TCP slot=1 cross-protocol=true no-replay=true payloads=abc/def' in result.stdout
-    print(f'PASS adaptive {first}->{second} physical-slots=1 close-notify=both upload=abc/def', flush=True)
+    if mode == 'request-cross':
+        assert result.stdout.splitlines().count(b'PASS adaptive request budget=1 attempts=2 bodies=2 rejected=1') == 1
+        print(f'PASS logical {first}->{second} requests=3 attempts=2 bodies=2 rejected=1', flush=True)
+    else:
+        print(f'PASS adaptive {first}->{second} physical-slots=1 close-notify=both upload=abc/def', flush=True)
 
 
 def main():
@@ -124,8 +128,9 @@ def main():
         work = Path(directory)
         material(work)
         (work / 'hosts').write_text(f'{LOOP} {HOST}\n', encoding='ascii')
-        one_order(binary, work, 'http/1.1', 'h2')
-        one_order(binary, work, 'h2', 'http/1.1')
+        for mode in ('pool-cross', 'request-cross'):
+            one_order(binary, work, 'http/1.1', 'h2', mode)
+            one_order(binary, work, 'h2', 'http/1.1', mode)
 
 
 if __name__ == '__main__':

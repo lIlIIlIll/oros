@@ -244,7 +244,15 @@ func parserPreservesQuestionIdentityAndRejectsIncompleteRecords(): Unit {
 @When[test]
 @Test
 func asciiNameProfileRejectsAmbiguousLabels(): Unit {
-    for (invalid in ["a..b", "-bad.example", "bad-.example", "bad label", "a/b", "é.example"]) {
+    /*
+     * Host-and-port spellings, user-info and URI-shaped inputs are refused
+     * before DNS, exactly as the upstream host-name profile refuses them: the
+     * colon, at sign, brackets, question mark and hash are all outside the
+     * label byte set, so no part of a URI survives canonicalization.
+     */
+    for (invalid in ["a..b", "-bad.example", "bad-.example", "bad label", "a/b", "é.example",
+        "example.com:443", "user@example.com", "[2001:db8::1]", "example.com/path",
+        "example.com?query", "example.com#fragment"]) {
         let wire = dnsTestHeader(1, 0x8180, 1, 0, 0, 0)
         dnsTestAppendQuestion(wire, invalid, 1)
         expectMalformed("label spelling " + invalid) { => parsed(wire); () }
@@ -491,6 +499,41 @@ func encodedQueriesRoundTripThroughTheParser(): Unit {
     }
     expectInvalidName("zero type code") { =>
         dnsEncodeQuery("example.test", DnsRecordType.Unknown(0), 1)
+        ()
+    }
+    /*
+     * The same URI-shaped spellings the profile test rejects as wire input are
+     * also refused by the encoder, so no caller can smuggle one into a query.
+     */
+    for (invalid in ["example.com:443", "user@example.com", "[2001:db8::1]",
+        "example.com?query", "example.com#fragment"]) {
+        expectInvalidName("URI-shaped name " + invalid) { => dnsEncodeQuery(invalid, DnsRecordType.A, 1); () }
+    }
+}
+
+/*
+ * The profile's two length edges are exactly the DNS ones: a label of 63 bytes
+ * and a presentation name of 253 bytes are accepted, and one byte more in
+ * either place is refused. The accepted side goes through the real encoder and
+ * parser, so a widened or narrowed limit fails here rather than in a consumer.
+ */
+@When[test]
+@Test
+func exactLabelAndHostLengthBoundariesAreAcceptedAndOneByteMoreIsNot(): Unit {
+    expectText("ASCII A-label", dnsCanonicalName("XN--BCHER-KVA.Example."), "xn--bcher-kva.example")
+    let label63 = dnsTestLongLabel(63)
+    let maximum = "${label63}.${label63}.${label63}.${dnsTestLongLabel(61)}"
+    expectCount("maximum presentation name", maximum.size, 253)
+    expectText("63-byte labels are kept", dnsCanonicalName(maximum), maximum)
+    let encoded = dnsParse(dnsEncodeQuery("${maximum}.", DnsRecordType.A, 7))
+    expectText("253-byte question survives the wire", encoded.questions[0].name, maximum)
+
+    expectInvalidName("254-byte host name") { =>
+        dnsEncodeQuery("${label63}.${label63}.${label63}.${dnsTestLongLabel(62)}", DnsRecordType.A, 1)
+        ()
+    }
+    expectInvalidName("64-byte label") { =>
+        let _ = dnsCanonicalName("${dnsTestLongLabel(64)}.example")
         ()
     }
 }

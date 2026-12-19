@@ -77,8 +77,12 @@ private class RetiringBinding <: ProviderBinding & AttachedProvider {
 @When[test]
 private class ReceiptEngine <: TlsEngine {
     let closes = AtomicInt64(0)
+    let steps = AtomicInt64(0)
 
-    public func handshakeStep(): TlsHandshakeStep { TlsHandshakeStep.Complete }
+    public func handshakeStep(): TlsHandshakeStep {
+        steps.fetchAdd(1)
+        TlsHandshakeStep.Complete
+    }
     public func pendingCiphertext(): Int64 { 0 }
     public func drainCiphertext(destination: Array<Byte>): Int64 { 0 }
     public func feedCiphertext(source: ByteView): Int64 { source.size }
@@ -137,14 +141,22 @@ private class UntrackedResource <: DirectResource {
 private class UntrackedReader <: DirectReader {
     private let time = ReceiptClock()
     public prop clock: Clock { get() { time } }
-    public func read(destination: Array<Byte>, options!: IOOptions): Int64 { 0 }
+    let reads = AtomicInt64(0)
+    public func read(destination: Array<Byte>, options!: IOOptions): Int64 {
+        reads.fetchAdd(1)
+        0
+    }
 }
 
 @When[test]
 private class UntrackedWriter <: DirectWriter {
     private let time = ReceiptClock()
     public prop clock: Clock { get() { time } }
-    public func write(source: ByteView, options!: IOOptions): Int64 { source.size }
+    let writes = AtomicInt64(0)
+    public func write(source: ByteView, options!: IOOptions): Int64 {
+        writes.fetchAdd(1)
+        source.size
+    }
 }
 
 /* Holds the verdict observed from inside settlement (closures cannot capture a
@@ -277,14 +289,15 @@ func everyRoleClaimsBeforeItsOwnFactoryAndRetainsTheOriginalRefusal(): Unit {
 }
 
 @When[test]
-private func expectStoppedTlsClaim(reader: DirectReader, options: IOOptions, expected: ?IOErrorKind): Unit {
+private func expectStoppedTlsClaim(reader: UntrackedReader, options: IOOptions, expected: ?IOErrorKind): Unit {
+    let writer = UntrackedWriter()
     let provider = ReceiptProvider()
     let resource = UntrackedResource()
     let calls = AtomicInt64(0)
     let receipt = TlsConnectRetirement({ => calls.fetchAdd(1); () })
     let attempt = { wire: DirectResource =>
         TlsSession.connect(provider, receiptContext(provider), TlsReferenceIdentity.dns("example.test"),
-            reader, UntrackedWriter(), wire, options: options, retirement: Some(receipt))
+            reader, writer, wire, options: options, retirement: Some(receipt))
     }
     receipt.requireCombinedRetirement()
     let _ = receipt.retryCombinedRetirement()
@@ -299,6 +312,7 @@ private func expectStoppedTlsClaim(reader: DirectReader, options: IOOptions, exp
     let unrelated = UntrackedResource()
     let _ = @AssertThrows[IllegalStateException](attempt(unrelated))
     @Expect(calls.load() == 0 && provider.clientFactories == 0)
+    @Expect(provider.engine.steps.load() == 0 && reader.reads.load() == 0 && writer.writes.load() == 0)
     @Expect(resource.aborts.load() == 1 && unrelated.aborts.load() == 1)
     receipt.requireCombinedRetirement()
 }

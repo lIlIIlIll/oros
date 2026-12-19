@@ -24,13 +24,13 @@ import oros.concurrent.spawnScoped
 import oros.bytes.ByteView
 import oros.http.{Http1ClientRequest, Http1MessageBody, HttpAuthenticatedSelection, HttpAdaptiveClient, HttpAdaptiveResponse,
     HttpAssemblyErrorCode, HttpAssemblyException, HttpClient, HttpCleartextAssembly, HttpClientConnection, Http2Connection,
-    Http2PoolPolicy, HttpMethod, HttpOrigin, HttpProxyAuthorizationProvider, HttpProxyConfig,
+    Http2PoolPolicy, HttpMethod, HttpOrigin, HttpProxyAuthorizationProvider, HttpProxyConfig, HttpRequestPolicy,
     HttpProxyConnectException, HttpProxyEndpoint, HttpRoute}
 import oros.io.DirectReader
 import oros.http.secure.{HttpAdaptiveTlsAssembly, HttpTlsProtocol, HttpTlsProtocolSelector, Http2TlsConnector,
     HttpsAssembly}
 import oros.io.{IOErrorKind, IOException, IOOptions}
-import oros.net.{DnsHostsFile, HostsFileResolver}
+import oros.net.{DnsHostsFile, HostsFileResolver, NetworkEventBuffer, NetworkEventKind, NetworkObserver}
 import oros.tls.{TlsCertificate, TlsCertificateChain, TlsClientContext, TlsErrorCode, TlsException, TlsProvider,
     TlsTrustPolicy}
 import oros_awslc.openAwsLcProvider
@@ -264,15 +264,52 @@ private func verifyPoolSwitch(client: HttpAdaptiveClient, first: String, second:
         }
     if (!refused) { throw IllegalStateException("one-shot request was opened a second time") }
     let next = Http1ClientRequest(HttpMethod("POST"), body: Some(Http1MessageBody.bytes(ByteView("def"))))
+    if (client.requestSnapshot().isSome()) {
+        try {
+            let _ = client.request("http://example.test/", next, options: options)
+            throw IllegalStateException("adaptive client accepted a cleartext origin")
+        } catch (failure: HttpAssemblyException) {
+            if (let HttpAssemblyErrorCode.InvalidOrigin <- failure.code) { () } else { throw failure }
+        }
+    }
     let full = try { let _ = client.request(second, next, options: options); false }
         catch (failure: IOException) { failure.kind == IOErrorKind.Busy && failure.transferred == 0 }
     if (!full || client.observationSnapshot().streamLeases != 1) {
         throw IllegalStateException("a different protocol acquired a second physical slot")
     }
+    if (let Some(snapshot) <- client.requestSnapshot()) {
+        if (snapshot.activeRequests != 1 || snapshot.owners != 1 || snapshot.rejectedRequests != 1) {
+            throw IllegalStateException("the held response did not own the logical slot")
+        }
+    }
     consumePooled(response, h2, options)
     consumePooled(client.request(second, next, options: options), !h2, options)
     client.retire(options: options)
     emit("PASS adaptive TCP slot=1 cross-protocol=true no-replay=true payloads=abc/def")
+}
+
+private func verifyRequestAccounting(client: HttpAdaptiveClient, events: NetworkEventBuffer): Unit {
+    let snapshot = client.requestSnapshot().getOrThrow()
+    if (!snapshot.isSealed || snapshot.activeRequests != 0 || snapshot.owners != 0 ||
+        snapshot.highWaterRequests != 1 || snapshot.queuedRequests != 0 || snapshot.rejectedRequests != 1) {
+        throw IllegalStateException("adaptive request accounting did not settle")
+    }
+    var calls = 0
+    var bodies = 0
+    var attempts = 0
+    for (event in events.drain()) {
+        if (event.requestId.isNone()) { throw IllegalStateException("missing request correlation") }
+        match (event.kind) {
+            case NetworkEventKind.RequestCompleted => calls++
+            case NetworkEventKind.AttemptStarted => attempts++
+            case NetworkEventKind.BodyCompleted => bodies++
+            case _ => ()
+        }
+    }
+    if (calls != 3 || bodies != 2 || attempts != 2) {
+        throw IllegalStateException("the refused request reached an attempt or a body")
+    }
+    emit("PASS adaptive request budget=1 attempts=2 bodies=2 rejected=1")
 }
 
 private func validateAdaptivePool(args: Array<String>): Int64 {
@@ -286,11 +323,17 @@ private func validateAdaptivePool(args: Array<String>): Int64 {
             let route = HttpRoute(HttpCleartextAssembly(net, resolver: Some(resolver)),
                 adaptive: Some(HttpAdaptiveTlsAssembly(provider, context)))
             let slots = if (args[3] == "pool-retry" && args[4] == "idle-h1") { 2 } else { 1 }
-            let client = HttpAdaptiveClient(route,
-                policy: Http2PoolPolicy(maximumConnections: slots, maximumConnectionsPerOrigin: slots, maximumWaiters: 0))
+            let events = NetworkEventBuffer()
+            let physical = Http2PoolPolicy(maximumConnections: slots, maximumConnectionsPerOrigin: slots, maximumWaiters: 0)
+            let policy = if (args[3] == "request-cross") {
+                Http2PoolPolicy(HttpRequestPolicy(maximumRequests: 1, maximumRequestsPerOrigin: 1,
+                    maximumOwners: 1, maximumWaiters: 0, observer: Some(NetworkObserver(events))), base: physical)
+            } else { physical }
+            let client = HttpAdaptiveClient(route, policy: policy)
             try {
                 if (args[3] == "pool-retry") { verifyAdaptiveRetry(client, args[0], args[4]) }
                 else { verifyPoolSwitch(client, args[0], args[5], args[4] == "h2") }
+                if (args[3] == "request-cross") { verifyRequestAccounting(client, events) }
             }
             finally { client.close() }
         } finally { net.shutdown() }
@@ -313,7 +356,9 @@ main(args: Array<String>): Int64 {
         eprintln("usage: main <https-url> <root.der> <hosts-file> select|guarded|h1|h1-none|h2 expected [proxy-port]")
         return 2
     }
-    if (args.size == 6 && args[3] == "pool-cross") { return spawnScoped({ => validateAdaptivePool(args) }).await() }
+    if (args.size == 6 && (args[3] == "pool-cross" || args[3] == "request-cross")) {
+        return spawnScoped({ => validateAdaptivePool(args) }).await()
+    }
     if (args.size == 5 && args[3] == "pool-retry") { return spawnScoped({ => validateAdaptivePool(args) }).await() }
     let proxy = if (args.size == 6) {
         let endpoint = HttpOrigin.parse("http://127.0.0.1:${args[5]}/")

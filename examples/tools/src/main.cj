@@ -16,12 +16,12 @@ import oros.cli.{Command, UsageError, parse as parseArgs, usage}
 import oros.json.{render, parse as parseJson, JsonError}
 import oros.serialization.{LimitError, Limits, Map, TypeError, Value, arrayOf}
 import oros.encoding.{EncodingError, base64Decode, base64Encode, formDecode, formEncode, hexDecode, hexEncode, hexEncodeTo, percentDecode, percentEncode}
-import oros.env.{Args, EnvError, Environment, directory, searchPath}
+import oros.env.{Args, EnvError, Environment, directory, expandUserHome, nonEmptyVariable, searchPath}
 import oros.iter.{FromStd, chain, cursor, filter, indexed, map, skip, take, toArray}
 import oros.text.fmt.{Align, FormatWidthError, fixed, pad, signed, template, unsigned as formatUnsigned}
-import oros.text.parse.{ParseError, ParseProblem, TextCursor, decimal, integer, unsigned}
+import oros.text.parse.{ParseError, ParseProblem, TextCursor, decimal, integer, integerLiteral, unsigned}
 import std.collection.{ArrayList, HashMap}
-import std.env.setVariable
+import std.env.{getHomeDirectory, getVariable, removeVariable, setVariable}
 
 
 /* The comparator contract here is Int64, not std's Ordering. */
@@ -252,6 +252,16 @@ func formatting(): Unit {
 }
 
 /* Parsing reports an exact byte offset and never silently truncates. */
+func problemName(problem: ParseProblem): String {
+    match (problem) {
+        case ParseProblem.Empty => "Empty"
+        case ParseProblem.InvalidDigit => "InvalidDigit"
+        case ParseProblem.Overflow => "Overflow"
+        case ParseProblem.TrailingGarbage => "TrailingGarbage"
+        case ParseProblem.OutOfRange => "OutOfRange"
+    }
+}
+
 func parsing(): Unit {
     let number = integer("-4096")
     require(number.value == -4096 && number.next == 5, "integer parse")
@@ -260,6 +270,33 @@ func parsing(): Unit {
     let price = decimal("19.99")
     require(price.value == 1999 && price.next == 5, "decimal parse")
     require(decimal("-0.05").value == -5, "negative decimal")
+
+    require(integerLiteral("-0x8000000000000000", 0, 19) == Int64.Min, "minimum hexadecimal literal")
+    require(integerLiteral("0B10_01", 0, 7) == 9 && integerLiteral("0o17", 0, 4) == 15 &&
+        integerLiteral("00_1", 0, 4) == 1 && integerLiteral("entry-42", 6, 8) == 42,
+        "prefixed and separated integer literals")
+    let literalFailures: Array<(String, Int64, Int64, String, Int64)> = [
+        ("+1", 0, 2, "InvalidDigit", 0),
+        ("0_1", 0, 3, "InvalidDigit", 1),
+        ("0x", 0, 2, "Empty", 2),
+        ("1__2", 0, 4, "InvalidDigit", 1),
+        ("1_", 0, 2, "InvalidDigit", 1),
+        ("12x", 0, 3, "TrailingGarbage", 2),
+        ("9223372036854775808", 0, 19, "Overflow", 18),
+        ("-9223372036854775809", 0, 20, "Overflow", 19),
+        ("1", -1, 1, "OutOfRange", -1),
+        ("1", 0, 2, "OutOfRange", 2)
+    ]
+    for ((text, start, end, problem, position) in literalFailures) {
+        var matched = false
+        try { integerLiteral(text, start, end) }
+        catch (error: ParseError) {
+            matched = error.position == position && problemName(error.problem) == problem
+        }
+        require(matched, "integer literal failure location: ${text}")
+    }
+    let prefix = integer("+12x")
+    require(prefix.value == 12 && prefix.next == 3, "legacy prefix integer parser unchanged")
 
     for (text in ["", "+"]) {
         var failed = false
@@ -506,6 +543,13 @@ func environment(): Unit {
     /* A derived view does not mutate its source. */
     require(base.extended("HOME", "/other").get("HOME") == Some("/other"), "extended view")
     require(base.get("HOME") == Some("/srv/app"), "original view unchanged")
+
+    let home = getHomeDirectory().toString()
+    require(expandUserHome("~") == home, "bare home expansion")
+    require(expandUserHome("~/a/../b") == home + "/a/../b", "home expansion preserves the suffix")
+    for ((input, expected) in [("~user", "~user"), ("~\\a", "~\\a"), ("", ""), ("relative/a", "relative/a")]) {
+        require(expandUserHome(input) == expected, "non-home text is unchanged: ${input}")
+    }
 
     let args = Args.from(["tool", "run", "--fast"])
     require(args.program == "tool" && args.size == 2 && args[1] == "--fast", "argument view")
@@ -1269,6 +1313,26 @@ main(argv: Array<String>) {
         require(Environment.current().get(key) == Some("changed-in-isolated-consumer") &&
             snapshot.get(key) == Some("explicit-external-value"), "current snapshots do not track later process changes")
         require(Environment.empty().get(key).isNone(), "empty is independent of the launcher-supplied environment")
+        require(nonEmptyVariable(key) == Some("changed-in-isolated-consumer"), "live setting")
+        setVariable(key, "")
+        require(nonEmptyVariable(key).isNone(), "empty setting")
+        for (setting in ["NO_COLOR", "CJ_TUI_FRAME_COALESCE_MS"]) {
+            removeVariable(setting)
+            let absent = Environment.current()
+            require(getVariable(setting).isNone(), "setting initially absent")
+            setVariable(setting, "")
+            let empty = Environment.current()
+            require(getVariable(setting) == Some("") && nonEmptyVariable(setting).isNone(), "explicit empty")
+            setVariable(setting, "17")
+            require(nonEmptyVariable(setting) == Some("17"), "changed setting")
+            removeVariable(setting)
+            require(getVariable(setting).isNone() && absent.get(setting).isNone() &&
+                empty.get(setting) == Some(""), "deleted live setting and stable snapshots")
+        }
+        try {
+            nonEmptyVariable(key + "\u{0}suffix")
+            throw IllegalStateException("NUL in a setting name was accepted")
+        } catch (_: IllegalArgumentException) {}
         println("PASS tools-explicit-current")
     }
     encodings()

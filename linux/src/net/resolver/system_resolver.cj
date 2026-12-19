@@ -29,7 +29,8 @@ package oros_linux.net.resolver
 import oros.concurrent.{CancellationRegistration, CancellationToken, RetirementRegistration, ScopeTask,
     TaskScope, spawnScoped}
 import oros.io.{CapabilitySet, EngineLimits, IOException, IOErrorKind, IOOptions, StreamViews}
-import oros.net.{DnsAddressFamily, NetworkErrorCode, NetworkIOException, NetworkPhase, Resolver}
+import oros.net.{DnsAddressFamily, NetworkErrorCode, NetworkIOException, NetworkPhase, Resolver,
+    ResolverObservation, ResolverResourceSnapshot}
 import oros.time.{Clock, MonotonicInstant, SystemClock, WakeToken}
 import oros_linux.LinuxStreamEngine
 import std.collection.HashMap
@@ -40,6 +41,7 @@ foreign {
     func ol_resolver_new(requestCapacity: Int64, workerCount: Int64, addressLimit: Int32,
         error: CPointer<Int32>): CPointer<Unit>
     func ol_resolver_take_wake_fd(engine: CPointer<Unit>): Int32
+    func ol_resolver_work_snapshot(engine: CPointer<Unit>): UInt64
     func ol_resolver_prepare_query(engine: CPointer<Unit>, key: Int64, maxAddresses: Int32, family: Int32,
         error: CPointer<Int32>): CPointer<Unit>
     func ol_resolver_request_host(request: CPointer<Unit>, bytes: CPointer<UInt8>, size: Int32): Int32
@@ -379,6 +381,8 @@ public class LinuxSystemResolver <: Resolver {
     private let gate = Monitor()
     private let hint = Array<Byte>(1, repeat: 0)
     private var jobs = HashMap<UIntNative, ResolveObservation>()
+    private let observations = ResolverObservation()
+    private var historical: ?ResolverResourceSnapshot = None
     private let requestCapacity: Int64
     private let maxAddresses: Int32
     private let clockValue: Clock
@@ -505,6 +509,25 @@ public class LinuxSystemResolver <: Resolver {
 
     public prop clock: Clock { get() { clockValue } }
 
+    /** One consistent native work sample, including staged and unacknowledged
+     * records in activeQueries. Replays the same historical sample after drain.
+     * A non-live sample is not a worker join or shutdown success receipt. */
+    public func resourceSnapshot(): ResolverResourceSnapshot {
+        synchronized(gate) {
+            if (let Some(last) <- historical) { return last }
+            sampleLocked(true)
+        }
+    }
+
+    private func sampleLocked(live: Bool): ResolverResourceSnapshot {
+        // gate excludes the irreversible transition to historical sampling
+        // before native destruction. The ABI loads one scalar; no address escapes.
+        let work = unsafe { ol_resolver_work_snapshot(native) }
+        let countMask = 0x1ffffu64
+        observations.sample(Int64(work & countMask), Int64((work >> 17) & countMask),
+            Int64(work >> 34), 0, live: live)
+    }
+
     /*
      * Resolves `host` through the system resolver. Numeric hosts work too, but
      * callers that know an address should use `resolveEndpoints`, which never
@@ -578,7 +601,9 @@ public class LinuxSystemResolver <: Resolver {
                     }
                 }
                 if (unsafe { handle.isNull() }) {
-                    throw resolverStagingFailure(error[0])
+                    let refusal = resolverStagingFailure(error[0])
+                    if (refusal.kind == IOErrorKind.Busy) { observations.recordRejection() }
+                    throw refusal
                 }
                 preparing++
                 charged = true
@@ -595,17 +620,17 @@ public class LinuxSystemResolver <: Resolver {
             }))
             sources.install(options.token, options.deadline, clockValue,
                 { code => observation.latchStop(code) })
+            // Sampling may reenter resourceSnapshot. The preparing reservation
+            // protects the handle until submission or rollback.
+            if (let Some(at) <- options.deadline && clockValue.now() >= at) {
+                observation.latchStop(IOErrorKind.TimedOut.statusCode)
+            }
             synchronized(gate) {
                 if (stopping) {
                     throw IOException(IOErrorKind.Closed, 0,
                         causes: [IOException(IOErrorKind.Closed, "System resolver is stopping")])
                 }
                 jobs[identity] = observation
-                // A scheduled wake may still be waiting to run. Offer an
-                // already-due stop to the same latch the native claim uses.
-                if (let Some(at) <- options.deadline) {
-                    if (clockValue.now() - at >= Duration.Zero) { observation.latchStop(IOErrorKind.TimedOut.statusCode) }
-                }
                 let status = unsafe { ol_resolver_submit(native, request) }
                 if (status < 0) {
                     jobs.remove(identity)
@@ -842,6 +867,8 @@ public class LinuxSystemResolver <: Resolver {
                 if (failure.isNone() && fatal.isNone()) { fatal = Some(error) }
             }
         }
+        // No later snapshot may touch native, even if driver retirement fails.
+        synchronized(gate) { historical = Some(sampleLocked(false)) }
         try {
             retireResolverDriver(native)
         } catch (error: Exception) {

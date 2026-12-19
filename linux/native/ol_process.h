@@ -75,6 +75,20 @@ int32_t ol_proc_stage_set(void *plan, int32_t stage, int32_t field, int32_t inde
                           const uint8_t *bytes, int64_t size);
 int32_t ol_proc_submit(void *plan);
 
+/* Managed single-stage process control. ol_proc_tool_enable() arms one stage
+ * before submit (0, or -EINVAL/-EBUSY/-ESHUTDOWN). ol_proc_tool_signal()
+ * sends TERM (force 0) or KILL (force 1) at most once to that supervised
+ * process group; it returns 0, -ESRCH from the real syscall, or -EINVAL/-EPERM
+ * when no bound authority exists. ol_proc_tool_release() is idempotent, wakes
+ * the reap gate and returns 0, -EBUSY while a claimed launch is unresolved,
+ * -EINVAL if unmanaged or -ESHUTDOWN. ol_proc_tool_cancel_launch() seals an
+ * unclaimed launch (0) so a later claim cannot spawn; a claimed launch keeps
+ * its real result. */
+int32_t ol_proc_tool_enable(void *plan);
+int32_t ol_proc_tool_signal(void *plan, int32_t force);
+int32_t ol_proc_tool_release(void *plan);
+int32_t ol_proc_tool_cancel_launch(void *plan);
+
 /* LAUNCH `detail` is 0 on success, a positive errno when a claimed stage failed
  * to start, and exactly -ECANCELED when a stop refused a stage before its claim
  * (that stage and every later one started nothing). `index` is the number of

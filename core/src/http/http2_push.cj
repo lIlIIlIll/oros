@@ -73,6 +73,13 @@ class Http2LocalPushes {
             let _ = streams.remove(at: streams.size - 1)
         }
     }
+
+    func hasOutstanding(): Bool {
+        for (stream in streams) {
+            if (!stream.canReleaseLocalPush()) { return true }
+        }
+        false
+    }
 }
 
 func requireServerPushOrigin(origin: HttpOrigin, parent: Http2RequestHead): Unit {

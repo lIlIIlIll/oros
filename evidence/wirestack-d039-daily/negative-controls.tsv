@@ -1,0 +1,26 @@
+mutation	result	diagnostic
+9-status	rejected	D-039: missing, reordered or unreviewed mapping
+10-evidence	rejected	D-039: missing, reordered or unreviewed mapping
+957-status	rejected	D-039: missing, reordered or unreviewed mapping
+741-status	rejected	D-039: missing, reordered or unreviewed mapping
+917-target_assertions	rejected	D-039: missing, reordered or unreviewed mapping
+956-evidence	rejected	D-039: missing, reordered or unreviewed mapping
+duplicate-review.sha256	rejected	D-039: review manifest differs from the reviewed snapshot
+empty-review.sha256	rejected	D-039: review manifest differs from the reviewed snapshot
+duplicate-changes.tsv	rejected	D-039: missing, reordered or unreviewed mapping
+empty-changes.tsv	rejected	D-039: missing, reordered or unreviewed mapping
+duplicate-unit-cases.txt	rejected	D-039: changed review input unit-cases.txt
+empty-unit-cases.txt	rejected	D-039: changed review input unit-cases.txt
+duplicate-net-stream-parity.log	rejected	D-039: changed review input net-stream-parity.log
+empty-net-stream-parity.log	rejected	D-039: changed review input net-stream-parity.log
+duplicate-namespace-inputs.sha256	rejected	D-039: changed review input namespace-inputs.sha256
+empty-namespace-inputs.sha256	rejected	D-039: changed review input namespace-inputs.sha256
+duplicate-sources.sha256	rejected	D-039: changed review input sources.sha256
+empty-sources.sha256	rejected	D-039: changed review input sources.sha256
+duplicate-udp-groups.txt	rejected	D-039: changed review input udp-groups.txt
+empty-udp-groups.txt	rejected	D-039: changed review input udp-groups.txt
+duplicate-matrix.tsv	rejected	D-039: changed review input matrix.tsv
+empty-matrix.tsv	rejected	D-039: changed review input matrix.tsv
+changed-core/src/http/http2_outbound_limits.cj	rejected	D-039: tested source differs for core/src/http/http2_outbound_limits.cj
+changed-linux/src/net/network_native.cj	rejected	D-039: tested source differs for linux/src/net/network_native.cj
+changed-consumer/qualification/network_qualification.cj	rejected	D-039: tested source differs for consumer/qualification/network_qualification.cj

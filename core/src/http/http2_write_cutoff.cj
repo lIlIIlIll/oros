@@ -1,9 +1,31 @@
 package oros.http
 
 import oros.concurrent.{CancellationToken, TaskScope}
+import oros.http.h2.{Http2Frame, Http2FrameType}
 import oros.io.{IOErrorKind, IOException, IOOptions}
 import oros.time.{Clock, MonotonicInstant}
 import std.sync.AtomicBool
+
+// The only implementation is an internal resource charge. Activation cannot
+// throw or reenter the scheduler; its group lock is a leaf.
+interface Http2StreamActivation {
+    func activate(): Unit
+}
+
+class Http2PreparedHeaderBatch {
+    let frames: Array<Http2Frame>
+    var encoded: Array<Array<Byte>>
+    let totalBytes: UInt64
+    let startsPush: Bool
+    var reserved = true
+
+    init(frames: Array<Http2Frame>, encoded: Array<Array<Byte>>, totalBytes: UInt64) {
+        this.frames = frames
+        this.encoded = encoded
+        this.totalBytes = totalBytes
+        startsPush = if (let Http2FrameType.PushPromise <- frames[0].header.frameType) { true } else { false }
+    }
+}
 
 // Only the scheduled wake publishes expiry here. The locked HPACK commit
 // reads that fact; observation after commit uses the same absolute deadline.
@@ -11,6 +33,7 @@ class Http2WriteCutoff {
     let deadline: MonotonicInstant
     private let options: IOOptions
     private let cancellation: Http2HeadCancellation
+    prop caller: CancellationToken { get() { cancellation.caller } }
     private let expired = AtomicBool(false)
 
     init(options: IOOptions, caller!: CancellationToken = CancellationToken.none,

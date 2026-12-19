@@ -5,150 +5,13 @@ import oros.io.{DirectResource, IOErrorKind, IOException, IOOptions}
 import oros.net.{NetworkConnectionPoolSnapshot, Resolver}
 import oros.time.{Clock, MonotonicInstant}
 import std.collection.ArrayList
-import std.deriving.Derive
 import std.sync.{AtomicBool, Monitor}
-
-@Derive[Equatable]
-enum Http1PoolPhase {
-    | Reserved
-    | Active
-    | Idle
-    | Retiring
-    | Quarantined
-    /* A 101 handed the duplex to a new protocol owner. The charge stays until
-     * that owner confirms physical retirement; the pool never reuses, retires
-     * or waits on it. */
-    | Transferred
-}
-
-/*
- * One admitted connection whose protocol handoff keeps its charge. `authorize`
- * flips the ledger entry under the pool gate, `observe` binds the single real
- * owner to the settlement that returns the charge. The pool holds the only
- * implementation; the HTTP/1 connection composes it without parsing again.
- */
-abstract class Http1UpgradeTransfer {
-    public func authorize(tunnel: HttpUpgradedDuplex, options: IOOptions): Unit
-    public func settle(fate: Http1TransportEnd): Unit
-}
-
-class Http1PoolEntry {
-    let origin: HttpOrigin
-    let permitsReuse: Bool
-    let epoch: HttpRequestEpoch
-    prop resolverEpoch: HttpResolverEpoch { get() { epoch.dns } }
-    var phase = Http1PoolPhase.Reserved
-    var owner: ?Thread = Some(Thread.currentThread)
-    var generation: Int64 = 1
-    var connection: ?HttpClientConnection = None
-    var transferred: ?HttpUpgradedDuplex = None
-    var resource: ?DirectResource = None
-    var intermediate: ?HttpAssemblyRetirement = None
-    var failure: ?() -> Nothing = None
-    var bornAt: ?MonotonicInstant = None
-    var idleSince: ?MonotonicInstant = None
-
-    init(origin: HttpOrigin, epoch: HttpRequestEpoch, permitsReuse: Bool) {
-        this.origin = origin
-        this.epoch = epoch
-        this.permitsReuse = permitsReuse
-    }
-}
-
-/* One handle per checkout. `authorize` is the ledger flip; `observe` is the
- * only route to the real terminal, and its settlement wakes parkers. */
-private class Http1PoolUpgradeTransfer <: Http1UpgradeTransfer {
-    private let pool: Http1ClientPool
-    private let entry: Http1PoolEntry
-    private let generation: Int64
-    private let connection: HttpClientConnection
-
-    init(pool: Http1ClientPool, entry: Http1PoolEntry, generation: Int64,
-        connection: HttpClientConnection) {
-        this.pool = pool
-        this.entry = entry
-        this.generation = generation
-        this.connection = connection
-    }
-
-    public func authorize(tunnel: HttpUpgradedDuplex, options: IOOptions): Unit {
-        pool.authorizeTransfer(entry, generation, connection, tunnel, options)
-    }
-
-    /* Runs synchronously inside the owner's confirmed close/abort, so a parked
-     * waiter is admitted by that same return rather than by any polling. */
-    public func settle(fate: Http1TransportEnd): Unit { pool.settleTransfer(entry, fate) }
-}
-
-/* One H1 response can return only its own exclusive physical checkout. */
-abstract class Http1PoolLease {
-    let connection: HttpClientConnection
-
-    init(connection: HttpClientConnection) { this.connection = connection }
-
-    public func authorizeDelivery(options: IOOptions): Unit
-    public func returnToPool(options: IOOptions): Bool
-    public func leaveCheckout(): Unit
-    public open func withResponseRelease<T>(body: () -> T): T { body() }
-    public open func markDraining(): Unit { () }
-    public open func revocationFence(): ?HttpConfigurationFence { None }
-
-    func withRevocationWake<T>(options: IOOptions, body: (IOOptions) -> T): T {
-        if (let Some(fence) <- revocationFence()) { return fence.withWake(options, body) }
-        body(options)
-    }
-    /* Only an H1 checkout can transfer its physical connection out of the ledger. */
-    public open func transferUpgraded(): ?Http1UpgradeTransfer { None<Http1UpgradeTransfer> }
-
-    func returnAfterFailure(options: IOOptions): Unit {
-        try { let _ = returnToPool(options) } catch (_: Exception) {} catch (_: Error) {}
-    }
-}
-
-private class Http1ConnectionCheckout <: Http1PoolLease {
-    private let pool: Http1ClientPool
-    private let entry: Http1PoolEntry
-    private let generation: Int64
-
-    init(pool: Http1ClientPool, entry: Http1PoolEntry, generation: Int64, connection: HttpClientConnection) {
-        super(connection)
-        this.pool = pool
-        this.entry = entry
-        this.generation = generation
-    }
-
-    public func authorizeDelivery(options: IOOptions): Unit { pool.authorizeDelivery(entry, generation, options) }
-    public override func revocationFence(): ?HttpConfigurationFence {
-        Some(pool.fenceFor(entry.epoch))
-    }
-    public func returnToPool(options: IOOptions): Bool { pool.returnLease(entry, generation, connection, options) }
-    public func leaveCheckout(): Unit { pool.leaveCheckout(entry, generation) }
-    public override func withResponseRelease<T>(body: () -> T): T {
-        pool.withResponseRelease(entry, generation, body)
-    }
-    public func transferUpgraded(): ?Http1UpgradeTransfer {
-        pool.transferHandle(entry, generation, connection)
-    }
-}
 
 enum Http1PoolAcquisition {
     | Reuse(Http1PoolLease)
     | Dial(Http1PoolEntry)
 }
 
-private enum Http1PoolPlan {
-    | Reuse(Http1PoolEntry)
-    | Dial
-    | Reclaim(Http1PoolEntry)
-    | Wait
-}
-
-private enum Http1PoolStep {
-    | Claim(Http1PoolAcquisition)
-    | Reclaim(Http1PoolEntry)
-    | Register(Http1PoolWaiter)
-    | Sleep(Int64)
-}
 
 private enum Http1PoolReturn {
     | Reusable
@@ -160,15 +23,21 @@ private enum Http1PoolReturn {
  * one retained connection plus one charged, transactional replacement. */
 class Http1ClientPool {
     private let clock: Clock
+    private let baseRoute: HttpRoute
     private let configurations: Http1Configurations
     private prop resolverEpochs: HttpResolverEpochs { get() { configurations.resolvers } }
     private prop tlsEpochs: ?HttpClientTlsEpochs { get() { configurations.tls } }
     private let limits: HttpLimits
     private let readSize: Int64
     private let policy: ?Http1PoolPolicy
+    /* D-037: one logical request ledger per client, never shared with the
+     * physical connection slots below. Absent unless the policy opted in. */
+    let requests: ?HttpRequestLedger
     private let admission: ?HttpAdmissionQueue<Http1PoolWaiter, Http1PoolAcquisition>
     private let entries = ArrayList<Http1PoolEntry>(2)
     private let gate = Monitor()
+    private let scheduling: ?Http1PoolScheduling
+    private let reclaimer: Http1PoolReclaimer
     private let lifetime = CancellationSource()
     let revoked = AtomicBool(false)
     private var generationReceipt: ?HttpPoolRetirement = None
@@ -184,13 +53,37 @@ class Http1ClientPool {
 
     init(route: HttpRoute, limits: HttpLimits, readSize: Int64, policy: ?Http1PoolPolicy,
         security!: ?HttpClientSecurityBinding = None) {
+        if (let Some(physical) <- policy && let Some(group) <- physical.group && group.metered) {
+            checkResourceRoute(route, group, physical.requests)
+        }
         this.clock = route.clock
+        baseRoute = route
         configurations = Http1Configurations(route, gate, security)
         this.limits = limits
         this.readSize = readSize
         this.policy = policy
+        requests = if (let Some(physical) <- policy && let Some(config) <- physical.requests) {
+            Some(HttpRequestLedger(config, gate, clock, group: physical.group))
+        } else { None<HttpRequestLedger> }
         admission = if (policy.isSome()) { Some(HttpAdmissionQueue<Http1PoolWaiter, Http1PoolAcquisition>()) }
             else { None }
+        reclaimer = Http1PoolReclaimer(entries, policy.map { physical => physical.maximumConnections } ?? 0)
+        scheduling = if (let Some(config) <- policy) {
+            Some(Http1PoolScheduling(entries, config, admission.getOrThrow(), reclaimer))
+        } else { None<Http1PoolScheduling> }
+        reclaimer.install(
+            { entry => claimRetiringLocked(entry) },
+            { entry, options => retireConnection(entry, options, aborting: true) },
+            { => signalAdmissionLocked() })
+        if (let Some(physical) <- policy && let Some(group) <- physical.group && group.metered) {
+            requests.getOrThrow().bindResources(route, claimIdleForRequest, physical.maximumConnections)
+        }
+    }
+
+    func checkRequestRoute(origin: HttpOrigin): Unit {
+        if (!origin.isSecure || tlsEpochs.isSome()) { return }
+        let route = synchronized(gate) { resolverEpochs.forOrigin(origin).openingRoute }
+        if (route.selection(origin) == HttpRouteSelection.Refused) { route.refuse(origin) }
     }
 
     func withResolverEpoch<T>(origin: HttpOrigin, body: (HttpRequestEpoch) -> T, rawProxy!: Bool = false): T {
@@ -271,7 +164,7 @@ class Http1ClientPool {
     func acquire(origin: HttpOrigin, epoch: HttpRequestEpoch, options: IOOptions, evidence: ?Http1AttemptEvidence,
         proxyPlan: ?Http1ProxyRequest, fresh!: Bool = false): Http1PoolLease {
         let requireFresh = fresh || !(proxyPlan.map { plan => plan.allowReuse } ?? true)
-        let acquisition = if (let Some(config) <- policy) { configuredAcquire(origin, epoch, options, config, requireFresh) }
+        let acquisition = if (policy.isSome()) { configuredAcquire(origin, epoch, options, requireFresh) }
             else { reserve(origin, epoch, requireFresh) }
         match (acquisition) {
             case Http1PoolAcquisition.Reuse(lease) => startReused(lease, epoch, options)
@@ -374,7 +267,9 @@ class Http1ClientPool {
         synchronized(gate) { requireAccepting(); requireUnsealed(entry.epoch); requireReservationLocked(entry) }
         let route = entry.epoch.openingRoute
         let wired = try {
-            let receipt = if (entry.epoch.tls.isSome() || route.needsHttp1OpeningReceipt(entry.origin, plan)) {
+            let metered = policy.map { config => config.group.map { group => group.metered } ?? false } ?? false
+            let receipt = if (metered || entry.epoch.tls.isSome() ||
+                route.needsHttp1OpeningReceipt(entry.origin, plan)) {
                 let ownership = HttpAssemblyRetirement(trackOpeningAbort: true, trackTcp: true,
                     trackRetiredDiagnostic: entry.epoch.tls.isSome())
                 synchronized(gate) { entry.intermediate = Some(ownership) }
@@ -393,6 +288,7 @@ class Http1ClientPool {
         // A late success must become the original owner's cleanup before it is refused.
         synchronized(gate) {
             entry.resource = Some(wired.resource)
+            if (let Some(charge) <- entry.resourceCharge) { charge.activate() }
             entry.intermediate = None
             entry.epoch.requireUnrevoked()
             requireServing()
@@ -618,35 +514,13 @@ class Http1ClientPool {
             let sample: ?NetworkConnectionPoolSnapshot = synchronized(gate) {
                 if (epoch != admissionEpoch) { None<NetworkConnectionPoolSnapshot> }
                 else {
-                    var leased: Int64 = 0
-                    var idle: Int64 = 0
-                    var connecting: Int64 = 0
-                    var draining: Int64 = 0
-                    let stopped = retiring || closed
-                    for (entry in entries) {
-                        let sealed = stopped || entry.epoch.sealed
-                        match (entry.phase) {
-                            case Http1PoolPhase.Reserved => connecting++; if (sealed) { draining++ }
-                            case Http1PoolPhase.Active => leased++; if (sealed) { draining++ }
-                            case Http1PoolPhase.Idle =>
-                                if (sealed || isExpiredIdle(entry, at)) { draining++ } else { idle++ }
-                            case Http1PoolPhase.Retiring | Http1PoolPhase.Quarantined => draining++
-                            /* Held by a new protocol owner: never leased, never idle. */
-                            case Http1PoolPhase.Transferred => draining++
-                        }
-                    }
-                    let queued = if (let Some(queue) <- admission) { queue.queuedCount() } else { 0 }
-                    Some(NetworkConnectionPoolSnapshot(at, leasedConnections: leased, idleConnections: idle,
-                        connectingConnections: connecting, queuedRequests: queued, drainingConnections: draining))
+                    let queued = admission.map { queue => queue.queuedCount() } ?? 0
+                    Some(reclaimer.snapshot(at, policy, retiring || closed, queued))
                 }
             }
             if (let Some(ready) <- sample) { return ready }
         }
         throw IllegalStateException("Unreachable HTTP/1 observation state")
-    }
-
-    private func isExpiredIdle(entry: Http1PoolEntry, at: MonotonicInstant): Bool {
-        if (let Some(config) <- policy) { isStale(entry, at, config) } else { false }
     }
 
     func rotateResolver(resolver: Resolver, side: HttpDnsRoute, mode: HttpPoolRetirementMode,
@@ -760,6 +634,9 @@ class Http1ClientPool {
             retiring = true
             if (let Some(queue) <- admission) { queue.seal() }
             if (let Some(ledger) <- tlsEpochs) { ledger.seal() }
+            /* A sealed pool grants no new logical request quota; queued
+             * waiters are woken and responses already held stay held. */
+            if (let Some(ledger) <- requests) { ledger.sealLocked() }
             signalAdmissionLocked()
         }
     }
@@ -1029,6 +906,7 @@ class Http1ClientPool {
                     closed = true
                     if (let Some(ledger) <- tlsEpochs) { ledger.closing.store(true); ledger.seal() }
                     if (let Some(queue) <- admission) { queue.seal() }
+                    if (let Some(ledger) <- requests) { ledger.sealLocked() }
                 }
                 if (notifying.isNone()) { notifying = Some(thread) }
                 signalAdmissionLocked()
@@ -1093,40 +971,52 @@ class Http1ClientPool {
     }
 
     private func configuredAcquire(origin: HttpOrigin, epoch: HttpRequestEpoch, options: IOOptions,
-        config: Http1PoolPolicy, requireFresh: Bool): Http1PoolAcquisition {
-        while (true) {
-            match (configuredStep(origin, epoch, options, config, requireFresh, None)) {
-                case Http1PoolStep.Claim(value) => return value
-                case Http1PoolStep.Reclaim(entry) => retireConnection(entry, options, aborting: true)
-                case Http1PoolStep.Register(waiter) => return awaitConfigured(waiter, options, config)
-                case Http1PoolStep.Sleep(_) => throw IllegalStateException("Unregistered HTTP/1 pool waiter")
+        requireFresh: Bool): Http1PoolAcquisition {
+        let owner = Http1PoolReclaimOwner(origin, epoch, requireFresh)
+        try {
+            while (true) {
+                match (configuredStep(options, owner)) {
+                    case Http1PoolStep.Claim(value) => return value
+                    case Http1PoolStep.Reclaim(entry) =>
+                        retireConnection(entry, options, aborting: true)
+                    case Http1PoolStep.ReclaimBatch(batch) =>
+                        batch.run()
+                    case Http1PoolStep.Register(_) => return awaitConfigured(owner, options)
+                    case Http1PoolStep.Sleep(_, _) | Http1PoolStep.Recheck =>
+                        throw IllegalStateException("Unregistered HTTP/1 pool waiter")
+                }
             }
+            throw IllegalStateException("Unreachable HTTP/1 pool acquire state")
+        } finally {
+            synchronized(gate) { reclaimer.release(Some(owner)) }
         }
-        throw IllegalStateException("Unreachable HTTP/1 pool acquire state")
     }
 
-    private func awaitConfigured(waiter: Http1PoolWaiter, options: IOOptions, config: Http1PoolPolicy): Http1PoolAcquisition {
+    private func awaitConfigured(owner: Http1PoolReclaimOwner, options: IOOptions): Http1PoolAcquisition {
+        let waiter = owner.waiter.getOrThrow()
         var transferred = false
         try {
             beforeBoundary("register")
-            let decision = options.withStopNotifications<Http1PoolAcquisition>(
-                clock, { => synchronized(gate) { signalAdmissionLocked() } }, { =>
-                    while (true) {
-                        match (configuredStep(waiter.origin, waiter.epoch, options, config, waiter.requireFresh,
-                            Some(waiter))) {
-                            case Http1PoolStep.Claim(value) => return value
-                            case Http1PoolStep.Reclaim(entry) => retireConnection(entry, options, aborting: true)
-                            case Http1PoolStep.Sleep(epoch) =>
-                                beforeBoundary("park")
-                                synchronized(gate) { if (admissionEpoch == epoch) { gate.wait() } }
-                            case Http1PoolStep.Register(_) =>
-                                throw IllegalStateException("HTTP/1 pool waiter was already registered")
-                        }
+            while (true) {
+                let value = options.withStopNotifications(clock, { =>
+                    synchronized(gate) {
+                        if (owner.rechecking) { waiter.leaveGroup() }
+                        signalAdmissionLocked()
                     }
-                    throw IllegalStateException("Unreachable HTTP/1 pool wait state")
+                }, { =>
+                    var retrying = false
+                    try {
+                        let result = scheduling.getOrThrow().awaitTurn({ => configuredStep(options, owner) },
+                            { entry => retireConnection(entry, options, aborting: true) },
+                            { epoch => synchronized(gate) { if (admissionEpoch == epoch) { gate.wait() } } },
+                            { => beforeBoundary("park") })
+                        retrying = result.isNone()
+                        result
+                    } finally { if (!retrying) { synchronized(gate) { waiter.leaveGroup() } } }
                 })
-            transferred = true
-            decision
+                if (let Some(claim) <- value) { transferred = true; return claim }
+            }
+            throw IllegalStateException("Unreachable HTTP/1 waiter")
         } finally {
             /* A failed detach can follow a grant. That object still belongs
              * to this caller and must be returned/retired, not abandoned. */
@@ -1140,15 +1030,16 @@ class Http1ClientPool {
                 }
             } finally {
                 synchronized(gate) {
+                    waiter.leaveGroup()
                     admission.getOrThrow().detach(waiter)
+                    owner.waiter = None
                     signalAdmissionLocked()
                 }
             }
         }
     }
 
-    private func configuredStep(origin: HttpOrigin, epoch: HttpRequestEpoch, options: IOOptions, config: Http1PoolPolicy,
-        requireFresh: Bool, waiter: ?Http1PoolWaiter): Http1PoolStep {
+    private func configuredStep(options: IOOptions, owner: Http1PoolReclaimOwner): Http1PoolStep {
         while (true) {
             let version = synchronized(gate) { admissionEpoch }
             let now = clock.now()
@@ -1161,8 +1052,8 @@ class Http1ClientPool {
                         throw IOException(IOErrorKind.Cancelled, 0)
                     }
                     requireAccepting()
-                    requireUnsealed(epoch)
-                    Some(chooseConfiguredLocked(origin, epoch, config, requireFresh, waiter, now))
+                    requireUnsealed(owner.epoch)
+                    Some(chooseConfiguredLocked(owner, options, now))
                 }
             }
             if (let Some(value) <- step) { return value }
@@ -1170,92 +1061,96 @@ class Http1ClientPool {
         throw IllegalStateException("Unreachable HTTP/1 admission decision")
     }
 
-    private func chooseConfiguredLocked(origin: HttpOrigin, epoch: HttpRequestEpoch, config: Http1PoolPolicy,
-        requireFresh: Bool, waiter: ?Http1PoolWaiter, now: MonotonicInstant): Http1PoolStep {
+    private func chooseConfiguredLocked(owner: Http1PoolReclaimOwner,
+        options: IOOptions, now: MonotonicInstant): Http1PoolStep {
+        let origin = owner.origin
+        let requireFresh = owner.requireFresh
+        let waiter = owner.waiter
         let queue = admission.getOrThrow()
-        let eligible = queue.firstEligible({ first =>
-            match (configuredPlanLocked(first.origin, first.epoch, config, first.requireFresh, now)) {
-                case Http1PoolPlan.Wait => false
-                case _ => true
+        let plan = scheduling.getOrThrow().choose(owner, options, now)
+        match (plan) {
+            case Http1PoolPlan.Wait =>
+                return scheduling.getOrThrow().deferCheckout(owner, options, admissionEpoch, signalAdmissionLocked)
+            case Http1PoolPlan.Recheck => return Http1PoolStep.Recheck
+            case Http1PoolPlan.Batch(batch) => return Http1PoolStep.ReclaimBatch(batch)
+            case Http1PoolPlan.Reclaim(entry) =>
+                claimRetiringLocked(entry)
+                return Http1PoolStep.Reclaim(entry)
+            case Http1PoolPlan.Dial(Some(charge)) =>
+                return admitMeteredDialLocked(origin, requireFresh, charge, owner, queue)
+            case _ => ()
+        }
+        if (let Some(current) <- waiter && let Some(ticket) <- current.groupTicket) { ticket.claim(options) }
+        let action = match (plan) {
+            case Http1PoolPlan.Reuse(entry) => Http1PoolAcquisition.Reuse(checkoutLocked(entry))
+            case Http1PoolPlan.Dial(None) =>
+                let entry = Http1PoolEntry(origin, owner.epoch, !requireFresh)
+                entries.add(entry)
+                owner.epoch.pin()
+                rosterVersion++
+                signalAdmissionLocked()
+                Http1PoolAcquisition.Dial(entry)
+            case _ => throw IllegalStateException("Invalid HTTP/1 checkout plan")
+        }
+        if (let Some(current) <- waiter) { queue.grant(current, action) }
+        reclaimer.release(Some(owner))
+        Http1PoolStep.Claim(action)
+    }
+
+    private func admitMeteredDialLocked(origin: HttpOrigin, requireFresh: Bool, charge: HttpResourceCharge,
+        owner: Http1PoolReclaimOwner,
+        queue: HttpAdmissionQueue<Http1PoolWaiter, Http1PoolAcquisition>): Http1PoolStep {
+        let entry = Http1PoolEntry(origin, owner.epoch, !requireFresh)
+        entry.resourceCharge = Some(charge)
+        var pinned = false
+        var inserted = false
+        try {
+            owner.epoch.pin()
+            pinned = true
+            entries.add(entry)
+            inserted = true
+            let action = Http1PoolAcquisition.Dial(entry)
+            rosterVersion++
+            if (let Some(current) <- owner.waiter) { queue.grant(current, action) }
+            reclaimer.release(Some(owner))
+            signalAdmissionLocked()
+            return Http1PoolStep.Claim(action)
+        } catch (failure: Exception) {
+            rollbackMeteredDialLocked(entry, pinned, inserted)
+            charge.release()
+            throw failure
+        } catch (failure: Error) {
+            rollbackMeteredDialLocked(entry, pinned, inserted)
+            charge.release()
+            throw failure
+        }
+    }
+
+    private func rollbackMeteredDialLocked(entry: Http1PoolEntry, pinned: Bool, inserted: Bool): Unit {
+        if (inserted) {
+            for (index in 0..entries.size) {
+                if (refEq(entries[index], entry)) { entries.remove(at: index); break }
             }
-        })
-        let ownsTurn = match ((eligible, waiter)) {
-            case (Some(first), Some(current)) => refEq(first, current)
-            case (None, None) => true
-            case _ => false
         }
-        if (ownsTurn) {
-            match (configuredPlanLocked(origin, epoch, config, requireFresh, now)) {
-                case Http1PoolPlan.Reuse(entry) =>
-                    let action = Http1PoolAcquisition.Reuse(checkoutLocked(entry))
-                    if (let Some(current) <- waiter) { queue.grant(current, action) }
-                    return Http1PoolStep.Claim(action)
-                case Http1PoolPlan.Dial =>
-                    let entry = Http1PoolEntry(origin, epoch, !requireFresh)
-                    let action = Http1PoolAcquisition.Dial(entry)
-                    entries.add(entry)
-                    epoch.pin()
-                    rosterVersion++
-                    if (let Some(current) <- waiter) { queue.grant(current, action) }
-                    signalAdmissionLocked()
-                    return Http1PoolStep.Claim(action)
-                case Http1PoolPlan.Reclaim(entry) =>
-                    claimRetiringLocked(entry)
-                    return Http1PoolStep.Reclaim(entry)
-                case Http1PoolPlan.Wait => ()
-            }
+        if (pinned) {
+            resolverEpochs.unpin(entry.resolverEpoch)
+            if (let Some(security) <- entry.epoch.tls) { security.unpin() }
         }
-        if (waiter.isSome()) { return Http1PoolStep.Sleep(admissionEpoch) }
-        if (queue.watchedCount() >= config.maximumWaiters) {
-            throw HttpAssemblyException(HttpAssemblyErrorCode.MessageFailed, "HTTP/1 connection pool waiter limit reached")
-        }
-        let request = Http1PoolWaiter(origin, epoch, requireFresh)
-        queue.watch(request)
+        rosterVersion++
         signalAdmissionLocked()
-        Http1PoolStep.Register(request)
     }
 
-    private func configuredPlanLocked(origin: HttpOrigin, epoch: HttpRequestEpoch, config: Http1PoolPolicy,
-        requireFresh: Bool, now: MonotonicInstant): Http1PoolPlan {
-        var count: Int64 = 0
-        var cached: ?Http1PoolEntry = None
-        var other: ?Http1PoolEntry = None
-        for (entry in entries) {
-            if (entry.phase == Http1PoolPhase.Idle && (entry.epoch.sealed || isStale(entry, now, config))) {
-                return Http1PoolPlan.Reclaim(entry)
-            }
-            if (entry.origin.sameOrigin(origin)) {
-                count++
-                if (entry.phase == Http1PoolPhase.Idle && entry.epoch.matches(epoch)) {
-                    cached = Some(entry)
-                }
-            } else if (entry.phase == Http1PoolPhase.Idle) {
-                if (other.isNone() || entry.idleSince.getOrThrow() < other.getOrThrow().idleSince.getOrThrow()) {
-                    other = Some(entry)
-                }
-            }
-        }
-        if (let Some(live) <- cached) {
-            if (!requireFresh) { return Http1PoolPlan.Reuse(live) }
-            if (count >= config.maximumConnectionsPerOrigin || entries.size >= config.maximumConnections) {
-                return Http1PoolPlan.Reclaim(live)
-            }
-        }
-        if (count >= config.maximumConnectionsPerOrigin) { return Http1PoolPlan.Wait }
-        if (entries.size < config.maximumConnections) { return Http1PoolPlan.Dial }
-        if (let Some(victim) <- other) { return Http1PoolPlan.Reclaim(victim) }
-        Http1PoolPlan.Wait
-    }
-
-    private func isStale(entry: Http1PoolEntry, now: MonotonicInstant, config: Http1PoolPolicy): Bool {
-        if (!refEq(now.domain, entry.bornAt.getOrThrow().domain)) { return true }
-        now - entry.bornAt.getOrThrow() >= Http1MaximumReuseAge ||
-            now - entry.idleSince.getOrThrow() >= config.idleTimeout
+    func claimIdleForRequest(origin: HttpOrigin, options: IOOptions, now: MonotonicInstant): ?HttpIdleBatch {
+        let config = policy.getOrThrow()
+        let group = config.group.getOrThrow()
+        if (!group.metered || closed || retiring || revoked.load()) { return None<HttpIdleBatch> }
+        scheduling.getOrThrow().claimForRequest(origin, HttpResourceKey(origin, baseRoute), options, now)
     }
 
     func signalAdmissionLocked(): Unit {
         admissionEpoch++
         gate.notifyAll()
+        if (let Some(config) <- policy && let Some(group) <- config.group) { group.signal() }
     }
 
     private func requireOpen(): Unit {
@@ -1366,6 +1261,10 @@ class Http1ClientPool {
         for (index in 0..entries.size) {
             if (refEq(entries[index], entry)) {
                 entries.remove(at: index)
+                if (let Some(charge) <- entry.resourceCharge) {
+                    entry.resourceCharge = None
+                    charge.release()
+                }
                 resolverEpochs.unpin(entry.resolverEpoch)
                 if (let Some(security) <- entry.epoch.tls) { security.unpin() }
                 rosterVersion++

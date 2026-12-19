@@ -175,6 +175,15 @@ void *ol_resolver_take(void *engine);
  * The latch stays set internally and a fault never discards a queued record. */
 int32_t ol_resolver_take_fault(void *engine);
 
+/*
+ * Non-blocking atomic work snapshot for a valid engine; NULL returns UINT64_MAX.
+ * Bits 0..16 hold live requests (prepare until ack or uncommitted rollback),
+ * bits 17..33 hold submitted requests waiting for a worker, and bits 34.. hold
+ * requests running from dequeue until posted to the completion queue (including
+ * unclaimed and stopped requests). Values are published under the engine lock.
+ */
+uint64_t ol_resolver_work_snapshot(void *engine);
+
 /* Decided status in the domain documented above. */
 int32_t ol_resolver_result_status(void *request);
 

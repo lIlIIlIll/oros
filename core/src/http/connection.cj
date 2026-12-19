@@ -33,8 +33,7 @@ import oros.bytes.{ByteBuffer, ByteView}
 import oros.concurrent.CancellationToken
 import oros.io.{ClockedIO, DirectBytesReader, DirectReader, DirectResource, DirectStream, DirectWriteShutdown,
     DirectWriter, IOErrorKind, IOException, IOOptions}
-import oros.net.{NetworkBudget, NetworkConnectionPoolSnapshot, NetworkObserver, NetworkStage, NetworkTimeoutPolicy,
-    Resolver, TcpDialer, TcpConnector, TcpDialRetirement, TcpRacePolicy}
+import oros.net.{NetworkBudget, NetworkConnectionPoolSnapshot, NetworkStage, NetworkTimeoutPolicy, Resolver}
 import oros.time.Clock
 import oros.url.{parse as parseUrl, validatePathAndQuery, Url, UrlError}
 import std.collection.ArrayList
@@ -388,59 +387,6 @@ public enum HttpDnsRoute {
     | Proxy
 }
 
-/*
- * Cleartext assembly over an injected dialer and an optional injected resolver.
- * `oros.net` owns address policy; this adapter only turns a validated origin
- * into endpoints and one owned duplex. Numeric hosts never reach the resolver.
- */
-public class HttpCleartextAssembly <: HttpConnectionAssembly {
-    private let connector: TcpConnector
-
-    public init(connector: TcpConnector) { this.connector = connector }
-
-    public init(dialer: TcpDialer, resolver!: Option<Resolver> = None, race!: ?TcpRacePolicy = None) {
-        this(dialer, NetworkTimeoutPolicy(), resolver: resolver, race: race)
-    }
-
-    public init(dialer: TcpDialer, timeouts: NetworkTimeoutPolicy, resolver!: Option<Resolver> = None,
-        observer!: ?NetworkObserver = None, race!: ?TcpRacePolicy = None) {
-        this(TcpConnector(dialer, resolver: resolver, timeouts: timeouts, observer: observer, race: race))
-    }
-
-    public prop clock: Clock {
-        get() { connector.clock }
-    }
-
-    func replacingResolver(resolver: Resolver): HttpCleartextAssembly {
-        if (!refEq(clock.now().domain, resolver.clock.now().domain)) {
-            throw IllegalArgumentException("HTTP route resolver belongs to another clock domain")
-        }
-        HttpCleartextAssembly(connector.withResolver(resolver))
-    }
-
-    func guardDial(stop: CancellationToken): HttpCleartextAssembly {
-        HttpCleartextAssembly(connector.withDialCancellation(stop))
-    }
-
-    public func assemble(origin: HttpOrigin, options!: IOOptions = IOOptions()): HttpDuplex {
-        openWire(origin, options, None)
-    }
-
-    func openWire(origin: HttpOrigin, options: IOOptions, retirement: ?TcpDialRetirement): HttpDuplex {
-        match (origin.scheme) {
-            case HttpScheme.Https => throw HttpAssemblyException(
-                HttpAssemblyErrorCode.SecureRouteUnavailable,
-                "https cannot be assembled by the cleartext adapter")
-            case HttpScheme.Http => ()
-        }
-        let port = UInt16(origin.port)
-        let connection = if (let Some(witness) <- retirement) {
-            connector.connect(origin.endpointHost, port, witness, options: options)
-        } else { connector.connect(origin.endpointHost, port, options: options) }
-        HttpDuplex.of(connection.views.direct)
-    }
-}
-
 private func terminateUnused(direct: DirectResource): Unit {
     try {
         direct.abort()
@@ -590,11 +536,15 @@ public class HttpRoute <: ClockedIO {
         } else { None<Http1ProxyRequest> }
     }
 
-    func planHttp2Proxy(origin: HttpOrigin, openingFence!: ?HttpConfigurationFence = None): ?Http1ProxyRequest {
+    func checkHttp2Route(origin: HttpOrigin): Unit {
         if (origin.isSecure && secureHttp2.isNone()) {
             throw HttpAssemblyException(HttpAssemblyErrorCode.SecureRouteUnavailable,
                 "HTTPS HTTP/2 requires an explicit h2 security assembly")
         }
+    }
+
+    func planHttp2Proxy(origin: HttpOrigin, openingFence!: ?HttpConfigurationFence = None): ?Http1ProxyRequest {
+        checkHttp2Route(origin)
         if (let Some(config) <- selectProxy(origin)) {
             // HTTP/2 prior knowledge never sends absolute-form to an HTTP/1.1
             // proxy; CONNECT first establishes the selected Direct channel.
@@ -605,16 +555,19 @@ public class HttpRoute <: ClockedIO {
 
     func assembleHttp2(origin: HttpOrigin, plan: ?Http1ProxyRequest, charged: ?HttpAssemblyRetirement,
         options: IOOptions, evidence!: ?Http1AttemptEvidence = None): HttpDuplex {
-        if (!origin.isSecure && plan.isNone()) { return observeRawOpening(cleartext, origin, options, evidence) }
+        if (!origin.isSecure && plan.isNone()) {
+            let opened = observeRawOpening(cleartext, origin, options, evidence, charged: charged)
+            if (let Some(owner) <- charged) { return owner.guardWire(opened) }
+            return opened
+        }
         let retirement = charged.getOrThrow()
         let wire = if (let Some(request) <- plan) {
             let config = request.selectedProxy.getOrThrow()
             let guarded = openProxyWire(retirement, options, evidence: evidence)
             assembleHttpProxyTunnel(guarded, config, request, origin, HttpLimits(), 8192, options)
         } else {
-            let connected = observeRawOpening(cleartext, origin.tcpEndpoint(), options, evidence)
-            retirement.bind(connected.resource)
-            HttpDuplex(connected.reader, connected.writer, retirement)
+            let connected = observeRawOpening(cleartext, origin.tcpEndpoint(), options, evidence, charged: Some(retirement))
+            retirement.guardWire(connected)
         }
         if (origin.isSecure) {
             return secureHttp2.getOrThrow().authenticateTunnel(origin, wire, retirement.trackSecurity, options)
@@ -650,6 +603,18 @@ public class HttpRoute <: ClockedIO {
         if (authenticateDirectWire) { return true }
         if (let Some(adapter) <- secure) { return (adapter as HttpGuardedDirectSecuringAssembly).isSome() }
         false
+    }
+
+    func checkResourceRetirement(): Unit {
+        if ((cleartext as HttpCleartextAssembly).isNone() || (proxyWire as HttpCleartextAssembly).isNone()) {
+            throw IllegalArgumentException(
+                "Metered HTTP resource admission requires Oros TCP cleartext and proxy assemblies")
+        }
+        if (let Some(adapter) <- secure &&
+            (adapter as HttpTcpRetirementGuardedDirectSecuringAssembly).isNone()) {
+            throw IllegalArgumentException(
+                "Metered HTTP resource admission requires TLS assemblies with TCP retirement evidence")
+        }
     }
 
     func checkPreparedTlsTransport(): Unit {
@@ -744,7 +709,7 @@ public class HttpRoute <: ClockedIO {
         finally { retirement.finishOpening() }
     }
 
-    func planAdaptiveProtocol(origin: HttpOrigin, options: IOOptions): ?Http1ProxyRequest {
+    func checkAdaptiveRoute(origin: HttpOrigin): Unit {
         if (!origin.isSecure) {
             throw HttpAssemblyException(HttpAssemblyErrorCode.InvalidOrigin, "adaptive selection requires https")
         }
@@ -752,6 +717,10 @@ public class HttpRoute <: ClockedIO {
             throw HttpAssemblyException(HttpAssemblyErrorCode.SecureRouteUnavailable,
                 "https requires an explicit adaptive security assembly")
         }
+    }
+
+    func planAdaptiveProtocol(origin: HttpOrigin, options: IOOptions): ?Http1ProxyRequest {
+        checkAdaptiveRoute(origin)
         let plan = planProxy(origin)
         options.checkActive(clock)
         plan
@@ -837,12 +806,28 @@ public class HttpRoute <: ClockedIO {
                         { receipt => acquireGuardedWire(origin.tcpEndpoint(), receipt, options) })
                 }
                 let adapter = secure.getOrThrow()
-                if (let Some(retirement) <- charged && let Some(guarded) <- (adapter as HttpGuardedDirectSecuringAssembly)) {
+                if (let Some(retirement) <- charged &&
+                    let Some(tcpRetirement) <- retirement.tcpDial &&
+                    let Some(guarded) <- (adapter as HttpTcpRetirementGuardedDirectSecuringAssembly)) {
+                    return guarded.assembleGuardedWithTcpRetirement(origin, tcpRetirement, retirement.guardWire,
+                        retirement.trackSecurity, options)
+                }
+                if (let Some(retirement) <- charged &&
+                    let Some(guarded) <- (adapter as HttpGuardedDirectSecuringAssembly)) {
                     return guarded.assembleGuarded(origin, retirement.guardWire, retirement.trackSecurity, options)
                 }
                 adapter.assemble(origin, options: options)
             case HttpRouteSelection.Refused => refuse(origin)
         }
+    }
+}
+
+func checkResourceRoute(route: HttpRoute, group: ?HttpAdmissionGroup, requests: ?HttpRequestPolicy): Unit {
+    if (let Some(admission) <- group && admission.metered) {
+        if (requests.isNone()) {
+            throw IllegalArgumentException("Metered HTTP resource admission requires a request policy")
+        }
+        route.checkResourceRetirement()
     }
 }
 
@@ -2407,156 +2392,6 @@ public class HttpClientConnection {
     }
 }
 
-/*
- * One response whose body is still streaming. Releasing is mandatory before
- * the connection can carry another message: the body reader is asked whether
- * the framing was consumed exactly, and anything less finishes the connection.
- */
-public class Http1Response <: DirectReader & DirectResource {
-    public let head: Http1ResponseHead
-    public let body: Http1BodyReader
-    private let informational: ?Array<Http1ResponseHead>
-
-    /** Ordered informational responses preceding the final head. */
-    public prop interim: Array<Http1ResponseHead> {
-        get() {
-            if (let Some(prior) <- informational) { prior.clone() } else { Array<Http1ResponseHead>() }
-        }
-    }
-
-    private let connection: HttpClientConnection
-    private let keepAlive: Bool
-    private let poolLease: ?Http1PoolLease
-    private var released = false
-
-    init(head: Http1ResponseHead, interim: ?Array<Http1ResponseHead>, body: Http1BodyReader,
-        connection: HttpClientConnection, keepAlive: Bool, poolLease: ?Http1PoolLease) {
-        this.head = head
-        informational = interim
-        this.body = body
-        this.connection = connection
-        this.keepAlive = keepAlive
-        this.poolLease = poolLease
-    }
-
-    private let gate = Monitor()
-    private var releasing: ?Thread = None
-    private var outcome = Http1Release.Discarded
-    private var terminalFailure: ?() -> Unit = None
-    private var releaseEpoch: Int64 = 0
-
-    public prop clock: Clock { get() { body.clock } }
-    public func read(destination: Array<Byte>, options!: IOOptions = IOOptions()): Int64 {
-        body.read(destination, options: options)
-    }
-    public func isClosed(): Bool { synchronized(gate) { released && releasing.isNone() } }
-
-    /* What a release would decide right now, without consuming anything. */
-    public prop isReusable: Bool {
-        get() { synchronized(gate) { !released && releasing.isNone() } && keepAlive && body.isReusable &&
-            !connection.isUnusable && httpStopKind(IOOptions(), connection.clock) == 0 }
-    }
-
-    /* The redirect driver alone holds this unexposed response. The failure
-     * that caused abandonment is authoritative over terminal cleanup. */
-    func abandonRedirect(options: IOOptions): Unit {
-        try { connection.abandon(options) } catch (_: Exception) {} catch (_: Error) {}
-        if (let Some(lease) <- poolLease) { lease.returnAfterFailure(options) }
-    }
-
-    public func release(options!: IOOptions = IOOptions()): Http1Release {
-        finish(options, false, false)
-    }
-
-    /* Codecs can own the message as a DirectResource, never the shared client. */
-    public func close(options!: IOOptions = IOOptions()): Unit { let _ = finish(options, true, false) }
-    public func abort(): Unit { let _ = finish(IOOptions(), true, true) }
-
-    private func finish(options: IOOptions, join: Bool, discard: Bool): Http1Release {
-        if (let Some(lease) <- poolLease) {
-            return lease.withResponseRelease({ => finishResponse(options, join, discard) })
-        }
-        finishResponse(options, join, discard)
-    }
-
-    private func finishResponse(options: IOOptions, join: Bool, discard: Bool): Http1Release {
-        connection.checkTerminalDomain(options)
-        // An active reader must not join a concurrent closer waiting for that same read.
-        body.checkReleaseAllowed()
-        while (true) {
-            let claimed = synchronized(gate) {
-                if (let Some(owner) <- releasing) {
-                    if (!join || owner.id == Thread.currentThread.id) {
-                        throw IllegalStateException("HTTP/1 response release already in progress")
-                    }
-                    false
-                } else if (released) {
-                    if (!join) { throw IllegalStateException("HTTP/1 response was already released") }
-                    if (let Some(raise) <- terminalFailure) { raise() }
-                    return outcome
-                } else {
-                    releasing = Some(Thread.currentThread)
-                    true
-                }
-            }
-            if (claimed) { break }
-            awaitRelease(options)
-        }
-        var bodyRetired = false
-        var returned = false
-        try {
-            body.endLease()
-            bodyRetired = true
-            synchronized(gate) { released = true }
-            try {
-                let reusableNow = !discard && keepAlive && body.isReusable && !connection.isUnusable &&
-                    httpStopKind(options, connection.clock) == 0
-                if (!reusableNow && let Some(lease) <- poolLease) { lease.markDraining() }
-                let revoked = poolLease.flatMap { lease => lease.revocationFence() }
-                let kept = if (let Some(fence) <- revoked) {
-                    fence.withWake(options, { active => connection.completeMessage(body.messageRemainder, reusableNow,
-                        !discard && body.isComplete, active, revoked) })
-                } else {
-                    connection.completeMessage(body.messageRemainder, reusableNow, !discard && body.isComplete, options, None)
-                }
-                let reissued = if (let Some(lease) <- poolLease) { lease.returnToPool(options) } else { kept }
-                returned = true
-                synchronized(gate) {
-                    outcome = if (kept && reissued) { Http1Release.Reusable } else { Http1Release.Discarded }
-                    outcome
-                }
-            } catch (error: Exception) {
-                synchronized(gate) { terminalFailure = Some({ => throw error }) }
-                connection.abandon(options); throw error
-            } catch (error: Error) {
-                synchronized(gate) { terminalFailure = Some({ => throw error }) }
-                connection.abandon(options); throw error
-            }
-        } finally {
-            try {
-                if (!returned && bodyRetired && let Some(lease) <- poolLease) { lease.returnAfterFailure(options) }
-            } finally { synchronized(gate) { releasing = None; signalReleaseLocked() } }
-        }
-    }
-
-    private func awaitRelease(options: IOOptions): Unit {
-        options.withStopNotifications(clock, { => synchronized(gate) { signalReleaseLocked() } }, { =>
-            while (true) {
-                let version = synchronized(gate) {
-                    if (releasing.isNone()) { return }
-                    releaseEpoch
-                }
-                options.checkActive(clock)
-                synchronized(gate) { if (version == releaseEpoch) { gate.wait() } }
-            }
-        })
-    }
-
-    private func signalReleaseLocked(): Unit {
-        releaseEpoch++
-        gate.notifyAll()
-    }
-}
 
 /* One route, with a bounded ledger of owned HTTP/1.1 connections. */
 public class HttpClient <: ClockedIO {
@@ -2589,7 +2424,20 @@ public class HttpClient <: ClockedIO {
 
     public func request(url: String, request: Http1ClientRequest,
         options!: IOOptions = IOOptions(), retry!: ?HttpRetryPolicy = None): Http1Response {
-        requestWithPolicy(HttpOrigin.parse(url), request, options, retry)
+        let target = HttpOrigin.parse(url)
+        /* One logical lease per caller call, retries included. */
+        let lease = leaseFor(target, request, options)
+        try {
+            let response = requestWithPolicy(target, request, options, retry, lease)
+            if (let Some(active) <- lease) { return active.deliver(response) }
+            response
+        } catch (error: Exception) {
+            if (let Some(active) <- lease) { active.fail() }
+            throw error
+        } catch (error: Error) {
+            if (let Some(active) <- lease) { active.fail() }
+            throw error
+        }
     }
 
     /**
@@ -2693,8 +2541,21 @@ public class HttpClient <: ClockedIO {
     public func requestAttempt(origin: HttpOrigin, request: Http1ClientRequest,
         options!: IOOptions = IOOptions()): Http1RequestAttempt {
         let evidence = Http1AttemptEvidence()
-        try { Http1RequestAttempt.Response(requestTo(origin, request, options, evidence: Some(evidence))) }
-        catch (error: Exception) { Http1RequestAttempt.Failed(error, evidence.stageFor(error)) }
+        var lease: ?HttpRequestLease = None
+        try {
+            lease = leaseFor(origin, request, options)
+            let response = requestTo(origin, request, options, evidence: Some(evidence), requestLease: lease)
+            if (let Some(active) <- lease) { let _ = active.deliver(response) }
+            Http1RequestAttempt.Response(response)
+        }
+        catch (error: Exception) {
+            if (let Some(active) <- lease) { active.fail() }
+            Http1RequestAttempt.Failed(error, evidence.stageFor(error))
+        }
+        catch (error: Error) {
+            if (let Some(active) <- lease) { active.fail() }
+            throw error
+        }
     }
 
     /* Explicit opt-in; request() itself still returns readable redirects. */
@@ -2703,39 +2564,54 @@ public class HttpClient <: ClockedIO {
         retry!: ?HttpRetryPolicy = None): Http1Response {
         var target = HttpOrigin.parse(url)
         var current = request
-        for (followed in 0..=policy.maximumRedirects) {
-            let response = requestWithPolicy(target, current, options, retry)
-            try {
-                match (policy.nextRequest(target, current, response.head, redirectsFollowed: followed, limits: limits)) {
-                    case None => return response
-                    case Some((nextTarget, nextRequest)) =>
-                        drainHttp1Body(response.body, policy.maximumDrainBytes, options)
-                        let _ = response.release(options: options)
-                        target = nextTarget
-                        current = nextRequest
-                }
-            } catch (error: Exception) { response.abandonRedirect(options); throw error }
-              catch (error: Error) { response.abandonRedirect(options); throw error }
+        /* One logical request covers the whole hop loop: only the response the
+         * caller receives is bound, and every hop must release its own. */
+        let lease = leaseFor(target, request, options)
+        try {
+            for (followed in 0..=policy.maximumRedirects) {
+                let response = requestWithPolicy(target, current, options, retry, lease)
+                try {
+                    match (policy.nextRequest(target, current, response.head, redirectsFollowed: followed,
+                        limits: limits)) {
+                        case None =>
+                            if (let Some(active) <- lease) { return active.deliver(response) }
+                            return response
+                        case Some((nextTarget, nextRequest)) =>
+                            drainHttp1Body(response.body, policy.maximumDrainBytes, options)
+                            let _ = response.release(options: options)
+                            target = nextTarget
+                            current = nextRequest
+                    }
+                } catch (error: Exception) { response.abandonRedirect(options); throw error }
+                  catch (error: Error) { response.abandonRedirect(options); throw error }
+            }
+        } catch (error: Exception) {
+            if (let Some(active) <- lease) { active.fail() }
+            throw error
+        } catch (error: Error) {
+            if (let Some(active) <- lease) { active.fail() }
+            throw error
         }
+        if (let Some(active) <- lease) { active.fail() }
         throw IllegalStateException("Redirect limit did not stop iteration")
     }
 
     private func requestWithPolicy(target: HttpOrigin, request: Http1ClientRequest, options: IOOptions,
-        retry: ?HttpRetryPolicy): Http1Response {
+        retry: ?HttpRetryPolicy, requestLease: ?HttpRequestLease): Http1Response {
         if (let Some(policy) <- retry && policy.maximumAttempts > 1 && policy.permits(request)) {
             checkEntry(options, clock)
-            return pool.withResolverEpoch(target,
-                { epoch => requestWithRetries(target, request, options, epoch, policy.maximumAttempts) })
+            return pool.withResolverEpoch(target, { epoch =>
+                requestWithRetries(target, request, options, epoch, policy.maximumAttempts, requestLease) })
         }
-        requestTo(target, request, options)
+        requestTo(target, request, options, requestLease: requestLease)
     }
 
     private func requestWithRetries(target: HttpOrigin, request: Http1ClientRequest, options: IOOptions,
-        epoch: HttpRequestEpoch, maximumAttempts: Int64): Http1Response {
+        epoch: HttpRequestEpoch, maximumAttempts: Int64, requestLease: ?HttpRequestLease): Http1Response {
         var original: ?Exception = None
         for (_ in 1..maximumAttempts) {
             let evidence = Http1AttemptEvidence()
-            try { return requestOnRoute(target, request, options, Some(evidence), epoch) }
+            try { return requestOnRoute(target, request, options, Some(evidence), epoch, requestLease) }
             catch (sealed: HttpResolverLegSealed) { throw original.getOrDefault({ => sealed }) }
             catch (error: Exception) {
                 if (!retryableHttp1Failure(error, evidence) || !retryBudgetActive(options, clock) || !pool.canRetry(epoch)) {
@@ -2744,23 +2620,39 @@ public class HttpClient <: ClockedIO {
                 original = Some(error)
             }
         }
-        try { requestOnRoute(target, request, options, None, epoch) }
+        try { requestOnRoute(target, request, options, None, epoch, requestLease) }
         catch (sealed: HttpResolverLegSealed) { throw original.getOrDefault({ => sealed }) }
     }
 
+    /* Snapshot the logical ledger only after every pure refusal: a request the
+     * client could never have sent must not consume an identity or a row. */
+    private func leaseFor(target: HttpOrigin, request: Http1ClientRequest,
+        options: IOOptions): ?HttpRequestLease {
+        if (pool.requests.isNone()) { return None<HttpRequestLease> }
+        checkHttpRequestEntry(pool.requests, options, clock)
+        pool.checkRequestRoute(target)
+        /* Reserved fields, CONNECT and a spent one-shot body are refused before
+         * any quota row or request identity is consumed. */
+        let _ = preflightClientRequest(request)
+        /* A redirect replaces the target, so the initial origin admits here. */
+        return pool.requests.map { ledger => ledger.begin(target, options) }
+    }
+
     private func requestTo(target: HttpOrigin, request: Http1ClientRequest, options: IOOptions,
-        evidence!: ?Http1AttemptEvidence = None): Http1Response {
+        evidence!: ?Http1AttemptEvidence = None, requestLease!: ?HttpRequestLease = None): Http1Response {
         /*
          * The caller's own budget is checked before the pool or a dial is
          * touched, so a pre-cancelled, elapsed or foreign-domain request leaves
          * a healthy pooled connection exactly as it was.
          */
         checkEntry(options, clock)
-        pool.withResolverEpoch(target, { epoch => requestOnRoute(target, request, options, evidence, epoch) })
+        pool.withResolverEpoch(target,
+            { epoch => requestOnRoute(target, request, options, evidence, epoch, requestLease) })
     }
 
     private func requestOnRoute(target: HttpOrigin, request: Http1ClientRequest, options: IOOptions,
-        evidence: ?Http1AttemptEvidence, epoch: HttpRequestEpoch): Http1Response {
+        evidence: ?Http1AttemptEvidence, epoch: HttpRequestEpoch,
+        requestLease: ?HttpRequestLease): Http1Response {
         let route = epoch.openingRoute
         /* The scheme decision is pure: a refused origin cannot evict the pool. */
         if (epoch.tls.isNone() && route.selection(target) == HttpRouteSelection.Refused) { route.refuse(target) }
@@ -2773,12 +2665,23 @@ public class HttpClient <: ClockedIO {
         let _ = preflightClientRequest(request)
         let forwarding = route.planProxy(target)
         if (forwarding.isSome()) { checkEntry(options, route.clock) }
-        let lease = pool.acquire(target, epoch, options, evidence, forwarding)
-        try { lease.connection.exchange(target, request, options, evidence: evidence, poolLease: Some(lease),
-            forwarding: forwarding) }
-        catch (failure: Exception) { lease.returnAfterFailure(options); throw failure }
-        catch (failure: Error) { lease.returnAfterFailure(options); throw failure }
-        finally { lease.leaveCheckout() }
+        let exchange = { =>
+            let checkedOut = pool.acquire(target, epoch, options, evidence, forwarding)
+            try {
+                checkedOut.connection.exchange(target, request, options, evidence: evidence,
+                    poolLease: Some(checkedOut), forwarding: forwarding)
+            } catch (failure: Exception) { checkedOut.returnAfterFailure(options); throw failure }
+            catch (failure: Error) { checkedOut.returnAfterFailure(options); throw failure }
+            finally { checkedOut.leaveCheckout() }
+        }
+        if (let Some(active) <- requestLease) { return active.attempt(exchange) }
+        exchange()
+    }
+
+    /** Snapshots this client's logical request ledger, if the pool policy
+     * configured one; no address, target or header value is exposed. */
+    public func requestSnapshot(): ?HttpRequestSnapshot {
+        pool.requests.map { ledger => ledger.snapshot() }
     }
 
     /** Snapshots this client's actual ledger, without exposing connections,

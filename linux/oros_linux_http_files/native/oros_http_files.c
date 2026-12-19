@@ -41,8 +41,6 @@ struct oros_http_files_upload {
     int prepared;
 };
 
-static uint64_t upload_sequence = 1u;
-
 int32_t oros_http_files_classify_errno(int value) {
     switch (value) {
         case EINVAL:
@@ -89,31 +87,6 @@ static char *copy_input(const uint8_t *value, uint64_t size, uint64_t maximum) {
     return copy;
 }
 
-
-/*
- * Publishes without replacing an existing name. Only `renameat2` with
- * `RENAME_NOREPLACE` is accepted: the `linkat` + two-`unlinkat` fallback can
- * fail after the destination is already visible, which would report a failed
- * publish for a file that exists. Fail closed instead.
- */
-static int rename_without_replace(int directory, const char *source, const char *destination) {
-#if !defined(SYS_renameat2)
-    (void)directory;
-    (void)source;
-    (void)destination;
-    errno = ENOSYS;
-    return -1;
-#else
-    if (syscall(SYS_renameat2, directory, source, directory, destination, 1u) == 0) {
-        return 0;
-    }
-    if (errno == ENOSYS || errno == EINVAL) {
-        /* The target filesystem has no atomic no-replace rename. */
-        errno = EOPNOTSUPP;
-    }
-    return -1;
-#endif
-}
 
 static void destroy_upload(struct oros_http_files_upload *upload, int remove_temporary) {
     if (upload == NULL) {
@@ -205,24 +178,8 @@ int32_t oros_http_files_upload_begin(
     upload->final_name = final_name;
     upload->maximum_bytes = maximum_bytes;
 
-    char temporary[96];
-    int descriptor = -1;
-    for (unsigned int attempt = 0u; attempt < 128u; attempt++) {
-        uint64_t sequence = __atomic_fetch_add(&upload_sequence, 1u, __ATOMIC_RELAXED);
-        int length = snprintf(temporary, sizeof(temporary), ".wirestack-upload-%ld-%llu",
-            (long)getpid(), (unsigned long long)sequence);
-        if (length <= 0 || (size_t)length >= sizeof(temporary)) {
-            destroy_upload(upload, 0);
-            return OROS_HTTP_FILES_SYSTEM_FAILURE;
-        }
-        do {
-            descriptor = openat(upload->root_descriptor, temporary,
-                O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
-        } while (descriptor < 0 && errno == EINTR);
-        if (descriptor >= 0 || errno != EEXIST) {
-            break;
-        }
-    }
+    char temporary[OL_TEMP_NAME_BYTES];
+    int descriptor = ol_confined_create(owned_directory, final_name, temporary, O_WRONLY);
     if (descriptor < 0) {
         int saved = errno;
         destroy_upload(upload, 0);
@@ -316,7 +273,7 @@ int32_t oros_http_files_upload_publish(
         upload->descriptor >= 0 || !upload->prepared) {
         return OROS_HTTP_FILES_CLOSED;
     }
-    if (rename_without_replace(upload->root_descriptor, upload->temporary_name, upload->final_name) != 0) {
+    if (ol_rename_without_replace(upload->root_descriptor, upload->temporary_name, upload->final_name) != 0) {
         return fail_errno(errno, out_native_code);
     }
     destroy_upload(upload, 0);

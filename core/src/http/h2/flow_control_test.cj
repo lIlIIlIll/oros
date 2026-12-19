@@ -105,6 +105,35 @@ class Http2FlowControllerTest {
     }
 
     @TestCase
+    func localGrowthDoesNotIncreaseConnectionCreditOrDoubleOnAck(): Unit {
+        let flow = Http2FlowController(limits: Http2Limits(initialWindowSize: 70000u32))
+        let id = Http2StreamId(1u32)
+        flow.openStream(id)
+        flow.receiveData(id, 65535)
+        @Expect(flow.snapshot(id).receiveWindow, 4465)
+        flow.updateLocalInitialWindowSize(70000u32)
+        @Expect(flow.snapshot(id).receiveWindow, 4465)
+        expectFlowProtocol(Http2ErrorCode.FlowControlError, true, { => flow.receiveData(id, 1) })
+        @Expect(flow.receiveConnectionAvailable == 0 && flow.bufferedReceiveBytes == 65535)
+    }
+
+    @TestCase
+    func zeroLocalWindowAcceptsOnlyEmptyDataWhileOverdrawn(): Unit {
+        let flow = Http2FlowController(limits: Http2Limits(initialWindowSize: 0u32))
+        let id = Http2StreamId(1u32)
+        flow.openStream(id)
+        flow.receiveData(id, 2)
+        flow.updateLocalInitialWindowSize(0u32)
+        flow.receiveData(id, 0)
+        @Expect(flow.snapshot(id).receiveWindow, -2)
+        expectFlowProtocol(Http2ErrorCode.FlowControlError, false, { => flow.receiveData(id, 1) })
+        let updates = flow.consumeReceived(id, 2)
+        @Expect(updates.size == 1 && decodeHttp2WindowUpdate(updates[0]) == 2u32)
+        @Expect(flow.snapshot(id).receiveWindow, 0)
+        expectFlowProtocol(Http2ErrorCode.FlowControlError, false, { => flow.receiveData(id, 1) })
+    }
+
+    @TestCase
     func receiveCreditReturnsOnlyAfterApplicationConsumption(): Unit {
         let flow = Http2FlowController()
         flow.updateLocalInitialWindowSize(4u32)

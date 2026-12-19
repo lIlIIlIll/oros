@@ -55,22 +55,28 @@ func requireStart(text: String, from: Int64): Unit {
     }
 }
 
+/* One bounded multiply-add, shared so every integer entry reports overflow the same way. */
+func accumulateDigit(value: UInt64, digit: Int64, radix: Int64, limit: UInt64,
+    position: Int64, operation: String): UInt64 {
+    let wide = UInt64(digit)
+    let base = UInt64(radix)
+    /* Overflow is decided before the multiply, so it reports, not traps. */
+    if (wide > limit || value > (limit - wide) / base) {
+        throw ParseError(ParseProblem.Overflow, position, "${operation} overflow")
+    }
+    value * base + wide
+}
+
 /* Magnitude-only digits, with no sign of its own. */
 func digits(text: String, from: Int64, end: Int64, radix: Int64, operation: String,
     limit!: UInt64 = UInt64.Max): Parsed<UInt64> {
     var index = from
     var value: UInt64 = 0
-    let base = UInt64(radix)
     let start = index
     while (index < end) {
         let digit = digitValue(text[index])
         if (digit < 0 || digit >= radix) { break }
-        let wide = UInt64(digit)
-        /* Overflow is decided before the multiply, so it reports, not traps. */
-        if (wide > limit || value > (limit - wide) / base) {
-            throw ParseError(ParseProblem.Overflow, index, "${operation} overflow")
-        }
-        value = value * base + wide
+        value = accumulateDigit(value, digit, radix, limit, index, operation)
         index++
     }
     if (index == start) {
@@ -80,6 +86,13 @@ func digits(text: String, from: Int64, end: Int64, radix: Int64, operation: Stri
         throw ParseError(ParseProblem.InvalidDigit, start, "invalid digit")
     }
     Parsed(value, index)
+}
+
+/* Signed conversion from an already bounded magnitude; Int64.Min is mapped directly. */
+func signedMagnitude(magnitude: UInt64, negative: Bool): Int64 {
+    if (!negative) { return Int64(magnitude) }
+    if (magnitude == UInt64(Int64.Max) + 1) { return Int64.Min }
+    -Int64(magnitude)
 }
 
 func digitValue(byte: Byte): Int64 {
@@ -132,10 +145,75 @@ public func integer(text: String, from!: Int64 = 0, radix!: Int64 = 10): Parsed<
     /* Magnitude only: a second sign such as `++1` must not parse. */
     let limit = if (negative) { UInt64(Int64.Max) + 1 } else { UInt64(Int64.Max) }
     let magnitude = digits(text, index, text.size, radix, "signed integer", limit: limit)
-    let value = if (!negative) { Int64(magnitude.value) } else if (magnitude.value == UInt64(Int64.Max) + 1) {
-        Int64.Min
-    } else { -Int64(magnitude.value) }
-    Parsed(value, magnitude.next)
+    Parsed(signedMagnitude(magnitude.value, negative), magnitude.next)
+}
+
+/// Parse the entire nonempty interval [start, end) as a signed integer literal.
+/// The literal rules match the target SDK `Int64.parse` (optional `-`, 0b/0o/0x or decimal,
+/// underscore separators between same-base digits) and report absolute byte positions.
+public func integerLiteral(text: String, start: Int64, end: Int64): Int64 {
+    requireStart(text, start)
+    if (end < start || end > text.size) {
+        throw ParseError(ParseProblem.OutOfRange, end, "end offset outside input range")
+    }
+    var index = start
+    var negative = false
+    if (index < end && text[index] == 0x2D) {
+        negative = true
+        index++
+    }
+    if (index == end) { throw ParseError(ParseProblem.Empty, end, "no digits") }
+    if (text[index] == 0x2B) {
+        throw ParseError(ParseProblem.InvalidDigit, index, "invalid digit")
+    }
+    var radix: Int64 = 10
+    if (text[index] == 0x30 && index + 1 < end) {
+        let marker = text[index + 1]
+        if (marker == 0x78 || marker == 0x58) {
+            radix = 16
+            index += 2
+        } else if (marker == 0x62 || marker == 0x42) {
+            radix = 2
+            index += 2
+        } else if (marker == 0x6F || marker == 0x4F) {
+            radix = 8
+            index += 2
+        } else if (!(marker >= 0x30 && marker <= 0x39)) {
+            throw ParseError(ParseProblem.InvalidDigit, index + 1, "invalid number prefix")
+        }
+    }
+    let limit = if (negative) { UInt64(Int64.Max) + 1 } else { UInt64(Int64.Max) }
+    var value: UInt64 = 0
+    var digitCount: Int64 = 0
+    let digitStart = index
+    while (index < end) {
+        let byte = text[index]
+        let digit = digitValue(byte)
+        if (digit >= 0 && digit < radix) {
+            value = accumulateDigit(value, digit, radix, limit, index, "integer literal")
+            digitCount++
+            index++
+        } else if (byte == 0x5F) {
+            if (digitCount == 0 || index + 1 >= end) {
+                throw ParseError(ParseProblem.InvalidDigit, index, "misplaced separator")
+            }
+            let nextDigit = digitValue(text[index + 1])
+            if (nextDigit < 0 || nextDigit >= radix) {
+                throw ParseError(ParseProblem.InvalidDigit, index, "misplaced separator")
+            }
+            index++
+        } else {
+            break
+        }
+    }
+    if (digitCount == 0) {
+        if (index == end) { throw ParseError(ParseProblem.Empty, end, "no digits") }
+        throw ParseError(ParseProblem.InvalidDigit, digitStart, "invalid digit")
+    }
+    if (index != end) {
+        throw ParseError(ParseProblem.TrailingGarbage, index, "trailing characters")
+    }
+    signedMagnitude(value, negative)
 }
 
 /*
@@ -184,14 +262,7 @@ public func decimal(text: String, from!: Int64 = 0, scale!: Int64 = 100): Parsed
         }
         magnitude += part
     }
-    let value = if (!negative) {
-        Int64(magnitude)
-    } else if (magnitude == UInt64(Int64.Max) + 1) {
-        Int64.Min
-    } else {
-        -Int64(magnitude)
-    }
-    Parsed(value, next)
+    Parsed(signedMagnitude(magnitude, negative), next)
 }
 
 /* Returns k when `scale == 10^k`, else -1. */

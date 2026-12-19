@@ -6,7 +6,9 @@ import oros.io.{CapabilitySet, EngineLimits, IOException, IOErrorKind, IOOptions
 @When[orosProcess == "enabled"]
 import oros.process.{PreparedProcessCapture, ProcessCapture, ProcessCaptureBuffers, ProcessCaptureLimits,
     ProcessCaptureResult, ProcessChild, ProcessCommand, ProcessEngine, ProcessExit, ProcessLaunchError,
-    ProcessPipeline, ProcessReleaseFailure, ProcessStageOutcome}
+    ProcessPipeline, ProcessReleaseFailure, ProcessStageOutcome, ToolEnd, ToolLimits, ToolProgram, ToolResult, ToolRunner}
+@When[orosProcess == "enabled"]
+import oros.env.Environment
 import oros.time.{Clock, SystemClock}
 import std.collection.HashMap
 import std.net.TcpSocket
@@ -32,6 +34,7 @@ class LinuxProcessJob {
     var pipeline: Option<LinuxProcessPipeline> = None
     var capture: Option<ScopeTask<Unit>> = None
     var captureFinished = false
+    var tool: ?ToolControl = None
 
     init(key: Int64, native: CPointer<Unit>, children: Array<LinuxProcessChild>, slot: Int64, charge: Int64) {
         this.key = key
@@ -39,6 +42,13 @@ class LinuxProcessJob {
         this.children = children
         this.slot = slot
         this.charge = charge
+    }
+
+    func joinCapture(): Unit {
+        if (let Some(task) <- capture) {
+            task.await()
+            if (ObserveProcess) { noteProcessCaptureTaskExited() }
+        }
     }
 
     func retiredEnds(): Bool {
@@ -160,7 +170,7 @@ private enum ProcessShutdownCause {
 
 /* Linux-only assembly. No processes, stream bindings, or threads before opt-in. */
 @When[orosProcess == "enabled"]
-public class LinuxProcessEngine <: ProcessEngine {
+public class LinuxProcessEngine <: ProcessEngine & ToolRunner {
     private static let PipeMaxPayload: Int64 = 4096
     private static let PipeReservation: Int64 = 8192
     private let chunkBytes: Int64
@@ -283,6 +293,39 @@ public class LinuxProcessEngine <: ProcessEngine {
 
     public func capturePipeline(stages: Array<ProcessCommand>, input: ByteView,
         limits: ProcessCaptureLimits): ProcessCapture {
+        let handle = LinuxProcessCapture(clock)
+        spawnScoped { startCapture(stages, input, limits, handle, None) }.await()
+        handle
+    }
+
+    /// Synchronously owns the selected child group until all streams and the
+    /// original child have retired. No shell, ambient PATH or implicit timeout.
+    public func runTool(program: ToolProgram, environment: Environment, input: ByteView, limits: ToolLimits,
+        options!: IOOptions): ToolResult {
+        let commands = ToolCommands(program, environment)
+        if (options.deadline.isNone()) { throw IllegalArgumentException("Tool execution requires a deadline") }
+        if (TaskScope.current().isNone()) { throw IllegalStateException("Tool execution requires a managed scope") }
+        options.checkActive(clock)
+        commands.launch(maxLaunchBytes, clock, options, { command, control =>
+            let handle = LinuxProcessCapture(clock)
+            options.withStopNotifications(clock, control.notifyStop, { =>
+                options.checkActive(clock)
+                let job = startCapture([command], input, limits.retain, handle, Some((control, limits)))
+                try {
+                    control.supervise(job, handle)
+                } finally {
+                    try { control.rollback(job, true) }
+                    finally {
+                        job.joinCapture()
+                        finishSetup(job, true)
+                    }
+                }
+            })
+        })
+    }
+
+    private func startCapture(stages: Array<ProcessCommand>, input: ByteView, limits: ProcessCaptureLimits,
+        handle: LinuxProcessCapture, tool: ?(ToolControl, ToolLimits)): LinuxProcessJob {
         let vectors = validateStages(stages)
         var remaining = maxCaptureBytes - 2 * chunkBytes
         if (input.size > maxInputBytes || input.size > remaining) { throw IOException(IOErrorKind.LimitExceeded, 0) }
@@ -291,33 +334,41 @@ public class LinuxProcessEngine <: ProcessEngine {
         remaining -= limits.stdoutBytes
         if (limits.stderrBytes > remaining) { throw IOException(IOErrorKind.LimitExceeded, 0) }
         let charge = maxCaptureBytes - (remaining - limits.stderrBytes)
-        let handle = LinuxProcessCapture(clock)
-        spawnScoped {
-            let activated = ProcessObservation<Bool>()
-            let (job, storage) = admit(stages.size, vectors, charge,
-                { => Some(ProcessCaptureBuffers(input, limits, chunkBytes)) })
-            var committed = false
+        let activated = ProcessObservation<Bool>()
+        let control = tool.map { pair => pair[0] }
+        if (let Some(owner) <- control) { owner.checkLaunch() }
+        let (job, storage) = admit(stages.size, vectors, charge, { =>
+            if (let Some((owner, policy)) <- tool) {
+                Some(ProcessCaptureBuffers.forTool(input, policy, chunkBytes, owner.stop))
+            } else { Some(ProcessCaptureBuffers(input, limits, chunkBytes)) }
+        }, tool: control)
+        var committed = false
+        try {
+            if (let Some(owner) <- control) { owner.awaitLaunch(job) }
+            let pipeline = openPipeline(job)
+            let pumps = PreparedProcessCapture(pipeline.stdin, pipeline.stdout, pipeline.stderr, storage.getOrThrow())
+            job.pumps = Some(pumps)
+            job.capture = Some(spawnScoped {
+                if (activated.awaitOwner()) { completeCapture(job, pumps, handle) }
+            })
+            commitSession(job, pipeline, Some(pumps))
+            committed = true
+            activated.succeed(true)
+            job
+        } finally {
             try {
-                let pipeline = openPipeline(job)
-                let pumps = PreparedProcessCapture(pipeline.stdin, pipeline.stdout, pipeline.stderr, storage.getOrThrow())
-                job.pumps = Some(pumps)
-                job.capture = Some(spawnScoped {
-                    if (activated.awaitOwner()) { completeCapture(job, pumps, handle) }
-                })
-                commitSession(job, pipeline, Some(pumps))
-                committed = true
-                activated.succeed(true)
-            } finally {
                 if (!committed) {
                     activated.succeed(false)
                     if (let Some(pumps) <- job.pumps) { pumps.discard() }
-                    joinCapture(job)
+                    job.joinCapture()
+                    if (let Some(owner) <- control) { owner.rollback(job, false) }
                 }
+            } finally {
                 storage.getOrThrow().clear()
-                finishSetup(job, committed)
+                // A tool retains the setup lease through the last native command.
+                if (!committed || control.isNone()) { finishSetup(job, committed) }
             }
-        }.await()
-        handle
+        }
     }
 
     private func completeCapture(job: LinuxProcessJob, pumps: PreparedProcessCapture,
@@ -329,12 +380,13 @@ public class LinuxProcessEngine <: ProcessEngine {
                 joined = true
                 report
             } finally {
-                synchronized(gate) { while (stopping && !job.ownerClosed) { gate.wait() } }
+                synchronized(gate) { while (stopping && !job.ownerClosed && job.tool.isNone()) { gate.wait() } }
                 job.awaitEndReleases()
                 if (!joined) { for (child in job.children) { child.awaitOutcome() } }
             }
             let outcomes = Array<ProcessStageOutcome>(job.children.size, { i => job.children[i].awaitOutcome() })
-            handle.result.succeed(ProcessCaptureResult(captured.withOwnerReleases(job.releaseErrors), outcomes))
+            let report = if (job.tool.isSome()) { captured } else { captured.withOwnerReleases(job.releaseErrors) }
+            handle.result.succeed(ProcessCaptureResult(report, outcomes))
         } catch (failure: Exception) {
             synchronized(gate) { handle.result.fail(failure) }
         } catch (failure: Error) {
@@ -352,6 +404,7 @@ public class LinuxProcessEngine <: ProcessEngine {
     private func finishCapture(job: LinuxProcessJob): Unit {
         job.pumps = None
         job.captureFinished = true
+        if (let Some(owner) <- job.tool) { owner.complete() }
         completedSessions = true
         gate.notifyAll()
     }
@@ -376,8 +429,8 @@ public class LinuxProcessEngine <: ProcessEngine {
     }
 
     private func admit(count: Int64, vectors: ProcessLaunchVectors, charge: Int64,
-        reserve: () -> Option<ProcessCaptureBuffers>): (LinuxProcessJob, Option<ProcessCaptureBuffers>) {
-        synchronized(gate) {
+        reserve: () -> Option<ProcessCaptureBuffers>, tool!: ?ToolControl = None): (LinuxProcessJob, Option<ProcessCaptureBuffers>) {
+        let prepared = synchronized(gate) {
             if (stopping) { throw IOException(IOErrorKind.Closed, 0) }
             let slot = findPipelineSlot()
             if (slot == sessions.size || charge > maxCaptureBytes - captureBytes) { throw IOException(IOErrorKind.Busy, 0) }
@@ -386,20 +439,26 @@ public class LinuxProcessEngine <: ProcessEngine {
             nextKey++
             let plan = vectors.prepare(native, key)
             captureBytes += charge
-            var submitted = false
+            var reserved = false
             try {
                 let storage = reserve()
                 if (ObserveProcess) { checkProcessChildrenAllocation() }
                 let children = Array<LinuxProcessChild>(count, { _ => LinuxProcessChild(clock) })
                 let job = LinuxProcessJob(key, plan, children, slot, charge)
+                job.tool = tool
+                if (let Some(owner) <- tool) {
+                    checkProcessStatus(unsafe { ol_proc_tool_enable(plan) })
+                    owner.arm(plan)
+                }
                 jobs[key] = job
                 sessions[slot] = Some(job)
-                checkProcessStatus(unsafe { ol_proc_submit(plan) })
+                if (tool.isNone()) { checkProcessStatus(unsafe { ol_proc_submit(plan) }) }
                 preparing++
-                submitted = true
+                reserved = true
                 (job, storage)
             } finally {
-                if (!submitted) {
+                if (!reserved) {
+                    if (let Some(owner) <- tool) { owner.disarm() }
                     sessions[slot] = None
                     jobs.remove(key)
                     captureBytes -= charge
@@ -408,6 +467,33 @@ public class LinuxProcessEngine <: ProcessEngine {
                 }
             }
         }
+        if (let Some(owner) <- tool) {
+            let job = prepared[0]
+            var submitted = false
+            try {
+                // A stop may already be published while delivery is deferred.
+                // The reservation pins the plan; never sample a clock under gate.
+                if (ObserveProcess) { noteToolBeforeSubmit() }
+                owner.checkLaunch()
+                synchronized(gate) {
+                    if (stopping) { throw IOException(IOErrorKind.Closed, 0) }
+                    checkProcessStatus(unsafe { ol_proc_submit(job.native) })
+                    submitted = true
+                }
+            } finally {
+                if (!submitted) {
+                    owner.disarm()
+                    synchronized(gate) {
+                        jobs.remove(job.key)
+                        releaseSession(job)
+                        unsafe { ol_proc_plan_free(job.native) }
+                        preparing--
+                        gate.notifyAll()
+                    }
+                }
+            }
+        }
+        prepared
     }
 
     /* Reclaim completed captures even when an empty slot exists: aggregate
@@ -417,7 +503,7 @@ public class LinuxProcessEngine <: ProcessEngine {
         for (i in 0..sessions.size) {
             if (let Some(job) <- sessions[i]) {
                 if (job.transferDone && job.retiredEnds() && (job.capture.isNone() || job.captureFinished)) {
-                    joinCapture(job)
+                    job.joinCapture()
                     releaseSession(job)
                 }
             }
@@ -478,21 +564,14 @@ public class LinuxProcessEngine <: ProcessEngine {
         }
         synchronized(gate) {
             job.transferDone = true
-            if (!committed) {
+            if (!committed || job.tool.isSome()) {
                 releaseSession(job)
-                if (ObserveProcess) { reportRollback(job.slot) }
+                if (!committed && ObserveProcess) { reportRollback(job.slot) }
             }
             advance(job)
             preparing--
             if (job.captureFinished) { completedSessions = true }
             gate.notifyAll()
-        }
-    }
-
-    private static func joinCapture(job: LinuxProcessJob): Unit {
-        if (let Some(task) <- job.capture) {
-            task.await()
-            if (ObserveProcess) { noteProcessCaptureTaskExited() }
         }
     }
 
@@ -562,10 +641,13 @@ public class LinuxProcessEngine <: ProcessEngine {
         if (kind == ProcLaunch) {
             synchronized(gate) { job.actual = index }
             job.launch.succeed((index, detail))
+            if (let Some(owner) <- job.tool) { owner.wake() }
         } else if (kind == ProcExited) {
             job.children[index].observe(ProcessExit.Exited(detail))
+            if (let Some(owner) <- job.tool) { owner.observeExit() }
         } else if (kind == ProcSignalled) {
             job.children[index].observe(ProcessExit.Signalled(detail))
+            if (let Some(owner) <- job.tool) { owner.observeExit() }
         } else if (kind == ProcReaped) {
             job.children[index].reap()
             if (ObserveProcess) { noteProcessReap() }
@@ -600,7 +682,9 @@ public class LinuxProcessEngine <: ProcessEngine {
             unsafe { ol_proc_stop_admission(native) }
             for (entry in sessions) {
                 if (let Some(job) <- entry) {
-                    if (job.pipeline.isSome()) {
+                    if (let Some(owner) <- job.tool) {
+                        owner.stop(ToolEnd.EngineStopped)
+                    } else if (job.pipeline.isSome()) {
                         if (let Some(pumps) <- job.pumps) { pumps.stop() }
                     }
                 }
@@ -658,7 +742,7 @@ public class LinuxProcessEngine <: ProcessEngine {
         }
         for (entry in sessions) {
             if (let Some(job) <- entry) {
-                joinCapture(job)
+                job.joinCapture()
                 if (ObserveProcess && job.capture.isSome()) { noteProcessBeforeReferenceReturn() }
                 job.awaitEndReleases()
                 synchronized(gate) { releaseSession(job) }

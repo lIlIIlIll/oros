@@ -11,6 +11,11 @@ from functools import cache
 import re
 from pathlib import Path
 
+from supplemental.wirestack_receipts import (
+    EVIDENCE, H2_REPLAYS, NATIVE_H2_STATUS, NETWORK_RECEIPTS, NETWORK_SCENARIOS,
+    PEER_CANDIDATES, PEER_COMPANIONS, PEER_LOG, PEER_OUTPUT, WIRE_EXTERNAL, WORK_PACKAGES,
+)
+
 ROOT = Path(__file__).resolve().parent
 CATALOG = ROOT / 'docs/oros/wirestack-sources.tsv'
 GATES = ROOT / 'docs/oros/wirestack-gates.tsv'
@@ -23,6 +28,22 @@ TARGET_CASE = re.compile(r'^\s*@Test(?:Case)?\b\s*(?:public\s+)?func\s+(\w+)', r
 PIN = 'd496a242fec98cc3271f8f71b5a79a3aba60feea'
 PINNED_INVENTORY = 'e3963faf87affa9d695a667c9f83c0923801597be874c2a72c278db09fe4fdc7'
 PINNED_GATES = '5672b38d8d917984f8ed7bcbacb23a2725723afd66faded75cf92f513a8a07fe'
+PINNED_D039_REVIEW = 'd8ec84a0b050765e6d84ab327d1aa9d97e52eee4ecae9c4982a4ed9cd38c9f33'
+PINNED_D040_REVIEW = 'e9688c77359d6b32b85c1fd159762e6c9255a80594b5614eaa0f4967ba074459'
+PINNED_D039_DELIVERY = 'eba0823474695e08ea7b7f3896caeae9ed2ff9a0a717d8e115e3037fe9a3d3c6'
+PINNED_D040_DELIVERY = 'c497e06954aee542446bbd1b2cf4fb03209aba5a16178647b24e9773da59a151'
+PINNED_D041_REVIEW = 'a36d102378e15694333b76c5857fea167f586c31e8231806ab9ed1042a97f5c6'
+PINNED_D041_DELIVERY = '1a99c1c22541bcc782668ebc536eb68cb35de5b500a5a226b5717a68b60190e0'
+PINNED_LINUX_PARITY = 'e4450bb67ca94121e9a2e7890bf8c0ebe154624255e5feadf927ebbdc4773ae4'
+PINNED_FLOW_REVIEW = '47ce4b40fa7d27b126bd4f63556bb2edf5415677994b12e0e0392993a2a11a16'
+PINNED_FLOW_DELIVERY = '7376d6656e054bc33341b96444e275d21b17ee4a173c7e6561697218a3166603'
+PINNED_ADMISSION_REVIEW = '1ac52773432b85ac215802a1d0f8d0afb214f4dbf6a919d1fb58a64367078088'
+PINNED_ADMISSION_DELIVERY = 'd0459b4906a07a3a38657d9b98407fe62c02a9cc4726426e21e19ebdffacda06'
+PINNED_RESOURCE_REVIEW = '7ee93a7d4a07928a2663f30bceeecba7c2b7fc5026b8c799045dd63f113bfafd'
+PINNED_RESOURCE_DELIVERY = '1b4e69d9aac4548266a9982a856c7372bcd40ed4e1dfc1a11f0aede1c2074b73'
+PINNED_OBSERVABLE_REVIEW = '5f18fa3cafbc66c094454bc2b6058755eb1d038f6b8e52994d3b32a2c3e7ddac'
+PINNED_OBSERVABLE_DELIVERY = 'ca9eb42083b7d7483421ecbb1fe5024754adb0bcf7e693f826fa5aa6bd1de578'
+PINNED_WIRE_REVIEW = '39c3627a3ef5ac5efa7fbf6c778f251533ade09b719370d57adfe252f3b3dc32'
 
 # Compare only conventionally indented, multiline, argument-free test bodies.
 # No identifier substitutions, comment/whitespace normalization or inference
@@ -59,296 +80,6 @@ def upstream_cases(text):
 
 
 
-EVIDENCE = {
-    'D011-foundation': ('wirestack-d011-foundation', 'sources.sha256'),
-    'D011-integrated-a': ('wirestack-d011-integrated-a', 'sources.sha256'),
-    'D011-protocol-peers': ('wirestack-d011-protocol-peers', 'inputs.sha256'),
-    'D011-dns-peers': ('wirestack-d011-dns-peers', 'inputs.sha256'),
-    'D011-joined-network': ('wirestack-d011-joined-network', 'sources.sha256'),
-    'D011-foundation-stop': ('wirestack-d011-foundation-stop', 'sources.sha256'),
-    'D011-stream-progress': ('wirestack-d011-stream-progress', 'inputs.sha256'),
-    'D011-foundation-ranges': ('wirestack-d011-foundation-ranges', 'inputs.sha256'),
-    'D011-data-progress': ('wirestack-d011-data-progress', 'inputs.sha256'),
-    'D011-daily-t': ('wirestack-d011-daily-t', 'sources.sha256'),
-    'D011-system-trust': ('wirestack-d011-system-trust', 'inputs.sha256'),
-    'D011-send-window': ('wirestack-d011-send-window', 'inputs.sha256'),
-    'D011-daily-ad': ('wirestack-d011-daily-ad', 'sources.sha256'),
-    'D011-daily-ae': ('wirestack-d011-daily-ae', 'sources.sha256'),
-    'D011-ticket-peers': ('wirestack-d011-ticket-peers', 'inputs.sha256'),
-    'D011-daily-af': ('wirestack-d011-daily-af', 'sources.sha256'),
-    'D011-route-peers': ('wirestack-d011-route-peers', 'inputs.sha256'),
-    'D011-daily-ag': ('wirestack-d011-daily-ag', 'sources.sha256'),
-    'D011-upgrade-peers': ('wirestack-d011-upgrade-peers', 'inputs.sha256'),
-    'D011-daily-ai': ('wirestack-d011-daily-ai', 'sources.sha256'),
-    'D011-listener-peers': ('wirestack-d011-listener-peers', 'inputs.sha256'),
-    'D011-routed-ai': ('wirestack-d011-listener-peers', 'inputs.sha256'),
-    'D011-daily-al': ('wirestack-d011-daily-al', 'sources.sha256'),
-    'D011-daily-ar': ('wirestack-d011-daily-ar', 'sources.sha256'),
-    'D011-daily-as': ('wirestack-d011-daily-as', 'sources.sha256'),
-    'D011-route-race-at': ('wirestack-d011-route-race-peers', 'assertions.sha256'),
-    'D011-sse-one-shot-tests': ('wirestack-d011-sse-one-shot', 'targeted-inputs.sha256'),
-    'D011-sse-one-shot-peer': ('wirestack-d011-sse-one-shot', 'peer-assertions.sha256'),
-    'D011-tcp-errors': ('wirestack-d011-tcp-errors', 'targeted-inputs.sha256'),
-    'D011-sse-reconnect-tests': ('wirestack-d011-sse-reconnect', 'sources.sha256'),
-    'D011-sse-reconnect-peer': ('wirestack-d011-daily-by', 'protocol-inputs.sha256'),
-    'D011-selected-br3': ('wirestack-d011-selected-br3', 'sources.sha256'),
-    'D011-pipe-consumption': ('wirestack-d011-pipe-consumption', 'sources.sha256'),
-    'D019-clock-pipe': ('wirestack-d011-clock-pipe', 'sources.sha256'),
-    'D011-sse-writer': ('wirestack-d011-sse-writer', 'sources.sha256'),
-    'D011-http1-terminal': ('wirestack-d011-http1-terminal', 'sources.sha256'),
-    'D011-http1-default-pool': ('wirestack-d011-http1-default-pool', 'sources.sha256'),
-    'D011-http1-pool-retire': ('wirestack-d011-http1-pool-retire', 'sources.sha256'),
-    'D011-forward-proxy': ('wirestack-d011-forward-proxy', 'sources.sha256'),
-    'D011-forward-websocket-peer': ('wirestack-d011-forward-proxy', 'sources.sha256'),
-    'D011-http1-connect': ('wirestack-d011-http1-connect', 'sources.sha256'),
-    'D011-http1-connect-peer': ('wirestack-d011-http1-connect', 'sources.sha256'),
-    'D011-https-proxy': ('wirestack-d011-https-proxy', 'sources.sha256'),
-    'D011-https-proxy-peer': ('wirestack-d011-https-proxy', 'sources.sha256'),
-    'D011-https-proxy-daily': ('wirestack-d011-https-proxy', 'daily-sources.sha256'),
-    'D011-h2-startup': ('wirestack-d011-h2-start-wss-proxy', 'sources.sha256'),
-    'D011-https-proxy-rerun': ('wirestack-d011-h2-start-wss-proxy', 'sources.sha256'),
-    'D011-h2-pool-health-gzip': ('wirestack-d011-h2-pool-health-gzip', 'sources.sha256'),
-    'D011-h2-tunnel-review': ('wirestack-d011-h2-tunnel-review', 'sources.sha256'),
-    'D011-assertions-ii': ('wirestack-d011-assertions-ii', 'sources.sha256'),
-    'D011-endpoint-values-in': ('wirestack-d011-endpoint-values-in', 'sources.sha256'),
-    'D011-bounded-exporter-jj': ('wirestack-d011-bounded-exporter-jj', 'sources.sha256'),
-    'D011-event-values-jl': ('wirestack-d011-event-values-jl', 'sources.sha256'),
-    'D011-route-inputs-jr': ('wirestack-d011-route-inputs-jr', 'sources.sha256'),
-    'D011-server-protocol-kc': ('wirestack-d011-server-protocol-kc', 'tls-inputs.sha256'),
-    'D011-dns-provenance-kr': ('wirestack-d011-dns-provenance-kr', 'kr-core-scoped.sha256'),
-    'D011-daily-mf': ('wirestack-d011-daily-mf', 'sources.sha256'),
-    'D011-continue-retry-mq': ('wirestack-d011-continue-retry-mq', 'mq-continue-inputs.sha256'),
-    'D011-websocket-authority-mt': ('wirestack-d011-websocket-authority-mt', 'mt-websocket-assertions.sha256'),
-    'D011-websocket-wire-mt': ('wirestack-d011-websocket-authority-mt', 'mt-websocket-peer-inputs.sha256'),
-    'D011-server-rotation-lc': ('wirestack-d011-server-rotation-lc', 'inputs.sha256'),
-    'D011-server-publish-lw': ('wirestack-d011-server-publish-lw', 'lw-publication-peers.sha256'),
-    'D011-retry-md': ('wirestack-d011-retry-md', 'md-retry-inputs.sha256'),
-    'D011-retry-budget-ml': ('wirestack-d011-retry-budget-ml', 'ml-retry-budget-inputs.sha256'),
-    'D011-h2-retry-mj': ('wirestack-d011-h2-retry-mj', 'mj-h2-inputs.sha256'),
-    'D011-connect-peer-jj': ('wirestack-d011-proxy-tickets-jj', 'connect-inputs.sha256'),
-    'D011-ticket-peer-jj': ('wirestack-d011-proxy-tickets-jj', 'tls-inputs.sha256'),
-    'D011-h2-focused-el': ('wirestack-d011-h2-focused-el', 'sources.sha256'),
-    'D011-h2-sse-client': ('wirestack-d011-h2-sse-client', 'sources.sha256'),
-    'D011-h2-focused-fe': ('wirestack-d011-h2-focused-fe', 'sources.sha256'),
-    'D011-h2-sse-fd': ('wirestack-d011-h2-sse-fd', 'sources.sha256'),
-    'D011-verified-assertions-fe': ('wirestack-d011-verified-assertions-fe', 'sources.sha256'),
-    'D011-h2-focused-fk': ('wirestack-d011-h2-focused-fk', 'sources.sha256'),
-    'D011-h2-focused-fm': ('wirestack-d011-h2-focused-fm', 'sources.sha256'),
-    'D011-h2-focused-fr': ('wirestack-d011-h2-focused-fr', 'sources.sha256'),
-    'D011-unix-values-fr': ('wirestack-d011-unix-values-fr', 'sources.sha256'),
-    'D011-key-fv': ('wirestack-d011-key-fv', 'sources.sha256'),
-    'D011-key-fy': ('wirestack-d011-key-fy', 'sources.sha256'),
-    'D011-key-peer-fy': ('wirestack-d011-key-fy', 'sources.sha256'),
-    'D011-key-peer-gr': ('wirestack-d011-key-peer-gr', 'sources.sha256'),
-    'D011-key-gt': ('wirestack-d011-key-gt', 'sources.sha256'),
-    'D011-key-peer-gt': ('wirestack-d011-key-gt', 'sources.sha256'),
-    'D011-tls-pending-gt': ('wirestack-d011-key-gt', 'sources.sha256'),
-    'D011-http-gm': ('wirestack-d011-http-gm', 'sources.sha256'),
-    'D011-http-gp': ('wirestack-d011-http-gp', 'sources.sha256'),
-    'D011-http-gq': ('wirestack-d011-http-gq', 'sources.sha256'),
-    'D011-http-hd': ('wirestack-d011-http-hd', 'sources.sha256'),
-    'D011-http-hj': ('wirestack-d011-http-hj', 'sources.sha256'),
-    'D011-daily-gr': ('wirestack-d011-daily-gr', 'sources.sha256'),
-    'D011-network-mp': ('wirestack-d011-daily-mp', 'sources.sha256'),
-    'D011-network-gv': ('wirestack-d011-network-gv', 'sources.sha256'),
-    'D011-network-gw': ('wirestack-d011-network-gw', 'sources.sha256'),
-    'D011-network-he': ('wirestack-d011-network-he', 'sources.sha256'),
-    'D011-listener-he': ('wirestack-d011-network-he', 'sources.sha256'),
-    'D011-h2-sse-fh': ('wirestack-d011-h2-sse-fh', 'sources.sha256'),
-    'D011-udp-mp': ('wirestack-d011-daily-mp', 'mp-udp-sources.sha256'),
-    'D011-udp-namespace-mp': ('wirestack-d011-daily-mp', 'mp-namespace-inputs.sha256'),
-    'D011-daily-ms': ('wirestack-d011-daily-ms', 'sources.sha256'),
-    'D011-resolver-ng': ('wirestack-d011-daily-ng', 'sources.sha256'),
-    'D011-codec-nc': ('wirestack-d011-tls-claim-nc', 'nc-tls-inputs.sha256'),
-    'D011-sse-unit-nj': ('wirestack-d011-sse-limits-nj', 'nj-sse-unit-inputs.sha256'),
-    'D011-sse-peer-nj': ('wirestack-d011-sse-limits-nj', 'nj-sse-peer-inputs.sha256'),
-    'D011-h2-health-ni': ('wirestack-d011-daily-ni', 'sources.sha256'),
-    'D011-h2-flow-cutoff-nt': ('wirestack-d011-h2-flow-cutoff-nt', 'unit-assertion-inputs.sha256'),
-    'D011-h2-stage-oj': ('wirestack-d011-h2-stage-oj', 'inputs.sha256'),
-    'D011-h2-receive-order-ok': ('wirestack-d011-h2-receive-order-ok', 'inputs.sha256'),
-    'D011-h2-header-draft-os': ('wirestack-d011-h2-header-draft-os', 'inputs.sha256'),
-    'D011-h2-header-final-ox': ('wirestack-d011-h2-header-final-ox', 'inputs.sha256'),
-    'D025-h2-direct-authority-oy': ('wirestack-d011-h2-direct-authority-oy', 'inputs.sha256'),
-    'D011-client-resolver-pl': ('wirestack-d011-client-resolver-pl', 'sources.sha256'),
-    'D011-retirement-pp': ('wirestack-d011-retirement-pp', 'sources.sha256'),
-    'D011-h1-resolver-ps': ('wirestack-d011-h1-resolver-ps', 'sources.sha256'),
-    'D011-h2-graceful-py': ('wirestack-d011-h2-graceful-py', 'sources.sha256'),
-    'D011-h1-resolver-qb': ('wirestack-d011-h1-resolver-qb', 'sources.sha256'),
-    'D011-http-regressions-qg': ('wirestack-d011-http-regressions-qg', 'sources.sha256'),
-    'D029-h1-security-qn': ('wirestack-d029-h1-security-qn', 'sources.sha256'),
-    'D011-dns-peer-qx': ('wirestack-d011-dns-qx', 'sources.sha256'),
-    'D011-dns-units-qx': ('wirestack-d011-dns-qx', 'sources.sha256'),
-    'D011-h2-takeover-qt': ('wirestack-d011-h2-takeover-qt', 'sources.sha256'),
-    'D011-http-qx': ('wirestack-d011-http-qx', 'sources.sha256'),
-    'D025-h2-direct-authority-qx': ('wirestack-d025-h2-direct-authority-qx', 'sources.sha256'),
-    'D011-route-qy': ('wirestack-d011-route-qy', 'sources.sha256'),
-    'D011-ws-wire-rd': ('wirestack-d011-ws-wire-rd', 'sources.sha256'),
-    'D011-sse-rf': ('wirestack-d011-sse-rf', 'sources.sha256'),
-    'D011-udp-batch-ri': ('wirestack-d011-udp-batch-ri', 'sources.sha256'),
-    'D011-h2-regression-rj': ('wirestack-d011-h2-regression-rj', 'sources.sha256'),
-    'D028-h2-native-rn': ('wirestack-d028-h2-security-rn', 'sources.sha256'),
-    'D011-http-body-rm': ('wirestack-d011-http-body-rm', 'sources.sha256'),
-    'D011-gzip-corpus-ro': ('wirestack-d011-gzip-corpus-ro', 'sources.sha256'),
-    'D030-http-snapshot-rq': ('wirestack-d030-http-snapshot-rq', 'sources.sha256'),
-    'D011-gzip-members-ru': ('wirestack-d011-gzip-members-ru', 'sources.sha256'),
-    'D011-gzip-deadline-rw': ('wirestack-d011-gzip-deadline-rw', 'sources.sha256'),
-    'D011-h2-short-writes-sa': ('wirestack-d011-h2-short-writes-sa', 'sources.sha256'),
-    'D011-gzip-overlap-sb': ('wirestack-d011-gzip-overlap-sb', 'sources.sha256'),
-    'D028-h2-rollback-sf': ('wirestack-d028-h2-rollback-sf', 'sources.sha256'),
-    'D028-h2-owners-sg': ('wirestack-d028-h2-owners-sg', 'sources.sha256'),
-    'D028-h2-factory-si': ('wirestack-d028-h2-factory-si', 'sources.sha256'),
-    'D028-h2-rapid-sk': ('wirestack-d028-h2-rapid-sk', 'sources.sha256'),
-    'D028-h2-mtls-so': ('wirestack-d028-h2-mtls-so', 'sources.sha256'),
-    'D011-h2-refresh-so': ('wirestack-d011-h2-refresh-so', 'sources.sha256'),
-    'D034-h2-head-projection-sv': ('wirestack-d034-h2-head-projection-sv', 'sources.sha256'),
-    'D036-daily': ('wirestack-d036-daily', 'sources.sha256'),
-    'D036-resolver': ('wirestack-d036-daily', 'sources.sha256'),
-    'D036-gzip': ('wirestack-d036-protocol', 'inputs.sha256'),
-    'D036-authority': ('wirestack-d036-protocol', 'inputs.sha256'),
-    'D036-files': ('wirestack-d036-protocol', 'inputs.sha256'),
-    'D036-dns': ('wirestack-d036-protocol', 'inputs.sha256'),
-    'D036-reconcile': ('wirestack-d036-reconcile', 'sources.sha256'),
-    'D036-replay-https': ('wirestack-d036-peers', 'inputs.sha256'),
-    'D036-replay-authority': ('wirestack-d036-peers', 'inputs.sha256'),
-    'D036-replay-files': ('wirestack-d036-peers', 'inputs.sha256'),
-    'D036-replay-rotation': ('wirestack-d036-peers', 'inputs.sha256'),
-}
-
-NATIVE_H2_STATUS = {
-    'D028-h2-native-rn': 'candidate',
-    'D028-h2-rollback-sf': 'candidate',
-    'D028-h2-owners-sg': 'targeted',
-    'D028-h2-factory-si': 'targeted',
-    'D028-h2-rapid-sk': 'targeted',
-    'D028-h2-mtls-so': 'targeted',
-}
-
-PEER_LOG = {'D011-ticket-peers': 'https.txt', 'D011-route-peers': 'https.txt', 'D011-upgrade-peers': 'websocket.txt',
-            'D011-listener-peers': 'race.txt', 'D011-listener-he': 'race.txt', 'D011-routed-ai': 'https.txt',
-            'D011-route-race-at': 'race-routes.txt',
-            'D011-sse-one-shot-peer': 'sse.txt', 'D011-sse-reconnect-peer': 'sse.txt',
-            'D011-sse-peer-nj': 'sse_limits-nj.txt',
-            'D011-forward-websocket-peer': 'websocket.txt', 'D011-http1-connect-peer': 'connect.txt',
-            'D011-websocket-wire-mt': 'websocket-mt.txt',
-            'D011-connect-peer-jj': 'connect.txt', 'D011-ticket-peer-jj': 'tickets.txt',
-            'D011-server-protocol-kc': 'https.txt',
-            'D011-server-rotation-lc': 'server_rotation-lc-1.txt',
-            'D011-server-publish-lw': 'server_publication-lw.txt',
-            'D011-retry-md': 'http1_retry-md.txt',
-            'D011-retry-budget-ml': 'http1_retry_budget-ml.txt',
-            'D011-h2-retry-mj': 'h2_retry-mj.txt',
-            'D025-h2-direct-authority-oy': 'peers.txt',
-            'D025-h2-direct-authority-qx': 'peers.txt',
-            'D011-client-resolver-pl': 'peers.txt',
-            'D011-h1-resolver-ps': 'peers.txt',
-            'D011-h1-resolver-qb': 'peers.txt',
-            'D029-h1-security-qn': 'peers.txt',
-            'D011-dns-peer-qx': 'peers.txt',
-            'D011-https-proxy-peer': 'https-proxy.txt', 'D011-https-proxy-rerun': 'https-proxy.txt',
-            'D011-key-peer-fy': 'external-key.txt', 'D011-key-peer-gr': 'external-key.txt',
-            'D011-key-peer-gt': 'external-key.txt', 'D011-tls-pending-gt': 'tls-pending-key.txt',
-            'D011-gzip-members-ru': 'gzip.txt'}
-PEER_LOG.update({'D036-gzip': 'gzip.txt', 'D036-authority': 'h2-inbound-budget-tls.txt', 'D036-dns': 'dns.txt'})
-PEER_LOG.update({'D036-replay-https': 'https.txt', 'D036-replay-authority': 'h2-inbound-budget-tls.txt',
-                 'D036-replay-rotation': 'server-rotation.txt'})
-PEER_CANDIDATES = {'D011-gzip-members-ru', 'D036-gzip'}
-
-PEER_COMPANIONS = {
-    'D011-sse-peer-nj': ('examples/http_loopback/src/sse.cj', 'consumer/sse_interop.py', 'consumer/http_interop.py'),
-    'D025-h2-direct-authority-oy': (
-        'consumer/h2_drain_interop.py', 'consumer/h2_interop.py', 'consumer/http_interop.py',
-        'consumer/https_interop.py', 'consumer/race_route_interop.py', 'consumer/route_interop.py',
-        'consumer/server_rotation_interop.py', 'consumer/sse_interop.py', 'consumer/ticket_interop.py',
-        'consumer/tls_native_interop.py', 'consumer/websocket_interop.py', 'consumer/wss_interop.py',
-        'examples/https_loopback/src/main.cj', 'examples/https_loopback/src/outbound_budget.cj',
-    ),
-    'D011-client-resolver-pl': (
-        'consumer/h2_drain_interop.py', 'consumer/h2_resolver_generation_interop.py',
-        'consumer/h2_retry_interop.py', 'consumer/http_interop.py', 'consumer/tls_native_interop.py',
-        'examples/tls_alpn_loopback/src/main.cj', 'examples/tls_alpn_loopback/src/resolver_generation.cj',
-    ),
-    'D011-h1-resolver-ps': (
-        'consumer/http_interop.py', 'examples/http_loopback/src/main.cj',
-        'examples/http_loopback/src/resolver_retention.cj', 'examples/http_loopback/src/rotate_resolver.cj',
-    ),
-    'D011-h1-resolver-qb': (
-        'consumer/http_interop.py', 'examples/http_loopback/src/main.cj',
-        'examples/http_loopback/src/resolver_retention.cj', 'examples/http_loopback/src/rotate_resolver.cj',
-    ),
-    'D029-h1-security-qn': (
-        'consumer/http_interop.py', 'examples/http_loopback/src/main.cj',
-        'examples/http_loopback/src/resolver_retention.cj', 'examples/http_loopback/src/rotate_resolver.cj',
-        'examples/http_loopback/src/resolver_security.cj',
-    ),
-    'D011-dns-peer-qx': ('examples/dns_loopback/src/main.cj', 'consumer/http_interop.py'),
-    'D011-gzip-members-ru': (
-        'examples/http_loopback/src/gzip.cj', 'examples/http_loopback/src/main.cj',
-        'core/src/http/gzip/client.cj', 'core/src/http/gzip/decoder.cj', 'core/src/http/gzip/model.cj',
-    ),
-}
-PEER_COMPANIONS['D025-h2-direct-authority-qx'] = PEER_COMPANIONS['D025-h2-direct-authority-oy']
-PEER_COMPANIONS['D036-authority'] = PEER_COMPANIONS['D025-h2-direct-authority-qx']
-PEER_COMPANIONS['D036-replay-authority'] = PEER_COMPANIONS['D036-authority']
-PEER_COMPANIONS['D036-replay-rotation'] = (
-    'consumer/https_interop.py', 'consumer/tls_native_interop.py', 'consumer/h2_drain_interop.py',
-    'consumer/h2_interop.py', 'examples/https_loopback/src/main.cj', 'examples/https_loopback/src/rotating_server.cj',
-    'core/src/http/secure/server_listener.cj', 'core/src/http/secure/server_worker.cj',
-    'core/src/http/server_connection.cj', 'core/src/tls/connection.cj',
-)
-PEER_COMPANIONS['D036-replay-https'] = (
-    'consumer/tls_native_interop.py', 'examples/https_loopback/src/main.cj',
-    'examples/https_loopback/src/server.cj', 'core/src/tls/context.cj', 'core/src/tls/identity.cj',
-    'core/src/tls/connection.cj', 'tls/src/provider.cj', 'tls/native/aws_lc/oros_tls_provider.c',
-    'tls/native/aws_lc/oros_tls_provider.h',
-)
-PEER_COMPANIONS['D036-gzip'] = PEER_COMPANIONS['D011-gzip-members-ru']
-PEER_COMPANIONS['D036-dns'] = PEER_COMPANIONS['D011-dns-peer-qx'] + (
-    'core/src/net/dns_client.cj', 'core/src/net/dns_policy.cj', 'core/src/net/dns_wire.cj')
-
-# Some harnesses name their executed group differently from its Python entry.
-PEER_OUTPUT = {
-    ('D011-dns-peer-qx', 'consumer/dns_interop.py#serve@types'): 'PASS DNS UDP/TCP types',
-    ('D011-gzip-members-ru', 'consumer/gzip_interop.py#main@members'):
-        'PASS http-gzip-members default=MemberLimit:10 exact=2:60:20 verified-eof=1',
-}
-
-for scenario in ('types', 'silent-pass', 'silent-server', 'refused'):
-    PEER_OUTPUT['D036-dns', f'consumer/dns_interop.py#serve@{scenario}'] = f'PASS DNS UDP/TCP {scenario}'
-
-PIN_TARGET = 'consumer/https_interop.py#pin_profiles@'
-PEER_OUTPUT['D036-replay-https', PIN_TARGET + 'hello'] = 'PASS client-hello modern strict13 pinned'
-for version in ('TLSv1_2', 'TLSv1_3'):
-    PEER_OUTPUT['D036-replay-https', PIN_TARGET + version] = (
-        f'PASS pin profiles {version}: matching leaf, wrong name, wrong digest, incomplete chain')
-
-GZIP_MEMBERS = 'consumer/gzip_interop.py#main@members'
-PEER_OUTPUT['D036-gzip', GZIP_MEMBERS] = PEER_OUTPUT['D011-gzip-members-ru', GZIP_MEMBERS]
-
-# The protocol runner executes all seven cases together. Preserve each
-# original case set, dependency closure and exact peer-event multiplicity.
-H2_REPLAYS = {
-    'D036-owners': 'D028-h2-owners-sg',
-    'D036-factory': 'D028-h2-factory-si',
-    'D036-rapid': 'D028-h2-rapid-sk',
-    'D036-mtls': 'D028-h2-mtls-so',
-}
-for replay, original in tuple(H2_REPLAYS.items()):
-    current = replay.replace('D036-', 'D036-replay-')
-    H2_REPLAYS[current] = original
-    EVIDENCE[replay] = ('wirestack-d036-protocol', 'inputs.sha256')
-    EVIDENCE[current] = ('wirestack-d036-peers', 'inputs.sha256')
-    NATIVE_H2_STATUS[replay] = NATIVE_H2_STATUS[original]
-    NATIVE_H2_STATUS[current] = NATIVE_H2_STATUS[original]
-
-NETWORK_SCENARIOS = {
-    ('D011-network-mp', 'net-loopback'): ('net_loopback.cj', 'net-loopback.log', 'consumer/src/main.cj'),
-    ('D011-resolver-ng', 'resolver-result-status'): ('resolver_status.cj', 'resolver-result-status.log', 'validate.sh'),
-    ('D036-resolver', 'resolver-result-status'): ('resolver_status.cj', 'resolver-result-status.log', 'validate.sh'),
-    ('D011-udp-mp', 'net-udp-groups'): ('net_udp_multicast.cj', 'udp-groups-mp.txt', 'consumer/validate_udp_namespace.sh'),
-}
-NETWORK_RECEIPTS = {receipt for receipt, _ in NETWORK_SCENARIOS} | {'D011-udp-namespace-mp'}
-
-
 @cache
 def verify_network_target(target, receipt):
     match = re.fullmatch(r'consumer/src/(\w+\.cj)#(\w+)@([a-z-]+)', target)
@@ -356,7 +87,9 @@ def verify_network_target(target, receipt):
         raise ValueError(f'invalid network assertion: {target}')
     name, symbol, scenario = match.groups()
     selected = NETWORK_SCENARIOS.get((receipt, scenario))
-    if selected is None or name != selected[0]:
+    socket_batch = receipt == 'D011-flow-network' and scenario == 'net-stream-parity' and name == 'net_socket_parity.cj'
+    hosts = receipt == 'D011-wire-network' and scenario == 'stream-wire-parity' and name == 'stream_hosts_parity.cj'
+    if selected is None or (name != selected[0] and not (socket_batch or hosts)):
         raise ValueError(f'invalid network scenario: {receipt} {target}')
     log, dispatcher = selected[1:]
     path = f'consumer/src/{name}'
@@ -366,6 +99,9 @@ def verify_network_target(target, receipt):
                        'linux/native/ol_resolver.h', 'linux/src/net/resolver/system_resolver.cj', 'matrix.py'))
         inputs.update(('consumer/native/resolver_probe.c', 'daily_scenarios.tsv'))
     digests = receipt_hashes(receipt)
+    if receipt in ('D041-network', 'D011-flow-network') and scenario == 'net-udp-groups':
+        namespace = ROOT / 'evidence' / EVIDENCE[receipt][0] / 'namespace-inputs.sha256'
+        digests = {**digests, dispatcher: manifest_hashes(namespace).get(dispatcher)}
     for item in inputs:
         if file_digest(ROOT / item) != digests.get(item):
             raise ValueError(f'{receipt}: network scenario source differs for {item}')
@@ -376,8 +112,45 @@ def verify_network_target(target, receipt):
     lines = (directory / log).read_text().splitlines()
     if lines.count(f'PASS {scenario}') != 1:
         raise ValueError(f'{receipt}: missing or ambiguous successful network scenario {scenario}')
+    if receipt == 'D011-flow-network':
+        verify_flow_events(scenario, lines)
+    if receipt == 'D011-observable-network':
+        events = {
+            'parityBind': '[parity] backlog=bounded bind=Cancelled,TimedOut,EADDRINUSE connect=Cancelled(0) recovered=u',
+            'parityAcceptStops': '[parity] accept=Cancelled(0),TimedOut(0) recovered=r',
+            'parityCloseAccept': '[parity] accept-close=Closed(0) next=Closed(0)',
+        }
+        if symbol not in events or lines.count(events[symbol]) != 1:
+            raise ValueError(f'{receipt}: missing or repeated listener event for {symbol}')
+    if receipt in ('D037-network', 'D041-network', 'D011-flow-network', 'D011-wire-network') and scenario == 'net-loopback':
+        for event in ('tcp options accepted noDelay=0/1 keepAlive=1/0 payload=o',
+                      'tcp listener-query live-accept=Busy(0) recovered=1',
+                      'udp refusals invalid-buffer=refused oversize=MessageTooLarge(0) max=65507 after=after'):
+            if lines.count('[net] ' + event) != 1:
+                raise ValueError(f'{receipt}: missing or repeated network event: {event}')
+    if receipt in ('D041-network', 'D011-flow-network', 'D011-wire-network') and scenario == 'resolver-result-status':
+        if lines.count('[resolver-detail] distinct-owners localhost=idle shutdown=frozen') != 1:
+            raise ValueError('D-041: missing or ambiguous system resolver observation')
     if symbol == 'verifyTcpDualStack' and lines.count('[net] tcp dual-stack v6-only=parallel-v4-bind dual=v4:G,v6:H') != 1:
         raise ValueError(f'{receipt}: missing or ambiguous dual-stack transfer')
+
+
+def verify_flow_events(scenario, lines):
+    events = {
+        'net-stream-parity': (
+            '[parity] overlap=submitted:2 distinct=2 delivery=a,b',
+            '[parity] udp=clamped effective=8192,8192 ttl=255,0 ipv6-hops=255 prefix=1 stopped=no-effect',
+            '[parity] record=16384 first=partial echo=exact subrange=1..4 guards=both',
+            '[parity] observed=one-winner route=correlated payload=11,22 fin=1 endpoints=stable',
+        ),
+        'net-sse-deadline': (
+            '[sse] get=1 parent=100ms retry=1000ms reconnects=0 requests=0 buffers=0 alarms=0',
+            '[sse] post=1 event=x chunk=UnexpectedEof(0) reconnects=0 requests=0 buffers=0',
+        ),
+    }
+    for event in events.get(scenario, ()):
+        if lines.count(event) != 1:
+            raise ValueError(f'{scenario}: missing or repeated event: {event}')
 
 
 def file_digest(path):
@@ -385,27 +158,33 @@ def file_digest(path):
 
 
 def verify_network_run(directory, dispatcher, log, scenario, digests):
-    daily = manifest_hashes(directory / 'daily-pass.sha256')
     if scenario == 'net-udp-groups':
-        namespace = receipt_hashes('D011-udp-namespace-mp')
+        daily = manifest_hashes(directory / 'daily-pass.sha256')
+        namespace = (manifest_hashes(directory / 'namespace-inputs.sha256') if log == 'udp-groups.txt'
+                     else receipt_hashes('D011-udp-namespace-mp'))
         executable = 'target/release/bin/main'
         if namespace.get(dispatcher) != digests[dispatcher] or not namespace.get(executable) or (
             namespace[executable] != daily.get(executable)
         ):
             raise ValueError('UDP namespace run is not bound to the Daily consumer and reviewed script')
     else:
-        events = manifest_hashes(directory / 'events.sha256')
-        sealed = ('sources.sha256', 'events.sha256')
-        witnesses = (log,)
-        if scenario == 'resolver-result-status':
-            sealed += ('matrix.tsv',)
-            witnesses += ('resolver-kernel.log', 'resolver-late-temporary.log', 'resolver-late-candidates.log')
-        for path in sealed:
-            if file_digest(directory / path) != daily.get(path):
-                raise ValueError(f'Daily network receipt differs for {path}')
-        for event in witnesses:
-            if file_digest(directory / event) != events.get(event):
-                raise ValueError(f'Daily network event log differs for {event}')
+        verify_daily_network_events(directory, log, scenario)
+
+
+def verify_daily_network_events(directory, log, scenario):
+    daily = manifest_hashes(directory / 'daily-pass.sha256')
+    events = manifest_hashes(directory / 'events.sha256')
+    sealed = ('sources.sha256', 'events.sha256')
+    witnesses = (log,)
+    if scenario == 'resolver-result-status':
+        sealed += ('matrix.tsv',)
+        witnesses += ('resolver-kernel.log', 'resolver-late-temporary.log', 'resolver-late-candidates.log')
+    for path in sealed:
+        if file_digest(directory / path) != daily.get(path):
+            raise ValueError(f'Daily network receipt differs for {path}')
+    for event in witnesses:
+        if file_digest(directory / event) != events.get(event):
+            raise ValueError(f'Daily network event log differs for {event}')
 
 
 @cache
@@ -432,7 +211,7 @@ def verify_peer_target(target, receipt):
         raise ValueError(f'missing peer assertion: {target}')
     lines = passing_peer_cases(receipt)
     expected = PEER_OUTPUT.get((receipt, target))
-    if receipt == 'D036-replay-https' and symbol == 'pin_profiles' and variant != 'hello':
+    if receipt in ('D036-replay-https', 'D037-https') and symbol == 'pin_profiles' and variant != 'hello':
         if expected is None:
             raise ValueError(f'unknown pin profile: {target}')
         for host, root, outcome in (('peer', 'leaf', 'exact-body'), ('other', 'leaf', 'reject'),
@@ -450,7 +229,7 @@ def verify_peer_target(target, receipt):
         raise ValueError(f'{receipt}: expected one successful peer exchange group for {target}')
 
 
-FILE_RECEIPTS = {'D036-files', 'D036-replay-files'}
+FILE_RECEIPTS = {'D036-files', 'D036-replay-files', 'D037-files', 'D041-files', 'D011-flow-files'}
 FILE_CASES = {
     'confinedDownloadRejectsTraversalAndSymlinkWhileOpenBodyOutlivesHandler': (
         'interop/websocket/src/file_e2e_cases.cj#verifyDownloadAfterRootClosed',
@@ -470,8 +249,13 @@ def verify_file_target(row):
             row['target_assertions'] != case[0] or row['status'] != 'targeted'):
         raise ValueError(f'invalid file-service mapping: {row["upstream_case"]}')
     path, symbol = case[0].split('#')
-    directory = ROOT / 'evidence' / EVIDENCE[row['evidence']][0]
-    digests = receipt_hashes(row['evidence'])
+    receipt = row['evidence']
+    if receipt == 'D041-files':
+        # Preserve the original and merged verdicts, then check the current runner.
+        verify_file_events(receipt, case)
+        verify_file_events('D011-flow-files', case)
+        receipt = 'D011-wire-files'
+    digests = receipt_hashes(receipt)
     for name in (path, 'core/src/http/file_service.cj', 'core/src/http/multipart.cj',
                  'interop/websocket/src/main.cj', 'validate_wirestack_protocols.sh',
                  'linux/src/rooted_upload.cj', 'linux/oros_linux_http_files/src/http_files.cj',
@@ -483,6 +267,17 @@ def verify_file_target(row):
             raise ValueError(f'file service: tested source differs for {name}')
     if not re.search(rf'^func {symbol}\(', (ROOT / path).read_text(), re.MULTILINE):
         raise ValueError(f'missing file-service assertion: {case[0]}')
+    if receipt in ('D037-files', 'D011-flow-files', 'D011-wire-files'):
+        for source in ('interop/websocket/src/file_replay.cj', 'core/src/http/file_body.cj',
+                       'core/src/http/secure/server_worker.cj'):
+            if file_digest(ROOT / source) != digests.get(source):
+                raise ValueError(f'file replay: input differs for {source}')
+    verify_file_events(receipt, case)
+
+
+def verify_file_events(receipt, case):
+    directory = ROOT / 'evidence' / EVIDENCE[receipt][0]
+    path, symbol = case[0].split('#')
     http = (directory / 'files-http.txt').read_text().splitlines()
     guarded = (directory / 'files-guarded.txt').read_text().splitlines()
     summary = ('[files-http] get=exact framing=single traversal=refused directory=refused '
@@ -491,6 +286,9 @@ def verify_file_target(row):
         passed = re.compile(rf'\s*\[ PASSED \] CASE: {re.escape(symbol)} \(\d+ ns\)')
         if sum(bool(passed.fullmatch(line)) for line in guarded) != 1:
             raise ValueError(f'missing successful lifecycle case: {symbol}')
+    if receipt in ('D037-files', 'D041-files', 'D011-flow-files', 'D011-wire-files'):
+        if http.count('PASS file-replay passes=2 handler-error=500 connection=close active=0') != 1:
+            raise ValueError('missing or repeated file replay exchange')
     if (http.count('PASS files-http') != 1 or http.count(summary) != 1 or
             (guarded if path.startswith('consumer/') else http).count(case[1]) != 1):
         raise ValueError(f'missing or ambiguous file-service evidence for {symbol}')
@@ -546,7 +344,8 @@ def verify(source, catalog, pinned_inventory):
 @cache
 def verify_h2_peer_events(receipt):
     directory = ROOT / 'evidence' / EVIDENCE[receipt][0]
-    lines = (directory / 'peers.txt').read_text().splitlines()
+    log = 'h2-client-tls.txt' if receipt == 'D011-flow-mtls' or receipt.startswith(('D046-', 'D047-')) else 'peers.txt'
+    lines = (directory / log).read_text().splitlines()
     expected = {
         'D028-h2-owners-sg': {
             'TLS owners while old body held=2': 2,
@@ -599,6 +398,233 @@ def native_h2_dependencies(receipt):
     return sources
 
 
+@cache
+def verify_provider_cases():
+    prior = ROOT / 'evidence' / EVIDENCE['D037-provider'][0]
+    if (file_digest(prior / 'inputs.sha256') != 'ae3e9d10fa11f759d73b3a388ba0b8345ba18be851eafffc960f5945d2d2db61'
+            or file_digest(prior / 'provider-cases.txt') != '1724cff1bb3b47c0a7ca4318072a3db936947e941b2dac0d733cd61c6e4c4f99'):
+        raise ValueError('D037-provider: changed historical provider evidence')
+    receipt = 'D011-wire-provider'
+    directory = ROOT / 'evidence' / EVIDENCE[receipt][0]
+    inputs = receipt_hashes(receipt)
+    test = 'examples/https_loopback/src/tls_provider_test.cj'
+    for path in (test, 'examples/https_loopback/cjpm.toml', 'examples/https_loopback/src/main.cj',
+                 'consumer/tls_provider_material.py', 'validate_wirestack_protocols.sh',
+                 'tls/src/provider.cj', 'tls/native/aws_lc/oros_tls_provider.c',
+                 'tls/native/aws_lc/oros_tls_provider.h', 'core/src/tls/context.cj'):
+        if file_digest(ROOT / path) != inputs.get(path):
+            raise ValueError(f'{receipt}: provider input differs for {path}')
+    cases = TARGET_CASE.findall((ROOT / test).read_text())
+    passed = (directory / 'provider-cases.txt').read_text().splitlines()
+    if not cases or len(set(cases)) != len(cases) or sorted(cases) != sorted(passed):
+        raise ValueError(f'{receipt}: missing, duplicate or unexpected provider case')
+    if not set((prior / 'provider-cases.txt').read_text().splitlines()) <= set(passed):
+        raise ValueError('native replay is missing prior provider cases')
+    results = manifest_hashes(directory / 'protocol-results.sha256')
+    log = directory / 'h2-tls-opening.txt'
+    if file_digest(log) != results.get(log.name) or 'provider-tests.log' not in results:
+        raise ValueError('native provider or ALPN retry evidence missing')
+    lines = log.read_text().splitlines()
+    for version in ('TLSv1_2', 'TLSv1_3'):
+        if lines.count(f'PASS exercise_tls_opening {version}-alpn-direct: exact dial and TLS/CONNECT witnesses') != 1:
+            raise ValueError(f'{version}: missing or repeated ALPN retry decision')
+    return set(passed)
+
+
+def verify_reviewed_mappings(rows):
+    """Preserve historical verdicts and require current inputs for the latest replay."""
+    for version, review, delivery in (
+        ('d039', PINNED_D039_REVIEW, PINNED_D039_DELIVERY),
+        ('d040', PINNED_D040_REVIEW, PINNED_D040_DELIVERY),
+    ):
+        prior = ROOT / 'evidence' / f'wirestack-{version}-daily'
+        verify_review_manifest(prior, review)
+        verify_review_manifest(prior, delivery, 'delivery.sha256')
+        verify_daily_network_events(prior, 'net-loopback.log', 'net-loopback')
+        verify_daily_network_events(prior, 'resolver-result-status.log', 'resolver-result-status')
+    directory = ROOT / 'evidence' / EVIDENCE['D041-core'][0]
+    verify_review_manifest(directory, PINNED_D041_REVIEW)
+    verify_review_manifest(directory, PINNED_D041_DELIVERY, 'delivery.sha256')
+    parity = ROOT / 'evidence' / EVIDENCE['D011-parity'][0]
+    verify_review_manifest(parity, PINNED_LINUX_PARITY)
+    verify_daily_network_events(directory, 'net-loopback.log', 'net-loopback')
+    verify_daily_network_events(directory, 'resolver-result-status.log', 'resolver-result-status')
+    if not receipt_hashes('D041-core').items() <= receipt_hashes('D011-parity').items():
+        raise ValueError('changed Linux parity baseline')
+    flow = ROOT / 'evidence' / EVIDENCE['D011-flow-core'][0]
+    verify_review_manifest(flow, PINNED_FLOW_REVIEW)
+    verify_review_manifest(flow, PINNED_FLOW_DELIVERY, 'delivery.sha256')
+    admission = ROOT / 'evidence' / EVIDENCE['D046-core'][0]
+    verify_review_manifest(admission, PINNED_ADMISSION_REVIEW)
+    verify_review_manifest(admission, PINNED_ADMISSION_DELIVERY, 'delivery.sha256')
+    resources = ROOT / 'evidence' / EVIDENCE['D047-core'][0]
+    verify_review_manifest(resources, PINNED_RESOURCE_REVIEW)
+    verify_review_manifest(resources, PINNED_RESOURCE_DELIVERY, 'delivery.sha256')
+    observable = ROOT / 'evidence' / EVIDENCE['D011-observable-core'][0]
+    verify_review_manifest(observable, PINNED_OBSERVABLE_REVIEW)
+    verify_review_manifest(observable, PINNED_OBSERVABLE_DELIVERY, 'delivery.sha256')
+    wire = ROOT / 'evidence' / EVIDENCE['D011-wire-core'][0]
+    verify_review_manifest(wire, PINNED_WIRE_REVIEW)
+    verify_mapping_batches(rows, (directory, parity, flow, admission, resources, observable, wire))
+    verify_flow_inputs(flow, admission, resources)
+    verify_observable_inputs(observable)
+    verify_wire_inputs(wire)
+    verify_assertion_balance(rows, wire)
+
+
+def verify_assertion_balance(rows, directory):
+    states = ['verbatim-run', 'targeted', 'alternative-verified', 'candidate', 'unmapped']
+    owners = {cap: group for group, caps in WORK_PACKAGES.items() for cap in caps}
+    counts = {group: Counter() for group in WORK_PACKAGES}
+    for row in rows:
+        group = owners.get(row['capability'])
+        if group is None or row['status'] not in states:
+            raise ValueError('unknown capability or assertion state')
+        counts[group][row['status']] += 1
+    expected = [['package', 'upstream', *states]]
+    for group, totals in counts.items():
+        expected.append([group, str(sum(totals.values())), *(str(totals[state]) for state in states)])
+    with (directory / 'assertion-balance.tsv').open(newline='') as source:
+        if list(csv.reader(source, delimiter='\t')) != expected:
+            raise ValueError('work package balance differs from assertion map')
+
+
+def verify_mapping_batches(rows, batches):
+    # New verdicts supersede only the same upstream file and method.
+    reviewed = {}
+    for batch in batches:
+        with (batch / 'changes.tsv').open(encoding='utf-8', newline='') as source:
+            for item in csv.DictReader(source, delimiter='\t'):
+                reviewed[item['upstream_test'], item['upstream_case']] = item
+    for row in rows:
+        item = reviewed.pop((row['upstream_test'], row['upstream_case']), None)
+        if item is None:
+            if (row['evidence'].startswith(('D041-', 'D011-parity', 'D011-flow-', 'D046-', 'D047-',
+                                            'D011-observable-', 'D011-wire-'))
+                    or row['status'] == 'alternative-verified'):
+                raise ValueError('unreviewed Wirestack mapping')
+            continue
+        if any(item[k] != row[k] for k in ('target_assertions', 'status', 'evidence')):
+            raise ValueError('changed Wirestack mapping')
+        if item['status'] == 'alternative-verified' and (
+                item['decision'] not in ('D-003', 'D-007', 'D-011', 'D-025', 'D-037', 'D-039', 'D-041', 'D-046')
+                or not item['difference'].strip('- ')
+                or item['review'] != 'accepted-alternative'):
+            raise ValueError('D-039: alternative requires a contract conflict and independent review')
+    if reviewed:
+        raise ValueError('missing reviewed mapping')
+
+
+def verify_flow_inputs(directory, admission, resources):
+    daily = receipt_hashes('D011-flow-core')
+    peers = receipt_hashes('D011-flow-dns')
+    if not (receipt_hashes('D011-parity').keys() <= daily.keys()
+            and receipt_hashes('D041-dns').keys() <= peers.keys()):
+        raise ValueError('flow replay is missing previous inputs')
+    for version, batch in (('D046', admission), ('D047', resources)):
+        prior_daily, prior_peers = daily, peers
+        daily = receipt_hashes(version + '-core')
+        peers = receipt_hashes(version + '-mtls')
+        if not (prior_daily.keys() <= daily.keys() and prior_peers.keys() <= peers.keys()):
+            raise ValueError(f'{version}: missing previous inputs')
+        if not manifest_hashes(batch / 'targeted.sha256').items() <= daily.items():
+            raise ValueError(f'{version}: targeted tests differ from Daily')
+        current = manifest_hashes(batch / 'protocol-results.sha256')
+        if file_digest(batch / 'h2-client-tls.txt') != current.get('h2-client-tls.txt'):
+            raise ValueError(f'{version}: TLS log differs from protocol run')
+        for path in daily.keys() & peers.keys():
+            if daily[path] != peers[path]:
+                raise ValueError(f'inconsistent Daily and peer source for {path}')
+    pool = resources / 'http1-pool.txt'
+    event = 'PASS http1_shared_owners: 2 additional TCP accepts, 3 exact requests, idle eviction, no cross-pool eviction'
+    if file_digest(pool) != current.get(pool.name) or pool.read_text().splitlines().count(event) != 1:
+        raise ValueError('D047: missing or ambiguous HTTP/1 owner replay')
+    results = manifest_hashes(directory / 'protocol-results.sha256')
+    for log in ('dns.txt', 'h2-client-tls.txt', 'files-http.txt', 'files-guarded.txt', 'files-native.txt'):
+        if file_digest(directory / log) != results.get(log):
+            raise ValueError(f'flow replay: peer log differs for {log}')
+
+
+def verify_observable_inputs(directory):
+    daily = receipt_hashes('D011-observable-core')
+    peers = receipt_hashes('D011-observable-dial')
+    if not (receipt_hashes('D047-core').keys() <= daily.keys()
+            and receipt_hashes('D047-mtls').keys() <= peers.keys()):
+        raise ValueError('observable replay missing previous inputs')
+    if not manifest_hashes(directory / 'targeted.sha256').items() <= daily.items():
+        raise ValueError('observable tests differ from Daily')
+    results = manifest_hashes(directory / 'protocol-results.sha256')
+    if file_digest(directory / 'dial-error.txt') != results.get('dial-error.txt'):
+        raise ValueError('observable dial log differs from protocol run')
+    for path in daily.keys() & peers.keys():
+        if daily[path] != peers[path]:
+            raise ValueError(f'inconsistent Daily and peer source for {path}')
+
+
+def verify_wire_inputs(directory):
+    daily = receipt_hashes('D011-wire-core')
+    peers = receipt_hashes('D011-wire-provider')
+    if not (receipt_hashes('D011-observable-core').keys() <= daily.keys()
+            and receipt_hashes('D011-observable-dial').keys() <= peers.keys()):
+        raise ValueError('wire replay missing prior inputs')
+    if not manifest_hashes(directory / 'targeted.sha256').items() <= daily.items():
+        raise ValueError('wire replay targeted inputs differ from Daily')
+    for path in daily.keys() & peers.keys():
+        if daily[path] != peers[path]:
+            raise ValueError(f'inconsistent Daily and peer source for {path}')
+    for path, digest in (daily | peers).items():
+        if file_digest(ROOT / path) != digest:
+            raise ValueError(f'wire replay: tested source differs for {path}')
+    results = manifest_hashes(directory / 'protocol-results.sha256')
+    for name in ('files-http.txt', 'files-guarded.txt', 'files-native.txt'):
+        if file_digest(directory / name) != results.get(name):
+            raise ValueError(f'wire replay: changed file-service log {name}')
+    verify_wire_events(directory)
+
+
+def verify_wire_events(directory):
+    # The full compiler log includes private paths. Bind the reviewed, projected
+    # diagnostics to the original log digest and to the exact passing matrix row.
+    sealed = manifest_hashes(directory / 'daily-pass.sha256')
+    events = manifest_hashes(directory / 'events.sha256')
+    for name in ('matrix.tsv', 'scenarios.tsv', 'events.sha256', 'sources.sha256'):
+        if file_digest(directory / name) != sealed.get(name):
+            raise ValueError(f'wire replay: unbound {name}')
+    with (directory / 'matrix.tsv').open(newline='') as source:
+        rows = list(csv.DictReader(source, delimiter='\t'))
+    with (directory / 'witnesses.tsv').open(newline='') as source:
+        witnesses = list(csv.DictReader(source, delimiter='\t'))
+    expected = []
+    for target, (matrix, name, lines) in WIRE_EXTERNAL.items():
+        path = target.partition('#')[0]
+        if path not in receipt_hashes('D011-wire-core') or name not in events:
+            raise ValueError(f'wire replay: missing input or original log for {target}')
+        expected.extend(dict(matrix=matrix, log=name, sha256=events[name], event=line) for line in lines)
+        require_matrix_witness(rows, matrix, name)
+    if witnesses != expected:
+        raise ValueError('wire replay: missing, changed or repeated external witness')
+    for matrix in ('SR-COPY', 'NET-TCP'):
+        require_matrix_witness(rows, matrix, 'stream-wire-parity.log')
+    for name in ('stream-wire-parity.log', 'net-stream-parity.log', 'net-loopback.log'):
+        if file_digest(directory / name) != events.get(name):
+            raise ValueError(f'wire replay: changed event log {name}')
+
+
+def require_matrix_witness(rows, matrix, log):
+    matches = [item for item in rows if item['id'] == matrix]
+    if len(matches) != 1 or matches[0]['status'] != 'pass' or log not in matches[0]['runtime_logs'].split(','):
+        raise ValueError(f'wire replay: missing passing {matrix} row for {log}')
+
+
+def verify_review_manifest(directory, expected, name='review.sha256'):
+    manifest = directory / name
+    if file_digest(manifest) != expected:
+        raise ValueError(f'{directory.name}: {name} differs from the reviewed snapshot')
+    for path, digest in manifest_hashes(manifest).items():
+        if file_digest(directory / path) != digest:
+            raise ValueError(f'{directory.name}: changed review input {path}')
+
+
 def verify_assertions(upstream):
     with CATALOG.open(encoding='utf-8', newline='') as source:
         cases = [(row['upstream_path'], method, row['capability'])
@@ -609,74 +635,106 @@ def verify_assertions(upstream):
         rows = list(csv.DictReader(stream, delimiter='\t'))
     if cases != [(row['upstream_test'], row['upstream_case'], row['capability']) for row in rows]:
         raise ValueError('assertion map must cover every upstream method in source order')
+    verify_reviewed_mappings(rows)
+    receipts = assertion_receipts()
     definitions = {}
+    for row in rows:
+        verify_mapping(row, upstream, definitions, receipts)
+
+
+def assertion_receipts():
     receipts = {key: set((ROOT / 'evidence' / directory / 'unit-cases.txt')
                          .read_text(encoding='utf-8').splitlines())
                 for key, (directory, _) in EVIDENCE.items()
                 if key not in PEER_LOG and key not in NETWORK_RECEIPTS and key not in FILE_RECEIPTS}
+    receipts['D011-wire-provider'] = verify_provider_cases()
+    for receipt in ('D011-flow-mtls', 'D046-mtls', 'D047-mtls'):
+        tls_log = ROOT / 'evidence' / EVIDENCE[receipt][0] / 'h2-client-tls.txt'
+        passed = re.findall(r'^\s*\[ PASSED \] CASE: (\w+) \(\d+ ns\)$', tls_log.read_text(), re.MULTILINE)
+        if len(passed) != 7 or len(set(passed)) != 7:
+            raise ValueError(f'{receipt}: expected seven distinct H2 TLS results')
+        receipts[receipt] = set(passed)
+    for replay in H2_REPLAYS:
+        if replay.startswith(('D046-', 'D047-')):
+            receipts[replay] = receipts[replay.partition('-')[0] + '-mtls']
     for replay, original in H2_REPLAYS.items():
         if not receipts[original] <= receipts[replay]:
             raise ValueError(f'{replay}: missing native H2 retest')
         receipts[replay] = receipts[original]
-    for row in rows:
-        state, targets = row['status'], row['target_assertions']
-        if state not in ('unmapped', 'candidate', 'targeted', 'verbatim-run') or (state == 'unmapped') != (targets == '-'):
-            raise ValueError(f'inconsistent assertion state: {row["upstream_case"]}')
-        receipt = row['evidence']
-        if (state in ('targeted', 'verbatim-run') or receipt != '-') and receipt not in EVIDENCE:
-            raise ValueError(f'unknown or absent execution evidence: {row["upstream_case"]}')
-        if targets == '-':
-            continue
-        if receipt in FILE_RECEIPTS:
-            verify_file_target(row)
-            continue
-        if NATIVE_H2_STATUS.get(receipt) == 'targeted':
-            names = [target.partition('#')[2] for target in targets.split(';')]
-            if len(names) != len(receipts[receipt]) or set(names) != receipts[receipt]:
-                raise ValueError(f'{receipt}: incomplete or duplicated native H2 case mapping')
-        for target in targets.split(';'):
-            if receipt in NETWORK_RECEIPTS:
-                if state != 'targeted':
-                    raise ValueError(f'{receipt}: network evidence must use targeted status')
-                verify_network_target(target, receipt)
+    return receipts
+
+
+def verify_mapping(row, upstream, definitions, receipts):
+    state, targets = row['status'], row['target_assertions']
+    if (state not in ('unmapped', 'candidate', 'targeted', 'verbatim-run', 'alternative-verified')
+            or (state == 'unmapped') != (targets == '-')):
+        raise ValueError(f'inconsistent assertion state: {row["upstream_case"]}')
+    receipt = row['evidence']
+    if (state not in ('unmapped', 'candidate') or receipt != '-') and receipt not in EVIDENCE:
+        raise ValueError(f'unknown or absent execution evidence: {row["upstream_case"]}')
+    if targets == '-':
+        return
+    if receipt in FILE_RECEIPTS:
+        verify_file_target(row)
+        return
+    if NATIVE_H2_STATUS.get(receipt) == 'targeted':
+        names = [target.partition('#')[2] for target in targets.split(';')]
+        if len(names) != len(receipts[receipt]) or set(names) != receipts[receipt]:
+            raise ValueError(f'{receipt}: incomplete or duplicated native H2 case mapping')
+    for target in targets.split(';'):
+        if receipt in NETWORK_RECEIPTS:
+            if receipt == 'D011-wire-network' and target in WIRE_EXTERNAL:
+                # verify_wire_events requires the complete set, not just the referenced event.
                 continue
-            if receipt in PEER_LOG:
-                peer_status = 'candidate' if receipt in PEER_CANDIDATES else 'targeted'
-                if state != peer_status:
-                    raise ValueError(f'{receipt}: peer evidence must use {peer_status} status')
-                verify_peer_target(target, receipt)
-                continue
-            name, sep, symbol = target.partition('#')
-            native_h2 = receipt in NATIVE_H2_STATUS
-            if native_h2:
-                cj_test = name in ('examples/tls_alpn_loopback/src/h2_client_publication_peer_test.cj',
-                                   'examples/tls_alpn_loopback/src/h2_client_security_peer_test.cj',
-                                   'examples/tls_alpn_loopback/src/h2_client_factory_peer_test.cj',
-                                   'examples/tls_alpn_loopback/src/h2_client_rapid_rotation_test.cj',
-                                   'examples/tls_alpn_loopback/src/h2_client_mtls_rotation_test.cj')
-            else:
-                cj_test = name.startswith(('core/src/', 'consumer/src/')) and name.endswith('_test.cj')
-            if not sep or not cj_test or '..' in Path(name).parts:
-                raise ValueError(f'invalid target assertion: {target}')
-            if native_h2 and state != NATIVE_H2_STATUS[receipt]:
-                raise ValueError(f'{receipt}: native H2 evidence must use {NATIVE_H2_STATUS[receipt]} status')
-            if name not in definitions:
-                definitions[name] = set(TARGET_CASE.findall((ROOT / name).read_text(encoding='utf-8')))
-            if symbol not in definitions[name]:
-                raise ValueError(f'missing target assertion: {target}')
-            if receipt != '-' and symbol not in receipts[receipt]:
-                raise ValueError(f'{receipt}: no passing case for {target}')
-            if state == 'verbatim-run':
-                original = method_bodies(upstream / row['upstream_test']).get(row['upstream_case'])
-                ported = method_bodies(ROOT / name).get(symbol)
-                if symbol != row['upstream_case'] or not original or original != ported:
-                    raise ValueError(f'different upstream method body for {target}')
-            if state in ('targeted', 'verbatim-run') or native_h2:
-                inputs = receipt_hashes(receipt)
-                sources = (name,) + native_h2_dependencies(receipt) if native_h2 else (name,)
-                for source in sources:
-                    if hashlib.sha256((ROOT / source).read_bytes()).hexdigest() != inputs.get(source):
-                        raise ValueError(f'{receipt}: tested source differs for {source}')
+            if state != 'targeted' and receipt not in (
+                    'D041-network', 'D011-flow-network', 'D011-observable-network', 'D011-wire-network'):
+                raise ValueError(f'{receipt}: network evidence must use targeted status')
+            verify_network_target(target, receipt)
+            continue
+        if receipt in PEER_LOG:
+            peer_status = 'candidate' if receipt in PEER_CANDIDATES else 'targeted'
+            if receipt == 'D011-observable-dial':
+                peer_status = 'alternative-verified'
+            if state != peer_status and not (receipt == 'D011-flow-dns' and state == 'alternative-verified'):
+                raise ValueError(f'{receipt}: peer evidence must use {peer_status} status')
+            verify_peer_target(target, receipt)
+            continue
+        name, sep, symbol = target.partition('#')
+        native_h2 = receipt in NATIVE_H2_STATUS
+        if receipt == 'D011-wire-provider':
+            cj_test = name == 'examples/https_loopback/src/tls_provider_test.cj' and state in ('targeted', 'alternative-verified')
+        elif native_h2:
+            cj_test = name in ('examples/tls_alpn_loopback/src/h2_client_publication_peer_test.cj',
+                               'examples/tls_alpn_loopback/src/h2_client_security_peer_test.cj',
+                               'examples/tls_alpn_loopback/src/h2_client_factory_peer_test.cj',
+                               'examples/tls_alpn_loopback/src/h2_client_rapid_rotation_test.cj',
+                               'examples/tls_alpn_loopback/src/h2_client_mtls_rotation_test.cj')
+        else:
+            cj_test = name.startswith(('core/src/', 'consumer/src/')) and name.endswith('_test.cj')
+        if not sep or not cj_test or '..' in Path(name).parts:
+            raise ValueError(f'invalid target assertion: {target}')
+        if native_h2 and state != NATIVE_H2_STATUS[receipt]:
+            raise ValueError(f'{receipt}: native H2 evidence must use {NATIVE_H2_STATUS[receipt]} status')
+        if name not in definitions:
+            definitions[name] = set(TARGET_CASE.findall((ROOT / name).read_text(encoding='utf-8')))
+        if symbol not in definitions[name]:
+            raise ValueError(f'missing target assertion: {target}')
+        qualified = ('D041-core', 'D011-parity', 'D011-flow-core', 'D046-core', 'D047-core',
+                     'D011-observable-core', 'D011-wire-core')
+        case = target if receipt in qualified else symbol
+        if receipt != '-' and case not in receipts[receipt]:
+            raise ValueError(f'{receipt}: no passing case for {target}')
+        if state == 'verbatim-run':
+            original = method_bodies(upstream / row['upstream_test']).get(row['upstream_case'])
+            ported = method_bodies(ROOT / name).get(symbol)
+            if symbol != row['upstream_case'] or not original or original != ported:
+                raise ValueError(f'different upstream method body for {target}')
+        if state in ('targeted', 'verbatim-run', 'alternative-verified') or native_h2 or case == target:
+            inputs = receipt_hashes(receipt)
+            sources = (name,) + native_h2_dependencies(receipt) if native_h2 else (name,)
+            for source in sources:
+                if hashlib.sha256((ROOT / source).read_bytes()).hexdigest() != inputs.get(source):
+                    raise ValueError(f'{receipt}: tested source differs for {source}')
 
 
 def verify_gates(source):

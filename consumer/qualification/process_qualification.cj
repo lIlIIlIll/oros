@@ -18,6 +18,20 @@ foreign {
 const ObserveProcess: Bool = true
 private let processGate = Monitor()
 private var armed = false
+private var toolBeforeSubmit: ?() -> Unit = None
+
+public func beforeToolSubmission(callback: () -> Unit): Unit {
+    synchronized(processGate) { toolBeforeSubmit = Some(callback) }
+}
+
+func noteToolBeforeSubmit(): Unit {
+    let callback = synchronized(processGate) {
+        let taken = toolBeforeSubmit
+        toolBeforeSubmit = None
+        taken
+    }
+    if (let Some(action) <- callback) { action() }
+}
 private var armedFailure: Option<Exception> = None
 private var armedStreamFault = false
 private let descriptors = Array<Int32>(3, repeat: -1)

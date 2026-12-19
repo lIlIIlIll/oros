@@ -202,6 +202,14 @@ public interface HttpGuardedDirectSecuringAssembly <: HttpConnectionAssembly {
         registerRetirementCheck: (() -> Unit) -> Unit, options: IOOptions): HttpDuplex
 }
 
+/** A direct security assembly whose own TCP connector accepts the opening's
+ * retirement witness, including any racing loser disposal. */
+protected abstract class HttpTcpRetirementGuardedDirectSecuringAssembly <: HttpGuardedDirectSecuringAssembly {
+    protected func assembleGuardedWithTcpRetirement(origin: HttpOrigin, tcpRetirement: TcpDialRetirement,
+        guardWire: (HttpDuplex) -> HttpDuplex, registerRetirementCheck: (() -> Unit) -> Unit,
+        options: IOOptions): HttpDuplex
+}
+
 /* The checkout's intermediate raw owner. Forwarding of actual I/O stays on
  * the original Direct capabilities. No allocator, queue or worker lives here. */
 class HttpAssemblyRetirement <: DirectResource & HttpPhysicalRetirementEvidence {

@@ -4,5 +4,6 @@ import oros_linux.*
 
 func armQualificationOnlyProcessFault(): Unit {
     armProcessQualification()
+    beforeToolSubmission({ => () })
     parkProcessWakeFailure({ _: Int32 => () }, { => () })
 }

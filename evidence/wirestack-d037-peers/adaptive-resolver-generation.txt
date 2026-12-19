@@ -1,0 +1,1 @@
+PASS exercise adaptive resolver generation: four TLS peers, CONNECT and SNI stable, both unaffected legs reused

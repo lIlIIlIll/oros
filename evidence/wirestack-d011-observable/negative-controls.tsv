@@ -1,0 +1,96 @@
+mutation	result	diagnostic
+102-status	rejected	changed Wirestack mapping
+116-status	rejected	changed Wirestack mapping
+127-status	rejected	changed Wirestack mapping
+128-status	rejected	changed Wirestack mapping
+177-status	rejected	changed Wirestack mapping
+183-status	rejected	changed Wirestack mapping
+401-status	rejected	changed Wirestack mapping
+402-status	rejected	changed Wirestack mapping
+528-status	rejected	changed Wirestack mapping
+531-status	rejected	changed Wirestack mapping
+534-status	rejected	changed Wirestack mapping
+609-status	rejected	changed Wirestack mapping
+617-status	rejected	changed Wirestack mapping
+618-status	rejected	changed Wirestack mapping
+619-status	rejected	changed Wirestack mapping
+655-status	rejected	changed Wirestack mapping
+661-status	rejected	changed Wirestack mapping
+662-status	rejected	changed Wirestack mapping
+663-status	rejected	changed Wirestack mapping
+664-status	rejected	changed Wirestack mapping
+665-status	rejected	changed Wirestack mapping
+666-status	rejected	changed Wirestack mapping
+667-status	rejected	changed Wirestack mapping
+673-status	rejected	changed Wirestack mapping
+674-status	rejected	changed Wirestack mapping
+675-status	rejected	changed Wirestack mapping
+676-status	rejected	changed Wirestack mapping
+677-status	rejected	changed Wirestack mapping
+678-status	rejected	changed Wirestack mapping
+679-status	rejected	changed Wirestack mapping
+680-status	rejected	changed Wirestack mapping
+681-status	rejected	changed Wirestack mapping
+696-status	rejected	changed Wirestack mapping
+704-status	rejected	changed Wirestack mapping
+705-status	rejected	changed Wirestack mapping
+706-status	rejected	changed Wirestack mapping
+707-status	rejected	changed Wirestack mapping
+708-status	rejected	changed Wirestack mapping
+709-status	rejected	changed Wirestack mapping
+710-status	rejected	changed Wirestack mapping
+712-status	rejected	changed Wirestack mapping
+720-status	rejected	changed Wirestack mapping
+721-status	rejected	changed Wirestack mapping
+725-status	rejected	changed Wirestack mapping
+726-status	rejected	changed Wirestack mapping
+758-status	rejected	changed Wirestack mapping
+763-status	rejected	changed Wirestack mapping
+822-status	rejected	changed Wirestack mapping
+823-status	rejected	changed Wirestack mapping
+824-status	rejected	changed Wirestack mapping
+882-status	rejected	changed Wirestack mapping
+892-status	rejected	changed Wirestack mapping
+893-status	rejected	changed Wirestack mapping
+958-status	rejected	changed Wirestack mapping
+987-status	rejected	changed Wirestack mapping
+1078-status	rejected	changed Wirestack mapping
+1079-status	rejected	changed Wirestack mapping
+1080-status	rejected	changed Wirestack mapping
+1081-status	rejected	changed Wirestack mapping
+1082-status	rejected	changed Wirestack mapping
+1084-status	rejected	changed Wirestack mapping
+evidence/wirestack-d011-observable/review.sha256	rejected	wirestack-d011-observable: review.sha256 differs from the reviewed snapshot
+evidence/wirestack-d011-observable/assertion-balance.tsv	rejected	wirestack-d011-observable: changed review input assertion-balance.tsv
+evidence/wirestack-d011-observable/changes.tsv	rejected	wirestack-d011-observable: changed review input changes.tsv
+evidence/wirestack-d011-observable/daily-pass.sha256	rejected	wirestack-d011-observable: changed review input daily-pass.sha256
+evidence/wirestack-d011-observable/dial-error.txt	rejected	wirestack-d011-observable: changed review input dial-error.txt
+evidence/wirestack-d011-observable/events.sha256	rejected	wirestack-d011-observable: changed review input events.sha256
+evidence/wirestack-d011-observable/matrix.tsv	rejected	wirestack-d011-observable: changed review input matrix.tsv
+evidence/wirestack-d011-observable/net-stream-parity.log	rejected	wirestack-d011-observable: changed review input net-stream-parity.log
+evidence/wirestack-d011-observable/protocol-inputs.sha256	rejected	wirestack-d011-observable: changed review input protocol-inputs.sha256
+evidence/wirestack-d011-observable/protocol-results.sha256	rejected	wirestack-d011-observable: changed review input protocol-results.sha256
+evidence/wirestack-d011-observable/runs.sha256	rejected	wirestack-d011-observable: changed review input runs.sha256
+evidence/wirestack-d011-observable/scenarios.tsv	rejected	wirestack-d011-observable: changed review input scenarios.tsv
+evidence/wirestack-d011-observable/sources.sha256	rejected	wirestack-d011-observable: changed review input sources.sha256
+evidence/wirestack-d011-observable/targeted.sha256	rejected	wirestack-d011-observable: changed review input targeted.sha256
+evidence/wirestack-d011-observable/unit-cases.txt	rejected	wirestack-d011-observable: changed review input unit-cases.txt
+evidence/wirestack-d047-resources/changes.tsv	rejected	wirestack-d047-resources: changed review input changes.tsv
+evidence/wirestack-d047-resources/delivery.sha256	rejected	wirestack-d047-resources: delivery.sha256 differs from the reviewed snapshot
+core/src/http/http1_request_admission_test.cj	rejected	observable replay: tested source differs for core/src/http/http1_request_admission_test.cj
+core/src/tls/context_test.cj	rejected	observable replay: tested source differs for core/src/tls/context_test.cj
+core/src/tls/retirement_receipt_test.cj	rejected	observable replay: tested source differs for core/src/tls/retirement_receipt_test.cj
+examples/race_loopback/src/dial_errors.cj	rejected	observable replay: tested source differs for examples/race_loopback/src/dial_errors.cj
+consumer/src/net_stream_parity.cj	rejected	observable replay: tested source differs for consumer/src/net_stream_parity.cj
+evidence/wirestack-d011-flow/files-guarded.txt	rejected	wirestack-d011-flow: changed review input files-guarded.txt
+core/src/http/http1_pool_scheduling.cj	rejected	observable replay: tested source differs for core/src/http/http1_pool_scheduling.cj
+core/src/http/http2_pool_roster.cj	rejected	observable replay: tested source differs for core/src/http/http2_pool_roster.cj
+core/src/http/http_resource_ledger.cj	rejected	observable replay: tested source differs for core/src/http/http_resource_ledger.cj
+consumer/http1_pool_interop.py	rejected	observable replay: tested source differs for consumer/http1_pool_interop.py
+examples/http_loopback/src/resource_policy.cj	rejected	observable replay: tested source differs for examples/http_loopback/src/resource_policy.cj
+core/src/http/http_admission_group.cj	rejected	observable replay: tested source differs for core/src/http/http_admission_group.cj
+core/src/http/http1_client_pool.cj	rejected	observable replay: tested source differs for core/src/http/http1_client_pool.cj
+core/src/http/http2_client.cj	rejected	observable replay: tested source differs for core/src/http/http2_client.cj
+core/src/http/http2_connection.cj	rejected	observable replay: tested source differs for core/src/http/http2_connection.cj
+core/src/http/gzip/http2.cj	rejected	observable replay: tested source differs for core/src/http/gzip/http2.cj
+core/src/http/sse/event_reader.cj	rejected	observable replay: tested source differs for core/src/http/sse/event_reader.cj

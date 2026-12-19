@@ -28,7 +28,7 @@ import oros.bytes.ByteView
 @When[test]
 import oros.concurrent.spawnScoped
 @When[test]
-import oros.http.{Http2Connection, Http2Stream, HttpDuplex}
+import oros.http.{Http2Connection, Http2Stream, HttpAdmissionGroup, HttpBufferBudget, HttpDuplex}
 @When[test]
 import oros.io.{DirectPipeReader, DirectPipeWriter, DirectResource, IOErrorKind, IOException, IOOptions, pipeDirect}
 @When[test]
@@ -214,6 +214,54 @@ class GzipHttp2PolicyTest {
         @Expect(bridged.size, 1)
         @Expect(bridged[0][1], "br")
         @Expect(policy.requestFields().size, 1)
+    }
+
+    @TestCase
+    func rejectedContentChargeRetiresOnlyTheAttachedStream(): Unit {
+        let member = gzipHttp2Bytes(gzipHttp2Fixture)
+        let harness = GzipHttp2Harness({ connection, stream =>
+            gzipHttp2ServeBody(connection, stream, 200, [("content-encoding", "gzip")], member)
+        })
+        harness.run {
+            let bytes = GzipLimits().maximumRetainedBytes
+            let budget = HttpBufferBudget(bytes)
+            let policy = GzipHttp2Policy(buffers: Some(budget))
+            let held = policy.attach(harness.client.openRequest("GET", "http", "origin.test", "/held",
+                endStreamOnHeaders: true), "GET")
+            let other = harness.client.openRequest("GET", "http", "origin.test", "/other", endStreamOnHeaders: true)
+            let failure = @AssertThrows[IOException](policy.attach(other, "GET"))
+            @Expect(failure.kind == IOErrorKind.Busy && failure.transferred == 0 && other.isClosed())
+            @Expect(budget.snapshot().reservedBytes, bytes)
+            @Expect(String.fromUtf8(gzipHttp2Drain(held).toArray()), "hello gzip")
+            @Expect(budget.snapshot().reservedBytes == 0u64 && harness.client.isRunning)
+            held.close()
+        }
+    }
+
+    @TestCase
+    func groupedBudgetRejectsGzipOnAnOpenHttp2StreamWithoutWaiting(): Unit {
+        let member = gzipHttp2Bytes(gzipHttp2Fixture)
+        let harness = GzipHttp2Harness({ connection, stream =>
+            gzipHttp2ServeBody(connection, stream, 200, [("content-encoding", "gzip")], member)
+        })
+        harness.run {
+            let bytes = GzipLimits().maximumRetainedBytes
+            let group = HttpAdmissionGroup(1)
+            let budget = HttpBufferBudget(group, bytes, maximumWaiters: 1)
+            let held = budget.reserve(bytes, SystemClock())
+            let policy = GzipHttp2Policy(buffers: Some(budget))
+            let stream = harness.client.openRequest("GET", "http", "origin.test", "/blocked",
+                regular: policy.requestFields(), endStreamOnHeaders: true)
+            let _ = stream.awaitResponse()
+            let options = IOOptions(deadline: Some(stream.clock.now() + Duration.second))
+            try {
+                let failure = @AssertThrows[IOException](policy.attach(stream, "GET", options: options))
+                @Expect(failure.kind == IOErrorKind.Busy && failure.transferred == 0)
+                @Expect(stream.isClosed())
+                @Expect(budget.snapshot().waiting == 0 && group.snapshot().waiting == 0)
+                @Expect(budget.snapshot().reservedBytes == bytes)
+            } finally { held.close(); budget.close() }
+        }
     }
 
     @TestCase

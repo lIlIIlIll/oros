@@ -2,7 +2,8 @@ package oros_http_loopback_example
 
 import oros.bytes.{ByteBuffer, ByteView}
 import oros.concurrent.CancellationSource
-import oros.http.{HttpClient, HttpHeadersBuilder}
+import oros.http.{HttpBufferBudget, HttpBufferLease, HttpClient, HttpHeadersBuilder}
+import oros.http.sse.{SseLimits, SseSession, SseSessionPolicy}
 import oros.http.gzip.{GzipClient, GzipException, GzipErrorCode, GzipLimits, GzipResponse}
 import oros.io.{IOErrorKind, IOOptions, IOException}
 
@@ -72,8 +73,21 @@ private func qualifyGzipMemberLimits(client: HttpClient, base: String, options: 
     println("PASS http-gzip-members default=MemberLimit:10 exact=2:60:20 verified-eof=1")
 }
 
+private func checkSseCompetition(client: HttpClient, base: String, budget: HttpBufferBudget, options: IOOptions): Unit {
+    let small = SseLimits(maximumLineBytes: 64, maximumEventBytes: 128, maximumIdBytes: 16)
+    let competing = SseSession.eventSource(client, base + "/not-sent", limits: small,
+        policy: SseSessionPolicy(budget), readBufferBytes: 128, options: options)
+    let busy = try { let _ = competing.receive(); false }
+        catch (error: IOException) { error.kind == IOErrorKind.Busy && error.transferred == 0 }
+        finally { competing.close() }
+    requireFixture("SSE bypassed the active gzip charge", busy && budget.snapshot().waiting == 0)
+}
+
 func qualifyGzip(client: HttpClient, base: String, options: IOOptions, counters: Counters): Unit {
-    let auto = GzipClient(client, limits: GzipLimits(maximumMembers: 2)); let get = clientRequest("GET")
+    let limits = GzipLimits(maximumMembers: 2)
+    let budget = HttpBufferBudget(limits.maximumRetainedBytes)
+    let auto = GzipClient(client, limits: limits, buffers: Some(budget))
+    let get = clientRequest("GET")
     let plain = client.request(base + "/raw", get, options: options)
     let compressed = readAll(plain.body, options)
     requireFixture("raw bytes", compressed.size > 20 && compressed[0] == 0x1f && compressed[1] == 0x8b)
@@ -82,6 +96,8 @@ func qualifyGzip(client: HttpClient, base: String, options: IOOptions, counters:
         let response = auto.request(base + path, get, options: options)
         try {
             requireFixture("unverified prefix", response.isDecoded && !response.integrityVerified && response.trailer.isNone())
+            requireFixture("gzip charge", budget.snapshot().reservedBytes == limits.maximumRetainedBytes)
+            checkSseCompetition(client, base, budget, options)
             for (key in ["content-encoding", "content-md5", "content-digest", "digest", "etag"]) {
                 requireFixture(key, response.wireHeaders.contains(key) && !response.headers.contains(key))
             }
@@ -90,14 +106,21 @@ func qualifyGzip(client: HttpClient, base: String, options: IOOptions, counters:
             requireFixture("length planes", response.contentLength.isNone() && (path != "/fixed" || response.wireContentLength == Some(compressed.size)))
             requireFixture("payload", pull(response) == "Oros-wire" && response.decodedBytes == 9 &&
                 response.encodedBytesRead == compressed.size && response.memberCount == 2 && response.integrityVerified)
+            requireFixture("verified EOF retained content bytes", budget.snapshot().reservedBytes == 0u64)
             requireFixture("representation independent header", response.headers.getFirst("x-seen") == Some("yes"))
             if (path == "/chunked") { requireFixture("framing trailer", response.trailer.getOrThrow().headers.getFirst("x-final") == Some("done")) }
         } finally { response.close() }
     }
     let custom = auto.request(base + "/identity", clientRequest("GET", headers: HttpHeadersBuilder().add("aCcEpT-EnCoDiNg", "identity").build()), options: options)
-    try { requireFixture("identity", !custom.isDecoded && pull(custom) == "plain") } finally { custom.close() }
+    try {
+        requireFixture("raw charge", budget.snapshot().reservedBytes == 0u64)
+        requireFixture("identity", !custom.isDecoded && pull(custom) == "plain")
+    } finally { custom.close() }
     for ((method, path) in [("HEAD", "/head"), ("GET", "/empty")]) {
-        let noBody = auto.request(base + path, clientRequest(method), options: options)
+        let held = if (method == "HEAD") { Some(budget.reserve(limits.maximumRetainedBytes, client.clock)) }
+            else { None<HttpBufferLease> }
+        let noBody = try { auto.request(base + path, clientRequest(method), options: options) }
+            finally { if (let Some(lease) <- held) { lease.close() } }
         try { requireFixture("bodyless", !noBody.isDecoded && pull(noBody).isEmpty()) } finally { noBody.close() }
     }
     requireFixture("one reused socket", counters.connects.load() == 1)
@@ -106,7 +129,7 @@ func qualifyGzip(client: HttpClient, base: String, options: IOOptions, counters:
         var rejected = false
         try { let _ = auto.request(base + path, get, options: options) }
         catch (e: GzipException) { rejected = e.code == GzipErrorCode.UnsupportedCoding }
-        requireFixture("coding rejection", rejected)
+        requireFixture("coding rejection", rejected && budget.snapshot().reservedBytes == 0u64)
     }
     let passed = GzipClient(client, passThroughUnsupported: true).request(base + "/pass", get, options: options)
     try { requireFixture("explicit raw", !passed.isDecoded && passed.headers.contains("content-encoding") && pull(passed) == "opaque") }
@@ -120,6 +143,7 @@ func qualifyGzip(client: HttpClient, base: String, options: IOOptions, counters:
         } catch (e: IOException) { failed = path == "/truncated" && e.kind == IOErrorKind.UnexpectedEof }
         finally { corrupt.close() }
         requireFixture("integrity boundary", failed && !corrupt.integrityVerified && corrupt.trailer.isNone())
+        requireFixture("gzip failure retained bytes", budget.snapshot().reservedBytes == 0u64)
     }
     let stop = CancellationSource()
     let pending = auto.request(base + "/cancel", get, options: IOOptions(token: stop.token, deadline: options.deadline))

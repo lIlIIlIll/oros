@@ -79,6 +79,10 @@ main(args: Array<String>): Int64 {
         try {
             let net = LinuxNetworkEngine(streams: streams)
             try {
+                if (mode == "snapshot-close" || mode == "snapshot-cache" || mode == "caller-cancel") {
+                    verifyObservation(net, server, mode, IOOptions(deadline: Some(net.clock.now() + 6 * Duration.second)))
+                    return
+                }
                 let silent = mode == "silent-pass" || mode == "silent-server"
                 let phaseLimited = mode == "deadline-stage" || mode == "tcp-stage-failover" || silent
                 let queryTimeout = if (phaseLimited) { 1 * Duration.second } else { 6 * Duration.second }
@@ -89,7 +93,9 @@ main(args: Array<String>): Int64 {
                     tcp: net, ids: LinuxDnsTransactionIds(), clock: net.clock)
                 let options = IOOptions(deadline: Some(net.clock.now() + 6 * Duration.second))
                 try {
-                    if (silent) {
+                    if (mode == "query-cache") {
+                        verifyQueryCache(client, server, options)
+                    } else if (silent) {
                         verifySilentFailover(client, net.clock)
                     } else if (mode == "refused") {
                         verifyUdpRefusal(client, nameservers[1], options)

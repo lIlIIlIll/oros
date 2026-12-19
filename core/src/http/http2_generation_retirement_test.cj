@@ -68,7 +68,7 @@ import oros.io.{
     pipeDirectOnClock
 }
 @When[test]
-import oros.net.NetworkTimeoutPolicy
+import oros.net.{NetworkEventBuffer, NetworkEventKind, NetworkEventOutcome, NetworkObserver, NetworkTimeoutPolicy}
 @When[test]
 import oros.testing.ManualClock
 @When[test]
@@ -79,6 +79,70 @@ import std.time.MonoTime
 @When[test]
 @Test
 class Http2GenerationRetirementTest {
+    @TestCase
+    func strictH2RetryUsesOneAdmissionAndBindsOnlyTheDeliveredView(): Unit {
+        let assembly = H2GenAssembly()
+        let events = NetworkEventBuffer()
+        let quota = HttpRequestPolicy(maximumRequests: 1, maximumRequestsPerOrigin: 1, maximumOwners: 1,
+            maximumWaiters: 0, observer: Some(NetworkObserver(events)))
+        let pool = Http2Client(HttpRoute(assembly), policy: Http2PoolPolicy(quota))
+        let url = "http://example.test/held"
+        let request = Http1ClientRequest(HttpMethod("GET"))
+        try {
+            let opening = spawnScoped { pool.request(url, request, retry: Some(HttpRetryPolicy())) }
+            let first = assembly.awaitWire()
+            assembly.handshake(first, 2u32)
+            spawnScoped {
+                requireOrderedHeaders(first, 1u32)
+                first.pushServerBytes(serializeHttp2Frame(encodeHttp2GoAway(
+                    Http2GoAway(Http2StreamId(0u32), Http2ErrorCode.NoError, []))))
+            }.await()
+            let peer = assembly.awaitWire(index: 1)
+            assembly.handshake(peer, 2u32)
+            spawnScoped { requireOrderedHeaders(peer, 1u32) }.await()
+            peerRespond(peer, Http2StreamId(1u32), 204, [])
+            let view = opening.await()
+            let seen = events.drain()
+            @Assert(seen.size, 7)
+            @Expect(seen[6].connectionId.isSome() && seen[6].streamId == Some(1))
+            let invalid = @AssertThrows[HttpAssemblyException](pool.request("https://example.test/", request))
+            @Expect(match (invalid.code) { case SecureRouteUnavailable => true; case _ => false })
+            @Expect(events.drain().isEmpty())
+            @Expect(seen.all({ e => e.requestId.isSome() && e.requestId == seen[0].requestId }))
+            @Expect(seen[1].attemptId != seen[3].attemptId)
+            @Expect(match ((seen[2].outcome, seen[4].outcome)) {
+                case (NetworkEventOutcome.Failed, NetworkEventOutcome.Succeeded) => true
+                case _ => false
+            })
+            @Expect(match ((seen[5].kind, seen[6].kind)) {
+                case (NetworkEventKind.RequestCompleted, NetworkEventKind.BodyStarted) => true
+                case _ => false
+            })
+            let held = pool.requestSnapshot().getOrThrow()
+            @Expect(held.activeRequests == 1 && held.owners == 1 && held.highWaterRequests == 1)
+            let refusal = @AssertThrows[IOException](pool.request(url, request))
+            @Expect(refusal.kind == IOErrorKind.Busy && refusal.transferred == 0)
+            @Expect(events.drain().size, 2)
+            let low = spawnScoped { pool.openRequest(url, "GET", endStreamOnHeaders: true) }.await()
+            @Expect(pool.requestSnapshot().getOrThrow().activeRequests, 1)
+            spawnScoped { low.close() }.await()
+            @Expect(events.drain().isEmpty())
+            spawnScoped { pool.retire() }.await()
+            @Expect(pool.requestSnapshot().getOrThrow().isSealed)
+            @Expect(pool.requestSnapshot().getOrThrow().activeRequests, 1)
+            let closed = @AssertThrows[IOException](pool.request(url, request))
+            @Expect(closed.kind, IOErrorKind.Closed)
+            @Expect(events.drain().size, 2)
+            spawnScoped { view.close(); view.close() }.await()
+            let tail = events.drain()
+            @Assert(tail.size, 1)
+            @Expect(match (tail[0].kind) { case BodyCompleted => true; case _ => false })
+            @Expect(tail[0].connectionId == seen[6].connectionId && tail[0].streamId == seen[6].streamId)
+            @Expect(assembly.dialCount(), 2)
+            @Expect(pool.requestSnapshot().getOrThrow().activeRequests, 0)
+        } finally { assembly.cleanup(pool) }
+    }
+
     /* Security replacement must reach a body that the wire already let go of.
      * The peer advertises one concurrent stream, so a sibling is only admitted
      * once the first stream really left the connection's registry. */

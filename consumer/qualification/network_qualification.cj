@@ -453,7 +453,7 @@ public func handOffAbandonsForQualification(): (Int64, Int64) {
 
 private let registryGate = Monitor()
 private var submittedParkArmed = false
-private var submittedParkEntered = false
+private var submittedParkCount = 0i64
 private var submittedParkReleased = false
 private var recordsObserved: Int64 = 0
 private var recordsRegistered: Int64 = 0
@@ -468,7 +468,7 @@ private var recordsUnregistered: Int64 = 0
 func holdSubmittedBeforeReturn(): Unit {
     synchronized(registryGate) {
         if (!submittedParkArmed) { return }
-        submittedParkEntered = true
+        submittedParkCount++
         registryGate.notifyAll()
         while (!submittedParkReleased) { registryGate.wait() }
     }
@@ -478,14 +478,15 @@ public func armSubmittedReturnParkForQualification(): Unit {
     synchronized(registryGate) {
         if (submittedParkArmed) { throw IllegalStateException("Submission park already armed") }
         submittedParkArmed = true
-        submittedParkEntered = false
+        submittedParkCount = 0
         submittedParkReleased = false
     }
 }
 
-public func awaitSubmittedReturnParkForQualification(): Unit {
+public func awaitSubmittedReturnParkForQualification(count!: Int64 = 1): Unit {
+    if (count <= 0) { throw IllegalArgumentException("Expected a positive number of submissions") }
     synchronized(registryGate) {
-        while (!submittedParkEntered) { registryGate.wait() }
+        while (submittedParkCount < count) { registryGate.wait() }
     }
 }
 

@@ -9,6 +9,12 @@
 - `capturePipeline` 在接纳后保存输入快照，同时写入 stdin、排空 stdout 和 stderr。`ProcessCaptureLimits.totalBytes` 只约束两路输出前缀的总容量。`maxInputBytes` 限制单次输入；`maxCaptureBytes` 约束**所有活跃捕获**，每笔按输入字节、两路前缀容量和两个 `chunkBytes` 工作缓冲之和一次预留。超前缀上限仍排空并报告实际观察量和 `overflow`。某一路读错保留其前缀和原错，另一输出仍独立排空。
 - `ProcessLaunchError` 的 `stage` 是从零开始的失败阶段；子进程结果分别是 `ProcessExit.Exited(code)` 和 `ProcessExit.Signalled(number)`。非零退出可与捕获溢出或 I/O 失败同时存在。
 
+## 显式受管单命令
+
+D-045 的 `runTool` 独占单次执行，区别于普通管线观察。调用者在 `spawnScoped` 中提供环境、输入、保留与观察限额、同域期限。`SearchPath` 仅按该环境的 PATH 逐项尝试，空项指向指定基准目录；仅启动前 `ENOENT`、`ENOTDIR`、`EACCES` 可继续。无脚本解释器时不经 shell 重试。实际退出 127 与启动失败分开。
+
+Linux 在启动认领前仲裁撤销，认领后接管真实结果。原始 PID 在组信号授权封闭前保持可等待，失权立即禁发。停止时关闭输入并请求 TERM，100 ms 后仍需收尾则 KILL，250 ms 后撤销管道。正常退出后若仍持管，100 ms 时主动清组即记 `DrainTimeout`，最迟 1000 ms 后撤销管道。逃逸进程不受控。返回前等待三路退役和原子进程真实回收或明确失权。期限不是安全回收的返回上界。详见[策略和结果](api.md#单命令受管执行)。
+
 ## 四个独立事实
 
 | 事实 | 观察方式 |
@@ -20,6 +26,6 @@
 
 `IOOptions` 的 token 和同域 deadline 只终止本次 `waitExit`／`waitReaped`／`waitResult`。它们不关闭管道、不取消后台捕获，也不发 `SIGTERM`／`SIGKILL`。需要保持系统的可等待 `SIGCHLD` 策略，不在其他代码中回收本引擎的 PID。
 
-`shutdown` 停止接纳并要求所有捕获停止继续排空：先关闭各会话的父侧 stdin，再收拢父侧读取端。读到真实 EOF 与被引擎停止是不同的捕获终态；一个后代仍持写端，不妨碍撤销本地读端。引擎等待捕获任务、所有原始子进程的回收或已记录的所有权故障，以及 provider 的独立退出确认。仍在运行的原始子进程可以让停机一直等待。引擎不发终止信号；关闭最后一个读端后，再写该管道的子进程可能收到 `SIGPIPE`。
+`shutdown` 停止接纳，对显式受管调用提出 `EngineStopped`。普通捕获停止继续排空：先关闭各会话的父侧 stdin，再收拢父侧读取端。读到真实 EOF 与被引擎停止是不同的捕获终态。引擎等待捕获任务、所有原始子进程的回收或已记录的所有权故障，以及 provider 的独立退出确认。仍在运行的原始子进程可以让停机一直等待。普通管线不发终止信号；关闭最后一个读端后，再写该管道的子进程可能收到 `SIGPIPE`。
 
 资格与当前验证状态见 [`PROC-*`](../../TRACEABILITY.md#p2-04-进程管线义务) 和 [`PROGRESS.md`](../../PROGRESS.md)。

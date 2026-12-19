@@ -2,7 +2,9 @@ package oros_testing_example
 
 import oros.bytes.ByteView
 import oros.io.*
-import oros.testing.{ManualClock, ScriptedReader, ScriptedWriter, Step}
+import oros.concurrent.spawnScoped
+import oros.testing.{ManualClock, MemoryDuplex, MemoryListener, ScriptedReader, ScriptedWriter, Step,
+    TransferGate, TransferStep}
 import oros.time.{ClockDomain, MonotonicInstant, SystemClock}
 import std.core.Duration
 import std.sync.Monitor
@@ -96,6 +98,33 @@ func writeAllCount(source: ByteView, writer: Writer): Int64 {
     source.size
 }
 
+func controlledDuplex(): Unit {
+    spawnScoped {
+        let listener = MemoryListener(backlog: 1)
+        let client = listener.connect(deferred: true)
+        try {
+            require(listener.publishNext(), "deferred connection was lost")
+            let peer = listener.accept()
+            listener.close()
+            try {
+                require(client.write(ByteView("q")) == 1, "accepted endpoint was revoked")
+                let byte = [0u8]
+                require(peer.read(byte) == 1 && byte[0] == b'q', "accepted endpoint lost its byte")
+            } finally { peer.close() }
+        } finally { client.close(); listener.close() }
+        let gate = TransferGate(capacity: 1)
+        let (writer, reader) = MemoryDuplex.pair(writeSteps: [TransferStep.Delay(gate)])
+        try {
+            let sending = spawnScoped { writer.write(ByteView("ok")) }
+            gate.awaitPending(1, writer.clock)
+            require(sending.tryAwait().isNone() && gate.releaseNext(), "delay did not hold the write")
+            require(sending.await() == 2, "released write lost its length")
+            let pair = [0u8, 0u8]
+            require(reader.read(pair) == 2 && pair == "ok".toArray(), "released bytes differ")
+        } finally { writer.abort(); reader.abort() }
+    }.await()
+}
+
 /* A manual clock drives both now() and due wakes; its domain is its own. */
 func manualClock(): Unit {
     let clock = ManualClock()
@@ -151,6 +180,7 @@ main(args: Array<String>) {
             exactFailure()
             scriptedWriter()
             manualClock()
+            controlledDuplex()
             managedLifetimes()
             scriptedLateRetirement()
             scriptedRetirementContention()

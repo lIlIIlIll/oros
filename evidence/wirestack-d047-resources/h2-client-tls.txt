@@ -1,0 +1,88 @@
+ORIGINAL accepted before factory
+ORIGINAL graceful tls=TLSv1.2 alpn=h2 body=none terminal=close-notify
+REJECT attempt=1 tls=SSLEOFError bytes=0
+PEER PASS mode=graceful accepts=2 rejected_http_bytes=0
+ORIGINAL accepted before factory
+ORIGINAL revoked raw-eof tls_bytes=0
+REJECT attempt=1 tls=SSLEOFError bytes=0
+PEER PASS mode=security accepts=2 rejected_http_bytes=0
+OLD authenticated leaf=exact resumed=false streams=1,3 prefix=4096
+OLD terminal=abrupt
+ANONYMOUS missing-client-certificate authenticated=false http=0
+RESTORED authenticated leaf=exact resumed=false bytes=4
+RESTORED terminal=abrupt
+PEER PASS h2-mtls accepts=3
+ROLLBACK prepared-tls rejected=true retired=true
+SIBLING bytes=32 same_socket=true
+GRACEFUL generation=2 previousRetired=false
+OLD GOAWAY no-error last=0
+EXCHANGE replacement bytes=4096 peer_tls=TLSv1.3
+TLS owners while old body held=2
+HELD prefix=4096 parked=true
+BODY sent=262144
+BODY released=258048 exact=true
+OLD notify withheld-response=true
+OLD close close-notify
+RETIRED previous=true after_body_and_tls_close=true
+TLS owners after old body and wire retired=1
+TLS owners after whole pool retired=0
+NEW close close-notify
+PEER PASS old=TLSv1.2 new=TLSv1.3 alpn=h2 sni=peer.example.test old_close=close-notify new_close=close-notify accepts=2
+PASS h2-client-publication strict tls1.2->tls1.3 alpn=h2 bytes=262144 sibling=32
+ROLLBACK prepared-tls rejected=true retired=true
+SIBLING bytes=32 same_socket=true
+GRACEFUL generation=2 previousRetired=false
+OLD GOAWAY no-error last=0
+EXCHANGE replacement bytes=4096 peer_tls=TLSv1.3
+TLS owners while old body held=2
+HELD prefix=4096 parked=true
+BODY sent=262144
+BODY released=258048 exact=true
+OLD notify withheld-response=true
+OLD close close-notify
+RETIRED previous=true after_body_and_tls_close=true
+TLS owners after old body and wire retired=1
+TLS owners after whole pool retired=0
+NEW close close-notify
+PEER PASS old=TLSv1.2 new=TLSv1.3 alpn=h2 sni=peer.example.test old_close=close-notify new_close=close-notify accepts=2
+PASS h2-client-publication adaptive tls1.2->tls1.3 alpn=h2 bytes=262144 sibling=32
+PASS h2-client-rapid tls=2..101 dns=2 preflights=101+1 closed-copy-count=102 online=0
+REJECT invalid_der code=TlsErrorCode.ProviderFailure status=6
+REUSE same_socket=true leases=0
+HELD prefix=4096 total=8192
+GEN1 same_socket streams=1,3,5
+HELD prefix=4096 parked=true
+GRACEFUL generation=2 previousRetired=false
+OLD goaway no-error last=0
+REVOKED view=Closed transferred=0 empty_and_nonempty=true
+OLD terminal=abrupt reason=SSLEOFError
+OLD TCP retired before caller release; logical receipts pending
+REJECT attempt=1 tls=SSLEOFError bytes=0
+REJECT attempt=2 tls=SSLEOFError bytes=0
+TLS owners after trust rejection=1 physical=0
+REJECT removed_trust code=CertificateUntrusted attempts=2 bytes=0
+EXCHANGE final bytes=32 peer_tls=TLSv1.3
+TLS owners after whole pool retired=0
+FINAL close close-notify
+PEER PASS accepts=4 gen1_terminal=abrupt rejects=2 final=close-notify
+PASS h2-client-security strict generations=4 revoked=Closed(0) rejects=2
+--------------------------------------------------------------------------------------------------
+TP: oros_tls_alpn_loopback, time elapsed: 3267980101 ns, RESULT:
+    TCS: TestCase_gracefulTlsRotationUsesTheAdmittedFactoryContext, time elapsed: 494927810 ns, RESULT:
+    [ PASSED ] CASE: gracefulTlsRotationUsesTheAdmittedFactoryContext (493463435 ns)
+    TCS: TestCase_securityTlsRotationDeniesTheLateFactoryBeforeAnyTlsByte, time elapsed: 402519894 ns, RESULT:
+    [ PASSED ] CASE: securityTlsRotationDeniesTheLateFactoryBeforeAnyTlsByte (401966498 ns)
+    TCS: TestCase_mtlsIdentityRemovalRevokesOldBodyAndRestorationMakesFreshAuthenticatedExchange, time elapsed: 484182104 ns, RESULT:
+    [ PASSED ] CASE: mtlsIdentityRemovalRevokesOldBodyAndRestorationMakesFreshAuthenticatedExchange (483620825 ns)
+    TCS: TestCase_strictHttp2GracefulTlsPublicationKeepsOldBodyAcrossNewerConnection, time elapsed: 556630607 ns, RESULT:
+    [ PASSED ] CASE: strictHttp2GracefulTlsPublicationKeepsOldBodyAcrossNewerConnection (555787789 ns)
+    TCS: TestCase_adaptiveHttp2GracefulTlsPublicationKeepsOldBodyAcrossNewerConnection, time elapsed: 621217888 ns, RESULT:
+    [ PASSED ] CASE: adaptiveHttp2GracefulTlsPublicationKeepsOldBodyAcrossNewerConnection (620657217 ns)
+    TCS: TestCase_rapidTlsRotationsRetireKeysWithoutReopeningClosedSourceOnDnsChange, time elapsed: 173280253 ns, RESULT:
+    [ PASSED ] CASE: rapidTlsRotationsRetireKeysWithoutReopeningClosedSourceOnDnsChange (172810408 ns)
+    TCS: TestCase_strictHttp2SecurityReplacementRevokesHeldBodyAndRequiresNewTrust, time elapsed: 533968286 ns, RESULT:
+    [ PASSED ] CASE: strictHttp2SecurityReplacementRevokesHeldBodyAndRequiresNewTrust (533669028 ns)
+Summary: TOTAL: 7
+    PASSED: 7, SKIPPED: 0, ERROR: 0
+    FAILED: 0
+--------------------------------------------------------------------------------------------------

@@ -22,6 +22,54 @@ private func requireThat(condition: Bool, message: String): Unit {
     if (!condition) { throw IllegalStateException(message) }
 }
 
+@When[test]
+@Test
+func throwingLimitNotificationWithdrawsOnce(): Unit {
+    let failure = IllegalStateException("notification")
+    let budget = ToolBudget(ToolLimits(ProcessCaptureLimits(0, 0, 0), 0, 0), { _ => throw failure })
+    let calls = [0]
+    budget.onFailure = Some({ => calls[0]++ })
+    let caught = @AssertThrows[IllegalStateException](budget.accept(1, true))
+    @Expect(refEq(caught, failure))
+    budget.accept(1, false)
+    @Expect(calls[0], 1)
+}
+
+@When[test]
+@Test
+func toolBudgetCountsFailurePrefixAndBreaksTies(): Unit {
+    let decisions = [""]
+    let limits = ToolLimits(ProcessCaptureLimits(3, 0, 3), 5, 8)
+    let buffers = ProcessCaptureBuffers.forTool(ByteView.empty, limits, 8, { reason =>
+        decisions[0] += match (reason) {
+            case ToolEnd.OutputLimit => "combined"
+            case ToolEnd.StdoutLimit => "stdout"
+            case _ => "other"
+        }
+    })
+    let memory = buffers.fetch()
+    let err = memory.stderr
+    let stderr = drainOutputInto(err.store, err.scratch, ObservedCount(), { => false },
+        { _ => throw IOException(IOErrorKind.Other, 3) }, accepted: err.accepted)
+    @Expect(stderr.observed.bytes, 3)
+    @Expect(stderr.retained, 0)
+    let out = memory.stdout
+    let reader = PlannedReads([5, 0])
+    let stdout = drainOutputInto(out.store, out.scratch, ObservedCount(), { => false },
+        reader.deliver, accepted: out.accepted)
+    @Expect(stdout.retained, 3)
+    @Expect(stdout.overflow)
+    @Expect(decisions[0], "")
+    out.accepted.getOrThrow()(1)
+    err.accepted.getOrThrow()(1)
+    @Expect(decisions[0], "combined")
+    let second = ToolBudget(limits, { reason =>
+        if (let ToolEnd.StdoutLimit <- reason) { decisions[0] += "stdout" }
+    })
+    second.accept(9, true)
+    @Expect(decisions[0], "combinedstdout")
+}
+
 /*
  * A planned reader: each call delivers the next scripted amount, zero ends the
  * stream, and a planned terminal failure is thrown by the last scripted call

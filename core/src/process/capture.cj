@@ -236,67 +236,61 @@ internal func sameReleaseFailure(left: ProcessReleaseFailure,
  * long-lived handle keeps a capture's memory alive.
  */
 public class ProcessCaptureBuffers {
-    private var inputSnapshot: Option<ByteView> = None
-    private var stdoutStore: Option<Array<Byte>> = None
-    private var stderrStore: Option<Array<Byte>> = None
-    private var stdoutScratch: Option<Array<Byte>> = None
-    private var stderrScratch: Option<Array<Byte>> = None
-    private var consumed = false
+    private var memory: ?CaptureMemory
 
     public init(input: ByteView, limits: ProcessCaptureLimits, chunkBytes: Int64) {
-        if (chunkBytes <= 0) { throw IllegalArgumentException("Capture scratch must not be empty") }
-        /*
-         * The snapshot is independent storage: the caller keeps its own input
-         * immutable, and nothing here aliases it.
-         */
-        this.inputSnapshot = Some(if (input.size == 0) { ByteView.empty } else { ByteView(input.toArray()) })
-        this.stdoutStore = Some(Array<Byte>(limits.stdoutBytes, repeat: 0))
-        this.stderrStore = Some(Array<Byte>(limits.stderrBytes, repeat: 0))
-        this.stdoutScratch = Some(Array<Byte>(chunkBytes, repeat: 0))
-        this.stderrScratch = Some(Array<Byte>(chunkBytes, repeat: 0))
+        memory = Some(CaptureMemory(input, limits, chunkBytes, None))
     }
 
-    /* Drops every buffer this object still holds. Idempotent, and never a result. */
-    public func clear(): Unit {
-        consumed = true
-        inputSnapshot = None
-        stdoutStore = None
-        stderrStore = None
-        stdoutScratch = None
-        stderrScratch = None
+    private init(input: ByteView, limits: ToolLimits, chunkBytes: Int64, onLimit: (ToolEnd) -> Unit) {
+        memory = Some(CaptureMemory(input, limits.retain, chunkBytes, Some(ToolBudget(limits, onLimit))))
     }
 
-    /*
-     * Transfers ownership to one capture and clears this object in the same
-     * step, so the pieces can only ever belong to one pump set. Internal because
-     * the carrier is package-internal: a public class may not publish it.
-     */
+    /// Notifies once outside the accounting lock, including failure prefixes.
+    /// The callback must not block. A tie selects the combined output limit.
+    public static func forTool(input: ByteView, limits: ToolLimits, chunkBytes: Int64,
+        onLimit: (ToolEnd) -> Unit): ProcessCaptureBuffers {
+        ProcessCaptureBuffers(input, limits, chunkBytes, onLimit)
+    }
+
+    public func clear(): Unit { memory = None }
+
     internal func fetch(): CaptureMemory {
-        if (consumed) { throw IllegalStateException("Capture buffers were already consumed") }
-        let memory = CaptureMemory(inputSnapshot.getOrThrow(), stdoutStore.getOrThrow(),
-            stderrStore.getOrThrow(), stdoutScratch.getOrThrow(), stderrScratch.getOrThrow(),
-            stdoutScratch.getOrThrow().size)
-        clear()
-        memory
+        if (let Some(owned) <- memory) {
+            clear()
+            return owned
+        }
+        throw IllegalStateException("Capture buffers were already consumed")
     }
 }
 
-/* The five pieces of one capture's reserved memory, plus its request bound. */
+internal struct CaptureOutput {
+    let store: Array<Byte>
+    let scratch: Array<Byte>
+    let accepted: ?((Int64) -> Unit)
+
+    init(capacity: Int64, chunkBytes: Int64, budget: ?ToolBudget, stdout: Bool) {
+        store = Array<Byte>(capacity, repeat: 0)
+        scratch = Array<Byte>(chunkBytes, repeat: 0)
+        accepted = if (let Some(meter) <- budget) {
+            Some({ count: Int64 => meter.accept(count, stdout) })
+        } else { None }
+    }
+}
+
 internal struct CaptureMemory {
     let input: ByteView
-    let stdoutStore: Array<Byte>
-    let stderrStore: Array<Byte>
-    let stdoutScratch: Array<Byte>
-    let stderrScratch: Array<Byte>
+    let stdout: CaptureOutput
+    let stderr: CaptureOutput
     let chunkBytes: Int64
+    let budget: ?ToolBudget
 
-    init(input: ByteView, stdoutStore: Array<Byte>, stderrStore: Array<Byte>,
-        stdoutScratch: Array<Byte>, stderrScratch: Array<Byte>, chunkBytes: Int64) {
-        this.input = input
-        this.stdoutStore = stdoutStore
-        this.stderrStore = stderrStore
-        this.stdoutScratch = stdoutScratch
-        this.stderrScratch = stderrScratch
+    init(input: ByteView, limits: ProcessCaptureLimits, chunkBytes: Int64, budget: ?ToolBudget) {
+        if (chunkBytes <= 0) { throw IllegalArgumentException("Capture scratch must not be empty") }
+        this.input = if (input.size == 0) { ByteView.empty } else { ByteView(input.toArray()) }
+        this.budget = budget
+        stdout = CaptureOutput(limits.stdoutBytes, chunkBytes, budget, true)
+        stderr = CaptureOutput(limits.stderrBytes, chunkBytes, budget, false)
         this.chunkBytes = chunkBytes
     }
 }
@@ -356,6 +350,11 @@ private class PumpGate {
 private class LaneStop {
     private let gate = Monitor()
     private var latched = false
+    var supervised = false
+
+    // A tool's private endpoints cannot be closed by an outside observer.
+    // Withdrawal reports Closed, while a peer exit produces EOF or BrokenPipe.
+    func ownerWithdrawal(): Bool { supervised || isLatched() }
 
     /* Nonallocating and nonthrowing; safe before, during, or after activation. */
     func stop(): Unit {
@@ -546,7 +545,7 @@ internal struct InputFeed {
  * does not, and counting saturates without shortening the drain.
  */
 internal func drainOutputInto(store: Array<Byte>, scratch: Array<Byte>, observed: ObservedCount,
-    shouldStop: () -> Bool, read: (Array<Byte>) -> Int64): OutputDrain {
+    shouldStop: () -> Bool, read: (Array<Byte>) -> Int64, accepted!: ?((Int64) -> Unit) = None): OutputDrain {
     var counter = observed
     var retained: Int64 = 0
     var overflow = false
@@ -582,6 +581,7 @@ internal func drainOutputInto(store: Array<Byte>, scratch: Array<Byte>, observed
         if (problem.isNone()) { count = requireProgress(count, scratch.size, "Reader") }
         if (count > 0) {
             counter.add(count)
+            if (let Some(record) <- accepted) { record(count) }
             /* Past the budget the bytes are counted and dropped; overflow latches. */
             if (!overflow) {
                 let room = store.size - retained
@@ -775,7 +775,7 @@ private func pumpInput(writer: DirectStreamWriter, end: DirectStream, input: Byt
      * A stop the lane itself observed before its work was over ends it as
      * stopped; a completed feed stays finished even if the latch moved later.
      */
-    let endKind = laneEndAfter(fed.failure, fed.refusal, fed.stopped, stop.isLatched())
+    let endKind = laneEndAfter(fed.failure, fed.refusal, fed.stopped, stop.ownerWithdrawal())
     Some(StdinReport(fed.accepted, fed.failure, fed.refusal, endKind, release))
 }
 
@@ -783,22 +783,25 @@ private func pumpInput(writer: DirectStreamWriter, end: DirectStream, input: Byt
  * Drains one output end through the shared drain, then releases its own end
  * unless the engine's stop latch already owns that release.
  */
-private func pumpOutput(reader: DirectReader, end: DirectStream, store: Array<Byte>,
-    scratch: Array<Byte>, gate: PumpGate, stop: LaneStop): Option<ProcessOutput> {
+private func pumpOutput(reader: DirectReader, end: DirectStream, output: CaptureOutput,
+    gate: PumpGate, stop: LaneStop): Option<ProcessOutput> {
     if (!gate.awaitStart()) { return Option<ProcessOutput>.None }
     let lane = IOOptions()
-    let drained = drainOutputInto(store, scratch, ObservedCount(),
-        { => stop.isLatched() }, { target => reader.read(target, options: lane) })
-    /* One owner decides the release, using the same idempotent abort. */
-    let release = releaseUnlessStopped(end, stop)
+    var release: ?ProcessReleaseFailure = None
+    let drained = try {
+        drainOutputInto(output.store, output.scratch, ObservedCount(),
+            { => stop.isLatched() }, { target => reader.read(target, options: lane) }, accepted: output.accepted)
+    } finally {
+        release = releaseUnlessStopped(end, stop)
+    }
     /*
      * A drain that already reached its real EOF stays finished; only a stop
      * the drain itself observed, or the engine's withdrawal of the end,
      * reports `EngineStopped`.
      */
-    let endKind = laneEndAfter(drained.failure, drained.refusal, drained.stopped, stop.isLatched())
+    let endKind = laneEndAfter(drained.failure, drained.refusal, drained.stopped, stop.ownerWithdrawal())
     /* The retained store is the prefix storage; the result owns it from here. */
-    Some(ProcessOutput(ByteView(store).slice(0, drained.retained), drained.observed.bytes,
+    Some(ProcessOutput(ByteView(output.store).slice(0, drained.retained), drained.observed.bytes,
         drained.observed.atLeast, drained.overflow, drained.failure, drained.refusal, endKind,
         release))
 }
@@ -847,6 +850,17 @@ public class PreparedProcessCapture {
          * scratch and chunk bound.
          */
         let memory = buffers.fetch()
+        if (let Some(meter) <- memory.budget) {
+            stopLatch.supervised = true
+            // A failed notification must unblock siblings before awaitStreams
+            // can join them and rethrow the original callback failure.
+            meter.onFailure = Some({ =>
+                stopLatch.stop()
+                _ = releaseOwned(stdinEnd)
+                _ = releaseOwned(stdoutEnd)
+                _ = releaseOwned(stderrEnd)
+            })
+        }
         /*
          * Pumps that start must always be woken and joined, so the cleanup runs
          * on both paths: it retires them without I/O and rethrows the original
@@ -854,9 +868,9 @@ public class PreparedProcessCapture {
          */
         try {
             this.stdoutTask = Some(spawnScoped { pumpOutput(stdoutReader, stdoutEnd,
-                memory.stdoutStore, memory.stdoutScratch, pumpGate, stopLatch) })
+                memory.stdout, pumpGate, stopLatch) })
             this.stderrTask = Some(spawnScoped { pumpOutput(stderrReader, stderrEnd,
-                memory.stderrStore, memory.stderrScratch, pumpGate, stopLatch) })
+                memory.stderr, pumpGate, stopLatch) })
             this.stdinTask = Some(spawnScoped { pumpInput(inputWriter, stdinEnd, memory.input,
                 memory.chunkBytes, pumpGate, stopLatch) })
         } catch (e: Exception) {

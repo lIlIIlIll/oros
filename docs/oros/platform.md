@@ -110,6 +110,17 @@ IOErrorKind、IOException 与 CopyException 继续以[同步错误规范](../oro
 取消确认、Future 标志、NetPollNotifyDel 返回都不能单独证明原请求或通知已退役。
 完整发布、复制和释放顺序以[异步内存契约](../oros-io/async/interfaces.md#53-借用与保活)为准；无法验证退役的后端不获得合规声明。
 
+### 6.1 受管工具与单文件发布的后端准入
+
+D-044、D-045 只通过显式选配模块提供 `FileSnapshotSource`、`AtomicFilePublisher` 和 `ToolRunner`。Linux 同步元数据事务只允许在已持有目录内复制描述符、核对路径和对象身份、独占创建、同目录改名和清理；不得用快速原生调用执行这些可能等待 VFS 的操作。数据走原文件 worker。进程控制只作用于本次显式创建的进程组，回收权失效即禁止信号。
+
+其他平台尚未签收，沿用应用现有实现：
+
+- macOS 在真实 Apple Silicon 上验证 Darwin `posix_spawn`、进程组、唯一回收、目录相对打开、排他暂存及 `renameatx_np(RENAME_EXCL)`。缺少可靠的禁止覆盖操作就不提供 `CreateOnly`。重放 PTY 输入、窗口变化和退出恢复。
+- Windows 独立验证宽字符路径、卷与重解析点、独占创建、同卷替换及禁止覆盖；验证 `CreateProcessW` 参数引用、环境块、句柄继承清单、Job Object 先归属后执行、管道退役和原进程句柄退出。不用 POSIX 路径或模拟 TERM；终止策略不等价时另行评审。
+
+两平台都须先验证默认链接隔离、启用与缺失 provider、退出回收，以及下游原生 CI 的 PTY／ConPTY 场景，再选择应用入口。
+
 ## 7. 可向官方争取的支持
 
 这些支持可扩大互操作或优化范围，不是替换工具链的前提。

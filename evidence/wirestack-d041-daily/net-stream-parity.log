@@ -1,0 +1,21 @@
+[qualification] host refusal=slot key=21 free-credits=7 free-bytes=57344
+[qualification] host refusal=slot key=22 free-credits=7 free-bytes=57344
+[qualification] host refusal=slot key=34 free-credits=7 free-bytes=57344
+[qualification] host refusal=slot key=37 free-credits=7 free-bytes=57344
+[parity] backlog=bounded bind=Cancelled,TimedOut,EADDRINUSE connect=Cancelled(0) recovered=u
+[clock] scheduled id=1
+[clock] quiet id=1
+[clock] scheduled id=2
+[clock] due id=2
+[clock] quiet id=2
+[parity] accept=Cancelled(0),TimedOut(0) recovered=r
+[parity] accept-close=Closed(0) next=Closed(0)
+[parity] empty=0,0 exact=5,3 peer=EOF endpoints=reciprocal
+[clock] scheduled id=3
+[clock] due id=3
+[clock] quiet id=3
+[parity] read=TimedOut(0),Cancelled(0) resumed=33 competitor=Busy(0) active=v
+[parity] half-close=a,FIN reverse=b
+[parity] abort-first=true pending=Closed(0) next=Closed(0)
+[parity] abort-first=false pending=Closed(0) next=Closed(0)
+PASS net-stream-parity

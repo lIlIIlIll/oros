@@ -26,7 +26,8 @@ import oros.bytes.ByteView
 @When[test]
 import oros.concurrent.{CancellationSource, ScopeTask, spawnScoped}
 @When[test]
-import oros.http.{Http2Connection, Http2ConnectionLimits, Http2Stream, Http2WriteQueueFullException, HttpDuplex}
+import oros.http.{Http2Connection, Http2ConnectionLimits, Http2Stream, Http2WriteQueueFullException,
+    HttpAdmissionGroup, HttpBufferBudget, HttpDuplex}
 @When[test]
 import oros.io.{DirectPipeReader, DirectPipeWriter, DirectResource, DirectWriter, IOErrorKind,
     IOException, IOOptions, pipeDirectOnClock}
@@ -608,6 +609,32 @@ class SseHttp2SessionTest {
         }
     }
 
+    @TestCase
+    func groupedBudgetRejectsSseOnAnOpenHttp2StreamWithoutWaiting(): Unit {
+        let harness = SseH2Harness([SseH2Peer("/blocked", { connection, stream =>
+            sseH2OpenEventStream(connection, stream)
+            sseH2Write(stream, "data: blocked\n\n".toArray())
+            stream.endLocalStream()
+        })])
+        harness.run {
+            let bytes = SseLimits().maximumRetainedBytes + 1u64
+            let group = HttpAdmissionGroup(1)
+            let budget = HttpBufferBudget(group, bytes, maximumWaiters: 1)
+            let wire = harness.open("/blocked", regular: SseHttp2Session.resumeFields())
+            let _ = wire.awaitResponse()
+            let held = budget.reserve(bytes, wire.clock)
+            let session = SseHttp2Session.attach(wire, policy: SseSessionPolicy(budget), readBufferBytes: 1)
+            let options = IOOptions(deadline: Some(wire.clock.now() + Duration.second))
+            try {
+                let failure = @AssertThrows[IOException](session.nextEvent(options: options))
+                @Expect(failure.kind == IOErrorKind.Busy && failure.transferred == 0)
+                @Expect(wire.isClosed() && session.isClosed())
+                @Expect(budget.snapshot().waiting == 0 && group.snapshot().waiting == 0)
+                @Expect(budget.snapshot().reservedBytes == bytes)
+            } finally { session.close(); held.close(); budget.close() }
+        }
+    }
+
     /*
      * EOF ends the session normally, keeps the committed cursor, discards the
      * incomplete trailing event, and refuses a second receive.
@@ -621,9 +648,13 @@ class SseHttp2SessionTest {
         })])
         harness.run {
             let wire = harness.open("/eof", regular: SseHttp2Session.resumeFields())
-            let session = SseHttp2Session.attach(wire)
+            let bytes = SseLimits().maximumRetainedBytes + 16384u64
+            let budget = HttpBufferBudget(bytes)
+            let session = SseHttp2Session.attach(wire, policy: SseSessionPolicy(budget))
+            @Expect(budget.snapshot().reservedBytes, 0u64)
             try {
                 let event = session.nextEvent().getOrThrow()
+                @Expect(budget.snapshot().reservedBytes, bytes)
                 if (event.lastEventId != "7" || event.data != "one") {
                     throw IllegalStateException("the first EOF-scoped event was mis-decoded")
                 }
@@ -637,6 +668,7 @@ class SseHttp2SessionTest {
             } finally { session.close() }
             if (session.isLive) { throw IllegalStateException("a finished session stayed live") }
             if (!wire.isClosed()) { throw IllegalStateException("EOF left the lease unretired") }
+            @Expect(budget.snapshot().reservedBytes, 0u64)
         }
     }
 

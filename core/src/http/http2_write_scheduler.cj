@@ -430,7 +430,7 @@ public class Http2WriteScheduler {
 
     // Readiness is published with the ACK still queued. Use its dedicated
     // slot first so the first HEADERS can claim even a one-slot queue.
-    func enqueueSettingsAck(): Http2WriteTicket {
+    func enqueueSettingsAck(activation!: ?Http2StreamActivation = None): Http2WriteTicket {
         let frame = http2SettingsAck()
         synchronized(gate) {
             requireSchedulerOpen(schedulerState)
@@ -443,6 +443,7 @@ public class Http2WriteScheduler {
             try {
                 let ticket = publishStreamControlLocked(frame, serializeHttp2Frame(frame), !ordinary)
                 published = true
+                if (let Some(charge) <- activation) { charge.activate() }
                 ticket
             } finally { if (ordinary && !published) { returnOutbound(Http2WriteEnvelopeBytes, None) } }
         }
@@ -587,9 +588,9 @@ public class Http2WriteScheduler {
 
     // encodeAndPublish stages HPACK updates until this batch commits, so a
     // pure precommit admission refusal does not desynchronize the connection.
-    func enqueueTransactionalHeaderBatch(frames: Array<Http2Frame>, cancellation!: ?Http2HeadCancellation = None):
-        Array<Http2WriteTicket> {
-        enqueueHeaderBatch(frames, failClosed: false, cancellation: cancellation)
+    func enqueueTransactionalHeaderBatch(frames: Array<Http2Frame>, cancellation!: ?Http2HeadCancellation = None,
+        activation!: ?Http2StreamActivation = None): Array<Http2WriteTicket> {
+        enqueueHeaderBatch(frames, failClosed: false, cancellation: cancellation, activation: activation)
     }
 
     // SETTINGS withdrawal and the first-frame claim share the writer gate.
@@ -615,10 +616,10 @@ public class Http2WriteScheduler {
     }
 
     private func enqueueHeaderBatch(frames: Array<Http2Frame>, failClosed!: Bool,
-        cancellation!: ?Http2HeadCancellation = None): Array<Http2WriteTicket> {
+        cancellation!: ?Http2HeadCancellation = None, activation!: ?Http2StreamActivation = None): Array<Http2WriteTicket> {
         try {
             let batch = prepareHeaderBatch(frames)
-            try { publishHeaderBatch(batch, cancellation: cancellation) }
+            try { publishHeaderBatch(batch, cancellation: cancellation, activation: activation) }
             finally { discardHeaderBatch(batch) }
         } catch (error: Exception) {
             if (failClosed) { try { abort() } catch (_: Exception) {} catch (_: Error) {} }
@@ -659,7 +660,7 @@ public class Http2WriteScheduler {
     }
 
     func publishHeaderBatch(batch: Http2PreparedHeaderBatch, cutoff!: ?Http2WriteCutoff = None,
-        cancellation!: ?Http2HeadCancellation = None): Array<Http2WriteTicket> {
+        cancellation!: ?Http2HeadCancellation = None, activation!: ?Http2StreamActivation = None): Array<Http2WriteTicket> {
         synchronized(gate) {
             requireSchedulerOpen(schedulerState)
             if (batch.startsPush) {
@@ -681,6 +682,7 @@ public class Http2WriteScheduler {
                 if (batch.startsPush) { unclaimedPushes++ }
                 recordQueueHighWaterLocked()
                 published = true
+                if (let Some(charge) <- activation) { charge.activate() }
                 gate.notifyAll()
                 output
             } finally {
@@ -1464,21 +1466,6 @@ private class Http2TerminalAttempt {
 
 
 private enum Http2PushPermission { | Disabled | Enabled | RevokedWithPending }
-
-class Http2PreparedHeaderBatch {
-    let frames: Array<Http2Frame>
-    var encoded: Array<Array<Byte>>
-    let totalBytes: UInt64
-    let startsPush: Bool
-    var reserved = true
-
-    init(frames: Array<Http2Frame>, encoded: Array<Array<Byte>>, totalBytes: UInt64) {
-        this.frames = frames
-        this.encoded = encoded
-        this.totalBytes = totalBytes
-        startsPush = if (let Http2FrameType.PushPromise <- frames[0].header.frameType) { true } else { false }
-    }
-}
 
 private class Http2QueuedWrite {
     let id: Int64
