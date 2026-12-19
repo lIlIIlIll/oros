@@ -13,6 +13,8 @@
 - 指定 Daily 下使用 `validate.sh` 的资格归档、覆盖层和消费者，`fs-publish` 三轮各两种模式 × 14 个失败窗口，84 次原目标保持、零进度、复查未执行、同根重试成功。其余 `fs-open/share/progress/close`、`p1-eintr`、`p1-close-eio`、`smoke` 通过。单行重放 `FS-PUBLISH` 通过；缺失、重复、错计数、倒序和旧日志共八个反例均拒绝。
 - `examples/linux_file` 在 Daily 和 STS 1.2.0 上分别以正常静态归档通过，含 `PASS atomic-file`，未链接资格探针。八项实现与回归输入清单 SHA-256 `0fa6789da089b7d2e4167e360bce5042400ed323dd3084ae789d3c33916345d9`，定向校验清单 `736f4fc458af823ded2b232face031411672349f60fe2a91d27ebddae937960b`。下一步在新冻结候选重跑完整 Daily 和双打包，检查 `ol_file_stage_begin_v2` 同版链接；不把 STS 定向结果列为支持。
 
+**Y06-PATH，单点括号语法。** 源码核对确认 `$.[0]` 误入括号选择分支；限定带点的括号选择必须使用 `..`。`JsonPathTest.rejectsSingleDotBeforeBracketSelection` 覆盖根路径和过滤子查询拒绝及原始字节偏移，并保留合法的直接与后代选择。在 Linux x86_64 GNU、Daily `1.3.0-alpha.20261126001016` 下，基线 `3c00501` 加入该用例后因未抛出 `JsonException` 失败；`cf0ec9f` 定向用例通过，`json_algorithms` 全部 132 项通过，零跳过。验证范围限于该模块。
+
 **D-011：W1–W6 Linux 可观察行为补证，未完成全量迁移。** [58 条变动](evidence/wirestack-d011-observable/changes.tsv)新增 3 定向、12 独立替代、43 原判重绑。[七包余额](evidence/wirestack-d011-observable/assertion-balance.tsv)：99 原文、538 定向、71 替代、217 候选、159 未映射。替代不计等价通过，仍有 376 项待处理。
 
 - [本轮验证](evidence/wirestack-d011-observable/scope.md)：六包 1,068 项；Daily 2,134 核心、198 场景、97 行矩阵通过。独立协议全输入匹配；[双轮 146 项制品、重定位和 TLS 消费](evidence/wirestack-d011-observable/delivery.sha256)通过。仅本轮包含后续并行 UTF-8 调整。下一步评审 `Http2Connection.tryOpenPooledRequest` 的一体开流与 `Http2StreamTerminationRegistry` 的显式预留；不以普通并发替代两个已认领流的先后顺序，不把显式预留计作默认容量。跨平台、同机性能和混合长稳另验收。

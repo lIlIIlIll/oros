@@ -52,6 +52,27 @@ class JsonPathTest {
     }
 
     @TestCase
+    func rejectsSingleDotBeforeBracketSelection(): Unit {
+        for ((expression, offset) in [("$.[0]", 2), ("$[? @.[0]]", 6)]) {
+            let error = @AssertThrows[JsonException](JsonPath.parse(expression))
+            @Expect(error.code, "invalid_json_path")
+            @Expect(error.location.getOrThrow().byteOffset, offset)
+        }
+
+        let root = JsonNode.parse("[11,[22]]")
+        let direct = JsonPath.parse("$[0]").collect(root)
+        @Assert(direct.size, 1)
+        @Expect(direct[0].normalizedPath, "$[0]")
+        @Expect(direct[0].value.asInt64(), 11)
+        let descendants = JsonPath.parse("$..[0]").collect(root)
+        @Assert(descendants.size, 2)
+        @Expect(descendants[0].normalizedPath, "$[0]")
+        @Expect(descendants[0].value.asInt64(), 11)
+        @Expect(descendants[1].normalizedPath, "$[1][0]")
+        @Expect(descendants[1].value.asInt64(), 22)
+    }
+
+    @TestCase
     func malformedQuotedSelectorReportsJsonPathErrorAtOriginalByteOffset(): Unit {
         for (expression in ["$.é['x\\q']", "$.é[\"x\\q\"]", "$.é['x\\uD800']"]) {
             let error = @AssertThrows[JsonException](JsonPath.parse(expression))
