@@ -96,6 +96,85 @@ private class OneShotSchemaResolver <: UriResolver {
 @Test
 class JsonSchemaTest {
     @TestCase
+    func scalarBoundsShareOneValueAndKeepViolationOrder(): Unit {
+        let schema = JsonSchema.parse("""
+            {"properties":{"~/":{"minLength":6,"maxLength":4,"pattern":"z"}}}
+        """)
+        let text = "{\"~/\":\"A中🐲e\u{301}\"}"
+        let views: Array<JsonValueView> = [JsonNode.parse(text), Json.parseDocument(text).root()]
+        for (view in views) {
+            let errors = schema.validate(view)
+            @Assert(errors.size, 3)
+            @Expect(errors[0].instancePath, "/~0~1")
+            @Expect(errors[0].schemaPath, "#/properties/~0~1/minLength")
+            @Expect(errors[1].schemaPath, "#/properties/~0~1/maxLength")
+            @Expect(errors[2].schemaPath, "#/properties/~0~1/pattern")
+        }
+        let exact = JsonSchema.parse("{\"minLength\":3,\"maxLength\":3}")
+        @Expect(exact.isValid(JsonNode.string("🐲e\u{301}")))
+        @Expect(!exact.isValid(JsonNode.string("🐲é")))
+    }
+
+    @TestCase
+    func repeatedReferencesChargeEvenOnHitsAndResetAfterFailure(): Unit {
+        let text = """
+            {"$defs":{"x":{"type":"string"}},"items":{"$ref":"#/$defs/x"}}
+        """
+        let validator = JsonSchema.parse(text,
+            config: JsonSchemaConfig(limits: JsonSchemaLimits(maxRefResolutions: 2))).validator()
+        let bad = validator.validate(JsonNode.parse("[\"a\",1]"))
+        @Assert(bad.size, 1)
+        @Expect(bad[0].instancePath, "/1")
+        @Expect(bad[0].schemaPath, "#/$defs/x/type")
+        let over = @AssertThrows[JsonException](validator.validate(JsonNode.parse("[\"a\",\"b\",\"c\"]")))
+        @Expect(over.code, "work_limit_exceeded")
+        @Expect(validator.validate(JsonNode.parse("[\"a\",\"b\"]")).valid)
+    }
+
+    @TestCase
+    func regexBudgetSpansItemsButNotConcurrentCalls(): Unit {
+        let validator = JsonSchema.parse("{\"items\":{\"pattern\":\"a\"}}",
+            config: JsonSchemaConfig(limits: JsonSchemaLimits(maxRegexSteps: 8))).validator()
+        let pair = JsonNode.parse("[\"a\",\"a\"]")
+        let triple = JsonNode.parse("[\"a\",\"a\",\"a\"]")
+        let barrier = Barrier(2)
+        let other = spawn {
+            barrier.wait(timeout: Duration.second * 5)
+            validator.validate(pair)
+        }
+        barrier.wait(timeout: Duration.second * 5)
+        @Expect(@AssertThrows[JsonException](validator.validate(triple)).code, "work_limit_exceeded")
+        @Expect(other.get().valid)
+        @Expect(validator.validate(pair).valid)
+    }
+
+    @TestCase
+    func tableBudgetSpansPatternsAndResetsAcrossConcurrentValidations(): Unit {
+        let schema = JsonSchema.parse("""
+            {"allOf":[{"pattern":"^[a-z]+$"},{"pattern":"^(?:a|b)*$"}]}
+        """, config: JsonSchemaConfig(limits: JsonSchemaLimits(maxRegexSteps: 16384)))
+        let builder = StringBuilder()
+        for (_ in 0..8191) { builder.append("a") }
+        let exact = JsonNode.string(builder.toString())
+        builder.append("b")
+        let over = JsonNode.string(builder.toString())
+        let validator = schema.validator()
+        let barrier = Barrier(2)
+        let other = spawn {
+            barrier.wait(timeout: Duration.second * 5)
+            validator.validate(exact)
+        }
+        barrier.wait(timeout: Duration.second * 5)
+        let error = @AssertThrows[JsonException](validator.validate(over))
+        @Expect(error.code, "work_limit_exceeded")
+        @Expect(other.get().valid)
+        @Expect(validator.validate(exact).valid)
+        let mismatch = validator.validate(JsonNode.string("abc"))
+        @Assert(mismatch.size, 1)
+        @Expect(mismatch[0].schemaPath, "#/allOf/1/pattern")
+    }
+
+    @TestCase
     func schemaSnapshotsDocumentAndDefaultFormats(): Unit {
         let source = JsonNode.parse("{\"type\":\"string\"}")
         let schema = JsonSchema.fromValue(source)

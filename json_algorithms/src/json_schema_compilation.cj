@@ -138,12 +138,21 @@ func jsonSchemaChildSchemas(objectValue: JsonObject): ArrayList<JsonNode> {
     result
 }
 
+private const MaxSchemaTables: Int64 = 64
+
 func compileJsonSchemaRegexes(document: JsonNode,
     externalRoots: ArrayList<(String, JsonNode)>, limits: JsonSchemaLimits): HashMap<String, LinearRegex> {
     let result = HashMap<String, LinearRegex>()
     let budget = LinearRegexBudget(limits.maxRegexSteps, "JSON Schema regex compilation steps")
     collectJsonSchemaRegexes(document, result, budget)
     for ((_, resource) in externalRoots) { collectJsonSchemaRegexes(resource, result, budget) }
+    // Mandatory compilation goes first. Equal shares make selection independent of hash iteration order.
+    if (result.size > 0 && result.size <= MaxSchemaTables) {
+        let allowance = budget.remaining / result.size
+        for (pattern in result.keys().toArray()) {
+            result[pattern] = result[pattern].forSchema(allowance)
+        }
+    }
     result
 }
 

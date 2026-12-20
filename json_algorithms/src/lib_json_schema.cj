@@ -962,6 +962,8 @@ private class ValidationContext {
     var stopAtFirst: Bool = false
     var probeDepth: Int64 = 0
     let regexBudget: LinearRegexBudget
+    // Only successful static pointers in the entry resource, never instance results.
+    let rootPointers = HashMap<String, JsonSchemaResolvedRef>()
 
     init(limits: JsonSchemaLimits) {
         this.regexBudget = LinearRegexBudget(limits.maxRegexSteps, "JSON Schema regex steps")
@@ -1184,6 +1186,11 @@ public class JsonSchemaValidator {
         errors: ArrayList<JsonSchemaViolation>,
         refStack: ArrayList<SchemaRefVisit>
     ): Unit {
+        // A sole type assertion cannot change scope or have sibling keywords.
+        if (objectSchema.size() == 1 && objectSchema.nameAt(0) == "type" && resourceUsesValidation(context)) {
+            validateType(context, objectSchema.valueAt(0), instance, jsonPath, schemaPath, errors)
+            return
+        }
         let scoped = context.enterObjectScope(objectSchema)
         try {
             validateReferenceKeywords(context, objectSchema, instance, jsonPath, schemaPath, errors, refStack)
@@ -1263,7 +1270,7 @@ public class JsonSchemaValidator {
         errors: ArrayList<JsonSchemaViolation>): Unit {
         if (!resourceUsesValidation(context)) { return }
         match (objectSchema.get("type")) {
-            case Some(typeSchema) => validateType(context, typeSchema, instance, jsonPath, appendSchemaPath(schemaPath, "type"), errors)
+            case Some(typeSchema) => validateType(context, typeSchema, instance, jsonPath, schemaPath, errors)
             case None => ()
         }
 
@@ -1289,16 +1296,6 @@ public class JsonSchemaValidator {
             case None => ()
         }
         validateExtendedNumericKeywords(context, objectSchema, instance, jsonPath, schemaPath, errors)
-
-        match (objectSchema.get("minLength")) {
-            case Some(minLengthSchema) => validateStringLength(context, minLengthSchema, instance, jsonPath, appendSchemaPath(schemaPath, "minLength"), true, errors)
-            case None => ()
-        }
-
-        match (objectSchema.get("maxLength")) {
-            case Some(maxLengthSchema) => validateStringLength(context, maxLengthSchema, instance, jsonPath, appendSchemaPath(schemaPath, "maxLength"), false, errors)
-            case None => ()
-        }
 
         validateStringKeywords(context, objectSchema, instance, jsonPath, schemaPath, errors)
     }
@@ -1376,16 +1373,34 @@ public class JsonSchemaValidator {
 
     private func validateStringKeywords(context: ValidationContext, objectSchema: JsonObject, instance: JsonValueView,
         jsonPath: String, schemaPath: String, errors: ArrayList<JsonSchemaViolation>): Unit {
-        if (instance.kind() == JsonKind.String) {
-            match (objectSchema.get("pattern")) {
-                case Some(patternValue) =>
-                    let pattern = patternValue.asString()
-                    if (!regexFind(context, pattern, instance.asString())) {
-                        addError(context, errors, jsonPath, appendSchemaPath(schemaPath, "pattern"),
-                            "string must match pattern ${pattern}")
-                    }
-                case None => ()
+        if (instance.kind() != JsonKind.String) { return }
+        let minimum = objectSchema.get("minLength")
+        let maximum = objectSchema.get("maxLength")
+        let pattern = objectSchema.get("pattern")
+        if (minimum.isNone() && maximum.isNone() && pattern.isNone()) { return }
+        let text = instance.asString()
+        if (minimum.isSome() || maximum.isSome()) {
+            let lower = match (minimum) {
+                case Some(node) => requireSchemaNonNegativeInt(node, appendSchemaPath(schemaPath, "minLength"))
+                case None => 0
             }
+            let upper = match (maximum) {
+                case Some(node) => requireSchemaNonNegativeInt(node, appendSchemaPath(schemaPath, "maxLength"))
+                case None => Int64.Max
+            }
+            let count = boundedScalarCount(text, lower, upper)
+            if (count < lower) {
+                addError(context, errors, jsonPath, appendSchemaPath(schemaPath, "minLength"),
+                    "string length must be >= ${lower}")
+            }
+            if (count > upper) {
+                addError(context, errors, jsonPath, appendSchemaPath(schemaPath, "maxLength"),
+                    "string length must be <= ${upper}")
+            }
+        }
+        if (let Some(node) <- pattern && !regexFind(context, node.asString(), text)) {
+            addError(context, errors, jsonPath, appendSchemaPath(schemaPath, "pattern"),
+                "string must match pattern ${node.asString()}")
         }
     }
 
@@ -1911,6 +1926,25 @@ public class JsonSchemaValidator {
         dynamic!: Bool): Option<JsonSchemaResolvedRef> {
         context.refResolutionCount++
         enforceWorkLimit(context.refResolutionCount, schema.config.limits.maxRefResolutions, "reference resolutions")
+        // Only the entry resource has a fixed identity here. Nested and dynamic
+        // references must continue to resolve against the current scope.
+        let resource = context.resourceStack[context.resourceStack.size - 1]
+        if (dynamic || absolute.size > 4096 || !refEq(resource, schema.internalDocument())) {
+            return resolveUncached(context, absolute, dynamic)
+        }
+        let base = stripJsonSchemaFragment(context.baseUriStack[context.baseUriStack.size - 1])
+        if (!absolute.startsWith(base + "#/")) { return resolveUncached(context, absolute, false) }
+        if (let Some(hit) <- context.rootPointers.get(absolute)) { return Some(hit) }
+        let resolved = resolveUncached(context, absolute, false)
+        // At most 256 successful targets and 1 MiB of URI keys per validation.
+        if (context.rootPointers.size < 256 && let Some(target) <- resolved) {
+            context.rootPointers[absolute] = target
+        }
+        resolved
+    }
+
+    private func resolveUncached(context: ValidationContext, absolute: String,
+        dynamic: Bool): Option<JsonSchemaResolvedRef> {
         let (resourceUri, fragment) = if (let Some(index) <- absolute.indexOf("#")) {
             let decoded = try { decodeJsonUriFragment(absolute[index + 1..absolute.size], absolute) }
                 catch (_: JsonException) { return None<JsonSchemaResolvedRef> }
@@ -2018,7 +2052,8 @@ public class JsonSchemaValidator {
             case JsonKind.String =>
                 let typeName = typeSchema.asString()
                 if (!jsonSchemaMatchesType(instance, typeName)) {
-                    addError(context, errors, jsonPath, schemaPath, "expected type ${typeName}, got ${jsonSchemaInstanceType(instance)}")
+                    addError(context, errors, jsonPath, appendSchemaPath(schemaPath, "type"),
+                        "expected type ${typeName}, got ${jsonSchemaInstanceType(instance)}")
                 }
             case JsonKind.Array =>
                 let typeNames = typeSchema.asArray()
@@ -2032,9 +2067,10 @@ public class JsonSchemaValidator {
                     }
                 }
                 if (!matched) {
-                    addError(context, errors, jsonPath, schemaPath, "expected one of ${joinStrings(expected, ", ")}, got ${jsonSchemaInstanceType(instance)}")
+                    addError(context, errors, jsonPath, appendSchemaPath(schemaPath, "type"),
+                        "expected one of ${joinStrings(expected, ", ")}, got ${jsonSchemaInstanceType(instance)}")
                 }
-            case _ => throw JsonException("${schemaPath}: type must be a string or string array")
+            case _ => throw JsonException("${schemaPath}/type: type must be a string or string array")
         }
     }
 
@@ -2073,26 +2109,6 @@ public class JsonSchemaValidator {
                     addError(context, errors, jsonPath, schemaPath, "number must be <= ${limit.numberText}")
                 }
             case None => ()
-        }
-    }
-
-    private func validateStringLength(context: ValidationContext,
-        lengthSchema: JsonNode,
-        instance: JsonValueView,
-        jsonPath: String,
-        schemaPath: String,
-        minimum: Bool,
-        errors: ArrayList<JsonSchemaViolation>
-    ): Unit {
-        if (instance.kind() == JsonKind.String) {
-                let limit = requireSchemaNonNegativeInt(lengthSchema, schemaPath)
-                let actual = instance.asString().toRuneArray().size
-                if (minimum && actual < limit) {
-                    addError(context, errors, jsonPath, schemaPath, "string length must be >= ${limit}")
-                }
-                if (!minimum && actual > limit) {
-                    addError(context, errors, jsonPath, schemaPath, "string length must be <= ${limit}")
-                }
         }
     }
 
@@ -2849,39 +2865,14 @@ private func joinStrings(values: ArrayList<String>, separator: String): String {
     builder.toString()
 }
 
-private func appendJsonPath(base: String, field: String): String {
-    "${base}/${jsonPointerEscape(field)}"
-}
-
-private func appendSchemaPath(base: String, token: String): String {
-    if (base == "#") {
-        return "#/${jsonPointerEscape(token)}"
+// UTF-8 byte length bounds the scalar count. Stop only when both comparisons
+// are decided, including schemas with contradictory bounds.
+private func boundedScalarCount(text: String, lower: Int64, upper: Int64): Int64 {
+    if (lower == 0 && text.size <= upper) { return 0 }
+    var count: Int64 = 0
+    for (_ in text.runes()) {
+        count++
+        if (count >= lower && (text.size <= upper || count > upper)) { break }
     }
-    "${base}/${jsonPointerEscape(token)}"
-}
-
-private func jsonPointerEscape(token: String): String {
-    let builder = StringBuilder()
-    var segmentStart = 0
-    var index = 0
-    while (index < token.size) {
-        if (token[index] == b'~' || token[index] == b'/') {
-            if (segmentStart < index) {
-                builder.append(token[segmentStart..index])
-            }
-            if (token[index] == b'~') {
-                builder.append("~0")
-            } else {
-                builder.append("~1")
-            }
-            index++
-            segmentStart = index
-        } else {
-            index++
-        }
-    }
-    if (segmentStart < token.size) {
-        builder.append(token[segmentStart..token.size])
-    }
-    builder.toString()
+    count
 }

@@ -1,5 +1,20 @@
 # Oros 需求追踪矩阵
 
+## Y06 增量：LinearRegex 与 Schema
+
+[复跑与契约](docs/oros/json-linear-regex.md)；基线 `e62db95961`，限本次源码，不覆盖历史签收。
+
+|义务|实现|断言与证据入口|
+|---|---|---|
+|LR01–02 同输入、阶段与分配归因|`json_qualification/linear_regex/src/main.cj`|`inputs.sha256`、`measure.py` 的退出码、分阶段耗时和 self 重写摘要；计数仅用隔离构建|
+|LR03 标量边界、去重及资源上限|`linear_regex_match.cj`|`LinearRegexTest` 的空环、边界、精确扣费与 `differential.py`|
+|LR04 长度判定与错误顺序|`boundedScalarCount`、`validateStringKeywords`|`scalarBoundsShareOneValueAndKeepViolationOrder`；节点与文档视图|
+|LR05 引用和路径|`resolveReference`、`json_schema_paths.cj`|`repeatedReferencesChargeEvenOnHitsAndResetAfterFailure`、资源与方言回归|
+|LR06a 同预算计费|`LinearRegexBudget`、`compileJsonSchemaRegexes`、`SchemaRegexTable`|`tableChargesStartAndEachAttemptAndFallsBackBeforeExecution`、`tableBudgetSpansPatternsAndResetsAcrossConcurrentValidations`；共用额度、超限、并发及恢复|
+|LR06b 确定化上界与回退|`SchemaSubsetBuilder`、`isAnchoredAscii`|`boundedTablesAgreeWithNfaAcrossNullableAndOverlappingAlternatives`、`asciiRangeAndStateCapsNeverTruncateTheLanguage`、`schemaTableCapCountsDistinctPatternsAcrossTheGraph`；8/9 范围、16/17 子集、32/33 状态、64/65 模式|
+|LR06c 大图|`json_qualification/linear_regex/`|`measure.py` 校验冻结原图旧版必须超限、新版必须成功，`boundaries.py` 校验同图三个位置的非法字符均报 pattern 违规；不比较不同完成量的性能|
+|LR07–08 语义差分与消费对照|`json_qualification/linear_regex/`|`run_standards.py` 两通道、种子 20261221、同侧输入摘要；本地计时不签性能门|
+
 [非网络增量复核](docs/oros/non-network-completeness.md#非网络增量复核)按 `ea48b6a` 核对 D-042（B1）、TC-01/02 与双工清理（B2）、Y02–Y08（B3）、注钟管道、字段工具、拆分取消及测试双工（B4）、TC-08 只读试用（E1）。编号沿用审查矩阵；[补验回执](evidence/non-network-ea48b6a/supplement.sha256)与原交付锚点分列，B3 不继承旧 Y08 资格。
 
 ## 终端消费扩展（D-043 至 D-045）

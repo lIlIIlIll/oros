@@ -1,5 +1,7 @@
 # Oros 进度与恢复点
 
+**Y06 / LR06：16 MiB 图片在原预算通过。** [执行与复现](docs/oros/json-linear-regex.md)及[义务映射](TRACEABILITY.md#y06-增量linearregex-与-schema)。在 LR01–05 候选上采用 Schema 有界确定化计费 v1，API 和上限不变。Daily `1.3.0-alpha.20261126001016` 与 STS 1.2.1 的 Linux x86_64 Pure 静态消费均由原先超限转为成功，Daily 隔离计数构建测得整份 `limit.json` 正则消耗 22,427,927 / 35,913,728。两侧各 28 个边界判据符合预期，含同图首、中、末非法字符；`self.json` 重写摘要一致。Daily 算法 143/143、Pure 2,741 和选配格式 337 条标准判据、1,536 条正则及 1,536 条 Schema 差分通过。未重签性能、发布或跨平台资格。
+
 **D-050 / P4-01：第三批三包通过限定范围独立验收。** 两名未参与实现的审阅者分域核对缓存和指标 13 项、资源池 10 项，[23 项裁决](evidence/p4-d050/acceptance.tsv)及设计、实现、测试、文档、限定发布五门均为 `pass`。限[支持表](SUPPORT.md#d-050资源复用与指标)所列 Linux x86_64 GNU、Daily `1.3.0-alpha.20261126001016`、纯库静态和重定位 combined。§2.5 人工检视接受，无度量例外；统一量化和受信基线差异仍为 `not-run`。不外推其他平台、传输服务或性能资格。
 
 - `b80ef9d23b` 加 D-050 的[17 项修订输入](evidence/p4-d050/selected.sha256)摘要 `c667d4b914bb3fc73f408fb1aa885cc7493458d960656807805baf1026ffcbc6`，含依赖的[631 项清单](evidence/p4-d050/inputs.sha256)摘要 `71572aa7ca64767a50e66bb4963c42b2dc56abe2bd0759138b142ff55a9cc7de`。独立归档排除非网络 B3 未提交修改。原候选因 P5 退回，中止验证，未沿用其中任何门的通过结论。

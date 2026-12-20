@@ -24,6 +24,8 @@ class LinearRegexBudget {
 
     func reset(): Unit { consumed = 0 }
 
+    prop remaining: Int64 { get() { if (limit == 0) { Int64.Max } else { limit - consumed } } }
+
     func step(): Unit {
         consumed++
         enforceWorkLimit(consumed, limit, dimension)
@@ -100,14 +102,6 @@ class LinearRegexAtom {
         this.characterClass = characterClass
     }
 
-    func consumesInput(): Bool {
-        match (kind) {
-            case LinearRegexAtomKind.Literal | LinearRegexAtomKind.Any |
-                LinearRegexAtomKind.CharacterClass => true
-            case _ => false
-        }
-    }
-
     func matches(value: Rune, iRegexp: Bool): Bool {
         match (kind) {
             case LinearRegexAtomKind.Literal => value == literal
@@ -153,8 +147,7 @@ private class LinearRegexNode {
     }
 
     static func choice(values: Array<LinearRegexNode>): LinearRegexNode {
-        if (values.size == 1) { values[0] }
-        else { LinearRegexNode(LinearRegexNodeKind.Choice, children: values) }
+        LinearRegexNode(LinearRegexNodeKind.Choice, children: values)
     }
 
     static func repetition(value: LinearRegexNode, minimum: Int64, maximum: Int64): LinearRegexNode {
@@ -173,21 +166,25 @@ private class LinearRegexClassPiece {
     }
 }
 
+// Only ECMA syntax checks admit backreferences. Executable patterns need no capture bookkeeping.
+private class RegexSyntaxReferences {
+    let namedGroups = ArrayList<String>()
+    let namedReferences = ArrayList<String>()
+    let numericReferences = ArrayList<Int64>()
+    var captureCount: Int64 = 0
+}
+
 private class LinearRegexParser {
     private let runes: Array<Rune>
     private let budget: LinearRegexBudget
-    private let syntaxOnly: Bool
-    private let namedGroups = ArrayList<String>()
-    private let namedReferences = ArrayList<String>()
-    private let numericReferences = ArrayList<Int64>()
+    private let references: Option<RegexSyntaxReferences>
     private var index: Int64 = 0
     private var depth: Int64 = 0
-    private var captureCount: Int64 = 0
 
     init(pattern: String, budget: LinearRegexBudget, syntaxOnly!: Bool = false) {
         this.runes = pattern.toRuneArray()
         this.budget = budget
-        this.syntaxOnly = syntaxOnly
+        this.references = if (syntaxOnly) { Some(RegexSyntaxReferences()) } else { None }
         if (runes.size > LINEAR_REGEX_MAX_PATTERN_RUNES) {
             throw linearRegexError("Pattern exceeds ${LINEAR_REGEX_MAX_PATTERN_RUNES} Unicode scalars")
         }
@@ -196,15 +193,17 @@ private class LinearRegexParser {
     func parse(): LinearRegexNode {
         let result = parseChoice()
         if (index != runes.size) { throw linearRegexError("Unexpected '${runes[index]}' at offset ${index}") }
-        validateReferences()
+        if (let Some(refs) <- references) { validateReferences(refs) }
         result
     }
 
     private func parseChoice(): LinearRegexNode {
         enter()
         try {
+            let first = parseSequence()
+            if (!at(r'|')) { return first }
             let alternatives = ArrayList<LinearRegexNode>()
-            alternatives.add(parseSequence())
+            alternatives.add(first)
             while (at(r'|')) {
                 consume()
                 alternatives.add(parseSequence())
@@ -298,12 +297,12 @@ private class LinearRegexParser {
             case r'$' => consume(); LinearRegexNode.atomic(LinearRegexAtom(LinearRegexAtomKind.End))
             case r'\\' =>
                 consume()
-                if (syntaxOnly && at(r'k')) {
-                    parseNamedReference()
+                if (let Some(refs) <- references && at(r'k')) {
+                    refs.namedReferences.add(parseNamedReference())
                     LinearRegexNode.empty()
-                } else if (syntaxOnly && index < runes.size &&
+                } else if (let Some(refs) <- references && index < runes.size &&
                     runes[index] >= r'1' && runes[index] <= r'9') {
-                    parseNumericReference()
+                    refs.numericReferences.add(parseNumericReference())
                     LinearRegexNode.empty()
                 } else {
                     LinearRegexNode.atomic(parseEscape(false))
@@ -322,40 +321,40 @@ private class LinearRegexParser {
             if (at(r':')) {
                 consume()
                 capturing = false
-            } else if (syntaxOnly && (at(r'=') || at(r'!'))) {
+            } else if (references.isSome() && (at(r'=') || at(r'!'))) {
                 consume()
                 capturing = false
-            } else if (syntaxOnly && at(r'<')) {
+            } else if (let Some(refs) <- references && at(r'<')) {
                 consume()
                 if (at(r'=') || at(r'!')) {
                     consume()
                     capturing = false
                 } else {
                     let name = parseGroupName()
-                    if (containsString(namedGroups, name)) {
+                    if (containsString(refs.namedGroups, name)) {
                         throw linearRegexError("Duplicate named capture group ${name}")
                     }
-                    namedGroups.add(name)
+                    refs.namedGroups.add(name)
                 }
             } else {
                 throw linearRegexError("Lookaround, named groups, and inline flags are not supported")
             }
         }
-        if (capturing) { captureCount++ }
+        if (capturing && let Some(refs) <- references) { refs.captureCount++ }
         let value = parseChoice()
         if (!at(r')')) { throw linearRegexError("Unclosed group") }
         consume()
         value
     }
 
-    private func parseNamedReference(): Unit {
+    private func parseNamedReference(): String {
         consume()
         if (!at(r'<')) { throw linearRegexError("Named backreference requires angle brackets") }
         consume()
-        namedReferences.add(parseGroupName())
+        parseGroupName()
     }
 
-    private func parseNumericReference(): Unit {
+    private func parseNumericReference(): Int64 {
         var value: Int64 = 0
         while (index < runes.size && linearRegexIsAsciiDigit(runes[index])) {
             budget.step()
@@ -365,7 +364,7 @@ private class LinearRegexParser {
             value = value * 10 + Int64(UInt32(runes[index]) - UInt32(r'0'))
             index++
         }
-        numericReferences.add(value)
+        value
     }
 
     private func parseGroupName(): String {
@@ -389,14 +388,14 @@ private class LinearRegexParser {
         result.toString()
     }
 
-    private func validateReferences(): Unit {
-        for (name in namedReferences) {
-            if (!containsString(namedGroups, name)) {
+    private func validateReferences(refs: RegexSyntaxReferences): Unit {
+        for (name in refs.namedReferences) {
+            if (!containsString(refs.namedGroups, name)) {
                 throw linearRegexError("Unknown named capture group ${name}")
             }
         }
-        for (value in numericReferences) {
-            if (value <= 0 || value > captureCount) {
+        for (value in refs.numericReferences) {
+            if (value <= 0 || value > refs.captureCount) {
                 throw linearRegexError("Unknown numeric capture group ${value}")
             }
         }
@@ -628,18 +627,23 @@ class LinearRegexState {
     }
 }
 
-private class LinearRegexPatch {
-    let state: Int64
-    let second: Bool
-    init(state: Int64, second!: Bool = false) { this.state = state; this.second = second }
-}
-
-private class LinearRegexFragment {
+// Pending exits form a chain in the unused edge slots of the unpublished NFA.
+// A fragment owns its chain until concatenation, alternation or final patching.
+private struct LinearRegexFragment {
     let start: Int64
-    let patches: ArrayList<LinearRegexPatch>
-    init(start: Int64, patches: ArrayList<LinearRegexPatch>) {
+    let first: Int64
+    let last: Int64
+
+    init(state: Int64) {
+        start = state
+        first = state
+        last = state
+    }
+
+    init(start: Int64, first: Int64, last: Int64) {
         this.start = start
-        this.patches = patches
+        this.first = first
+        this.last = last
     }
 }
 
@@ -656,7 +660,7 @@ private class LinearRegexCompiler {
     func compile(node: LinearRegexNode): LinearRegex {
         let fragment = compileNode(node)
         let accept = addState(LinearRegexState(LinearRegexStateKind.Accept))
-        patch(fragment.patches, accept)
+        patch(fragment, accept)
         LinearRegex(states.toArray(), fragment.start, iRegexp)
     }
 
@@ -674,12 +678,12 @@ private class LinearRegexCompiler {
 
     private func emptyFragment(): LinearRegexFragment {
         let state = addState(LinearRegexState(LinearRegexStateKind.Epsilon))
-        LinearRegexFragment(state, patches(LinearRegexPatch(state)))
+        LinearRegexFragment(state)
     }
 
     private func atomFragment(atom: LinearRegexAtom): LinearRegexFragment {
         let state = addState(LinearRegexState(LinearRegexStateKind.Atom, atom: Some(atom)))
-        LinearRegexFragment(state, patches(LinearRegexPatch(state)))
+        LinearRegexFragment(state)
     }
 
     private func compileSequence(children: Array<LinearRegexNode>): LinearRegexFragment {
@@ -696,8 +700,7 @@ private class LinearRegexCompiler {
             let right = compileNode(children[index])
             let split = addState(LinearRegexState(LinearRegexStateKind.Split,
                 out1: result.start, out2: right.start))
-            appendPatches(result.patches, right.patches)
-            result = LinearRegexFragment(split, result.patches)
+            result = joinExits(split, result, right)
         }
         result
     }
@@ -719,39 +722,46 @@ private class LinearRegexCompiler {
     private func zeroOrMore(child: LinearRegexFragment): LinearRegexFragment {
         let split = addState(LinearRegexState(LinearRegexStateKind.Split,
             out1: child.start))
-        patch(child.patches, split)
-        LinearRegexFragment(split, patches(LinearRegexPatch(split, second: true)))
+        patch(child, split)
+        LinearRegexFragment(split)
     }
 
     private func optional(child: LinearRegexFragment): LinearRegexFragment {
         let split = addState(LinearRegexState(LinearRegexStateKind.Split,
             out1: child.start))
-        child.patches.add(LinearRegexPatch(split, second: true))
-        LinearRegexFragment(split, child.patches)
+        joinExits(split, child, LinearRegexFragment(split))
     }
 
     private func concatenate(left: LinearRegexFragment,
         right: LinearRegexFragment): LinearRegexFragment {
-        patch(left.patches, right.start)
-        LinearRegexFragment(left.start, right.patches)
+        patch(left, right.start)
+        LinearRegexFragment(left.start, right.first, right.last)
     }
 
-    private func patch(values: ArrayList<LinearRegexPatch>, target: Int64): Unit {
-        for (value in values) {
-            if (value.second) { states[value.state].out2 = target }
-            else { states[value.state].out1 = target }
+    private func joinExits(start: Int64, left: LinearRegexFragment, right: LinearRegexFragment): LinearRegexFragment {
+        linkExit(left.last, right.first)
+        LinearRegexFragment(start, left.first, right.last)
+    }
+
+    private func patch(fragment: LinearRegexFragment, target: Int64): Unit {
+        var index = fragment.first
+        while (index >= 0) { index = linkExit(index, target) }
+    }
+
+    // Only optional/star splits have an open edge (out2). Atoms and epsilon
+    // use out1. Save the next pending exit before replacing it with the target.
+    private func linkExit(index: Int64, target: Int64): Int64 {
+        let state = states[index]
+        match (state.kind) {
+            case LinearRegexStateKind.Split =>
+                let next = state.out2
+                state.out2 = target
+                next
+            case _ =>
+                let next = state.out1
+                state.out1 = target
+                next
         }
-    }
-
-    private func appendPatches(target: ArrayList<LinearRegexPatch>,
-        source: ArrayList<LinearRegexPatch>): Unit {
-        for (value in source) { target.add(value) }
-    }
-
-    private func patches(value: LinearRegexPatch): ArrayList<LinearRegexPatch> {
-        let result = ArrayList<LinearRegexPatch>()
-        result.add(value)
-        result
     }
 
     private func addState(state: LinearRegexState): Int64 {
@@ -770,10 +780,21 @@ class LinearRegex {
     private let start: Int64
     private let iRegexp: Bool
 
-    init(states: Array<LinearRegexState>, start: Int64, iRegexp: Bool) {
+    private let table: Option<SchemaRegexTable>
+
+    init(states: Array<LinearRegexState>, start: Int64, iRegexp: Bool,
+        table!: Option<SchemaRegexTable> = None) {
         this.states = states
         this.start = start
         this.iRegexp = iRegexp
+        this.table = table
+    }
+
+    func forSchema(allowance: Int64): LinearRegex {
+        if (let Some(plan) <- SchemaRegexTable.compile(states, start, allowance)) {
+            return LinearRegex(states, start, iRegexp, table: Some(plan))
+        }
+        this
     }
 
     static func compile(pattern: String, budget: LinearRegexBudget,
@@ -792,84 +813,8 @@ class LinearRegex {
     }
 
     func find(input: String, budget: LinearRegexBudget, full!: Bool = false): Bool {
-        let runes = input.toRuneArray()
-        var current = ArrayList<Int64>()
-        var currentSeen = Array<Bool>(states.size, repeat: false)
-        for (position in 0..(runes.size + 1)) {
-            if (!full || position == 0) {
-                addClosure(current, currentSeen, start, position, runes, budget)
-            }
-            if (containsAccept(current) && (!full || position == runes.size)) { return true }
-            if (position == runes.size) { break }
-            let next = ArrayList<Int64>()
-            let nextSeen = Array<Bool>(states.size, repeat: false)
-            for (stateIndex in current) {
-                let state = states[stateIndex]
-                match (state.kind) {
-                    case LinearRegexStateKind.Atom =>
-                        let atom = state.atom.getOrThrow()
-                        if (atom.consumesInput()) {
-                            budget.step()
-                            if (atom.matches(runes[position], iRegexp)) {
-                                addClosure(next, nextSeen, state.out1,
-                                    position + 1, runes, budget)
-                            }
-                        }
-                    case _ => ()
-                }
-            }
-            current = next
-            currentSeen = nextSeen
-        }
-        false
-    }
-
-    private func addClosure(target: ArrayList<Int64>, seen: Array<Bool>, initial: Int64,
-        position: Int64, input: Array<Rune>, budget: LinearRegexBudget): Unit {
-        let stack = ArrayList<Int64>()
-        stack.add(initial)
-        while (!stack.isEmpty()) {
-            let last = stack.size - 1
-            let stateIndex = stack[last]
-            stack.remove(at: last)
-            if (stateIndex < 0 || seen[stateIndex]) { continue }
-            seen[stateIndex] = true
-            budget.step()
-            let state = states[stateIndex]
-            match (state.kind) {
-                case LinearRegexStateKind.Epsilon => stack.add(state.out1)
-                case LinearRegexStateKind.Split => stack.add(state.out2); stack.add(state.out1)
-                case LinearRegexStateKind.Accept => target.add(stateIndex)
-                case LinearRegexStateKind.Atom =>
-                    let atom = state.atom.getOrThrow()
-                    match (atom.kind) {
-                        case LinearRegexAtomKind.Begin =>
-                            if (position == 0) { stack.add(state.out1) }
-                        case LinearRegexAtomKind.End =>
-                            if (position == input.size) { stack.add(state.out1) }
-                        case LinearRegexAtomKind.WordBoundary | LinearRegexAtomKind.NonWordBoundary =>
-                            let before = position > 0 && linearRegexIsWord(input[position - 1])
-                            let after = position < input.size && linearRegexIsWord(input[position])
-                            let boundary = before != after
-                            let allowed = match (atom.kind) {
-                                case LinearRegexAtomKind.WordBoundary => boundary
-                                case _ => !boundary
-                            }
-                            if (allowed) { stack.add(state.out1) }
-                        case _ => target.add(stateIndex)
-                    }
-            }
-        }
-    }
-
-    private func containsAccept(values: ArrayList<Int64>): Bool {
-        for (value in values) {
-            match (states[value].kind) {
-                case LinearRegexStateKind.Accept => return true
-                case _ => ()
-            }
-        }
-        false
+        if (let Some(plan) <- table) { return plan.matches(input, budget) }
+        LinearRegexMatch(states, budget).run(input, start, full, iRegexp)
     }
 }
 
@@ -879,7 +824,7 @@ private func linearRegexError(message: String): JsonException {
 
 private func linearRegexIsAsciiDigit(value: Rune): Bool { value >= r'0' && value <= r'9' }
 
-private func linearRegexIsWord(value: Rune): Bool {
+func linearRegexIsWord(value: Rune): Bool {
     value == r'_' || (value >= r'0' && value <= r'9') ||
         (value >= r'A' && value <= r'Z') || (value >= r'a' && value <= r'z')
 }
