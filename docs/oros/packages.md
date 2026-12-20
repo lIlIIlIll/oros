@@ -49,14 +49,15 @@ P1 为首期主线，P2 为工具开发链及纯库支撑，P3 为网络和应�
 | oros.semver | 版本解析、比较和格式化 | oros.text | P4 |
 | oros.hash | 非密码散列、校验和和增量计算 | oros.bytes、oros.binary | P4 |
 | oros.numeric | 按需求补 Rational／统计等；先复用 BigInt／Decimal 和基础数学 | — | P4 |
-| oros.cache | 容量、过期和淘汰策略 | oros.collection、oros.time、oros.concurrent | P4 |
-| oros.pool | 缓冲／连接等资源池的容量、借还与过期政策 | oros.time、oros.concurrent | P4 |
+| oros.cache | 线程安全 LRU、按条数限容、可选写入 TTL，使用标准集合 | oros.time | P4 |
+| oros.pool | 实物及等待容量、租约、空闲过期、封存和排空 | oros.time、oros.concurrent | P4 |
 | oros.glob | 路径匹配，不隐式遍历文件系统 | oros.path | P4 |
 | oros.regex | 文本模式；可适配已有正则 provider | oros.text | P4 |
 | oros.compress | 压缩／解压流及成熟 native provider | oros.io | P4 |
 | oros.archive | USTAR／ZIP32 容器与条目语义，不与压缩算法合并 | oros.binary、oros.bytes、oros.path、oros.io、oros.hash、oros.compress（仅协议） | P4 |
 | oros.db | 驱动协议、连接池、事务、参数与流式结果；驱动单独发布 | oros.time、oros.concurrent | P4 |
-| oros.metrics | 计数、分布与观测接口；导出器可选 | oros.time、oros.concurrent | P4 |
+| oros.metrics | 整数计数、仪表、直方图、有界注册和快照 | — | P4 |
+| oros.metrics.prometheus | 纯快照到 Prometheus 文本，不负责传输 | oros.metrics | P4，显式导入 |
 
 采用 `oros.text.fmt`／`oros.text.parse`，原建议的根级 fmt／parse 名称映射至这两个 text 子包，不保留根级别名。
 
@@ -76,7 +77,7 @@ DNS 与 TLS 共用模块内 `oros.fs.capture`，按普通文件大小及调用�
 | oros.http | tls，用于显式 HTTPS 能力 | 经资格验证的 TLS provider | — | oros.testing，仅测试 |
 | oros.archive | ZIP Deflate 条目显式传入编解码器 | `oros_linux_zlib` 选配系统 zlib；Store 不链接 | — | oros.testing，仅测试 |
 | oros.uuid | v4 显式传入安全随机源 | 具体熵源独立选配 | — | oros.testing，仅测试 |
-| oros.metrics | 导出器按目标协议选择网络或文件接入 | 由导出器声明 | — | oros.testing，仅测试 |
+| oros.metrics.prometheus | 应用取得文本后自行选择传输与采集周期 | — | — | oros.testing，仅测试 |
 | oros.crypto／oros.tls | 应用显式启用 | 成熟密码／TLS provider，如 OpenSSL；ABI 和许可单独验证 | — | oros.testing，仅测试 |
 | oros.compress／oros.regex／oros.db | 应用显式选择 provider／驱动 | 如 zlib、正则 provider、数据库驱动；不假定 ABI 通用 | — | oros.testing，仅测试 |
 | oros.serialization／oros.cli | 无强制宏依赖 | — | serialization.deriving／cli.deriving，P2 可选 | oros.testing，仅测试 |

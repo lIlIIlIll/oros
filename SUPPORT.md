@@ -63,6 +63,16 @@
 
 该签收不追溯修改首版，也不扩展 Wirestack 或其他平台。发布与复测证据见 [Y08 记录](PROGRESS.md#yjson-独立恢复点)。
 
+### D-050：资源复用与指标
+
+[专项输入](evidence/p4-d050/selected.sha256)及[依赖清单](evidence/p4-d050/inputs.sha256)限 Linux x86_64 GNU、Daily `1.3.0-alpha.20261126001016`、纯库源码静态和重定位 combined 消费。[接口与限制](docs/oros/api.md#资源复用和指标d-050)及[逐项裁决](evidence/p4-d050/acceptance.tsv)。
+
+- `oros.cache`：按条数限容的 LRU，写入 TTL 惰性过期，不接管值。
+- `oros.pool`：同步工厂和销毁，显式租约、有界 FIFO、可停止的借用与排空。取得槽位和出队一起生效；不抢占已接纳的工厂或租约。
+- `oros.metrics` 和 `oros.metrics.prometheus`：整数采集、固定桶、有界注册和快照到 Prometheus 0.0.4 文本。应用负责传输与采集周期，不含动态标签、HTTP 服务或监控后端；独立解析器仅用于验证。
+
+不扩展首版、其他平台、native 组合或性能资格。
+
 ### D-049：版本化打包
 
 [独立验收](evidence/p4-d049/acceptance.tsv)限 Linux x86_64 GNU、Daily `1.3.0-alpha.20261126001016` 和[冻结输入](evidence/p4-d049/selected.sha256)。[使用方式及格式限制](docs/oros/api.md#版本化打包与抽样d-049)。

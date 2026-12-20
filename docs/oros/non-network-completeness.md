@@ -182,6 +182,8 @@ TC-12 属下游装配，不增设 Oros 包。默认与 Linux 选配的编辑、�
 
 ## 规划名称核销
 
+[D-050](../../DECISIONS.md#d-050第三批资源复用与指标采集) 已选择 `cache`、`pool` 和 `metrics`，Prometheus 为只读快照的编码包，未选择额外容器或传输服务。下表保留选择前的初审结果。
+
 以下保留初审时点。[D-049](../../DECISIONS.md#d-049版本化文件包与抽样复核) 后续选择 `glob`、`semver`、`uuid`、`random`、`compress`、`archive` 及已有 `hash` 的增量能力。当前范围与验证另见[接口](api.md#版本化打包与抽样d-049)和[进度](../../PROGRESS.md)，不改写初审判定。
 
 以下 19 个名称来自[包表及可选宏表](packages.md)，不与 39 个实际包重复。未选项以 [P4-01](../../IMPLEMENTATION_PLAN.md) 或所属工作包的显式选择为准，不按包名推导开发任务。

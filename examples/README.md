@@ -18,6 +18,17 @@ bash validate_packaging.sh "$work/evidence"
 - [`examples/value_deriving`](value_deriving/src/main.cj) 只使用 `oros.serialization` 与同一编译期制品的 `@DeriveValue`。类或结构体按公开实例字段的声明顺序提供构造器；宏生成 `<Type>ValueMapping`。默认策略使用字段名并做精确整数／大数转换。浮点字段拒绝非有限值；浮点字段的消费方同时导入 `std.convert.Formattable`，以保留目标宽度的往返精度。可按字段顺序显式传入 `Field<T>` 选择线上名称、缺省值或自定义转换。生成映射的 `limits:` 控制缺省大数策略的转换预算。
 - 普通 JSON、手写 `ValueMapping`／`Field`、纯算法和显式 Native 后端都不要求宏制品。
 
+## 按模式统计多份 USTAR 归档
+
+[`archive_metrics`](archive_metrics/src/main.cj) 按 `GLOB USTAR` 成对接收参数。相同模式复用编译结果，逐个归档借还 4 MiB 工作缓冲（另留一个探测字节）。只读取普通文件 USTAR，每份最多 4096 项，不解包。`first.tar`、`second.tar` 由调用方提供。
+
+```bash
+(cd examples/archive_metrics && cjpm build --target-dir "$work/archive-metrics")
+"$work/archive-metrics/release/bin/main" '**/*.cj' first.tar '**/*.cj' second.tar
+```
+
+标准输出为 Prometheus 文本。上述两个模式相同，应有一条 `archive_rule_hits_total 1`，一条 `archive_rule_misses_total 1`，归还后 `archive_buffers_in_use 0`。应用选择何时输出；库不启动服务。
+
 ## 只使用 `oros.bytes.ByteView`
 
 [字节视图示例](bytes/src/main.cj)只依赖 `core/` 中的 `oros` 模块。用 `import oros.bytes.ByteView` 导入；早期 `oros_io.ByteView` 已迁移到 `oros.bytes`，不保留别名；`oros_io` 包本身也已迁为 `oros.io`。

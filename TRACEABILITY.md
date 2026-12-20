@@ -158,6 +158,30 @@ flowchart LR
 
 `P4-01` 先为已选条目登记子工作包和使用场景；未选择者不是已交付。完整项目交付以约定范围内所有工作包独立通过为准。
 
+### D-050：资源复用与指标
+
+[选择与边界](DECISIONS.md#d-050第三批资源复用与指标)对应 [P4-01 子工作包](IMPLEMENTATION_PLAN.md#d-050资源复用与指标)。以下后缀分别裁决，不以示例代替逐项检查。
+
+| 包 | 义务及区分断言 |
+|---|---|
+| cache | C1 非法限额；C2 访问提升与容量淘汰；C3 写入 TTL 等号过期、命中不续；C4 覆盖换序、过期先于淘汰；C5 移除、清空与并发 |
+| pool | P1 限额与即时拒绝；P2 复用、幂等归还、丢弃；P3 空闲到期；P4 创建失败及回滚；P5 有界 FIFO、不插队；P6 取消与注销；P7 同域限期、异域拒绝；P8 关闭拒绝与在借保留；P9 等待排空、取消与超时；P10 销毁失败、回调退出及自等拒绝 |
+| metrics | MTR1 单调计数、MTR2 有符号仪表、MTR3 分桶和总量、MTR4 溢出不改状态、MTR5 注册限额及名字冲突、MTR6 并发与快照隔离、MTR7 文本语法及输出预算、MTR8 无隐式传输的独立消费 |
+
+[接口](docs/oros/api.md#资源复用和指标d-050)及[独立裁决](evidence/p4-d050/acceptance.tsv)按以上 ID 关联。实现和同包测试位于 `core/src/<包名>/`；`prometheus/` 为 `metrics` 的子包。裁决中的 `core.log` 和 `static.log` 分别来自修订版四包测试和 [外部断言](supplemental/d050/combined.cj) 的静态构建。`resource-policies.log` 属于完整 Daily。`metrics.txt`、`interop.log` 由归档示例与 Python 解析器产生；重定位消费另核对两份输出与静态结果一致。
+
+[交接探针](supplemental/d050/handoff.sh)在独立目录复制池、时钟及并发包，只在 `signal.sampled` 成功返回、外层 `finally` 尚未执行时暂停首次取槽的队首。使用 `bash supplemental/d050/handoff.sh "$source" "$new_dir"`，源分别为[初审输入](evidence/p4-d050/initial.sha256)与[修订输入](evidence/p4-d050/selected.sha256)。`old.log` 必须观察到已取槽仍占等待位且下一人被拒，`fixed.log` 必须通过[同一组断言](supplemental/d050/handoff_test.cj)。探针不进入产品构建。
+
+下表与[初轮回执索引](evidence/p4-d050/receipts.sha256)保留实现期的定向记录；初轮 `selected.sha256` 对应库内 `initial.sha256`。发布证据及范围见 [PROGRESS](PROGRESS.md)。
+
+| 义务 | 实现及断言 | 原始事件 |
+|---|---|---|
+| C1–C5 | `core/src/cache/lru_cache.cj`：`expire` 按写序、`promote` 按访问序。`lru_cache_test.cj` 的 `capacityAndAccessOrder`、`recentHitDoesNotProtectAnExpiredKey`、`delayedWriterCannotRegressExpiryOrder` 和 `concurrentReplacementHasOneFirstWriter` 核对等号过期、旧采样晚到与 16 个覆盖值守恒。 | `final-tests.log`：`oros.cache` |
+| P1–P4、P8、P10 | `core/src/pool/pool.cj`、`admission.cj` 的租约、预留和销毁。`pool_test.cj` 覆盖满载、并发丢弃、到期、创建中封存、替换双失败窗口、三项全退役及原 `Error` 优先、自等拒绝。 | `final-tests.log`：`oros.pool` |
+| P5–P9 | `core/src/pool/wait.cj` 与 `admission.cj` 的排队和观察者。`wait_test.cj` 用时钟登记、采样和注销固定窗口；核对停止优先于旧采样重试、到期优先于队满、撤销后零待唤醒，以及销毁未返回时槽位仍占用。 | `final-tests.log`：`oros.pool` |
+| MTR1–MTR6 | `core/src/metrics/` 的 `instruments.cj` 和 `registry.cj`。`instruments_test.cj` 对照正负溢出前后、两种注册次序、桶边界及 8 个写者的中间快照 8 和最终计数 800。 | `final-tests.log`：`oros.metrics` |
+| MTR7–MTR8 | `core/src/metrics/prometheus/text.cj` 只依赖样本。`text_test.cj` 核对整段文本、少一字节和正负大整数桶冲突。[应用](examples/archive_metrics/src/main.cj)输出由外部解析器消费；[Daily 入口](consumer/src/resource_policies.cj)验证三包协作。 | `final-tests.log`：`oros.metrics.prometheus`；`interop.log`、`metrics.txt`、`final-daily.log` |
+
 ### D-049：版本化打包
 
 [独立逐项裁决](evidence/p4-d049/acceptance.tsv)以本节 ID 对应下表，源条款见 [API 契约](docs/oros/api.md#版本化打包与抽样d-049)。实现和同名测试按工作包后缀在 `core/src/` 下定位；Z 的 `codec.cj` 及测试在 `linux/oros_linux_zlib/src/`，原生函数在其 `native/`。`check_*` 位于 `consumer/bundle_interop.py`，`combined.cj`、`session.gdb` 位于 `supplemental/d049/`。

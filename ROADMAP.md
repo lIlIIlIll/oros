@@ -10,7 +10,7 @@
 | P1：基础与精确 I/O | `bytes`／`time`／`path` → `concurrent`／`text` → `io`／`fs`；`testing` 随契约建设；可选 Native Engine 验证 Linux 叶子文件 | 公开标准类型和目标 SDK；Provider 公共接入先于后端定型 | 共同字节与时钟契约、作用域取消及退役、有界内存管道、精确文件传输均有独立消费方证据。文件资格必须通过自己的最小门槛，不能由纯库结果替代。 |
 | P2：工具开发链 | `binary`、`text.fmt`／`text.parse`、按需 `collection`、`iter`／`algorithm`、`env`；`encoding`／`serialization`／`json`／`cli`／`process`；可选 `term` 和派生宏 | P1 精确 I/O、限额、取消与作用域；原生进程后端还需 TCP／OS pipe 的底层 stream 资格，不依赖 P3 的公开 `oros.net` | 独立工具从显式参数出发，读取文件字节流，执行有限额 JSON 处理，经子进程管线得到有界输出并完成收尾；验证失败进度与取消。格式化不隐式输出。 |
 | P3：网络和应用配置 | `net`、`url`、`http`；`csv`、`toml`、`config`、`log`；按需集成来源、sink 和派生宏 | P1 I/O 及对应平台的 stream 资格；P2 提供 `encoding`、`serialization`、`text.fmt` 等公共契约 | 独立应用证明配置来源显式合并、优先级与来源可追踪，以及网络流处理。HTTP body 保持流式，UDP 保留报文边界；HTTP 核心可不链接 TLS，不据此宣称已提供 HTTPS。 |
-| P4：按应用需求启用 | 按 [包表](docs/oros/packages.md#1-生产包职责与阶段) 选择平台、密码／TLS、压缩／归档、值类型、资源策略、数据库与观测能力 | 只采用已选能力的依赖闭包；例如 TLS 需要合格的 crypto 和 net，cache 需要 `collection`、`time`、`concurrent` | 对每项启用能力分别证明所有权、可选链接与目标平台资格；缺少 provider 时明确不可用，禁止不安全或不精确的隐式降级。驱动与观测导出器可独立选择、发行。 |
+| P4：按应用需求启用 | 按 [包表](docs/oros/packages.md#1-生产包职责与阶段) 选择平台、密码／TLS、压缩／归档、值类型、资源策略、数据库与观测能力 | 只采用已选能力的依赖闭包；例如 TLS 需要合格的 crypto 和 net，D-050 的 cache 复用标准集合和 `oros.time` | 对每项启用能力分别证明所有权、可选链接与目标平台资格；缺少 provider 时明确不可用，禁止不安全或不精确的隐式降级。驱动与观测导出器可独立选择、发行。 |
 
 ## 原生能力的单向门槛
 

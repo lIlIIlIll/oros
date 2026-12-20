@@ -1,0 +1,24 @@
+id	work_package	implementation	assertion	evidence	verdict
+C1	P4-01-cache	lru_cache.cj:LruCache.init	capacityAndAccessOrder 拒绝 0、负容量及零 TTL；checkCache 拒绝负 TTL	core.log:4490;static.log:1	pass
+C2	P4-01-cache	lru_cache.cj:get,put,promote	capacityAndAccessOrder：命中 a 后插入 c 淘汰 b；覆盖 a 后插入 d 淘汰 c	core.log:4490	pass
+C3	P4-01-cache	lru_cache.cj:expire,get	recentHitDoesNotProtectAnExpiredKey：命中不延寿，两秒等号到期，零挂起定时器	core.log:4492;resource-policies.log	pass
+C4	P4-01-cache	lru_cache.cj:put,detach,removeWrite	recentHitDoesNotProtectAnExpiredKey：先清最近命中的过期键，保留新键；替换重置写序。delayedWriterCannotRegressExpiryOrder 移除较早节点后仍按较新时刻过期	core.log:4492,4494	pass
+C5	P4-01-cache	lru_cache.cj:remove,clear,erase	concurrentReplacementHasOneFirstWriter 的十六个值守恒；checkCache 比对别名及覆盖、淘汰、过期、清空四条路径零隐式关闭	core.log:4490,4496;static.log:1	pass
+P1	P4-01-pool	admission.cj:Admission.init,reserve	poolLimitsReuseAndOneTerminalWinner 拒绝非法容量、等待上限及空闲时长；满载立即返回空且不创建	core.log:4520,4528	pass
+P2	P4-01-pool	pool.cj:PoolLease.take,close,discard;admission.cj:park,take	firstReturnedItemIsReusedFirst 逆序归还后先取 1 再取 0；并发丢弃只销毁一次，赢家阻塞时另一终结调用先返回	core.log:4520,4522,4556	pass
+P3	P4-01-pool	admission.cj:park,take;pool.cj:materialize	idleExpiresFromReturnNotCreation 持有一分钟不影响归还起算，空闲一秒复用、两秒替换，旧资源只销毁一次	core.log:4526	pass
+P4	P4-01-pool	pool.cj:acquire,materialize;admission.cj:retire	failedFactoryRestoresCapacityAndInFlightFactoryKeepsItsGrant 和 failedIdleReplacementReleasesCapacityAndPreservesTheCause 核对初建、替换销毁及替换创建失败原异常、剩余槽与重借	core.log:4528,4532	pass
+P5	P4-01-pool	admission.cj:reserve,waitForSlot,take	boundedQueueCannotBeBypassed 与冻结注销验证有空闲也不越位。chargedHeadNoLongerOccupiesTheOnlyWaitingSlot 固定取槽解锁后：旧版 waiting=1 误拒；修订版 waiting=0，下一位取得 17	core.log:4540,4542,4548;old.log;fixed.log	pass
+P6	P4-01-pool	wait.cj:WaitLimit.check,PoolSignal.waitUntil	oldCancellationCannotWakeThePoolAfterExit：正常退出、登记失败及注销异常后旧令牌不能使新调用重采样；同时取消与到期先取消，工厂已接纳则继续交付	core.log:4524,4544,4546,4550,4552,4554;static.log:2	pass
+P7	P4-01-pool	wait.cj:sampled,WaitLimit.check;admission.cj:waitForSlot	异域优先拒绝、同域等号超时、队列变化后旧时刻不能导致 QueueFull、注销时超时不占槽；已接纳工厂跨截止仍交付 19	core.log:4524,4548,4552,4554	pass
+P8	P4-01-pool	pool.cj:close,recycle;admission.cj:seal	cancellationTimeoutAndSealWithdrawWaiters 验证唤醒和封存拒绝；在借和创建中不强收，最终销毁一次	core.log:4520,4528,4546;static.log:2;resource-policies.log	pass
+P9	P4-01-pool	admission.cj:drained,awaitDrained	queuedHeadKeepsItsPlaceWhileDetachingAndDrainWaitsForWithdrawal 在 owned=0、waiting=1 时排空未返回。销毁阻塞时观察者满载、取消及超时不归还槽，解除后排空	core.log:4542,4548,4556	pass
+P10	P4-01-pool	pool.cj:enter,dispose,retire,close;admission.cj:DisposalFailures	销毁全部尝试，首错原身份、Error 优先并在排空重报；工厂和销毁自等拒绝，回调退出前容量仍占用	core.log:4530,4532,4534,4536,4538,4556	pass
+MTR1	P4-01-metrics	instruments.cj:Counter.add	counterAndGaugeRejectOverflowWithoutMutation 拒绝负增量；checkRegistry 在 Int64.Max 加零保持原值	core.log:4503;static.log:3	pass
+MTR2	P4-01-metrics	instruments.cj:Gauge.set,add	有符号赋值、增减及边界保持；并发八百次减一后读到 -800	core.log:4503,4513	pass
+MTR3	P4-01-metrics	instruments.cj:Histogram.observe,HistogramSnapshot	inclusiveBucketsAndSnapshotIsolation：负值、零、等号、+Inf 累计 2/3/5/6、和 15；空界、乱序、重复、256 与 257 界及索引异常	core.log:4505,4507	pass
+MTR4	P4-01-metrics	instruments.cj:checkedAdd,observe	计数器和仪表溢出不变；failedObservationDoesNotIncrementBucketsOrCount 验证和溢出；saturatedCountRejectsAZeroObservationAtomically 从一致的最大计数状态观察零，和、计数及三桶均不变	core.log:4503,4507,4509	pass
+MTR5	P4-01-metrics	registry.cj:Registry.register,checkName	registryRejectsCollisionsInEitherOrderWithoutUsingCapacity 与 checkRegistry：容量 4096、名字 128 字节成功，超限拒绝；重复、派生名双向冲突后仍能用余量	core.log:4511;static.log:3	pass
+MTR6	P4-01-metrics	instruments.cj:Histogram.snapshot;registry.cj:Registry.snapshot	concurrentUpdatesPreserveExactInstrumentTotals 冻结八写者中间态 8，最终 800；更新及新增注册不影响旧快照，调用方修改上界数组不改变分布	core.log:4505,4513,4565	pass
+MTR7	P4-01-metrics	prometheus/text.cj:encodePrometheus,TextOutput.histogram	textConsumesOnlyTheCapturedSamples 逐字节验证 TYPE、顺序、累计桶、末尾 LF 和预算；拒绝正负同标签边界，保留不同边界及 9007199254740993 的十进制原值	core.log:4563,4565;static.log:4	pass
+MTR8	P4-01-metrics	examples/archive_metrics/src/main.cj:ArchiveScan;consumer/src/resource_policies.cj:resourcePolicies	应用决定文件读取和文本输出；外部解析五族十样本，命中及未命中各一、在用归零、四文件共 67586 字节；恰到及超过 4 MiB 分别成功、拒绝	metrics.txt;interop.log;resource-policies.log	pass

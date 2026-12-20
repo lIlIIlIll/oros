@@ -1,5 +1,18 @@
 # Oros 进度与恢复点
 
+**D-050 / P4-01：第三批三包通过限定范围独立验收。** 两名未参与实现的审阅者分域核对缓存和指标 13 项、资源池 10 项，[23 项裁决](evidence/p4-d050/acceptance.tsv)及设计、实现、测试、文档、限定发布五门均为 `pass`。限[支持表](SUPPORT.md#d-050资源复用与指标)所列 Linux x86_64 GNU、Daily `1.3.0-alpha.20261126001016`、纯库静态和重定位 combined。§2.5 人工检视接受，无度量例外；统一量化和受信基线差异仍为 `not-run`。不外推其他平台、传输服务或性能资格。
+
+- `b80ef9d23b` 加 D-050 的[17 项修订输入](evidence/p4-d050/selected.sha256)摘要 `c667d4b914bb3fc73f408fb1aa885cc7493458d960656807805baf1026ffcbc6`，含依赖的[631 项清单](evidence/p4-d050/inputs.sha256)摘要 `71572aa7ca64767a50e66bb4963c42b2dc56abe2bd0759138b142ff55a9cc7de`。独立归档排除非网络 B3 未提交修改。原候选因 P5 退回，中止验证，未沿用其中任何门的通过结论。
+- P5 原先在取得槽位后另行加锁出队，旧队首会使后来的借用误报 `QueueFull`。[同窗口对照](supplemental/d050/handoff.sh)证明旧版 `owned=1 idle=0 waiting=1 full=true`，修订版在一次持锁期间取槽、出队，等待位及时可用，下一人取得 17。补齐订阅撤销、排空屏障、缓存别名、最大计数和精确整数文本等断言；专项 31/31，通过静态及 combined 负编译确认计数饱和夹具不对外可用。
+- 隔离候选重新运行 `release_runner.py` 返回 `PASS delivery`：共同 535 项、Daily 专属 141 项、打包专属 378 项。2,205 项核心零跳过，201 个场景、97 行矩阵全过，独立重算一致。两轮各 910 项输入、156 项制品及锁文件逐字节一致。锚点 SHA-256 `cb2bb671c15f220407dee8a84aa9065674e6435e673f3724bf3214288bc2b245`，制品清单 `39159840dfa949ca7658f007107a882ecb431701f6229781b90f5bf9d7c1fddd`。
+- [补充消费](supplemental/d050/combined.cj)与归档示例分别由 `cjc --import-path="$both" -L "$both/oros" -loros` 使用重定位的打包 A 产物编译，核对实际装载后运行，并将这两个程序切换到打包 B 的库。三种消费的断言输出和指标文本分别逐字节一致。Python 独立解析静态和重定位示例均得五族十样本。仓外[交付索引](evidence/p4-d050/delivery.sha256)中 `repo/` 为仓库、`source/` 为退回版、`candidate/` 为修订版、`verified/` 为三门输出、`extra/` 为专项及重定位证据。原件缺失不得仅凭摘要继承资格。
+
+**D-050 初轮检视与定向验证（独立验收前）。** [取舍](DECISIONS.md#d-050第三批资源复用与指标采集)、[义务映射](TRACEABILITY.md#d-050资源复用与指标)、[接口](docs/oros/api.md#资源复用和指标d-050)。Linux x86_64 GNU、Daily `1.3.0-alpha.20261126001016`。[17 项初审输入](evidence/p4-d050/initial.sha256)以初审源码根为起点，摘要 `60f7d58cbc7d6b74a6877b48b7f23dd728bfb834020c962304255a2a4b0b7d64`；[回执索引](evidence/p4-d050/receipts.sha256)相对初轮仓外专项目录，含 631 项输入清单、测试日志与消费者摘要。
+
+- `core` 下 `cjpm test src/cache src/pool src/metrics src/metrics/prometheus`：4、15、5、2，共 26/26，零跳过。按 `validate.sh` 原生资格装配与覆盖层构建消费者，单跑 `resource-policies` 通过，已登记 `daily_scenarios.tsv`。不影响 M1–M36。
+- 独立 `examples/archive_metrics` 源码静态构建并处理两份实际 USTAR。Python `prometheus-client` 0.22.1（仅外部解析）验证五族十个样本，四个匹配文件合计 67,586 字节、桶累计 1/2/3/4，命中和未命中各一次；4 MiB 恰到限通过，超一字节拒绝。`readelf` 与 `nm` 未发现选配原生后端、libz 或 TLS 直接依赖。
+- 检视修复：等待者和排空观察者改变限额判定须使旧时钟样本失效，停止先于重采样；编码拒绝规范化后同名的桶而保留精确采集。两域复审已关闭。`review.sha256` 至 `final.sha256` 为生产修订，至 `scoped.sha256` 仅加强延迟写与中间快照断言，至 `selected.sha256` 仅补分派文件末尾换行并重跑定向场景。§2.5 人工检视接受，保留独立接纳、通知和租约职责；统一量化及基线差异 `not-run`。下一步为完整 Daily、双轮打包及分项独立验收。
+
 **D-049 / P4-01：七项能力独立验收通过。** [34 项裁决](evidence/p4-d049/acceptance.tsv)全部 `pass`，设计、实现、测试、文档和限定发布五门均通过。[支持边界](SUPPORT.md#d-049版本化打包)限下列 28 项源码及对应依赖、Linux x86_64 GNU 指定 Daily，非当前提交的整树发布声明。两名未参与实现的审阅者分别核对 G/V/U/R/H（21 项）和 Z/A（13 项），复用下列同源记录并独立检查[补证摘要](evidence/p4-d049/receipts.sha256)。§2.5 人工审查接受，无度量例外；统一量化及基线差异仍为 `not-run`。
 
 - 初审缺口：G4 的 NUL、Z6 的原生退役、七包 combined 实际消费。复审已关闭。[外部程序](supplemental/d049/combined.cj)仅使用打包 A 重定位的二进制，核验实际装载、构造拒绝、单元素抽样推进、版本和标识、种子校验、USTAR 及 ZIP 六个失败前缀。原 bundle 实跑 Python 互操作通过。[原生观测](supplemental/d049/session.gdb)在编码、解码、坏流、字典请求、输出超限五个进程中分别观察同一槽和句柄成功初始化、结束及清空，退出码依次为 0、0、3、3、3。

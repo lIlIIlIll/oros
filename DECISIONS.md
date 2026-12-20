@@ -359,3 +359,13 @@
 **第一批。** `Glob` 只作 POSIX 路径词法匹配，不遍历或规范化；`SemVer` 取 2.0.0 的优先级，保留构建信息，不定义包管理器表达式。`Uuid` 的 v4 必须显式接 `oros.crypto.SecureRandom`。`std.random.Random` 适用普通随机；抽检跨版本复现另固定 SplitMix64、拒绝采样与 Fisher–Yates，不用于安全生成。标准库和 stdx 的公开索引未提供上述组合。
 
 **第二批。** 扩展增量 CRC32C、XXH64；ZIP 仍用 IEEE CRC32。`stdx.compress.tar` 和 `stdx.compress.zlib` 的标准流不提供 Oros 双限额及输出进度协议，HTTP 专用 Direct 解码也不能作同步双向转换。`oros.compress` 约定借用同步流、显式格式与输入输出上限，在独立模块 `oros_linux_zlib` 选择系统 zlib；不将其引入核心或 HTTP。`oros.archive` 处理有界内存归档的普通文件 USTAR、ZIP32，Store 不需要 provider，Deflate 显式接入。拒绝不支持的扩展、链接和危险名称；没有文件系统落盘入口。范围选择不等于制品签收。
+
+## D-050：第三批资源复用与指标采集
+
+**选定场景。** 对多个归档按模式筛选内容，缓存已编译的 Glob，复用有界工作缓冲，统计命中、在用量与文件大小分布。`std.collection`、`std.sync` 和 Oros 单调时钟提供基础能力，无须先建 `oros.collection`。`Limiter` 只管理许可，`SyncCounter` 是同步原语；它们不提供资源所有权、淘汰顺序、分桶快照和文本协议。DNS 按代际和应答 TTL 缓存，HTTP 池还需协调协议及流退役；两者保留原策略，不切换通用实现。
+
+**缓存。** `LruCache` 按正条数限容，可选统一正 TTL 自写入起算。访问更新 LRU 而不延寿，覆盖重置两种顺序。惰性过期先于活项淘汰。不隐式装载或销毁值，不开线程。键的散列和相等性须稳定、无阻塞、无重入且不抛错。
+
+**池。** `ResourcePool` 按实物容量和有界 FIFO 排队，提供立即借用、可取消及绝对截止借用、租约归还或丢弃、空闲过期、封存和可停止的排空等待。取得槽位即借用胜出；创建、使用及销毁完成前占用容量，回调在锁外执行。封存不撤销已接纳请求，不强收租约；排空等待失败不改变资源归属。用户负责归还且不得等待自己持有的租约。池不承担协议重试、后台刷新或强制中断工厂。
+
+**指标。** 采集器只维护整数值，固定桶直方图按上界包含，注册表有界且不自动创建标签组合。按注册顺序导出独立快照，每个指标自身一致，不承诺跨指标事务。`oros.metrics.prometheus` 仅编码快照为 [Prometheus 文本 0.0.4](https://prometheus.io/docs/instrumenting/exposition_formats/)。不将注册、传输或监控生命周期反向注入采集器；HTTP、文件、日志和调度由应用决定。

@@ -1,5 +1,40 @@
 # Oros API 入口与迁移
 
+## 资源复用和指标（D-050）
+
+[多归档示例](../../examples/archive_metrics/src/main.cj)把规则缓存、工作缓冲租约和采集器放在应用内。三个模块都可独立使用，无全局注册表、隐式网络请求或后台清理任务。
+
+### 按写入时间过期的缓存
+
+`oros.cache.LruCache<K, V>(capacity: Int64, ttl!: ?Duration = None, clock!: Clock = SystemClock())` 要求 `K <: Hashable & Equatable<K>`。条数上限和给定的 TTL 必须为正，否则抛 `IllegalArgumentException`。键的散列和相等性在互斥区内执行，须稳定、不阻塞、不抛错、不回调缓存。值按原语义共享，不深拷贝或自动关闭。不要用缓存代替资源所有者。
+
+- `get(key): ?V` 命中提升到最近使用端，不重置 TTL；缺失或到期返回 `None`。
+- `put(key, value): ?V` 返回被覆盖的活值，插入新键返回 `None`。覆盖重置写入时间和访问顺序；清除过期项后仍满才淘汰最久未访问项。
+- `remove(key): ?V` 仅返回移除的活值。`size(): Int64` 返回清理后的活项数。`clear()` 丢弃全部条目。
+- 线程安全。启用 TTL 时在锁外采样同一单调时钟，按已观察时间的最大值判定，经过时间等于 TTL 即到期。仅在上述操作时清理。通常摊还 O(1)，单次最多清理全部条目；空间 O(capacity)，按条数而非字节计。
+
+### 排队借用和等待排空
+
+`oros.pool.ResourcePool<T>(capacity: Int64, create: () -> T, destroy: (T) -> Unit, maxWaiters!: Int64 = 64, idleTimeout!: ?Duration = None, clock!: Clock = SystemClock())`。容量、等待上限和已给出的空闲时长必须为正。创建、在借、空闲、销毁都占槽。工厂成功交付一个独占资源；销毁函数即使抛错也必须消费所有权。两种回调同步在锁外执行，可并发，须自行保证资源状态适合下一次借用。回调不可等待自己的池；同线程重入借用或等待排空抛 `IllegalStateException`。
+
+- `tryBorrow(): ?PoolLease<T>` 不排队、不越过已有等待者，无空位返回 `None`。`borrow(token!: CancellationToken = CancellationToken.none, deadline!: ?MonotonicInstant = None): PoolLease<T>` 按 FIFO 等待。两者都可能同步创建资源或先销毁过期资源。优先复用最早归还的空闲项；借出时若空闲时间已达上限，则在同一槽内替换。创建或替换失败归还槽并传播原错。
+- 取得槽位即胜出。等待者在停止通知注销后重新检查停止与封存；已接纳的工厂即使期间关闭、取消或到期也可交付租约。`lease.value` 只在借期有效；开始归还前须停止使用所有别名。`lease.close()` 归还，`lease.discard()` 销毁。并发或重复终结只处理一次；其他调用不等待赢家。终结后 `lease.isClosed()` 为真，再取值抛 `IllegalStateException`。
+- `close()` 封存、唤醒排队者，逐一销毁空闲项，不强收在借资源；封存后归还均销毁。重复关闭不等待。`isClosed()` 只表示封存。`snapshot()` 原子返回 `owned`、`idle`、`waiting`、`isClosed`；`idle` 包括尚未检查过期的实物，`waiting` 仅计借用排队。
+- `awaitDrained(token!: …, deadline!: …)` 使用与 `borrow` 相同的参数和默认值，仅可在关闭后调用。等到全部槽退役且借用队列退出，停止等待不撤销关闭。不可持有仍需本人归还的租约等待排空。销毁失败仍归还容量；`close` 尝试完本轮空闲项后报告本轮首个 `Error`，否则首个 `Exception`；排空后重报全池首个销毁失败，同样优先 `Error`。
+- 截止必须同域，异域抛 `IllegalArgumentException`。每次裁决先检查取消，再检查 `now >= deadline`，再检查池状态及容量。`PoolException.reason` 分别为 `PoolFailure.Cancelled`、`TimedOut`、`Closed` 或 `QueueFull`。借用队列与排空观察者各受 `maxWaiters` 限制。满载用 `tryBorrow` 避免等待，不能用 `Future.cancel` 代替显式令牌。
+
+`PoolException` 和下述 `ExpositionLimitException` 由库构造，调用者按公开类型捕获，不需要自行创建异常。
+
+### 采集、注册和编码
+
+`oros.metrics` 的采集器线程安全，初始为零。`Counter().add(delta: Int64)` 只接受非负增量；`Gauge().set(value: Int64)` 或 `add(delta: Int64)` 可带符号，两个类型均通过 `value` 读取。`Histogram(upperBounds: Array<Int64>)` 复制至多 256 个严格递增上界，可为空。`observe(value: Int64)` 按包含上界二分定位，O(log 桶数)；`snapshot()` 返回独立的 `HistogramSnapshot`，含 `sum`、`count`、`bucketCount`、`upperBound(i)` 和 `cumulativeCount(i)`。最后一桶上界 `None` 表示 `+Inf`。非法参数抛 `IllegalArgumentException`，索引越界抛 `IndexOutOfBoundsException`，数值或计数溢出抛 `OverflowException` 且整次更新不生效。
+
+`Registry(maxMetrics: Int64)` 容纳 1 至 4096 个指标族。调用 `counter(name)`、`gauge(name)` 或 `histogram(name, upperBounds)` 注册一次并保存返回的采集器。名称为 1 至 128 字节的 `[A-Za-z_][A-Za-z0-9_]*`，不以 `__` 开头。重名、类型冲突、与直方图派生的 `_bucket`、`_sum`、`_count` 互相占名均拒绝，抛 `IllegalArgumentException`；满额抛 `IllegalStateException`。无动态标签、删除或隐式替换。
+
+`registry.snapshot()` 固定注册顺序及成员，每项各自一致，不是跨指标事务。通过 `RegistrySnapshot.size`、`[i]` 读取 `MetricSample.CounterValue`、`GaugeValue` 或 `HistogramValue`，均携带名称和不可变结果。
+
+`oros.metrics.prometheus.encodePrometheus(snapshot, maxBytes!: Int64): String` 只读快照，输出 [Prometheus 文本 0.0.4](https://prometheus.io/docs/instrumenting/exposition_formats/) 的 TYPE、样本和累计桶，非空输出以 LF 结束。不生成时间戳或 HELP。上限按 UTF-8 字节计，负数非法，超出抛 `ExpositionLimitException` 不交付前缀。整数按十进制精确输出，下游浮点解析可能舍入。为避免 [Prometheus 3 规范化 le 标签](https://prometheus.io/docs/concepts/metric_types/#histogram)后合并两个桶，若相邻上界转成 `Float64` 相等，编码抛 `IllegalArgumentException`，不限制采集器本身。编码器不引用注册表实例、发起 I/O 或决定采集周期。
+
 ## 版本化打包与抽样（D-049）
 
 [独立工具](../../examples/bundle/src/main.cj)只打开命令行明确给出的本地输入和输出，不把归档条目当作本地路径。以下为源码选配范围，非首版制品承诺。
