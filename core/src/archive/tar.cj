@@ -33,7 +33,7 @@ private func nameSplit(name: String): Int64 {
 private func putOctal(block: Array<Byte>, start: Int64, digits: Int64, value: Int64): Unit {
     var rest = value
     for (i in 0..digits) {
-        block[start + digits - i - 1] = Byte(48 + rest % 8)
+        block[start + digits - i - 1] = UInt8(48 + rest % 8)
         rest /= 8
     }
 }
