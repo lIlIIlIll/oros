@@ -15,6 +15,14 @@ Public Suffix List MPL-2.0 terms, and IETF terms for RFC 7541 tables are
 separate from Wirestack's Apache license; listing an input in the intake
 inventory does not grant permission to redistribute it under different terms.
 
+## Optional system zlib
+
+`linux/oros_linux_zlib` uses the system [zlib](https://zlib.net/) C API
+(`libz.so.1`, [zlib license](https://zlib.net/zlib_license.html)). The
+adapter archive contains only Oros code. No zlib source, headers or library
+are redistributed. Applications selecting it need the system development
+headers at build time and the shared library at run time.
+
 ## Optional AWS-LC provider
 
 `tls/native/aws_lc/oros_tls_provider.{c,h}` adapts the pinned Wirestack C

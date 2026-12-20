@@ -1,0 +1,35 @@
+id	work_package	implementation	assertion	evidence	verdict
+G1	P4-01-glob	glob.cj:components,Glob.matches	matchesOriginalSegmentedPathsAndLiteralSpelling：区别 ./、双斜线、大小写、绝对路径，保留空路径和转义字面	core.log:2126	pass
+G2	P4-01-glob	glob.cj:Token.accepts,parseClass	matchesOneScalarAndCharacterClassesAndRanges：? 接受 U+20000，拒绝双码点；范围含两端、否定及转义右括号	core.log:2128	pass
+G3	P4-01-glob	glob.cj:Glob.matches,matchComponent	matchesStarsInsideOneSegmentAndRecursiveDoubleStar：src/**/test_?.cj 覆盖零段和三段；a** 不跨斜线	core.log:2130	pass
+G4	P4-01-glob	glob.cj:Glob.init,literal,parseClass	rejectsMalformedPatternsAtConstruction：空类、未闭合、反向范围和悬空转义；combined.cj:boundaries 构造含 NUL 模式只接受 IllegalArgumentException	core.log:2134;consumer.log:1	pass
+V1	P4-01-semver	semver.cj:SemVer.parse,validateIdentifiers,toString	parsesStrictGrammarAndPreservesOriginalText：保留 +001、双短横线；拒绝缺段、多段、前导零、二次 +、空标识和非 ASCII	core.log:2113	pass
+V2	P4-01-semver	semver.cj:compareNumbers	comparesPrecedenceWithoutNarrowingNumericIdentifiers：核心和预发布标识由 30 位 9 到 31 位 10 的幂，均严格递增	core.log:2115	pass
+V3	P4-01-semver	semver.cj:comparePrecedence,compareIdentifier	comparesPrecedenceWithoutNarrowingNumericIdentifiers：八个规范示例全配对，验证 2 小于 10、数字先于字母且发布版最高	core.log:2115	pass
+V4	P4-01-semver	semver.cj:comparePrecedence,toString	ignoresBuildMetadataInPrecedenceAndRange：build.1 与 build.999 双向优先级相等，原文不同	core.log:2117	pass
+V5	P4-01-semver	semver.cj:inRange	enforcesHalfOpenRangeAndRejectsReversedBounds：含下界、排除上界、等优先级空区间和反向异常；check_archives 拒绝上界且不写文件	core.log:2119;interop.log	pass
+U1	P4-01-uuid	uuid.cj:Uuid.parse,separator,toString	parseStrictCanonicalText：大写转小写，拒绝错分隔、非十六进制、NUL 和错长	core.log:2103	pass
+U2	P4-01-uuid	uuid.cj:fromBytes,toBytes	bytesAreNetworkOrderSnapshots：分别改写输入及导出数组，原值仍为 00010203-0405-0607-0809-0a0b0c0d0e0f	core.log:2104;consumer.log:3	pass
+U3	P4-01-uuid	uuid.cj:v4	v4SetsVersionAndVariantBits：请求 16 字节，版本 4、变体 10；combined.cj:values 全零及全一逐位核对；check_archives 解析 Linux 实际生成值	core.log:2105;consumer.log:3;interop.log	pass
+U4	P4-01-uuid	uuid.cj:fromBytes,v4	badEntropySizeAndFailurePropagate：错长熵源抛 IllegalStateException，原异常 refEq；bytesAreNetworkOrderSnapshots 拒绝 0、1、15、17 字节	core.log:2104,2106	pass
+R1	P4-01-random	sampler.cj:nextU64,nextInt	fixedSequencesMatchIndependentSplitMix64：种子 0、42、7，模 10、素数和 Int64.Max 的固定序列	core.log:2031	pass
+R2	P4-01-random	sampler.cj:nextInt,sample	rejectionPathIsUnbiasedAndDeterministic：种子 3、上界 4611686018427387905 的三次结果；invalidBoundsAndCountsDoNotAdvance：拒绝后仍依次为 3、1	core.log:2032-2033	pass
+R3	P4-01-random	sampler.cj:shuffle	shuffleAndSampleMatchFisherYatesAndPreserveInput：种子 0 八项排列 17,12,13,10,11,15,14,16；空输入不推进，单元素推进一次	core.log:2034;consumer.log:2-3	pass
+R4	P4-01-random	sampler.cj:sample	shuffleAndSampleMatchFisherYatesAndPreserveInput：八选七命中已换位下标，精确等于洗牌前七项；全取、空取及原数组不变	core.log:2034;consumer.log:2-3	pass
+H1	P4-01-hash	crc32.cj:Crc32,crc32c.cj:Crc32c,xxhash64.cj:XxHash64	crc32KeepsIeeeVectors、crc32cMatchesCastagnoliVectors、xxh64PublishedAndIndependentVectors：123456789 分别为 cbf43926、e3069283、8cb841db40e6ae83	core.log:2154-2155,2158;tools.log	pass
+H2	P4-01-hash	crc32c.cj:update,xxhash64.cj:update,appendByte	xxh64MatchesLibxxhashAcrossLengths：种子 0、42 对照 31/32/33、63/64/65；65 字节混合分块与 CRC32C 单字节更新	core.log:2156,2159-2160	pass
+H3	P4-01-hash	crc32c.cj:register,xxhash64.cj:lanes,tail,value	crc32cStreamsAndResets、xxh64ChunkingValueAndSnapshots：复制后继续写入，复位并覆盖部分条带不改变旧摘要	core.log:2156,2160	pass
+H4	P4-01-hash	crc32c.cj:reset,xxhash64.cj:reset,initialLanes	crc32cStreamsAndResets：复位为零再写；xxh64ResetRestoresSeed：65 字节复位前后均为 9b35746e7fda8246，空值恢复种子 42	core.log:2156,2161	pass
+Z1	P4-01-compress	codec.cj:LinuxZlib,windowBits,Transfer.pump	allFormatsHandleShortTransfersEmptyAndMultipleWindows：三种格式空流及 65537 字节短传输；check_streams 双向逐字节对照 Python	provider.log:118;interop.log	pass
+Z2	P4-01-compress	codec.cj:Transfer.refill	limitProbeAndWriterFailureKeepTheActualPrefix：上限 8 读取至位置 9 即 LimitExceeded，恰到限成功	provider.log:118,120	pass
+Z3	P4-01-compress	codec.cj:Transfer.emit	limitProbeAndWriterFailureKeepTheActualPrefix：上限 17001 时输出恰为原前缀；外部解压超限一字节时进度 20971520，无落盘	provider.log:120;limit.trace	pass
+Z4	P4-01-compress	codec.cj:Transfer.checkStatus,pump	rejectsBadTrailerTruncationAndExtraBytes：截断与损坏区分，进度 5；check_streams 拒绝尾随及多成员；预置字典请求报 InvalidData	provider.log:122;interop.log;dict.trace	pass
+Z5	P4-01-compress	codec.cj:Transfer.refill,emit	limitProbeAndWriterFailureKeepTheActualPrefix：写失败 17201/状态 41，读失败前已输出 40000/状态 37，逐字节比对	provider.log:120	pass
+Z6	P4-01-compress	codec.cj:Transfer.run,step;ol_zlib.c:ol_zlib_begin,ol_zlib_step,ol_zlib_end	缺归档明确拒绝；纯库和选配链接分离；session.gdb：成功编码、解码、坏流、字典、超限各一次进入，同一槽和句柄结束且清空	missing.log;loaded;encode.trace;decode.trace;corrupt.trace;dict.trace;limit.trace	pass
+A1	P4-01-archive	tar.cj:writeTar,readTar,nameSplit	exactUstarAndStoreBudgetsAndBorrowing：100 字节末段、空文件、2560 字节边界、原位借用；check_archives 双向 USTAR	core.log:2141;interop.log	pass
+A2	P4-01-archive	zip.cj:writeZip;zip_reader.cj:ZipCursor.next	exactUstarAndStoreBudgetsAndBorrowing：392 字节边界及内容别名；check_container 校验 Store 方法、顺序及解包字节	core.log:2141;interop.log	pass
+A3	P4-01-archive	zip.cj:pack;zip_reader.cj:inflate	check_archives：显式 DEFLATE 写出方法 8，反向转换到 TAR；不传 codec 读方法 8 退出 5	interop.log	pass
+A4	P4-01-archive	archive.cj:EntryBudget.reserve;zip_reader.cj:checkAttributes	rejectNamesAndLimitsBeforePublishingEntries：九种坏名与重复名零写入；check_rejections 拒绝越级、绝对路径及符号链接	core.log:2143;interop.log	pass
+A5	P4-01-archive	archive.cj:EntryBudget,ArchiveOutput;tar.cj:writeTar;zip.cj:writeZip;zip_reader.cj:inflate	负值、零量、恰到限与数量/内容/容器超限；Store 总量超限不写；check_rejections 拒绝低报解压长度	core.log:2141,2143,2147;interop.log	pass
+A6	P4-01-archive	tar.cj:parseHeader;zip_reader.cj:zipDirectory,ZipCursor.localFile,finish	detectDamagedHeadersDirectoriesAndEndMarkers：所有截断前缀、CRC、长度及目录；check_headers 重算头校验后拒绝坏八进制和填充，区分 ZIP 选项位	core.log:2141,2145;interop.log	pass
+A7	P4-01-archive	archive.cj:ArchiveOutput.append	detectDamagedHeadersDirectoriesAndEndMarkers：TAR 进度 513/状态 24；combined.cj:containers 比对 ZIP 的 0、29、32、36、81、103 字节失败前缀及状态 19	core.log:2145;consumer.log:4	pass

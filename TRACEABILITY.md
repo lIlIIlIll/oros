@@ -158,6 +158,26 @@ flowchart LR
 
 `P4-01` 先为已选条目登记子工作包和使用场景；未选择者不是已交付。完整项目交付以约定范围内所有工作包独立通过为准。
 
+### D-049：版本化打包
+
+[独立逐项裁决](evidence/p4-d049/acceptance.tsv)以本节 ID 对应下表，源条款见 [API 契约](docs/oros/api.md#版本化打包与抽样d-049)。实现和同名测试按工作包后缀在 `core/src/` 下定位；Z 的 `codec.cj` 及测试在 `linux/oros_linux_zlib/src/`，原生函数在其 `native/`。`check_*` 位于 `consumer/bundle_interop.py`，`combined.cj`、`session.gdb` 位于 `supplemental/d049/`。
+
+[证据摘要](evidence/p4-d049/receipts.sha256)为仓外原件索引：`targeted/` 对应专项原始目录，`delivery/` 对应三门运行目录，`acceptance/` 对应补证目录；表内 `core.log`、`provider.log`、`tools.log`、`missing.log` 属于专项，其余日志属补证。`repo/` 指仓库根。用 `sha256sum -c` 在按这四个前缀装配的目录中验证。`artifacts.sha256` 另以专项目录为根。原件不可得时重新取证，不以索引替代执行。
+
+补证在指定 SDK 环境中将 `packaging-a/source/combined-delivery/oros` 整目录复制到 `$both/oros`，执行 `cjc --import-path="$both" -L "$both/oros" -loros supplemental/d049/combined.cj -o "$accept/consumer"`，以该目录为 `LD_LIBRARY_PATH` 首项检查 `ldd` 后运行。对专项 `app/release/bin/main` 执行 `gdb -q -nx -batch -ex "set \$expected=$status" -x supplemental/d049/session.gdb --args "$exe" "$op" "$format" "$in" "$out"`。成功组为 `Hello Oros` 的 gzip 编解码，失败组为非 gzip 文本、需要 `hello` 字典的 zlib 流、解压为 20 MiB 零字节再加 `X` 的 gzip 流；分别期望退出 0 和 3。
+
+[决策](DECISIONS.md#d-049版本化文件包与抽样复核)与[工作包](IMPLEMENTATION_PLAN.md#d-049版本化打包与复核)。以下 ID 后缀逐项裁决；实现和同包 `*_test.cj` 位于 `core/src/<包名>/`，压缩协议在 `core/src/compress/`，Z1–Z6 的实现和测试另在 `linux/oros_linux_zlib/`。外部工具 [bundle](examples/bundle/src/main.cj) 和[格式互操作](consumer/bundle_interop.py)覆盖跨包消费；执行证据见 [PROGRESS](PROGRESS.md)。
+
+| 工作包后缀 | 义务及断言 |
+|---|---|
+| glob | G1 原路径分段；G2 单码点和范围；G3 递归通配零段与多段；G4 坏模式拒绝 |
+| semver | V1 完整语法与原文；V2 数字不窄化；V3 预发布排序；V4 元数据不参与优先级；V5 半开区间 |
+| uuid | U1 严格文本；U2 16 字节网络序与无别名；U3 v4 位域；U4 错长与熵源失败 |
+| random | R1 固定序列；R2 正上界及非法调用不推进；R3 洗牌排列；R4 不放回且不改输入 |
+| hash | H1 三种算法独立向量；H2 跨块与种子；H3 快照；H4 复位 |
+| compress | Z1 三种格式互操作；Z2 输入上限与探测；Z3 输出上限；Z4 截断、损坏与尾随；Z5 读写失败精确前缀；Z6 显式链接与确定释放 |
+| archive | A1 USTAR 双向；A2 ZIP32 Store 双向；A3 Deflate 显式选择；A4 路径与重名；A5 条目及字节限额；A6 头、目录、长度与校验；A7 短写与进度 |
+
 ## yjson 并入义务
 
 适用 [D-018](DECISIONS.md#d-018json-保留合法十进制数字的原字面) 与 [Y01 固定清单](docs/oros/yjson-intake.md)。这一交付线承接 `P2-02/TOOLS-DATA`、`P3-02/APP-CONFIG`，并重跑 `TERM-JSON`；状态见 [独立恢复点](PROGRESS.md#yjson-独立恢复点)。首版审计原行和日志保持原样。

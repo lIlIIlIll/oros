@@ -351,3 +351,11 @@
 **采用。** `TcpConnection.readShutdown` 与 `tcpReadShutdown(views)` 查询同一绑定的借用能力。Linux Internet TCP 拨号、接受及显式 `adoptTcp` 提供；普通流不变。不支持返回 `None`，不降级为整连接关闭。首次调用占读槽，已有读返回 `Busy(0)`，不打断它。成功后底层读含空读返回 `Closed(0)`，重复结束读向为空操作。写向独立，两向均结束仍须显式终结。
 
 **退役。** 独立 provider 协议先委托再执行一次 `SHUT_RD`。普通停止仍可赢得公开结果，方向只按原执行事实提交。ack 前验证并保存执行事实，归还读槽前完成状态转换；失去可信记录时隔离，不猜测退役。与上游中断在途读、空读成功、自动终结和错误坐标的差异单独评审。
+
+## D-049：版本化文件包与抽样复核
+
+**选择。** [P4-01](IMPLEMENTATION_PLAN.md) 的七项按需能力由独立文件打包工具消费。`release_inputs.py` 的路径筛选、`validate_packaging.sh` 的 tar 归档及 `json_qualification/make_value_vectors.py` 的固定种子属于已有工具场景，不替换这些判据。新的仓颉使用者按 SemVer 上下界和原始路径筛选，标识批次，计算快速校验并重放抽样。校验不代替发布摘要或认证。
+
+**第一批。** `Glob` 只作 POSIX 路径词法匹配，不遍历或规范化；`SemVer` 取 2.0.0 的优先级，保留构建信息，不定义包管理器表达式。`Uuid` 的 v4 必须显式接 `oros.crypto.SecureRandom`。`std.random.Random` 适用普通随机；抽检跨版本复现另固定 SplitMix64、拒绝采样与 Fisher–Yates，不用于安全生成。标准库和 stdx 的公开索引未提供上述组合。
+
+**第二批。** 扩展增量 CRC32C、XXH64；ZIP 仍用 IEEE CRC32。`stdx.compress.tar` 和 `stdx.compress.zlib` 的标准流不提供 Oros 双限额及输出进度协议，HTTP 专用 Direct 解码也不能作同步双向转换。`oros.compress` 约定借用同步流、显式格式与输入输出上限，在独立模块 `oros_linux_zlib` 选择系统 zlib；不将其引入核心或 HTTP。`oros.archive` 处理有界内存归档的普通文件 USTAR、ZIP32，Store 不需要 provider，Deflate 显式接入。拒绝不支持的扩展、链接和危险名称；没有文件系统落盘入口。范围选择不等于制品签收。

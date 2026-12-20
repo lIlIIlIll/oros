@@ -1,5 +1,49 @@
 # Oros API 入口与迁移
 
+## 版本化打包与抽样（D-049）
+
+[独立工具](../../examples/bundle/src/main.cj)只打开命令行明确给出的本地输入和输出，不把归档条目当作本地路径。以下为源码选配范围，非首版制品承诺。
+
+### 文件选择与版本
+
+- `oros.glob.Glob(pattern: String).matches(path: oros.path.Path): Bool` 区分大小写和绝对／相对路径，按 `/` 分段，保留空段。`?` 匹配一个 Unicode 码点，`*` 匹配段内零或多个码点，独立段 `**` 匹配零或多段。支持 `[a-z]`、`[!a]`、`[^a]` 及段内反斜线转义；点号没有特殊待遇。NUL、未闭合或空字符类、反向范围、悬空转义抛 `IllegalArgumentException`。不规范化路径，不作文件系统包含判断。最坏时间与模式和路径长度的乘积成正比，额外空间线性。
+- `oros.semver.SemVer.parse(text: String)` 严格解析 SemVer 2.0.0，非法输入抛 `IllegalArgumentException`。`toString()` 保留构建信息；`comparePrecedence(other)` 返回 `-1/0/1`，忽略 `+` 后的构建信息，十进制标识不受机器整数宽度限制。`version.inRange(lower, upper)` 判定左闭右开区间，反向区间非法。
+
+### 批次与抽样
+
+- `oros.uuid.Uuid.parse(text)` 读取带连字符的 8-4-4-4-12 十六进制文本；`toString()` 输出小写。`Uuid.fromBytes(ByteView)` 和 `toBytes()` 均为 16 字节网络序快照。文本或长度错误抛 `IllegalArgumentException`。`Uuid.v4(source: oros.crypto.SecureRandom)` 同步索取 16 字节，设置版本和变体位，熵源失败直接传播，返回长度错误抛 `IllegalStateException`。不隐式启用系统熵源。
+- 用 `var` 持有 `oros.random.Sampler(seed: UInt64)`，串行调用，复制保存进度。`nextInt(upper: Int64)` 在 `[0, upper)` 拒绝采样。`sample(items, count)` 按下标不放回、保持输入不变，额外空间 O(count)；`shuffle(items)` 原地重排。两者都从前往后做 Fisher–Yates，每个选中位置抽一次（包括仅剩一个候选时）。上界必须为正，样本数在 `0..=items.size`，否则抛 `IllegalArgumentException` 且不推进。固定种子、输入顺序和调用序列才能重放。SplitMix64 不是安全随机源。
+- `oros.hash.Crc32c()` 是 Castagnoli，不可替代 ZIP/gzip 所需的 `Crc32()`。`XxHash64(seed!: UInt64 = 0)` 为 XXH64。单所有者用 `var` 持有值，`update(ByteView)` 同步借用，`value` 分别返回 `UInt32`、`UInt64` 且不终结，赋值可快照，`reset()` 恢复初态。逐块线性计算，空间常数；二者都不用于认证。
+
+### 同步压缩
+
+`oros.compress.DeflateCodec` 由应用提供。`compress(format, source: Reader, target: Writer, limits: CompressionLimits): Int64` 和同签名的 `decompress` 阻塞至完成或失败。`CompressionFormat.RawDeflate`、`Zlib`、`Gzip` 分别处理一个 RFC 1951 流、RFC 1950 封装、RFC 1952 成员。`oros_linux_zlib.LinuxZlib()` 可跨调用共享；每次调用独占一个系统 zlib 流和两个 16 KiB 工作块，返回或抛出前释放。输入输出须分离，调用期间独占借用，不关闭或刷新。
+
+`CompressionLimits(maxInputBytes, maxOutputBytes)` 两项都是非负 `Int64`，含端点；负值抛 `IllegalArgumentException`。读至 EOF，判断超限最多多读一字节。成功返回已写字节数；`oros.io.IOException.transferred` 是目标已接受的字节数，底层 I/O 错误保存在 `causes`。超限 `LimitExceeded`，截断 `UnexpectedEof`，坏校验、字典请求、额外成员或尾随数据 `InvalidData`。失败前已写的前缀可能未经验证，不能当完整结果发布。与 HTTP 多成员 Direct 解码不同。
+
+### 普通文件归档
+
+`oros.archive.ArchiveEntry(path: oros.path.Path, content: ByteView)` 借用内容。`ArchiveLimits(maxEntries, maxContentBytes, maxArchiveBytes)` 分别限制条目数、解压后内容总字节和容器字节，均为非负 `Int64` 闭上限。写入期间保持输入（含条目数组）稳定，不能与目标重叠。
+
+- `writeTar(entries: Array<ArchiveEntry>, target: Writer, limits: ArchiveLimits): Int64` 写普通文件 USTAR，固定时间和权限，两个零块结束。文件名按 UTF-8 字节分入 155 字节前缀和 100 字节名称，无法分割抛 `IllegalArgumentException`。`readTar(source: ByteView, limits: ArchiveLimits): Array<ArchiveEntry>` 检查头校验、零填充及结束块；TAR 本身不校验数据。
+- `writeZip`、`readZip` 参数和返回值同上，另有 `codec!: ?DeflateCodec = None`。写入缺省 Store，传入时用裸 DEFLATE；读取 method 8 无 provider 抛 `IllegalStateException`。只接受单卷 ZIP32、同序且紧邻的本地记录和中央目录、ASCII 或标志位声明的 UTF-8 名称。检查长度与 IEEE CRC32。拒绝 ZIP64、加密、扩展字段、注释、数据描述符和其他方法。
+- 不允许空名、绝对路径、空段、`.`、`..`、反斜线、冒号、NUL、重复名或链接。按原始拼写判重，不保证任意文件系统上的唯一性。读取先验证整个归档，TAR、Store 结果借用原存储，解压结果持有新存储。除名称与目录外，ZIP 写入最多暂存一个压缩条目，读取须容纳所有解压条目。总工作量随容器和内容长度增长。
+- 格式或名称错误为 `IOException(InvalidData)`，限额或格式容量不足为 `LimitExceeded`，负限额为 `IllegalArgumentException`。读失败不返回部分条目。同步写入不接管目标，返回实际写入量，失败的 `transferred` 是已写归档前缀，不保证回滚。
+
+### 从源码运行
+
+使用指定 Linux Daily 和系统 zlib 开发包，在仓库根目录运行。`work` 须指向仓库外已创建的独立目录，两个归档子目录须尚不存在。
+
+```bash
+export OROS_NATIVE_DIR="$work/native" OROS_ZLIB_DIR="$work/zlib"
+bash linux/build_native.sh "$OROS_NATIVE_DIR"
+bash linux/oros_linux_zlib/build_native.sh "$OROS_ZLIB_DIR"
+(cd examples/bundle && cjpm build --target-dir "$work/app")
+python3 consumer/bundle_interop.py "$work/app/release/bin/main"
+```
+
+成功输出 `PASS bundle gzip zlib raw tar store zip`。`pack FORMAT OUT VERSION LOWER UPPER GLOB [FILES...]` 只读取匹配的显式输入，输出批次 UUID、版本和文件数；`inspect FORMAT IN SEED` 抽取至多三个条目，列出名称的十六进制、长度、CRC32C 和 XXH64。`convert FROM TO IN OUT` 仅重封装，格式为 `tar`、`store` 或 `zip`。`encode`、`decode` 接受 `gzip|zlib|raw IN OUT`。示例限制 1024 个文件、16 MiB 内容、20 MiB 容器；请用新的输出路径。
+
 ## 终端输入和输出
 
 - `oros.text.scanUtf8(source: ByteView, from!: Int64 = 0): Utf8Step` 从字节偏移检查至多四字节。`Scalar(rune, width)` 表示完整标量；空尾或仍合法的短前缀返回 `NeedMore`；`Invalid(required)` 表示已经判错，参数是首字节要求的宽度（非法首字节为 1），不是恢复步长。偏移不在闭区间 `[0, source.size]` 抛 `IndexOutOfBoundsException`。调用期间借用，不消费、不保存输入。[独立消费](../../examples/text/src/main.cj)。

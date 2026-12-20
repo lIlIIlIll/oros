@@ -1,5 +1,22 @@
 # Oros 进度与恢复点
 
+**D-049 / P4-01：七项能力独立验收通过。** [34 项裁决](evidence/p4-d049/acceptance.tsv)全部 `pass`，设计、实现、测试、文档和限定发布五门均通过。[支持边界](SUPPORT.md#d-049版本化打包)限下列 28 项源码及对应依赖、Linux x86_64 GNU 指定 Daily，非当前提交的整树发布声明。两名未参与实现的审阅者分别核对 G/V/U/R/H（21 项）和 Z/A（13 项），复用下列同源记录并独立检查[补证摘要](evidence/p4-d049/receipts.sha256)。§2.5 人工审查接受，无度量例外；统一量化及基线差异仍为 `not-run`。
+
+- 初审缺口：G4 的 NUL、Z6 的原生退役、七包 combined 实际消费。复审已关闭。[外部程序](supplemental/d049/combined.cj)仅使用打包 A 重定位的二进制，核验实际装载、构造拒绝、单元素抽样推进、版本和标识、种子校验、USTAR 及 ZIP 六个失败前缀。原 bundle 实跑 Python 互操作通过。[原生观测](supplemental/d049/session.gdb)在编码、解码、坏流、字典请求、输出超限五个进程中分别观察同一槽和句柄成功初始化、结束及清空，退出码依次为 0、0、3、3、3。
+- 版本绑定：`e52e779d0a` 加 `selected.sha256` 的 28 项；524 项中的其余 496 项均与该基线一致。下列原工作树打包输入另含 `json_qualification/compare_java_fixtures.py` 的非网络补验修改，不属于本次提交或专项依赖。复核原锚点通过，不将原三门回执改绑到其他整树。
+
+**D-049 合并工作树：完整 Daily 和双轮打包通过。** Linux x86_64 GNU、Daily `1.3.0-alpha.20261126001016`。`release_runner.py` 返回 `PASS delivery`：共同输入 523 项，Daily 专属 140 项，打包专属 376 项。核心 2,174/2,174，零跳过；200 个场景、97 行矩阵全过，独立重算一致。两轮各 896 项打包输入，152 项制品及锁文件逐字节一致。`release-anchor.json` SHA-256 `38514e618366b40bebeea222b979c48c3ef294a5a7b55ea0eaf41054fb27321f`，两轮 `artifacts.sha256` 摘要 `42f1a09b5259307caa9f8cd953b727a8000209f365ee78db61b981040bd4be58`。
+
+- 两轮 combined 制品均含七个核心包的 `.cjo`，`liboros.so` 无直接 `libz` 依赖或 `ol_zlib_*` 动态符号。选配 zlib 的构建和 bundle 互操作不在这三门内，按专项结果和上述独立验收判定。
+
+**D-049：定向验证记录（独立签收前）。** [需求与取舍](DECISIONS.md#d-049版本化文件包与抽样复核)、[逐项义务](TRACEABILITY.md#d-049版本化打包)、[接口和复现](docs/oros/api.md#版本化打包与抽样d-049)。Linux x86_64 GNU、Daily `1.3.0-alpha.20261126001016`、C17、系统 zlib 1.4、Python 3.14.10。[28 项专项输入](evidence/p4-d049/selected.sha256) 以仓库根为起点，摘要 `f050f2810e3490d0c034b2d50da0542283e9a072b600bbfae344d6a61405e106`；含依赖的 524 项隔离输入清单摘要 `31552d07306b24780bb8994849c6d0516acbd57e5a345bbaaf400407233ae0cb`。[本轮本机构建摘要](evidence/p4-d049/artifacts.sha256) 相对于独立构建目录，不作跨目录可复现承诺。
+
+- `core` 下 `cjpm test src/glob src/semver src/uuid src/random src/hash src/archive src/compress src/http/gzip`：78/78，零跳过。G 5、V 4、U 4、R 4、H 7、A 4 和既有 HTTP gzip 50。Z 的实际转换在 `linux/oros_linux_zlib` 下 `cjpm test` 3/3。测试日志 SHA-256 分别为 `145815452c07e7d24794a2e06ecfa8cc1a233cddcba774c13b69b477bcbd0631`、`fd78c05d56930d04ce0f7944aaa9d91d2af83b5373f0a879cee57a5f8115e506`。
+- `examples/tools` 通过原工具回归；[bundle](examples/bundle/src/main.cj) 与 [Python 对端](consumer/bundle_interop.py) 双向验证 gzip、zlib、裸 DEFLATE、USTAR、ZIP32 Store 和 Deflate，含坏头、损坏长度、危险名、无 codec 拒绝、版本上界及固定抽检。`readelf -d`、`nm`：纯归档测试与 tools 无 libz 或适配符号，选配程序有 `libz.so.1` 和三项 `ol_zlib_*`；漏装归档被 cjpm 拒绝。
+- 初轮空路径分段、UUID 派生访问私有字段、XXH64 夹具种子／输入错配已纠正。一次隔离副本残留临时调试用例，该轮作废，清除后重新核对清单并复跑。独立静态检视关闭 USTAR 数值及保留区、ZIP 压缩选项位、稀疏抽样换位、XXH64 整条带复位四项；最终相对受审 28 项清单 `d1d1f88052752007a2e040deb692b2fa06313c47b7d30adff04d5b180a1d18bf` 只增加后两项测试断言，均已复审。
+- 简化审查：Glob 不保留二维匹配表，抽样只记录被换位的下标，XXH64 尾部用值数组避免快照别名，CRC 共用表生成规则。按 §2.5 未配备通过语法夹具的统一度量工具，量化门禁 `not-run`。下一步按 P4-01 分项独立验收；本轮不覆盖完整 Daily、双轮打包、其他平台和正式性能。
+
+
 **D-048：Linux Internet TCP 读半关闭已实现并通过本轮交付。** [应用入口](docs/oros/api.md)与[原始结果协议](docs/oros/provider.md)区分公开停止和实际执行。读占用返回 `Busy(0)`，两向结束仍需显式关闭。[62 条变动](evidence/wirestack-d048-read/changes.tsv)新增六项独立替代、56 项保留原判。[余额](evidence/wirestack-d048-read/assertion-balance.tsv)：99 原文、548 定向、87 替代、197 候选、153 未映射。替代不计等价，350 项仍待处理。
 
 - [验证范围与失败记录](evidence/wirestack-d048-read/scope.md)：Daily 2,146 核心、200 场景、97 行矩阵通过，十轮真实 TCP 及独立 UDP 命名空间通过。修复独立 HTTP/2 对端等待 PING ACK 时漏接下一请求，保留错误帧、流号、路径及信用断言。修订后完整协议和[双轮 146 制品及重定位消费](evidence/wirestack-d048-read/delivery.sha256)通过。下一步核对 W2 的地址值与系统解析器、W4 的旧入口和池语义；非 Linux、正式性能与混合长稳未签收。

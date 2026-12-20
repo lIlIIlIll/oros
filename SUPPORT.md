@@ -63,6 +63,17 @@
 
 该签收不追溯修改首版，也不扩展 Wirestack 或其他平台。发布与复测证据见 [Y08 记录](PROGRESS.md#yjson-独立恢复点)。
 
+### D-049：版本化打包
+
+[独立验收](evidence/p4-d049/acceptance.tsv)限 Linux x86_64 GNU、Daily `1.3.0-alpha.20261126001016` 和[冻结输入](evidence/p4-d049/selected.sha256)。[使用方式及格式限制](docs/oros/api.md#版本化打包与抽样d-049)。
+
+| 组合 | 通过范围 |
+|---|---|
+| 纯库源码静态及重定位 combined | `glob`、`semver`、`uuid`、`random`、`hash`、`compress` 协议与限额、`archive` 普通文件 USTAR 和 ZIP32 Store。纯库不拉入系统 zlib。 |
+| 源码静态显式选配 | `oros_linux_zlib` 静态适配器动态链接系统 `libz.so.1`（实测 zlib 1.4），同步单成员 gzip、zlib、裸 DEFLATE 和 ZIP32 方法 8。`bundle` 的 UUID v4 另选 Linux 熵源。 |
+
+不含 native combined、其他格式、平台或正式性能结论；不追溯改变首版。详见[验收记录](PROGRESS.md)。
+
 ## 3. Linux 显式静态后端
 
 `linux` 模块名固定为 `oros_linux`，原生归档由 `linux/build_native.sh` 单独构建，消费方必须显式链接。

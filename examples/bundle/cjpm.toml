@@ -1,0 +1,22 @@
+[package]
+  cjc-version = "1.3.0"
+  name = "oros_bundle"
+  organization = ""
+  description = "Select, package and sample versioned files with Oros"
+  version = "1.0.0"
+  target-dir = ""
+  script-dir = ""
+  output-type = "executable"
+  compile-option = ""
+  override-compile-option = ""
+  link-option = "-lz"
+  package-configuration = {}
+
+[dependencies]
+  oros = { path = "../../core" }
+  oros_linux = { path = "../../linux" }
+  oros_linux_zlib = { path = "../../linux/oros_linux_zlib" }
+
+[ffi.c]
+  oros_linux_native = { path = "${OROS_NATIVE_DIR}" }
+  oros_zlib_native = { path = "${OROS_ZLIB_DIR}" }

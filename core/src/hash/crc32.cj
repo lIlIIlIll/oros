@@ -8,15 +8,13 @@ import oros.bytes.ByteView
  * part of the package's public surface. Declared before `Crc32` because a
  * top-level `let` must precede its use site.
  */
-private let crc32Table: Array<UInt32> = buildCrc32Table()
-
-private func buildCrc32Table(): Array<UInt32> {
+internal func buildReflectedCrcTable(polynomial: UInt32): Array<UInt32> {
     let table = Array<UInt32>(256, repeat: 0u32)
     for (index in 0..256) {
         var value = UInt32(index)
         for (_ in 0..8) {
             value = if ((value & 1u32) != 0u32) {
-                (value >> UInt64(1)) ^ 0xedb88320u32
+                (value >> UInt64(1)) ^ polynomial
             } else {
                 value >> UInt64(1)
             }
@@ -25,6 +23,8 @@ private func buildCrc32Table(): Array<UInt32> {
     }
     table
 }
+
+private let crc32Table: Array<UInt32> = buildReflectedCrcTable(0xedb88320u32)
 
 /*
  * Incremental IEEE 802.3 CRC-32: the reflected polynomial 0xEDB88320 that gzip,
