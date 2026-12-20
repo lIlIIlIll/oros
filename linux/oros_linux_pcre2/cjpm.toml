@@ -1,0 +1,19 @@
+[package]
+  cjc-version = "1.3.0"
+  name = "oros_linux_pcre2"
+  organization = ""
+  description = "Optional bounded PCRE2-8 provider for Oros"
+  version = "1.0.0"
+  target-dir = ""
+  script-dir = ""
+  output-type = "static"
+  compile-option = ""
+  override-compile-option = ""
+  link-option = "-lpcre2-8"
+  package-configuration = {}
+
+[dependencies]
+  oros = { path = "../../core" }
+
+[ffi.c]
+  oros_pcre2_native = { path = "${OROS_PCRE2_DIR}" }

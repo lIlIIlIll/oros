@@ -1,4 +1,5 @@
 mode	scenario	log
+consumer	index-values	index-values.log
 consumer	resource-policies	resource-policies.log
 consumer	async-memory	async-memory.log
 consumer	async-composition	async-composition.log

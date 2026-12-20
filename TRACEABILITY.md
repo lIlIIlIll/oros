@@ -173,6 +173,29 @@ flowchart LR
 
 `P4-01` 先为已选条目登记子工作包和使用场景；未选择者不是已交付。完整项目交付以约定范围内所有工作包独立通过为准。
 
+### D-051：归档索引与查询
+
+[决策](DECISIONS.md#d-051第四批归档索引与查询)及[工作包](IMPLEMENTATION_PLAN.md#d-051归档索引与查询)。按后缀分别裁决，第三方 provider 的交付不由核心通过推定。
+
+| 包 | 义务与断言 |
+|---|---|
+| db | DB1 单语句与位置参数；DB2 五类值及二进制、空值；DB3 流式消费、提前停止和快照；DB4 SQL、行数和字节预算；DB5 提交与异常回滚；DB6 会话失效与池回收；DB7 借用停止及关闭；DB8 原生错误和外部重开 |
+| os | OS1 容量单位及溢出；OS2 路径与 errno；OS3 共享、排他、竞争；OS4 释放、重复终结及跨进程 |
+| regex | RX1 显式编译和错误偏移；RX2 整串与搜索；RX3 UTF-8 字节、空组和缺席；RX4 输入、模式、匹配、深度与捕获预算；RX5 关闭与结果独立 |
+| numeric | N1 规范值、零分母；N2 精确四则及零除；N3 比较与散列；N4 空样本与奇偶中位数；N5 整数极值、均值与输入不变 |
+| 组合 | X1 静态纯库不强制链接；X2 选配及漏装拒绝；X3 归档、锁、筛选、写入与统计外部消费 |
+
+[源码清单](evidence/p4-d051/selected.sha256)与[原始结果摘要](evidence/p4-d051/receipts.sha256)分别相对仓库和仓外专项目录。以下为定向验证映射，非发布裁决。
+
+| 义务 | 实现、区分断言与实测入口 |
+|---|---|
+| DB1–4 | `linux/oros_linux_sqlite` 的 `ol_sql_prepare`、`bindAll`、`streamRows`、`decode` → `driver_test.cj` 验证无效语句无写入，NULL/空 BLOB/内嵌 NUL 区分，行与参数字节限额，超出行数不交付；`stoppingTheFirstRowNeverEvaluatesTheSecond` 对照第二行求值失败。`sqlite5.log`。 |
+| DB5–8 | `core/src/db/database.cj`、`ol_sql_control` → `busyCommitRollsBackAndAllowsTheNextTransaction` 固定提交冲突；`ownership_test.cj` 对真实回滚、关闭次序及附错链、跨线程使用、取消和排空作断言；`temporarySchemaCannotShadowAPersistentTableAcrossLeases` 复开核对持久行。`sqlite5.log`、`index-interop.log`。 |
+| OS1–4 | `linux/oros_linux_os` 的 `ol_os_space`、`ol_os_try_lock`、`HeldLock` → `os_test.cj` 验证 errno、竞争、符号链接、旧锁重复关闭和重借；[空间探针](consumer/native/os_space_probe.c)仅在测试链接时包裹 statvfs，检查零单位、三种溢出和原输出不变。`space.log`、`os2.log`、`index-interop.log`。 |
+| RX1–5 | `core/src/regex` 与 `linux/oros_linux_pcre2` 的 `ol_rx_compile`、`ol_rx_match`、`Program` → `regex_test.cj`、`pcre2_test.cj`：UTF-8 编译偏移 4，空/缺席捕获、首尾锚定和起点重置；匹配、深度和堆限额分别观察 -47、-53、-63，关闭后旧结果可读。`core3.log`、`pcre3.log`。 |
+| N1–5 | `core/src/numeric` 的 `Rational`、`describeIntegers` → `numeric_test.cj` 对照约分与等价散列、非机器宽度数、同号和异号极值、奇偶中位数和输入快照。`core3.log`、`daily-final.log`。 |
+| X1–3 | `readelf -d`、`nm` 核对各选配和纯值组合；分别去掉三个归档须命中对应缺库诊断。示例 `release_test.cj` 验证双错主因；[Python 对端](consumer/archive_index_interop.py)实测跨进程锁、数据库冲突回滚和精确输出。`final-links.log`、`no-*.log`、`index-test.log`、`index-interop.log`。 |
+
 ### D-050：资源复用与指标
 
 [选择与边界](DECISIONS.md#d-050第三批资源复用与指标)对应 [P4-01 子工作包](IMPLEMENTATION_PLAN.md#d-050资源复用与指标)。以下后缀分别裁决，不以示例代替逐项检查。

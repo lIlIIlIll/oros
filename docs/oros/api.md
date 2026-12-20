@@ -5,6 +5,40 @@
 `oros_json_algorithms.JsonSchemaLimits.maxRegexSteps` 不改默认值。编译与每次验证分别计数；同一次验证的模式共享额度。完整锚定的小型 ASCII 模式可以在编译时建立有界转移表，按一次启动和每个尝试的字符各一步计费，其他模式继续按 NFA 状态展开与消费尝试计费。原先超限的调用可能得到正常验证结果或后续错误。判定违规必须检查验证结果，不要依赖特定输入必定超限。详见[执行边界与兼容性](json-linear-regex.md#lr06预算边界)。
 
 
+## 归档索引与查询（D-051）
+
+[独立示例](../../examples/archive_index/src/main.cj)在同一把咨询锁下筛选普通文件 USTAR，以 SQLite 事务替换索引，并输出整数大小统计。[构建和运行](../../examples/README.md#建立和查询归档索引)。以下为源码接入，不扩展已有制品资格。三个 Linux 实现独立选配；纯库不发现、不注册也不加载后端。
+
+### 数据库
+
+`oros.db.Database(driver: DbDriver, capacity: Int64, maxWaiters!: Int64 = 64, clock!: Clock = SystemClock())` 按需打开、复用独占连接。正容量及排队上限、`PoolException`、同域绝对截止和关闭屏障沿用[资源池](#排队借用和等待排空)。`withSession<R>(body, token!: …, deadline!: …): R` 在自动提交模式执行，`transaction<R>(body, token!: …, deadline!: …): R` 在单一事务执行。传入 `(DbSession) -> R`，默认 `CancellationToken.none` 和无截止。停止只控制借用，不能中断已经接纳的工厂、同步 SQL 或回调。
+
+- `DbSession.execute(sql, parameters!: Array<DbValue> = [])` 执行无结果列语句。`query(sql, visit: (Array<DbValue>) -> Bool, parameters!: Array<DbValue> = []): Int64` 逐行给出独立快照，返回 `false` 立即结束，计数包括最后交给回调的行。列从 0 开始。行及 BLOB 可保留；绑定期间不得并发修改参数。`DbValue` 区分 `Null`、`Integer(Int64)`、`Real(Float64)`、`Text(String)`、`Blob(Array<Byte>)`。
+- 会话限回调所在线程及本次借用期，不允许在行回调中重入、在同一库嵌套借用或自等排空。越界使用抛 `IllegalStateException`。语句或行回调抛错后会话作废，即使业务捕获后正常返回也抛 `DbException(Aborted)`。成功的事务回调才能提交；异常或提交失败回滚并丢弃连接。自动提交模式不撤销已经完成的语句。普通失败保留原异常；回滚或丢弃的次要异常用 `DbCleanupException.failure` 接入原 `causedBy` 链，勿并发共享异常。`close()` 封存，`awaitDrained()` 等连接退出。
+- 自有驱动只实现 `DbDriver.open()` 和 `DbConnection` 的事务、执行、逐行结果和关闭协议。工厂须能并发调用；连接按租约串行使用，可先后跨线程。直接 `open()` 的调用者负责 `close()`。不要依赖连接本地状态在两次借用间存续，也不要在其他任务中等待当前租约才能完成的工作。
+
+选择 `oros_linux_sqlite.SqliteDriver(path: oros.path.Path, limits!: SqliteLimits = SqliteLimits(), readOnly!: Bool = false)`。只用受信的绝对文件名和 SQL。默认读写、可创建，不静默退到只读；只读模式不建库。不支持 URI、内存库、跟随符号链接、隐式忙重试。单条 SQL 后只接受空白，拒绝内含 NUL 的 SQL；仅支持逐个 `?`，拒绝命名、编号和数量不符。参数中的引号和 NUL 按长度传递，拒绝非有限浮点参数；读取非法 UTF-8 报错。查询只接受只读且有列的语句。普通 SQL 不开放事务控制、保存点、附加数据库、PRAGMA、创建临时对象和虚拟表，以免连接复用时临时对象遮蔽持久表。这不是不受信 SQL 的沙箱。
+
+`SqliteLimits` 可按名设置 `maxSqlBytes`（默认 65536，1 至 1048576）、`maxParameterBytes`、`maxRowBytes`（分别默认 1 MiB，0 至 16 MiB）、`maxRows`（默认 10000，非负）。整数和实数各 8 字节、NULL 为零，其余按实际编码字节累加，不含元数据。行限额在交付该行前检查，到行数上限后再探测一行以区分 EOF。SQLite 另限列和参数各最多 1024、单值及内部记录最多 16 MiB，并受系统编译上限约束。这些限制不是整条 SQL 的时间或内存上限。`DbException.reason` 区分语句、参数、数据、超限、忙、约束、中止及其他驱动失败；`nativeStatus` 保留 SQLite 扩展状态，无原生状态时为零。
+
+### 文件系统空间与咨询锁
+
+`oros.os.FileSystem` 的 Linux 实现为 `oros_linux_os.LinuxFileSystem()`。`space(path)` 返回 `FileSystemSpace`，`totalBytes`、`freeBytes`、`availableBytes` 分别是总量、空闲量和非特权用户可用量（`UInt64` 字节）。检查 `statvfs` 分配单位和乘法溢出；快照不预留容量。
+
+`tryLock(path, mode: LockMode): ?FileLock` 分别用 `Shared`、`Exclusive` 试一次 `flock`。冲突返回 `None`，系统失败抛 `OsException` 并保留正 `nativeStatus`。每次独立读写打开普通文件，缺失则用 0600（再受 umask 限制）创建，拒绝末级符号链接。使用受信目录，不得在持锁期间替换锁文件。持有者显式 `close()`，重复终结不再次关闭描述符，不删除锁文件。只保证不排队等锁；路径解析、元数据和关闭仍可能等待。咨询锁不约束不合作的进程，不外推远程文件系统。
+
+### 受限正则
+
+`oros_linux_pcre2.Pcre2Engine().compile(pattern, limits: RegexLimits())` 返回调用者拥有的 `oros.regex.CompiledRegex`。`search(input)` 搜索首个匹配，`fullMatch(input)` 在引擎中锚定输入首尾；`\K` 仍可重置第 0 组的报告起点，例如 `a\Kb` 整串匹配 `ab`，第 0 组为 `b`。只有未命中返回 `None`。同一程序串行匹配和关闭；重复关闭无副作用，关闭后匹配抛 `IllegalStateException`。`RegexMatch` 保留原输入及独立区间，程序关闭后仍可用。`groupCount` 不含第 0 组；`span(i)` 的 `start`、`end` 为原串 UTF-8 半开字节区间，`group(i)` 区分缺席 `None` 和空匹配 `Some("")`。索引非法抛 `IndexOutOfBoundsException`。
+
+`RegexLimits` 的命名参数按字节限制模式 `maxPatternBytes`（默认 4096，最多 65536）、被匹配文本 `maxInputBytes`（默认 1 MiB，最多 16 MiB），`maxGroups` 默认 32、最多 256，三者均允许零。`matchLimit`、`depthLimit`、`heapKiB` 是正 `UInt32`，默认分别为 100000、256、1024。PCRE2-8 解释器启用 UTF/UCP、禁止 `\C`，编译嵌套上限 128、编译代码上限 1 MiB。匹配工作量按起点限制，堆限额用于匹配帧，不是整次搜索的总时限或全部分配上限。`RegexException` 区分 `InvalidPattern`、`LimitExceeded`、`Native`，提供可用的模式字节偏移 `offset` 及 `nativeStatus`。无隐式引擎替换。
+
+### 有理数与样本统计
+
+`oros.numeric.Rational(numerator: BigInt, denominator: BigInt)` 不可变，约为正分母最简分数，零统一为 `0/1`。分母为零抛 `IllegalArgumentException`，除以零值抛 `ArithmeticException`。支持精确 `+ - * /`、比较、相等和散列。`toString()` 在分母为 1 时只输出整数。运算成本随大整数位数增长。
+
+`describeIntegers(samples: Array<Int64>): ?IntegerSummary` 空输入返回 `None`，非空返回 `count`、`minimum`、`maximum` 及精确的 `mean`、`median`，偶数中位数为中间两数的精确平均。复制后排序，额外空间 O(n)，输入顺序不变。由应用先限制样本数。
+
 ## 资源复用和指标（D-050）
 
 [多归档示例](../../examples/archive_metrics/src/main.cj)把规则缓存、工作缓冲租约和采集器放在应用内。三个模块都可独立使用，无全局注册表、隐式网络请求或后台清理任务。

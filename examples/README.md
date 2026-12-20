@@ -18,6 +18,25 @@ bash validate_packaging.sh "$work/evidence"
 - [`examples/value_deriving`](value_deriving/src/main.cj) 只使用 `oros.serialization` 与同一编译期制品的 `@DeriveValue`。类或结构体按公开实例字段的声明顺序提供构造器；宏生成 `<Type>ValueMapping`。默认策略使用字段名并做精确整数／大数转换。浮点字段拒绝非有限值；浮点字段的消费方同时导入 `std.convert.Formattable`，以保留目标宽度的往返精度。可按字段顺序显式传入 `Field<T>` 选择线上名称、缺省值或自定义转换。生成映射的 `limits:` 控制缺省大数策略的转换预算。
 - 普通 JSON、手写 `ValueMapping`／`Field`、纯算法和显式 Native 后端都不要求宏制品。
 
+## 建立和查询归档索引
+
+[`archive_index`](archive_index/src/main.cj) 显式选用 Linux 文件系统、系统 SQLite 3 和 PCRE2-8。需要相应开发头和共享库，当前验证版本为 SQLite 3.55.0、PCRE2 10.49。`work` 为新建的仓外目录，`input.tar` 是调用者提供的普通文件 USTAR（最多 16 MiB、4096 条）。
+
+```bash
+export OROS_OS_DIR="$work/os" OROS_SQLITE_DIR="$work/sqlite" OROS_PCRE2_DIR="$work/pcre2"
+bash linux/oros_linux_os/build_native.sh "$OROS_OS_DIR"
+bash linux/oros_linux_sqlite/build_native.sh "$OROS_SQLITE_DIR"
+bash linux/oros_linux_pcre2/build_native.sh "$OROS_PCRE2_DIR"
+(cd examples/archive_index && cjpm build --target-dir "$work/app")
+index="$work/app/release/bin/main"
+"$index" space "$work"
+"$index" index "$work/index.sqlite" input.tar '.*\.cj'
+"$index" report "$work/index.sqlite"
+python3 consumer/archive_index_interop.py "$index"
+```
+
+`index` 按完整文件名匹配并事务替换索引，`report` 只读重开。数据库用绝对路径，另保留同名 `.lock` 文件。输出包含命中数、总数、精确比例及非空样本的极值、均值和中位数。独立互操作程序自建输入，验证跨进程共享和排他、绑定文本、写冲突及失败回滚，成功输出 `PASS archive-index statvfs flock sqlite rollback regex exact-statistics`。
+
 ## 按模式统计多份 USTAR 归档
 
 [`archive_metrics`](archive_metrics/src/main.cj) 按 `GLOB USTAR` 成对接收参数。相同模式复用编译结果，逐个归档借还 4 MiB 工作缓冲（另留一个探测字节）。只读取普通文件 USTAR，每份最多 4096 项，不解包。`first.tar`、`second.tar` 由调用方提供。

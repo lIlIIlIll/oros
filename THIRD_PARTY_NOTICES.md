@@ -15,6 +15,17 @@ Public Suffix List MPL-2.0 terms, and IETF terms for RFC 7541 tables are
 separate from Wirestack's Apache license; listing an input in the intake
 inventory does not grant permission to redistribute it under different terms.
 
+## Optional system SQLite and PCRE2
+
+`linux/oros_linux_sqlite` links the system [SQLite 3](https://sqlite.org/)
+library ([public domain dedication](https://sqlite.org/copyright.html)).
+`linux/oros_linux_pcre2` links system [PCRE2](https://www.pcre.org/) in
+8-bit mode ([BSD 3-Clause license](https://github.com/PCRE2Project/pcre2/blob/master/LICENCE)).
+The adapters are separate Oros archives; neither third-party implementation,
+header nor binary is redistributed here. Build with the corresponding system
+development headers and run with the matching shared libraries. Neither
+dependency is required by the pure core.
+
 ## Optional system zlib
 
 `linux/oros_linux_zlib` uses the system [zlib](https://zlib.net/) C API

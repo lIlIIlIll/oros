@@ -41,21 +41,21 @@ P1 为首期主线，P2 为工具开发链及纯库支撑，P3 为网络和应�
 | oros.toml | TOML 解析生成、位置与限额 | oros.text、oros.text.parse、oros.serialization、oros.io | P3 |
 | oros.config | 来源合并、显式优先级、类型转换、校验与来源追踪 | oros.text、oros.serialization | P3 |
 | oros.log | 小型结构化日志契约、字段与上下文；sink／格式器分离 | oros.time、oros.text.fmt | P3 |
-| oros.os | 必须暴露的原生句柄与平台专有操作；不是所有包的必经入口 | — | P4 |
+| oros.os | 文件系统空间、咨询锁的公共协议，不公开原生句柄 | oros.path | P4 |
 | oros.crypto | 成熟 provider 的摘要、密钥与安全随机接口；不自创密码算法 | oros.bytes | P4 |
 | oros.tls | TLS provider、连接与资源生命周期；由 HTTPS 等显式启用 | oros.crypto、oros.net、oros.io、oros.time、oros.concurrent、oros.bytes、oros.text、oros.env、oros.fs.capture | P4 |
 | oros.random | 可复现随机源、采样、分布和 shuffle；不冒充安全随机 | — | P4 |
 | oros.uuid | UUID 值、解析和格式化；安全生成显式接入，不用普通 random 回退 | oros.bytes、oros.binary、oros.text、oros.crypto（仅协议） | P4 |
 | oros.semver | 版本解析、比较和格式化 | oros.text | P4 |
 | oros.hash | 非密码散列、校验和和增量计算 | oros.bytes、oros.binary | P4 |
-| oros.numeric | 按需求补 Rational／统计等；先复用 BigInt／Decimal 和基础数学 | — | P4 |
+| oros.numeric | 规范有理数和精确整数统计，复用 BigInt 和标准排序 | — | P4 |
 | oros.cache | 线程安全 LRU、按条数限容、可选写入 TTL，使用标准集合 | oros.time | P4 |
 | oros.pool | 实物及等待容量、租约、空闲过期、封存和排空 | oros.time、oros.concurrent | P4 |
 | oros.glob | 路径匹配，不隐式遍历文件系统 | oros.path | P4 |
-| oros.regex | 文本模式；可适配已有正则 provider | oros.text | P4 |
+| oros.regex | 受限 UTF-8 模式、字节区间和捕获快照 | — | P4 |
 | oros.compress | 压缩／解压流及成熟 native provider | oros.io | P4 |
 | oros.archive | USTAR／ZIP32 容器与条目语义，不与压缩算法合并 | oros.binary、oros.bytes、oros.path、oros.io、oros.hash、oros.compress（仅协议） | P4 |
-| oros.db | 驱动协议、连接池、事务、参数与流式结果；驱动单独发布 | oros.time、oros.concurrent | P4 |
+| oros.db | 同步驱动、作用域会话、事务、位置参数和逐行结果；驱动单独发布 | oros.pool、oros.time、oros.concurrent | P4 |
 | oros.metrics | 整数计数、仪表、直方图、有界注册和快照 | — | P4 |
 | oros.metrics.prometheus | 纯快照到 Prometheus 文本，不负责传输 | oros.metrics | P4，显式导入 |
 
@@ -79,7 +79,8 @@ DNS 与 TLS 共用模块内 `oros.fs.capture`，按普通文件大小及调用�
 | oros.uuid | v4 显式传入安全随机源 | 具体熵源独立选配 | — | oros.testing，仅测试 |
 | oros.metrics.prometheus | 应用取得文本后自行选择传输与采集周期 | — | — | oros.testing，仅测试 |
 | oros.crypto／oros.tls | 应用显式启用 | 成熟密码／TLS provider，如 OpenSSL；ABI 和许可单独验证 | — | oros.testing，仅测试 |
-| oros.compress／oros.regex／oros.db | 应用显式选择 provider／驱动 | 如 zlib、正则 provider、数据库驱动；不假定 ABI 通用 | — | oros.testing，仅测试 |
+| oros.compress／oros.regex／oros.db | 应用显式选择 provider／驱动 | `oros_linux_zlib`、`oros_linux_pcre2`、`oros_linux_sqlite` 分别选配，不假定 ABI 通用 | — | oros.testing，仅测试 |
+| oros.os | 应用显式选择文件系统能力 | `oros_linux_os`，仅 libc | — | oros.testing，仅测试 |
 | oros.serialization／oros.cli | 无强制宏依赖 | — | serialization.deriving／cli.deriving，P2 可选 | oros.testing，仅测试 |
 | oros.json | 纯算法、显式 Native 后端、Schema 扩展格式分别选配；见 [准入索引](yjson-intake.md) | 仅所选 Native 后端或系统格式依赖 | 独立 `oros_json_macros` 的 JSON 宏，Y05 | oros.testing，仅测试 |
 | oros.fs／oros.net／oros.process | 按能力选择原生后端；可显式选择 oros.io.native | 系统调用与自有 C FFI，受平台资格约束 | — | oros.testing，仅测试 |

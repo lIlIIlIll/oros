@@ -912,6 +912,11 @@ main(args: Array<String>): Int64 {
         println("PASS ${scenario}")
         return 0
     }
+    if (scenario == "index-values") {
+        indexValues()
+        println("PASS ${scenario}")
+        return 0
+    }
     if (scenario == "resource-policies") {
         resourcePolicies()
         println("PASS ${scenario}")
