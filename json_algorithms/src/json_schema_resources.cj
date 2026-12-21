@@ -27,7 +27,8 @@ func findJsonSchemaResource(node: JsonNode, inheritedBase: String, target: Strin
             stripJsonSchemaFragment(jsonSchemaResourceBase(node, inheritedBase))
         }
         if (objectValue.contains("$id") && base == target) { return Some(JsonSchemaResource(node, base)) }
-        for (child in jsonSchemaChildSchemas(objectValue)) {
+        var children = SchemaChildCursor(objectValue)
+        while (let Some(child) <- children.next()) {
             if (let Some(found) <- findJsonSchemaResource(child, base, target)) { return Some(found) }
         }
     }

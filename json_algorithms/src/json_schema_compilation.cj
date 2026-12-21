@@ -10,9 +10,15 @@ func compileJsonSchemaResourceGraph(root: JsonNode,
     resolver: Option<UriResolver>, limits: JsonSchemaLimits,
     externalRoots: ArrayList<(String, JsonNode)>): HashMap<String, JsonSchemaResource> {
     let resources = HashMap<String, JsonSchemaResource>()
+    indexJsonSchemaCompiledResources(root, "", resources)
+    // Bundled resources are always indexed. Only an external resolver can
+    // consume the dependency queue or extend the graph.
+    let source = match (resolver) {
+        case Some(value) => value
+        case None => return resources
+    }
     let pending = ArrayList<String>()
     let scheduled = HashSet<String>()
-    indexJsonSchemaCompiledResources(root, "", resources)
     collectJsonSchemaResourceDependencies(root, "", resources, pending, scheduled)
     var cursor: Int64 = 0
     var resolutions: Int64 = 0
@@ -20,23 +26,16 @@ func compileJsonSchemaResourceGraph(root: JsonNode,
         let uri = pending[cursor]
         cursor++
         if (resources.get(uri).isSome()) { continue }
-        match (resolver) {
-            case Some(source) =>
-                resolutions++
-                enforceWorkLimit(resolutions, limits.maxRefResolutions,
-                    "compile-time reference resolutions")
-                match (source.resolve(uri)) {
-                    case Some(resolved) =>
-                        let detached = resolved.deepCopy()
-                        validateJsonSchemaDocument(detached, "#")
-                        let base = stripJsonSchemaFragment(jsonSchemaResourceBase(detached, uri))
-                        resources[uri] = JsonSchemaResource(detached, base)
-                        externalRoots.add((uri, detached))
-                        indexJsonSchemaCompiledResources(detached, uri, resources)
-                        collectJsonSchemaResourceDependencies(detached, uri, resources, pending, scheduled)
-                    case None => ()
-                }
-            case None => ()
+        resolutions++
+        enforceWorkLimit(resolutions, limits.maxRefResolutions, "compile-time reference resolutions")
+        if (let Some(resolved) <- source.resolve(uri)) {
+            let detached = resolved.deepCopy()
+            validateJsonSchemaDocument(detached, "#")
+            let base = stripJsonSchemaFragment(jsonSchemaResourceBase(detached, uri))
+            resources[uri] = JsonSchemaResource(detached, base)
+            externalRoots.add((uri, detached))
+            indexJsonSchemaCompiledResources(detached, uri, resources)
+            collectJsonSchemaResourceDependencies(detached, uri, resources, pending, scheduled)
         }
     }
     resources
@@ -69,7 +68,8 @@ private func collectJsonSchemaResourceDependencies(node: JsonNode,
                     case None => ()
                 }
             }
-            for (child in jsonSchemaChildSchemas(objectValue)) {
+            var children = SchemaChildCursor(objectValue)
+            while (let Some(child) <- children.next()) {
                 collectJsonSchemaResourceDependencies(child, base, resources, pending, scheduled)
             }
         case _ => ()
@@ -90,7 +90,8 @@ private func indexJsonSchemaCompiledResources(node: JsonNode,
                     }
                 case None => ()
             }
-            for (child in jsonSchemaChildSchemas(objectValue)) {
+            var children = SchemaChildCursor(objectValue)
+            while (let Some(child) <- children.next()) {
                 indexJsonSchemaCompiledResources(child, base, resources)
             }
         case _ => ()
@@ -104,7 +105,7 @@ private func jsonSchemaKnownMetaResource(uri: String): Bool {
 // The three groups below are the single source of truth for recognized
 // child-schema locations. Compilation, regex collection, anchor lookup and
 // construction-time document validation all traverse these same groups.
-// They are package-level constants so traversal allocates nothing per schema.
+// Group and keyword order determine resolver scheduling and first-match lookup.
 let JSON_SCHEMA_SINGLE_CHILD_KEYWORDS: Array<String> = [
     "additionalProperties", "contains", "contentSchema", "else", "if", "items",
     "not", "propertyNames", "then", "unevaluatedItems", "unevaluatedProperties"]
@@ -114,28 +115,52 @@ let JSON_SCHEMA_ARRAY_CHILD_KEYWORDS: Array<String> = ["allOf", "anyOf", "oneOf"
 let JSON_SCHEMA_MAP_CHILD_KEYWORDS: Array<String> = [
     "$defs", "definitions", "dependentSchemas", "patternProperties", "properties"]
 
-func jsonSchemaChildSchemas(objectValue: JsonObject): ArrayList<JsonNode> {
-    let result = ArrayList<JsonNode>()
-    for (keyword in JSON_SCHEMA_SINGLE_CHILD_KEYWORDS) {
-        match (objectValue.get(keyword)) { case Some(child) => result.add(child); case None => () }
+// The detached schema is stable throughout traversal. Each recursive caller owns
+// its position and can stop without materializing the remaining siblings.
+struct SchemaChildCursor {
+    private let keywords: SchemaKeywords
+    private var singleKey: Int64 = 0
+    private var arrayKey: Int64 = 0
+    private var mapKey: Int64 = 0
+    private var group = None<JsonNode>
+    private var index: Int64 = 0
+
+    init(schema: JsonObject) {
+        keywords = SchemaKeywords(schema)
     }
-    for (keyword in JSON_SCHEMA_ARRAY_CHILD_KEYWORDS) {
-        match (objectValue.get(keyword)) {
-            case Some(children) =>
-                let array = children.asArray()
-                for (index in 0..array.size()) { result.add(array[index]) }
-            case None => ()
+
+    mut func next(): Option<JsonNode> {
+        while (singleKey < JSON_SCHEMA_SINGLE_CHILD_KEYWORDS.size) {
+            let child = keywords.get(JSON_SCHEMA_SINGLE_CHILD_KEYWORDS[singleKey])
+            singleKey++
+            if (child.isSome()) { return child }
         }
+        do {
+            if (let Some(values) <- group && index < values.size()) {
+                let position = index
+                index++
+                if (let array: JsonArray <- values) { return Some(array[position]) }
+                return Some(values.asObject().valueAt(position))
+            }
+            group = nextGroup()
+            index = 0
+        } while (group.isSome())
+        None
     }
-    for (keyword in JSON_SCHEMA_MAP_CHILD_KEYWORDS) {
-        match (objectValue.get(keyword)) {
-            case Some(children) =>
-                let object = children.asObject()
-                for (index in 0..object.size()) { result.add(object.valueAt(index)) }
-            case None => ()
+
+    private mut func nextGroup(): Option<JsonNode> {
+        while (arrayKey < JSON_SCHEMA_ARRAY_CHILD_KEYWORDS.size) {
+            let key = JSON_SCHEMA_ARRAY_CHILD_KEYWORDS[arrayKey]
+            arrayKey++
+            if (let Some(values) <- keywords.get(key)) { return Some(values.asArray()) }
         }
+        while (mapKey < JSON_SCHEMA_MAP_CHILD_KEYWORDS.size) {
+            let key = JSON_SCHEMA_MAP_CHILD_KEYWORDS[mapKey]
+            mapKey++
+            if (let Some(values) <- keywords.get(key)) { return Some(values.asObject()) }
+        }
+        None
     }
-    result
 }
 
 private const MaxSchemaTables: Int64 = 64
@@ -172,7 +197,8 @@ private func collectJsonSchemaRegexes(node: JsonNode,
                     }
                 case None => ()
             }
-            for (child in jsonSchemaChildSchemas(objectValue)) {
+            var children = SchemaChildCursor(objectValue)
+            while (let Some(child) <- children.next()) {
                 collectJsonSchemaRegexes(child, result, budget)
             }
         case _ => ()

@@ -3,6 +3,18 @@
 package oros.json
 
 
+// Within a checked input window, every plain ASCII byte costs one decoded
+// byte. Stop before the first byte that needs the full JSON string grammar.
+func jsonPlainAsciiEnd(data: Array<Byte>, start: Int64, stop: Int64): Int64 {
+    var cursor = start
+    while (cursor < stop) {
+        let byte = data[cursor]
+        if (byte == b'"' || byte == b'\\' || byte < 0x20 || byte >= 0x80) { break }
+        cursor++
+    }
+    cursor
+}
+
 func jsonUtf8ByteCount(scalar: Int64): Int64 {
     if (scalar <= 0x7F) { 1 }
     else if (scalar <= 0x7FF) { 2 }

@@ -400,9 +400,14 @@ class InputCursor {
     public func skipJsonString(): Unit { scanJsonString(None) }
 
     private func scanJsonString(builder: Option<StringBuilder>, valueTextLimit!: Int64 = Int64.Max): Unit {
-        // Preflight traverses the same grammar but does not materialize decoded text.
         expectJsonByte(b'"')
         var decodedBytes: Int64 = 0
+        if (builder.isNone() && !streaming && !boundedValueDocument && !hasByteBudget()) {
+            // Leave the first over-limit byte to the normal error and offset checks.
+            let start = index
+            index = jsonPlainAsciiEnd(data, start, start + min(end - start, readConfig.maxStringBytes))
+            decodedBytes = index - start
+        }
         while (hasMore()) {
             let start = position()
             let current = consumeJsonByte()
@@ -873,28 +878,21 @@ class InputCursor {
         )
     }
 
-    // Consume only a complete simple ASCII string from this window. The
-    // general semantic path handles escapes, UTF-8, and chunk boundaries.
+    // Only commit a complete unescaped ASCII string in the current window.
     private func tryParseSimpleAsciiStringWindow(): Option<String> {
         if (!hasMore() || data[index] != b'"') { return None }
         let contentStart = index + 1
-        var cursor = contentStart
-        while (cursor < end) {
-            let current = data[cursor]
-            if (current == b'"') {
-                if (cursor - contentStart > readConfig.maxStringBytes) {
-                    throw jsonResourceLimitException(this,
-                        "JSON string exceeds ${readConfig.maxStringBytes} decoded UTF-8 bytes",
-                        "string_too_large", windowOffset + contentStart + readConfig.maxStringBytes)
-                }
-                let value = unsafe { String.fromUtf8Unchecked(data[contentStart..cursor]) }
-                index = cursor + 1
-                return Some(value)
-            }
-            if (current == b'\\' || current < 0x20 || current >= 0x80) { return None }
-            cursor++
+        let cursor = jsonPlainAsciiEnd(data, contentStart, end)
+        if (cursor == end || data[cursor] != b'"') { return None }
+        if (cursor - contentStart > readConfig.maxStringBytes) {
+            throw jsonResourceLimitException(this,
+                "JSON string exceeds ${readConfig.maxStringBytes} decoded UTF-8 bytes",
+                "string_too_large", windowOffset + contentStart + readConfig.maxStringBytes)
         }
-        None
+        // The scan proved every byte is ASCII and no refill can occur before the copy.
+        let value = unsafe { String.fromUtf8Unchecked(data[contentStart..cursor]) }
+        index = cursor + 1
+        Some(value)
     }
 
     // Parse only a complete valid Int64 token visible in this window. Invalid

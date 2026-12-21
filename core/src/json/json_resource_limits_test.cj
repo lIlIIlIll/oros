@@ -493,6 +493,24 @@ class JsonResourcePreflightSemanticsTest {
     }
 
     @TestCase
+    func plainPrefixPreservesDecodedByteLimitsAndFirstError(): Unit {
+        let config = JsonReadOptions(maxStringBytes: 5)
+        for (text in ["\"abcé\"", "\"abc\\u00e9\""]) {
+            @Expect(JsonNode.parse(text, config: config).asString(), "abcé")
+            @Expect(JsonNode.parse(text.toArray(), config: config).asString(), "abcé")
+        }
+        for ((text, code, offset) in [("\"abcdef\"", "string_too_large", 6),
+            ("\"abcdé\"", "string_too_large", 5), ("\"abcd\\u00e9\"", "string_too_large", 5),
+            ("\"abcde\\q\"", "parse_error", 6), ("\"abcde\n\"", "parse_error", 6),
+            ("\"abcde", "parse_error", 6)]) {
+            let fromText = @AssertThrows[JsonException](JsonNode.parse(text, config: config))
+            let fromBytes = @AssertThrows[JsonException](JsonNode.parse(text.toArray(), config: config))
+            expectErrorAt(fromText, code, offset, 1, offset + 1)
+            expectErrorAt(fromBytes, code, offset, 1, offset + 1)
+        }
+    }
+
+    @TestCase
     func preflightAcceptsEachJsonWhitespaceAtEveryValueEntry(): Unit {
         let mapCodec = JsonCodecs.stringMap(JsonCodecs.int64)
         for (space in [" ", "\t", "\r", "\n"]) {

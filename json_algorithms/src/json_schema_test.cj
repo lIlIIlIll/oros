@@ -78,6 +78,15 @@ private class TestSchemaFormatProvider <: JsonSchemaFormatProvider {
     }
 }
 
+private class RecordingSchemaResolver <: UriResolver {
+    let requests = ArrayList<String>()
+
+    public func resolve(uri: String): Option<JsonNode> {
+        requests.add(uri)
+        None
+    }
+}
+
 private class OneShotSchemaResolver <: UriResolver {
     var enabled: Bool = true
     var calls: Int64 = 0
@@ -95,6 +104,67 @@ private class OneShotSchemaResolver <: UriResolver {
 
 @Test
 class JsonSchemaTest {
+    @TestCase
+    func overlappingPropertiesKeepEveryAssertionAndOnlyRejectUnmatchedNames(): Unit {
+        let schema = JsonSchema.parse("""
+            {"properties":{"x":{"type":"integer"},"named":true},
+             "patternProperties":{"^x":{"type":"boolean"},"x$":{"type":"array"}},
+             "additionalProperties":false}
+        """)
+        let text = "{\"named\":null,\"x\":\"bad\",\"xy\":true,\"~/\":0}"
+        let views: Array<JsonValueView> = [JsonNode.parse(text), Json.parseDocument(text).root()]
+        for (view in views) {
+            let errors = schema.validate(view)
+            @Assert(errors.size, 4)
+            @Expect(errors[0].schemaPath, "#/properties/x/type")
+            @Expect(errors[1].schemaPath, "#/patternProperties/^x/type")
+            @Expect(errors[2].schemaPath, "#/patternProperties/x$/type")
+            @Expect(errors[3].schemaPath, "#/additionalProperties")
+            @Expect(errors[3].instancePath, "/~0~1")
+        }
+    }
+
+    @TestCase
+    func namedCoverageDoesNotBypassPatternsDependenciesOrUnknownFields(): Unit {
+        let schema = JsonSchema.parse("""
+            {"properties":{"x":true,"optional":true},"patternProperties":{"^x$":{"type":"boolean"}},
+             "dependentRequired":{"x":["optional"]},"additionalProperties":false}
+        """)
+        for (text in ["{\"x\":0}", "{\"x\":0,\"~/\":null}"]) {
+            let views: Array<JsonValueView> = [JsonNode.parse(text), Json.parseDocument(text).root()]
+            for (view in views) {
+                let errors = schema.validate(view)
+                @Assert(errors.size, if (view.size() == 1) { 2 } else { 3 })
+                @Expect(errors[0].schemaPath, "#/patternProperties/^x$/type")
+                @Expect(errors[1].schemaPath, "#/dependentRequired/x")
+                if (view.size() == 2) {
+                    @Expect(errors[2].schemaPath, "#/additionalProperties")
+                    @Expect(errors[2].instancePath, "/~0~1")
+                }
+            }
+        }
+        @Expect(schema.isValid(JsonNode.parse("{\"optional\":null,\"x\":true}")))
+    }
+
+    @TestCase
+    func keywordLookupPreservesNamesAndReferenceDiagnostics(): Unit {
+        // The two assertions have equal-length names; unknown annotations must not mask either.
+        @Expect(jsonSchemaValid("{\"test\":false}", "null"))
+        for (extra in ["", ",\"other\":true"]) {
+            let schema = JsonSchema.parse("""
+                {"type":"integer","enum":[1],"abcd":true,"":0,"éé":0,"a":0,"b":0,"c":0${extra}}
+            """)
+            let errors = schema.validate(JsonNode.string("1"))
+            @Assert(errors.size, 2)
+            @Expect(errors[0].schemaPath, "#/type")
+            @Expect(errors[1].schemaPath, "#/enum")
+        }
+        let unresolved = jsonSchemaErrors("{\"properties\":{\"~/\":{\"$ref\":\"#/missing\"}}}", "{\"~/\":1}")
+        @Assert(unresolved.size, 1)
+        @Expect(unresolved[0].schemaPath, "#/properties/~0~1/$ref")
+        @Expect(unresolved[0].instancePath, "/~0~1")
+    }
+
     @TestCase
     func scalarBoundsShareOneValueAndKeepViolationOrder(): Unit {
         let schema = JsonSchema.parse("""
@@ -358,6 +428,63 @@ class JsonSchemaTest {
         let config = JsonSchemaConfig(resolver: Some<UriResolver>(registry))
         @Expect(JsonSchema.parse("{\"$ref\":\"urn:test:defs#positive\"}", config: config).validator().isValid(JsonNode.int64(2)))
         @Expect(!JsonSchema.parse("{\"$ref\":\"urn:test:defs#/$defs/positive\"}", config: config).validator().isValid(JsonNode.int64(0)))
+    }
+
+    @TestCase
+    func resolverVisitsNestedChildrenInKeywordAndMemberOrder(): Unit {
+        let resolver = RecordingSchemaResolver()
+        let config = JsonSchemaConfig(resolver: Some<UriResolver>(resolver))
+        let _ = JsonSchema.parse("""
+            {"properties":{"z":{"$ref":"urn:test:z"},"a":{"$ref":"urn:test:a"}},
+             "definitions":{},"$defs":{"last":{"$ref":"urn:test:last"}},
+             "anyOf":[{"$ref":"urn:test:other"}],
+             "allOf":[true,{"items":{"$ref":"urn:test:inner"}},{"$ref":"urn:test:next"}],
+             "not":{"$ref":"urn:test:not"},"items":{"$ref":"urn:test:first"},
+             "default":{"$ref":"urn:test:ignored"}}
+        """, config: config)
+        let expected = ["first", "not", "inner", "next", "other", "last", "z", "a"]
+        @Assert(resolver.requests.size, expected.size)
+        for (i in 0..expected.size) {
+            @Expect(resolver.requests[i], "urn:test:${expected[i]}")
+        }
+    }
+
+    @TestCase
+    func anchorSearchResumesAfterNestedResourceAndEmptyMap(): Unit {
+        for (keyword in ["$ref", "$dynamicRef"]) {
+            let schema = JsonSchema.parse("""
+                {"$id":"https://example.test/root","${keyword}":"#target",
+                 "items":{"$id":"nested","$dynamicAnchor":"target","type":"boolean"},
+                 "allOf":[true,{"properties":{}}],"$defs":{},
+                 "definitions":{"entry":{"$dynamicAnchor":"target","type":"integer"}}}
+            """)
+            @Expect(schema.isValid(JsonNode.int64(1)))
+            @Expect(!schema.isValid(JsonNode.boolean(true)))
+        }
+    }
+
+    @TestCase
+    func bundledResourcesAndNestedPatternsCompileWithoutResolver(): Unit {
+        let schema = JsonSchema.parse("""
+            {"$id":"https://example.test/root","$ref":"child",
+             "$defs":{"inner":{"$id":"child","allOf":[{"items":{"pattern":"^ok$"}}]}}}
+        """)
+        @Expect(schema.isValid(JsonNode.parse("[\"ok\"]")))
+        @Expect(!schema.isValid(JsonNode.parse("[\"no\"]")))
+        let missing = jsonSchemaErrors("{\"$ref\":\"https://example.test/missing\"}", "null")
+        @Assert(missing.size, 1)
+        @Expect(missing[0].schemaPath, "#/$ref")
+    }
+
+    @TestCase
+    func invalidChildShapePrecedesExternalResolutionAndRegexCompilation(): Unit {
+        let resolver = OneShotSchemaResolver(JsonNode.boolean(true))
+        let config = JsonSchemaConfig(resolver: Some<UriResolver>(resolver))
+        let error = @AssertThrows[JsonException](JsonSchema.parse("""
+            {"$ref":"urn:test:frozen","pattern":"[","properties":{"~/":{"allOf":[{"items":{"type":0}}]}}}
+        """, config: config))
+        @Expect(error.message.contains("#/properties/~0~1/allOf/0/items/type"))
+        @Expect(resolver.calls, 0)
     }
 
     @TestCase

@@ -567,6 +567,20 @@ class JsonObjectComplianceTest {
     }
 
     @TestCase
+    func replacingDecodedNullMemberRetainsOriginalOrder(): Unit {
+        let text = "{\"a\":null,\"b\":1,\"\\u0061\":2,\"c\":null}"
+        let options = JsonReadOptions(duplicateKeyPolicy: LastWins)
+        for (node in [JsonNode.parse(text, config: options), JsonNode.parse(text.toArray(), config: options)]) {
+            @Expect(node.toJson(), "{\"a\":2,\"b\":1,\"c\":null}")
+            let obj = node.asObject()
+            let _ = obj.remove("a")
+            obj.put("a", JsonNode.nullValue)
+            @Expect(obj.toJson(), "{\"b\":1,\"c\":null,\"a\":null}")
+        }
+        @Expect(@AssertThrows[JsonException](JsonNode.parse(text)).code, "duplicate_key")
+    }
+
+    @TestCase
     func parseObjectNonAsciiKey(): Unit {
         let obj = parseValue("{\"名字\":1}").asObject()
         @Expect(obj.contains("名字"))

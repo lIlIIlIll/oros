@@ -2700,8 +2700,7 @@ public class JsonObject <: JsonNode {
      * @tag value
      */
     public func put(key: String, value: JsonNode): JsonObject {
-        if (!fields.contains(key)) { names.add(key) }
-        fields.add(key, value)
+        if (fields.add(key, value).isNone()) { names.add(key) }
         this
     }
 

@@ -601,7 +601,7 @@ class JsonDirectReader <: JsonReader & GeneratedReadStateV1Owner {
                 var name = ""
                 if (let Some(object) <- fields) {
                     name = source.readJsonString()
-                    if (reject && object.get(name).isSome()) {
+                    if (reject && object.contains(name)) {
                         policyFail("Duplicate object key '${name}'", "duplicate_key")
                     }
                 } else if (let Some(names) <- seenNames) {
