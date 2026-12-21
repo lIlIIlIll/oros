@@ -91,11 +91,11 @@ private class Program <: CompiledRegex {
     public func fullMatch(input: String): ?RegexMatch { run(input, 1) }
 
     private func run(input: String, whole: Int32): ?RegexMatch {
-        if (input.size > maximum) { throw RegexException(RegexFailure.LimitExceeded) }
-        let offsets = Array<Int64>(pairs, repeat: 0)
-        let status = synchronized(gate) {
+        let (status, offsets) = synchronized(gate) {
             if (unsafe { handle.isNull() }) { throw IllegalStateException("Closed regex program") }
-            matchBytes(input, whole, offsets)
+            if (input.size > maximum) { throw RegexException(RegexFailure.LimitExceeded) }
+            let result = Array<Int64>(pairs, repeat: 0)
+            (matchBytes(input, whole, result), result)
         }
         if (status == NoMatch) { return None }
         if (status <= 0) { throw failure(status) }

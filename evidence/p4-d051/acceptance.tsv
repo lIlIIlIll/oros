@@ -1,0 +1,26 @@
+id	work_package	implementation	assertion	evidence	verdict
+DB1	P4-01-db	ol_sqlite.c:authorize,validate_statement;statement.cj:prepare	rejectMultipleStatementsTransactionControlAndParameterMismatches：多句、NUL、编号和命名参数不写入；isolation：ATTACH、DETACH、PRAGMA、临时表及虚表均为 InvalidStatement/23，参数数量拒绝为 InvalidParameter/0	sqlite5.log:2017,2025;sql.log:1-2	pass
+DB2	P4-01-db	statement.cj:bind,decode;ol_sqlite.c:ol_sql_bind_bytes,ol_sql_read	typedRowsRemainValidAfterAdvanceAndConnectionRelease：Int64 两端、2.5、含 NUL 引号的中文、空 BLOB、空文本及 NULL；拒绝非有限参数和非法 UTF-8	sqlite5.log:2013,2019,2021;sql.log:1	pass
+DB3	P4-01-db	statement.cj:runStatement,streamRows,readRow	stoppingTheFirstRowNeverEvaluatesTheSecond：首行 false 返回 1，继续则第二行求值出错；修改绑定数组及关闭连接后首行仍为原字节	sqlite5.log:2013,2027	pass
+DB4	P4-01-db	statement.cj:bindAll,runStatement,streamRows,readRow	budget：SQL 为 8 字节成功、9 拒绝，写参数累计 3 成功、4 拒绝且仅留一行；零负载三类型；零行与越过一行不交付，3 字节行成功、4 拒绝	sqlite5.log:2019,2021;sql.log:1	pass
+DB5	P4-01-db	database.cj:executeLease,cleanup;ol_sqlite.c:ol_sql_control	访客失败保持身份，捕获语句异常后退出报 Aborted；busyCommitRollsBackAndAllowsTheNextTransaction 证实已写后提交冲突回滚、再提交成功；原次错链完整	sqlite5.log:2015,2023,2031	pass
+DB6	P4-01-db	database.cj:DbSession.statement,run,Database.useConnection	拒绝会话逸出、跨线程和行回调重入；临时对象不遮蔽持久行；真实 open→begin→commit→begin→rollback→close→open 顺序验证成功复用、失败丢弃	sqlite5.log:2025,2029,2031,2033	pass
+DB7	P4-01-db	database.cj:useConnection,close,awaitDrained;pool/admission.cj:reserve,awaitDrained	queuedCancellationAndCloseCannotStealTheInFlightConnection：预取消及到期不接纳、排队停止、封存不抢在途事务、排空在归还后完成、关闭后拒借	sqlite5.log:2029,2033	pass
+DB8	P4-01-db	ol_sqlite.c:ol_sql_open;statement.cj:requireOk	整数主键冲突保留 1555；自动提交保留而事务回滚；只读权限文件可读，默认打开拒绝降级为 8，链接路径为 1550，外部 SQLite 复开核对行	sql.log:2;sql-ro.log:1;interop.log	pass
+OS1	P4-01-os	ol_os.c:ol_os_space	os_space_probe：单位 2 恰得 UInt64.Max−1，三字段分别溢出和零单位时拒绝且输出不变；真实 statvfs 对照总字节	space.log;os2.log:253;interop.log	pass
+OS2	P4-01-os	os.cj:LinuxFileSystem;ol_os.c:ol_os_try_lock	缺父目录和缺失容量路径均 ENOENT=2；目录不能加锁，符号链接 ELOOP=40 且不创建目标	os2.log:253,255,257;os.log	pass
+OS3	P4-01-os	ol_os.c:ol_os_try_lock	两个共享锁可共存，持有其中一个时排他竞争，排他时两模式均竞争；Python 持锁时实际读写子进程分别成功或退出 3	os2.log:255;interop.log	pass
+OS4	P4-01-os	os.cj:HeldLock.close;ol_os.c:ol_os_lock_close	两线程分别发起关闭并等待两者完成后可重借，重复关闭旧对象不释放新锁；Python 解锁后新进程可重开且锁文件仍在	os2.log:255;os.log;interop.log	pass
+RX1	P4-01-regex	pcre2.cj:build,failure;ol_pcre2.c:compile_pattern	syntaxAndByteBudgetsAreNotMisses：猫加未闭括号报告 UTF-8 偏移 4，正原生码，拒绝反斜线 C	rx-cjpm.log:1961	pass
+RX2	P4-01-regex	pcre2.cj:Program.run;ol_pcre2.c:ol_rx_match	搜索与整串分离、未命中为空；空输入和内含 NUL 的备选分支，锚定前后缀及反斜线 K 重置第 0 组	rx-cjpm.log:1951,1955,1957	pass
+RX3	P4-01-regex	regex.cj:RegexMatch;ol_pcre2.c:ol_rx_match	α猫 捕获 [2,5)，空组与缺席分开；旧结果不依赖程序或可变区间数组；拒绝非码点边界和越界组号	core3.log:738;rx-cjpm.log:1951,1957;production-check.log:1	pass
+RX4	P4-01-regex	regex.cj:RegexLimits;ol_pcre2.c:compile_pattern,ol_rx_compile,ol_rx_is_limit	零预算、3 字节恰限和超限，捕获 256/257、嵌套 128/129；匹配、深度和堆分别拒绝 -47/-53/-63。真实编译上下文接收 1048576 字节，系统两字节链接先触发 120	core3.log:740;rx-cjpm.log:1955,1959,1961,1963;production-check.log:1-2;limits-valgrind.log	pass
+RX5	P4-01-regex	pcre2.cj:Program.run,close	closedProgramTakesPriorityOverInputBudget：零预算开态越限为 LimitExceeded；关闭后两个入口均为 IllegalStateException。原版反例失败，修订生产模块通过；重复关闭和旧结果仍可读	original.log;production-check.log:3;rx-cjpm.log:1951,1953	pass
+N1	P4-01-numeric	rational.cj:Rational.init,toString	rationalNormalizationAndFormatting：2/4 化简、负分母翻转、零为 0/1，整数无分母，1/0 和 0/0 均拒绝	core3.log:747	pass
+N2	P4-01-numeric	rational.cj:combine,operator *,operator /	正负四则、跨大整数乘除约分，零除 ArithmeticException；宽整数与负倒数相乘为 1，零商分母为 1	core3.log:749,751;values.log:1	pass
+N3	P4-01-numeric	rational.cj:compare,hashCode	1/3 与 2/6 同序同散列，三种排序结果、负值及超机器宽比较；相减所得零与规范零散列一致	core3.log:749,751;values.log:1	pass
+N4	P4-01-numeric	statistics.cj:describeIntegers	空样本 None，单项 Int64.Min 不变，奇数中位数 4、偶数精确 1/2	core3.log:753,755;values.log:1	pass
+N5	P4-01-numeric	statistics.cj:describeIntegers	均值 112/5、极值异号 -1/2、同号 Int64 两端无溢出，输入顺序未变；外部 Fraction 对照 7/2	core3.log:753,755;values.log:1;interop.log	pass
+X1	P4-01	core/cjpm.toml;pure.cj:values,boundaries	非测试静态、重定位 A、复用 A 调用程序加载 B 均执行四包值边界并输出一致；无系统 SQLite、PCRE2 直接依赖及三适配器符号	values.log;packaging-a.log;packaging-a.loaded;packaging-b.log;packaging-b.loaded;links.log	pass
+X2	P4-01	linux/oros_linux_{os,sqlite,pcre2}/cjpm.toml;examples/archive_index/cjpm.toml	三个独立生产消费程序各自只引入所选适配器；逐项漏装必须拒绝相应归档。生产正则探针不使用单测归档	os.log;sql.log;production-check.log;links.log;no-os.log;no-sqlite.log;no-pcre2.log	pass
+X3	P4-01	examples/archive_index/src/main.cj:runDatabase,report;release.cj:withRelease	archive_index_interop.py 以真实 USTAR 和 SQLite 跨进程比对命中 2/3、均值与中位数 7/2，写冲突和触发器失败后旧行不变，双错保留主失败	interop.log;app-test-cjpm.log	pass

@@ -63,6 +63,19 @@
 
 该签收不追溯修改首版，也不扩展 Wirestack 或其他平台。发布与复测证据见 [Y08 记录](PROGRESS.md#yjson-独立恢复点)。
 
+### D-051：归档索引与查询
+
+范围以[修订输入](evidence/p4-d051/accepted.sha256)、[依赖清单](evidence/p4-d051/inputs.sha256)和[逐项裁决](evidence/p4-d051/acceptance.tsv)为准。Linux x86_64 GNU、Daily `1.3.0-alpha.20261126001016`。原提交 `914d32ead0` 的 PCRE2 在关闭叠加输入超限时误报 `LimitExceeded`；RX5 只适用于修订后的独立模块，不能把旧二进制标为通过。
+
+| 组合 | 限定范围 |
+|---|---|
+| 纯库静态及重定位 combined | `oros.numeric` 的精确有理数、整数统计，`oros.db`、`oros.os`、`oros.regex` 的公共协议和值类型；无选配适配符号或系统 SQLite、PCRE2 直接动态依赖 |
+| 显式静态 `oros_linux_sqlite` | 系统 SQLite 3.55.0、受信绝对文件名和 SQL；匿名位置参数、逐行消费、事务与池化会话。停止只约束借用，不中断执行中的 SQL |
+| 显式静态 `oros_linux_os` | Linux libc `statvfs` 与本地普通文件的咨询锁；非阻塞只指锁争用，不保证路径解析或元数据查询不等待 |
+| 显式静态 `oros_linux_pcre2` | 系统 PCRE2-8 10.49、UTF/UCP 解释器。引擎使用两字节内部链接，可能早于适配器设置的 1 MiB 编译上限拒绝。关闭后两个匹配入口均先报 `IllegalStateException` |
+
+[应用与限制](docs/oros/api.md#归档索引与查询d-051)。上述动态依赖结论针对非测试应用和纯库，不是对 SDK 内嵌实现的排除声明。不含 native combined、远程锁语义、其他平台或正式性能。
+
 ### D-050：资源复用与指标
 
 [专项输入](evidence/p4-d050/selected.sha256)及[依赖清单](evidence/p4-d050/inputs.sha256)限 Linux x86_64 GNU、Daily `1.3.0-alpha.20261126001016`、纯库源码静态和重定位 combined 消费。[接口与限制](docs/oros/api.md#资源复用和指标d-050)及[逐项裁决](evidence/p4-d050/acceptance.tsv)。

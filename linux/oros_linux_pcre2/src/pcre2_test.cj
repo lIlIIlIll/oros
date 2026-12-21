@@ -27,6 +27,17 @@ func capturesUseOriginalByteOffsetsAndSurviveClose(): Unit {
 }
 
 @Test
+func closedProgramTakesPriorityOverInputBudget(): Unit {
+    let program = Pcre2Engine().compile("", limits: RegexLimits(maxInputBytes: 0))
+    try {
+        @Expect(@AssertThrows[RegexException](program.search("a")).reason, RegexFailure.LimitExceeded)
+        @Expect(@AssertThrows[RegexException](program.fullMatch("a")).reason, RegexFailure.LimitExceeded)
+    } finally { program.close() }
+    @ExpectThrows[IllegalStateException](program.search("a"))
+    @ExpectThrows[IllegalStateException](program.fullMatch("a"))
+}
+
+@Test
 func emptyNulAndAnchoredAlternatives(): Unit {
     let engine = Pcre2Engine()
     let empty = engine.compile("", limits: RegexLimits(maxPatternBytes: 0, maxInputBytes: 0, maxGroups: 0))

@@ -185,7 +185,13 @@ flowchart LR
 | numeric | N1 规范值、零分母；N2 精确四则及零除；N3 比较与散列；N4 空样本与奇偶中位数；N5 整数极值、均值与输入不变 |
 | 组合 | X1 静态纯库不强制链接；X2 选配及漏装拒绝；X3 归档、锁、筛选、写入与统计外部消费 |
 
-[源码清单](evidence/p4-d051/selected.sha256)与[原始结果摘要](evidence/p4-d051/receipts.sha256)分别相对仓库和仓外专项目录。以下为定向验证映射，非发布裁决。
+[独立逐项裁决](evidence/p4-d051/acceptance.tsv)引用本节 ID 及 [API 契约](docs/oros/api.md#归档索引与查询d-051)。`914d32ead0` 的[原始 37 项](evidence/p4-d051/selected.sha256)和[修订版 37 项](evidence/p4-d051/accepted.sha256)仅差 `linux/oros_linux_pcre2/src/pcre2.cj` 及其测试。原版 RX5 失败，旧记录不追授。修订版另见[支持范围](SUPPORT.md#d-051归档索引与查询)和[验收索引](evidence/p4-d051/signoff.sha256)。
+
+- `core3.log`、`os2.log`、`sqlite5.log`、`space.log` 是同源专项运行的断言。其依赖清单与已推送版仅有 `core/src/archive/tar.cj` 的 `Byte` 到 `UInt8` 差异，不进入这些包的调用闭包。跨包索引应用使用新 TAR 实现重新构建。`rx-cjpm.log`、`app-test-cjpm.log`、`interop.log` 分别为修订版的 PCRE2 模块、应用清理测试和独立对端，未用初轮结果代替。
+- [纯库外部断言](supplemental/d051/pure.cj)分别链接普通静态模块和打包 A 重定位后的 `.cjo`、`liboros.so`；核对 `ldd` 后再用同一程序加载打包 B 的库。`values.log`、`combined.log`、`second.log` 对应三次执行。独立原生消费用 [SQLite](supplemental/d051/sqlite.cj)、[OS](supplemental/d051/os.cj)、[PCRE2](supplemental/d051/pcre2.cj)，仅选择各自普通应用构建的静态模块及原生归档，`links.log` 由 `readelf -d`、`nm` 的动态库和适配符号分别判定。SQLite 先对新文件执行，再将其设为只读，以可读不可写的非特权身份传入原路径和指向它的符号链接。
+- RX5 的 `original.log` 为同探针旧版失败；`production-check.log` 为修订版非单测 `.a` 与 `.cjo` 成对链接的结果。`limits-valgrind.log` 只覆盖[原生编译上限探针](supplemental/d051/compile_limits.c)：链接 `-Wl,--wrap=pcre2_set_max_pattern_compiled_length_8` 后原值转发，两次设置成功，较大表达式实际触发系统引擎错误 120，不推断命中了 1 MiB 阈值。
+
+[初轮源码](evidence/p4-d051/selected.sha256)与[原始结果摘要](evidence/p4-d051/receipts.sha256)分别相对初轮仓库和仓外专项目录。以下为定向验证映射，非发布裁决。
 
 | 义务 | 实现、区分断言与实测入口 |
 |---|---|
