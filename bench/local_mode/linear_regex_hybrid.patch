@@ -1,0 +1,51 @@
+--- a/linear_regex.cj
++++ b/linear_regex.cj
+@@ -776,4 +776,7 @@
+ }
+ 
++// First sampled size winning all six pairs for both complete matches and early misses.
++private const LocalWorkspaceStates: Int64 = 256
++
+ class LinearRegex {
+     private let states: Array<LinearRegexState>
+@@ -783,4 +786,5 @@
+     private let table: Option<SchemaRegexTable>
++    private let localWorkspace: Bool
+ 
+     init(states: Array<LinearRegexState>, start: Int64, iRegexp: Bool,
+         table!: Option<SchemaRegexTable> = None) {
+@@ -789,4 +793,5 @@
+         this.iRegexp = iRegexp
+         this.table = table
++        localWorkspace = states.size >= LocalWorkspaceStates && table.isNone()
+     }
+ 
+@@ -814,10 +819,16 @@
+ 
+     func find(input: String, budget: LinearRegexBudget, full!: Bool = false): Bool {
++        if (localWorkspace) { return findLocal(input, budget, full) }
++        findStandard(input, budget, full)
++    }
++
++    private func findStandard(input: String, budget: LinearRegexBudget, full: Bool): Bool {
+         if (let Some(plan) <- table) { return plan.matches(input, budget) }
+-        findNfa(input, budget, full)
++        LinearRegexMatch(states, budget).run(input, start, full, iRegexp)
+     }
+ 
+-    private func findNfa(input: String, budget: LinearRegexBudget, full: Bool): Bool {
+-        let matcher = LinearRegexMatch(states, budget) @local!
++    // Keep the local region out of small matches and the Schema table path.
++    private func findLocal(input: String, budget: LinearRegexBudget, full: Bool): Bool {
++        let matcher = LocalLinearRegexMatch(states, budget) @local!
+         matcher.run(input, start, full, iRegexp)
+     }
+--- a/linear_regex_local_match.cj
++++ b/linear_regex_local_match.cj
+@@ -4,5 +4,5 @@
+ 
+ // A match owns both frontiers. Only consuming atoms enter them, once per position.
+-class LinearRegexMatch {
++class LocalLinearRegexMatch {
+     // The compiled graph and shared step budget outlive this match.
+     private demode let states: Array<LinearRegexState>

@@ -1,0 +1,65 @@
+--- a/linear_regex.cj
++++ b/linear_regex.cj
+@@ -815,6 +815,11 @@
+     func find(input: String, budget: LinearRegexBudget, full!: Bool = false): Bool {
+         if (let Some(plan) <- table) { return plan.matches(input, budget) }
+-        LinearRegexMatch(states, budget).run(input, start, full, iRegexp)
++        findNfa(input, budget, full)
+     }
++
++    private func findNfa(input: String, budget: LinearRegexBudget, full: Bool): Bool {
++        let matcher = LinearRegexMatch(states, budget) @local!
++        matcher.run(input, start, full, iRegexp)
++    }
+ }
+ 
+--- a/linear_regex_match.cj
++++ b/linear_regex_match.cj
+@@ -5,6 +5,7 @@
+ // A match owns both frontiers. Only consuming atoms enter them, once per position.
+ class LinearRegexMatch {
+-    private let states: Array<LinearRegexState>
+-    private let budget: LinearRegexBudget
++    // The compiled graph and shared step budget outlive this match.
++    private demode let states: Array<LinearRegexState>
++    private demode let budget: LinearRegexBudget
+     private let seen: Array<Int64>
+     private let pending: Array<Int64>
+@@ -15,16 +16,16 @@
+     private var position: Int64 = 0
+     private var previous = r'\u{0}'
+-    private var current = None<Rune>
++    private demode var current = None<Rune>
+ 
+-    init(states: Array<LinearRegexState>, budget: LinearRegexBudget) {
++    exclave init(this @local!, states: Array<LinearRegexState>, budget: LinearRegexBudget) {
+         this.states = states
+         this.budget = budget
+-        seen = Array<Int64>(states.size, repeat: -1)
+-        pending = Array<Int64>(states.size, repeat: 0)
+-        active = Array<Int64>(states.size, repeat: 0)
+-        spare = Array<Int64>(states.size, repeat: 0)
++        seen = Array<Int64>(states.size, repeat: -1) @local!
++        pending = Array<Int64>(states.size, repeat: 0) @local!
++        active = Array<Int64>(states.size, repeat: 0) @local!
++        spare = Array<Int64>(states.size, repeat: 0) @local!
+     }
+ 
+-    func run(input: String, start: Int64, full: Bool, iRegexp: Bool): Bool {
++    exclave func run(this @local!, input: String, start: Int64, full: Bool, iRegexp: Bool): Bool {
+         let scalars = input.runes()
+         current = scalars.next()
+@@ -53,5 +54,5 @@
+     }
+ 
+-    private func addClosure(initial: Int64): Unit {
++    private exclave func addClosure(this @local!, initial: Int64): Unit {
+         var index = initial
+         var depth = 0
+@@ -85,5 +86,5 @@
+     }
+ 
+-    private func advance(kind: LinearRegexAtomKind, index: Int64): Bool {
++    private exclave func advance(this @local!, kind: LinearRegexAtomKind, index: Int64): Bool {
+         match (kind) {
+             case LinearRegexAtomKind.Begin => position == 0

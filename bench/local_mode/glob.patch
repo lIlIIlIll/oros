@@ -1,0 +1,11 @@
+--- a/glob.cj
++++ b/glob.cj
+@@ -25,7 +25,7 @@
+         if (path.isAbsolute() != absolute) { return false }
+         // row[j] means the first j segments accept all components seen so far. A ** can
+         // consume the new component (old cell) or no component (new cell to the left).
+-        let row = Array<Bool>(segments.size + 1, repeat: false)
++        let row = Array<Bool>(segments.size + 1, repeat: false) @local!
+         row[0] = true
+         for (j in 0..segments.size) {
+             if (let Recursive <- segments[j]) { row[j + 1] = row[j] }
