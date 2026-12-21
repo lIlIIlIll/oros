@@ -162,6 +162,27 @@ class JsonContextPathTest {
     }
 
     @TestCase
+    func repeatedNestedContainersKeepIndependentPathsAndDepthLimits(): Unit {
+        let text = StringBuilder()
+        text.append("[")
+        for (_ in 0..4096) { text.append("{\"items\":[{\"id\":7}]},") }
+        text.append("{\"items\":[{\"id\":8}]}]")
+        let input = text.toString()
+        for (limit in [512, 733, 1024]) {
+            let options = JsonReadOptions(maxDepth: limit)
+            let document = JsonNode.parse(input, config: options)
+            @Expect(document.toJson(options: JsonWriteOptions(maxDepth: limit)), input)
+            let error = @AssertThrows[JsonException](
+                JsonNode.parse("{\"a/b\":[{\"x\":1,\"x\":2}]}", config: options)
+            )
+            @Expect(error.code, "duplicate_key")
+            @Expect(error.path, "/a~1b/0")
+        }
+        let shallow = @AssertThrows[JsonException](JsonNode.parse(input, config: JsonReadOptions(maxDepth: 3)))
+        @Expect(shallow.code, "max_depth")
+    }
+
+    @TestCase
     func decodeContextKeepsEmptyPathSemanticsWithoutPushes(): Unit {
         let context = GeneratedReadStateV1(JsonReadOptions())
         @Expect(context.currentPath(), "")

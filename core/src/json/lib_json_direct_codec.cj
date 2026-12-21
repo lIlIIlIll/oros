@@ -1902,54 +1902,56 @@ private class GeneratedPathStateV1 {
 
 }
 
-private struct GeneratedTraversalStateV1 {
+// STS 1.2.1 can scan an embedded mut receiver as an object root after argument elimination.
+// Keep one object per reader/writer until the compiler preserves the receiver's base pointer.
+private class GeneratedTraversalStateV1 {
     private let maxDepth: Int64
     private var depth: Int64 = 0
     private var path: Option<GeneratedPathStateV1> = None<GeneratedPathStateV1>
 
     init(maxDepth: Int64) { this.maxDepth = maxDepth }
 
-    mut func pushField(name: String): Unit { pathState().pushField(name) }
-    mut func pushIndex(index: Int64): Unit { pathState().pushIndex(index) }
-    mut func popPath(): Unit { if (let Some(value) <- path) { value.pop() } }
-    mut func updateLastField(name: String): Unit {
+    func pushField(name: String): Unit { pathState().pushField(name) }
+    func pushIndex(index: Int64): Unit { pathState().pushIndex(index) }
+    func popPath(): Unit { if (let Some(value) <- path) { value.pop() } }
+    func updateLastField(name: String): Unit {
         if (let Some(value) <- path) { value.updateLastField(name) }
     }
-    mut func updateLastIndex(index: Int64): Unit {
+    func updateLastIndex(index: Int64): Unit {
         if (let Some(value) <- path) { value.updateLastIndex(index) }
     }
 
     func pathDepth(): Int64 { match (path) { case Some(value) => value.size(); case None => 0 } }
-    mut func pushAutoField(name: String, baseDepth: Int64): Bool {
+    func pushAutoField(name: String, baseDepth: Int64): Bool {
         pathState().pushAutoField(name, baseDepth)
     }
-    mut func pushAutoIndex(index: Int64, baseDepth: Int64): Bool {
+    func pushAutoIndex(index: Int64, baseDepth: Int64): Bool {
         pathState().pushAutoIndex(index, baseDepth)
     }
-    mut func beginAutoValue(pushed: Bool): Unit {
+    func beginAutoValue(pushed: Bool): Unit {
         if (let Some(value) <- path) { value.beginAutoValue(pushed) }
     }
-    mut func completeAutoValue(pushed: Bool): Unit {
+    func completeAutoValue(pushed: Bool): Unit {
         if (let Some(value) <- path) { value.completeAutoValue(pushed) }
     }
 
-    mut func enterValue(): Unit {
+    func enterValue(): Unit {
         if (depth >= maxDepth) {
             throw JsonException("Maximum JSON depth ${maxDepth} exceeded", code: "max_depth", path: currentPath())
         }
         depth++
     }
-    mut func leaveValue(): Unit { if (depth > 0) { depth-- } }
+    func leaveValue(): Unit { if (depth > 0) { depth-- } }
     func remainingDepth(): Int64 { maxDepth - depth }
     func currentPath(): String {
         match (path) { case Some(value) => value.pointer(); case None => "" }
     }
-    mut func reset(): Unit {
+    func reset(): Unit {
         depth = 0
         match (path) { case Some(value) => value.reset(); case None => () }
     }
 
-    private mut func pathState(): GeneratedPathStateV1 {
+    private func pathState(): GeneratedPathStateV1 {
         match (path) {
             case Some(value) => value
             case None =>
@@ -1968,7 +1970,7 @@ private struct GeneratedTraversalStateV1 {
  * @group 20-generated-spi 生成代码 SPI
  */
 public class GeneratedWriteStateV1 {
-    private var traversal: GeneratedTraversalStateV1
+    private let traversal: GeneratedTraversalStateV1
 
     init(config: JsonWriteOptions) {
         traversal = GeneratedTraversalStateV1(config.maxDepth)
@@ -2084,7 +2086,7 @@ public class GeneratedWriteStateV1 {
  * @group 20-generated-spi 生成代码 SPI
  */
 public class GeneratedReadStateV1 {
-    private var traversal: GeneratedTraversalStateV1
+    private let traversal: GeneratedTraversalStateV1
 
     init(config: JsonReadOptions) {
         traversal = GeneratedTraversalStateV1(config.maxDepth)
