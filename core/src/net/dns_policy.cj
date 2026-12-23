@@ -21,8 +21,8 @@ package oros.net
 
 import oros.fs.capture.{RegularFileCapture, captureRegularFile}
 import oros.io.{IOErrorKind, IOException, IOOptions}
-import oros.time.{Clock, SystemClock}
-import std.collection.{ArrayList, HashSet}
+import oros.time.{Clock, MonotonicInstant, SystemClock}
+import std.collection.{ArrayList, HashMap}
 import std.fs.Path
 import std.net.{IPAddress, IPSocketAddress, IPv6Address}
 import std.sync.AtomicInt64
@@ -289,10 +289,50 @@ public struct DnsHostsEntry {
     public let name: String
     public let address: IPAddress
 
-    internal init(name: String, address: IPAddress) {
+    internal let duplicates: Int64
+
+    internal init(name: String, address: IPAddress, duplicates!: Int64 = 0) {
         this.name = name
         this.address = address
+        this.duplicates = duplicates
     }
+}
+
+private class HostsCapture {
+    let entries = ArrayList<DnsHostsEntry>()
+    private let positions = HashMap<String, Int64>()
+
+    func record(name: String, address: IPAddress): Unit {
+        let identity = name + "\u{0}" + address.toString()
+        if (let Some(index) <- positions.get(identity)) {
+            let first = entries[index]
+            entries[index] = DnsHostsEntry(first.name, first.address, duplicates: first.duplicates + 1)
+        } else {
+            positions[identity] = entries.size
+            entries.add(DnsHostsEntry(name, address))
+        }
+    }
+}
+
+/** An immutable answer from a captured hosts file, never DNS or NSS.
+ * The name is the canonical query, not a reverse lookup or CNAME. */
+public struct HostsLookupResult {
+    public let canonicalHost: String
+    private let owned: Array<IPAddress>
+    /** Repeated occurrences of the returned pairs before the capture cutoff. */
+    public let duplicatesRemoved: Int64
+
+    internal init(name: String, addresses: Array<IPAddress>, duplicates: Int64) {
+        canonicalHost = name
+        owned = addresses
+        duplicatesRemoved = duplicates
+    }
+
+    /** Independent copy in file order; O(candidateCount). */
+    public prop addresses: Array<IPAddress> { get() { owned.clone() } }
+    public prop candidateCount: Int64 { get() { owned.size } }
+    /** Static entries have no TTL. Replace the snapshot to refresh them. */
+    public prop expiresAt: ?MonotonicInstant { get() { None } }
 }
 
 /*
@@ -314,8 +354,7 @@ public class DnsHostsFile {
     public static func load(path!: String = "/etc/hosts"): DnsHostsFile {
         checkDnsPolicyPath(path, "hosts")
         let contents = readDnsPolicyText(path)
-        let parsed = ArrayList<DnsHostsEntry>()
-        let seen = HashSet<String>()
+        let capture = HostsCapture()
         for (line in contents.split("\n")) {
             let fields = splitDnsPolicyFields(line)
             if (fields.size < 2) { continue }
@@ -324,19 +363,18 @@ public class DnsHostsFile {
                 case None => continue
             }
             for (index in 1..fields.size) {
-                if (parsed.size >= MaximumEntries) {
-                    return DnsHostsFile(parsed.toArray())
+                if (capture.entries.size >= MaximumEntries) {
+                    return DnsHostsFile(capture.entries.toArray())
                 }
                 let name = try {
                     dnsCanonicalName(fields[index])
                 } catch (_: DnsWireError) {
                     continue
                 }
-                let identity = name + "\u{0}" + address.toString()
-                if (seen.add(identity)) { parsed.add(DnsHostsEntry(name, address)) }
+                capture.record(name, address)
             }
         }
-        DnsHostsFile(parsed.toArray())
+        DnsHostsFile(capture.entries.toArray())
     }
 
     private init(entries: Array<DnsHostsEntry>) {
@@ -351,22 +389,49 @@ public class DnsHostsFile {
     /*
      * Addresses for one canonical name in file order, filtered by family and
      * capped by `maxResults`. Exact duplicates keep their first position; an
-     * empty answer means the snapshot has no such name.
+     * empty answer means no retained address matches the name and family.
      */
     public func addresses(host: String, options!: DnsPolicyOptions = DnsPolicyOptions()): Array<IPAddress> {
-        let name = try {
+        let (values, _, _) = select(checkedName(host), options)
+        values
+    }
+
+    /** Local O(entryCount) scan. Invalid names are argument errors. DnsError
+     * distinguishes an absent name from a known name with no matching family.
+     * No I/O, cache or search expansion. Only returned pairs contribute counts. */
+    public func lookup(host: String, options!: DnsPolicyOptions = DnsPolicyOptions()): HostsLookupResult {
+        let name = checkedName(host)
+        let (values, found, duplicates) = select(name, options)
+        if (!found) { throw DnsError(DnsResolveReason.NameNotFound, "Name absent from hosts snapshot") }
+        if (values.isEmpty()) { throw DnsError(DnsResolveReason.NoData, "No matching address family in hosts") }
+        HostsLookupResult(name, values, duplicates)
+    }
+
+    /** Borrow the client's clock and DNS policy. Only an exact hosts miss
+     * delegates the original query and options. The caller closes the client. */
+    public func withDns(client: DnsClient): Resolver { HostsThenDns(this, client) }
+
+    private func checkedName(host: String): String {
+        try {
             dnsCanonicalName(host)
         } catch (_: DnsWireError) {
             throw IllegalArgumentException("hosts lookup needs a DNS name")
         }
+    }
+
+    private func select(name: String, options: DnsPolicyOptions): (Array<IPAddress>, Bool, Int64) {
         let result = ArrayList<IPAddress>()
-        let seen = HashSet<IPAddress>()
+        var found = false
+        var duplicates = 0i64
         for (entry in entries) {
-            if (result.size >= options.maxResults) { break }
-            if (entry.name != name || !dnsPolicyFamilyMatches(entry.address, options.family)) { continue }
-            if (seen.add(entry.address)) { result.add(entry.address) }
+            if (entry.name != name) { continue }
+            found = true
+            if (!dnsPolicyFamilyMatches(entry.address, options.family)) { continue }
+            result.add(entry.address)
+            duplicates += entry.duplicates
+            if (result.size == options.maxResults) { break }
         }
-        result.toArray()
+        (result.toArray(), found, duplicates)
     }
 }
 
@@ -389,20 +454,39 @@ public class HostsFileResolver <: Resolver {
     public prop clock: Clock { get() { clockValue } }
 
     public func resolve(host: String, port: UInt16, options!: IOOptions): Array<IPSocketAddress> {
+        if (let Some(answer) <- exact(host, port, options)) { return answer }
+        throw IOException(IOErrorKind.Other, 0, causes: [
+            IllegalStateException("The hosts snapshot holds no address for the requested name")
+        ])
+    }
+
+    internal func exact(host: String, port: UInt16, options: IOOptions): ?Array<IPSocketAddress> {
         if (host.isEmpty() || host.contains("\u{0}")) {
             throw IllegalArgumentException("A hosts lookup requires a nonempty host without NUL")
         }
         options.checkActive(clockValue)
         if (let Some(address) <- IPAddress.tryParse(host)) {
-            return [IPSocketAddress(canonicalDnsPolicyAddress(address), port)]
+            return Some([IPSocketAddress(canonicalDnsPolicyAddress(address), port)])
         }
         let addresses = hosts.addresses(host)
-        if (addresses.isEmpty()) {
-            throw IOException(IOErrorKind.Other, 0, causes: [
-                IllegalStateException("The hosts snapshot holds no address for the requested name")
-            ])
-        }
-        let result = Array<IPSocketAddress>(addresses.size, { index => IPSocketAddress(addresses[index], port) })
-        result
+        if (addresses.isEmpty()) { return None }
+        Some(Array<IPSocketAddress>(addresses.size, { index => IPSocketAddress(addresses[index], port) }))
+    }
+}
+
+private class HostsThenDns <: Resolver {
+    private let localResolver: HostsFileResolver
+    private let client: DnsClient
+
+    init(hosts: DnsHostsFile, client: DnsClient) {
+        localResolver = HostsFileResolver(hosts, clock: client.clock)
+        this.client = client
+    }
+
+    public prop clock: Clock { get() { client.clock } }
+
+    public func resolve(host: String, port: UInt16, options!: IOOptions): Array<IPSocketAddress> {
+        if (let Some(answer) <- localResolver.exact(host, port, options)) { return answer }
+        client.resolve(host, port, options: options)
     }
 }

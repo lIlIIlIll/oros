@@ -1,0 +1,2 @@
+NETWORK PROBE PASS checks=465 failures=0
+PASS stage rejections stream=8 listener=7 udp=5 bind=4

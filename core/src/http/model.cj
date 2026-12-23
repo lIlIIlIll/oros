@@ -116,6 +116,14 @@ public class HttpHeaders {
         ownedEntries = entries.clone()
     }
 
+    // HTTP/2 already enforced its negotiated limits. Do not reapply the
+    // unrelated HTTP/1 parser defaults to an accepted head or trailer.
+    init(fields: Http2HeaderList, regularStart!: Int64) {
+        ownedEntries = Array<HttpHeader>(fields.size - regularStart, { i =>
+            HttpHeader(fields.nameAt(i + regularStart), fields.valueAt(i + regularStart))
+        })
+    }
+
     func hasListToken(name: String, token: String): Bool {
         for (entry in ownedEntries) {
             if (asciiCaseEquals(entry.name, name) && listHasToken(entry.value, token)) { return true }

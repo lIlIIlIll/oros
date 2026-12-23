@@ -330,7 +330,11 @@ private func parseRequestLine(head: Array<Byte>, start: Int64, end: Int64): Requ
     } catch (_: IllegalArgumentException) {
         invalidStartLine("HTTP/1 request method is invalid")
     }
-    let target = sliceString(head, first + 1, second)
+    let target = try {
+        sliceString(head, first + 1, second)
+    } catch (_: IllegalArgumentException) {
+        invalidTarget()
+    }
     validateRequestTarget(method, target)
     if (!rangeEquals(head, second + 1, end, "HTTP/1.1")) { invalidVersion() }
     RequestLineParts(method, target, end + 2)
@@ -352,7 +356,6 @@ private func parseResponseLine(head: Array<Byte>, start: Int64, end: Int64): Res
         statusIndex++
     }
     if (status < 100 || status > 999) { invalidStatus() }
-    let reason = sliceString(head, second + 1, end)
     var reasonIndex = second + 1
     while (reasonIndex < end) {
         let value = head[reasonIndex]
@@ -360,6 +363,11 @@ private func parseResponseLine(head: Array<Byte>, start: Int64, end: Int64): Res
             invalidStartLine("HTTP/1 reason phrase contains a control byte")
         }
         reasonIndex++
+    }
+    let reason = try {
+        sliceString(head, second + 1, end)
+    } catch (_: IllegalArgumentException) {
+        invalidStartLine("HTTP/1 reason phrase is not valid UTF-8")
     }
     ResponseLineParts(UInt16(status), reason, end + 2)
 }

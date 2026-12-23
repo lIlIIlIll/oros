@@ -19,28 +19,26 @@ package oros_linux.net
 import oros.bytes.ByteView
 import oros.io.{IOErrorKind, IOException}
 import oros.net.{NetworkErrorCode, NetworkIOException, NetworkPhase, SocketEndpoint, SocketEndpointEvidence,
-    TcpListenOptions, TcpListenerOptionName, TcpSocketOptions, UdpBindOptions, UnixEndpoint, UnixEndpointKind}
+    SocketFailureStage, SocketOperation, TcpListenOptions, TcpListenerOptionName, TcpSocketOptions, UdpBindOptions, UnixEndpoint,
+    UnixEndpointKind}
 import std.net.{IPAddress, IPSocketAddress, IPv4Address, IPv6Address}
 
 foreign {
     func ol_net_new(requestCapacity: Int64, payloadCapacity: Int64, error: CPointer<Int32>): CPointer<Unit>
     func ol_net_take_wake_fd(engine: CPointer<Unit>): Int32
-    func ol_net_listener(engine: CPointer<Unit>, octets: CPointer<UInt8>, family: Int32, port: Int32,
-        scopeId: Int32, backlog: Int32, error: CPointer<Int32>): CPointer<Unit>
-    func ol_net_listener_configured(engine: CPointer<Unit>, octets: CPointer<UInt8>, address: CPointer<Int32>,
-        configuration: CPointer<Int32>, error: CPointer<Int32>): CPointer<Unit>
-    func ol_net_tcp_listener_option(endpoint: CPointer<Unit>, name: Int32, value: CPointer<Int32>): Int32
-    func ol_net_datagram(engine: CPointer<Unit>, octets: CPointer<UInt8>, family: Int32, port: Int32,
-        scopeId: Int32, error: CPointer<Int32>): CPointer<Unit>
-    func ol_net_udp(engine: CPointer<Unit>, octets: CPointer<UInt8>, address: CPointer<Int32>,
-        configuration: CPointer<Int32>, error: CPointer<Int32>): CPointer<Unit>
-    func ol_net_udp_set_peer(endpoint: CPointer<Unit>, octets: CPointer<UInt8>, address: CPointer<Int32>,
+    func ol_net_listener_result_v2(engine: CPointer<Unit>, octets: CPointer<UInt8>, address: CPointer<Int32>,
+        configuration: CPointer<Int32>, defaultBacklog: Int32, result: CPointer<Int32>): CPointer<Unit>
+    func ol_net_tcp_listener_option_v2(endpoint: CPointer<Unit>, name: Int32, value: CPointer<Int32>): Int32
+    func ol_net_udp_result(engine: CPointer<Unit>, octets: CPointer<UInt8>, address: CPointer<Int32>,
+        configuration: CPointer<Int32>, result: CPointer<Int32>): CPointer<Unit>
+    func ol_net_udp_set_peer_v2(endpoint: CPointer<Unit>, octets: CPointer<UInt8>, address: CPointer<Int32>,
         issued: CPointer<Int32>): Int32
-    func ol_net_udp_option(endpoint: CPointer<Unit>, name: Int32, setting: Int32, value: CPointer<Int32>): Int32
-    func ol_net_udp_membership(endpoint: CPointer<Unit>, octets: CPointer<UInt8>, family: Int32,
+    func ol_net_udp_option_v2(endpoint: CPointer<Unit>, name: Int32, setting: Int32, value: CPointer<Int32>): Int32
+    func ol_net_udp_membership_v2(endpoint: CPointer<Unit>, octets: CPointer<UInt8>, family: Int32,
         interfaceIndex: Int32, join: Int32): Int32
     func ol_net_endpoint_close(endpoint: CPointer<Unit>): Int32
     func ol_net_endpoint_closed(endpoint: CPointer<Unit>): Int32
+    func ol_net_endpoint_close_error(endpoint: CPointer<Unit>): Int32
     func ol_net_endpoint_free(endpoint: CPointer<Unit>): Int32
     func ol_net_endpoint_offer_close(endpoint: CPointer<Unit>, stopCode: Int32): Int32
     func ol_net_unix_listener(engine: CPointer<Unit>, kind: Int32, name: CPointer<UInt8>, length: Int32,
@@ -74,6 +72,7 @@ foreign {
     func ol_net_result_value(request: CPointer<Unit>): Int64
     func ol_net_result_native(request: CPointer<Unit>): Int32
     func ol_net_result_connect_error(request: CPointer<Unit>): Int32
+    func ol_net_result_socket_stage(request: CPointer<Unit>): Int32
     func ol_net_take_fd(request: CPointer<Unit>): Int32
     func ol_net_ack(engine: CPointer<Unit>, request: CPointer<Unit>): Int32
     func ol_net_free(request: CPointer<Unit>): Int32
@@ -314,25 +313,9 @@ func netDecidedKind(errno: Int32): IOErrorKind {
     }
 }
 
-private func netResultFailure(record: CPointer<Unit>, status: Int32, nativeStatus: Int32, transferred: Int64,
-    connectError: Int32): IOException {
+private func netResultFailure(status: Int32, nativeStatus: Int32, transferred: Int64): IOException {
     let kind = if (status > 0) { netDecidedKind(status) } else { IOErrorKind.fromStatusCode(status) }
     let code: Int32 = if (nativeStatus > 0) { nativeStatus } else if (status > 0) { status } else { 0 }
-    let reason: ?NetworkErrorCode = match (connectError) {
-        case _ where connectError == NetConnectError.Refused => Some(NetworkErrorCode.ConnectRefused)
-        case _ where connectError == NetConnectError.HostUnreachable => Some(NetworkErrorCode.HostUnreachable)
-        case _ where connectError == NetConnectError.NetworkUnreachable => Some(NetworkErrorCode.NetworkUnreachable)
-        case _ where connectError == NetConnectError.Reset => Some(NetworkErrorCode.ConnectionReset)
-        case _ where connectError == NetConnectError.BrokenPipe => Some(NetworkErrorCode.BrokenPipe)
-        case _ where connectError == NetConnectError.TimedOut => Some(NetworkErrorCode.TimedOut)
-        case _ => None
-    }
-    if (let Some(known) <- reason) {
-        // The decided classified record still owns this address until ack, with no further socket query.
-        let peer = readNetworkAddress(record, NetAddressSelector.AttemptedPeer)
-        let evidence = peer.map { value => SocketEndpointEvidence(attemptedRemote: Some(SocketEndpoint.Internet(value))) }
-        return NetworkIOException((NetworkPhase.TcpConnect, known), kind, transferred, evidence, nativeStatus: code)
-    }
     IOException(kind, transferred, nativeStatus: code)
 }
 
@@ -386,10 +369,37 @@ func decidedNetworkFailure(op: Int32, record: CPointer<Unit>, status: Int32, nat
             return unixNativeFailure(status, phase: NetworkPhase.DatagramSend, transferred: count)
         }
     }
-    let connectError = if (op == NetOp.Connect && status > 0) {
-        unsafe { ol_net_result_connect_error(record) }
-    } else { NetConnectError.Unclassified }
-    netResultFailure(record, status, nativeStatus, count, connectError)
+    let cause = netResultFailure(status, nativeStatus, count)
+    if (status <= 0) { return cause }
+    // The decided request remains owned through these synchronous reads, before ack.
+    let site = unsafe { ol_net_result_socket_stage(record) }
+    if (site == NetSocketStage.Unspecified) { return cause }
+    if (site == NetSocketStage.Connect) {
+        let tag = unsafe { ol_net_result_connect_error(record) }
+        return connectStageFailure(cause, tag, readNetworkAddress(record, NetAddressSelector.Peer))
+    }
+    if (site == NetSocketStage.Send || site == NetSocketStage.Receive) {
+        return datagramFailure(op, record, cause)
+    }
+    // GET_LOCAL follows a successful getpeername or accept4. Earlier sites
+    // must not read PEER as an observation: it can still be the dial target.
+    let peer = if (site == NetSocketStage.GetLocal) { readNetworkAddress(record, NetAddressSelector.Peer) }
+        else { None<IPSocketAddress> }
+    socketRequestFailure(op, site, cause, peer)
+}
+
+private func datagramFailure(op: Int32, record: CPointer<Unit>, cause: IOException): NetworkIOException {
+    let local = readNetworkAddress(record, NetAddressSelector.Local)
+    let target = if (op == NetOp.SendTo) { readNetworkAddress(record, NetAddressSelector.Peer) }
+        else { None<IPSocketAddress> }
+    let facts = SocketEndpointEvidence(observedLocal: local.map { address => SocketEndpoint.Internet(address) },
+        attemptedRemote: target.map { address => SocketEndpoint.Internet(address) })
+    let (phase, operation) = if (op == NetOp.ReceiveFrom) {
+        (NetworkPhase.DatagramReceive, SocketOperation.Receive)
+    } else {
+        (NetworkPhase.DatagramSend, SocketOperation.Send)
+    }
+    socketError(phase, SocketFailureStage.Active, operation, cause, endpoints: Some(facts))
 }
 
 /* Creates the engine and one reactor thread; never returns a partial engine. */
@@ -418,25 +428,18 @@ func takeNetworkWakeFD(engine: CPointer<Unit>): Int32 {
 func createNetworkListener(engine: CPointer<Unit>, address: IPSocketAddress, backlog: Int32,
     configuration: ?TcpListenOptions): CPointer<Unit> {
     let parts = splitNetAddress(address)
-    let (handle, error) = withNetError { errorPin =>
-        withNetOctets(parts.octets) { octets =>
-            if (let Some(value) <- configuration) {
-                return openConfiguredListener(engine, octets, parts, encodeListenerConfiguration(backlog, value), errorPin)
-            }
-            unsafe {
-                ol_net_listener(engine, octets, parts.family, parts.port, parts.scope, backlog, errorPin)
-            }
-        }
+    let result = Array<Int32>(2, repeat: 0)
+    let settings = configuration.map { value => encodeListenerConfiguration(backlog, value) }
+    let handle = withSocketFactory(parts, settings, result) { octets, input, config, output =>
+        unsafe { ol_net_listener_result_v2(engine, octets, input, config, backlog, output) }
     }
-    match (handle) {
-        case Some(endpoint) => endpoint
-        case None =>
-            checkNetCall(error, "Listener could not be created")
-            throw IllegalStateException("Native listener was not created")
-    }
+    if (unsafe { !handle.isNull() }) { return handle }
+    if (result[0] >= 0) { throw IllegalStateException("Native listener was not created") }
+    let cause = netCallFailure(result[0], "Listener could not be created")
+    throw socketFactoryFailure(NetworkPhase.ServerAccept, result[1], address, cause)
 }
 
-func readTcpListenerOption(endpoint: CPointer<Unit>, setting: TcpListenerOptionName): Int64 {
+func readTcpListenerOption(endpoint: CPointer<Unit>, setting: TcpListenerOptionName, bound: IPSocketAddress): Int64 {
     // Tag numbers are the closed ol_net_tcp_listener_option_name set.
     let tag: Int32 = match (setting) {
         case TcpListenerOptionName.ReuseAddress => 1
@@ -449,13 +452,18 @@ func readTcpListenerOption(endpoint: CPointer<Unit>, setting: TcpListenerOptionN
     let status = unsafe {
         // The endpoint pin and value array live for this one bounded copy-out.
         let pin = acquireArrayRawData(value)
-        try { ol_net_tcp_listener_option(endpoint, tag, CPointer<Int32>(pin.pointer)) }
+        try { ol_net_tcp_listener_option_v2(endpoint, tag, CPointer<Int32>(pin.pointer)) }
         finally { releaseArrayRawData(pin) }
     }
     // These are pre-syscall refusals by the checked native owner.
     if (status == -9) { throw IOException(IOErrorKind.Closed, 0) }
     if (status == -16) { throw IOException(IOErrorKind.Busy, 0) }
-    checkNetCall(status, "TCP listener option query failed")
+    if (status < 0) { throw netCallFailure(status, "TCP listener option query refused") }
+    if (status > 0) {
+        let evidence = SocketEndpointEvidence(observedLocal: Some(SocketEndpoint.Internet(bound)))
+        throw socketError(NetworkPhase.ServerAccept, SocketFailureStage.Active, SocketOperation.GetOption,
+            netCallFailure(-status, "TCP listener option query failed"), endpoints: Some(evidence))
+    }
     Int64(value[0])
 }
 
@@ -535,50 +543,47 @@ private func encodeListenerConfiguration(backlog: Int32, options: TcpListenOptio
         noDelay, keepAlive, receive, send]
 }
 
-private func openConfiguredListener(engine: CPointer<Unit>, octets: CPointer<UInt8>, parts: NetAddressParts,
-    configuration: Array<Int32>, error: CPointer<Int32>): CPointer<Unit> {
-    let address = [parts.family, parts.port, parts.scope]
-    // The ABI copies the ten option values and the address during this call.
+// The factory synchronously consumes the IP octets and three address words,
+// plus ten listener or five UDP config words, and fills two result words.
+// NULL selects the default profile. No pointer is retained by the endpoint.
+private func withSocketFactory(parts: NetAddressParts, settings: ?Array<Int32>, result: Array<Int32>,
+    call: (CPointer<UInt8>, CPointer<Int32>, CPointer<Int32>, CPointer<Int32>) -> CPointer<Unit>): CPointer<Unit> {
+    withNetOctets(parts.octets) { octets =>
+        withNetAddressWords(parts) { input =>
+            withSocketWords(result) { output =>
+                if (let Some(words) <- settings) {
+                    return withSocketWords(words) { config => call(octets, input, config, output) }
+                }
+                call(octets, input, CPointer<Int32>(), output)
+            }
+        }
+    }
+}
+
+private func withSocketWords(words: Array<Int32>, call: (CPointer<Int32>) -> CPointer<Unit>): CPointer<Unit> {
     unsafe {
-        let pinnedAddress = acquireArrayRawData(address)
-        try {
-            let pinnedOptions = acquireArrayRawData(configuration)
-            try {
-                ol_net_listener_configured(engine, octets, CPointer<Int32>(pinnedAddress.pointer),
-                    CPointer<Int32>(pinnedOptions.pointer), error)
-            } finally { releaseArrayRawData(pinnedOptions) }
-        } finally { releaseArrayRawData(pinnedAddress) }
+        let pin = acquireArrayRawData(words)
+        try { call(CPointer<Int32>(pin.pointer)) } finally { releaseArrayRawData(pin) }
     }
 }
 
 func createNetworkDatagram(engine: CPointer<Unit>, address: IPSocketAddress, udp!: ?UdpBindOptions = None): CPointer<Unit> {
     let parts = splitNetAddress(address)
-    let (handle, error) = withNetError { errorPin =>
-        withNetOctets(parts.octets) { octets =>
-            if (let Some(config) <- udp) {
-                return withNetAddressWords(parts, { words => openNetworkUdp(engine, octets, words, config, errorPin) })
-            }
-            unsafe { ol_net_datagram(engine, octets, parts.family, parts.port, parts.scope, errorPin) }
-        }
+    let result = Array<Int32>(2, repeat: 0)
+    let settings = udp.map { config => encodeUdpConfiguration(config) }
+    let handle = withSocketFactory(parts, settings, result) { octets, input, config, output =>
+        unsafe { ol_net_udp_result(engine, octets, input, config, output) }
     }
-    match (handle) {
-        case Some(endpoint) => endpoint
-        case None =>
-            checkNetCall(error, "Datagram socket could not be created")
-            throw IllegalStateException("Native datagram socket was not created")
-    }
+    if (unsafe { !handle.isNull() }) { return handle }
+    if (result[0] >= 0) { throw IllegalStateException("Native datagram socket was not created") }
+    let cause = netCallFailure(result[0], "Datagram socket could not be created")
+    throw socketFactoryFailure(NetworkPhase.AddressSelection, result[1], address, cause)
 }
 
-private func openNetworkUdp(engine: CPointer<Unit>, octets: CPointer<UInt8>, words: CPointer<Int32>,
-    config: UdpBindOptions, error: CPointer<Int32>): CPointer<Unit> {
+private func encodeUdpConfiguration(config: UdpBindOptions): Array<Int32> {
     let only: Int32 = if (let Some(enabled) <- config.ipv6Only) { if (enabled) { 1 } else { 0 } } else { -1 }
-    let values = [if (config.reuseAddress) { 1i32 } else { 0i32 }, if (config.reusePort) { 1i32 } else { 0i32 },
+    [if (config.reuseAddress) { 1i32 } else { 0i32 }, if (config.reusePort) { 1i32 } else { 0i32 },
         only, config.receiveBufferBytes.getOrDefault({ => 0 }), config.sendBufferBytes.getOrDefault({ => 0 })]
-    unsafe {
-        let pin = acquireArrayRawData(values)
-        try { ol_net_udp(engine, octets, words, CPointer<Int32>(pin.pointer), error) }
-        finally { releaseArrayRawData(pin) }
-    }
 }
 
 private func withNetAddressWords<T>(parts: NetAddressParts, body: (CPointer<Int32>) -> T): T {
@@ -590,14 +595,14 @@ private func withNetAddressWords<T>(parts: NetAddressParts, body: (CPointer<Int3
     }
 }
 
-func changeNetworkUdpPeer(handle: CPointer<Unit>, peer: ?IPSocketAddress): (Int32, Bool) {
+func changeNetworkUdpPeer(handle: CPointer<Unit>, peer: ?IPSocketAddress): (Int32, Int32) {
     let issued = Array<Int32>(1, repeat: 0)
     let status = unsafe {
         let pinned = acquireArrayRawData(issued)
         try { invokeUdpPeerChange(handle, peer, CPointer<Int32>(pinned.pointer)) }
         finally { releaseArrayRawData(pinned) }
     }
-    (status, issued[0] != 0)
+    (status, issued[0])
 }
 
 private func invokeUdpPeerChange(handle: CPointer<Unit>, peer: ?IPSocketAddress, issued: CPointer<Int32>): Int32 {
@@ -605,36 +610,41 @@ private func invokeUdpPeerChange(handle: CPointer<Unit>, peer: ?IPSocketAddress,
     if (let Some(address) <- peer) {
         let parts = splitNetAddress(address)
         return withNetOctets(parts.octets, { octets =>
-            withNetAddressWords(parts, { words => unsafe { ol_net_udp_set_peer(handle, octets, words, issued) } })
+            withNetAddressWords(parts, { words => unsafe { ol_net_udp_set_peer_v2(handle, octets, words, issued) } })
         })
     }
-    unsafe { ol_net_udp_set_peer(handle, CPointer<UInt8>(), CPointer<Int32>(), issued) }
+    unsafe { ol_net_udp_set_peer_v2(handle, CPointer<UInt8>(), CPointer<Int32>(), issued) }
 }
 
-func networkUdpOption(handle: CPointer<Unit>, option: Int32, setting: ?Int32): Int64 {
+// Both v2 calls borrow the pinned scalar or address only during synchronous dispatch.
+func networkUdpOption(handle: CPointer<Unit>, option: Int32, setting: ?Int32, bound: IPSocketAddress): Int64 {
     let result = [setting.getOrDefault({ => 0 })]
     let status = unsafe {
         let pin = acquireArrayRawData(result)
-        try { ol_net_udp_option(handle, option, if (setting.isSome()) { 1 } else { 0 }, CPointer<Int32>(pin.pointer)) }
+        try { ol_net_udp_option_v2(handle, option, if (setting.isSome()) { 1 } else { 0 }, CPointer<Int32>(pin.pointer)) }
         finally { releaseArrayRawData(pin) }
     }
-    checkUdpControl(status, "UDP option was refused")
+    if (status != 0) {
+        let operation = if (setting.isSome()) { SocketOperation.SetOption } else { SocketOperation.GetOption }
+        checkUdpControl(status, "UDP option was refused", bound, operation)
+    }
     Int64(result[0])
 }
 
-func networkUdpMembership(handle: CPointer<Unit>, group: NetAddressParts, index: Int32, join: Bool): Unit {
+func networkUdpMembership(handle: CPointer<Unit>, group: NetAddressParts, index: Int32, join: Bool,
+    bound: IPSocketAddress): Unit {
     let status = withNetOctets(group.octets, { octets =>
-        unsafe { ol_net_udp_membership(handle, octets, group.family, index, if (join) { 1 } else { 0 }) }
+        unsafe { ol_net_udp_membership_v2(handle, octets, group.family, index, if (join) { 1 } else { 0 }) }
     })
-    checkUdpControl(status, "UDP multicast membership was refused")
+    checkUdpControl(status, "UDP multicast membership was refused", bound, SocketOperation.SetOption)
 }
 
-private func checkUdpControl(status: Int32, message: String): Unit {
-    if (status == -95) {
-        throw NetworkIOException(NetworkPhase.DatagramSend, NetworkErrorCode.Unsupported, IOErrorKind.Other, 0,
-            nativeStatus: 95)
-    }
-    checkNetCall(status, message)
+private func checkUdpControl(status: Int32, message: String, bound: IPSocketAddress, operation: SocketOperation): Unit {
+    // Only positive v2 results reached native dispatch. Admission has no operation evidence.
+    if (status <= 0) { return checkNetCall(status, message) }
+    let evidence = SocketEndpointEvidence(observedLocal: Some(SocketEndpoint.Internet(bound)))
+    throw socketError(NetworkPhase.DatagramSend, SocketFailureStage.Active, operation,
+        netCallFailure(-status, message), endpoints: Some(evidence))
 }
 
 func namedUnixKind(endpoint: UnixEndpoint): Int32 {

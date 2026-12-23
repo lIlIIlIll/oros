@@ -48,8 +48,7 @@ func connectTcpCandidates(dialer: TcpDialer, endpoints: Array<IPSocketAddress>, 
                 if (let Some(failures) <- earlier) {
                     let causes = Array<Exception>(failures.size + 1, { i => if (i == 0) { error } else { failures[i - 1] } })
                     if (let Some(classified) <- (error as NetworkIOException)) {
-                        throw NetworkIOException((classified.phase, classified.code), error.kind, error.transferred,
-                            classified.endpoints, nativeStatus: error.nativeStatus, causes: causes)
+                        throw NetworkIOException(classified, causes)
                     }
                     throw IOException(error.kind, error.transferred, nativeStatus: error.nativeStatus, causes: causes)
                 }

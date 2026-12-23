@@ -439,20 +439,21 @@ public class DnsClient <: Resolver {
             throw transportError(error, server, options)
         }
         withDnsResource({ => socket.close() }, { =>
+            let local = socket.localAddress
             try {
                 socket.sendTo(server, ByteView(request), options: options)
             } catch (error: IOException) {
-                throw transportError(error, server, options)
+                throw transportError(error, server, options, local: Some(local))
             }
             var malformed: ?DnsError = None<DnsError>
             var packets: Int64 = 0
             let buffer = Array<Byte>(configValue.maximumMessageBytes, repeat: 0u8)
             while (packets < DnsClientPacketsPerAttempt) {
-                checkDnsActive(options)
                 let datagram = try {
+                    options.checkActive(clockValue)
                     socket.receiveFrom(buffer, options: options)
                 } catch (error: IOException) {
-                    throw transportError(error, server, options)
+                    throw transportError(error, server, options, local: Some(local))
                 }
                 packets++
                 /* A datagram that does not come from the chosen server is noise. */
@@ -531,16 +532,12 @@ public class DnsClient <: Resolver {
             let frame = Array<Byte>(request.size + 2, repeat: 0u8)
             putU16BE(frame, 0, UInt16(request.size))
             request.copyTo(frame, 0, 2, request.size)
-            try {
-                writeAllDirect(writer, ByteView(frame), options: options)
-            } catch (error: IOException) {
-                throw transportError(error, server, options)
-            }
             let lengthBytes = Array<Byte>(2, repeat: 0u8)
             try {
+                writeAllDirect(writer, ByteView(frame), options: options)
                 readExactDirect(reader, lengthBytes, options: options)
             } catch (error: IOException) {
-                throw transportError(error, server, options)
+                throw transportError(error, server, options, local: Some(connection.localAddress))
             }
             let length = Int64(getU16BE(ByteView(lengthBytes), 0))
             if (length < 12 || length > configValue.maximumMessageBytes) {
@@ -550,7 +547,7 @@ public class DnsClient <: Resolver {
             try {
                 readExactDirect(reader, response, options: options)
             } catch (error: IOException) {
-                throw transportError(error, server, options)
+                throw transportError(error, server, options, local: Some(connection.localAddress))
             }
             let summary = try {
                 dnsParse(response, limits: DnsParserLimits(
@@ -586,15 +583,15 @@ public class DnsClient <: Resolver {
     }
 
     /* A stop keeps its own class; anything else becomes a transport failure. */
-    private func transportError(error: IOException, server: IPSocketAddress, options: IOOptions): DnsError {
+    private func transportError(error: IOException, server: IPSocketAddress, options: IOOptions,
+        local!: ?IPSocketAddress = None): DnsError {
         let reason = match (error.kind) {
             case IOErrorKind.Cancelled => DnsResolveReason.Cancelled
             case IOErrorKind.TimedOut => DnsResolveReason.TimedOut
             case IOErrorKind.Closed => DnsResolveReason.Closed
             case _ => DnsResolveReason.TemporaryFailure
         }
-        DnsError(reason, "DNS transport failed before a valid response was received", nameserver: Some(server),
-            causes: [error], expiredDeadline: witnessedDnsDeadline(options, error))
+        DnsError(reason, server, local, error, witnessedDnsDeadline(options, error))
     }
 
     /* ---- answer extraction ---- */

@@ -20,6 +20,10 @@ private func sample(name: String, count: Int64, expected: Int64, body: () -> Int
 }
 
 main(args: Array<String>) {
+    if (args.size >= 1 && args[0] == "operation-context") {
+        operationContextMode(args)
+        return
+    }
     if (args.size >= 1 && args[0] == "tcp-partial") {
         tcpPartialMode(args)
         return

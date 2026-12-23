@@ -7,7 +7,9 @@ import oros.net.{Datagram, NetworkErrorCode, NetworkIOException, NetworkPhase, U
 import oros.time.Clock
 import std.net.{IPAddress, IPSocketAddress}
 
-private let MaximumUdpPayload = 65507
+// The portable send and allocation limit also applies to IPv6; the original
+// datagram length reported on truncation can be larger on that family.
+private let MaximumUdpPayload = UdpReceiveResult.MaximumIpv4Payload
 
 /** One UDP descriptor and one send and receive lane. Peer control excludes
  * both lanes, and conflicting operations do not queue. */
@@ -41,15 +43,18 @@ public class LinuxUdpSocket <: ClockedIO {
                 endpoint.publishPeer(None)
                 return
             }
-            let (status, issued) = endpoint.engine.withUdpEndpoint(endpoint.id, options,
+            let (status, site) = endpoint.engine.withUdpEndpoint(endpoint.id, options,
                 { handle => changeNetworkUdpPeer(handle, next) })
+            let issued = site != NetSocketStage.Unspecified
             try {
                 try { options.checkActive(clock) }
                 catch (stop: IOException) {
                     if (status >= 0) { throw stop }
                     throw IOException(stop.kind, 0, nativeStatus: -status, causes: [stop])
                 }
-                checkNetCall(status, "UDP peer control failed")
+                if (status < 0) {
+                    throw udpPeerFailure(site, netCallFailure(status, "UDP peer control failed"), bound, next)
+                }
                 let actual: ?IPSocketAddress = if (next.isSome()) {
                     endpoint.engine.withUdpEndpoint(endpoint.id, options, { handle =>
                         Some(readNetworkAddress(handle, NetAddressSelector.Peer).getOrThrow())
@@ -105,7 +110,8 @@ public class LinuxUdpSocket <: ClockedIO {
             endpoint.engine.checkDatagramReceiveCapacity(capacity)
             let storage = Array<Byte>(capacity, repeat: 0)
             let message = endpoint.engine.receiveDatagram(endpoint.id, storage, options)
-            UdpReceiveResult(message, ByteView(storage).slice(0, message.transferred))
+            // The request has retired and no other caller has seen storage.
+            UdpReceiveResult.takeOwnership(message, storage)
         })
     }
 
@@ -114,7 +120,7 @@ public class LinuxUdpSocket <: ClockedIO {
     public func getOption(name: UdpSocketOptionName, options!: IOOptions = IOOptions()): Int64 {
         endpoint.borrow(DatagramLane.Peer, options, { =>
             endpoint.engine.withUdpEndpoint(endpoint.id, options,
-                { handle => networkUdpOption(handle, udpOptionNumber(name), None) })
+                { handle => networkUdpOption(handle, udpOptionNumber(name), None, bound) })
         })
     }
 
@@ -125,7 +131,7 @@ public class LinuxUdpSocket <: ClockedIO {
         endpoint.borrow(DatagramLane.Peer, options, { =>
             for ((name, value) in prepared) {
                 let _ = endpoint.engine.withUdpEndpoint(endpoint.id, options,
-                    { handle => networkUdpOption(handle, name, Some(value)) })
+                    { handle => networkUdpOption(handle, name, Some(value), bound) })
             }
         })
     }
@@ -146,7 +152,7 @@ public class LinuxUdpSocket <: ClockedIO {
             if (memberships.isNone()) { memberships = Some(UdpMemberships()) }
             memberships.getOrThrow().apply(request, join, { =>
                 endpoint.engine.withUdpEndpoint(endpoint.id, options, { handle =>
-                    networkUdpMembership(handle, request.parts, request.index, join)
+                    networkUdpMembership(handle, request.parts, request.index, join, bound)
                 })
             })
         })

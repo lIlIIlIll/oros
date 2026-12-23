@@ -886,6 +886,19 @@ public class Http1MessageBody {
         this.opener = open
     }
 
+    /** Unknown-length stream with a fresh byte budget per open. Requires
+     * 0 <= maximumBytes < Int64.Max. The reader is borrowed. At the limit,
+     * a nonempty read probes one byte for EOF; an extra byte is consumed but
+     * never delivered and causes LimitExceeded. A failed probe is terminal.
+     * Concurrent nonempty reads on the same open reader report Busy. */
+    public static func bounded(maximumBytes: Int64, open: () -> DirectReader,
+        ownership!: HttpBodyOwnership = HttpBodyOwnership.OneShot): Http1MessageBody {
+        if (maximumBytes < 0 || maximumBytes == Int64.Max) {
+            throw IllegalArgumentException("HTTP streaming limit must leave room for an EOF probe")
+        }
+        Http1MessageBody(None, { => BoundedMessageReader(open(), maximumBytes) }, ownership: ownership)
+    }
+
     /* Borrows the view's bytes; the default one-shot policy matches a buffered payload. */
     public static func bytes(source: ByteView,
         ownership!: HttpBodyOwnership = HttpBodyOwnership.OneShot): Http1MessageBody {
@@ -1699,7 +1712,7 @@ func buildResponseHead(status: UInt16, reason: String, entries: Array<HttpHeader
  * one-shot body. It opens nothing, so refusing a request here cannot consume a
  * valid body or leave a transport behind.
  */
-private func preflightClientRequest(request: Http1ClientRequest): RequestWire {
+private func preflightClientRequest(request: Http1ClientRequest, limits: HttpLimits): RequestWire {
     if (request.method.value == "CONNECT") {
         throw HttpAssemblyException(HttpAssemblyErrorCode.TunnelNotSupported,
             "CONNECT establishes a tunnel the HTTP/1.1 core does not assemble")
@@ -1707,6 +1720,9 @@ private func preflightClientRequest(request: Http1ClientRequest): RequestWire {
     let entries = request.headers.entries
     validateReservedHeaders(entries, true)
     let wire = requestWire(request.body)
+    if (let Some(length) <- wire.declaredLength && length > limits.maxBodyBytes) {
+        throw IllegalArgumentException("HTTP/1 request body exceeds maxBodyBytes")
+    }
     if (let Some(descriptor) <- request.body) {
         if (descriptor.isSpent && !isReplayableBody(descriptor)) {
             throw HttpAssemblyException(
@@ -2129,7 +2145,7 @@ public class HttpClientConnection {
     private func runExchange(target: HttpOrigin, request: Http1ClientRequest, options: IOOptions,
         evidence: ?Http1AttemptEvidence, poolLease: ?Http1PoolLease, forwarding: ?Http1ProxyRequest): Http1Response {
         checkEntry(options, channel.clock)
-        let wire = preflightClientRequest(request)
+        let wire = preflightClientRequest(request, limits)
         let entries = request.headers.entries
         let proxyReuse = match (forwarding) {
             case Some(proxy) => proxy.allowReuse
@@ -2633,7 +2649,7 @@ public class HttpClient <: ClockedIO {
         pool.checkRequestRoute(target)
         /* Reserved fields, CONNECT and a spent one-shot body are refused before
          * any quota row or request identity is consumed. */
-        let _ = preflightClientRequest(request)
+        let _ = preflightClientRequest(request, limits)
         /* A redirect replaces the target, so the initial origin admits here. */
         return pool.requests.map { ledger => ledger.begin(target, options) }
     }
@@ -2662,7 +2678,7 @@ public class HttpClient <: ClockedIO {
          * diagnostic and a healthy pooled connection is never disturbed by a
          * request that could not have been sent anyway.
          */
-        let _ = preflightClientRequest(request)
+        let _ = preflightClientRequest(request, limits)
         let forwarding = route.planProxy(target)
         if (forwarding.isSome()) { checkEntry(options, route.clock) }
         let exchange = { =>

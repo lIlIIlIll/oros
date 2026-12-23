@@ -670,6 +670,18 @@ func externalIdentityCannotBeUsedByAnotherProviderOrOverriddenPerHandshake(): Un
 
 @When[test]
 @Test
+func unsupportedPeerEvidenceDoesNotImplyAnAnonymousPeer(): Unit {
+    let (session, duplex) = sessionFor(ScriptedEngine([]), [])
+    try {
+        @Expect(session.peerEvidence().isNone())
+        @Expect(duplex.resource.aborted, 0)
+    } finally { session.abort() }
+    @Expect(@AssertThrows[TlsException](session.peerEvidence()).tlsCode, TlsErrorCode.Closed)
+    @Expect(duplex.resource.aborted, 1)
+}
+
+@When[test]
+@Test
 func plaintextReadProgressIsExactAndCountsStaySeparate(): Unit {
     let (session, duplex) = sessionFor(ScriptedEngine([TlsPlaintextRead.Data(5)]),
         Array<Byte>(40, repeat: 1))

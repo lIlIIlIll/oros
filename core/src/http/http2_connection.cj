@@ -1363,11 +1363,16 @@ public class Http2Connection {
         } finally {
             synchronized(gate) {
                 while (startupOwner.isSome()) { gate.wait() }
-                let _ = machine.finish()
-                for (stream in streams) { stream.acceptConnectionClose(Http2ErrorCode.NoError) }
-                streams.clear()
-                flow.close()
-                joinedRetirement = true
+                if (!joinedRetirement) {
+                    let _ = machine.finish()
+                    let completion = machine.completion.getOrThrow()
+                    // Reader exit alone cannot retire streams still owned by the writer.
+                    for (stream in streams) { stream.acceptConnectionClose(completion.code) }
+                    let _ = registry.closeConnection(completion)
+                    streams.clear()
+                    flow.close()
+                    joinedRetirement = true
+                }
             }
         }
     }

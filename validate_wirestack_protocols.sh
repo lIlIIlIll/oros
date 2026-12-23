@@ -230,8 +230,11 @@ https="$work/https-target/release/bin/main"
     unset OROS_TLS_TEST_MATERIAL OROS_TLS_PROVIDER_MATERIAL
     timeout -k 10s 600s cjpm test -j1 --target-dir "$work/https-target" --no-progress --no-color --timeout-each=30s
 ) > "$work/provider-tests.log" 2>&1
-grep -Fq 'PASSED: 9, SKIPPED: 0, ERROR: 0' "$work/provider-tests.log"
-grep -Eq '^\s*\[ PASSED \] CASE: disjointAlpnIsRefusedDuringTheNativeHandshake \([0-9]+ ns\)$' "$work/provider-tests.log"
+grep -Fq 'PASSED: 11, SKIPPED: 0, ERROR: 0' "$work/provider-tests.log"
+for name in disjointAlpnIsRefusedDuringTheNativeHandshake \
+    verifiedPeerEvidenceSurvivesEngineCloseWithoutConfusingSniAndPins peerReportAcceptsTheFullAlpnProtocolNameRange; do
+    [[ $(grep -Ec "^[[:space:]]*\\[ PASSED \\] CASE: $name \\([0-9]+ ns\\)$" "$work/provider-tests.log") == 1 ]]
+done
 nm "$https" > "$work/https-symbols.log"
 grep -Eq ' T oros_tls_engine_handshake_step$' "$work/https-symbols.log"
 grep -Eq ' T oros_tls_websocket_random$' "$work/https-symbols.log"

@@ -1,0 +1,6 @@
+error: 'localAddress' is not a member of class 'MemoryDuplex'
+error: 'remoteAddress' is not a member of class 'MemoryDuplex'
+error: 'markConnecting' is not a member of struct 'TcpConnection'
+error: 'markAccepted' is not a member of struct 'TcpConnection'
+error: 'markOpen' is not a member of struct 'TcpConnection'
+error: 'markClosed' is not a member of struct 'TcpConnection'

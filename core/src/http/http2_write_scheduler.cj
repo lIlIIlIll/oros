@@ -84,6 +84,19 @@ public class Http2ConnectionLimits {
     public let maxConcurrentStreams: UInt32
     public let maxConcurrentPushes: UInt32
     public let maxPushesPerRequest: UInt32
+    public let responsePolicy: Http2ResponsePolicy
+
+    /** Apply a response policy without changing the connection's other bounds. */
+    public init(policy: Http2ResponsePolicy, base!: Http2ConnectionLimits = Http2ConnectionLimits()) {
+        responsePolicy = policy
+        maxPendingWrites = base.maxPendingWrites
+        maxPendingWriteBytes = base.maxPendingWriteBytes
+        reservedControlBytes = base.reservedControlBytes
+        maxRetainedDataBytes = base.maxRetainedDataBytes
+        maxConcurrentStreams = base.maxConcurrentStreams
+        maxConcurrentPushes = base.maxConcurrentPushes
+        maxPushesPerRequest = base.maxPushesPerRequest
+    }
 
     public init(
         maxPendingWrites!: UInt32 = 256u32,
@@ -117,6 +130,7 @@ public class Http2ConnectionLimits {
         this.maxConcurrentStreams = maxConcurrentStreams
         this.maxConcurrentPushes = maxConcurrentPushes
         this.maxPushesPerRequest = maxPushesPerRequest
+        responsePolicy = Http2ResponsePolicy()
     }
 }
 

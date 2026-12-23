@@ -1,0 +1,11 @@
+stage	iterations	checksum
+control-loop	10000	5000
+background-context-check	10000	0
+deadline-check	10000	0
+none-cancellation-registration	10000	10000
+cancellable-registration	10000	10000
+operation-gate	10000	10000
+empty-background-read	10000	10000
+ready-background-read	10000	380000
+none-read-timeout-assignment	10000	10000
+ready-observed-read	10000	380000

@@ -14,31 +14,50 @@ public class GzipClient {
     private let passThroughUnsupported: Bool
 
     private let buffers: ?HttpBufferBudget
+    private let totalTimeout: ?Duration
 
     /** Borrow the optional shared budget. Non-HEAD requests reserve the decoder bound
      * before sending; only a decoded response retains that charge after handoff. */
     public init(client: HttpClient, limits!: GzipLimits = GzipLimits(), passThroughUnsupported!: Bool = false,
         buffers!: ?HttpBufferBudget = None) {
+        this(client, limits, passThroughUnsupported, buffers, None)
+    }
+
+    /** The positive timeout starts once per request before buffer admission.
+     * It can shorten, never extend, the caller's deadline. It covers reads
+     * and buffered decoding, but does not close an unattended response. */
+    public init(client: HttpClient, requestTimeout: Duration, limits!: GzipLimits = GzipLimits(),
+        passThroughUnsupported!: Bool = false, buffers!: ?HttpBufferBudget = None) {
+        this(client, limits, passThroughUnsupported, buffers, Some(requestTimeout))
+    }
+
+    private init(client: HttpClient, limits: GzipLimits, passThroughUnsupported: Bool,
+        buffers: ?HttpBufferBudget, timeout: ?Duration) {
+        if (let Some(cap) <- timeout && cap <= Duration.Zero) {
+            throw IllegalArgumentException("gzip request timeout must be positive")
+        }
         this.client = client
         this.limits = limits
         this.passThroughUnsupported = passThroughUnsupported
         this.buffers = buffers
+        totalTimeout = timeout
     }
 
     public func request(url: String, request: Http1ClientRequest, options!: IOOptions = IOOptions()): GzipResponse {
+        let effective = if (let Some(cap) <- totalTimeout) { options.withTimeout(cap, client.clock) } else { options }
         let outgoing = gzipOffer(request, client.limits)
         let lease = if (request.method.value != "HEAD" && let Some(budget) <- buffers) {
-            Some(budget.reserve(limits.maximumRetainedBytes, client.clock, options: options))
+            Some(budget.reserve(limits.maximumRetainedBytes, client.clock, options: effective))
         } else { None<HttpBufferLease> }
         var opened = false
         let wire = try {
-            let response = client.request(url, outgoing, options: options)
+            let response = client.request(url, outgoing, options: effective)
             opened = true
             response
         } finally {
             if (!opened && let Some(held) <- lease) { held.close() }
         }
-        attach(wire, request.method.value, lease, options)
+        attach(wire, request.method.value, lease, effective)
     }
 
     private func attach(wire: Http1Response, method: String, lease: ?HttpBufferLease, options: IOOptions): GzipResponse {

@@ -1,7 +1,7 @@
 package oros.net
 
 import oros.bytes.ByteView
-import oros.io.{ClockedIO, IOOptions, StreamViews}
+import oros.io.{ClockedIO, IOException, IOOptions, StreamViews}
 import std.net.{IPAddress, IPSocketAddress}
 
 /* Resolution policy is selected by the caller; importing net does not do DNS. */
@@ -49,6 +49,22 @@ public struct TcpConnection {
         this.localAddress = localAddress
         this.remoteAddress = remoteAddress
         this.views = views
+    }
+
+    /** Annotate the original failure of a caller-identified operation on this
+     * established stream. Uses only the delivery snapshots, even after close.
+     * Receive, Send, GetOption, SetOption and Shutdown are active operations;
+     * Close is terminal. Other operations throw IllegalArgumentException.
+     * Does not perform I/O, infer the operation from errno or authorize retry. */
+    public func failure(operation: SocketOperation, cause: IOException): SocketFailure {
+        let stage = match (operation) {
+            case Close => SocketFailureStage.Closing
+            case GetOption | SetOption | Receive | Send | Shutdown => SocketFailureStage.Active
+            case _ => throw IllegalArgumentException("Not an established TCP stream operation")
+        }
+        let facts = SocketEndpointEvidence(observedLocal: Some(SocketEndpoint.Internet(localAddress)),
+            observedRemote: Some(SocketEndpoint.Internet(remoteAddress)))
+        SocketFailure(stage, operation, cause, endpoints: Some(facts))
     }
 
     /** Runtime option capability of this connected stream, computed from its own
@@ -105,11 +121,40 @@ public struct UdpReceiveResult {
     public let datagram: Datagram
     public let payload: ByteView
 
+    /** Maximum original IPv4 payload, excluding IPv4 and UDP headers. */
+    public static let MaximumIpv4Payload: Int64 = 65507
+
+    /** Snapshot just the supplied range. A mismatched prefix or excessive
+     * IPv4 packet length is rejected before copying. */
     public init(datagram: Datagram, payload: ByteView) {
+        checkLength(datagram)
         if (payload.size != datagram.transferred) {
             throw IllegalArgumentException("UDP payload must match the reported datagram prefix")
         }
         this.datagram = datagram
-        this.payload = payload
+        this.payload = if (payload.size == 0) { ByteView.empty } else { ByteView(payload.toArray()) }
+    }
+
+    /** Transfer exclusive storage without copying. On success the caller must
+     * relinquish every writable alias, including slices. On failure it retains
+     * ownership. A nonempty prefix retains the entire array. */
+    public static func takeOwnership(datagram: Datagram, storage: Array<Byte>): UdpReceiveResult {
+        checkLength(datagram)
+        if (datagram.transferred > storage.size) {
+            throw IllegalArgumentException("UDP storage is shorter than the reported prefix")
+        }
+        UdpReceiveResult(storage, datagram)
+    }
+
+    private init(storage: Array<Byte>, datagram: Datagram) {
+        this.datagram = datagram
+        payload = if (datagram.transferred == 0) { ByteView.empty }
+            else { ByteView(storage).slice(0, datagram.transferred) }
+    }
+
+    private static func checkLength(datagram: Datagram): Unit {
+        if (datagram.datagramBytes > MaximumIpv4Payload && !datagram.source.isIPv6()) {
+            throw IllegalArgumentException("IPv4 UDP datagram exceeds the payload limit")
+        }
     }
 }

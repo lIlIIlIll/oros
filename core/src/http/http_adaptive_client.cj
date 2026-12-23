@@ -10,6 +10,16 @@ import std.collection.ArrayList
 public enum HttpAdaptiveResponse {
     | Http1(Http1Response)
     | Http2(Http2Stream)
+
+    /** Snapshot the final head, prior informational heads and any validated
+     * trailers without reading or waiting for I/O. None before a final head
+     * or after H2 configuration revocation. Serialize with H1 body access. */
+    public func metadata(): ?HttpResponseMetadata {
+        match (this) {
+            case Http1(response) => Some(HttpResponseMetadata(response))
+            case Http2(stream) => stream.receivedMetadata
+        }
+    }
 }
 
 /** Explicit opt-in for authenticated ALPN. Strict clients do not change

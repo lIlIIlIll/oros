@@ -1,0 +1,4 @@
+NETWORK PROBE PASS checks=465 failures=0
+TCP LISTENER OPTIONS PROBE PASS checks=93 failures=0
+PASS UDP ABI dispatch=positive admission=negative legacy=negative joined=1
+PASS DNS source ports udp=matched tcp=matched dial=refused extra=0

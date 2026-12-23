@@ -45,6 +45,9 @@ public enum DnsResolveReason {
 public class DnsError <: IOException {
     public let reason: DnsResolveReason
     public let nameserver: ?IPSocketAddress
+    /** Bound UDP address (possibly wildcard) or connected TCP local endpoint
+     * for this failed transport attempt only. Never inferred from a prior attempt. */
+    public let localAddress: ?IPSocketAddress
     private let cachedValue: Bool
     // Only set when the DNS layer actually observed this deadline expire.
     let expiredDeadline: ?MonotonicInstant
@@ -56,6 +59,17 @@ public class DnsError <: IOException {
         this.nameserver = nameserver
         this.cachedValue = cached
         this.expiredDeadline = expiredDeadline
+        localAddress = None
+    }
+
+    internal init(reason: DnsResolveReason, server: IPSocketAddress, local: ?IPSocketAddress,
+        cause: IOException, expired: ?MonotonicInstant) {
+        super(dnsReasonKind(reason), "DNS transport failed before a valid response was received", causes: [cause])
+        this.reason = reason
+        nameserver = Some(server)
+        localAddress = local
+        cachedValue = false
+        expiredDeadline = expired
     }
 
     /* True only for an answer served from the negative cache. */

@@ -6,12 +6,23 @@ import oros.http.HttpDuplex
 import oros.io.IOOptions
 import oros.net.TcpListener
 import oros.tls.{TlsClientContext, TlsConnectRetirement, TlsErrorCode, TlsException, TlsProvider,
-    TlsReferenceIdentity, TlsServerContext, TlsSession}
+    TlsPeerEvidence, TlsReferenceIdentity, TlsServerContext, TlsSession}
 import oros_awslc.openAwsLcProvider
 import oros_linux.LinuxStreamEngine
 import oros_linux.net.LinuxNetworkEngine
 import std.env.getStdOut
 import std.net.IPSocketAddress
+
+private func checkTicketEvidence(session: TlsSession, resumed: Bool, server: Bool): Unit {
+    match (session.peerEvidence()) {
+        case Some(TlsPeerEvidence.Resumed) where resumed => ()
+        case Some(TlsPeerEvidence.Verified(peer)) where !resumed =>
+            if (peer.size < 1 || peer.matchedPinIndex.isSome() || peer.verifiedReferenceIdentity.isNone() != server) {
+                throw IllegalStateException("Incorrect TLS peer verification facts")
+            }
+        case _ => throw IllegalStateException("Session reuse must not report a fresh certificate exchange")
+    }
+}
 
 private func ticketExchange(provider: TlsProvider, ctx: TlsServerContext, listener: TcpListener,
     sequence: Int64, options: IOOptions): Unit {
@@ -26,6 +37,7 @@ private func ticketExchange(provider: TlsProvider, ctx: TlsServerContext, listen
         }
         let info = session.handshakeInfo().getOrThrow()
         if (info.resumed != (sequence == 1 || sequence == 5)) { throw IllegalStateException("unexpected session reuse at ${sequence}") }
+        checkTicketEvidence(session, info.resumed, true)
         let one = Array<Byte>(1, repeat: 0)
         if (session.read(one, options: options) != 1 || one[0] != UInt8(sequence) ||
             session.write(ByteView(one), options: options) != 1) { throw IllegalStateException("ticket exchange payload") }
@@ -115,6 +127,7 @@ func rawClientTicket(net: LinuxNetworkEngine, provider: TlsProvider, context: Tl
         peerPort: if (keyed) { Some(port) } else { None<UInt16> }, options: options)
     try {
         if (session.handshakeInfo().getOrThrow().resumed != keyed) { throw IllegalStateException("raw resumption mismatch") }
+        checkTicketEvidence(session, keyed, false)
         if (keyed) {
             provider.close()
             try {

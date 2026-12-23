@@ -1,0 +1,5 @@
+PASS twoOverlappingBodiesCompleteOnTheWarmedConnection handshakes=1 h2-streams=3
+PASS negotiatedHttp2SharesTheResourceLedgerWithAHeldHttp1Lease handshakes=2 h2-streams=1
+PASS negotiatedHttp2SharesTheOriginWithAHeldHttp1Lease handshakes=2 h2-streams=1
+PASS tenResponsesShareOneAuthenticatedMultiplexedWire handshakes=1 h2-streams=10
+PASS fallbackReusesTheAdoptedHttp1Wire handshakes=1 h2-streams=0
