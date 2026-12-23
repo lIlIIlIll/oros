@@ -152,6 +152,7 @@ struct ol_net_request {
     int64_t value; /* full kernel datagram length for RECVFROM */
     int native;    /* errno observed in this generation */
     int connect_error;
+    int socket_stage;
     /*
      * Unix backlog admission. `backoff_until` is the next earliest attempt on
      * a retry schedule; `backoff_step` grows it and is reset by any real
@@ -182,6 +183,7 @@ struct ol_net_endpoint {
     struct ol_net_endpoint *e_next;
     pthread_mutex_t mu;
     int fd;      /* -1 once really closed */
+    int close_error; /* protected by mu; independent of the release fact */
     int kind;    /* OL_NET_ACCEPT for a listener, OL_NET_RECVFROM for datagrams */
     int closing; /* no new request may bind */
     int peer_control;
@@ -1099,7 +1101,7 @@ static int ol_net_req_take_stop(struct ol_net_request *r)
  * success cannot leak it and can never be taken afterwards.
  */
 static void ol_net_req_seal(struct ol_net_request *r, int status, int64_t count, int64_t value,
-                            int connect_error)
+                            int connect_error, int socket_stage)
 {
     struct ol_net_engine *e = r->engine;
     int release_fd = -1;
@@ -1126,6 +1128,11 @@ static void ol_net_req_seal(struct ol_net_request *r, int status, int64_t count,
     }
     r->status = status;
     r->connect_error = status > 0 ? connect_error : OL_NET_CONNECT_UNCLASSIFIED;
+    r->socket_stage = status > 0 ? socket_stage : OL_NET_STAGE_NONE;
+    if (r->socket_stage == OL_NET_STAGE_SEND || r->socket_stage == OL_NET_STAGE_RECEIVE) {
+        /* The request pins this immutable binding through publication. */
+        r->local_addr = r->endpoint->local;
+    }
     r->count = count;
     r->value = value;
     r->claimed = 0;
@@ -1140,7 +1147,7 @@ static void ol_net_req_seal(struct ol_net_request *r, int status, int64_t count,
 /* The common shape: no separate datagram length. */
 static void ol_net_req_finish(struct ol_net_request *r, int status, int64_t count)
 {
-    ol_net_req_seal(r, status, count, count, OL_NET_CONNECT_UNCLASSIFIED);
+    ol_net_req_seal(r, status, count, count, OL_NET_CONNECT_UNCLASSIFIED, OL_NET_STAGE_NONE);
 }
 
 /*
@@ -1192,8 +1199,16 @@ static void ol_net_req_finish_socket(struct ol_net_request *r, int fd)
     struct sockaddr_storage self;
     socklen_t self_len = (socklen_t)sizeof(self);
 
-    if (getsockname(fd, (struct sockaddr *)&self, &self_len) == 0) {
-        (void)ol_net_addr_from_sockaddr(&r->local_addr, (struct sockaddr *)&self, self_len);
+    if (getsockname(fd, (struct sockaddr *)&self, &self_len) != 0) {
+        const int failure = errno;
+        close(fd);
+        ol_net_req_seal(r, failure, 0, 0, OL_NET_CONNECT_UNCLASSIFIED, OL_NET_STAGE_GET_LOCAL);
+        return;
+    }
+    if (ol_net_addr_from_sockaddr(&r->local_addr, (struct sockaddr *)&self, self_len) != 0) {
+        close(fd);
+        ol_net_req_finish(r, EIO, 0);
+        return;
     }
     ol_net_req_publish_socket(r, fd);
 }
@@ -1215,7 +1230,7 @@ static void ol_net_connect_failure(struct ol_net_request *r, int error)
         case ETIMEDOUT: classification = OL_NET_CONNECT_TIMED_OUT; break;
         default: classification = OL_NET_CONNECT_UNCLASSIFIED; break;
     }
-    ol_net_req_seal(r, error, 0, 0, classification);
+    ol_net_req_seal(r, error, 0, 0, classification, OL_NET_STAGE_CONNECT);
 }
 
 /* A zero SO_ERROR alone does not prove that a connection was established.
@@ -1233,10 +1248,13 @@ static int ol_net_finish_connect(struct ol_net_request *r)
             ol_net_req_unclaim(r);
             return 0;
         }
-    } else {
-        error = -ol_net_addr_from_sockaddr(&r->result_addr, (struct sockaddr *)&peer, len);
+        r->fd = -1;
+        close(fd);
+        ol_net_req_seal(r, error, 0, 0, OL_NET_CONNECT_UNCLASSIFIED, OL_NET_STAGE_GET_PEER);
+        return 1;
     }
     r->fd = -1;
+    error = -ol_net_addr_from_sockaddr(&r->result_addr, (struct sockaddr *)&peer, len);
     if (error != 0) {
         close(fd);
         ol_net_req_finish(r, error, 0);
@@ -1307,13 +1325,13 @@ static int ol_net_connect_once(struct ol_net_request *r)
         }
         fd = socket(ol_net_family_sock(r->peer.family), SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
         if (fd < 0) {
-            ol_net_req_finish(r, errno, 0);
+            ol_net_req_seal(r, errno, 0, 0, OL_NET_CONNECT_UNCLASSIFIED, OL_NET_STAGE_CREATE);
             return 1;
         }
         const int configuration_error = ol_net_apply_tcp_options(fd, &r->tcp);
         if (configuration_error != 0) {
             close(fd);
-            ol_net_req_finish(r, configuration_error, 0);
+            ol_net_req_seal(r, configuration_error, 0, 0, OL_NET_CONNECT_UNCLASSIFIED, OL_NET_STAGE_CONFIGURE);
             return 1;
         }
         if (connect(fd, (const struct sockaddr *)&target, target_len) == 0) {
@@ -1340,7 +1358,7 @@ static int ol_net_connect_once(struct ol_net_request *r)
             const int fd = r->fd;
             r->fd = -1;
             close(fd);
-            ol_net_req_finish(r, failure, 0);
+            ol_net_req_seal(r, failure, 0, 0, OL_NET_CONNECT_UNCLASSIFIED, OL_NET_STAGE_GET_OPTION);
             return 1;
         }
         if (error == 0) {
@@ -1393,13 +1411,13 @@ static int ol_net_accept_once(struct ol_net_request *r)
             ol_net_req_unclaim(r);
             return 0;
         }
-        ol_net_req_finish(r, error, 0);
+        ol_net_req_seal(r, error, 0, 0, OL_NET_CONNECT_UNCLASSIFIED, OL_NET_STAGE_ACCEPT);
         return 1;
     }
     const int configuration_error = ol_net_apply_tcp_options(fd, &ep->accepted_tcp);
     if (configuration_error != 0) {
         close(fd);
-        ol_net_req_finish(r, configuration_error, 0);
+        ol_net_req_seal(r, configuration_error, 0, 0, OL_NET_CONNECT_UNCLASSIFIED, OL_NET_STAGE_CONFIGURE);
         return 1;
     }
     (void)ol_net_addr_from_sockaddr(&r->result_addr, (struct sockaddr *)&peer, peer_len);
@@ -2432,7 +2450,7 @@ static int ol_net_recvfrom_once(struct ol_net_request *r)
             ol_net_req_unclaim(r);
             return 0;
         }
-        ol_net_req_finish(r, error, 0);
+        ol_net_req_seal(r, error, 0, 0, OL_NET_CONNECT_UNCLASSIFIED, OL_NET_STAGE_RECEIVE);
         return 1;
     }
     (void)ol_net_addr_from_sockaddr(&r->result_addr, (struct sockaddr *)&from, msg.msg_namelen);
@@ -2440,7 +2458,7 @@ static int ol_net_recvfrom_once(struct ol_net_request *r)
         const int64_t full = (int64_t)n;
         const int64_t copied = full > r->size ? r->size : full;
 
-        ol_net_req_seal(r, 0, copied, full, OL_NET_CONNECT_UNCLASSIFIED);
+        ol_net_req_seal(r, 0, copied, full, OL_NET_CONNECT_UNCLASSIFIED, OL_NET_STAGE_NONE);
         return 1;
     }
 }
@@ -2486,13 +2504,13 @@ static int ol_net_send_datagram_once(struct ol_net_request *r)
             ol_net_req_unclaim(r);
             return 0;
         }
-        ol_net_req_finish(r, error, 0);
+        ol_net_req_seal(r, error, 0, 0, OL_NET_CONNECT_UNCLASSIFIED, OL_NET_STAGE_SEND);
         return 1;
     }
     {
         const int64_t sent = (int64_t)n;
 
-        ol_net_req_seal(r, 0, sent, sent, OL_NET_CONNECT_UNCLASSIFIED);
+        ol_net_req_seal(r, 0, sent, sent, OL_NET_CONNECT_UNCLASSIFIED, OL_NET_STAGE_NONE);
         return 1;
     }
 }
@@ -3290,7 +3308,10 @@ static void ol_net_close_endpoint_locked(struct ol_net_endpoint *ep)
 {
     int fd = ep->fd;
     if (fd >= 0) {
-        (void)close(fd);
+        // Linux releases the number even on EINTR. Never issue a second close.
+        if (close(fd) != 0 && !ep->unix && !ep->unix_datagram) {
+            ep->close_error = errno;
+        }
         ep->fd = -1;
     }
 }
@@ -3719,34 +3740,79 @@ static int ol_net_configure_bind(int fd, const struct ol_net_listener_config *co
 /* Linux does not lock a port selected by bind(..., 0). Before publishing
  * this socket, explicitly bind that port on the same descriptor. If another
  * socket takes it during the handoff, this endpoint is not published. */
-static int ol_net_lock_datagram_port(int fd)
+static int ol_net_lock_datagram_port(int fd, int32_t *site)
 {
     struct sockaddr_storage selected;
     socklen_t length = sizeof(selected);
     const struct sockaddr unspecified = {.sa_family = AF_UNSPEC};
-    if (getsockname(fd, (struct sockaddr *)&selected, &length) != 0 ||
-        connect(fd, &unspecified, sizeof(unspecified)) != 0) {
+    if (getsockname(fd, (struct sockaddr *)&selected, &length) != 0) {
+        *site = OL_NET_STAGE_GET_LOCAL;
         return -1;
     }
-    return bind(fd, (const struct sockaddr *)&selected, length);
+    if (connect(fd, &unspecified, sizeof(unspecified)) != 0) {
+        *site = OL_NET_STAGE_PORT_DISCONNECT;
+        return -1;
+    }
+    if (bind(fd, (const struct sockaddr *)&selected, length) != 0) {
+        *site = OL_NET_STAGE_PORT_REBIND;
+        return -1;
+    }
+    return 0;
 }
 
 struct ol_net_endpoint_mode {
     int kind;
     int peer_control;
     const struct ol_net_listener_config *listener;
+    int32_t *failure_stage;
 };
+
+static int ol_net_bind_endpoint(int fd, const struct sockaddr *address, socklen_t length,
+                                const struct ol_net_endpoint_mode *mode)
+{
+    if (ol_net_configure_bind(fd, mode->listener) != 0) {
+        *mode->failure_stage = OL_NET_STAGE_CONFIGURE;
+        return -1;
+    }
+    if (bind(fd, address, length) != 0) {
+        *mode->failure_stage = OL_NET_STAGE_BIND;
+        return -1;
+    }
+    return 0;
+}
+
+static int ol_net_prepare_bound(int fd, const struct ol_net_endpoint_mode *mode, int ephemeral,
+                                struct ol_net_addr *local)
+{
+    if (mode->peer_control && ephemeral && ol_net_lock_datagram_port(fd, mode->failure_stage) != 0) {
+        return -1;
+    }
+    if (mode->kind == OL_NET_ACCEPT && listen(fd, mode->listener->backlog) != 0) {
+        *mode->failure_stage = OL_NET_STAGE_LISTEN;
+        return -1;
+    }
+    struct sockaddr_storage bound;
+    socklen_t length = sizeof(bound);
+    if (getsockname(fd, (struct sockaddr *)&bound, &length) != 0) {
+        *mode->failure_stage = OL_NET_STAGE_GET_LOCAL;
+        return -1;
+    }
+    if (ol_net_addr_from_sockaddr(local, (struct sockaddr *)&bound, length) != 0) {
+        errno = EIO;
+        return -1;
+    }
+    return 0;
+}
 
 static void *ol_net_open_endpoint(void *engine, const uint8_t *octets, const int32_t address[3],
                                   struct ol_net_endpoint_mode mode, int32_t *error)
 {
     struct ol_net_engine *e = engine;
     struct sockaddr_storage bind_addr;
-    struct sockaddr_storage bound;
+    struct ol_net_addr bound;
     struct ol_net_addr requested;
     struct ol_net_endpoint *ep;
     socklen_t bind_len = 0;
-    socklen_t bound_len = (socklen_t)sizeof(bound);
     int octets_count;
     int fd;
 
@@ -3809,6 +3875,7 @@ static void *ol_net_open_endpoint(void *engine, const uint8_t *octets, const int
                 (kind == OL_NET_ACCEPT ? SOCK_STREAM : SOCK_DGRAM) | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
     if (fd < 0) {
         const int failure = errno;
+        *mode.failure_stage = OL_NET_STAGE_CREATE;
 
         pthread_mutex_lock(&e->mu);
         e->live_count--;
@@ -3821,10 +3888,8 @@ static void *ol_net_open_endpoint(void *engine, const uint8_t *octets, const int
         errno = failure;
         return NULL;
     }
-    if (ol_net_configure_bind(fd, config) != 0 ||
-        bind(fd, (const struct sockaddr *)&bind_addr, bind_len) != 0 ||
-        (mode.peer_control && port == 0 && ol_net_lock_datagram_port(fd) != 0) ||
-        (kind == OL_NET_ACCEPT && listen(fd, config->backlog) != 0)) {
+    if (ol_net_bind_endpoint(fd, (const struct sockaddr *)&bind_addr, bind_len, &mode) != 0 ||
+        ol_net_prepare_bound(fd, &mode, port == 0, &bound) != 0) {
         const int failure = errno;
 
         close(fd);
@@ -3874,11 +3939,7 @@ static void *ol_net_open_endpoint(void *engine, const uint8_t *octets, const int
             config->accepted_receive_bytes, config->accepted_send_bytes
         };
     }
-    /* The kernel's own view, so an ephemeral port is reported truthfully. */
-    if (getsockname(fd, (struct sockaddr *)&bound, &bound_len) != 0 ||
-        ol_net_addr_from_sockaddr(&ep->local, (struct sockaddr *)&bound, bound_len) != 0) {
-        ol_net_addr_clear(&ep->local);
-    }
+    ep->local = bound;
     pthread_mutex_lock(&e->mu);
     if (e->stopping || e->closed) {
         /*
@@ -4255,17 +4316,13 @@ int32_t ol_net_listener_state(void *endpoint, int32_t *stop_code, int32_t *nativ
 void *ol_net_listener(void *engine, const uint8_t *octets, int32_t family, int32_t port,
                       int32_t scope_id, int32_t backlog, int32_t *error)
 {
-    if (backlog <= 0) {
-        if (error != NULL) {
-            *error = -EINVAL;
-        }
-        errno = EINVAL;
-        return NULL;
-    }
-    const struct ol_net_listener_config legacy = {.backlog = backlog, .reuse_address = -1};
     const int32_t address[] = {family, port, scope_id};
-    return ol_net_open_endpoint(engine, octets, address,
-                                (struct ol_net_endpoint_mode){.kind = OL_NET_ACCEPT, .listener = &legacy}, error);
+    int32_t result[2];
+    void *endpoint = ol_net_listener_result(engine, octets, address, NULL, backlog, result);
+    if (error != NULL) {
+        *error = result[0];
+    }
+    return endpoint;
 }
 
 static int ol_net_listener_config_error(const int32_t address[3], const struct ol_net_listener_config *c)
@@ -4287,40 +4344,103 @@ static int ol_net_listener_config_error(const int32_t address[3], const struct o
 void *ol_net_listener_configured(void *engine, const uint8_t *octets, const int32_t address[3],
                                  const struct ol_net_listener_config *config, int32_t *error)
 {
-    struct ol_net_listener_config copied;
+    int32_t result[2];
+    void *endpoint = ol_net_listener_result(engine, octets, address, config, 0, result);
+    if (error != NULL) {
+        *error = result[0];
+    }
+    return endpoint;
+}
+
+void *ol_net_listener_result(void *engine, const uint8_t *octets, const int32_t address[3],
+                             const struct ol_net_listener_config *config, int32_t default_backlog, int32_t result[2])
+{
+    void *endpoint = ol_net_listener_result_v2(engine, octets, address, config, default_backlog, result);
+    if (result != NULL) {
+        result[1] = result[1] == OL_NET_STAGE_BIND;
+    }
+    return endpoint;
+}
+
+void *ol_net_listener_result_v2(void *engine, const uint8_t *octets, const int32_t address[3],
+                                const struct ol_net_listener_config *config, int32_t default_backlog, int32_t result[2])
+{
+    if (result == NULL) {
+        errno = EINVAL;
+        return NULL;
+    }
+    result[1] = 0;
+    struct ol_net_listener_config copied = {.backlog = default_backlog, .reuse_address = -1};
+    int invalid = 0;
     if (config != NULL) {
         memcpy(&copied, config, sizeof(copied));
+        invalid = ol_net_listener_config_error(address, &copied);
+    } else if (address == NULL || default_backlog <= 0) {
+        invalid = EINVAL;
     }
-    const int invalid = ol_net_listener_config_error(address, config == NULL ? NULL : &copied);
     if (invalid != 0) {
-        if (error != NULL) {
-            *error = -invalid;
-        }
+        result[0] = -invalid;
         errno = invalid;
         return NULL;
     }
-    return ol_net_open_endpoint(engine, octets, address,
-                                (struct ol_net_endpoint_mode){.kind = OL_NET_ACCEPT, .listener = &copied}, error);
+    const struct ol_net_endpoint_mode mode = {
+        .kind = OL_NET_ACCEPT, .listener = &copied, .failure_stage = &result[1]
+    };
+    return ol_net_open_endpoint(engine, octets, address, mode, &result[0]);
 }
 
 void *ol_net_datagram(void *engine, const uint8_t *octets, int32_t family, int32_t port,
                       int32_t scope_id, int32_t *error)
 {
     const int32_t address[] = {family, port, scope_id};
-    return ol_net_open_endpoint(engine, octets, address,
-                                (struct ol_net_endpoint_mode){.kind = OL_NET_RECVFROM}, error);
+    int32_t result[2];
+    void *endpoint = ol_net_udp_result(engine, octets, address, NULL, result);
+    if (error != NULL) {
+        *error = result[0];
+    }
+    return endpoint;
 }
 
 void *ol_net_udp(void *engine, const uint8_t *octets, const int32_t address[3],
                 const struct ol_net_udp_bind_config *config, int32_t *error)
 {
-    _Static_assert(sizeof(struct ol_net_udp_bind_config) == 5 * sizeof(int32_t), "UDP bind ABI size");
-    struct ol_net_udp_bind_config copied = {0};
-    int invalid = 0;
-    if (config != NULL) {
-        memcpy(&copied, config, sizeof(copied));
+    if (config == NULL) {
+        if (error != NULL) {
+            *error = -EINVAL;
+        }
+        errno = EINVAL;
+        return NULL;
     }
-    if (address == NULL || config == NULL || copied.reuse_address < 0 || copied.reuse_address > 1 ||
+    int32_t result[2];
+    void *endpoint = ol_net_udp_result(engine, octets, address, config, result);
+    if (error != NULL) {
+        *error = result[0];
+    }
+    return endpoint;
+}
+
+void *ol_net_udp_result(void *engine, const uint8_t *octets, const int32_t address[3],
+                        const struct ol_net_udp_bind_config *config, int32_t result[2])
+{
+    _Static_assert(sizeof(struct ol_net_udp_bind_config) == 5 * sizeof(int32_t), "UDP bind ABI size");
+    if (result == NULL) {
+        errno = EINVAL;
+        return NULL;
+    }
+    result[1] = OL_NET_STAGE_NONE;
+    if (address == NULL) {
+        result[0] = -EINVAL;
+        errno = EINVAL;
+        return NULL;
+    }
+    struct ol_net_endpoint_mode mode = {.kind = OL_NET_RECVFROM, .failure_stage = &result[1]};
+    if (config == NULL) {
+        return ol_net_open_endpoint(engine, octets, address, mode, &result[0]);
+    }
+    struct ol_net_udp_bind_config copied;
+    memcpy(&copied, config, sizeof(copied));
+    int invalid = 0;
+    if (copied.reuse_address < 0 || copied.reuse_address > 1 ||
         copied.reuse_port < 0 || copied.reuse_port > 1 || copied.ipv6_only < -1 || copied.ipv6_only > 1 ||
         copied.receive_bytes < 0 || copied.send_bytes < 0) {
         invalid = EINVAL;
@@ -4328,9 +4448,7 @@ void *ol_net_udp(void *engine, const uint8_t *octets, const int32_t address[3],
         invalid = EOPNOTSUPP;
     }
     if (invalid != 0) {
-        if (error != NULL) {
-            *error = -invalid;
-        }
+        result[0] = -invalid;
         errno = invalid;
         return NULL;
     }
@@ -4338,8 +4456,9 @@ void *ol_net_udp(void *engine, const uint8_t *octets, const int32_t address[3],
         .reuse_address = copied.reuse_address, .reuse_port = copied.reuse_port, .ipv6_only = copied.ipv6_only,
         .receive_bytes = copied.receive_bytes, .send_bytes = copied.send_bytes
     };
-    return ol_net_open_endpoint(engine, octets, address,
-        (struct ol_net_endpoint_mode){.kind = OL_NET_RECVFROM, .peer_control = 1, .listener = &common}, error);
+    mode.peer_control = 1;
+    mode.listener = &common;
+    return ol_net_open_endpoint(engine, octets, address, mode, &result[0]);
 }
 
 static int ol_net_same_address(const struct ol_net_addr *a, const struct ol_net_addr *b)
@@ -4348,13 +4467,14 @@ static int ol_net_same_address(const struct ol_net_addr *a, const struct ol_net_
            memcmp(a->octets, b->octets, (size_t)ol_net_family_octets(a->family)) == 0;
 }
 
-static int ol_net_verify_datagram_binding(struct ol_net_endpoint *ep)
+static int ol_net_verify_datagram_binding(struct ol_net_endpoint *ep, int32_t *site)
 {
     struct sockaddr_storage address;
     socklen_t length = sizeof(address);
     struct ol_net_addr actual;
 
     if (ep->local.scope_id != 0) {
+        *site = OL_NET_STAGE_CONFIGURE;
 #ifdef SO_BINDTOIFINDEX
         if (ol_net_set_int(ep->fd, SOL_SOCKET, SO_BINDTOIFINDEX, ep->local.scope_id) != 0) {
             return -errno;
@@ -4363,9 +4483,11 @@ static int ol_net_verify_datagram_binding(struct ol_net_endpoint *ep)
         return -EOPNOTSUPP;
 #endif
     }
+    *site = OL_NET_STAGE_GET_LOCAL;
     if (getsockname(ep->fd, (struct sockaddr *)&address, &length) != 0) {
         return -errno;
     }
+    *site = OL_NET_STAGE_PEER_VERIFY;
     return ol_net_addr_from_sockaddr(&actual, (struct sockaddr *)&address, length) == 0 &&
            ol_net_same_address(&ep->local, &actual) ? 0 : -EIO;
 }
@@ -4375,17 +4497,19 @@ static int ol_net_udp_disconnect(struct ol_net_endpoint *ep, int32_t *issued)
     const struct sockaddr addr = {.sa_family = AF_UNSPEC};
     struct sockaddr_storage observed;
     socklen_t length = sizeof(observed);
-    *issued = 1;
+    *issued = OL_NET_STAGE_CONNECT;
     if (connect(ep->fd, &addr, sizeof(addr)) != 0) {
         return -errno;
     }
+    *issued = OL_NET_STAGE_GET_PEER;
     if (getpeername(ep->fd, (struct sockaddr *)&observed, &length) == 0) {
+        *issued = OL_NET_STAGE_PEER_VERIFY;
         return -EIO;
     }
     if (errno != ENOTCONN) {
         return -errno;
     }
-    const int verified = ol_net_verify_datagram_binding(ep);
+    const int verified = ol_net_verify_datagram_binding(ep, issued);
     if (verified == 0) {
         ol_net_addr_clear(&ep->udp_peer);
     }
@@ -4412,14 +4536,16 @@ static int ol_net_udp_connect(struct ol_net_endpoint *ep, const uint8_t *octets,
     if (ol_net_addr_to_sockaddr(&requested, &target, &length) != 0) {
         return -EAFNOSUPPORT;
     }
-    *issued = 1;
+    *issued = OL_NET_STAGE_CONNECT;
     if (connect(ep->fd, (const struct sockaddr *)&target, length) != 0) {
         return -errno;
     }
+    *issued = OL_NET_STAGE_GET_PEER;
     length = sizeof(target);
     if (getpeername(ep->fd, (struct sockaddr *)&target, &length) != 0) {
         return -errno;
     }
+    *issued = OL_NET_STAGE_PEER_VERIFY;
     return ol_net_addr_from_sockaddr(&ep->udp_peer, (struct sockaddr *)&target, length) == 0 ? 0 : -EIO;
 }
 
@@ -4454,6 +4580,15 @@ static void ol_net_control_unlock(struct ol_net_endpoint *ep)
 }
 
 int32_t ol_net_udp_set_peer(void *endpoint, const uint8_t *octets, const int32_t address[3], int32_t *issued)
+{
+    int32_t result = ol_net_udp_set_peer_v2(endpoint, octets, address, issued);
+    if (issued != NULL) {
+        *issued = *issued != OL_NET_STAGE_NONE;
+    }
+    return result;
+}
+
+int32_t ol_net_udp_set_peer_v2(void *endpoint, const uint8_t *octets, const int32_t address[3], int32_t *issued)
 {
     if (issued == NULL) {
         return -EINVAL;
@@ -4538,7 +4673,7 @@ static int ol_net_udp_option_locked(struct ol_net_endpoint *ep, int name, int se
     return 0;
 }
 
-int32_t ol_net_udp_option(void *endpoint, int32_t name, int32_t setting, int32_t *value)
+int32_t ol_net_udp_option_v2(void *endpoint, int32_t name, int32_t setting, int32_t *value)
 {
     if (value == NULL || (setting != 0 && setting != 1)) {
         return -EINVAL;
@@ -4550,7 +4685,13 @@ int32_t ol_net_udp_option(void *endpoint, int32_t name, int32_t setting, int32_t
     }
     status = ol_net_udp_option_locked(ep, name, setting, value);
     ol_net_control_unlock(ep);
-    return status;
+    return -status;
+}
+
+int32_t ol_net_udp_option(void *endpoint, int32_t name, int32_t setting, int32_t *value)
+{
+    const int32_t status = ol_net_udp_option_v2(endpoint, name, setting, value);
+    return status > 0 ? -status : status;
 }
 
 /* Only these five listener queries exist. The set is closed on purpose: there
@@ -4597,6 +4738,12 @@ static struct ol_net_listener_option_spec ol_net_listener_option_spec(int32_t ta
  */
 int32_t ol_net_tcp_listener_option(void *endpoint, int32_t tag, int32_t *value)
 {
+    int32_t result = ol_net_tcp_listener_option_v2(endpoint, tag, value);
+    return result > 0 ? -result : result;
+}
+
+int32_t ol_net_tcp_listener_option_v2(void *endpoint, int32_t tag, int32_t *value)
+{
     struct ol_net_endpoint *ep = endpoint;
     struct ol_net_engine *e;
     struct ol_net_listener_option_spec spec;
@@ -4637,9 +4784,9 @@ int32_t ol_net_tcp_listener_option(void *endpoint, int32_t tag, int32_t *value)
         spec = ol_net_listener_option_spec(tag);
         length = (socklen_t)sizeof(out);
         if (getsockopt(ep->fd, spec.level, spec.option, &out, &length) != 0) {
-            status = -errno;
+            status = errno;
         } else if (length != sizeof(out)) {
-            status = -EIO;
+            status = EIO;
         } else {
             *value = out;
         }
@@ -4670,7 +4817,7 @@ static int ol_net_udp_membership_locked(int fd, int family, const uint8_t *octet
     return setsockopt(fd, IPPROTO_IPV6, operation, &request, sizeof(request)) == 0 ? 0 : -errno;
 }
 
-int32_t ol_net_udp_membership(void *endpoint, const uint8_t *octets, int32_t family, int32_t index, int32_t join)
+int32_t ol_net_udp_membership_v2(void *endpoint, const uint8_t *octets, int32_t family, int32_t index, int32_t join)
 {
     if (octets == NULL || ol_net_family_octets(family) < 0 || index < 0 || (join != 0 && join != 1)) {
         return -EINVAL;
@@ -4682,7 +4829,13 @@ int32_t ol_net_udp_membership(void *endpoint, const uint8_t *octets, int32_t fam
     }
     status = family == ep->local.family ? ol_net_udp_membership_locked(ep->fd, family, octets, index, join) : -EAFNOSUPPORT;
     ol_net_control_unlock(ep);
-    return status;
+    return -status;
+}
+
+int32_t ol_net_udp_membership(void *endpoint, const uint8_t *octets, int32_t family, int32_t index, int32_t join)
+{
+    const int32_t status = ol_net_udp_membership_v2(endpoint, octets, family, index, join);
+    return status > 0 ? -status : status;
 }
 
 /*
@@ -4830,6 +4983,20 @@ int32_t ol_net_endpoint_closed(void *endpoint)
     pthread_mutex_unlock(&ep->mu);
     ol_net_engine_leave(e);
     return closed;
+}
+
+int32_t ol_net_endpoint_close_error(void *endpoint)
+{
+    struct ol_net_endpoint *ep = endpoint;
+    if (ep == NULL || ep->tag != OL_NET_TAG_ENDPOINT || !ol_net_engine_enter(ep->engine)) {
+        return -EBADF;
+    }
+    struct ol_net_engine *engine = ep->engine;
+    pthread_mutex_lock(&ep->mu);
+    const int failure = ep->close_error;
+    pthread_mutex_unlock(&ep->mu);
+    ol_net_engine_leave(engine);
+    return failure;
 }
 
 int32_t ol_net_endpoint_free(void *endpoint)
@@ -5424,6 +5591,18 @@ int32_t ol_net_result_connect_error(void *request)
     classification = r->decided ? r->connect_error : OL_NET_CONNECT_UNCLASSIFIED;
     pthread_mutex_unlock(&r->mu);
     return classification;
+}
+
+int32_t ol_net_result_socket_stage(void *request)
+{
+    struct ol_net_request *r = request;
+    if (r == NULL || r->tag != OL_NET_TAG_REQUEST) {
+        return OL_NET_STAGE_NONE;
+    }
+    pthread_mutex_lock(&r->mu);
+    int stage = r->decided ? r->socket_stage : OL_NET_STAGE_NONE;
+    pthread_mutex_unlock(&r->mu);
+    return stage;
 }
 
 int32_t ol_net_take_fd(void *request)

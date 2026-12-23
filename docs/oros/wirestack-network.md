@@ -10,7 +10,7 @@
 | --- | --- | --- |
 | 稳定交错候选计划 | `core/src/net/attempt_plan.cj` | 由**已解析**端点构建 RFC 8305 式候选序列：稳定去重、首端点决定起步族、交替取址、单族耗尽后按原序补齐、显式正上限。计划不解析、不拨号、不起线程。 |
 | 错峰拨号与唯一移交 | `core/src/net/racing_connector.cj` | `connectRacing` 在调用方作用域和一个 TCP 阶段期限内运行。没有在途候选时立即尝试下一项；迟到成功由协调方 abort 并等退役；返回候选顺序的处置和原错误。 |
-| DNS 名字与 hosts 策略 | `core/src/net/dns_policy.cj` | 有界 `resolv.conf` 的 search/ndots 读取、候选名生成（带不可变代际）、有界 `/etc/hosts` 快照（族过滤、结果上限、零 scope 归一）、hosts-only 解析器。不做任何 DNS 传输。 |
+| DNS 名字与 hosts 策略 | `core/src/net/dns_policy.cj` | 有界 `resolv.conf`、search/ndots、不可变代际和 hosts 快照。`lookup` 与 `HostsFileResolver` 不做 DNS 传输；仅显式 [withDns](api.md#静态-hosts-与显式-dns-组合d-054) 在精确未命中时委托借用的客户端。 |
 | 显式 DNS 客户端 | `core/src/net/dns_client.cj` | 注入 `DatagramSocket` 工厂与 `TcpDialer`；UDP 至多 16 包、来源/ID/问题三重校验、TC 后走双字节长度帧、A/AAAA 与 CNAME 链（8 跳、最小 TTL、环与冲突）、按代际与类型隔离的正/负缓存（RFC 2308 SOA 夹取）、每个操作一个 Oros `CancellationSource` 接调用方与 owner 停止、份额到期才 failover。事务 ID 由显式注入的 `DnsTransactionIds` 提供。 |
 | Linux 事务 ID 提供者 | `linux/src/net/dns_ids.cj` | 唯一读取 `/dev/urandom` 的位置；两字节读不满即失败，无预测回退。不起线程、不建第二个 I/O 宿主。 |
 
@@ -26,7 +26,7 @@
 | --- | --- | --- | --- |
 | `src/internal/connector/package.cj` (`bdbc2d51…d8d579`) | `core/src/net/attempt_plan.cj` | 族偏好、交替、族内序、`ordinal`／`familyOrdinal`、非负 `attemptDelay`、空输入与负延迟拒绝 | 端点改为 `IPSocketAddress`（已含族、地址字节、zone、端口），端口不再单独传入；去重改为单次有序扫描；新增 `limit`（`1..MaximumLimit`），输出恒为**完整交错序列的前缀**；候选构造器转为包内可见，计划只能由 `buildAttemptPlan` 产生 |
 | `src/internal/connector/attempt_plan_test.cj` (`4bf68ec5…138032`) | `core/src/net/attempt_plan_test.cj` | 4 个上游用例 | 断言覆盖完整端点（族、地址、zone、端口）；新增上限、前缀性、单族耗尽、zone 区分与参数错误用例 |
-| `src/net/dns_resolver.cj` (`7f905434…8e1eb1`) | `core/src/net/dns_policy.cj` | `resolv.conf` 有界读取与 fail-closed、最后一条 `search`／`domain` 生效、`ndots` 夹取、hosts 快照与族过滤、数字 zone 归一、`HostName` 语义 | 去掉 `DnsClient`、UDP/TCP 交换、缓存、TTL 与负缓存；`DnsResolverConfig` 拆为 `DnsNamePolicy` 与 `DnsHostsFile`；`Resolver` 实现只读 hosts 快照（`HostsFileResolver`），未命中即失败 |
+| `src/net/dns_resolver.cj` (`7f905434…8e1eb1`) | `core/src/net/dns_policy.cj` | `resolv.conf` 有界读取与 fail-closed、最后一条 `search`／`domain` 生效、`ndots` 夹取、hosts 快照与族过滤、数字 zone 归一 | `DnsNamePolicy` 与 `DnsHostsFile` 分离；组合借用 `DnsClient`，不接管客户端或复制其配置、缓存和传输逻辑。 |
 | `src/net/dns_resolver_test.cj` (`cca178e4…accdb9`) | `core/src/net/dns_policy_test.cj` | 配置解析、hosts 快照/别名/刷新、zone、边界与 fail-closed 用例 | 不再启动 UDP 服务器；nameserver 保留与分类断言随客户端切片 |
 | `src/net/dns_client.cj` (`75f2a3db…88f3e36`) | `core/src/net/dns_client.cj` | 有界准入与队列、UDP 16 包/来源/ID/问题校验、TC→TCP 双字节帧、A/AAAA 与 CNAME 规则、RFC 2308 负缓存与 TTL 夹取、总预算不重启 | 事务 ID 显式注入；系统解析回退由调用方注入；缓存键纳入 search 策略代际，返回实际尝试过的 nameserver |
 | `src/net/dns_client_test.cj` | `core/src/net/dns_client_test.cj`、`consumer/dns_interop.py` | 包括独立 UDP/TCP、重复截断、过短 TCP 长度、关联错误回复与缓存失效 | 原断言按[逐方法账本](wirestack-assertions.tsv)继续核对 |

@@ -1,0 +1,3 @@
+NETWORK PROBE PASS checks=465 failures=0
+TCP LISTENER OPTIONS PROBE PASS checks=93 failures=0
+PASS rejected Unix peers=2 close options=2

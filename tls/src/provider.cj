@@ -17,7 +17,7 @@ import oros.bytes.ByteView
 import oros.crypto.Sha256Digest
 import oros.tls.{ClientAuthentication, TlsBoundExternalKeyEngine, TlsCapability, TlsCapabilities, TlsCertificate,
     TlsClientContext, TlsClientContextPreflight, TlsEngine, TlsErrorCode, TlsException, TlsExternalDecryptingEngine,
-    TlsExternalIdentityValidator,
+    TlsExternalIdentityValidator, TlsPeerEvidence, TlsPeerEvidenceReporting,
     TlsExternalKey, TlsExternalSigningEngine, TlsHandshakeInfo, TlsHandshakeReporting, TlsHandshakeStep,
     TlsLocalIdentity, TlsPinScope, TlsPlaintextRead, TlsPlaintextWrite, TlsProvider,
     TlsProviderManifest, TlsReferenceIdentity, TlsRoutedServerProvider, TlsRuntimeSnapshot, TlsSecurityPolicy,
@@ -203,10 +203,9 @@ class AwsLcProvider <: TlsProvider & TlsRoutedServerProvider & TlsExternalIdenti
             case TlsReferenceIdentity.Dns(_) => engine.configureDnsReference(peer)
             case TlsReferenceIdentity.Ip(address) => engine.configureIpReference(address)
         }
-        engine.enablePeerVerification()
+        engine.enablePeerVerification(peer)
         if (let Some(identity) <- context.identity) { engine.configureIdentity(identity) }
         engine.configureAlpn(context.alpnProtocols(), optional: context.alpnOptional)
-        engine.rememberReference(peer)
         sni
     }
 
@@ -259,7 +258,7 @@ private func nativeVersion(version: TlsVersion): Int32 {
 }
 
 /* One engine; the provider handle stays owned by the provider instance. */
-class AwsLcEngine <: TlsEngine & TlsHandshakeReporting & TlsServerNameSelectingEngine &
+class AwsLcEngine <: TlsEngine & TlsHandshakeReporting & TlsPeerEvidenceReporting & TlsServerNameSelectingEngine &
     TlsExternalSigningEngine & TlsExternalDecryptingEngine & TlsBoundExternalKeyEngine {
     // One SSL object. Serialize native steps, their failure diagnostics and final release.
     private let gate = Monitor()
@@ -270,6 +269,8 @@ class AwsLcEngine <: TlsEngine & TlsHandshakeReporting & TlsServerNameSelectingE
     private var reference: ?String = None
     private var ticket: ?AwsClientTicket = None
     private var verifiedHandshake = false
+    private var completedHandshake = false
+    private var installedPins: Int64 = 0
     private var externalKey: ?TlsExternalKey = None
 
     init(providerHandle: UInt64, role: Int32, security: TlsSecurityPolicy,
@@ -420,6 +421,7 @@ class AwsLcEngine <: TlsEngine & TlsHandshakeReporting & TlsServerNameSelectingE
                     finally { releaseArrayRawData(raw) }
                 }
                 requireOk("SPKI pin", status)
+                installedPins++
             }
         }
     }
@@ -467,9 +469,10 @@ class AwsLcEngine <: TlsEngine & TlsHandshakeReporting & TlsServerNameSelectingE
         requireOk("IP reference identity", status)
     }
 
-    func enablePeerVerification(): Unit {
+    func enablePeerVerification(peer: String): Unit {
         requireOk("peer verification",
             unsafe { oros_tls_engine_enable_peer_verification(handle) })
+        reference = Some(peer)
     }
 
     func configureClientAuthentication(mode: ClientAuthentication): Unit {
@@ -597,7 +600,6 @@ class AwsLcEngine <: TlsEngine & TlsHandshakeReporting & TlsServerNameSelectingE
         requireOk("server TLS ticket partition", status)
     }
 
-    func rememberReference(text: String): Unit { reference = Some(text) }
 
     /* ---- stepping ---- */
 
@@ -613,7 +615,11 @@ class AwsLcEngine <: TlsEngine & TlsHandshakeReporting & TlsServerNameSelectingE
         }
         if (status != ProviderOk) { throw failure("TLS handshake") }
         match (out[0]) {
-            case 0 => TlsHandshakeStep.Complete
+            case 0 =>
+                // SSL initialization alone is insufficient: ALPN and ticket
+                // checks must also have succeeded in the native step.
+                completedHandshake = true
+                TlsHandshakeStep.Complete
             case 1 => TlsHandshakeStep.WantRead
             case 2 => TlsHandshakeStep.WantWrite
             case 3 => TlsHandshakeStep.NeedSignature
@@ -762,16 +768,36 @@ class AwsLcEngine <: TlsEngine & TlsHandshakeReporting & TlsServerNameSelectingE
     }
 
     public func handshakeInfo(): TlsHandshakeInfo {
-        synchronized(gate) { requireLive(); negotiatedInfo() }
+        synchronized(gate) {
+            requireLive()
+            let (info, _) = negotiatedInfo()
+            verifiedHandshake = true
+            captureTicket()
+            info
+        }
     }
-    private func negotiatedInfo(): TlsHandshakeInfo {
+
+    public func peerEvidence(): TlsPeerEvidence {
+        synchronized(gate) {
+            requireLive()
+            if (!completedHandshake) {
+                throw TlsException(TlsErrorCode.ProtocolViolation, "TLS handshake has not completed")
+            }
+            let (info, pin) = negotiatedInfo()
+            if (info.resumed) { return TlsPeerEvidence.Resumed }
+            awsPeerEvidence(handle, reference, pin, installedPins)
+        }
+    }
+
+    private func negotiatedInfo(): (TlsHandshakeInfo, Int64) {
         let version = Array<Int32>(1, repeat: 0)
         let cipherSize = Array<UInt64>(1, repeat: 0u64)
         let alpnSize = Array<UInt64>(1, repeat: 0u64)
         let resumed = Array<Int32>(1, repeat: 0)
         let pinIndex = Array<Int64>(1, repeat: -1)
         let cipherBuffer = Array<Byte>(128, repeat: 0)
-        let alpnBuffer = Array<Byte>(64, repeat: 0)
+        // An ALPN protocol name has a one-octet length, not a 64-byte cap.
+        let alpnBuffer = Array<Byte>(255, repeat: 0)
         let status = unsafe {
             let versionOut = acquireArrayRawData(version)
             let cipherOut = acquireArrayRawData(cipherBuffer)
@@ -810,9 +836,7 @@ class AwsLcEngine <: TlsEngine & TlsHandshakeReporting & TlsServerNameSelectingE
         }
         let info = TlsHandshakeInfo(negotiatedVersion, cipher, alpn, resumed[0] != 0, providerManifest,
             requestedServerName: requested, verifiedReferenceIdentity: reference)
-        verifiedHandshake = true
-        captureTicket()
-        info
+        (info, pinIndex[0])
     }
 
     public func close(): Unit {

@@ -69,6 +69,7 @@ public enum NetworkErrorCode {
     | Unsupported
     | SystemFailure
     | InvalidState
+    | InvalidArgument
 /** The payload does not fit in one datagram. */
     | MessageTooLarge
 /** The operation requires a connected peer. */

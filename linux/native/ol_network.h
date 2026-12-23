@@ -83,6 +83,26 @@ enum {
 #define OL_NET_UNIX_ABSTRACT 2
 #define OL_NET_UNIX_UNNAMED 3
 
+/* Internet socket failure sites, not public lifecycle ordinals. A winning stop has no
+ * failure stage even when a late errno remains available for diagnostics. */
+enum {
+    OL_NET_STAGE_NONE = 0,
+    OL_NET_STAGE_CONFIGURE = 1,
+    OL_NET_STAGE_BIND = 2,
+    OL_NET_STAGE_CONNECT = 3,
+    OL_NET_STAGE_ACCEPT = 4,
+    OL_NET_STAGE_CREATE = 5,
+    OL_NET_STAGE_LISTEN = 6,
+    OL_NET_STAGE_GET_LOCAL = 7,
+    OL_NET_STAGE_GET_PEER = 8,
+    OL_NET_STAGE_GET_OPTION = 9,
+    OL_NET_STAGE_SEND = 10,
+    OL_NET_STAGE_RECEIVE = 11,
+    OL_NET_STAGE_PORT_DISCONNECT = 12,
+    OL_NET_STAGE_PORT_REBIND = 13,
+    OL_NET_STAGE_PEER_VERIFY = 14
+};
+
 /* Portable tags for the final connect(2) or SO_ERROR result, not errno. */
 enum {
     OL_NET_CONNECT_UNCLASSIFIED = 0,
@@ -231,6 +251,16 @@ struct ol_net_listener_config {
 void *ol_net_listener_configured(void *engine, const uint8_t *octets, const int32_t address[3],
                                  const struct ol_net_listener_config *config, int32_t *error);
 
+/* address = [family, port, scope_id]. NULL config selects default options and
+ * default_backlog; otherwise config supplies backlog. The caller owns both
+ * result words: [negative errno or zero, bind(2) itself failed (0/1)]. */
+void *ol_net_listener_result(void *engine, const uint8_t *octets, const int32_t address[3],
+                             const struct ol_net_listener_config *config, int32_t default_backlog, int32_t result[2]);
+
+/* Same inputs; result = [negative errno or zero, OL_NET_STAGE_*]. */
+void *ol_net_listener_result_v2(void *engine, const uint8_t *octets, const int32_t address[3],
+                                const struct ol_net_listener_config *config, int32_t default_backlog, int32_t result[2]);
+
 /*
  * Read-only kernel socket options of a published TCP listener.
  *
@@ -269,6 +299,8 @@ enum ol_net_tcp_listener_option_name {
 };
 
 int32_t ol_net_tcp_listener_option(void *endpoint, int32_t tag, int32_t *value);
+/* Negative errno on admission refusal, positive errno after dispatch. */
+int32_t ol_net_tcp_listener_option_v2(void *endpoint, int32_t tag, int32_t *value);
 
 /*
  * Creates a bound UDP socket on the given raw address (port 0 = ephemeral).
@@ -284,6 +316,11 @@ struct ol_net_udp_bind_config {
 /* Creates a peer-controllable datagram with a stable local port for AF_UNSPEC. */
 void *ol_net_udp(void *engine, const uint8_t *octets, const int32_t address[3],
                 const struct ol_net_udp_bind_config *config, int32_t *error);
+
+/* NULL config selects plain datagram mode. result = [negative errno or zero,
+ * OL_NET_STAGE_*]. Bind means the original bind, never the later port lock. */
+void *ol_net_udp_result(void *engine, const uint8_t *octets, const int32_t address[3],
+                        const struct ol_net_udp_bind_config *config, int32_t result[2]);
 
 /*
  * Creates a bound AF_UNIX datagram endpoint from exact name bytes.
@@ -431,6 +468,9 @@ int32_t ol_net_unix_address(void *handle, int32_t which, int32_t *kind, uint8_t 
 /* Caller owns a pin and excludes data operations. NULL octets disconnects.
  * `issued` distinguishes validation refusal from possible kernel mutation. */
 int32_t ol_net_udp_set_peer(void *endpoint, const uint8_t *octets, const int32_t address[3], int32_t *issued);
+/* Same exclusion. Nonzero site means issued, even on success. On failure
+ * it identifies the operation or PEER_VERIFY for a postcondition violation. */
+int32_t ol_net_udp_set_peer_v2(void *endpoint, const uint8_t *octets, const int32_t address[3], int32_t *site);
 
 enum ol_net_udp_option_name {
     OL_NET_UDP_REUSE_ADDRESS = 1,
@@ -446,6 +486,12 @@ enum ol_net_udp_option_name {
 };
 
 /* Same endpoint exclusion as peer control. For get, value is output only. */
+/* v2: zero on success, negative errno before control admission, positive
+ * errno from dispatch (including unsupported options) or the syscall.
+ * Original entries retain negative errno for both kinds of failure. */
+int32_t ol_net_udp_option_v2(void *endpoint, int32_t name, int32_t setting, int32_t *value);
+int32_t ol_net_udp_membership_v2(void *endpoint, const uint8_t *octets, int32_t family, int32_t interface_index,
+                                int32_t join);
 int32_t ol_net_udp_option(void *endpoint, int32_t name, int32_t setting, int32_t *value);
 int32_t ol_net_udp_membership(void *endpoint, const uint8_t *octets, int32_t family, int32_t interface_index,
                               int32_t join);
@@ -497,6 +543,9 @@ int32_t ol_net_endpoint_offer_close(void *endpoint, int32_t stop_code);
  * listener whose worker is still opening reports 0 even after a close request
  * was fenced: the descriptor is not released until the harvest runs. */
 int32_t ol_net_endpoint_closed(void *endpoint);
+/* Read before free, with the handle held. Positive errno from the one
+ * Internet descriptor close; zero if none. Never retry that descriptor. */
+int32_t ol_net_endpoint_close_error(void *endpoint);
 
 /*
  * Frees a closed endpoint handle. Refuses with -EBUSY while the descriptor is
@@ -614,6 +663,11 @@ int32_t ol_net_result_native(void *request);
 /* One of the OL_NET_CONNECT_* tags; zero for unclassified, infrastructure
  * failure, a winning stop, success, or a result that is not yet decided. */
 int32_t ol_net_result_connect_error(void *request);
+
+/* Under the same decision lock as the status. Zero before a decision or
+ * without a classified site. OL_NET_ADDR_PEER is the input target for
+ * OL_NET_STAGE_CONNECT and the observed peer for OL_NET_STAGE_GET_LOCAL. */
+int32_t ol_net_result_socket_stage(void *request);
 
 /*
  * Transfers the socket produced by a successful CONNECT/ACCEPT exactly once.

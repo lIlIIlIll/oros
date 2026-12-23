@@ -25,7 +25,7 @@ import oros.io.{AdmittedRequest, AttachedProvider, CapabilitySet, Completion, Di
 @When[test]
 import oros.time.{Clock, ClockDomain, MonotonicInstant, SystemClock, WakeToken}
 @When[test]
-import std.sync.AtomicInt64
+import std.sync.{AtomicInt64, SyncCounter}
 @When[test]
 import std.unittest.*
 @When[test]
@@ -75,9 +75,18 @@ private class RetiringBinding <: ProviderBinding & AttachedProvider {
 /* A minimal engine: the handshake completes immediately and nothing else is
  * ever asked of it. */
 @When[test]
-private class ReceiptEngine <: TlsEngine {
+private class ReceiptEngine <: TlsEngine & TlsPeerEvidenceReporting {
     let closes = AtomicInt64(0)
     let steps = AtomicInt64(0)
+    let sampling = SyncCounter(1)
+    let resume = SyncCounter(1)
+
+    public func peerEvidence(): TlsPeerEvidence {
+        sampling.dec()
+        resume.waitUntilZero(timeout: 5 * Duration.second)
+        if (isClosed()) { throw IllegalStateException("Engine released during evidence capture") }
+        TlsPeerEvidence.Resumed
+    }
 
     public func handshakeStep(): TlsHandshakeStep {
         steps.fetchAdd(1)
@@ -131,9 +140,12 @@ private class ReceiptProvider <: TlsProvider & TlsRoutedServerProvider {
 private class UntrackedResource <: DirectResource {
     private let time = ReceiptClock()
     let aborts = AtomicInt64(0)
+    let stopped = SyncCounter(1)
     public prop clock: Clock { get() { time } }
     public func close(options!: IOOptions = IOOptions()): Unit { aborts.fetchAdd(1) }
-    public func abort(): Unit { aborts.fetchAdd(1) }
+    public func abort(): Unit {
+        if (aborts.fetchAdd(1) == 0) { stopped.dec() }
+    }
     public func isClosed(): Bool { aborts.load() > 0 }
 }
 
@@ -179,6 +191,28 @@ private class ReceiptClock <: Clock {
 private func receiptContext(provider: TlsProvider): TlsClientContext {
     let trust = TlsTrustPolicy.customRoots(TlsCertificateChain([TlsCertificate(Array<Byte>(32, repeat: 7))]))
     TlsClientContext.builder(provider.capabilities()).trust(trust).build()
+}
+
+@When[test]
+@Test
+func abortWaitsForAdmittedPeerEvidenceAndRefusesNewQueries(): Unit {
+    let provider = ReceiptProvider()
+    let transport = UntrackedResource()
+    let session = TlsSession.connect(provider, receiptContext(provider), TlsReferenceIdentity.dns("example.test"),
+        UntrackedReader(), UntrackedWriter(), transport)
+    let sampling = spawnScoped { session.peerEvidence() }
+    try {
+        provider.engine.sampling.waitUntilZero(timeout: 5 * Duration.second)
+        let ending = spawnScoped { session.abort() }
+        try {
+            transport.stopped.waitUntilZero(timeout: 5 * Duration.second)
+            @Expect(ending.tryAwait().isNone() && !provider.engine.isClosed())
+            @Expect(@AssertThrows[TlsException](session.peerEvidence()).tlsCode, TlsErrorCode.Closed)
+        } finally { provider.engine.resume.dec() }
+        @Expect(match (sampling.await()) { case Some(TlsPeerEvidence.Resumed) => true; case _ => false })
+        ending.await()
+        @Expect(provider.engine.closes.load() == 1 && transport.aborts.load() == 1)
+    } finally { session.abort() }
 }
 
 /* A transport whose first stop is refused and whose retry really stops it. */

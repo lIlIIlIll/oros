@@ -5,6 +5,98 @@
 - **全仓发布门接入与三门重放（Linux x86_64 GNU、`1.3.0-alpha.20261126001016`）**：已在 [release_inputs.py](release_inputs.py) 与 [validate_packaging.sh](validate_packaging.sh) 接入 `examples/collection`、`combined-collection`、6 路 `8MB`/`128MB` OOM 日志及静态/`combined` 负编译拒绝检查；基于 `34f0e646f5` 同源码归档运行 `release_runner.py` 并在独立仓外目录通过 `verify_delivery.py`：`PASS delivery common=562 daily=149 packaging=392 scenarios=203 matrix=97 artifacts=167 overlays=6 logs=207`（锚点 `release-anchor.json` SHA-256 `50fba071809eaa022bc023917f0dfa00496773c9db3a5a9330e7beaec00a6b4f`，双轮 `artifacts.sha256` 一致且摘要为 `88f890e9a5d4960cd712fc420c00c68619efa1936b1edf80e653163fa619cfc6`，含 `core` 2,228/2,228 与 `oros.collection` 13/13、Daily `collection-values`、静态及排除 `core/src/testing/*` 的纯库 `liboros.so` 重定位 `combined-collection`，[仓外交付回执摘要](evidence/p2-01-collection/delivery.sha256) 58 项）。[signoff.sha256](evidence/p2-01-collection/signoff.sha256) 仅保留提交字节与 `20261221` 轮 Round 3 签收快照一致的 7 项（`DECISIONS.md`/`TRACEABILITY.md`/`PROGRESS.md`/`docs/oros/api.md` 原快照混有未提交并行修改及后续发布门说明更新，未混入本次提交校验）。
 - 下一步：如需正式性能对比，按 [AGENTS §8.1](AGENTS.md#81-性能测试在独立服务器运行) 在独立服务器执行；`LinkedHashSet`/`Vector` 与 `C3`、`C4`、`C6` 仅在出现明确消费证据后单独立项评审。
 
+**D-011：W4–W6 全量收口及整合候选验证。** 依次闭合 [W4 HTTP/1、路由与资源池（74 项）](evidence/wirestack-d011-w4-terminal/changes.tsv)、[W5 HTTP/2 连接与流（37 项）](evidence/wirestack-d011-w5-terminal/changes.tsv)及 [W6 内容协议与观测（32 项）](evidence/wirestack-d011-w6-terminal/changes.tsv)，全部 `candidate` 清零。[余额](evidence/wirestack-d011-w6-terminal/assertion-balance.tsv)：99 原文、736 定向、219 独立替代、0 候选、30 未映射（仅余 14 项 Apple/Windows 系统解析器、3 项未启用 `RawSocket`/系统密钥句柄/NSS keylog 与 13 项基准/性能 profile 入口）。替代不计等价。
+
+- [验证与能力矩阵](docs/oros/wirestack-matrix.md)：整合候选树在指定 Daily（`1.3.0-alpha.20261126001016`，Linux x86_64 GNU）通过完整 Daily（`core` 2,346/2,346 单测、203 场景、97/97 矩阵行，`events.sha256` 207 份日志）、完整协议门 `validate_wirestack_protocols.sh`（DNS、TCP、HTTP/1、HTTP/2、gzip/SSE、WebSocket、HTTP 文件服务及 AWS-LC TLS/mTLS 全绿）、完整打包门 `validate_packaging.sh`（纯库/合并/JSON/Linux/HTTP/解析器重定位与符号洁净门全绿，`events.sha256` 224 份日志）、W4 专项 AWS-LC 资格门 `supplemental/wirestack-w4-http.sh`（9/9）与 `bench` 三项功能工作负载（`operation-context`、`tcp-partial`、`h1-keep-alive` 校验和一致）。非 Linux 平台、独立 NUMA 服务器正式性能对比与 24 小时长稳未签收。
+
+**D-011：W3 TLS 与身份配置收口。** [十七项独立裁决](evidence/wirestack-d011-w3-terminal/changes.tsv)新增一项定向、十六项独立替代，W3 候选清零。[余额](evidence/wirestack-d011-w3-terminal/assertion-balance.tsv)：99 原文、623 定向、189 替代、102 候选、71 未映射，173 项待处理（其中 W3 为 0 候选，仅余 2 项未实现硬件密钥/明文密钥导出与 1 项基准）。替代不计等价。
+
+- [验证与分版重放](docs/oros/wirestack-matrix.md)：指定 Daily `oros.tls` 117 项单测、九项 AWS-LC 原生资格测试及五项自适应互操作全部通过。独立检视两轮通过，§2.5 统一度量与基线差异 `not-run`。下一步推进 W4 HTTP/1、路由和资源池（74 项）与 W5–W6 协议候选；W7 与整树交付未签收。
+
+**D-011：W2 传输终结、解析诊断与选项能力收口。** [二十五项独立裁决](evidence/wirestack-d011-w2-terminal/changes.tsv)新增一项定向、二十四项独立替代，同时把已交付 UDP 默认对端变更纳入 `SocketFailureStage.Active`。[余额](evidence/wirestack-d011-w2-terminal/assertion-balance.tsv)：99 原文、622 定向、173 替代、112 候选、78 未映射，190 项待处理（其中 W2 为 0 候选，仅余 14 项 Apple/Windows、1 项 `RawSocket`、2 项基准）。替代不计等价。
+
+- [验证与分版重放](docs/oros/wirestack-matrix.md)：指定 Daily `oros.net` 168 项及六组外部资格脚本全部通过。下一步推进 W3 TLS 与身份、W4–W6 协议候选；W7 与整树交付未签收。
+
+**D-059：Socket 生命周期和操作分离。** [现行 API](docs/oros/api.md#internet-socket-失败诊断d-059) 取代 D-057、D-058 的 `socketStage`。网络层记录实际失败位置；已交付 TCP 仅显式投影，不改变 `oros.io`。短读及读写竞争[两项独立替代](evidence/wirestack-d059-socket-diagnostic/changes.tsv)已复核。[余额](evidence/wirestack-d059-socket-diagnostic/assertion-balance.tsv)：99 原文、621 定向、149 替代、136 候选、79 未映射，215 项待处理。替代不计等价。
+
+- [专项验证与分版重放](docs/oros/wirestack-matrix.md)：网络、HTTP、SSE 共 1,059 项，四组外部消费 8、13、15、2 项，原生探针 465、93 项及 28 项负编译诊断通过。下一步核对 W2 余下终结与平台资格、W3–W6 协议差异；W7 与整树交付未签收。
+
+**D-058：UDP 控制与 DNS 传输端点。** [地址五项](evidence/wirestack-d011-address/changes.tsv)和[传输三项](evidence/wirestack-d058-datagram/changes.tsv)经独立复核，新增五项定向、三项独立替代。[余额](evidence/wirestack-d058-datagram/assertion-balance.tsv)：99 原文、621 定向、147 替代、137 候选、80 未映射，217 项待处理。替代不计等价。
+
+- [验证与分版重放](docs/oros/wirestack-matrix.md)：网络 155 项、真实传输 14 项、DNS 对端 21 项、端点消费 2 项及控制 ABI 通过。下一步 W2 传输终结与平台资格、W3–W6 其余差异；W7 与整树交付未签收。
+
+**D-011：HTTP/2 入站目标与排空退役。** [三项独立替代](evidence/wirestack-d011-h2-authority-drain/changes.tsv)按 RFC 9113 和本地所有权规则复核。[余额](evidence/wirestack-d011-h2-authority-drain/assertion-balance.tsv)：99 原文、616 定向、144 替代、143 候选、82 未映射，225 项待处理。替代不计等价。
+
+- [回归与分版重放](docs/oros/wirestack-matrix.md)：修复中止并加入后活动流注册残留，指定 Daily 964 项、外部消费 2 项通过。下一步核对 W5 流所有者与推送、W2–W4 和 W6 余项；W7、跨平台及整树交付未签收。
+
+**D-011：HTTP/2 请求、重置与终结。** [八项复核](evidence/wirestack-d011-h2-server-retirement/changes.tsv)新增五项定向、两项独立替代，一项保留候选。[余额](evidence/wirestack-d011-h2-server-retirement/assertion-balance.tsv)：99 原文、616 定向、141 替代、146 候选、82 未映射，228 项待处理。替代不计等价。
+
+- [验证范围](docs/oros/wirestack-matrix.md)：指定 Daily 定向 7+2 项、原有对照 2 项通过。下一步核对 W5 截止与显式中止、入站 authority 及 W2–W6 其余差异；W7、跨平台及整树交付未签收。
+
+**D-057：Internet socket 创建失败按真实阶段报告。** [十一项独立裁决](evidence/wirestack-d057-socket-stage/changes.tsv)新增两项定向、六项独立替代、三项保留候选。[余额](evidence/wirestack-d057-socket-stage/assertion-balance.tsv)：99 原文、611 定向、139 替代、153 候选、82 未映射，235 项待处理。替代不计等价。
+
+- [现行接口](docs/oros/api.md#internet-socket-失败诊断d-059)及[分版重放](docs/oros/wirestack-matrix.md)：指定 Daily 网络与 HTTP 定向 171 项、原生网络 465 项、五项阶段注入、24 项负编译、独立拨号、D-055 八项及共享传输十四项通过。§2.5 两域人工复核接受，复用同一原生裁决锁及失败清理，统一度量及基线差异 `not-run`。已交付 UDP 控制端点证据与资格矩阵仍有缺口。未冻结发布。
+
+**D-056：受限流式正文与 gzip 请求总期限。** [三项裁决](evidence/wirestack-d056-budget/changes.tsv)新增两项定向、一项独立替代。[余额](evidence/wirestack-d056-budget/assertion-balance.tsv)：99 原文、609 定向、133 替代、157 候选、86 未映射，243 项待处理。替代不计等价。
+
+- [公开接口](docs/oros/api.md#双协议流式正文限额与-gzip-总超时d-056)与[验证入口](docs/oros/wirestack-matrix.md)：指定 Daily 的 HTTP 787 项、gzip 50 项通过；外部三项共七个请求，禁止路径零次。纠正并发非空读取先报停止的问题，现按异域、空读、Busy、停止顺序验证。两域设计和实现独立复核接受；§2.5 保留私有单字节探测，普通前缀读器不能证明真实 EOF。统一度量和基线差异 `not-run`。下一步继续 Linux 可落地项；未冻结完整交付。
+
+**D-011：W6 gzip 原生停止与请求计量。** [六项裁决](evidence/wirestack-d011-gzip-stop/changes.tsv)新增三项定向，三项保留候选。[余额](evidence/wirestack-d011-gzip-stop/assertion-balance.tsv)：99 原文、607 定向、132 替代、160 候选、86 未映射，246 项待处理。替代不计等价。
+
+- [专项验证](docs/oros/wirestack-matrix.md)：指定 Daily 下 HTTP 与 HTTPS 各四次，十字节编码进度、零明文、停止类别及归还均核对；HTTP 与 gzip 包另筛选六项通过。独立复核接受，§2.5 统一度量及基线差异 `not-run`。原客户端总期限、带等待者的所有者拒绝和服务事件未关闭；W2–W7 及完整交付仍有缺口。
+
+**D-011：W3 显式系统信任和真实双端会话。** [六项裁决](evidence/wirestack-d011-tls-session/changes.tsv)：两项独立替代、四项新增候选。[余额](evidence/wirestack-d011-tls-session/assertion-balance.tsv)：99 原文、604 定向、132 替代、163 候选、86 未映射，249 项待处理。替代不计等价。
+
+- [四项 AWS-LC 用例](docs/oros/wirestack-matrix.md)通过。必需客户端认证拒绝匿名，可选认证与双向认证各完成一次 HTTP/1.1 交换及双向关闭。缺旧事件与连接 ID、重试坐标和 provider 释放计数。独立复核接受，§2.5 统一度量及基线差异 `not-run`。下一步 W2 选项及 W4–W6 余项；跨平台、正式性能、安装制品长稳及整树交付未完成。
+
+**D-011：W4/W5 请求与消息所有权。** [七项复核](evidence/wirestack-d011-messages/changes.tsv)新增六项独立替代，一项仍为候选。[余额](evidence/wirestack-d011-messages/assertion-balance.tsv)：99 原文、604 定向、130 替代、159 候选、92 未映射，251 项待处理。替代不计等价。
+
+- 指定 Daily 的 HTTP 包筛选 12 项通过，覆盖双协议短源、后缀、快照、响应拒绝和隧道。两域独立人工审查接受，§2.5 统一度量及基线差异 `not-run`。HTTP/2 未知长度请求累计上限未签收。下一步按余额处理网络、TLS 和内容协议；整树交付、正式性能和长稳另验。
+
+**D-055：UDP 结果独占与实际监听绑定失败。** [七项裁决](evidence/wirestack-d055-endpoints/changes.tsv)：两项定向、五项独立替代。[余额](evidence/wirestack-d055-endpoints/assertion-balance.tsv)：99 原文、604 定向、124 替代、163 候选、94 未映射，257 项待处理。替代不计等价。
+
+- [专项验证](docs/oros/wirestack-matrix.md)：Linux 指定 Daily 网络包 152/152、端点 8/8、四项负编译、共享传输 14/14、原生网络 465 项与监听选项 93 项通过。两域设计和实现独立复核接受；§2.5 保留原生单一清理出口，托管结果按阶段转换，移交不复制；统一度量及基线差异 `not-run`。下一步 W2 选项、地址与解析差异，W3–W7、整树制品与平台资格另验。
+
+**D-054：静态 hosts 详细结果与显式 DNS 组合已实现并通过专项复核。** [API](docs/oros/api.md#静态-hosts-与显式-dns-组合d-054)、[七项裁决](evidence/wirestack-d054-hosts/changes.tsv)：四项定向、一项独立替代、两项候选。[余额](evidence/wirestack-d054-hosts/assertion-balance.tsv)：99 原文、602 定向、119 替代、167 候选、97 未映射，264 项待处理。替代不计等价。
+
+- 指定 Linux Daily，网络包 150/150，独立 UDP 对端仅收到搜索名和绝对名各 A、AAAA。两域独立设计与实现复核接受，§2.5 人工审查保留临时捕获索引、共享查询扫描；统一度量及基线差异 `not-run`。历史解析观测按旧版重放。下一步 W2 地址与 socket、其余域及整树交付；不代签跨平台、性能或长稳。
+
+**D-011：W2 / W6 解析器调度、关闭与采样。** [十条独立裁决](evidence/wirestack-d011-resolver-observation/changes.tsv)：两项定向、五项独立替代、三项静态结果仍为候选。[余额](evidence/wirestack-d011-resolver-observation/assertion-balance.tsv)：99 原文、598 定向、118 替代、169 候选、100 未映射，269 项待处理。替代不计等价。
+
+- 指定 Linux Daily，[七项资格测试](supplemental/wirestack-resolver-observation.sh)逐进程通过。真实 libc 查询、排队取消、关闭屏障与退役均有记录。§2.5 人工复核接受，统一度量与基线差异 `not-run`。下一步核对 W2 地址、静态解析诊断和 socket；跨平台、完整制品、性能与混合长稳尚未签收。
+
+**D-011：W1 旧断言均已裁决。** [最后四条独立替代](evidence/wirestack-d011-ownership/changes.tsv)按用户确认的所有权和诊断边界检查。W1 共 125 条：8 原文、76 定向、41 替代。[全表](evidence/wirestack-d011-ownership/assertion-balance.tsv)：99 原文、596 定向、113 替代、169 候选、107 未映射，276 项待处理。替代不计等价。
+
+- [资格范围](docs/oros/wirestack-matrix.md)：七项核心定向、真实接管失败及取消、六项禁止入口、内存与 TCP 系统调用正反对照通过。§2.5 人工复核接受，统一度量与基线差异 `not-run`。下一步 W2 端点、解析与 socket，余下各域和完整制品另验。
+
+**D-011：自适应 TLS 复用专项。** [五项复核](evidence/wirestack-d011-adaptive/changes.tsv)新增三项定向，两项为候选。[余额](evidence/wirestack-d011-adaptive/assertion-balance.tsv)：99 原文、596 定向、109 替代、173 候选、107 未映射，280 项待处理。替代不计等价。
+
+- 指定 Daily、AWS-LC 与独立 TLS 1.3 对端，[五例](docs/oros/wirestack-matrix.md)通过。持有同源 H1 响应时协商 H2，分别验证启用和未启用共享计量；同一条 H2 连接十流逆序回复，逐流核对 103、最终头、正文及尾部。H1 两次复用缺旧观测标识，预热后双流未证服务端处理器计数。非整树签收，后续按 W1–W7 余额和独立制品门槛处理。
+
+**D-011：终结竞争与 HTTP/1 消息边界。** [八项独立复核](evidence/wirestack-d011-joins/changes.tsv)新增三项定向、五项替代。[余额](evidence/wirestack-d011-joins/assertion-balance.tsv)：99 原文、593 定向、109 替代、172 候选、111 未映射，283 项待处理。替代不计等价。
+
+- 指定 Daily：测试设施 48/48，宿主加入及 HTTP/1 定向 1+4 项，真实 TCP 取消读写各 21 轮通过。详见[双树重放](docs/oros/wirestack-matrix.md)。W1 剩余四项为手动状态转换、非终态失败、错误可重试性分类及内存后端诊断；未将缺少旧接口当作迁移通过。W2–W7、制品与平台资格仍需独立验证。
+
+**D-052 / D-053：共享 HTTP 响应快照及只读 TLS 验证证据已实现，通过专项复核。** [五项裁决](evidence/wirestack-d052-053/changes.tsv)新增三项定向、两项独立替代。[余额](evidence/wirestack-d052-053/assertion-balance.tsv)：99 原文、590 定向、104 替代、180 候选、111 未映射，291 项待处理。替代不计等价。
+
+- [接口](docs/oros/api.md)及[义务与断言](TRACEABILITY.md)：H1/H2 共用 `metadata()`，信息头有界、Trailer 单列，无回调。未声明长度不限制累计正文。TLS 按需观察，恢复不报告重新验证。独立审查修正 ALPN 64 字节缓冲不足。Linux 指定 Daily：HTTP 109 项选测，补 CONNECT 后七项定向（有重叠），外部两例，纯 TLS 108、AWS-LC 11、双版本票据实网通过。两域人工审查接受，统一度量及基线差异 `not-run`。详见[分版本重放](docs/oros/wirestack-matrix.md)。未重签整树；下一步按余额逐键处理，完整交付、正式性能与长稳另验。
+
+**D-011：传输、预算、TLS 和内容协议专项，迁移未完成。** [67 项复核](evidence/wirestack-d011-transport/changes.tsv)新增 31 定向、12 独立替代，24 项列为候选。[余额](evidence/wirestack-d011-transport/assertion-balance.tsv)：99 原文、587 定向、102 替代、183 候选、113 未映射，296 项待处理。替代不计等价。
+
+- [实测范围](docs/oros/wirestack-matrix.md)：I/O 127、网络和测试设施 193、TLS 106、隔离 TCP/UDP 14、HTTP 筛选 5、AWS-LC 消费 5 项通过。gzip 独立对端核对明文 24、TLS 22 个请求。十个上下文负载校验和通过。独立复核按上游键裁决，§2.5 人工接受，统一度量及基线差异 `not-run`。未重签整树。下一步核对 W1 八项候选、W2 选项失败及解析器历史计数、W3–W6 协议缺口。非 Linux 后端、独占服务器性能、安装制品 24 小时混合长稳仍未签收。
+
+**D-011：系统解析队列和 TLS 1.3 实网复用。** [五项复核](evidence/wirestack-d011-queue-tls/changes.tsv)新增一项定向，两项未映射转候选，两项保留候选。[余额](evidence/wirestack-d011-queue-tls/assertion-balance.tsv)：99 原文、556 定向、90 替代、195 候选、144 未映射，339 项待处理。替代不计等价。
+
+- [实测边界](docs/oros/wirestack-matrix.md)：两项队列、一个 HTTPS 场景分别筛选通过；两条代理隧道和五次直连握手尝试由独立对端核对。两域独立复审接受，§2.5 统一度量和基线差异 `not-run`。不改变生产接口，不重签完整交付。下一步核对自适应 ALPN 的跨协议重连、复用与共享额度，以及旧网络绑定和队列峰值契约的适用性。
+
+**D-011：系统解析退役和 HTTP/1 池分区。** [本批 8 项](evidence/wirestack-d011-partition/changes.tsv)新增 3 定向、3 独立替代，2 项仍为候选。[余额](evidence/wirestack-d011-partition/assertion-balance.tsv)：99 原文、555 定向、90 替代、193 候选、147 未映射，340 项待处理。替代不计等价。
+
+- [实测与限制](docs/oros/wirestack-matrix.md)：指定 Daily、Linux x86_64 GNU，真实系统解析双窗口 1/1，HTTP 包 761/761，零跳过。初审发现重复关闭响应不能证明池拒绝旧租约，已直接重放同一连接的旧归还并独立复审。两域 §2.5 人工接受，统一量化与基线差异 `not-run`。无生产修改或整库重签。下一步核对真实安全配置各维度、不同代理与网络绑定的复用边界，以及系统解析队列接纳。
+
+**D-011：W2/W4 端点与源站身份首批复核。** [8 项裁决](evidence/wirestack-d011-identity/changes.tsv)新增 4 项定向、4 项仍为候选。[余额](evidence/wirestack-d011-identity/assertion-balance.tsv)：99 原文、552 定向、87 独立替代、195 候选、151 未映射，346 项待处理。替代不计等价。
+
+- [两份隔离输入](docs/oros/wirestack-matrix.md)在 Linux x86_64 GNU、Daily `1.3.0-alpha.20261126001016` 各通过 net 142、HTTP 756。两域独立人工审查接受；无生产变更，统一量化 `not-run`。D-048 旧输入与当前树不一致，历史回放和新单测分开记账。下一步核对系统解析器停止与原生退役、HTTP 路由与安全身份分区；未重签完整交付。
+
 **D-051 / P4-01：修订候选通过限定范围独立验收。** 两名未参与实现的审阅者分别签收 DB1–8、OS1–4、X3 和 RX1–5、N1–5、X1–2。[25 项裁决](evidence/p4-d051/acceptance.tsv)及设计、实现、测试、文档、限定发布五门均通过。仅限[支持表](SUPPORT.md#d-051归档索引与查询)所列组合。§2.5 人工接受，无例外；统一量化和受信基线差异 `not-run`。
 
 - `914d32ead0` 的 RX5 失败：程序关闭且输入超限时，搜索与整串匹配均误报限额。修订版在同一把锁内先判关闭，再检查预算并匹配。相同[外部断言](supplemental/d051/pcre2.cj)旧败新过。仅适配器实现和单测不同，[修订 37 项](evidence/p4-d051/accepted.sha256)摘要 `a563da762c788aa05fe0b8ca9089fd85bb507e36fdd05f62f93e5bc74e4af468`。旧版不追授，发布时必须使用修订模块。

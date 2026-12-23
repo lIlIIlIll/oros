@@ -563,12 +563,13 @@ class DnsClientQueryTest {
             let error = pending.await()
             @Expect(dnsReasonIs(error, DnsResolveReason.Cancelled))
             @Expect(error.nameserver, Some(dnsServer()))
+            @Expect(error.localAddress, Some(socket.localAddress))
             @Expect(error.causes.size, 1)
             @Expect(socket.wasReleased())
             @Expect(calls.load(), 1)
             let before = @AssertThrows[DnsError](client.query("new.test", DnsRecordType.A, options: IOOptions(token: stop.token)))
             @Expect(dnsReasonIs(before, DnsResolveReason.Cancelled))
-            @Expect(before.nameserver.isNone())
+            @Expect(before.nameserver.isNone() && before.localAddress.isNone())
             @Expect(calls.load(), 1)
         } finally { client.close(); engine.shutdown() }
     }

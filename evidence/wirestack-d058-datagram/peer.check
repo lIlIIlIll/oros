@@ -1,0 +1,2 @@
+PASS DNS source ports udp=matched tcp=matched dial=refused extra=0
+PASS UDP ABI dispatch=positive admission=negative legacy=negative joined=1

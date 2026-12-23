@@ -33,7 +33,8 @@ package oros_linux.net
 import oros.bytes.ByteView
 import oros.concurrent.{ScopeTask, TaskScope, spawnScoped}
 import oros.io.*
-import oros.net.{Datagram, DatagramSocket, NetworkErrorCode, NetworkIOException, NetworkPhase, TcpConnection, TcpDialer,
+import oros.net.{Datagram, DatagramSocket, NetworkErrorCode, NetworkIOException, NetworkPhase, SocketEndpoint,
+    SocketEndpointEvidence, SocketFailureStage, SocketOperation, TcpConnection, TcpDialer,
     TcpListenOptions, TcpListener, TcpListenerOptionName, TcpSocketOptions, UdpBindOptions, UnixConnection, UnixDatagram,
     UnixEndpoint}
 import oros.time.{Clock, MonotonicInstant}
@@ -56,6 +57,23 @@ class NetworkEndpoint {
     var live: Int64 = 0
     var listenerQuery = false
     var closeRequested = false
+    var bound: ?IPSocketAddress = None
+    var closeFailure: ?NetworkIOException = None
+    var closeFatal: ?Error = None
+
+    func recordReleaseFailure(errno: Int32): Unit {
+        try {
+            if (ObserveNetworkFences) { checkNetworkStorageForQualification("release-report") }
+            let evidence = bound.map { address =>
+                SocketEndpointEvidence(observedLocal: Some(SocketEndpoint.Internet(address)))
+            }
+            let cause = netCallFailure(-errno, "Socket release failed")
+            closeFailure = Some(socketError(NetworkPhase.TransportClose, SocketFailureStage.Closing,
+                SocketOperation.Close, cause, endpoints: evidence))
+        } catch (error: Error) {
+            closeFatal = Some(error)
+        }
+    }
 
     init(slot: Int64) { this.slot = slot }
 }
@@ -108,6 +126,8 @@ public class LinuxNetworkEngine <: TcpDialer {
     private var shutdownDone = false
     private var shutdownFailure: ?Exception = None
     private var shutdownFatal: ?Error = None
+    // An explicit closer can retire a handle before the shutdown walk reaches it.
+    private var endpointFailure: ?NetworkEndpoint = None
     /* The first terminal channel failure, kept without translating read errors. */
     private var channelFailure: ?Exception = None
     private var channelFatal: ?Error = None
@@ -318,12 +338,15 @@ public class LinuxNetworkEngine <: TcpDialer {
 
     /* ---- server and datagram endpoints ---- */
 
+    /** A failed bind reports ServerAccept and the attempted local address in
+     * NetworkIOException. Other factory failures do not imply a bind attempt. */
     public func listen(address: IPSocketAddress, backlog!: Int32 = 128, options!: IOOptions = IOOptions()): LinuxTcpListener {
         listenConfigured(address, backlog, options, None)
     }
 
     /** Applies listener options before bind and an optional accepted-socket
-     * profile to each descriptor before its ownership is transferred. */
+     * profile to each descriptor before its ownership is transferred. Only
+     * bind failures carry attempted-local evidence, as for plain listen. */
     public func listen(address: IPSocketAddress, sockets: TcpListenOptions, backlog!: Int32 = 128,
         options!: IOOptions = IOOptions()): LinuxTcpListener {
         listenConfigured(address, backlog, options, Some(sockets))
@@ -483,7 +506,7 @@ public class LinuxNetworkEngine <: TcpDialer {
      */
     private func discardEndpoint(id: Int64): Unit {
         try {
-            closeEndpoint(id)
+            closeEndpoint(id, discard: true)
         } catch (failure: Exception) {
             recordHardFault(-5)
         } catch (failure: Error) {
@@ -562,6 +585,7 @@ public class LinuxNetworkEngine <: TcpDialer {
         try {
             let bound = readNetworkAddress(endpoint.handle, NetAddressSelector.Local)
             if (bound.isNone()) { throw IllegalStateException("Endpoint has no local address") }
+            endpoint.bound = bound
             ready = true
             (id, bound.getOrThrow())
         } finally {
@@ -607,7 +631,7 @@ public class LinuxNetworkEngine <: TcpDialer {
         }
     }
 
-    func queryTcpListenerOption(id: Int64, name: TcpListenerOptionName, options: IOOptions): Int64 {
+    func queryTcpListenerOption(id: Int64, name: TcpListenerOptionName, options: IOOptions, bound: IPSocketAddress): Int64 {
         options.checkActive(clock)
         let scope = requireAcquisitionScope()
         let observation = NetworkObservation(false)
@@ -617,7 +641,7 @@ public class LinuxNetworkEngine <: TcpDialer {
             sources.install(options.token, options.deadline, clock, { code => observation.latchStop(code) })
             let result = observation.submit({ =>
                 let endpoint = pinEndpoint(id, listenerOption: true)
-                try { readTcpListenerOption(endpoint, name) }
+                try { readTcpListenerOption(endpoint, name, bound) }
                 finally { unpinEndpoint(id, listenerOption: true) }
             }, observation.sampleActive(options, clock))
             if (let Some(value) <- result) {
@@ -1305,12 +1329,16 @@ public class LinuxNetworkEngine <: TcpDialer {
      * reference, and a second closer joins this wait instead of returning on
      * a partially finished close.
      */
-    func closeEndpoint(id: Int64, sealFacade!: ?() -> Unit = None): Unit {
+    func closeEndpoint(id: Int64, sealFacade!: ?() -> Unit = None, discard!: Bool = false): Unit {
         synchronized(gate) {
             clockCalls.rejectSelfWait(Some(id))
             if (let Some(seal) <- sealFacade) { seal() }
+            let endpoint = match (endpoints.get(id)) {
+                case Some(value) => value
+                case None => return
+            }
             var firstPass = ObserveNetworkFences
-            while (let Some(endpoint) <- endpoints.get(id)) {
+            while (endpoints.get(id).isSome()) {
                 let joining = endpoint.closeRequested
                 if (!joining) {
                     endpoint.closeRequested = true
@@ -1330,29 +1358,44 @@ public class LinuxNetworkEngine <: TcpDialer {
                 if (!endpointClosed(endpoint.handle)) {
                     requestEndpointClose(endpoint.handle)
                 }
+                // The gate still owns the handle. No fd is used or closed again.
+                let releaseError = unsafe { ol_net_endpoint_close_error(endpoint.handle) }
                 if (!freeClosedEndpoint(endpoint.handle)) {
                     /* A request that pinned before our flag is still inside the
                      * native record; its hand-off notifies this monitor. */
                     gate.wait()
                     continue
                 }
-                // Once fenced, the ID vector is immutable and belongs to the
-                // shutdown walk. The map remains the authority for live handles.
-                if (!stopping) {
-                    let ids = endpointIds.getOrThrow()
-                    let last = ids.size - 1
-                    if (endpoint.slot != last) {
-                        let moved = ids[last]
-                        ids[endpoint.slot] = moved
-                        endpoints.get(moved).getOrThrow().slot = endpoint.slot
-                    }
-                    ids.remove(at: last)
+                removeRetiredEndpoint(id, endpoint)
+                if (releaseError > 0) {
+                    endpoint.recordReleaseFailure(releaseError)
+                    if ((discard || stopping) && endpointFailure.isNone()) { endpointFailure = Some(endpoint) }
                 }
-                endpoints.remove(id)
-                gate.notifyAll()
-                return
+                break
             }
+            // Joiners hold the same record; later calls cannot find it in the map.
+            // Rollback preserves its primary error and reports release at shutdown.
+            if (discard) { return }
+            if (let Some(fatal) <- endpoint.closeFatal) { throw fatal }
+            if (let Some(failure) <- endpoint.closeFailure) { throw failure }
         }
+    }
+
+    private func removeRetiredEndpoint(id: Int64, endpoint: NetworkEndpoint): Unit {
+        // Once fenced, the ID vector is immutable and belongs to the shutdown walk.
+        if (!stopping) {
+            let ids = endpointIds.getOrThrow()
+            let last = ids.size - 1
+            if (endpoint.slot != last) {
+                let moved = ids[last]
+                ids[endpoint.slot] = moved
+                endpoints.get(moved).getOrThrow().slot = endpoint.slot
+            }
+            ids.remove(at: last)
+        }
+        endpoint.handle = unsafe { CPointer<Unit>() }
+        endpoints.remove(id)
+        gate.notifyAll()
     }
 
     /* ---- shutdown ---- */
@@ -1460,6 +1503,10 @@ public class LinuxNetworkEngine <: TcpDialer {
                 }
             } else if (failure.isNone() && fatal.isNone()) {
                 fatal = dispatcherFatal
+                if (fatal.isNone() && let Some(retired) <- endpointFailure) {
+                    fatal = retired.closeFatal
+                    if (let Some(release) <- retired.closeFailure) { failure = Some(release) }
+                }
             }
             shutdownFailure = failure
             shutdownFatal = fatal
@@ -1507,7 +1554,7 @@ public class LinuxTcpListener <: TcpListener {
         if (let TcpListenerOptionName.Ipv6Only <- name && !local.isIPv6()) {
             throw NetworkIOException(NetworkPhase.ServerAccept, NetworkErrorCode.UnsupportedFamily, IOErrorKind.Other, 0)
         }
-        engine.queryTcpListenerOption(id, name, options)
+        engine.queryTcpListenerOption(id, name, options, local)
     }
 
     /*

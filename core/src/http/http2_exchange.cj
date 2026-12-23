@@ -19,6 +19,7 @@
 package oros.http
 
 import std.sync.Monitor
+import std.collection.ArrayList
 import oros.bytes.ByteView
 import oros.concurrent.CancellationToken
 import oros.http.h2.{
@@ -110,6 +111,22 @@ public class Http2Stream <: DirectResource {
     private var responseHead: ?Http2ResponseHead = None<Http2ResponseHead>
     private var requestHead: ?Http2RequestHead = None<Http2RequestHead>
     private var informationalCount: Int64 = 0
+    private var retainedInterim: ?ArrayList<Http2ResponseHead> = None
+
+    // Once a final head arrives, subsequent HEADERS can only be trailers.
+    // No writer mutates the interim list after this publication point.
+    prop receivedMetadata: ?HttpResponseMetadata {
+        get() {
+            let (head, prior, tail, tunnel) = synchronized(gate) {
+                if (generationIsRevokedLocked()) { return None<HttpResponseMetadata> }
+                match (responseHead) {
+                    case Some(value) => (value, retainedInterim, trailingFields, isSuccessfulConnect(method, value.status))
+                    case None => return None<HttpResponseMetadata>
+                }
+            }
+            Some(HttpResponseMetadata(head, prior, tail, tunnel, limits.responsePolicy.retainInformational))
+        }
+    }
     private var receiver: ?Http2StreamReceiver = None<Http2StreamReceiver>
     private var peerGoAway: ?Http2GoAway = None
     private var excludedByGoAway = false
@@ -284,10 +301,15 @@ public class Http2Stream <: DirectResource {
                     throw Http2HeadException(Http2HeadErrorCode.InvalidStatus, Http2ErrorScope.Stream(id),
                         "too many informational HTTP/2 responses")
                 }
+                if (limits.responsePolicy.retainInformational) {
+                    if (retainedInterim.isNone()) { retainedInterim = Some(ArrayList<Http2ResponseHead>()) }
+                    retainedInterim.getOrThrow().add(head)
+                }
                 informationalCount += 1
                 gate.notifyAll()
                 return
             }
+            limits.responsePolicy.admit(id, length)
             setPeerBodyLocked(true, length, end)
             responseHead = Some(Http2ResponseHead(status, head.fields, informationalCount))
             gate.notifyAll()

@@ -41,15 +41,22 @@ class DatagramEndpoint<Peer> {
     }
 
     func close(): Unit {
-        engine.closeEndpoint(id, sealFacade: Some({ =>
-            synchronized(gate) {
-                if (use != DatagramUse.Closed) {
-                    use = DatagramUse.Closing
-                    peer = None
+        try {
+            engine.closeEndpoint(id, sealFacade: Some({ =>
+                synchronized(gate) {
+                    if (use != DatagramUse.Closed) {
+                        use = DatagramUse.Closing
+                        peer = None
+                    }
                 }
+            }))
+        } finally {
+            // A release error is reported after removal; a pre-seal refusal
+            // must leave the datagram usable.
+            if (!engine.datagramEndpointLive(id)) {
+                synchronized(gate) { use = DatagramUse.Closed }
             }
-        }))
-        synchronized(gate) { use = DatagramUse.Closed }
+        }
     }
 
     private func requireOpen(): Unit {

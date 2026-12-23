@@ -1,0 +1,2 @@
+REJECT handshake=UNEXPECTED_EOF_WHILE_READING http=0
+PASS H1 proxies=2 requests-per-tunnel=2 direct=5 leaf=exact wrong-role=reused anonymous=none trust=refused restored=yes

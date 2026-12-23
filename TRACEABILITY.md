@@ -1,5 +1,72 @@
 # Oros 需求追踪矩阵
 
+## D-059：Socket 生命周期与操作分离
+
+`P3-01 / WS-03`，依据 [D-059](DECISIONS.md#d-059socket-生命周期与操作分离)。
+
+|义务|实现|判别断言|
+|---|---|---|
+|WS-SOCKET-DIAG|`SocketFailure`、`NetworkIOException`、Linux Internet 网络层|同操作不同阶段、同 errno 不同操作、停止先胜、真实收发与释放失败、端点及原原因。|
+|WS-TCP-PROJECTION|`TcpConnection.failure`|交付后六种操作、其余拒绝；关闭后保留原异常身份、精确进度及双端快照。|
+
+## D-058：UDP 控制与 DNS 传输端点
+
+`P3-01 / WS-03`，依据 [D-058](DECISIONS.md#d-058udp-控制与-dns-传输端点)。
+
+|义务|实现|判别断言|
+|---|---|---|
+|WS-UDP-CONTROL|`LinuxUdpSocket`、UDP 控制 v2|接纳前无阶段，控制失败保留绑定本端、errno、原原因与有效前缀；成员失败回滚。|
+|WS-DNS-LOCAL|`DnsClient`、`DnsError.localAddress`|静默 UDP 及 TC 后 TCP 断流与对端端口相符，未交付不虚构端点，取消与超时保留原因。|
+
+## D-057：Linux Internet socket 失败阶段
+
+`P3-01 / WS-03`，依据 [D-057](DECISIONS.md#d-057internet-socket-创建失败阶段)。
+
+|义务|实现|判别断言|
+|---|---|---|
+|WS-SOCKET-STAGE|`ol_net_req_seal`、端点创建结果、`NetworkIOException.socketFailure`（D-059 取代单一阶段）|同 errno 跨阶段、无阶段对照、停止和晚错、顺序拨号原因顺序。|
+|WS-SOCKET-OPTION|TCP、UDP 与接收配置|逐系统调用失败、准确关闭与后续成功；不兼容目标负编译，已接受策略独立于调用方。|
+
+## D-056：请求正文和解码预算
+
+`P3-01 / WS-04`，依据 [D-056](DECISIONS.md#d-056双协议流式正文限额与-gzip-请求总期限)。
+
+|义务|实现|判别断言|
+|---|---|---|
+|WS-UPLOAD-LIMIT|`Http1MessageBody.bounded`|未知长度、单次探测、恰好到限与超限、失败进度、借用及重开、H1 线字节与 H2 流级退役。|
+|WS-GZIP-TOTAL|`GzipClient.request`|客户端与父截止取早，准入停止零发送、缓冲解码按精确前缀失败、额度归还及复用。|
+
+## D-055：UDP 结果与 TCP 监听
+
+`P3-01 / WS-03`，依据 [D-055](DECISIONS.md#d-055udp-结果所有权和监听失败归属)。
+
+|义务|实现|判别断言|
+|---|---|---|
+|WS-UDP-OWN|`UdpReceiveResult`、`LinuxUdpSocket.receive`|输入别名、截断、空报文、IPv4 上限、IPv6 较长报文、连续接收。|
+|WS-BIND-ERR|`createNetworkListener`、原生监听结果|两种入口地址占用保留原因与尝试地址；相同 errno 的其他阶段不误报。|
+|WS-END-CLOSE|`LinuxTcpListener.close`、`LinuxUdpSocket.close`|在途接收被唤醒、关闭后拒绝、重绑与重复关闭。|
+
+## D-054：显式静态解析和 DNS 组合
+
+`P3-01 / WS-03`，依据 [D-054](DECISIONS.md#d-054静态-hosts-详细查询与显式-dns-组合)。沿用 `oros.net`，不增加生产依赖。
+
+|义务|实现|判别断言|
+|---|---|---|
+|WS-HOSTS-1 静态结果|`DnsHostsFile.lookup`、`HostsLookupResult`|规范名、别名独立、去重及截断、快照所有权、无 TTL、缺名与族空，旧入口不变。|
+|WS-HOSTS-2 显式选择|`DnsHostsFile.withDns`|外部消费者检查精确命中不发包，未命中按原名应用搜索策略，尾点、端口、停止、时钟和借用关闭边界。|
+
+## D-052 / D-053：响应快照和 TLS 证据
+
+[决策](DECISIONS.md#d-052共享响应快照和可选的-http2-声明长度限制)、[公共接口](docs/oros/api.md)、[具名通过记录](evidence/wirestack-d052-053/unit-cases.txt)与[运行摘要](evidence/wirestack-d052-053/runs.sha256)。专项验证，不替代整树交付。
+
+|义务|实现与依据|判别断言|
+|---|---|---|
+|WS-HEAD-1：最终头与有序信息头|`HttpAdaptiveResponse.metadata`、`Http2Stream.acceptResponseHead`|`examples/h2_loopback/src/response_metadata_test.cj` 两项：共享快照不读正文，100/103 不混入 200，数组修改不影响后续读取；默认计数与显式保留、16/17 条上限见 `core/src/http/response_metadata_test.cj`。|
+|WS-HEAD-2：独立尾部和授权|`HttpResponseMetadata`、`Http2Stream.receivedMetadata`|HTTP/1.1 末块及 H2 末尾 HEADERS 分开验证，原快照不变；撤销后不能新取 H2 头。|
+|WS-HEAD-3：声明与实际长度|`Http2ResponsePolicy.admit`、原 `http2ResponseRemaining`|缺失、零、等于上限、超限、冲突、HEAD/304 和 CONNECT；核对流号、重置码和兄弟流数据。|
+|WS-TLS-PEER-1：能力和退役|`TlsSession.peerEvidence`、`TlsPeerEvidenceReporting`|`unsupportedPeerEvidenceDoesNotImplyAnAnonymousPeer`、`abortWaitsForAdmittedPeerEvidenceAndRefusesNewQueries`。|
+|WS-TLS-PEER-2：验证与恢复|`AwsLcEngine.peerEvidence`、`awsPeerEvidence`、原生 `oros_tls_engine_peer_chain_der`|`verifiedPeerEvidenceSurvivesEngineCloseWithoutConfusingSniAndPins`、`peerReportAcceptsTheFullAlpnProtocolNameRange`、`disjointAlpnIsRefusedDuringTheNativeHandshake`、`tickets.cj` 的双版本真实客户端及服务端。|
+
 ## Y06 增量：LinearRegex 与 Schema
 
 [复跑与契约](docs/oros/json-linear-regex.md)；基线 `e62db95961`，限本次源码，不覆盖历史签收。

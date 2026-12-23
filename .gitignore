@@ -138,6 +138,9 @@ __pycache__/
 !/evidence/wirestack-d037-peers/sdk.txt
 !/evidence/wirestack-d037-peers/server-rotation.txt
 !/evidence/wirestack-d037-peers/unit-cases.txt
+!/evidence/wirestack-d011-identity/unit-cases.txt
+!/evidence/wirestack-d011-partition/unit-cases.txt
+!/evidence/wirestack-d011-queue-tls/unit-cases.txt
 
 # Normalized yjson qualification receipts; raw build logs stay ignored.
 !/evidence/yjson-*/events.log

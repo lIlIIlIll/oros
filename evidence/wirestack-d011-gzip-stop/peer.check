@@ -1,0 +1,1 @@
+PASS HTTP=4 HTTPS=4 stalled=6 pre-read=2

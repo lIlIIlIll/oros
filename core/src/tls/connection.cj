@@ -486,6 +486,21 @@ public class TlsSession {
 
     public func handshakeInfo(): ?TlsHandshakeInfo { negotiated }
 
+    /** Query the live engine without transport I/O. None means that the
+     * provider lacks the reporting capability. A closing session refuses new
+     * queries with Closed. An admitted query finishes before engine release. */
+    public func peerEvidence(): ?TlsPeerEvidence {
+        if (!lifecycle.admit()) { throw TlsException(TlsErrorCode.Closed, "TLS session is closing") }
+        try {
+            if (let Some(reporting) <- (engine as TlsPeerEvidenceReporting)) {
+                return synchronized(engineLock) { Some(reporting.peerEvidence()) }
+            }
+            None<TlsPeerEvidence>
+        } finally {
+            if (lifecycle.leave()) { releaseResources() }
+        }
+    }
+
     /* ---- construction ---- */
 
     public static func connect(provider: TlsProvider, context: TlsClientContext,

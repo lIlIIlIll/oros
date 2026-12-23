@@ -47,6 +47,35 @@ PINNED_WIRE_REVIEW = '39c3627a3ef5ac5efa7fbf6c778f251533ade09b719370d57adfe252f3
 PINNED_WIRE_DELIVERY = '636c760a999a0bc932ca4fd5b3df8b6064c2d1104e0615feaaaf196a7c870dde'
 PINNED_RECEIVE_REVIEW = 'd8cb39747b288f6948b69f918c387f238dddfc4d59d0f43f3e656c17598f8101'
 PINNED_RECEIVE_DELIVERY = 'd03d39b880b0dec692dd57514c1f09a3beefd0942a717646b13300165a63973a'
+PINNED_IDENTITY_REVIEW = 'e120c90fc5d6b974d71d1c4eded8949addee51c9f2531411b94c4cc436f486b1'
+PINNED_PARTITION_REVIEW = 'dc1fcb26ad6d71a1e42136ad3939ec2a15e8952a9a8ea8363ec23944987993a1'
+PINNED_QUEUE_TLS_REVIEW = 'd6cc93059afc00dbc5d034b4770c909f9ce0925d2b1ed820a94c49f40c9d1613'
+PINNED_TRANSPORT_REVIEW = '46d0dd263f8075df09b5114618e68940edb8a3a1527553c68652279814455bfe'
+PINNED_RESPONSE_REVIEW = 'b26097264136f68cce48dccfff94c0b663827f26a5b69069e0e25afa5fc827ea'
+CANDIDATE_REVIEWS = {
+    'D052-053': PINNED_RESPONSE_REVIEW,
+    'D011-joins': '2255a6b7e2b059fac6f9554630f09b446cba438b0916e99fc9e1f841ca9fb76f',
+    'D011-adaptive': '6ec67901de3955df44f00c0a066ad8aad750561a9d6a8c1bf46d13261d0cd8f1',
+    'D011-ownership': '7d39c00d9e6b130206eca86a6b44db69bf418348bee58c1e25ec9bed3ea93410',
+    'D011-resolver-observation': 'bf1fd90dd5c90ce68ccf545d750fdd6eb52d530d1ccf10fd646e4221cb9c0a5c',
+    'D054-hosts': 'b075b3bcb53d4b61d79192292aee08018374573505bf92297c809e3c2c508f0c',
+    'D055-endpoints': '4049f6391945ab4100538aa5ccc0de4c5774e0ecd1d9950b1e4d6e48fdbaf2d5',
+    'D011-messages': '7b9802fcea74a5063b137c9c76fb012f3c9c3ac255d54a555872c28c5d897512',
+    'D011-tls-session': '7cd6a28d0e900d9214bbdc6e93417a1d73795d956b96050079d601e81744b9fa',
+    'D011-gzip-stop': '0cfd652fa1b77f3d0a44eeebd34942eda2920fdf8a17bdeb1f570aa9d252686f',
+    'D056-budget': '08713ec032112dffc68d12c86bc8d3423a75b8758a9316744959137a8354f0da',
+    'D057-socket-stage': '04ab23351bb84a5570f5a3a0880903c953cfa832108b693d40135a10a8e2a609',
+    'D011-h2-retirement': 'fbbb9ff47f3fad6a399fa79ba4b4c419d44db40bd55c5bc33512551660bd230d',
+    'D011-h2-drain': 'f4daa0b744cedee3587844a4f03c68061c2efafb94ed447796a6131c7a969588',
+    'D011-address': '6d50156325986aca5eb91ef738d51e0b98c992b491ca2c5538142f26e37d0041',
+    'D058-datagram': '1b5de8f309a51abd09073a167b56d61988288754331a5fa36007e3484b02396f',
+    'D059-diagnostic': '87f0337c96e0f6706f4a6f13303d0b2a65dfc59b9ebc8866ac50f6a5757cf611',
+    'D011-w2-terminal': 'ea9982d3cea059fdfd4d23a6951d74669c0e88e918c62e78b5c49d10cd59d10a',
+    'D011-w3-terminal': '41747eb0bca34944111c218b76b73f77bd155216cdd4d0386ca8d619a5a4c0a4',
+    'D011-w4-terminal': 'a3bccaa90297b7e797952a71439c1f48e914fbb3ef610b63b3b1afdc600e3b4a',
+    'D011-w5-terminal': '4396d37f8cf08bf491f5830f6b651ae69090c284f4d9fb6ecbec42b6367460bf',
+    'D011-w6-terminal': '14fd6f34f8276eb460c54754542a7cef0f37f8729c1d87ce2338001bfb67f98f',
+}
 
 # Compare only conventionally indented, multiline, argument-free test bodies.
 # No identifier substitutions, comment/whitespace normalization or inference
@@ -440,7 +469,21 @@ def verify_provider_cases():
     return set(passed)
 
 
-def verify_reviewed_mappings(rows):
+def review_source(receipt, candidate_root, datagram_root=ROOT, diagnostic_root=ROOT):
+    # The queue/observation run predates D-054's hosts capture layout.
+    if receipt == 'D011-resolver-observation':
+        return ROOT
+    # These tests or dependencies changed when D-059 separated stage and operation.
+    # Earlier overrides in scoped_input_root still apply to their native inputs.
+    if receipt in ('D055-endpoints', 'D011-gzip-stop', 'D057-socket-stage', 'D058-datagram'):
+        return datagram_root
+    if receipt == 'D059-diagnostic':
+        return diagnostic_root
+    return candidate_root if receipt in CANDIDATE_REVIEWS else ROOT
+
+
+def verify_reviewed_mappings(rows, candidate_root=ROOT, endpoint_root=ROOT, socket_root=ROOT,
+                             datagram_root=ROOT, diagnostic_root=ROOT):
     """Preserve historical verdicts and require current inputs for the latest replay."""
     for version, review, delivery in (
         ('d039', PINNED_D039_REVIEW, PINNED_D039_DELIVERY),
@@ -478,12 +521,76 @@ def verify_reviewed_mappings(rows):
     receive = ROOT / 'evidence' / EVIDENCE['D048-network'][0]
     verify_review_manifest(receive, PINNED_RECEIVE_REVIEW)
     verify_review_manifest(receive, PINNED_RECEIVE_DELIVERY, 'delivery.sha256')
-    verify_mapping_batches(rows, (directory, parity, flow, admission, resources, observable, wire, receive))
+    identity = ROOT / 'evidence' / EVIDENCE['D011-identity-core'][0]
+    verify_review_manifest(identity, PINNED_IDENTITY_REVIEW)
+    partition = verify_scoped_inputs('D011-partition', PINNED_PARTITION_REVIEW)
+    queue_tls = verify_scoped_inputs('D011-queue-tls', PINNED_QUEUE_TLS_REVIEW)
+    transport = verify_scoped_inputs('D011-transport', PINNED_TRANSPORT_REVIEW)
+    candidates = [verify_scoped_inputs(key, pin,
+                                       review_source(key, candidate_root, datagram_root, diagnostic_root),
+                                       endpoint_root, socket_root)
+                  for key, pin in CANDIDATE_REVIEWS.items()]
+    verify_mapping_batches(rows, (directory, parity, flow, admission, resources, observable, wire,
+                                  receive, identity, partition, queue_tls, transport, *candidates))
     verify_flow_inputs(flow, admission, resources)
     verify_observable_inputs(observable)
     verify_wire_inputs(wire)
     verify_receive_inputs(receive)
+    for batch in (*reversed(candidates), transport, queue_tls, partition, identity):
+        verify_assertion_balance(rows, batch)
+        rows = previous_assertions(rows, batch)
     verify_assertion_balance(rows, receive)
+
+
+def scoped_input_root(receipt, path, source_root, endpoint_root, socket_root):
+    # Select a frozen version by review and path, never by whichever hash matches.
+    if receipt in ('D054-hosts', 'D011-address') and path in (
+            'core/src/net/dns_client.cj', 'core/src/net/dns_client_model.cj'):
+        return socket_root
+    if receipt == 'D055-endpoints' and path == 'linux/src/net/udp.cj':
+        return endpoint_root
+    if receipt == 'D057-socket-stage' and path in (
+            'core/src/net/network_exception.cj', 'linux/src/net/udp.cj', 'linux/src/net/network_native.cj',
+            'linux/native/ol_network.c', 'linux/native/ol_network.h'):
+        return socket_root
+    if path == 'core/src/http/http2_connection.cj' and receipt in (
+            'D052-053', 'D011-messages', 'D056-budget', 'D011-h2-retirement'):
+        return ROOT
+    if receipt in ('D011-ownership', 'D054-hosts') and path in (
+            'core/src/net/endpoint.cj', 'linux/src/net/network.cj', 'linux/src/net/udp.cj'):
+        return ROOT
+    if receipt in ('D011-joins', 'D011-ownership', 'D011-messages', 'D011-tls-session', 'D011-gzip-stop') and path in (
+            'core/src/http/connection.cj', 'core/src/http/gzip/client.cj'):
+        return ROOT
+    if receipt == 'D011-ownership' and path == 'core/src/net/network_exception.cj':
+        return ROOT
+    if receipt in ('D055-endpoints', 'D011-gzip-stop', 'D056-budget') and path in (
+            'linux/native/ol_network.c', 'linux/native/ol_network.h', 'linux/src/net/network_native.cj',
+            'core/src/net/network_exception.cj', 'consumer/native/network_probe.c'):
+        return endpoint_root
+    return source_root
+
+
+def verify_scoped_inputs(receipt, expected, source_root=ROOT, endpoint_root=ROOT, socket_root=ROOT):
+    directory = ROOT / 'evidence' / EVIDENCE[receipt][0]
+    verify_review_manifest(directory, expected)
+    for path, digest in receipt_hashes(receipt).items():
+        base = scoped_input_root(receipt, path, source_root, endpoint_root, socket_root)
+        if file_digest(base / path) != digest:
+            raise ValueError(f'{receipt}: tested source differs for {path}')
+    return directory
+
+
+def previous_assertions(rows, batch):
+    # Reconstruct the previous balance by upstream key, never by row number.
+    with (batch / 'changes.tsv').open(encoding='utf-8', newline='') as source:
+        previous = {(item['upstream_test'], item['upstream_case']): item['previous']
+                    for item in csv.DictReader(source, delimiter='\t')}
+    prior = []
+    for row in rows:
+        key = row['upstream_test'], row['upstream_case']
+        prior.append(dict(row, status=previous[key]) if key in previous else row)
+    return prior
 
 
 def verify_assertion_balance(rows, directory):
@@ -514,14 +621,16 @@ def verify_mapping_batches(rows, batches):
         item = reviewed.pop((row['upstream_test'], row['upstream_case']), None)
         if item is None:
             if (row['evidence'].startswith(('D041-', 'D011-parity', 'D011-flow-', 'D046-', 'D047-',
-                                            'D011-observable-', 'D011-wire-', 'D048-'))
+                                            'D011-observable-', 'D011-wire-', 'D048-', 'D011-identity-',
+                                            'D011-partition', 'D011-queue-tls', 'D011-transport', *CANDIDATE_REVIEWS))
                     or row['status'] == 'alternative-verified'):
                 raise ValueError('unreviewed Wirestack mapping')
             continue
         if any(item[k] != row[k] for k in ('target_assertions', 'status', 'evidence')):
             raise ValueError('changed Wirestack mapping')
         if item['status'] == 'alternative-verified' and (
-                item['decision'] not in ('D-003', 'D-007', 'D-011', 'D-025', 'D-037', 'D-039', 'D-041', 'D-046', 'D-048')
+                item['decision'] not in ('D-003', 'D-007', 'D-011', 'D-013', 'D-025', 'D-037', 'D-039', 'D-041',
+                                         'D-046', 'D-048', 'D-052', 'D-054', 'D-055', 'D-056', 'D-057', 'D-059')
                 or not item['difference'].strip('- ')
                 or item['review'] != 'accepted-alternative'):
             raise ValueError('D-039: alternative requires a contract conflict and independent review')
@@ -660,7 +769,8 @@ def verify_review_manifest(directory, expected, name='review.sha256'):
             raise ValueError(f'{directory.name}: changed review input {path}')
 
 
-def verify_assertions(upstream):
+def verify_assertions(upstream, candidate_root=ROOT, endpoint_root=ROOT, socket_root=ROOT,
+                      datagram_root=ROOT, diagnostic_root=ROOT):
     with CATALOG.open(encoding='utf-8', newline='') as source:
         cases = [(row['upstream_path'], method, row['capability'])
                  for row in csv.DictReader(source, delimiter='\t')
@@ -670,11 +780,28 @@ def verify_assertions(upstream):
         rows = list(csv.DictReader(stream, delimiter='\t'))
     if cases != [(row['upstream_test'], row['upstream_case'], row['capability']) for row in rows]:
         raise ValueError('assertion map must cover every upstream method in source order')
-    verify_reviewed_mappings(rows)
+    verify_reviewed_mappings(rows, candidate_root, endpoint_root, socket_root, datagram_root, diagnostic_root)
     receipts = assertion_receipts()
     definitions = {}
     for row in rows:
-        verify_mapping(row, upstream, definitions, receipts)
+        # A later provider test can have the same path but different contents.
+        # Keep all earlier source checks pinned to the original replay tree.
+        source_root = review_source(row['evidence'], candidate_root, datagram_root, diagnostic_root)
+        verify_mapping(row, upstream, definitions, receipts, source_root)
+
+
+def transport_profiles():
+    # These are workload checks, not unittest events or performance verdicts.
+    directory = ROOT / 'evidence' / EVIDENCE['D011-transport'][0]
+    checks = {'control-loop': 5000, 'background-context-check': 0, 'deadline-check': 0,
+              'none-cancellation-registration': 10000, 'cancellable-registration': 10000,
+              'operation-gate': 10000, 'empty-background-read': 10000, 'ready-background-read': 380000,
+              'none-read-timeout-assignment': 10000, 'ready-observed-read': 380000}
+    with (directory / 'profiles.tsv').open(newline='') as source:
+        rows = list(csv.reader(source, delimiter='\t'))
+    if rows != [['stage', 'iterations', 'checksum'], *[[k, '10000', str(v)] for k, v in checks.items()]]:
+        raise ValueError('missing, repeated or incorrect operation context sample')
+    return {'bench/src/operation_context.cj#' + stage for stage in checks}
 
 
 def assertion_receipts():
@@ -683,6 +810,7 @@ def assertion_receipts():
                 for key, (directory, _) in EVIDENCE.items()
                 if key not in PEER_LOG and key not in NETWORK_RECEIPTS and key not in FILE_RECEIPTS}
     receipts['D011-wire-provider'] = verify_provider_cases()
+    receipts['D011-transport'].update(transport_profiles())
     for receipt in ('D011-flow-mtls', 'D046-mtls', 'D047-mtls'):
         tls_log = ROOT / 'evidence' / EVIDENCE[receipt][0] / 'h2-client-tls.txt'
         passed = re.findall(r'^\s*\[ PASSED \] CASE: (\w+) \(\d+ ns\)$', tls_log.read_text(), re.MULTILINE)
@@ -699,7 +827,7 @@ def assertion_receipts():
     return receipts
 
 
-def verify_mapping(row, upstream, definitions, receipts):
+def verify_mapping(row, upstream, definitions, receipts, source_root=ROOT):
     state, targets = row['status'], row['target_assertions']
     if (state not in ('unmapped', 'candidate', 'targeted', 'verbatim-run', 'alternative-verified')
             or (state == 'unmapped') != (targets == '-')):
@@ -736,7 +864,138 @@ def verify_mapping(row, upstream, definitions, receipts):
             continue
         name, sep, symbol = target.partition('#')
         native_h2 = receipt in NATIVE_H2_STATUS
-        if receipt == 'D011-wire-provider':
+        if receipt == 'D011-transport' and name == 'bench/src/operation_context.cj':
+            if row['capability'] != 'BUDGET' or target not in receipts[receipt]:
+                raise ValueError(f'invalid operation context profile: {target}')
+            continue
+        if receipt == 'D052-053':
+            cj_test = name in ('core/src/http/response_metadata_test.cj', 'core/src/http/migrated_h2_sequence_test.cj',
+                               'examples/h2_loopback/src/response_metadata_test.cj',
+                               'examples/https_loopback/src/tls_provider_test.cj')
+        elif receipt == 'D011-w2-terminal':
+            cj_test = name in ('core/src/net/migrated_tcp_terminal_test.cj',
+                               'core/src/net/migrated_tcp_failure_test.cj',
+                               'core/src/net/tcp_stream_options_test.cj',
+                               'core/src/net/hosts_lookup_test.cj',
+                               'consumer/qualification/resolver_observation_test.cj',
+                               'consumer/qualification/datagram_lifecycle_test.cj',
+                               'consumer/qualification/cancellation_profile_test.cj',
+                               'consumer/qualification/transport_lifecycle_test.cj',
+                               'consumer/qualification/datagram_evidence_test.cj')
+        elif receipt == 'D011-w3-terminal':
+            cj_test = name in ('core/src/tls/migrated_w3_engine_identity_test.cj',
+                               'core/src/tls/migrated_trust_selection_test.cj',
+                               'core/src/tls/context_test.cj',
+                               'core/src/tls/identity_test.cj',
+                               'consumer/qualification/tls_lifecycle_cleanup_test.cj',
+                               'consumer/qualification/tls_http_exchange_test.cj',
+                               'consumer/qualification/tls_material_test.cj',
+                               'consumer/qualification/adaptive_wire_test.cj',
+                               'examples/https_loopback/src/tls_provider_test.cj')
+        elif receipt == 'D011-w4-terminal':
+            cj_test = name in ('core/src/http/migrated_w4_framing_writer_test.cj',
+                               'core/src/http/migrated_w4_pool_policy_test.cj',
+                               'core/src/http/response_metadata_test.cj',
+                               'consumer/qualification/http_w4_facade_server_test.cj',
+                               'consumer/qualification/http_w4_h2_concurrency_test.cj')
+        elif receipt == 'D011-w5-terminal':
+            cj_test = name in ('core/src/http/migrated_w5_http2_test.cj',
+                               'core/src/http/http2_connection_test.cj',
+                               'core/src/http/http2_generation_retirement_test.cj',
+                               'core/src/http/http2_head_mapping_test.cj',
+                               'core/src/http/http2_pool_configuration_test.cj',
+                               'core/src/http/http2_reader_test.cj',
+                               'core/src/http/http2_send_shrink_test.cj',
+                               'core/src/http/http2_trailer_declaration_test.cj',
+                               'core/src/http/http2_write_scheduler_test.cj',
+                               'core/src/http/sse/http2_test.cj')
+        elif receipt == 'D011-w6-terminal':
+            cj_test = name in ('core/src/http/migrated_w6_protocols_obs_test.cj',
+                               'core/src/http/gzip/migrated_w6_redirect_lease_test.cj',
+                               'core/src/http/gzip/client_test.cj',
+                               'core/src/http/gzip/http2_test.cj',
+                               'core/src/http/gzip/retirement_test.cj',
+                               'core/src/http/sse/session_test.cj',
+                               'core/src/http/websocket_test.cj',
+                               'core/src/http/websocket_http2_test.cj',
+                               'core/src/http/http1_pool_admission_test.cj',
+                               'core/src/http/http1_request_admission_test.cj',
+                               'core/src/http/http1_resource_reclaim_test.cj',
+                               'core/src/http/http2_connection_test.cj',
+                               'core/src/http/http2_send_shrink_test.cj',
+                               'core/src/http/http2_send_wait_test.cj',
+                               'core/src/http/client_resolver_rotation_test.cj',
+                               'core/src/http/migrated_owner_observation_test.cj',
+                               'core/src/net/network_budget_test.cj',
+                               'core/src/net/network_observer_test.cj',
+                               'consumer/qualification/resolver_observation_test.cj')
+        elif receipt == 'D059-diagnostic':
+            cj_test = name == 'consumer/qualification/transport_lifecycle_test.cj'
+        elif receipt == 'D058-datagram':
+            cj_test = name in ('consumer/qualification/datagram_evidence_test.cj',
+                               'consumer/qualification/transport_lifecycle_test.cj')
+        elif receipt == 'D011-address':
+            cj_test = name in ('core/src/net/migrated_address_domain_test.cj', 'core/src/net/endpoint_identity_test.cj',
+                               'core/src/net/migrated_transport_evidence_test.cj', 'core/src/net/dns_policy_test.cj',
+                               'core/src/net/dns_wire_test.cj')
+        elif receipt == 'D011-h2-drain':
+            cj_test = name in ('core/src/http/migrated_h2_server_test.cj', 'core/src/http/migrated_h2_drain_test.cj',
+                               'core/src/http/http2_head_mapping_test.cj', 'core/src/http/http2_connection_test.cj')
+        elif receipt == 'D011-h2-retirement':
+            cj_test = name in ('core/src/http/migrated_h2_server_test.cj', 'core/src/http/migrated_h2_finish_test.cj',
+                               'core/src/http/h2/stream_reset_test.cj', 'core/src/http/http2_received_body_test.cj')
+        elif receipt == 'D057-socket-stage':
+            cj_test = name in ('consumer/qualification/socket_stage_test.cj',
+                               'consumer/qualification/transport_lifecycle_test.cj')
+        elif receipt == 'D056-budget':
+            cj_test = name in ('core/src/http/bounded_upload_test.cj',
+                               'core/src/http/migrated_body_ownership_test.cj',
+                               'consumer/qualification/request_budget_test.cj')
+        elif receipt == 'D011-gzip-stop':
+            cj_test = name in ('consumer/qualification/gzip_stop_test.cj',
+                               'core/src/http/gzip/request_quota_test.cj', 'core/src/http/gzip/retirement_test.cj',
+                               'core/src/http/http1_request_admission_test.cj',
+                               'core/src/http/http1_resource_reclaim_test.cj',
+                               'core/src/http/migrated_owner_observation_test.cj')
+        elif receipt == 'D011-tls-session':
+            cj_test = name == 'consumer/qualification/tls_http_exchange_test.cj'
+        elif receipt == 'D011-messages':
+            cj_test = name in ('core/src/http/migrated_body_ownership_test.cj',
+                               'core/src/http/migrated_h2_bodyless_test.cj', 'core/src/http/connection_test.cj',
+                               'core/src/http/http1_wire_parity_test.cj', 'core/src/http/http2_connection_test.cj',
+                               'core/src/http/origin_identity_test.cj', 'core/src/http/response_metadata_test.cj')
+        elif receipt == 'D055-endpoints':
+            cj_test = name in ('core/src/net/udp_receive_result_test.cj',
+                               'consumer/qualification/endpoint_ownership_test.cj',
+                               'consumer/qualification/datagram_lifecycle_test.cj')
+        elif receipt == 'D054-hosts':
+            cj_test = name in ('core/src/net/hosts_lookup_test.cj', 'consumer/qualification/hosts_first_test.cj')
+        elif receipt == 'D011-resolver-observation':
+            cj_test = name in ('consumer/qualification/resolver_queue_test.cj',
+                               'consumer/qualification/resolver_observation_test.cj')
+        elif receipt == 'D011-ownership':
+            cj_test = name in ('consumer/qualification/handoff_ownership_test.cj',
+                               'core/src/io/engine_test.cj', 'core/src/io/stream_terminal_ownership_test.cj',
+                               'core/src/net/migrated_transport_evidence_test.cj',
+                               'core/src/http/network_refusal_policy_test.cj',
+                               'core/src/testing/migrated_transport_capabilities_test.cj')
+        elif receipt == 'D011-adaptive':
+            cj_test = name == 'consumer/qualification/adaptive_wire_test.cj'
+        elif receipt == 'D011-joins':
+            cj_test = name in ('consumer/qualification/cancellation_profile_test.cj',
+                               'core/src/http/migrated_h1_observation_test.cj',
+                               'core/src/io/migrated_stream_terminal_test.cj',
+                               'core/src/testing/terminal_competition_test.cj',
+                               'core/src/testing/operation_completion_test.cj')
+        elif receipt == 'D011-transport':
+            cj_test = (name == 'examples/https_loopback/src/tls_provider_test.cj' or
+                       (name.startswith(('core/src/', 'consumer/qualification/')) and name.endswith('_test.cj')))
+        elif receipt == 'D011-partition':
+            cj_test = name in ('consumer/qualification/resolver_retirement_test.cj', 'core/src/http/pool_partition_test.cj')
+        elif receipt == 'D011-queue-tls':
+            cj_test = name in ('consumer/qualification/resolver_queue_test.cj',
+                               'consumer/qualification/https_partition_test.cj')
+        elif receipt == 'D011-wire-provider':
             cj_test = name == 'examples/https_loopback/src/tls_provider_test.cj' and state in ('targeted', 'alternative-verified')
         elif native_h2:
             cj_test = name in ('examples/tls_alpn_loopback/src/h2_client_publication_peer_test.cj',
@@ -750,25 +1009,27 @@ def verify_mapping(row, upstream, definitions, receipts):
             raise ValueError(f'invalid target assertion: {target}')
         if native_h2 and state != NATIVE_H2_STATUS[receipt]:
             raise ValueError(f'{receipt}: native H2 evidence must use {NATIVE_H2_STATUS[receipt]} status')
-        if name not in definitions:
-            definitions[name] = set(TARGET_CASE.findall((ROOT / name).read_text(encoding='utf-8')))
-        if symbol not in definitions[name]:
+        path = source_root / name
+        if path not in definitions:
+            definitions[path] = set(TARGET_CASE.findall(path.read_text(encoding='utf-8')))
+        if symbol not in definitions[path]:
             raise ValueError(f'missing target assertion: {target}')
         qualified = ('D041-core', 'D011-parity', 'D011-flow-core', 'D046-core', 'D047-core',
-                     'D011-observable-core', 'D011-wire-core')
+                     'D011-observable-core', 'D011-wire-core', 'D011-identity-core', 'D011-partition',
+                     'D011-queue-tls', 'D011-transport', *CANDIDATE_REVIEWS)
         case = target if receipt in qualified else symbol
         if receipt != '-' and case not in receipts[receipt]:
             raise ValueError(f'{receipt}: no passing case for {target}')
         if state == 'verbatim-run':
             original = method_bodies(upstream / row['upstream_test']).get(row['upstream_case'])
-            ported = method_bodies(ROOT / name).get(symbol)
+            ported = method_bodies(path).get(symbol)
             if symbol != row['upstream_case'] or not original or original != ported:
                 raise ValueError(f'different upstream method body for {target}')
         if state in ('targeted', 'verbatim-run', 'alternative-verified') or native_h2 or case == target:
             inputs = receipt_hashes(receipt)
             sources = (name,) + native_h2_dependencies(receipt) if native_h2 else (name,)
             for source in sources:
-                if hashlib.sha256((ROOT / source).read_bytes()).hexdigest() != inputs.get(source):
+                if hashlib.sha256((source_root / source).read_bytes()).hexdigest() != inputs.get(source):
                     raise ValueError(f'{receipt}: tested source differs for {source}')
 
 
@@ -799,11 +1060,22 @@ def verify_gates(source):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('source', type=Path, help='unmodified extracted tree or checkout')
+    parser.add_argument('--candidate-root', type=Path, default=ROOT,
+                        help='source root for new scoped reviews only; earlier receipts require the replay tree')
+    parser.add_argument('--endpoint-root', type=Path, default=ROOT,
+                        help='D-055 endpoint sources before the D-057 socket stage ABI')
+    parser.add_argument('--socket-root', type=Path, default=ROOT,
+                        help='D-057 socket sources before the D-058 UDP control ABI')
+    parser.add_argument('--datagram-root', type=Path, default=ROOT,
+                        help='D-058 sources before the D-059 lifecycle/operation split')
+    parser.add_argument('--diagnostic-root', type=Path, default=ROOT,
+                        help='initial D-059 diagnostic sources before active UDP peer follow-up')
     args = parser.parse_args()
     try:
         files, cases = verify(args.source, CATALOG, PINNED_INVENTORY)
         required, missing = verify_gates(args.source)
-        verify_assertions(args.source)
+        verify_assertions(args.source, args.candidate_root.resolve(), args.endpoint_root.resolve(),
+                          args.socket_root.resolve(), args.datagram_root.resolve(), args.diagnostic_root.resolve())
     except (OSError, ValueError) as exc:
         parser.exit(1, f'intake: {exc}\n')
     print(f'PASS Wirestack {PIN}: {files} source inputs, {cases} upstream test cases (inventory only)')

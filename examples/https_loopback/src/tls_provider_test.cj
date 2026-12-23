@@ -28,11 +28,12 @@ package oros_https_loopback_example
 import oros.bytes.ByteView
 import oros.crypto.Sha256Digest
 import oros.tls.{TlsCertificate, TlsCertificateChain, TlsCertificateException, TlsClientContext, TlsEngine,
-    TlsErrorCode, TlsException,
+    TlsErrorCode, TlsException, TlsPeerEvidenceReporting, TlsVerifiedPeer,
     TlsHandshakeInfo, TlsHandshakeReporting, TlsHandshakeStep,
     TlsShutdownStep, TlsLocalIdentity, TlsPinScope, TlsPlaintextRead, TlsPlaintextWrite,
     TlsPrivateKey, TlsProvider, TlsReferenceIdentity, TlsSecurityProfile, TlsServerContext,
     TlsSubjectPublicKeyPin, TlsTrustPolicy, TlsVersion}
+import oros.tls as tls
 import oros_awslc.openAwsLcProvider
 import std.collection.ArrayList
 import std.env.getVariable
@@ -348,6 +349,107 @@ private func tlsCreateServer(provider: TlsProvider, context: TlsServerContext): 
 
 /* ---- handshake, close_notify and chain verification ---- */
 
+private func evidenceReporter(engine: TlsEngine): TlsPeerEvidenceReporting {
+    (engine as TlsPeerEvidenceReporting) ?? throw IllegalStateException("No AWS-LC verification evidence")
+}
+
+private func verifiedPeer(engine: TlsEngine): TlsVerifiedPeer {
+    match (evidenceReporter(engine).peerEvidence()) {
+        case tls.TlsPeerEvidence.Verified(peer) => peer
+        case _ => throw IllegalStateException("Missing verified TLS peer")
+    }
+}
+
+// The first configured pin does not match. The reference name must be the
+// verified DNS name, not the independent routing name sent in ClientHello.
+private func verifyPeerReport(pair: TlsMemoryPair, material: TlsMaterial, version: TlsVersion, mutual: Bool): Unit {
+    let reporter = evidenceReporter(pair.clientEngine)
+    @Expect(@AssertThrows[TlsException](reporter.peerEvidence()).tlsCode, TlsErrorCode.ProtocolViolation)
+    pair.handshake()
+    let peer = verifiedPeer(pair.clientEngine)
+    let info = pair.info()
+    @Expect(info.version == version && !info.resumed && !info.cipherSuite.isEmpty())
+    @Expect(info.provider.providerId, "aws-lc")
+    @Expect(info.negotiatedAlpn, Some("h2"))
+    let server = (pair.serverEngine as TlsHandshakeReporting).getOrThrow().handshakeInfo()
+    @Expect(server.negotiatedAlpn, Some("h2"))
+    @Expect(peer.verifiedReferenceIdentity, Some(TEST_HOST))
+    @Expect(peer.matchedPinIndex, Some(1))
+    @Assert(peer.size, 1)
+    let copy = peer[0].derBytes()
+    copy[0] = 0
+    if (mutual) {
+        let client = verifiedPeer(pair.serverEngine)
+        @Assert(client.size, 1)
+        @Expect(client[0].derBytes(), material.bytes("leaf.der"))
+        @Expect(client.matchedPinIndex == Some(0) && client.verifiedReferenceIdentity.isNone())
+    } else {
+        @Expect(match (evidenceReporter(pair.serverEngine).peerEvidence()) {
+            case tls.TlsPeerEvidence.NoPeerCertificate => true
+            case _ => false
+        })
+    }
+    @Expect(pair.exchange([42u8]), 1)
+    pair.clientEngine.close()
+    @Expect(@AssertThrows[TlsException](reporter.peerEvidence()).tlsCode, TlsErrorCode.Closed)
+    @Expect(peer[0].derBytes(), material.bytes("leaf.der"))
+}
+
+private func verifyPeerHandshake(material: TlsMaterial, provider: TlsProvider, version: TlsVersion, mutual: Bool): Unit {
+    let matchPin = TlsSubjectPublicKeyPin(material.spkiDigest())
+    let pins = TlsTrustPolicy.pinnedPublicKeys([TlsSubjectPublicKeyPin(material.bytes("other.spki.sha256")), matchPin])
+    let identity = material.identity()
+    try {
+        let builder = TlsClientContext.builder(provider.capabilities()).trust(pins)
+            .versions(version, version).alpn(["http/1.1", "h2"])
+        if (mutual) { builder.identity(identity) }
+        let client = builder.build()
+        try {
+            let auth = if (mutual) { tls.ClientAuthentication.Required } else { tls.ClientAuthentication.Optional }
+            let server = TlsServerContext.builder(provider.capabilities()).identity(identity)
+                .versions(version, version).alpn(["h2", "http/1.1"]).clientAuthentication(auth)
+                .clientTrust(TlsTrustPolicy.pinnedPublicKeys([matchPin])).build()
+            try {
+                let pair = TlsMemoryPair(provider, client, server, identity,
+                    TlsReferenceIdentity.dns(TEST_HOST), serverName: Some("route.example.test"))
+                try { verifyPeerReport(pair, material, version, mutual) } finally { pair.close() }
+            } finally { server.identity.privateKey.close() }
+        } finally { if (let Some(local) <- client.identity) { local.privateKey.close() } }
+    } finally { identity.privateKey.close() }
+}
+
+@Test
+func peerReportAcceptsTheFullAlpnProtocolNameRange(): Unit {
+    withMaterial { material, provider =>
+        for (size in [1, 64, 65, 255]) {
+            let protocol = String.fromUtf8(Array<Byte>(size, repeat: b'x'))
+            let client = TlsClientContext.builder(provider.capabilities()).trust(material.trust())
+                .alpn([protocol]).build()
+            let identity = material.identity()
+            try {
+                let server = TlsServerContext.builder(provider.capabilities()).identity(identity).alpn([protocol]).build()
+                try {
+                    let pair = TlsMemoryPair(provider, client, server, identity, TlsReferenceIdentity.dns(TEST_HOST))
+                    try {
+                        pair.handshake()
+                        @Expect(verifiedPeer(pair.clientEngine).verifiedReferenceIdentity, Some(TEST_HOST))
+                        @Expect(pair.info().negotiatedAlpn, Some(protocol))
+                    } finally { pair.close() }
+                } finally { server.identity.privateKey.close() }
+            } finally { identity.privateKey.close() }
+        }
+    }
+}
+
+@Test
+func verifiedPeerEvidenceSurvivesEngineCloseWithoutConfusingSniAndPins(): Unit {
+    withMaterial { material, provider =>
+        for (version in [TlsVersion.Tls12, TlsVersion.Tls13]) {
+            for (mutual in [false, true]) { verifyPeerHandshake(material, provider, version, mutual) }
+        }
+    }
+}
+
 /*
  * A real client engine emits a ClientHello without any transport, for both the
  * modern and the strict TLS 1.3 profile. The record is a handshake record whose
@@ -403,6 +505,8 @@ func disjointAlpnIsRefusedDuringTheNativeHandshake(): Unit {
                         let error = @AssertThrows[TlsException](pair.handshake())
                         @Expect(error.tlsCode, TlsErrorCode.NoSharedAlpn)
                         @Expect(error.transferred, 0)
+                        let reporter = evidenceReporter(pair.serverEngine)
+                        @Expect(@AssertThrows[TlsException](reporter.peerEvidence()).tlsCode, TlsErrorCode.ProtocolViolation)
                     }
                 } finally { pair.close() }
             }

@@ -1797,13 +1797,21 @@ static void connect_failure_case(void *engine, int wake_fd, enum connect_probe_p
     connect_probe_fd = -1;
     connect_probe_queries = 0;
     check(ol_net_result_connect_error(req) == OL_NET_CONNECT_UNCLASSIFIED &&
+          ol_net_result_socket_stage(req) == OL_NET_STAGE_NONE &&
           ol_net_request_peer(req, addr, OL_NET_FAMILY_INET, 1, 0) == 0, "connect error: stage before result");
     atomic_store(&connect_probe_request, req);
     if (ol_net_submit(engine, req) != 0) { abort(); }
     void *record = take_record(engine, wake_fd);
     if (record != req) { abort(); }
     atomic_store(&connect_probe_request, NULL);
+    const int sites[] = {
+        [DIRECT_ERROR] = OL_NET_STAGE_CONNECT, [SOCKET_ERROR] = OL_NET_STAGE_CONNECT,
+        [SO_ERROR_QUERY_ERROR] = OL_NET_STAGE_GET_OPTION, [PEER_QUERY_ERROR] = OL_NET_STAGE_GET_PEER,
+        [SOCKET_CREATE_ERROR] = OL_NET_STAGE_CREATE
+    };
+    const int stage = stop ? OL_NET_STAGE_NONE : sites[path];
     check(ol_net_result_status(record) == (stop != 0 ? stop : native) &&
+          ol_net_result_socket_stage(record) == stage &&
           ol_net_result_native(record) == native && ol_net_result_count(record) == 0 &&
           ol_net_result_connect_error(record) == classification && ol_net_take_fd(record) == -ENOENT,
           "connect error: provenance=%d errno=%d stop=%d tag=%d", path, native, stop, classification);
@@ -1816,6 +1824,7 @@ static void connect_failure_case(void *engine, int wake_fd, enum connect_probe_p
     check(connect_probe_queries == (path == SOCKET_ERROR ? 2 : path == SO_ERROR_QUERY_ERROR ? 1 : 0),
           "connect error: observed exactly the expected SO_ERROR calls");
     check(ol_net_request_stop(req, OL_NET_CANCELLED) == 0 &&
+          ol_net_result_socket_stage(record) == stage &&
           ol_net_result_connect_error(record) == classification, "connect error: a later stop did not alter the result");
     check(ol_net_ack(engine, record) == 0 && ol_net_free(req) == 0, "connect error: generation acknowledged and retired");
 }

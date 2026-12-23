@@ -4,7 +4,7 @@ import oros.tls.{TlsErrorCode, TlsException, TlsExternalKey, TlsSignatureAlgorit
 
 /* The borrowed pointers are pinned only for a single bounded C call. Native
  * configuration and result acceptance synchronously copy all retained bytes. */
-private func withPinnedKeyData<T, R>(bytes: Array<T>, call: (CPointer<T>) -> R): R where T <: CType {
+func withPinnedKeyData<T, R>(bytes: Array<T>, call: (CPointer<T>) -> R): R where T <: CType {
     unsafe {
         let raw = acquireArrayRawData(bytes)
         try { call(raw.pointer) } finally { releaseArrayRawData(raw) }

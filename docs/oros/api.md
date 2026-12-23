@@ -1,5 +1,31 @@
 # Oros API 入口与迁移
 
+## HTTP/2 请求与连接收尾
+
+按 [RFC 9113 §8.3.1](https://www.rfc-editor.org/rfc/rfc9113#section-8.3.1)，`Http2RequestHead.authority` 保留 `:authority` 原值；存在时不能用 Host 覆盖，规范化后冲突的请求会被拒绝。只发 `:authority` 时，`fields.first("host")` 为 `None`。普通请求若只发 Host，`authority` 为空串，Host 仍在原字段中。中间人若需生成 Host 且未改目标，须使用收到的 `:authority` 值。
+
+`Http2Connection.shutdown()` 发起排空。`finish(options: …)` 封闭接纳并等待收尾；在等待写队列排空时超时，`TimedOut(0)` 不表示已关闭，也不会自动中止另一调用方的排空。所有者可继续 `finish()`；需要强制中止时显式调用 `abort()`，再以 `finish()` 等待协议任务退出。
+
+## HTTP/1.1 与 HTTP/2 响应快照（D-052）
+
+使用 `HttpAdaptiveResponse.metadata(): ?HttpResponseMetadata`。严格客户端将现有响应或流交给 `HttpAdaptiveResponse.Http1(response)` 或 `HttpAdaptiveResponse.Http2(stream)`，不需要另开连接或切换客户端。查询不等待网络、不读正文、不回调，也不代替 `release` 或 `close`。HTTP/1.1 调用方须与正文读取、释放串行；HTTP/2 在流锁内取快照，配置被撤销后不再给出新快照。投影成本随已保留的字段和信息头增长。
+
+|快照成员|可观测语义|
+|---|---|
+|`head: HttpResponseHead`|只表示最终头。最终头未发布时 `metadata()` 返回 `None`，不会把 100 或 103 当成最终结果。`status: UInt16` 是状态码；`reason: ?String` 在 HTTP/1.1 保留原因短语（允许空串），在 HTTP/2 为 `None`。`headers: HttpHeaders` 保持普通字段的顺序和重复项，排除 HTTP/2 伪字段。|
+|`informationalCount: Int64`、`interim: ?Array<HttpResponseHead>`|按接收次序单列最终头之前的信息头。HTTP/1.1 使用现有记录。HTTP/2 默认只计数，数组为 `None`；开启保留后最多 16 条，未收到时为 `Some([])`。调用方可改写返回数组，不影响后续快照。|
+|`trailer: ?HttpTrailer`|仅在 HTTP/1.1 解出末块尾部或 HTTP/2 验证带 END_STREAM 的尾部 HEADERS 后可见，绝不合入最终头。`None` 可能表示尚未收到，并非 EOF。旧快照不随读取而改变，读完后可再次查询。|
+
+`head.declaredContentLength: ?Int64` 以字节计，表示声明值而非剩余正文长度。缺失时为 `None`，显式零为 `Some(0)`。HEAD 和 304 可声明表示长度而没有正文；成功的 HTTP/2 CONNECT 忽略长度，普通字段仍保留。HTTP/1.1 继续使用原分帧规则。
+
+为 HTTP/2 连接或客户端设置 `connectionLimits: Http2ConnectionLimits(Http2ResponsePolicy(retainInformational: true, maxDeclaredResponseBytes: Some(4096)), base: limits)`。`base` 可省略；提供时保留其他配额。两项默认分别为 `false` 和 `None`。负上限抛 `IllegalArgumentException`，等于上限允许。普通最终响应（包括被拒绝的 CONNECT）声明超限时，在发布头之前仅重置该流，发送 `CANCEL`，`awaitResponse()` 报 `BrokenPipe(0)`；非法分帧仍是 `PROTOCOL_ERROR`。不据此自动重试。**没有 Content-Length 时继续流式读取到协议结束；该选项不限制累计字节数。** 如需限制实际读取量，调用方须另设消费预算。
+
+## TLS 对端证据（D-053）
+
+`TlsSession.peerEvidence(): ?TlsPeerEvidence` 按需读取已完成握手的证据。`None` 表示提供方未实现 `TlsPeerEvidenceReporting`。支持时，`Resumed` 表示恢复旧会话，不声明本次重新验证；`NoPeerCertificate` 表示对端没有提供证书；`Verified(peer)` 返回 `TlsVerifiedPeer`。`peer.size` 和 `peer[i]` 按接收顺序访问证书，叶子位于 0。`verifiedReferenceIdentity` 是实际验证的 DNS 名或 IP，不是 SNI；服务端验证客户端证书时不填。`matchedPinIndex` 为命中配置的零基下标，无命中时为 `None`。对端发送的链不等于构造出的信任路径。
+
+查询不执行传输 I/O；与引擎操作串行，已接纳的查询退出后才能释放引擎。会话开始关闭后查询抛 `TlsException(Closed)`，已有快照仍可读取。直接使用引擎时，在 `handshakeStep()` 成功完成后、关闭前使用可选的 `TlsPeerEvidenceReporting.peerEvidence()`；AWS-LC 对未完成握手报 `ProtocolViolation`。AWS-LC 提取最多 16 张证书，每张最多 256 KiB，含每张四字节长度的总计不超过 1 MiB；提取失败不返回残缺链。原 `handshakeInfo()` 不触发证书复制。
+
 ## JSON Schema 正则预算（Y06-LR06）
 
 `oros_json_algorithms.JsonSchemaLimits.maxRegexSteps` 不改默认值。编译与每次验证分别计数；同一次验证的模式共享额度。完整锚定的小型 ASCII 模式可以在编译时建立有界转移表，按一次启动和每个尝试的字符各一步计费，其他模式继续按 NFA 状态展开与消费尝试计费。原先超限的调用可能得到正常验证结果或后续错误。判定违规必须检查验证结果，不要依赖特定输入必定超限。详见[执行边界与兼容性](json-linear-regex.md#lr06预算边界)。
@@ -179,7 +205,20 @@ Linux `beforePublish` 抛出 `Exception` 且撤销也失败时，捕获到的仍
 - `CookieJar(clock: ...)` 借用 `oros.time.UtcClock`。`nowUTC()` 返回 `DateTime`，默认由 `SystemClock` 提供；共享实现须支持并发读取。到期时刻即失效，`Max-Age` 优先于 `Expires`。I/O 截止仍用单调时钟。
 - `oros.crypto.SecureRandom.randomBytes(size)` 成功时返回独占的等长数组。`oros_linux.net.LinuxSecureRandom` 接受 0 至 256 字节，越界抛 `IllegalArgumentException`；非空请求同步读取系统设备，短读失败，不回退到伪随机。`TlsProvider` 复用 `fillSecureRandom`，关闭后拒绝请求。`WebSocketCrypto` 同时提供 `Sha1Base64Digest.sha1Base64`，仅用于 RFC 6455。选择 AWS-LC 的调用方可将 provider 匹配为 `Sha256Digest`，`sha256` 借用输入并返回独占的 32 字节，失败抛 `TlsException`。接口变更后请同版重编 provider 和使用者。
 
+### 静态 hosts 与显式 DNS 组合（D-054）
+
+`DnsHostsFile.load(path: …)` 捕获一次文件。只查本地时用 `hosts.lookup(host, options: DnsPolicyOptions(...))`，不读取系统配置、不发包。名称使用 DNS 规范拼写，不合法抛 `IllegalArgumentException`。未收录名称抛 `DnsError(NameNotFound)`，有名称但指定族无地址抛 `DnsError(NoData)`；两者无名称服务器、非缓存、零进度。只需要空数组时仍可用 `hosts.addresses`。
+
+`HostsLookupResult` 类型即静态来源。`canonicalHost` 是规范查询名，`expiresAt` 为 `None`。先过滤地址族，再按文件顺序保留至多 `maxResults` 个唯一地址（默认 16，范围 1–64），`candidateCount` 是返回数量。`duplicatesRemoved` 只计返回的名称地址对在快照中去除的重复项，别名单独计算。捕获达到 4096 个唯一对后停止统计。查询最多扫描一遍快照；每次读取 `addresses` 都复制结果数组。快照和结果可并发读取。
+
+需要未命中时查询 DNS，用 `let route: Resolver = hosts.withDns(client)`。借用 `DnsClient` 和它的时钟；调用方管理客户端关闭。`route.resolve(host, port, options: …)` 先检查参数与停止，字面量和精确 hosts 命中不访问 DNS，即使客户端已关闭也可用。只有合法名称未命中才可能等待网络，沿用原名、端口、取消令牌、绝对截止和客户端策略。尾点禁止搜索扩展。不会额外选择系统解析器。`HostsFileResolver` 仍只用本地快照。使用新版快照布局时同版重编依赖。
+
 ### DNS 与 TCP 观测
+
+- `DnsError.localAddress: ?IPSocketAddress`（D-058）在 UDP 发送、等待接收或 TCP 回退读写失败时报告该次传输的本端。UDP 可能是通配绑定，不能据此推断出口地址。工厂或拨号失败、缓存答复及交换前的停止没有本端。`nameserver` 仍是尝试目标，线端进度保留在原始 I/O 原因中。
+
+- `IPSocketAddress` 的字节构造只接受 4 或 16 字节。IPv6 区域标识使用十进制 `UInt32`；不解析接口名称。地址文本不合法时 `IPAddress.tryParse` 返回 `None`，`IPSocketAddress` 文本构造抛 `IllegalArgumentException`，错误不推迟到发包时。
+- `dnsCanonicalName` 和 `dnsEncodeQuery` 接受根 `.` 和含下划线的 DNS 标签（如 `_https._tcp.example.com`）。这不是 HTTP 主机名校验。空串、空的中间标签、首尾连字符及 URL 拼写会触发 `DnsWireError`，问题类型为 `InvalidName`。
 
 - `DnsClientConfig(nameservers: …)` 保存独立快照，保留尝试顺序；IPv6 数值作用域 `0` 与未指定作用域使用同一端点标识。显式列表仍限制为八项，不自动合并重复尝试。
 - `DnsClient.close()` 封存接纳并唤醒排队者。封存时仍在排队的查询以 `DnsResolveReason.Closed` 退出，不会访问名称服务器。已占工作名额的查询由关闭发起取消；若该取消胜出，报告 `Cancelled`。关闭等待两类查询退役后才返回。
@@ -268,6 +307,27 @@ Linux `beforePublish` 抛出 `Exception` 且撤销也失败时，捕获到的仍
 
 连接终结先停止该交换和在途正文读写，再等待它们归还借用。`Owned` 负责终结所拥有的传输；`Borrowed` 不关闭调用方的端点，原所有者在归还后可继续读写。旧正文视图不能在归还后使用，包括空读。不要从活跃正文回调同步等待自己退役。
 
+### Internet socket 失败诊断（D-059）
+
+网络层直接报告的 `NetworkIOException` 通过 `socketFailure: ?SocketFailure` 给出一次失败的上下文。`stage: SocketFailureStage` 表示生命周期位置，`operation: SocketOperation` 是具体操作，`cause: IOException` 是原异常对象，保留精确进度、原生状态、结构化原因和嵌套错误。`endpoints: ?SocketEndpointEvidence` 区分尝试目标和实际观测。接纳拒绝、停止先胜或无法确定操作时，`socketFailure` 为 `None`，不能靠 errno 猜测。`phase` 和 `code` 仍用于网络分类，不授权自动重试。
+
+|生命周期阶段|合法操作|示例|
+|---|---|---|
+|`Creation`|`Create`|底层 socket 创建时描述符耗尽，`ResourceExhausted`|
+|`Configuration`|`SetOption`|交付前显式配置不受支持，`Unsupported`|
+|`Binding`|`Bind`、`Connect`、`GetLocalAddress`|首次绑定保留尝试地址。Linux UDP 锁定临时端口时的 `connect(AF_UNSPEC)` 和再次绑定不冒充首次绑定|
+|`Listening`|`Listen`、`GetLocalAddress`|建立监听失败不同于同 errno 的绑定失败|
+|`Connecting`|`Connect`、`GetOption`、`GetLocalAddress`、`GetPeerAddress`|查询 `SO_ERROR` 本身失败为 `GetOption`；成功查询到超时为 `Connect`、`TimedOut`|
+|`Accepting`|`Accept`、`SetOption`、`GetLocalAddress`|接受后初始化子 socket 失败为 `SetOption`，不是 `Accept`，也不是普通创建配置|
+|`Active`|`GetOption`、`SetOption`、`Receive`、`Send`、`Shutdown`、`Connect`、`GetPeerAddress`、`GetLocalAddress`|已交付的 UDP 修改默认对端、核验地址时仍属 `Active`，不属于建立 TCP 连接的 `Connecting`|
+|`Closing`|`Close`|释放失败与资源退役分开，不能重试底层 `close`|
+
+已交付 TCP 的通用流仍抛原 `IOException`。在捕获处调用 `connection.failure(operation, cause): SocketFailure`，传入实际执行的操作；只接受 `Receive`、`Send`、`GetOption`、`SetOption`、`Shutdown` 和 `Close`，其余抛 `IllegalArgumentException`。方法不访问底层 socket，不改变状态，关闭后仍能读取交付时的 `observedLocal`、`observedRemote`。这是调用方显式标注，不是对失败来源的自动推断。
+
+提供方使用 `SocketFailure(stage, operation, cause, endpoints: …)`，非法组合抛 `IllegalArgumentException`。用 `NetworkIOException((phase, code), failure)` 传播；顺序拨号聚合保留末次诊断和所有尝试的有序原因。Linux 已绑定 UDP 控制的本端取自绑定快照，不从组播组推断远端。并发加入同一端点关闭的调用方共享释放失败，退役后的新关闭为空操作。
+
+迁移：删除 `socketStage` 和 `Control`，改读 `socketFailure` 的两个维度。`NetworkErrorCode` 增加 `InvalidArgument`，穷尽匹配须更新。核心、Linux 原生归档和消费者需同版重建。
+
 ### Linux TCP 创建选项
 
 `LinuxNetworkEngine.connect(peer, TcpSocketOptions(...), options: …)` 在第一次 `connect` 前配置新 socket。启用该重载默认 no-delay 开、keepalive 关；显式启用 keepalive 使用空闲 45 秒、间隔 5 秒、5 次探测。收发缓冲区分别接受 `1..Int32.Max` 字节的内核请求值，不承诺内核的有效值等于请求值。
@@ -286,9 +346,13 @@ Linux `beforePublish` 抛出 `Exception` 且撤销也失败时，捕获到的仍
 
 `LinuxTcpListener.getOption(name, options: …)` 在活跃作用域查询监听器的地址／端口复用、两个缓冲和 IPv6-only；后者只适用于 IPv6 监听器。查询与该端点的 accept pin 互斥，不读取或改变已移交的 TCP 流选项。布尔值是实际 `0`／`1`，缓冲值以字节计；IPv4 的 IPv6-only 查询无系统调用，以 `UnsupportedFamily(0)` 拒绝。
 
+`LinuxNetworkEngine.listen` 两种入口在实际 `bind` 失败时抛 `NetworkIOException`，阶段为 `ServerAccept`。`AddressInUse`、`PermissionDenied` 或 `SystemFailure` 保留原 `IOException` 为直接原因，进度为零，`nativeStatus` 为原 errno。`endpoints` 仅有 `attemptedLocal`，端口零仍为零。接纳、配置、`listen` 调用及停止错误不据 errno 推断绑定失败。`LinuxTcpListener.close()` 无需停止选项；唤醒接收并等待退役，不影响已交付连接。
+
 ### Linux UDP 控制和数据报
 
-`LinuxNetworkEngine.bindUdp(local, settings: UdpBindOptions(…), options: …)` 返回 `LinuxUdpSocket`。`connect` 只选择同地址族、非零端口的内核默认对端并筛选新到的报文，不进行对端握手；`remoteAddress` 反映实际内核选择。`send` 使用默认对端，未连接返回 `NotConnected(0)`；`sendTo` 指定本次目的地，不改变默认选择。`disconnect` 清除对端、保留原绑定；控制尚未发出时停止不改变状态，已发出而结果无法确认时退役 socket。
+`UdpReceiveResult(datagram, payload)` 现在复制传入 `ByteView` 的精确范围；修改原数组不再影响结果。`payload.size` 必须等于 `transferred`。`UdpReceiveResult.takeOwnership(datagram, storage)` 不复制，要求数组至少容纳 `transferred` 字节。成功后调用方必须放弃全部可写别名（含切片），失败时仍归调用方。非空前缀保留整个数组。两个入口都拒绝 IPv4 `datagramBytes` 超过 `UdpReceiveResult.MaximumIpv4Payload`（65507），参数不合法抛 `IllegalArgumentException`。Linux 发送和分配接收容量仍限 0–65507；IPv6 截断时报告的原长可以更大。接收空报文和零容量截断用 `datagram.truncated` 区分。
+
+`LinuxNetworkEngine.bindUdp(local, configuration: UdpBindOptions(…), options: …)` 返回 `LinuxUdpSocket`。`connect` 只选择同地址族、非零端口的内核默认对端并筛选新到的报文，不进行对端握手；`remoteAddress` 反映实际内核选择。`send` 使用默认对端，未连接返回 `NotConnected(0)`；`sendTo` 指定本次目的地，不改变默认选择。`disconnect` 清除对端、保留原绑定；控制尚未发出时停止不改变状态，已发出而结果无法确认时退役 socket。UDP 控制通过静态参数检查后先检查停止，再检查关闭。
 
 收与发可独立占用各自的 Direct lane；同方向或与 socket 控制竞争返回 `Busy(0)`。`receiveFrom` 到调用方存储，`receive(capacity)` 返回独立拥有的只读正文前缀。容量单位为字节，允许零；每次只消费一个报文，超出容量的尾部不留给下一次读取。`configure` 先核对整批静态参数；内核拒绝只保留此前成功应用的前缀。`getOption` 返回内核有效值，IPv4 组播接口只能设。组播按组地址和接口键控，最多 16 项；接口 `0` 表示默认接口，不能与同组的显式接口并用。`close()` 收拢本 socket，不停止共享 engine。
 
@@ -419,6 +483,14 @@ HTTP/2 每流最多接收 16 个信息响应，最终头的 `informational` 保�
 该请求只尝试一次，普通交换不接受 CONNECT。使用 `Http1MessageBody` 描述任一协议的正文，不能另设 `Content-Length` 或 `Transfer-Encoding`。选定协议的校验先于打开正文；提供已知长度时只读取声明的字节，不探测后缀。零长度仍依正文规则认领，但不读取；未知长度读到 EOF。正文 reader 由调用方持有，不由客户端关闭。H2 上传中，完整应答后的 `RST_STREAM(NO_ERROR)` 结束本地发送并保留应答；其他复位仍是错误。接收方不根据零进度、复位或 ALPN 推断有资格重放请求。
 
 `Http1MessageBody.snapshot(source: ByteView)` 在构造时只复制该视图范围，长度按字节计。复制期间不得并发写入源；返回后可以复用原缓冲区。每次 `open()` 从该私有快照的第一个字节开始，不再次复制正文；可重开不自动授权客户端重投。`bytes(source, ownership: …)` 保持借用、默认一次性；使用不可变字符串视图或需要零复制时可沿用。`MultipartPart(name, bytes: …)` 复制数组，之后修改输入不会改变编码结果。
+
+### 双协议流式正文限额与 gzip 总超时（D-056）
+
+`Http1MessageBody.bounded(maximumBytes, open, ownership: …)` 在两协议上都保留未知长度（`length == None`），不把上限写入 `Content-Length`。上限以字节计，`0 <= maximumBytes < Int64.Max`，非法值在打开前抛 `IllegalArgumentException`。默认只打开一次；选 `Replayable` 时工厂须为每次打开提供独立源。源始终借用，读取使用原时钟和停止选项，同一读端并发非空读取报 `Busy(0)`。
+
+达到上限不表示 EOF。下一次非空读取可能等待，最多从源再消费一个字节；实际 EOF 才完成，额外字节不交付，报 `LimitExceeded`。探测失败不再重试，原失败在原因链中。HTTP 发送失败报告已发送的正文前缀，不计探测字节或帧开销。使用者应按消息边界隔离源，不要将下一条消息作为探测输入。额外存储为常数。
+
+`GzipClient(client, Duration.second, buffers: Some(budget))` 对每次请求独立设置一秒总期限。第二个位置参数必须为正，否则抛 `IllegalArgumentException`。从申请缓冲额度前开始，与父截止取早，网络交换、原样透传及解码读取均不重置。缓冲解码仍按检查点报告本次交付的明文数。未读取时不安排自动清理，调用方仍须关闭响应。原构造方式不加期限；独立 `GzipHttp2Policy.attach` 继续使用调用方传入的选项。
 
 ### 共享 HTTP 内容缓冲额度（D-040）
 
