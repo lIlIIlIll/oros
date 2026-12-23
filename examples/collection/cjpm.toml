@@ -1,0 +1,9 @@
+[package]
+  cjc-version = "1.3.0"
+  name = "oros_collection_example"
+  description = "Independent consumer of oros.collection.LinkedHashMap"
+  version = "0.1.0"
+  output-type = "executable"
+
+[dependencies]
+  oros = { path = "../../core" }

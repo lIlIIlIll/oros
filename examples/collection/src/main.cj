@@ -1,0 +1,273 @@
+package oros_collection_example
+
+import oros.collection.LinkedHashMap
+import std.collection.{ArrayList, ConcurrentModificationException}
+
+private class IdentityKey <: Hashable & Equatable<IdentityKey> {
+    let id: Int64
+    let tag: String
+
+    init(id: Int64, tag: String) {
+        this.id = id
+        this.tag = tag
+    }
+
+    public func hashCode(): Int64 { id.hashCode() }
+
+    public operator func ==(other: IdentityKey): Bool { id == other.id }
+}
+
+private class ReentryProbe {
+    var hook: ?() -> Unit = None
+}
+
+private class HookKey <: Hashable & Equatable<HookKey> {
+    let id: Int64
+    let probe: ReentryProbe
+
+    init(id: Int64, probe: ReentryProbe) {
+        this.id = id
+        this.probe = probe
+    }
+
+    public func hashCode(): Int64 {
+        if (let Some(fn) <- probe.hook) { fn() }
+        id.hashCode()
+    }
+
+    public operator func ==(other: HookKey): Bool { id == other.id }
+}
+
+private func drainChunk(chunks: ArrayList<Array<Byte>>, chunkBytes: Int64): Unit {
+    try {
+        while (true) {
+            chunks.add(Array<Byte>(chunkBytes, repeat: 1))
+        }
+    } catch (_: OutOfMemoryError) {}
+}
+
+private func fillChunkCount(chunks: ArrayList<Array<Byte>>, count: Int64, chunkBytes: Int64): Unit {
+    var i: Int64 = 0
+    while (i < count) {
+        chunks.add(Array<Byte>(chunkBytes, repeat: 1))
+        i++
+    }
+}
+
+private func require(ok: Bool, message: String): Unit {
+    if (!ok) { throw IllegalStateException(message) }
+}
+
+private func verifyBaselineFlow(): Unit {
+    let map = LinkedHashMap<String, Int64>(2)
+    require(map.put("b", 1).isNone(), "first b insert")
+    require(map.put("a", 2).isNone(), "first a insert")
+    require(map.put("b", 3) == Some(1), "overwrite b on full map")
+    require(map.size == 2 && map.maxSize == 2 && !map.isEmpty, "full size invariant")
+    require(map.keyAt(0) == "b" && map.valueAt(0) == 3, "overwrite preserves position 0")
+    require(map.keyAt(1) == "a" && map.valueAt(1) == 2, "position 1 unchanged")
+
+    try {
+        let _ = map.put("c", 9)
+        throw IllegalStateException("full map accepted third key")
+    } catch (_: IllegalStateException) {}
+
+    require(map.remove("b") == Some(3), "remove b")
+    require(map.put("b", 4).isNone(), "reinsert b at tail")
+    let keys = map.keys()
+    let pairs = map.toArray()
+    require(keys.size == 2 && keys[0] == "a" && keys[1] == "b", "reinsert key order")
+    require(pairs.size == 2 && pairs[0][0] == "a" && pairs[0][1] == 2 &&
+        pairs[1][0] == "b" && pairs[1][1] == 4, "reinsert pair order")
+    keys[0] = "tampered"
+    require(map.keyAt(0) == "a" && map.valueAt(1) == 4, "keys snapshot isolation")
+
+    let it = map.iterator()
+    var seen = 0
+    for ((k, v) in it) {
+        if (seen == 0) { require(k == "a" && v == 2, "iter 0") }
+        if (seen == 1) { require(k == "b" && v == 4, "iter 1") }
+        seen++
+    }
+    require(seen == 2 && it.next().isNone(), "iterator finished cleanly")
+}
+
+private func verifyIdentityOptionsAndReentry(): Unit {
+    let optMap = LinkedHashMap<IdentityKey, Option<Int64>>(2)
+    require(optMap.put(IdentityKey(1, "k1"), None).isNone(), "store None")
+    require(optMap.contains(IdentityKey(1, "probe")), "contains stored None")
+    require(optMap.get(IdentityKey(1, "probe")) == Some(None<Int64>), "get stored None")
+    require(optMap.get(IdentityKey(9, "miss")).isNone(), "absent key")
+    require(optMap.valueAt(0).isNone(), "valueAt stored None")
+    require(optMap.put(IdentityKey(1, "k1-dup"), Some(7)) == Some(None<Int64>), "overwrite None")
+    require(optMap.keyAt(0).tag == "k1", "equal-key overwrite preserves original key identity")
+    require(optMap.remove(IdentityKey(1, "probe")) == Some(Some(7)), "remove Some")
+
+    let zeroMap = LinkedHashMap<String, Int64>(0)
+    require(zeroMap.isEmpty && zeroMap.maxSize == 0, "maxSize=0 allowed")
+    try {
+        let _ = zeroMap.put("x", 1)
+        throw IllegalStateException("maxSize=0 accepted put")
+    } catch (_: IllegalStateException) {}
+
+    let reentrant = LinkedHashMap<HookKey, Int64>(4)
+    let probe = ReentryProbe()
+    let k1 = HookKey(1, probe)
+    let _ = reentrant.put(k1, 10)
+    let activeIt = reentrant.iterator()
+    probe.hook = Some({ =>
+        require(reentrant.size == 1 && reentrant.maxSize == 4 && !reentrant.isEmpty, "properties readable")
+        try {
+            let _ = activeIt.next()
+            throw IllegalStateException("reentered active iterator inside put")
+        } catch (_: IllegalStateException) {}
+        try {
+            let _ = reentrant.keyAt(-1)
+            throw IllegalStateException("reentered keyAt(-1) inside put")
+        } catch (_: IllegalStateException) {}
+    })
+    let _ = reentrant.put(HookKey(2, probe), 20)
+    probe.hook = None
+    try {
+        let _ = activeIt.next()
+        throw IllegalStateException("stale iterator did not throw CME")
+    } catch (_: ConcurrentModificationException) {}
+}
+
+private func executePutUnderPressure(
+    map: LinkedHashMap<Int64, Int64>,
+    key: Int64,
+    capped: Bool,
+    step: String
+): ?Error {
+    let chunks = ArrayList<Array<Byte>>()
+    if (capped) {
+        if (step == "order") {
+            drainChunk(chunks, 200 * 1024)
+            drainChunk(chunks, 64 * 1024)
+        } else {
+            drainChunk(chunks, 1024 * 1024)
+            drainChunk(chunks, 512 * 1024)
+        }
+    } else {
+        let count = if (step == "order") { 92 } else { 81 }
+        fillChunkCount(chunks, count, 64 * 1024)
+    }
+    let result: ?Error = try {
+        let _ = map.put(key, key * 10)
+        None
+    } catch (e: Error) {
+        Some(e)
+    }
+    if (chunks.size < 0) { return None }
+    result
+}
+
+private func executeClearUnderPressure(map: LinkedHashMap<Int64, Int64>, capped: Bool): ?Error {
+    let ballast = Array<Array<Byte>>(5, { _ => Array<Byte>(1024 * 1024, repeat: 1) })
+    let chunks = ArrayList<Array<Byte>>()
+    if (capped) {
+        drainChunk(chunks, 64 * 1024)
+        drainChunk(chunks, 4096)
+        drainChunk(chunks, 1024)
+        drainChunk(chunks, 256)
+    } else {
+        fillChunkCount(chunks, 32, 64 * 1024)
+    }
+    let result: ?Error = try {
+        map.clear()
+        None
+    } catch (e: Error) {
+        Some(e)
+    }
+    if (ballast.size < 0 || chunks.size < 0) { return None }
+    result
+}
+
+private func verifyOomOutcome(mode: String, step: String): Unit {
+    let capped = mode == "capped"
+    let targetCount = if (step == "clear") { 4999 } else { 18207 }
+    let map = LinkedHashMap<Int64, Int64>(100000)
+    var i: Int64 = 0
+    while (i < targetCount) {
+        let _ = map.put(i, i * 10)
+        i++
+    }
+
+    let beforeIt = map.iterator()
+    let head = beforeIt.next().getOrThrow()
+    require(head[0] == 0 && head[1] == 0, "iterator pre-step")
+
+    let outcome = if (step == "clear") {
+        executeClearUnderPressure(map, capped)
+    } else if (step == "order" || step == "index") {
+        executePutUnderPressure(map, targetCount, capped, step)
+    } else {
+        throw IllegalArgumentException("Unknown oom step ${step}")
+    }
+
+    if (let Some(err) <- outcome) {
+        match (err) {
+            case oomErr: OutOfMemoryError =>
+                require(capped, "control mode step=${step} unexpectedly hit OOM")
+                println("[collection] oom-refusal step=${step} error=OutOfMemoryError")
+                let trace = oomErr.getStackTraceMessage()
+                if (trace.size > 0) {
+                    println("[collection] oom-trace step=${step}\n${trace}")
+                }
+            case other =>
+                throw IllegalStateException("Expected OutOfMemoryError for ${step}, got different Error: ${other}")
+        }
+    } else {
+        require(!capped, "capped OOM step=${step} unexpectedly succeeded")
+        if (step == "clear") {
+            require(map.isEmpty && map.size == 0, "control clear state")
+        } else {
+            require(map.size == targetCount + 1 && map.keyAt(targetCount) == targetCount, "control put state")
+        }
+        println("[collection] oom mode=${mode} step=${step} result=ok")
+        return
+    }
+
+    require(map.size == targetCount, "OOM mutated map.size")
+    require(map.keyAt(0) == 0 && map.valueAt(0) == 0, "OOM lost slot 0")
+    require(map.keyAt(targetCount - 1) == targetCount - 1 &&
+        map.valueAt(targetCount - 1) == (targetCount - 1) * 10, "OOM lost tail slot")
+    if (step != "clear") {
+        require(!map.contains(targetCount) && map.get(targetCount).isNone(), "OOM leaked failed key")
+    }
+    let snap = map.toArray()
+    require(snap.size == targetCount && snap[targetCount - 1][0] == targetCount - 1, "OOM snapshot mismatch")
+
+    // Pre-failure iterator must still be valid and yield key 1 next.
+    let second = beforeIt.next().getOrThrow()
+    require(second[0] == 1 && second[1] == 10, "OOM invalidated pre-existing iterator")
+
+    // Recovery after freeing reserve: insert without hole, overwrite, remove, clear (proves accessState == 0).
+    let freshKey = targetCount + 1
+    require(map.put(freshKey, 777).isNone(), "recovery put failed")
+    require(map.size == targetCount + 1 && map.keyAt(targetCount) == freshKey && map.valueAt(targetCount) == 777,
+        "recovery put left a hole")
+    require(map.put(0, 888) == Some(0) && map.valueAt(0) == 888, "recovery overwrite failed")
+    require(map.remove(freshKey) == Some(777) && map.size == targetCount, "recovery remove failed")
+    map.clear()
+    require(map.isEmpty && map.size == 0, "recovery clear failed")
+    require(map.put(1, 2).isNone() && map.keyAt(0) == 1 && map.valueAt(0) == 2, "reuse after clear failed")
+    println("[collection] oom mode=${mode} step=${step} result=OutOfMemoryError")
+}
+
+main(args: Array<String>): Int64 {
+    if (args.size == 0) {
+        verifyBaselineFlow()
+        verifyIdentityOptionsAndReentry()
+        println("PASS collection")
+        return 0
+    }
+    if (args.size == 3 && args[0] == "oom") {
+        verifyOomOutcome(args[1], args[2])
+        println("PASS collection-oom-${args[1]}-${args[2]}")
+        return 0
+    }
+    println("usage: main [oom <control|capped> <order|index|clear>]")
+    2
+}

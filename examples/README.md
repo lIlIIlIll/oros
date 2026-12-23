@@ -202,3 +202,14 @@ python3 -E consumer/config_http_interop.py "$work/config-http/release/bin/main" 
 ```
 
 stdout 只写解码后的正文字节，stderr 报告来源、状态、读取量及清理结果。成功退出 0；非法配置或未选 TLS 的 `https` 退出 2，协议或传输失败退出 3，第 65537 个正文数据字节使应用退出 4。超限时输出前 65536 字节；服务端提前结束时保留已读前缀。收到前缀不等于请求成功，消费前应检查退出码。
+
+## 使用插入保序映射 LinkedHashMap
+
+[`collection`](collection/src/main.cj) 独立消费 `oros.collection.LinkedHashMap<K, V>`（纯库静态、重定位 `combined` 均无需原生归档）。普通运行验证首次插入保序、满表覆写保留最初键身份、`Option<V>` 存储 `None` 与缺失键分离、删除重插排尾、快照隔离与回调重入拦截：
+
+```bash
+(cd examples/collection && cjpm build --target-dir "$work/collection")
+"$work/collection/release/bin/main"
+```
+
+成功输出 `PASS collection`。`oom <control|capped> <order|index|clear>` 模式用于在 `ulimit -v 1048576`、`cjHeapSize=8MB` 与 `128MB` 对照验证扩容顺序数组、内部索引与非空 `clear()` 在真实 `OutOfMemoryError` 下的原子保持和后续恢复。
