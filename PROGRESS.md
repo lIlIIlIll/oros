@@ -1,5 +1,10 @@
 # Oros 进度与恢复点
 
+**Collection 基础设施专项（C2 `LinkedHashMap` 已通过独立代码审查与验收复审签收）。** 依据 [D-060](DECISIONS.md#d-060c2-插入保序映射-linkedhashmap)、[API 手册](docs/oros/api.md#插入保序映射d-060)、[实施切片 `P2-01-collection`](IMPLEMENTATION_PLAN.md#p2-01-collectionc2-插入保序映射设计) 及 [`COLL-LHM-*`](TRACEABILITY.md#p2-01-collectionlinkedhashmap-义务)，[`core/src/collection/linked_hash_map.cj`](core/src/collection/linked_hash_map.cj) 实现纯仓颉 `LinkedHashMap<K, V> <: Iterable<(K, V)>`（288 SLOC、15 个直接构造/方法、零 Oros 生产或测试依赖），并由未参与实现的 `CodeReviewer`（Round 2 `APPROVED`）与 `AcceptanceVerifier`（Round 3 `APPROVED`，[12/12 `pass`](evidence/p2-01-collection/acceptance.tsv)）完成独立复审，绑定 [selected.sha256](evidence/p2-01-collection/selected.sha256)（11 项输入）与 [receipts.sha256](evidence/p2-01-collection/receipts.sha256)（31 项回执，Linux x86_64 GNU、`1.3.0-alpha.20261221001010`）：含 `core` 全包 2,316/2,316（`oros.collection` 13/13）单测、[`examples/collection`](examples/collection/src/main.cj) 静态与排除 `core/src/testing/*` 的纯库 `liboros.so` 重定位 `combined` 消费（`nm -D` 零测试/原生符号）、三路 `8MB` 真实 `OutOfMemoryError`（`insertNew` `order`/`addIfAbsent` 与非空 `clear()`）、静态/`combined` 各 6+3 项负编译拒绝及隔离 Daily `collection-values` overlay 实跑。不改变既有 `P2-01` 历史签收及 `SUPPORT.md` 首版基线；`LinkedHashSet` 与 `Vector` 未实现；独立服务器正式性能对比仍为 `not-run`（详见[独立验收记录](#p2-01-collection-独立代码与验收复审)）。
+
+- **全仓发布门接入与三门重放（Linux x86_64 GNU、`1.3.0-alpha.20261126001016`）**：已在 [release_inputs.py](release_inputs.py) 与 [validate_packaging.sh](validate_packaging.sh) 接入 `examples/collection`、`combined-collection`、6 路 `8MB`/`128MB` OOM 日志及静态/`combined` 负编译拒绝检查；基于 `34f0e646f5` 同源码归档运行 `release_runner.py` 并在独立仓外目录通过 `verify_delivery.py`：`PASS delivery common=562 daily=149 packaging=392 scenarios=203 matrix=97 artifacts=167 overlays=6 logs=207`（锚点 `release-anchor.json` SHA-256 `50fba071809eaa022bc023917f0dfa00496773c9db3a5a9330e7beaec00a6b4f`，双轮 `artifacts.sha256` 一致且摘要为 `88f890e9a5d4960cd712fc420c00c68619efa1936b1edf80e653163fa619cfc6`，含 `core` 2,228/2,228 与 `oros.collection` 13/13、Daily `collection-values`、静态及排除 `core/src/testing/*` 的纯库 `liboros.so` 重定位 `combined-collection`，[仓外交付回执摘要](evidence/p2-01-collection/delivery.sha256) 58 项）。[signoff.sha256](evidence/p2-01-collection/signoff.sha256) 仅保留提交字节与 `20261221` 轮 Round 3 签收快照一致的 7 项（`DECISIONS.md`/`TRACEABILITY.md`/`PROGRESS.md`/`docs/oros/api.md` 原快照混有未提交并行修改及后续发布门说明更新，未混入本次提交校验）。
+- 下一步：如需正式性能对比，按 [AGENTS §8.1](AGENTS.md#81-性能测试在独立服务器运行) 在独立服务器执行；`LinkedHashSet`/`Vector` 与 `C3`、`C4`、`C6` 仅在出现明确消费证据后单独立项评审。
+
 **D-051 / P4-01：修订候选通过限定范围独立验收。** 两名未参与实现的审阅者分别签收 DB1–8、OS1–4、X3 和 RX1–5、N1–5、X1–2。[25 项裁决](evidence/p4-d051/acceptance.tsv)及设计、实现、测试、文档、限定发布五门均通过。仅限[支持表](SUPPORT.md#d-051归档索引与查询)所列组合。§2.5 人工接受，无例外；统一量化和受信基线差异 `not-run`。
 
 - `914d32ead0` 的 RX5 失败：程序关闭且输入超限时，搜索与整串匹配均误报限额。修订版在同一把锁内先判关闭，再检查预算并匹配。相同[外部断言](supplemental/d051/pcre2.cj)旧败新过。仅适配器实现和单测不同，[修订 37 项](evidence/p4-d051/accepted.sha256)摘要 `a563da762c788aa05fe0b8ca9089fd85bb507e36fdd05f62f93e5bc74e4af468`。旧版不追授，发布时必须使用修订模块。
@@ -695,7 +700,7 @@ DOM 同时合并字节前瞻和 EOF 检查、移除遍历中的重复空白检�
 | `P1-04` 内存管道切片 | 历史独立验收通过（`E-P1-014`） | 仅含固定容量内存管道 `pipeAsync`／`pipeDirect` 的当时源码；不含缓冲、文本、跨层停止和拥有者关闭链。`hostCancelledClose` 的变异验证使旧回调路径失败。 |
 | `P1-05` Provider 扩展面（叶子文件切片） | 独立验收通过（`E-P1-015`，三轮评审后签收） | `CallContext`／`StopContext`／`StopState`／`TerminationMode` 按 §3.3–3.4 落地；`SlotKey` 绑定资源身份；`suspendable` 在调用任务上采样；`bindFile` 覆盖在途 `attach` 的单绑定守卫；`StopNotifier` 统一停止提交与串行交付，Close→Abort 二次交付且在仲裁锁内复核结算状态。该验收不含通用包装器所有权与 `leaveOpen` 链路；时钟采用 D-009 选定的标准 `Clock`，不保留旧 `ClockPort` 类型。 |
 | `P1-04` 异步组合 | **已独立签收（`E-P1-049`）** | [验收记录](#p1-04-验收记录)：Linux x86_64 指定 Daily 的托管 I/O 与静态消费。管道工厂只接收容量，两端共享系统时钟。 |
-| `P2-01` 工具基础（`TOOLS-VALUE`） | **已验收，独立评审通过**（`E-P2-001`／`E-P2-035`） | 纯包外部消费覆盖 binary、fmt／parse、iter／algorithm、env；复审修复解析首个不匹配／EOF 诊断与稳定排序。`oros.collection` 仅在出现明确收益的容器需求时建设；当前工具链无此需求。 |
+| `P2-01` 工具基础（`TOOLS-VALUE`） | **已验收，独立评审通过**（`E-P2-001`／`E-P2-035`） | 纯包外部消费覆盖 binary、fmt／parse、iter／algorithm、env；复审修复解析首个不匹配／EOF 诊断与稳定排序。`oros.collection` 在该历史轮次未建设；后续可选增量见顶部及 `P2-01-collection`。 |
 | `P2-02` 数据与 CLI（`TOOLS-DATA`） | 历史独立签收（`E-P2-002`／`E-P2-035`） | 限内存 encoding／JSON、值树、显式 CLI 及其用法文本。当前源码的流式入口、显式字段映射、子命令和补全另见 [API 手册](docs/oros/api.md)，不继承该资格。 |
 | `P0-03` SDK／制品资格 | **选定范围已独立签收** | `E-P0-015`。[支持表](SUPPORT.md#5-制品资格记录p0-03)限定 SDK、Linux x86_64、已验证的常规静态选配与纯库 combined；不授予其他 SDK、平台或 native combined 资格。 |
 | `P3-01` 网络栈 | **已独立签收** | `E-P3-030`。数值 TCP、独立 UDP 报文、显式系统解析及明文 HTTP/1.1；TLS 保持选配且不在本次范围。 |
@@ -707,6 +712,29 @@ DOM 同时合并字节前瞻和 EOF 检查、移除遍历中的重复空白检�
 | `P2-05` 工具链出口 | **已独立签收** | `E-P2-089`，真实文件、受限 JSON、字面参数和两段进程，限定静态 file／stream／process 装配；不依赖 `oros.term`。 |
 | `P3-03` 应用链出口 | **已独立签收** | `E-P3-031`，两段显式 TOML、数值 IP、明文 HTTP/1.1 和正常静态制品；`APP-*` 与 `TERM-*` 分开取证。 |
 | `P4-01` 按需扩展 | 未启用 | 没有为本批交付选择 TLS、数据库、压缩等 P4 provider，不计为通过。 |
+
+
+## P2-01-collection 独立设计评审
+
+`C2-LHM-REV1`：两名独立代理审阅首轮冻结稿，分别从设计与状态机（`DesignLogicReviewer`）及可追溯与 C0 证据（`TraceabilityAndEvidenceReviewer`）出具 `CHANGES_REQUESTED`，核对以下 8 组实质问题并已在本版全部修订：
+
+| 评审闭环项 | 原问题定位 | 本版修订与边界锁定 |
+| --- | --- | --- |
+| 重入状态机与优先级 | 既有 `Iterator.next()` 未查 `accessState < 0`；属性 getter 拦截口径冲突；缺 `try/finally` 及空表 `clear()` 重入优先规则 | 明确常数属性 `size`/`maxSize`/`isEmpty` 不拦截；修改窗口拒全部方法与有效 `it.next()`，查找窗口容只读拒写；重入检查先于早退、越界与上限并在 `try/finally` 对 `Exception` 与 `Error` 恢复 |
+| `ModToken` 强引用释放与终态边界 | 失效/已尽迭代器可能滞留整张容器；空表未 `next()` 与末项未 `None` 边界及重复 `CME` 未定死 | 改用 `ModToken(var owner: ?LinkedHashMap)` 失效时置 `None` 断链；`next()` 按 `done -> owner is None (CME) -> accessState < 0 -> cursor >= count` 执行，不预置 `done`，`COLL-LHM-ITER` 补全全部边界与共享令牌耗尽用例 |
+| 延迟发布、空表快径与单次删除 | `preparedOrder` 提交时机存在二义性；`maxSize=0`/空表是否调键回调未定；`remove` 易误写成二次哈希 | 选定延迟发布 `preparedOrder`（设计初稿称 `HashMap.add`，实现期按 `C2` 独立审查改用 `HashMap.addIfAbsent` 成功返回 `None` 后才赋值 `this.order`）；空表（`count == 0`）重入校验后跳过键回调；`remove` 单次调用 `HashMap.remove`，`D-060` 补入 `Some(_)` 防卫与统一删除措辞 |
+| `clear()` 容量与分配契约 | 未核实标准 `HashMap.clear()` 是否保留容量、分配及紧内存 OOM 原子边界 | 补测 `c0_hm_clear2_20261221.log`、`c0_hm_clear_atomic_20261221.log` 与 `c0_hm_clear_vs_new0_20261221.log` 证实非空 `HashMap.clear()` 分配 `360,096 B` 而 `HashMap<Int64, Int64>(0)` 仅 `320 B`；改采先构造 `HashMap(0)` 再原子替换索引、清零并保留 `order` 容量，实现精确 `O(n)` 与构造级 OOM 原子保持，并在 `COLL-LHM-OOM` 增加 `clear()` OOM 实测 |
+| C0 证据口径与日志归档 | `c0_overshoot` 输出缺日志、`gcDelta` 标注、`Option<TrackedObj>` 写成 `Option<Object>`、墓碑 OOM 外推覆写删除 | 已补存 `c0_overshoot_20261221.log`（`cjHeapSize=512MB` 下 `gcDelta=0`，`81,968 B`／`241,728 B`）及 `HashMap.clear()` 实测日志；修正 `TrackedObj` 并收窄墓碑与 `clear()` 结论为实测范围 |
+| 容量、值与键引用释放盲点 | `TRACEABILITY.md` 混用 `capacity`、`Int64.Max` 无法由公开循环覆盖、`maxSize=0` 拒写、删除零散列计数与键对象释放未列 | 区分逻辑 `size <= maxSize` 与内部 `order.size <= maxSize`；补 `nextOrderCapacity` 包内边界单测、`maxSize=0` 拒写、`remove(None)` 返回 `Some(None)`、`valueAt` 正常与边界、后缀零 `hashCode`/`==` 计数及键值/新传入等键/扩容旧数组/旧迭代器释放断言 |
+| §6 场景矩阵对齐与非目标分离 | `S008` 混入已延后 `LinkedHashSet` 布尔语义、`T006` 混编 C1、`COLL-LHM-CLEAR/REENTRY/PACK` 缺对应行 | `docs/oros/collection.md` §6 新增 `P011`/`P012`、`S012–S014`、`T007–T008`，使 `T004–T007` 专属于 `D-060` `LinkedHashMap`，`S008`/`T008` 明确隔离给候选 `LinkedHashSet` |
+| 跨文档精确性 | 异常未写全名 `std.collection.ConcurrentModificationException`、`collection.md` 头部与 §6 前后措辞不一致、`PROGRESS.md` 历史表未限定时点 | 全部 6 份文档同步更新并统一签名、异常全名、原型名标注与历史表时点说明 |
+
+`C2-LHM-REV2` 与 `C2-LHM-REV3` 独立复审：逻辑设计侧（`DesignLogicReviewer`）与可追溯／证据侧（`TraceabilityAndEvidenceReviewer`）就 `REV2` 全部闭环项、非空 `clear()` 预构 `HashMap(0)` 原子替换（依据 `c0_hm_clear_atomic_20261221.log` 实测 `HashMap<Int64, Int64>(0)` 分配 `320 B` 及 `c0_hm_clear_vs_new0_20261221.log` 紧内存原子保持，并纳入 `COLL-LHM-OOM`）以及 `R3-N1`／`R3-N2` 归档收口，均给出 **`APPROVED_FOR_DESIGN_FREEZE`**（开放发现归零）。绑定受审冻结对象 blob：`DECISIONS.md` `b29b4e2694b9176ac5c21fc2c81708ab965a6034`、`IMPLEMENTATION_PLAN.md` `438addbbbf586383cdd4875a09a56c4b1ccaf99e`、`TRACEABILITY.md` `aa2467f03089a97952ba2c3f3827cecf8c97d218`、`docs/oros/api.md` `9f6305ca0e55be00675d90032abb7f1f87854a07`、`docs/oros/collection.md` `fe845c238ee6f714be83a13937aecd970b0f6ff7`。本轮双侧独立放行仍不构成维护者批准或制品/支持资格，实施须待维护者正式批准后方可开始。
+
+### P2-01-collection 独立代码与验收复审
+
+- **代码审查（`CodeReviewer`）**：Round 1 出具 `CHANGES_REQUESTED`，定位 1 项 `[P1]`（`insertNew` 使用 `HashMap.add` 会覆盖既有键导致非确定键路径下 `index`/`order` 分裂）与 3 项 `[P2]`（随机模型步数 4,000 与高限键域未饱和、重入测试 3 处判别缺口、旧 `static-negative.log` 残留）。修复为 `HashMap.addIfAbsent`、迭代断链清零 `token = None`、5,000 步高域随机模型、补全重入回调读写/早退覆盖及 `flakyKeyDuplicateAddIfAbsentPreservesIndexAndOrder` 回归后，Round 2 核验 §2.5 全指标达标（288 SLOC / 15 直接方法 / 最大函数 30 SLOC / 最大嵌套 2）并出具 `APPROVED`。
+- **验收复审（`AcceptanceVerifier`）**：Round 1–2 核对全部单测、三路 OOM 堆栈、负编译、`WeakRef` 回收与 Daily `collection-values` 隔离运行，并在 Round 2 检出 `combined` 构建未排除 `core/src/testing/*`（`liboros.so` 导出 147 个 `oros.testing` 符号）及文档残留 `HashMap.add` 表述。按 `validate_packaging.sh` 规则排除 `core/src/testing/*` 重建 `liboros.so`（8,050 符号中零 `oros.testing`/`ol_*`/测试属性符号）并同步文档后，Round 3 核对 11 项输入与 31 项回执摘要全部一致，`COLL-LHM-CAPACITY` 至 `COLL-LHM-PACK` 12 项全部 `pass`，出具 `APPROVED`。
 
 ## P2-04 独立设计评审
 

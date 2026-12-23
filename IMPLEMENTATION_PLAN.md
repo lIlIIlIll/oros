@@ -37,7 +37,7 @@
 
 | 工作包 | 前置 | 要做什么 | 可交付出口 |
 | --- | --- | --- | --- |
-| `P2-01` 工具基础 | `P1-01`、`P1-02` | 建设 binary、fmt／parse、iter／algorithm、env 以及工具确实需要的集合。 | 外部验证字节序、解析位置和格式化纯度；不强绑进程环境。 |
+| `P2-01` 工具基础 | `P1-01`、`P1-02` | 建设 binary、fmt／parse、iter／algorithm、env 以及工具确实需要的集合（历史已验不含 `collection`；增量见下文 `P2-01-collection`）。 | 外部验证字节序、解析位置和格式化纯度；不强绑进程环境。 |
 | `P2-02` 数据与 CLI | `P1-03`、`P2-01` | 以 `encoding`、`serialization` 为可复用底层，实现 `json` 和 `cli`；选配派生宏。 | 分别验证内存入口与有界增量 I/O 的限额、错误位置和精确前缀；验证显式 argv、`usage`、子命令及补全。无宏消费方可独立构建。 |
 | `P2-03` 原生 stream 资格 | `P1-10` | 验证目标平台的 TCP／OS pipe 底层收发、失败计数与真实退役。选择 libuv 时按 [平台资格](docs/oros/platform.md#31-native-engine-资格) 验证 accessor 和回调寿命。 | 分资源和平台留存读停止、写失败量、半关闭及线程退出证据；不借 Linux 文件结果代替。 |
 | `P2-04` 进程管线 | `P2-01`、`P2-03` | 管理子进程、标准流、限额与取消政策；分别处理 exit、EOF、资源关闭和回收。 | 注入取消、限额和晚 EOF，证明收尾顺序；普通 I/O cancel 不暗中终止进程。 |
@@ -133,3 +133,10 @@
 `APP-EXIT`：用两个均已监听的数值 origin 和不同目标反转同两份配置；核对每个键首个获胜的来源、实际请求行、`Host`，胜者接纳一次、另一侧零次。非法配置、未选 TLS 的合法 `https` 分别核对诊断、零 dial 尝试、零接纳。应用对解码正文设 65536 字节上限，恰好上限成功、多一字节拒绝；固定长度与分块响应均以非空读缓冲排尽。声明较长长度、发送已知前缀后对端 FIN：核对前缀、`bodyBytesRead` 累计量及最后一次读 `UnexpectedEof(0)`。成功与失败都先结束响应、关闭 client、network 和 streams，保留首个协议错误；清理返回、独立对端观察和操作系统收取应用退出码分开取证。检查本制品无 TLS，不声称共享 `ol_network.o` 的 UDP 符号未链接。
 
 `P2-05` 等 `P2-04` 独立签收；`P3-03` 等 `P2-05`、`P3-01` 和 `P3-02`。两个示例的应用结果、独立对端事实和真实进程退出须分别取证，不能用单条 `PASS` 代替。
+
+### P2-01-collection：C2 插入保序映射设计
+
+[D-060](DECISIONS.md#d-060c2-插入保序映射-linkedhashmap) 的可选增量切片，归属 `TOOLS-VALUE`，不修改或重开历史 `P2-01` 签收，也不迁移既有 `oros.serialization`／`oros.json`。前置为 `C0`（已在 Linux x86_64 GNU、`1.3.0-alpha.20261221001010` 完成行为、泛型存储与受限 OOM 对照）及独立的 `D-060` 设计评审批准。
+
+- **范围**：在 `core/src/collection/` 实现纯仓颉 `oros.collection.LinkedHashMap<K, V>`；不新增 `core` 模块的外部 Oros 生产依赖、native 代码或测试依赖；不捆绑 `LinkedHashSet` 与 `Vector`。
+- **可交付出口**：对照线性模型、嵌套 `Option`、共享失效令牌、重入拒绝、`WeakRef` 强引用释放、`8MB` 受限堆 `OutOfMemoryError` 一致性（覆盖[义务矩阵 `COLL-LHM-*`](TRACEABILITY.md#p2-01-collectionlinkedhashmap-义务) 与 `T004–T007`），完成静态外部消费、Daily `collection-values` 隔离 overlay 消费与纯库 `combined` 重定位打包链路校验（对应[API 手册](docs/oros/api.md#插入保序映射d-060)）及未参与实现者的独立代码／验收评审。正式性能对比仍按 [AGENTS §8.1](AGENTS.md#81-性能测试在独立服务器运行) 在独立服务器执行。
