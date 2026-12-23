@@ -105,8 +105,34 @@ check_url() {
     done
 }
 
+check_collection_negatives() {
+    local import_dir=$1 prefix=$2
+    local surface_log="$work/${prefix}collection-surface-negative.log"
+    local unselected_log="$work/${prefix}collection-unselected-negative.log"
+    if ! expect_compile_rejection cjc --error-count-limit all --output-type=staticlib \
+        --import-path="$import_dir" consumer/negative/collection_surface.cj \
+        -o "$work/${prefix}collection-surface-negative.a" > "$surface_log" 2>&1; then
+        printf 'Expected a normal compiler rejection: %s\n' "$surface_log" >&2
+        exit 1
+    fi
+    grep -Fq "expected 'Interface-Map<Struct-String, Int64>', found 'Class-LinkedHashMap<Struct-String, Int64>'" "$surface_log"
+    grep -Fq "invalid binary operator '==' on type 'Class-LinkedHashMap<Struct-String, Int64>'" "$surface_log"
+    for member in hashCode accessStateForTest stepIterator orderCapacityForTest; do
+        grep -Fq "'$member' is not a member of class 'LinkedHashMap<Struct-String, Int64>'" "$surface_log"
+    done
+    if ! expect_compile_rejection cjc --error-count-limit all --output-type=staticlib \
+        --import-path="$import_dir" consumer/negative/collection_unselected.cj \
+        -o "$work/${prefix}collection-unselected-negative.a" > "$unselected_log" 2>&1; then
+        printf 'Expected a normal compiler rejection: %s\n' "$unselected_log" >&2
+        exit 1
+    fi
+    for symbol in LinkedHashSet Vector nextOrderCapacity; do
+        grep -Fq "'$symbol' is not accessible in package 'oros.collection'" "$unselected_log"
+    done
+}
+
 # Run before building the native archive and check both final link closures.
-examples=(bytes time path concurrent text sync testing pure_io pipe tools fs url process_policy http_core encoding_stream json_stream)
+examples=(bytes time path concurrent text sync testing pure_io pipe tools fs url process_policy http_core encoding_stream json_stream collection)
 for example in "${examples[@]}"; do
     label=${example/_/-}
     run_build "$example" "$label-target" > "$work/$label-build.log" 2>&1
@@ -171,6 +197,25 @@ for example in "${examples[@]}"; do
         printf 'Unselected network or TLS implementation linked into the HTTP core\n' >&2
         exit 1
     fi
+    if [[ $example == collection ]]; then
+        for step in order index clear; do
+            for mode in control capped; do
+                heap=128MB; result=ok
+                if [[ $mode == capped ]]; then heap=8MB; result=OutOfMemoryError; fi
+                log="$work/collection-oom-$mode-$step.log"
+                (ulimit -v 1048576 && exec env cjHeapSize="$heap" timeout -k 2s 30s \
+                    "$binary" oom "$mode" "$step") > "$log" 2>&1
+                grep -Fx "[collection] oom mode=$mode step=$step result=$result" "$log"
+                grep -Fx "PASS collection-oom-$mode-$step" "$log"
+                if [[ $mode == capped ]]; then
+                    grep -Fxq "[collection] oom-refusal step=$step error=OutOfMemoryError" "$log"
+                elif grep -Fq '[collection] oom-refusal' "$log"; then
+                    printf 'Roomy collection control unexpectedly refused an allocation\n' >&2
+                    exit 1
+                fi
+            done
+        done
+    fi
     if [[ $example == bytes ]]; then
         # Opt-in: crosses the compiler's 2 GiB copy chunk boundary once.
         cjHeapSize=8gb timeout 240s "$binary" large > "$work/bytes-large.log" 2>&1
@@ -199,6 +244,8 @@ grep -Fq 'IOException(raw, "unclassified", transferred: 3)' "$negative"
 grep -Fq "expected 'Int32', found 'Enum-IOErrorKind'" "$negative"
 grep -Fq "invalid binary operator '==' on type 'Enum-IOErrorKind' and 'Int32'" "$negative"
 printf 'PASS io-error-kind-negative\n'
+check_collection_negatives "$work/collection-target/release" ""
+printf 'PASS collection-negative\n'
 if grep -Eq 'liboros_(io|concurrent)\.' "$work/bytes-build.log"; then
     printf 'ByteView-only consumer linked the I/O or concurrent prototype\n' >&2
     exit 1
@@ -257,7 +304,7 @@ if grep -Eiq 'oros[.$_]testing|[[:space:]]ol_(stream|engine|proc|net|resolver|tl
     printf 'Unexpected testing/provider code in the combined artifact\n' >&2
     exit 1
 fi
-combined_examples=(bytes pure_io url http_core json_stream)
+combined_examples=(bytes pure_io url http_core collection json_stream)
 mkdir "$work/combined-compile-manifests"
 for example in "${combined_examples[@]}"; do
     consumer="$combined_delivery/$example"
@@ -289,6 +336,8 @@ MANIFEST
     sed '/^  compile-option = /d' "$work/combined-compile-manifests/$example.toml" > "$consumer/cjpm.toml"
     printf 'PASS combined-%s\n' "${example//_/-}"
 done
+check_collection_negatives "$combined_delivery/oros" "combined-"
+printf 'PASS combined-collection-negative\n'
 
 bash json_qualification/verify_packages.sh "$work/json-packaging" "$combined_delivery/oros" \
     "$work/source/json-delivery" > "$work/json-packaging.log" 2>&1

@@ -24,7 +24,7 @@ P1 为首期主线，P2 为工具开发链及纯库支撑，P3 为网络和应�
 | oros.binary | 大小端、定宽数、varint、位字段和二进制游标；不管理存储所有权 | oros.bytes | P2 |
 | oros.text.fmt | 格式化策略，不承担输出或全局终端状态 | oros.text | P2 |
 | oros.text.parse | 数值解析、解析位置和结构化错误 | oros.text | P2 |
-| oros.collection | 有明确收益的容器与只读视图，复用标准 Iterable | — | P2，按工具链需求选类型 |
+| oros.collection | 有明确收益的容器与只读视图（当前实现 `LinkedHashMap<K, V>`），复用标准 Iterable；[专项设计及契约](collection.md) | — | P2-01-collection（C2 `LinkedHashMap`；`LinkedHashSet`/`Vector` 未选） |
 | oros.iter | 标准迭代协议上的组合 | — | P2 |
 | oros.algorithm | 搜索、排序、分组等算法，不要求专用容器 | oros.iter | P2 |
 | oros.env | 环境变量、启动参数、系统目录及可注入环境视图 | — | P2 |

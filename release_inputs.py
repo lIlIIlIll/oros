@@ -76,8 +76,8 @@ PRODUCTION_ROOTS = ('core', 'linux', 'examples', 'consumer', *JSON_PACKAGE_ROOTS
 # must be added here; otherwise its logs and artifacts drop out silently.
 EXAMPLES = ('bytes', 'time', 'path', 'concurrent', 'text', 'sync', 'testing',
             'pure_io', 'pipe', 'tools', 'fs', 'url', 'process_policy', 'http_core',
-            'encoding_stream', 'json_stream')
-COMBINED_EXAMPLES = ('bytes', 'pure_io', 'url', 'http_core', 'json_stream')
+            'encoding_stream', 'json_stream', 'collection')
+COMBINED_EXAMPLES = ('bytes', 'pure_io', 'url', 'http_core', 'collection', 'json_stream')
 
 PROPOSALS = ('design', 'packages', 'platform', 'foundations', 'native-io', 'provider')
 COMPANIONS = ('fs', 'process', 'provider-resource-kinds', 'wirestack-migration',
@@ -126,6 +126,7 @@ PACKAGING_EXTRAS = (
     'consumer/native/process_tool_reap.c',
     'consumer/config_http_interop.py', 'consumer/native/config_http_connect.c',
     'consumer/negative/qualification_surface.cj', 'consumer/negative/io_error_kind.cj',
+    'consumer/negative/collection_surface.cj', 'consumer/negative/collection_unselected.cj',
     'consumer/negative/process_qualification_surface.cj',
     'consumer/negative/process_module_surface.cj',
     'consumer/negative/process_not_selected.cj',
@@ -157,6 +158,8 @@ PRODUCTION_FIXED_LOGS = (
     'specification-check.log',
     TRIMPATH_LOG,
     'qualification-surface.log', 'io-error-kind-negative.log',
+    'collection-surface-negative.log', 'collection-unselected-negative.log',
+    'combined-collection-surface-negative.log', 'combined-collection-unselected-negative.log',
     'combined-build.log',
     'combined-input-paths.log',
     'native-build.log',
@@ -196,6 +199,8 @@ PRODUCTION_FIXED_LOGS = (
     ) for suffix in ('.dynamic', '.symbols')),
     *(f'storage-{mode}-{container}.log' for mode in ('control', 'capped')
       for container in ('bytebuffer', 'memorystream')),
+    *(f'collection-oom-{mode}-{step}.log' for mode in ('control', 'capped')
+      for step in ('order', 'index', 'clear')),
 )
 PRODUCTION_JSON_LOGS = (
     'json-packaging.log',
@@ -528,7 +533,7 @@ def verify_combined_delivery(run):
     delivery = run / 'source' / 'combined-delivery'
     inputs = run / 'inputs'
     json_enabled = (inputs / JSON_GATE).is_file()
-    examples = COMBINED_EXAMPLES if json_enabled else COMBINED_EXAMPLES[:-1]
+    examples = COMBINED_EXAMPLES if json_enabled else tuple(e for e in COMBINED_EXAMPLES if e != 'json_stream')
     extra_licenses = JSON_LICENSES[:2] if json_enabled else ()
     if delivery.is_symlink() or not delivery.is_dir():
         raise ValueError('combined-delivery: missing delivery tree')

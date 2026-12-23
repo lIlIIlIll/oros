@@ -555,3 +555,22 @@ Linux 选配：先用 `LinuxEngine.openDirectory(path)` 或 `LinuxCombined.openD
 - 成功返回即所有权转移：由 `views.async.close(options:)`／`abort()`（或 `views.direct` 的同名成员）关闭，恰好一次；也可以在引擎级 `shutdown()` 中随绑定收尾一并终结。
 - 无效能力掩码、方向预算放不下、负 fd 或启用了非零时间的 linger 均为 `IllegalArgumentException`。已关闭且未被复用的非负 fd 报 `IOException`，`kind` 为 `Other`、`transferred` 为 0、`nativeStatus` 为 `EBADF`（9）。绑定槽已满与宿主停止接纳分别报 `Busy(0)`、`Closed(0)`；不要根据装配是否成功推断端点类型。
 - `StreamViews` 的方向存在性由剖面决定：只读端没有 `writer`，只写端没有 `reader`，不是运行时探测。一个绑定只装配一个资源，同一绑定不能重复 `attach`。
+
+## 插入保序映射（D-060）
+
+> 实现与单测位于 [`core/src/collection/`](../../core/src/collection/linked_hash_map.cj)，独立外部示例见 [`examples/collection`](../../examples/collection/src/main.cj)，Daily 消费见 [`collection-values`](../../consumer/src/collection_values.cj)；支持基线与验收边界见 [SUPPORT.md](../../SUPPORT.md)、[PROGRESS.md](../../PROGRESS.md) 与 [设计说明](collection.md)。`LinkedHashSet`、`Vector` 及独立服务器正式性能对比均未纳入本轮交付。
+
+`oros.collection.LinkedHashMap<K, V> <: Iterable<(K, V)> where K <: Hashable & Equatable<K>` 按首次插入顺序保存唯一键，位于纯库模块 `oros`，不依赖原生后端、后台任务或 `oros.testing`。不实现 `std.collection.Map<K, V>`（不提供活动键/值视图或可变条目视图）。
+
+- **构造与容量**：`LinkedHashMap<K, V>(maxSize: Int64)` 显式限定最大不同键数，允许 `0`，负数抛 `IllegalArgumentException`；构造时不按 `maxSize` 预分配。只读属性 `size: Int64`、`maxSize: Int64`、`isEmpty: Bool` 均为常数时间，满足 `0 <= size <= maxSize`；这三项常数只读属性不受重入拦截，在回调中读取始终返回已提交稳定值且不抛 `IllegalStateException`。
+- **键要求与重入**：键的 `hashCode()` 与 `==` 在表存续期间须稳定、符合等价关系、相等键散列一致、不抛错且不重入本容器。修改操作（`put`、`remove`，含来自键回调的重入）期间重入本容器任何读写、`clear()`、位置读、快照、`iterator()` 或对既有尚有效迭代器的 `next()`，以及查找操作（`get`、`contains`）期间重入修改操作（`put`、`remove`、`clear()`），均抛 `IllegalStateException`；查找操作期间允许嵌套只读入口（`get`、`contains`、`keyAt`、`valueAt`、`keys`、`toArray`、`iterator`、`next`）。重入校验优先于空表早退、下标越界检查与容量上限检查；所有操作在 `try/finally` 中对 `Exception` 与 `Error` 恢复状态，离开后表恢复可用。
+- **读写与顺序语义**：
+  - `contains(key: K): Bool` 与 `get(key: K): Option<V>` 为预期常数时间，不改变顺序、不使迭代器失效。空表（经重入检查后）直接返回 `false`／`None`，不调用键回调。值类型为 `Option<U>` 时，已存 `None` 返回 `Some(None)`，键缺失返回 `None`。
+  - `put(key: K, value: V): Option<V>`：在重入检查后，若 `maxSize == 0` 直接抛 `IllegalStateException`（不调用键回调、不分配）。否则若键已存在，保留原插入位置与最初键对象身份，仅替换为新值并返回 `Some(oldValue)`（满表亦允许）；若键不存在且 `size == maxSize`，抛 `IllegalStateException` 且不改动内容；否则在局部变量备妥扩容顺序数组并写入内部哈希索引成功后再发布该顺序数组、写入槽位并递增 `size`，返回 `None`。查找或索引写入失败（含 `OutOfMemoryError`）时原失败透传，表内容、位置、内部顺序容量、大小与旧迭代器保持不变。预期摊销 `O(1)`。
+  - `remove(key: K): Option<V>`：存在时通过单次哈希移除并向前移动后缀、解除尾槽与条目的强引用，返回 `Some(oldValue)`；重插原键时采用新键对象并排到末尾。空表或不存在返回 `None` 且不失效迭代器。耗时 `O(n)`，不重算后缀键散列或比较。
+  - `clear(): Unit`：先检查重入；空表直接返回，零分配且不失效迭代器。非空时先构造一个新的空内部哈希索引（常数小分配）；若此处发生 `OutOfMemoryError` 等失败，原映射内容、位置、大小与旧迭代器保持完全不变且可继续使用。新空索引就绪后再替换索引并将有效顺序槽置 `None` 释放强引用、保留顺序表容量，整体耗时 `O(n)`、不随历史桶容量重分配。
+- **位置访问、快照与迭代**：
+  - `keyAt(index: Int64): K` 与 `valueAt(index: Int64): V` 先检查重入，再按零基插入位置常数时间返回键或值；`index < 0 || index >= size` 抛 `IndexOutOfBoundsException`。
+  - `keys(): Array<K>` 与 `toArray(): Array<(K, V)>` 先检查重入，返回按插入顺序排列的独立数组快照（`O(n)`），不深复制引用元素，改写返回数组不影响映射。
+  - `iterator(): Iterator<(K, V)>` 先检查重入，借用当前映射按插入顺序产出 `(K, V)`，不复制底层表；已结束或已失效的迭代器立即断开对整个容器及条目的强引用。仅在成功新增、替换（即使值相等）、实际删除或非空 `clear()` 时，令此前尚未返回 `None` 的迭代器在下次 `next()` 抛 `std.collection.ConcurrentModificationException`（此后再次调用 `next()` 仍抛该异常）；已返回 `None` 的迭代器保持结束（即使在修改或回调期间也直接返回 `None`）。在修改回调期间调用尚有效的旧迭代器 `next()` 抛 `IllegalStateException`。查询、无变化删除、空表清空及提交前失败均不使旧迭代器失效。
+- **所有权与并发**：不负责关闭元素值；非线程安全，并发共享须由调用方外部同步；不定义容器内容的 `==`、`!=`、`hashCode` 或访问顺序重排。独立消费与三路 OOM 对照示例见 [`examples/collection`](../../examples/collection/src/main.cj)。
