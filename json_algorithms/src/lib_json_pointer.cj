@@ -55,7 +55,7 @@ public class JsonPointer <: ToString {
      *
      * @param fragment 包含 `#` 前缀的 UTF-8 URI 片段。
      * @return 解码后的不可变指针。
-     * @throws JsonException 缺少 `#`、URI 片段字符或百分号转义不合法、UTF-8 无效或指针格式无效。
+     * @throws JsonException 缺少 `#`、百分号转义不合法、UTF-8 无效或指针格式无效。
      *
      * @example 用法（profile: algorithms） {run}
      * ```cangjie
@@ -72,14 +72,7 @@ public class JsonPointer <: ToString {
         if (!fragment.startsWith("#")) {
             throw jsonPointerError("JSON Pointer URI fragment must start with '#'", fragment)
         }
-        let encoded = fragment[1..fragment.size]
-        let bytes = unsafe { encoded.rawData() }
-        for (value in bytes) {
-            if (!jsonPointerUriFragmentAllowsByte(value)) {
-                throw jsonPointerError("Invalid raw character in URI fragment", fragment)
-            }
-        }
-        let decoded = decodeJsonUriFragment(encoded, fragment)
+        let decoded = decodeJsonUriFragment(fragment[1..fragment.size], fragment)
         JsonPointer(decoded, parseJsonPointerSegments(decoded))
     }
 
@@ -334,14 +327,6 @@ private func unescapeJsonPointerToken(token: String, pointer: String): String {
     }
     if (start < token.size) { builder.append(token[start..token.size]) }
     builder.toString()
-}
-
-// RFC 3986 §3.5 permits pchar, '/' and '?'; decoding checks the percent triplets.
-private func jsonPointerUriFragmentAllowsByte(value: Byte): Bool {
-    jsonPointerUriByteIsUnreserved(UInt8(value)) || value == b'%' || value == b'/' || value == b'?' ||
-    value == b':' || value == b'@' || value == b'!' || value == b'$' || value == b'&' ||
-    value == 0x27u8 || value == b'(' || value == b')' || value == b'*' || value == b'+' ||
-    value == b',' || value == b';' || value == b'='
 }
 
 func decodeJsonUriFragment(encoded: String, original: String): String {

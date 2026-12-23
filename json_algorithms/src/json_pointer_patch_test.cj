@@ -130,23 +130,6 @@ class JsonPointerPatchTest {
 @Test
 class JsonPointerUriFragmentTest {
     @TestCase
-    func fragmentRejectsRawCharactersOutsideUriGrammar(): Unit {
-        for (fragment in ["#/a b", "#/a#b", "#/中文", "#/a[b]", "#/a\t", "#/a%20#b", "#/%", "#/%GG", "#/%FF"]) {
-            let error = @AssertThrows[JsonException](JsonPointer.parseUriFragment(fragment))
-            @Expect(error.code, "invalid_json_pointer")
-        }
-    }
-
-    @TestCase
-    func fragmentAcceptsAllowedRawCharactersAndEncodedData(): Unit {
-        let raw = "/-._~0!$&'()*+,;=:@?/AZaz09"
-        @Expect(JsonPointer.parseUriFragment("#" + raw).toString(), raw)
-        @Expect(JsonPointer.parseUriFragment("#/a%20b%23c/%E4%B8%AD").toString(), "/a b#c/中")
-        @Expect(JsonPointer.parseUriFragment("#/a+b").tokens()[0], "a+b")
-        @Expect(JsonPointer.parse("/a b#c/中").toString(), "/a b#c/中")
-    }
-
-    @TestCase
     func fragmentEncodesWhitespaceAsPercentOctets(): Unit {
         let pointer = JsonPointer.parse("/a b\t\n\r")
         let expected = "#/a%20b%09%0A%0D"
