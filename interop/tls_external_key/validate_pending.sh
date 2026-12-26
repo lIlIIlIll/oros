@@ -41,4 +41,4 @@ nm "$binary" > "$work/symbols.log"
 for symbol in handshake_step fail_external_signature destroy; do
     grep -Eq " T __wrap_oros_tls_engine_${symbol}$" "$work/symbols.log"
 done
-python3 "$root/consumer/tls_pending_key_interop.py" "$binary" | tee "$work/peer.log"
+python3 "$root/consumer/interop/tls_pending_key_interop.py" "$binary" | tee "$work/peer.log"

@@ -4,9 +4,9 @@
 
 ## 资格边界：无需再加新公开控制
 
-- `validate.sh:75–103` 将显式 overlay 应用至独立 qualification 副本；同一资格 CJO 分别正编两个网络负例源和 `consumer/negative/resolver_qualification_surface.cj`。`release_inputs.py:79–92,165–166` 登记 resolver overlay、两份强制正编日志。
-- `validate_packaging.sh:452–464` 真正编译并运行外部正常 DNS 消费程序，对单槽 Busy、正常地址与后继处理、时钟清理和原错有正断言；`528–551` 再用**这批正常 resolver CJO**负编 resolver 专用 fixture。网络对应正常 CJO 是独立 HTTP-loopback 外部消费的产物。两个包分别比较 overlay 的完整 `public func` 集与负例调用集；每个名称须出现精确 `undeclared identifier`，编译器失败/超时/无关诊断不算拒绝。`release_inputs.py:102–110,145–148` 把负例、检查源及两份正常负编日志列入同源清单。
-- 新网络故障注入在同一个资格 setter 中切换 stage/settle/report/endpoint，并不新增公共名；新 DNS 控制已由正常解析包的独立负例覆盖。物理 destroy 计数字段与函数只在 `OL_TEST_PROBES` 有定义；普通产物的 `ol_test_`/`ol_resolver_test_` 本就受到 `validate_packaging.sh:88–96` 的 nm 拒绝。不存在给正常构造器添入调试参数的路径。
+- `scripts/validate.sh:75–103` 将显式 overlay 应用至独立 qualification 副本；同一资格 CJO 分别正编两个网络负例源和 `consumer/negative/resolver_qualification_surface.cj`。`scripts/release_inputs.py:79–92,165–166` 登记 resolver overlay、两份强制正编日志。
+- `scripts/validate_packaging.sh:452–464` 真正编译并运行外部正常 DNS 消费程序，对单槽 Busy、正常地址与后继处理、时钟清理和原错有正断言；`528–551` 再用**这批正常 resolver CJO**负编 resolver 专用 fixture。网络对应正常 CJO 是独立 HTTP-loopback 外部消费的产物。两个包分别比较 overlay 的完整 `public func` 集与负例调用集；每个名称须出现精确 `undeclared identifier`，编译器失败/超时/无关诊断不算拒绝。`scripts/release_inputs.py:102–110,145–148` 把负例、检查源及两份正常负编日志列入同源清单。
+- 新网络故障注入在同一个资格 setter 中切换 stage/settle/report/endpoint，并不新增公共名；新 DNS 控制已由正常解析包的独立负例覆盖。物理 destroy 计数字段与函数只在 `OL_TEST_PROBES` 有定义；普通产物的 `ol_test_`/`ol_resolver_test_` 本就受到 `scripts/validate_packaging.sh:88–96` 的 nm 拒绝。不存在给正常构造器添入调试参数的路径。
 
 ## 修复和可判定断言（必须取同一个修后清单）
 
@@ -20,4 +20,4 @@
 |DNS 已决定成功但硬故障**报告**分配|真实 `127.0.0.1:756` 返回；真实坏 hint 封锁下一次调用为 Closed；随后两次 shutdown 均收到报告分配的同一 Error|同轮实际 resolver destroy 差恰 1。正常报告正对照保留 prior EPIPE/nativeStatus=32。`resolver-notify-fault`。|
 |进程、接入及 IPv6 其余已交付|三个等待口取消/超时及对应 ECHILD 不被 WakeToken 清理错盖掉；TCP 的两端为 kernel 对端而非回显入参；原 UDP 占用不是 SO_REUSEADDR 假阳性；已探明支持 IPv6 的宿主 provider 失败不算 LIMIT|Process 的原错误实例、真实收割/退出；tcp 两向地址与传输、UDP 同一无重用 OS socket 前后 bind，IPv6 raw 正对照之后 provider 失败必须报错。补丁/文件详见原文。|
 
-末次递交：分区记录 `ProcNet-shutdown.patch`（两个 provider 无分配封栅、联网关闭从 open 时维护的紧凑表退役）和 分区记录 `ProcNet-shutdown-tests.patch`（同一版本消费）。`matrix.py:1053–1064,1082–1100` 已设需出现新资格证据串的收集点。此处只确认源码约束，不用修前日志或“重放同一 Error”替代真实销毁记录。没有其它已确证、尚未给修复的本分区源码缺陷。本分区未亲见修后冻结源的 Daily/packaging 通过回执；发布结论由主审依据这些门的实际同版产物作出。
+末次递交：分区记录 `ProcNet-shutdown.patch`（两个 provider 无分配封栅、联网关闭从 open 时维护的紧凑表退役）和 分区记录 `ProcNet-shutdown-tests.patch`（同一版本消费）。`scripts/matrix.py:1053–1064,1082–1100` 已设需出现新资格证据串的收集点。此处只确认源码约束，不用修前日志或“重放同一 Error”替代真实销毁记录。没有其它已确证、尚未给修复的本分区源码缺陷。本分区未亲见修后冻结源的 Daily/packaging 通过回执；发布结论由主审依据这些门的实际同版产物作出。

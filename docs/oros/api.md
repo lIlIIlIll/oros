@@ -139,7 +139,7 @@ export OROS_NATIVE_DIR="$work/native" OROS_ZLIB_DIR="$work/zlib"
 bash linux/build_native.sh "$OROS_NATIVE_DIR"
 bash linux/oros_linux_zlib/build_native.sh "$OROS_ZLIB_DIR"
 (cd examples/bundle && cjpm build --target-dir "$work/app")
-python3 consumer/bundle_interop.py "$work/app/release/bin/main"
+python3 consumer/interop/bundle_interop.py "$work/app/release/bin/main"
 ```
 
 成功输出 `PASS bundle gzip zlib raw tar store zip`。`pack FORMAT OUT VERSION LOWER UPPER GLOB [FILES...]` 只读取匹配的显式输入，输出批次 UUID、版本和文件数；`inspect FORMAT IN SEED` 抽取至多三个条目，列出名称的十六进制、长度、CRC32C 和 XXH64。`convert FROM TO IN OUT` 仅重封装，格式为 `tar`、`store` 或 `zip`。`encode`、`decode` 接受 `gzip|zlib|raw IN OUT`。示例限制 1024 个文件、16 MiB 内容、20 MiB 容器；请用新的输出路径。
@@ -564,7 +564,7 @@ Linux 选配：先用 `LinuxEngine.openDirectory(path)` 或 `LinuxCombined.openD
 
 ### JSON 与格式中立映射
 
-本节数字扩展是 [D-018](../../DECISIONS.md#d-018json-保留合法十进制数字的原字面) 的目标契约，交付状态见 [Y01–Y08](../../PROGRESS.md#yjson-独立恢复点)。首版归档仍使用原整数剖面。
+本节数字扩展是 [D-018](../../DECISIONS.md#d-018json-保留合法十进制数字的原字面) 的目标契约，交付状态见 [Y01–Y08](../PROGRESS.md#yjson-独立恢复点)。首版归档仍使用原整数剖面。
 
 | `oros.json` 入口 | 用途 |
 |---|---|
@@ -630,7 +630,7 @@ Linux 选配：先用 `LinuxEngine.openDirectory(path)` 或 `LinuxCombined.openD
 
 ## 插入保序映射（D-060）
 
-> 实现与单测位于 [`core/src/collection/`](../../core/src/collection/linked_hash_map.cj)，独立外部示例见 [`examples/collection`](../../examples/collection/src/main.cj)，Daily 消费见 [`collection-values`](../../consumer/src/collection_values.cj)；支持基线与验收边界见 [SUPPORT.md](../../SUPPORT.md)、[PROGRESS.md](../../PROGRESS.md) 与 [设计说明](collection.md)。`LinkedHashSet`、`Vector` 及 `C3`/`C4` 其余容器与 `oros.algorithm` 增量已由 [D-061](../../DECISIONS.md#d-061强制立项-collection-专项-c1-c5) 完成实现、C5 独立验收及独立 NUMA 服务器 `pyperf` 观测采样（见下节；当前 `95/103 pass`、`COLL-C5-PERF` `partial`、`COLL-ALG-*` 7 项 `stale`，`-O2` 实测较标准基线慢 `1.85×–12.26×`）。
+> 实现与单测位于 [`core/src/collection/`](../../core/src/collection/linked_hash_map.cj)，独立外部示例见 [`examples/collection`](../../examples/collection/src/main.cj)，Daily 消费见 [`collection-values`](../../consumer/src/collection_values.cj)；支持基线与验收边界见 [SUPPORT.md](../../SUPPORT.md)、[PROGRESS.md](../PROGRESS.md) 与 [设计说明](collection.md)。`LinkedHashSet`、`Vector` 及 `C3`/`C4` 其余容器与 `oros.algorithm` 增量已由 [D-061](../../DECISIONS.md#d-061强制立项-collection-专项-c1-c5) 完成实现、C5 独立验收及独立 NUMA 服务器 `pyperf` 观测采样（见下节；当前 `95/103 pass`、`COLL-C5-PERF` `partial`、`COLL-ALG-*` 7 项 `stale`，`-O2` 实测较标准基线慢 `1.85×–12.26×`）。
 
 `oros.collection.LinkedHashMap<K, V> <: Iterable<(K, V)> where K <: Hashable & Equatable<K>` 按首次插入顺序保存唯一键，位于纯库模块 `oros`，不依赖原生后端、后台任务或 `oros.testing`。不实现 `std.collection.Map<K, V>`（不提供活动键/值视图或可变条目视图）。
 
@@ -649,7 +649,7 @@ Linux 选配：先用 `LinuxEngine.openDirectory(path)` 或 `LinuxCombined.openD
 
 ## 集合容器与算法增量（D-061）
 
-> 依据 [D-061](../../DECISIONS.md#d-061强制立项-collection-专项-c1-c5)、[D-062](../../DECISIONS.md#d-062接受最新-130-cjnative-daily-sdk) 与冻结规范 [Rev 4](collection-c1-c5-design.md)。已在 Linux x86_64 GNU、Daily `1.3.0-alpha.15 (cjnative)` 完成纯库静态与重定位 `combined`（`liboros.so`）消费、负编译、20 路径 `8MB`/`128MB` OOM 验收及独立 NUMA 服务器 `pyperf 2.9.0 --rigorous` 采样（[证据目录](../../evidence/p2-01-collection-c5/acceptance.tsv)，**95/103 `pass`、`COLL-C5-PERF` `partial`、`COLL-ALG-*` 7 项 `stale`**；`-O2` 整进程较标准基线慢 `1.85×–12.26×`，未设前置成本阈值且待独立复核，详见 [perf-notes.md](../../evidence/p2-01-collection-c5/perf-notes.md)、[perf-pyperf-summary.tsv](../../evidence/p2-01-collection-c5/perf-pyperf-summary.tsv) 与 [perf-inproc.tsv](../../evidence/p2-01-collection-c5/perf-inproc.tsv)）。
+> 依据 [D-061](../../DECISIONS.md#d-061强制立项-collection-专项-c1-c5)、[D-062](../../DECISIONS.md#d-062接受最新-130-cjnative-daily-sdk) 与冻结规范 [Rev 4](collection-c1-c5-design.md)。已在 Linux x86_64 GNU、Daily `1.3.0-alpha.15 (cjnative)` 完成纯库静态与重定位 `combined`（`liboros.so`）消费、负编译、20 路径 `8MB`/`128MB` OOM 验收及独立 NUMA 服务器 `pyperf 2.9.0 --rigorous` 采样（[证据目录](../../evidence/p2/p2-01-collection-c5/acceptance.tsv)，**95/103 `pass`、`COLL-C5-PERF` `partial`、`COLL-ALG-*` 7 项 `stale`**；`-O2` 整进程较标准基线慢 `1.85×–12.26×`，未设前置成本阈值且待独立复核，详见 [perf-notes.md](../../evidence/p2/p2-01-collection-c5/perf-notes.md)、[perf-pyperf-summary.tsv](../../evidence/p2/p2-01-collection-c5/perf-pyperf-summary.tsv) 与 [perf-inproc.tsv](../../evidence/p2/p2-01-collection-c5/perf-inproc.tsv)）。
 
 **共同契约（`oros.collection` 新增 8 个容器）。**
 - **依赖与表面**：位于纯库模块 `core`，仅依赖标准库（含 `std.ref.WeakRef`），零 Oros 生产依赖、零 native/后台任务/`oros.testing`；**不实现** `std.collection.{List,Set,Map}`，**不定义**容器内容 `==`/`!=`/`hashCode`；`nextOrderCapacity` 与 `@When[test]` `*ForTest` 钩子不对外导出。

@@ -53,6 +53,6 @@ exe="$out/https_loopback/release/unittest_bin/oros_https_loopback_example"
 nm "$exe" > "$out/https.symbols"
 grep -Eq ' T oros_tls_engine_handshake_step$' "$out/https.symbols"
 if grep -Eq ' ol_(retirement_|resolver_test_|queue_wait_)' "$out/https.symbols"; then exit 1; fi
-timeout -k 3s 55s python3 consumer/https_partition_interop.py "$exe" > "$out/https.log" 2>&1
+timeout -k 3s 55s python3 consumer/interop/https_partition_interop.py "$exe" > "$out/https.log" 2>&1
 grep -F '[ PASSED ] CASE: realTlsPartitionsReuseOnlyTheSelectedAuthenticatedWire (' "$out/https.log"
 grep -F 'PASS H1 proxies=2' "$out/https.log"

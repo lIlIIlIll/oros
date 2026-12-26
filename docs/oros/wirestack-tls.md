@@ -66,16 +66,16 @@ mkdir -p "$TMP/cj" && cp -r core "$TMP/cj/core" && rm -rf "$TMP/cj/core/src/http
 | --- | --- | --- |
 | 系统信任 | 显式捕获 PEM bundle 或哈希目录；AWS-LC 在引擎发布前导入快照。系统根与 custom 根可并用；捕获后不再打开来源路径 | 未验证 CRL 吊销执行、自动发现发行版默认路径；显式来源无隐式 fallback |
 | mTLS | 客户端 `identity()`、服务端 `ClientAuthentication.{Optional,Required}`、`clientTrust` 接到 AWS-LC；TLS 1.2、1.3 均由独立服务端／客户端验证 | 应用身份授权不在链验证证据内 |
-| 票据／恢复 | `TlsSessionCache`（有界 LRU、TTL、单次使用、字节上限），可选 provider 的私有实例缓存，服务端 context 代次隔离 | [TLS 1.2／1.3 双向真实 TCP](../../evidence/wirestack-d011-ticket-peers/https.txt)，不含 0-RTT、跨进程保存或密钥轮换验收 |
-| SNI | `TlsSession.accept(provider, selector, …)` 在真实 ClientHello 上选择同一 provider 实例的完整 context；无默认证书 | [TLS 1.2／1.3 对端及低层竞争](../../evidence/wirestack-d011-route-peers/https.txt)；不证明线上路由表动态热替换 |
-| 外部签名／解密 | 固定上下文／SNI 的不透明身份绑定、`NeedSignature`／`NeedDecryption` 原生接线、托管回调与原始预算。[九条独立 TLS 连接](../../evidence/wirestack-d011-key-gt/external-key.txt)覆盖 SNI 服务隔离、静态 RSA 与仅签名对照、外部签名客户端 mTLS；[两次原生停止](../../evidence/wirestack-d011-key-gt/tls-pending-key.txt)确认签名前停止拒绝同一待决请求 | 尚无原生非零待刷密文窗口、装机制品及正式性能证据 |
+| 票据／恢复 | `TlsSessionCache`（有界 LRU、TTL、单次使用、字节上限），可选 provider 的私有实例缓存，服务端 context 代次隔离 | [TLS 1.2／1.3 双向真实 TCP](../../evidence/wirestack/wirestack-d011-ticket-peers/https.txt)，不含 0-RTT、跨进程保存或密钥轮换验收 |
+| SNI | `TlsSession.accept(provider, selector, …)` 在真实 ClientHello 上选择同一 provider 实例的完整 context；无默认证书 | [TLS 1.2／1.3 对端及低层竞争](../../evidence/wirestack/wirestack-d011-route-peers/https.txt)；不证明线上路由表动态热替换 |
+| 外部签名／解密 | 固定上下文／SNI 的不透明身份绑定、`NeedSignature`／`NeedDecryption` 原生接线、托管回调与原始预算。[九条独立 TLS 连接](../../evidence/wirestack/wirestack-d011-key-gt/external-key.txt)覆盖 SNI 服务隔离、静态 RSA 与仅签名对照、外部签名客户端 mTLS；[两次原生停止](../../evidence/wirestack/wirestack-d011-key-gt/tls-pending-key.txt)确认签名前停止拒绝同一待决请求 | 尚无原生非零待刷密文窗口、装机制品及正式性能证据 |
 
 并发与错误身份的证据（见 §7.6）已落地为断言：`abortReportsRefusedStopWhileTheReaderIsStillBlocked`（资源拒绝停止且 reader 确实阻塞）、`programErrorDuringStopKeepsItsIdentity`、`recordInputGenerationIsRecheckedAfterTheEngineStep`。
 
 ## 6. 未解决项
 
 - 密文写失败时的显式私钥拒绝已有托管回归；真实 AWS-LC 停止证据不包含非零待刷密文或对拒绝后的引擎继续推进。证书热替换、票据密钥轮换和长期性能未签收。
-- HTTPS 与协商 `h2` 已接到生产会话。真实 DNS/IP 验证、错根、ALPN、`close_notify` 与截断分别见[独立对端](../../evidence/wirestack-d011-system-trust/https.txt)和[原生协议证据](wirestack-tls-native.md)。
+- HTTPS 与协商 `h2` 已接到生产会话。真实 DNS/IP 验证、错根、ALPN、`close_notify` 与截断分别见[独立对端](../../evidence/wirestack/wirestack-d011-system-trust/https.txt)和[原生协议证据](wirestack-tls-native.md)。
 
 ## 7. 扩展设计（系统信任／mTLS／票据／SNI／外部密钥）
 
@@ -87,11 +87,11 @@ mkdir -p "$TMP/cj" && cp -r core "$TMP/cj/core" && rm -rf "$TMP/cj/core/src/http
 
 `systemSnapshot(source)` 与 `systemPlusCustomRoots(source, chain)` 在每个新 AWS-LC 引擎发布前加载捕获的证书；PEM、DER、哈希或上限错误使整个引擎构造失败。不依赖平台的默认搜索。`fromManifest` 只有显式平台能力才报告系统信任可用。
 
-[独立 Python ssl 对端](../../evidence/wirestack-d011-system-trust/https.txt)覆盖同尺寸替换、删除原路径、旧快照保留自己的根、新快照使用新根、错根不进入应用层，以及 mTLS 双向选择。另有[纯 TLS 定向用例](../../evidence/wirestack-d011-system-trust/unit-cases.txt)；坏索引与坏 DER 不得发布部分成功的引擎。此证据不证明会话票据可跨进程使用。
+[独立 Python ssl 对端](../../evidence/wirestack/wirestack-d011-system-trust/https.txt)覆盖同尺寸替换、删除原路径、旧快照保留自己的根、新快照使用新根、错根不进入应用层，以及 mTLS 双向选择。另有[纯 TLS 定向用例](../../evidence/wirestack/wirestack-d011-system-trust/unit-cases.txt)；坏索引与坏 DER 不得发布部分成功的引擎。此证据不证明会话票据可跨进程使用。
 
 ### 7.2 mTLS
 
-`TlsClientContextBuilder.identity()` 要求 `ClientCertificate` 能力。服务端配置 `ClientAuthentication.{Optional,Required}` 时须提供 `clientTrust`。AWS-LC 在握手前装入身份与证书链，并按服务端配置要求客户端证书；见[真实 mTLS 对端](../../evidence/wirestack-d011-mutual-tls/https.txt)。
+`TlsClientContextBuilder.identity()` 要求 `ClientCertificate` 能力。服务端配置 `ClientAuthentication.{Optional,Required}` 时须提供 `clientTrust`。AWS-LC 在握手前装入身份与证书链，并按服务端配置要求客户端证书；见[真实 mTLS 对端](../../evidence/wirestack/wirestack-d011-mutual-tls/https.txt)。
 
 ### 7.3 会话票据／恢复
 
@@ -99,14 +99,14 @@ mkdir -p "$TMP/cj" && cp -r core "$TMP/cj/core" && rm -rf "$TMP/cj/core/src/http
 
 客户端在握手前尝试提交票据；只有对端确认的握手结果才算恢复。已验证握手后，泵在后续明文读前和 TLS 关闭步骤中只收集已到达引擎的票据，不为缓存额外阻塞网络。单次使用票据在提交前移除。TTL 按单调时钟计，同一仍在缓存中的票据不能刷新旧到期点。服务端在握手前设置当前 context 的 session ID context。
 
-两个协议版本各跑 18 条新 TCP：[真实票据回合](../../evidence/wirestack-d011-ticket-peers/https.txt)。其中客户端 12 条验证同代重新连接、同配置不同代、改端口、改 provider、未启用、未给端口以及关闭 provider 后原引擎继续读写；服务端 6 条要求 mTLS，验证换代后确实收到旧票但执行完整握手，原代仍能恢复。仅观察正常库生成的 ClientHello，不保存票据或测试密钥；不将对端行为计作 0-RTT 或全部缓存分区的线上证明。
+两个协议版本各跑 18 条新 TCP：[真实票据回合](../../evidence/wirestack/wirestack-d011-ticket-peers/https.txt)。其中客户端 12 条验证同代重新连接、同配置不同代、改端口、改 provider、未启用、未给端口以及关闭 provider 后原引擎继续读写；服务端 6 条要求 mTLS，验证换代后确实收到旧票但执行完整握手，原代仍能恢复。仅观察正常库生成的 ClientHello，不保存票据或测试密钥；不将对端行为计作 0-RTT 或全部缓存分区的线上证明。
 
 ### 7.4 SNI 选择
 
 `TlsServerContextSelector` 保存最多 256 条精确路由的不可变快照，拒绝混合 provider 实例。`TlsSession.accept(provider, selector, …)` 创建无默认证书的引擎。`NeedServerSelection` 时，`selectServerContext()` 在引擎锁内读取本次 native 请求的名称并从原表选择；调用方不能替换名称或 context。选定的版本、证书、客户端认证、ALPN 和会话分区一起生效。选择失败终止本次握手。
 
 - 启用后**不存在**“回落默认证书”路径：缺失或未匹配即失败。
-- [真实对端](../../evidence/wirestack-d011-listener-peers/https.txt)：TLS 1.2／1.3 各十条连接，检查证书 DER、ALPN、两套客户端根、最低版本，以及缺名、未知名和额外子域在握手阶段被拒后仍能接纳下一条连接。低层并发选择只能有一个成功，关闭后不再使用原引擎。
+- [真实对端](../../evidence/wirestack/wirestack-d011-listener-peers/https.txt)：TLS 1.2／1.3 各十条连接，检查证书 DER、ALPN、两套客户端根、最低版本，以及缺名、未知名和额外子域在握手阶段被拒后仍能接纳下一条连接。低层并发选择只能有一个成功，关闭后不再使用原引擎。
 
 ### 7.5 外部签名／解密
 
@@ -114,7 +114,7 @@ mkdir -p "$TMP/cj" && cp -r core "$TMP/cj/core" && rm -rf "$TMP/cj/core/src/http
 
 - `NeedSignature`／`NeedDecryption` 只暴露本次待决请求；握手所有者在两次原生调用之间运行回调，传递原 `IOOptions`。普通回调失败和原生状态分别报告，仓颉 `Error` 不编码为 native status。
 - provider 同步接受外部结果不代表握手已完成。取消发生在提交前则拒绝；发生在提交成功后不再拒绝该结果，但阻止会话发布。回调真实退出前不宣告退役。raw RSA 返回块必须等长，并在原生复制或拒绝后清除。
-- [FY 独立证据](../../evidence/wirestack-d011-key-fy/run.txt)证明同证书不同回调、双向收尾、建身份时拒绝错配 SPKI，并以原有密码策略实测一次静态 RSA 解密、两条仅签名对照及两种 TLS 版本的客户端 mTLS。外部消费者不能读取绑定中的 signer／decryptor。纯库及普通 HTTP 不依赖 AWS-LC。
+- [FY 独立证据](../../evidence/wirestack/wirestack-d011-key-fy/run.txt)证明同证书不同回调、双向收尾、建身份时拒绝错配 SPKI，并以原有密码策略实测一次静态 RSA 解密、两条仅签名对照及两种 TLS 版本的客户端 mTLS。外部消费者不能读取绑定中的 signer／decryptor。纯库及普通 HTTP 不依赖 AWS-LC。
 
 ### 7.6 并发与错误身份的补充证据
 

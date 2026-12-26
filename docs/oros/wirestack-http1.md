@@ -82,27 +82,27 @@ PSL 许可：数据与生成表保持 MPL-2.0 单文件归属，不与 Apache-2.
 
 **已证明（本切片新增）。** `interop/websocket` 增加 `files-http` 真实回环场景：经 `Http1ServerConnection` 的精确 GET 与单一 `Content-Length`、`nosniff`、可复用释放；`../` 越界、目录目标、缺失目标的逐项拒绝；精确 POST `201` 与磁盘字节一致；同名二次发布会话 `409` 且原字节不变；发布后无 staging 残留。`files` 场景改为根自身暂存创建夹具，并证明符号链接/目录/越界拒绝、冲突不覆盖、中止不出现、原生大小上限。
 
-**服务端独立对端（新增）。** `interop/websocket` 增加 `ws-serve` 纯服务端场景：Oros 只监听并接受，握手与帧全部由独立 Python 客户端写入（`consumer/websocket_server_interop.py`），不再出现 Oros 客户端与 Oros 服务端互测。对端断言 RFC 示例 accept 摘要、选中 `chat`、无扩展响应字段、服务端帧不掩码、文本与二进制回显字节一致、Close 1000 应答后 TCP EOF；`version 8` 得到带 `Upgrade: websocket` 与 `Connection: upgrade` 的 `426`；`Sec-WebSocket-Protocol: "chat"` 得到 `400`。
+**服务端独立对端（新增）。** `interop/websocket` 增加 `ws-serve` 纯服务端场景：Oros 只监听并接受，握手与帧全部由独立 Python 客户端写入（`consumer/interop/websocket_server_interop.py`），不再出现 Oros 客户端与 Oros 服务端互测。对端断言 RFC 示例 accept 摘要、选中 `chat`、无扩展响应字段、服务端帧不掩码、文本与二进制回显字节一致、Close 1000 应答后 TCP EOF；`version 8` 得到带 `Upgrade: websocket` 与 `Connection: upgrade` 的 `426`；`Sec-WebSocket-Protocol: "chat"` 得到 `400`。
 
 **W6 行 193／197（新增夹具）。** 独立文件 `core/src/http/websocket_wire_conformance_test.cj` 绑定上游同一摘要 `d496a242…`（Apache-2.0，见 `THIRD_PARTY_NOTICES.md`）：行 193 保留「不完整文本分片 + 非法 UTF-8 续帧」在消息边界以 `InvalidPayload`／关闭码 1007 结束，首个分片仍交付、失败帧不交付，且 0 字节与 1 字节读取调度下结论一致；行 197 逐字保留上游 seed 8005、27 个锚点、876 个变异（替换／位翻转／删字节／前缀）、调度 1／2／7／64、帧与消息上限 128、单次读预算与每锚点期望结局，并要求同一 wire 在四种切分下帧轨迹、错误码、关闭码、输出字节与终止动作完全一致、失败关闭只发生一次。语料未扩增；固定装置同时恢复上游边界：输入 ≤192 字节、读尺寸必须为正、读调用 ≤ `wire.size + 8`、输出 ≤256 字节，读／写两侧共享同一终端（退役后读得 EOF、写被拒绝），任何越界先记账再抛错，末尾与 finally 各复核一次，因此即使生产把固定装置异常转成传输失败也不会被吞掉。
 
-**原生路径证据。** [`validate_native.sh`](../../linux/oros_linux_http_files/validate_native.sh) 经真实文件 worker 重验原 [SL](../../evidence/wirestack-d032-confined-download-sl/run.txt) 的中间和末端链接拒绝、嵌套二进制精确字节、原 `ENOENT`／`ENOTDIR`、内核不可用与无回退，还验证根路径替换不会改变下载／暂存身份，且根关闭后已独立的上传仍能发布。
+**原生路径证据。** [`validate_native.sh`](../../linux/oros_linux_http_files/validate_native.sh) 经真实文件 worker 重验原 [SL](../../evidence/wirestack/wirestack-d032-confined-download-sl/run.txt) 的中间和末端链接拒绝、嵌套二进制精确字节、原 `ENOENT`／`ENOTDIR`、内核不可用与无回退，还验证根路径替换不会改变下载／暂存身份，且根关闭后已独立的上传仍能发布。
 
-**上传所有权。** [`validate_upload_lifecycle.sh`](../../linux/oros_linux_http_files/validate_upload_lifecycle.sh)仅在复制的资格包链接并发探针，保留 [SN](../../evidence/wirestack-d011-upload-owner-sn/run.txt) 对 `Busy(0)`、真实不覆盖发布、等待实际清理和成功后不再触碰句柄的断言。选配 ABI 已升至 2；SN 的原封存只证明 ABI 1 对应源码。
+**上传所有权。** [`validate_upload_lifecycle.sh`](../../linux/oros_linux_http_files/validate_upload_lifecycle.sh)仅在复制的资格包链接并发探针，保留 [SN](../../evidence/wirestack/wirestack-d011-upload-owner-sn/run.txt) 对 `Busy(0)`、真实不覆盖发布、等待实际清理和成功后不再触碰句柄的断言。选配 ABI 已升至 2；SN 的原封存只证明 ABI 1 对应源码。
 
 **选配下载路径限制。** 构建需支持 `openat2` 的 Linux UAPI 头，运行需 Linux 5.6 或兼容回移植。中间或末端的符号链接均拒绝为 HTTP `400`，真正缺失或非目录前缀为 `404`。路径须满足 Linux 单次查找长度限制；中间目录只要求搜索权限。内核不支持或不能确认从根开始的查找时不回退；原 errno 留在 C ABI，HTTP 层按存储错误处理。
 
 ### 2.6 请求正文
 
-上游 `src/http/body_test.cj` 的 43–44 由[九项定向回归](../../evidence/wirestack-d011-http-body-rm/run.txt)落实：空正文通过非空目标验证 EOF；UTF-8 的「仓颉」计为 6 字节；一次性正文拒绝第二次认领且不再调用工厂。307／308 另验证线上精确重送和阻止一次性重投。42 仍为候选：调用方先复制可变数组，两个读取器独立推进，但 `bytes(ByteView)` 仍借用原视图，不替调用方建立快照。
+上游 `src/http/body_test.cj` 的 43–44 由[九项定向回归](../../evidence/wirestack/wirestack-d011-http-body-rm/run.txt)落实：空正文通过非空目标验证 EOF；UTF-8 的「仓颉」计为 6 字节；一次性正文拒绝第二次认领且不再调用工厂。307／308 另验证线上精确重送和阻止一次性重投。42 仍为候选：调用方先复制可变数组，两个读取器独立推进，但 `bytes(ByteView)` 仍借用原视图，不替调用方建立快照。
 
-**RQ：正文取得快照。** [D-030](../../DECISIONS.md#d-030请求正文可显式取得字节快照)新增 `Http1MessageBody.snapshot`；[18 项定向与外部纯库消费](../../evidence/wirestack-d030-http-snapshot-rq/run.txt)验证同一可变范围中快照保持原字节、借用读取新字节，两次打开相互独立。42–44 用该源码重验。`MultipartPart` 的字节数组构造现在兑现已有副本承诺；原基线在两处线缆输出泄漏调用方修改。
+**RQ：正文取得快照。** [D-030](../../DECISIONS.md#d-030请求正文可显式取得字节快照)新增 `Http1MessageBody.snapshot`；[18 项定向与外部纯库消费](../../evidence/wirestack/wirestack-d030-http-snapshot-rq/run.txt)验证同一可变范围中快照保持原字节、借用读取新字节，两次打开相互独立。42–44 用该源码重验。`MultipartPart` 的字节数组构造现在兑现已有副本承诺；原基线在两处线缆输出泄漏调用方修改。
 
 45–48 未签收。借用的 `DirectReader` 不承诺在工厂打开时报告长度或让 HTTP 关闭；固定长发送只读声明范围，短输入按实际进度报告。纯字节读取器没有关闭能力。文件重放须用独立拥有的文件句柄，在实际打开后比较初始长度，并退役不匹配的句柄；下载处理器的已运行用例不能替代这些请求正文义务。
 
 ## 3. 独立可复跑证据入口
 
-以下命令均可单独复跑，无需整套 `validate.sh`：
+以下命令均可单独复跑，无需整套 `scripts/validate.sh`：
 
 ```bash
 # 1) PSL 生成表与快照、元数据一致（离线，无需网络）
@@ -158,10 +158,10 @@ bash linux/oros_linux_http_files/build_native.sh "$TMPDIR/http-files"
 
 ## 4. 真实未解决项
 
-1. **HTTP/1.1 WebSocket 客户端。** `connectWebSocket(route, url, crypto, …)` 在解析／拨号前拒绝没有 secure assembly 的 `wss`。[明文对端](../../evidence/wirestack-d011-close-peers/websocket.txt)与 [TLS 1.2／1.3 对端](../../evidence/wirestack-d011-close-peers/https.txt)分别验证升级及关闭。WSS 可显式选择 `oros_awslc.websocket.AwsLcWebSocketCrypto`，与 `HttpsAssembly` 使用同一 AWS-LC 归档。WebSocket Close 后若缺失 TLS `close_notify`、已取消或已到期，关闭保留底层失败。[并发关闭回归](../../evidence/wirestack-d011-daily-ar/close-regression.txt)验证收到有效对端 Close 后，由一个调用者收尾；其他握手关闭调用等待同一结果，自己的取消不接管清理。这两条回归使用受控 Direct 双工；不替代真实网络上的并发关闭资格，不覆盖 H2 extended CONNECT 或立即 abort 抢占。
+1. **HTTP/1.1 WebSocket 客户端。** `connectWebSocket(route, url, crypto, …)` 在解析／拨号前拒绝没有 secure assembly 的 `wss`。[明文对端](../../evidence/wirestack/wirestack-d011-close-peers/websocket.txt)与 [TLS 1.2／1.3 对端](../../evidence/wirestack/wirestack-d011-close-peers/https.txt)分别验证升级及关闭。WSS 可显式选择 `oros_awslc.websocket.AwsLcWebSocketCrypto`，与 `HttpsAssembly` 使用同一 AWS-LC 归档。WebSocket Close 后若缺失 TLS `close_notify`、已取消或已到期，关闭保留底层失败。[并发关闭回归](../../evidence/wirestack/wirestack-d011-daily-ar/close-regression.txt)验证收到有效对端 Close 后，由一个调用者收尾；其他握手关闭调用等待同一结果，自己的取消不接管清理。这两条回归使用受控 Direct 双工；不替代真实网络上的并发关闭资格，不覆盖 H2 extended CONNECT 或立即 abort 抢占。
 2. **通用 101 升级与 CONNECT 隧道已实现，但只用于握手/隧道移交。** `completeUpgrade`/`completeConnect` 不等于一个自动协议选择器：调用方必须自己判定协议并驱动后续字节。`CONNECT` 的 2xx 之外分支仍走 `sendResponse`（连接留在 HTTP），这条路径没有自动重试或代理语义。
 3. **`websocket_lifecycle_test.cj` 未迁。** 其断言依赖 `OperationContext` 的读空闲阶段预算、`NetworkEvent` 计数与 HTTP/2 兄弟流，`oros.http` 目前没有这些概念。当前会话只接受 `IOOptions` 的绝对截止与取消。
-4. **文件服务仍在调用线程直调系统调用，未按 Direct/FFI 契约转换。** `openat2`/`openat`/`read`/`write`/`fsync`/`renameat2` 都可能越过 `IOOptions` 预算。下载按 [D-033](../../DECISIONS.md#d-033描述符相对获取使用既有文件-provider-的普通仲裁)迁到原 Linux 文件 worker 上：独立普通命令、先预留关闭记录、在提交前允许停止胜出、直接读的打开长度围栏；`LinuxEngine.openExisting(path)` 重开字符串路径，不能作为根隔离适配器。上传创建、持久化和不覆盖发布另循同一 worker 做定向验证。选配文件 shim 的取证不签收 worker 工作包；核心 HTTP 不强制选配。见[动态依赖对照](../../evidence/wirestack-d011-wss-peers/optional-libs.tsv)。
+4. **文件服务仍在调用线程直调系统调用，未按 Direct/FFI 契约转换。** `openat2`/`openat`/`read`/`write`/`fsync`/`renameat2` 都可能越过 `IOOptions` 预算。下载按 [D-033](../../DECISIONS.md#d-033描述符相对获取使用既有文件-provider-的普通仲裁)迁到原 Linux 文件 worker 上：独立普通命令、先预留关闭记录、在提交前允许停止胜出、直接读的打开长度围栏；`LinuxEngine.openExisting(path)` 重开字符串路径，不能作为根隔离适配器。上传创建、持久化和不覆盖发布另循同一 worker 做定向验证。选配文件 shim 的取证不签收 worker 工作包；核心 HTTP 不强制选配。见[动态依赖对照](../../evidence/wirestack/wirestack-d011-wss-peers/optional-libs.tsv)。
 5. **`libcrypto` 为系统 OpenSSL。** 该制品记录的是本机 `pkg-config --cflags libcrypto` 与 `-lcrypto`；OpenSSL 版本、静态链接可行性、分发性与安全审查都未在本切片取证。
 6. **PSL 版本随快照固定。** 更新流程是替换 `public_suffix_list.dat` 后运行 `generate.py --update`，本轮只验证了当前快照的 `--check`；没有测试更新流程本身。
 7. **multipart 的内存曲线未测量。** §2.3 说明的证据边界仍然有效。

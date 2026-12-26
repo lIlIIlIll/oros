@@ -20,7 +20,7 @@ grep -Fxq 'Cangjie Compiler: 1.3.0-alpha.20261126001016 (cjnative)' "$work/suppl
 grep -Fxq 'Target: x86_64-unknown-linux-gnu' "$work/supplement/sdk.log"
 [[ $(uname -sm) == 'Linux x86_64' ]]
 cp -a -- "$q/daily/qualification/"{core,linux,consumer} "$work/src/"
-cp -- "$q/packaging-a/source/consumer/process_tool_interop.py" "$work/src/consumer/"
+cp -- "$q/packaging-a/source/consumer/interop/process_tool_interop.py" "$work/src/consumer/"
 cp -- "$q/packaging-a/source/consumer/native/process_tool_child.c" "$work/src/consumer/native/"
 (cd "$work/src" && patch --batch --forward --fuzz=0 -p1 < "$fixture_patch") > "$work/supplement/patch.log"
 app=process-tool-target/release/bin/main
@@ -35,14 +35,14 @@ done
 cmp -- "$q/packaging-a/$app" "$q/packaging-b/$app"
 tar -xOf "$archive" bin/oros-process-tool | cmp -- - "$q/packaging-a/$app"
 printf 'production ELF identical to archived bin/oros-process-tool and both candidate packaging ELFs\n' > "$work/supplement/archive-identity.log"
-(cd "$work/src" && sha256sum linux/src/{stream,process_qualification}.cj consumer/native/{stream_probe,process_wait_probe,process_child,process_tool_preexit}.c consumer/src/{process_matrix,process_supplement}.cj consumer/process_tool_preexit.py) > "$work/supplement/supplement-sources.sha256"
+(cd "$work/src" && sha256sum linux/src/{stream,process_qualification}.cj consumer/native/{stream_probe,process_wait_probe,process_child,process_tool_preexit}.c consumer/src/{process_matrix,process_supplement}.cj consumer/interop/process_tool_preexit.py) > "$work/supplement/supplement-sources.sha256"
 cc_flags=(-std=c17 -O2 -Wall -Wextra -Werror)
 for probe in stream_probe process_wait_probe; do
     cc "${cc_flags[@]}" -pthread -DOL_TEST_PROBES -I"$q/daily/source/linux/native" "$work/src/consumer/native/$probe.c" "$q/daily/native/liboros_linux_native.a" -o "$work/$probe"
 done
 timeout -k 1s 8s "$work/stream_probe" --prefetch-only > "$work/supplement/stream-real-no-prefetch.log" 2>&1
 timeout -k 1s 8s "$work/process_wait_probe" "$q/daily/process-child" > "$work/supplement/process-unowned-reap.log" 2>&1
-run_in "$work" timeout -k 1s 14s python3 -B "$work/src/consumer/process_tool_preexit.py" "$q/packaging-a/$app" "$work/app-preexit" > "$work/supplement/process-tool-preexit.log" 2>&1
+run_in "$work" timeout -k 1s 14s python3 -B "$work/src/consumer/interop/process_tool_preexit.py" "$q/packaging-a/$app" "$work/app-preexit" > "$work/supplement/process-tool-preexit.log" 2>&1
 cc "${cc_flags[@]}" "$work/src/consumer/native/process_child.c" -o "$work/process-child"
 run_in "$work/src/consumer" cjpm build --target-dir "$work/target" > "$work/supplement/managed-build.log" 2>&1
 for slot in postattach abandon; do

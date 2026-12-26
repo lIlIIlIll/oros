@@ -29,7 +29,7 @@
 | `src/net/dns_resolver.cj` (`7f905434…8e1eb1`) | `core/src/net/dns_policy.cj` | `resolv.conf` 有界读取与 fail-closed、最后一条 `search`／`domain` 生效、`ndots` 夹取、hosts 快照与族过滤、数字 zone 归一 | `DnsNamePolicy` 与 `DnsHostsFile` 分离；组合借用 `DnsClient`，不接管客户端或复制其配置、缓存和传输逻辑。 |
 | `src/net/dns_resolver_test.cj` (`cca178e4…accdb9`) | `core/src/net/dns_policy_test.cj` | 配置解析、hosts 快照/别名/刷新、zone、边界与 fail-closed 用例 | 不再启动 UDP 服务器；nameserver 保留与分类断言随客户端切片 |
 | `src/net/dns_client.cj` (`75f2a3db…88f3e36`) | `core/src/net/dns_client.cj` | 有界准入与队列、UDP 16 包/来源/ID/问题校验、TC→TCP 双字节帧、A/AAAA 与 CNAME 规则、RFC 2308 负缓存与 TTL 夹取、总预算不重启 | 事务 ID 显式注入；系统解析回退由调用方注入；缓存键纳入 search 策略代际，返回实际尝试过的 nameserver |
-| `src/net/dns_client_test.cj` | `core/src/net/dns_client_test.cj`、`consumer/dns_interop.py` | 包括独立 UDP/TCP、重复截断、过短 TCP 长度、关联错误回复与缓存失效 | 原断言按[逐方法账本](wirestack-assertions.tsv)继续核对 |
+| `src/net/dns_client_test.cj` | `core/src/net/dns_client_test.cj`、`consumer/interop/dns_interop.py` | 包括独立 UDP/TCP、重复截断、过短 TCP 长度、关联错误回复与缓存失效 | 原断言按[逐方法账本](wirestack-assertions.tsv)继续核对 |
 
 ## 旧断言映射
 
@@ -78,13 +78,13 @@ for filter in AttemptPlanTest DnsNamePolicyTest DnsHostsSnapshotTest HostsFileRe
 done
 ```
 
-以上是早期候选／策略切片的局部门槛，不证明 DNS 数据面。当前 `src/net` 的 68 个用例及 8 个真 UDP／TCP 场景已分别复跑；[测试名](../../evidence/wirestack-d011-dns-peers/unit-cases.txt)、[对端记录](../../evidence/wirestack-d011-dns-peers/dns.txt)、[编译输入](../../evidence/wirestack-d011-dns-peers/inputs.sha256)。
+以上是早期候选／策略切片的局部门槛，不证明 DNS 数据面。当前 `src/net` 的 68 个用例及 8 个真 UDP／TCP 场景已分别复跑；[测试名](../../evidence/wirestack/wirestack-d011-dns-peers/unit-cases.txt)、[对端记录](../../evidence/wirestack/wirestack-d011-dns-peers/dns.txt)、[编译输入](../../evidence/wirestack/wirestack-d011-dns-peers/inputs.sha256)。
 
 `DnsClientQueryTest` 恢复了 `validatedTruncationFallsBackToExactTcpFrame` 和 `tcpResponseCannotRemainTruncated`：作用域内通过 `ProviderEngine` 读写真实帧前缀，断言原请求字节、响应内容或协议错误、对端及释放。实际 Linux socket 另由 `examples/dns_loopback` 和独立 Python peer 核对。一个错误 TC 后仍能接收有效 UDP，且监听端无 TCP 连接；长度小于 DNS 头时仅发送长度，不发送正文，要求客户端立即拒绝。
 
 ## 未解决项
 
-1. **竞速装配显式选用。** `HttpCleartextAssembly`、`HttpsAssembly` 与 `Http2TlsConnector` 都接受 `race: Some(TcpRacePolicy(...))`；省略时保留顺序、重复候选和原错误。竞速需要调用方的 Oros 作用域，先去重并交错地址族，再按 `maximumAttempts` 截取；`attemptDelay: Duration.Zero` 允许立即启动。只有赢家进入后续 HTTP／TLS，证书身份与 authority 使用原 DNS 名。[四个独立对端回合](../../evidence/wirestack-d011-route-race-peers/race-routes.txt)证明明文 H1、TLS 1.3/H1、TLS 1.3/H2 和赢家证书拒绝；每次两条 native TCP，输家零字节 EOF，未发起新拨号。退役先于移交的保证另由协调器的 join 和受控退役测试验证，不从对端调度顺序推断。
-2. **DNS 验收范围。** 一个逻辑调用共用准入和绝对预算，按名称及类型保留正负缓存，NXDOMAIN 不清空无关名；中间 CNAME 失效由真实对端验证。取消已进入的 receive 会归还 socket；调用方能区分缓存、入线前停止及已尝试的服务器。未穷尽平台系统解析、所有搜索/超时/饱和交错，不以 8 个回环场景代表全部上游断言。复跑 `bash validate_wirestack_protocols.sh <新目录> <已构建TLS制品目录>`。
+1. **竞速装配显式选用。** `HttpCleartextAssembly`、`HttpsAssembly` 与 `Http2TlsConnector` 都接受 `race: Some(TcpRacePolicy(...))`；省略时保留顺序、重复候选和原错误。竞速需要调用方的 Oros 作用域，先去重并交错地址族，再按 `maximumAttempts` 截取；`attemptDelay: Duration.Zero` 允许立即启动。只有赢家进入后续 HTTP／TLS，证书身份与 authority 使用原 DNS 名。[四个独立对端回合](../../evidence/wirestack/wirestack-d011-route-race-peers/race-routes.txt)证明明文 H1、TLS 1.3/H1、TLS 1.3/H2 和赢家证书拒绝；每次两条 native TCP，输家零字节 EOF，未发起新拨号。退役先于移交的保证另由协调器的 join 和受控退役测试验证，不从对端调度顺序推断。
+2. **DNS 验收范围。** 一个逻辑调用共用准入和绝对预算，按名称及类型保留正负缓存，NXDOMAIN 不清空无关名；中间 CNAME 失效由真实对端验证。取消已进入的 receive 会归还 socket；调用方能区分缓存、入线前停止及已尝试的服务器。未穷尽平台系统解析、所有搜索/超时/饱和交错，不以 8 个回环场景代表全部上游断言。复跑 `bash scripts/validate_wirestack_protocols.sh <新目录> <已构建TLS制品目录>`。
 3. **系统解析策略未合并。** 平台 `getaddrinfo` 仍由 `oros_linux.net.resolver` 独立承担；它不读取 `DnsNamePolicy` 的 search／ndots，也不消费 hosts 快照。二者如何组合（谁先、预算如何收紧、停止如何传递）由 `NetworkBudget`／`resolveEndpoints` 切片决定，本页不预设。
-4. **TCP 创建已覆盖，运行期控制未覆盖。** `TcpSocketOptions` 在原连接请求的 socket 创建后、`connect` 前或已 accept 但移交前应用。`TcpListenOptions` 在 bind 前应用 `SO_REUSEADDR`、`SO_REUSEPORT`、`IPV6_V6ONLY` 和缓冲区。IPv4 显式设置 IPv6-only 返回原生 `EOPNOTSUPP`，不会创建监听 socket；无选项的旧入口延续原设置。[FG 的真实内核与移交证据](../../evidence/wirestack-d011-tcp-creation-fg/run.txt)覆盖相同端口的两个监听者、内核实值、监听关闭在已认领前后的两种胜序。TCP 建立后查询／更新、IPv6-only 的正向双栈回归、UDP 与 Unix 端点仍不签收。
+4. **TCP 创建已覆盖，运行期控制未覆盖。** `TcpSocketOptions` 在原连接请求的 socket 创建后、`connect` 前或已 accept 但移交前应用。`TcpListenOptions` 在 bind 前应用 `SO_REUSEADDR`、`SO_REUSEPORT`、`IPV6_V6ONLY` 和缓冲区。IPv4 显式设置 IPv6-only 返回原生 `EOPNOTSUPP`，不会创建监听 socket；无选项的旧入口延续原设置。[FG 的真实内核与移交证据](../../evidence/wirestack/wirestack-d011-tcp-creation-fg/run.txt)覆盖相同端口的两个监听者、内核实值、监听关闭在已认领前后的两种胜序。TCP 建立后查询／更新、IPv6-only 的正向双栈回归、UDP 与 Unix 端点仍不签收。

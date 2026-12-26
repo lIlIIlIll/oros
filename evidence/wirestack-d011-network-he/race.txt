@@ -1,3 +1,0 @@
-PASS TCP race: two successful native connects, one binary exchange, one losing peer EOF
-PASS listener admission: bounded backlog and stopped bind; real occupied address, cancelled post-bind and successful rebind; cancelled and expired accept, six TCP echoes and EOF
-PASS IPv6-first: one binary exchange and explicit candidate-2 skip; live IPv4 listener saw no connect

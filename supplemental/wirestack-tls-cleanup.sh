@@ -20,7 +20,7 @@ export CJPM_HOME="$out/home"
 cp -a --parents core/{cjpm.toml,src} linux/{cjpm.toml,src,native,build_native.sh} LICENSE tls/{cjpm.toml,src} \
     examples/https_loopback/{cjpm.toml,src} \
     consumer/qualification/{tls_lifecycle_cleanup,tls_http_exchange,tls_material,adaptive_wire}_test.cj \
-    consumer/{tls_provider_material,tls_native_interop,adaptive_wire_interop}.py \
+    consumer/interop/{tls_provider_material,tls_native_interop,adaptive_wire_interop}.py \
     supplemental/wirestack-tls-cleanup.sh "$out/src/"
 cd "$out/src"
 find . -type f -printf '%P\n' | LC_ALL=C sort | xargs -d '\n' sha256sum > "$out/inputs.sha256"
@@ -32,7 +32,7 @@ export OROS_NATIVE_DIR="$out/native" OROS_TLS_NATIVE_DIR="$tls/lib"
     --no-progress --no-color) > "$out/build.log" 2>&1
 export OROS_TLS_TEST_MATERIAL="$out/material"
 trap 'rm -rf -- "$out/material"' EXIT
-timeout -k 2s 45s python3 consumer/tls_provider_material.py "$out/material"
+timeout -k 2s 45s python3 consumer/interop/tls_provider_material.py "$out/material"
 cp "$out/material/leaf.pk8" "$out/material/trailing.pk8"
 printf '\0' >> "$out/material/trailing.pk8"
 truncate -s 262145 "$out/material/oversize"
@@ -52,5 +52,5 @@ for test in activeAwsLcEnginesCompleteHandshakeAndCloseAfterProviderClose \
     timeout -k 3s 30s "$exe" --filter="$test" --timeout-each=20s --no-progress --no-color > "$out/$test.log" 2>&1
     grep -F "[ PASSED ] CASE: $test (" "$out/$test.log"
 done
-timeout -k 5s 90s python3 consumer/adaptive_wire_interop.py "$exe" > "$out/adaptive.log" 2>&1
+timeout -k 5s 90s python3 consumer/interop/adaptive_wire_interop.py "$exe" > "$out/adaptive.log" 2>&1
 grep -Fx 'PASS fallbackReusesTheAdoptedHttp1Wire handshakes=1 h2-streams=0' "$out/adaptive.log"

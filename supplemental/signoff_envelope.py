@@ -310,8 +310,8 @@ def assemble(args, stage):
                 'packaging-b/artifacts.sha256', *(f'{g}/{r}' for g, r in s.RECEIPTS.items()))}, 'release-anchor.json': h}
     receipt = {'archive': {'name': name, 'sha256': archive_sha, 'bytes': archive.stat().st_size, 'regular_members': len(payloads)},
         'baseline': BASE, 'target': s.TARGET, 'passed': s.production_counts(d), 'witness_digests': capture,
-        'tools': {**HARNESS, 'release_export.py': args.exporter_sha256,
-                  'release_runner.py': s.sha(s.regular(checkout, 'release_runner.py'))},
+        'tools': {**HARNESS, 'scripts/release_export.py': args.exporter_sha256,
+                  'scripts/release_runner.py': s.sha(s.regular(checkout, 'scripts/release_runner.py'))},
         'benchmark_raw_sha256': digest(bench), 'median_ns_per_operation': metrics, 'benchmark_projection': paired,
         'relocated_consumers': consumers, 'relocation_evidence_index_sha256': relocation_index,
         'relocated_executable_sha256': relocated_executables}

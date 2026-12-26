@@ -13,7 +13,7 @@ grep -Fx 'Cangjie Compiler: 1.3.0-alpha.20261126001016 (cjnative)' "$out/sdk.txt
 grep -Fx 'Target: x86_64-unknown-linux-gnu' "$out/sdk.txt"
 mkdir "$out/src"
 cp -a --parents core/{cjpm.toml,src} linux/{cjpm.toml,src,native,build_native.sh} LICENSE \
-    examples/dns_loopback/{cjpm.toml,src/main.cj,src/observation.cj} consumer/{dns,datagram_evidence}_interop.py \
+    examples/dns_loopback/{cjpm.toml,src/main.cj,src/observation.cj} consumer/interop/{dns,datagram_evidence}_interop.py \
     consumer/qualification/datagram_evidence_test.cj consumer/native/udp_control_result.c \
     supplemental/wirestack-datagram-evidence.sh "$out/src/"
 cd "$out/src"
@@ -27,7 +27,7 @@ cp consumer/qualification/datagram_evidence_test.cj examples/dns_loopback/src/
 (cd examples/dns_loopback && timeout -k 5s 240s cjpm test -j3 --target-dir "$out/target" --no-run \
     --no-progress --no-color) > "$out/build.log" 2>&1
 exe="$out/target/release/unittest_bin/oros_dns_loopback"
-timeout -k 3s 45s python3 consumer/datagram_evidence_interop.py "$exe" > "$out/peer.log" 2>&1
+timeout -k 3s 45s python3 consumer/interop/datagram_evidence_interop.py "$exe" > "$out/peer.log" 2>&1
 for name in failedDnsExchangeReportsOnlyItsOwnTransportPort udpControlFailureRetainsBindingPrefixAndOriginalCause; do
     [[ $(grep -Fc "[ PASSED ] CASE: $name (" "$out/peer.log") == 1 ]]
 done

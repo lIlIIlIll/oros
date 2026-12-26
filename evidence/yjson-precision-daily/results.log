@@ -1,5 +1,0 @@
-Summary: TOTAL: 1176
-    PASSED: 1176, SKIPPED: 0, ERROR: 0
-Exception: Provider could not confirm the child's original wait status (native status 10)
-Exception: I/O status -1, transferred 0, native status 0
-validate.sh exit=1; no Daily receipt issued.

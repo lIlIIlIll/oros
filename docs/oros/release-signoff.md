@@ -4,7 +4,7 @@
 
 **裁决对象：Linux x86_64 / Cangjie Daily `1.3.0-alpha.20261126001016`。** 基线为 `9e62e2ab5e67e83ae3db9335ee2a92402130d763`；以下资格属于冻结的整改源码与新归档，不属于原 HEAD。旧候选 `2b14dc1d…` 的 188 项核心测试、184 个场景与 95 行矩阵未用作新候选的通过依据。
 
-**本轮结果：1,079 项适用义务通过，原定 20 项不适用，0 项未关闭。** [V2 完整 1,099 行裁决](../../evidence/oros-evidence-1d0cd5a8-v2/current.tsv)逐行保留来源、实现、断言、证据、范围、原表与新收据摘要；[排除清单](../../evidence/oros-evidence-1d0cd5a8-v2/nonpass.tsv)没有新增排除项。首轮表、原归档及其第一版签收凭据保留原样。
+**本轮结果：1,079 项适用义务通过，原定 20 项不适用，0 项未关闭。** [V2 完整 1,099 行裁决](../../evidence/daily/oros-evidence-1d0cd5a8-v2/current.tsv)逐行保留来源、实现、断言、证据、范围、原表与新收据摘要；[排除清单](../../evidence/daily/oros-evidence-1d0cd5a8-v2/nonpass.tsv)没有新增排除项。首轮表、原归档及其第一版签收凭据保留原样。
 
 ## 逐项索引
 
@@ -30,7 +30,7 @@
 | 数据、配置与应用 | 208 | 9 |
 | URL、HTTP、网络及解析器 | 317 | 2 |
 
-P1-11 不是一个运行标记：从 358 行前置表中核验全部 351 项适用义务、同源文件 M1–M36 及三个独立门收据，生成[派生记录](../../evidence/oros-linux-x86_64-daily-1d0cd5a8/signoff/derived/p1-exit.log)，再回放全表。文件 M1–M36 不授予 TCP 或 OS pipe。
+P1-11 不是一个运行标记：从 358 行前置表中核验全部 351 项适用义务、同源文件 M1–M36 及三个独立门收据，生成[派生记录](../../evidence/daily/oros-linux-x86_64-daily-1d0cd5a8/signoff/derived/p1-exit.log)，再回放全表。文件 M1–M36 不授予 TCP 或 OS pipe。
 
 **独立复审。** 未参与相应整改的复审者分别检查了终结时钟、文件和流的退役、内存与分配、进程与网络、配置应用和发布边界。最终审查席在冻结输入上[独立运行交付包 `replay.sh`，退出 0](audit/independent-signoff.txt)，重算出同一份裁决；还核对了补证的 62 份实际文件、173 个引用和四个真实 loader 路径。两次打包不仅清单相等，95 项实物也逐项相同。最终独立复审不以原候选曾通过为依据。
 
@@ -71,11 +71,11 @@ V2 附卷绑定这四份原始见证，并以[签发前留存的摘要](audit/or
 |---|---|
 | 归档 | `1d0cd5a854b603744cdb5e7a37c8701893394595b79fdba1d7e00e1e58c6599b` |
 | 三门锚 | `ce72b4adbd7805af264e259dd7f35b42cf1fe17b280587ab093fa2fd104d1528` |
-| [公开收据](../../evidence/oros-linux-x86_64-daily-1d0cd5a8/receipt.json) | `464ee9c2cbfc994ffc8a5cf88880025018d2d60cb23dd1b37e14a5718c2cb263` |
-| 第一版 62 项补证索引／[逐项裁决凭据](../../evidence/oros-linux-x86_64-daily-1d0cd5a8/signoff/attestation.json) | `4629d715f0896f68e890b27422d1d53c218a4ce3dd03201bfad41e13a49f4658`／`952eac0114cba01ae312632dcaeabda48eaf896a452ed68783fb46befeb60a08` |
-| V2 [66 项原始补证索引](../../evidence/oros-evidence-1d0cd5a8-v2/evidence-index.json) | `4236f01989795fb584a6cc4aa8c084e3ff4380099414f58267dbe3f1f94675cd` |
-| V2 [逐项裁决凭据](../../evidence/oros-evidence-1d0cd5a8-v2/attestation.json) | `9e25cddc4b4d4a59cfa6a2f3505c607c665fa48534bb0f762ea9d400586c59d5` |
+| [公开收据](../../evidence/daily/oros-linux-x86_64-daily-1d0cd5a8/receipt.json) | `464ee9c2cbfc994ffc8a5cf88880025018d2d60cb23dd1b37e14a5718c2cb263` |
+| 第一版 62 项补证索引／[逐项裁决凭据](../../evidence/daily/oros-linux-x86_64-daily-1d0cd5a8/signoff/attestation.json) | `4629d715f0896f68e890b27422d1d53c218a4ce3dd03201bfad41e13a49f4658`／`952eac0114cba01ae312632dcaeabda48eaf896a452ed68783fb46befeb60a08` |
+| V2 [66 项原始补证索引](../../evidence/daily/oros-evidence-1d0cd5a8-v2/evidence-index.json) | `4236f01989795fb584a6cc4aa8c084e3ff4380099414f58267dbe3f1f94675cd` |
+| V2 [逐项裁决凭据](../../evidence/daily/oros-evidence-1d0cd5a8-v2/attestation.json) | `9e25cddc4b4d4a59cfa6a2f3505c607c665fa48534bb0f762ea9d400586c59d5` |
 
-性能保留[完整 168 批及两侧各四个独立进程](../../evidence/oros-linux-x86_64-daily-1d0cd5a8/benchmarks/summary.tsv)。本轮混合程序的进程中位数：UTF-8 读标量 `587→618 ns/op`，128 段路径规整 `98.0→155.9 µs/op`，4 KiB 定位读 `287.9→329.5 µs/op`（基线→候选）。只链接两版实际路径库，以同一负载单独重放，另得 `127.5→126.6 µs/op`，[保留全部 56 批](../../evidence/oros-linux-x86_64-daily-1d0cd5a8/benchmarks/path-only/measured.tsv)。路径单项未复现混合程序的差值；不丢弃原测量，不声称加速、无退化或跨机器性能保证。
+性能保留[完整 168 批及两侧各四个独立进程](../../evidence/daily/oros-linux-x86_64-daily-1d0cd5a8/benchmarks/summary.tsv)。本轮混合程序的进程中位数：UTF-8 读标量 `587→618 ns/op`，128 段路径规整 `98.0→155.9 µs/op`，4 KiB 定位读 `287.9→329.5 µs/op`（基线→候选）。只链接两版实际路径库，以同一负载单独重放，另得 `127.5→126.6 µs/op`，[保留全部 56 批](../../evidence/daily/oros-linux-x86_64-daily-1d0cd5a8/benchmarks/path-only/measured.tsv)。路径单项未复现混合程序的差值；不丢弃原测量，不声称加速、无退化或跨机器性能保证。
 
 复核步骤见[签收重放](audit/signoff-replay.md)，安装与 API 见[使用指南](api.md)。原始机器日志私下保留，不随制品发放。此决定只覆盖上述平台、SDK、模块版本和选配范围；不包括对外上传、建 Git 标签、跨版 ABI、其他平台、TLS 或 P4。

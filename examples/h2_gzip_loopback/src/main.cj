@@ -6,7 +6,7 @@
  * keeps exactly one TCP connection so that sibling independence is a real
  * HTTP/2 multiplexing fact rather than a second-socket coincidence.
  *
- * Peer contract implemented by `consumer/h2_gzip_interop.py` (hyper-h2):
+ * Peer contract implemented by `consumer/interop/h2_gzip_interop.py` (hyper-h2):
  *   /gzip-trailers  `content-encoding: gzip`, member bytes for "Oros-wire",
  *                   then trailing HEADERS carrying `x-final: done` after the
  *                   gzip DATA (a genuine post-body trailer block).

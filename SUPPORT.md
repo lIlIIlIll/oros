@@ -1,6 +1,6 @@
 # Oros 支持范围与制品资格
 
-本页各 E 组只记录对应冻结输入**已实测**的组合。限定平台交付的范围与入口见[首版交付](docs/oros/first-delivery.md)。清单里的 `cjc-version` 不是最低 SDK 承诺；未列出的 SDK、平台、架构或构建模式都没有证据，不能据推断为支持。证据组编号见 [PROGRESS.md](PROGRESS.md)，验收口径见 [ACCEPTANCE.md](ACCEPTANCE.md)。
+本页各 E 组只记录对应冻结输入**已实测**的组合。限定平台交付的范围与入口见[首版交付](docs/oros/first-delivery.md)。清单里的 `cjc-version` 不是最低 SDK 承诺；未列出的 SDK、平台、架构或构建模式都没有证据，不能据推断为支持。证据组编号见 [docs/PROGRESS.md](docs/PROGRESS.md)，验收口径见 [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md)。
 
 ## 1. 已验证的基线
 
@@ -10,7 +10,7 @@
 | 目标三元组 | `x86_64-unknown-linux-gnu` | `platform.txt` / `sdk.txt` |
 | 主机 | Linux x86_64 | `platform.txt` |
 | 构建方式 | 兄弟路径依赖、显式静态 provider；纯库另验 `[profile.build.combined]` 动态制品的二进制消费 | `E-P0-015` |
-| 原生工具 | C17 编译器、`ar`、Bash、GNU `timeout`、Python 3 | `validate.sh`、`validate_packaging.sh` |
+| 原生工具 | C17 编译器、`ar`、Bash、GNU `timeout`、Python 3 | `scripts/validate.sh`、`scripts/validate_packaging.sh` |
 | Linux 静态进程后端 | 显式选择 `orosProcess=enabled`，使用 glibc 2.34 起提供的 `posix_spawn_file_actions_addclosefrom_np`；不外推 musl 或旧 glibc | `E-P2-087` |
 | 说明 | 安装的 SDK 根目录属于本机环境，不进制品 | — |
 | 制品可复现 | 同一冻结输入在两个不同目录独立打包，81 项制品逐字节一致；包括纯库的 26 个 `.cjo`、`liboros.so` 和两条应用的可执行文件 | `E-P0-015` |
@@ -19,7 +19,7 @@
 
 ## 2. 纯库组合
 
-导入纯库不加载原生 provider，也不启动后台任务；使用闹钟或异步管道等能力可以启动托管任务。`validate_packaging.sh` 的纯库消费方最终链接不含 provider 符号；显式选择 `oros_linux` 的 File／Stream 消费独立验证。`E-P0-012` 在常规打包之上覆盖 `combined-bytes` 和 `combined-pure-io`，共 18 个目标。
+导入纯库不加载原生 provider，也不启动后台任务；使用闹钟或异步管道等能力可以启动托管任务。`scripts/validate_packaging.sh` 的纯库消费方最终链接不含 provider 符号；显式选择 `oros_linux` 的 File／Stream 消费独立验证。`E-P0-012` 在常规打包之上覆盖 `combined-bytes` 和 `combined-pure-io`，共 18 个目标。
 
 | 包 | 验证内容 | 证据 |
 | --- | --- | --- |
@@ -51,23 +51,23 @@
 
 **M20：** `E-P2-037` 以 `@When[test]` 栅栏固定已派发／未发布与已接纳／未派发两个窗口；矩阵在文件资源范围内 `pass`，不增加生产公共钩子。
 
-首版签收的 `oros.json` 采用整数剖面，拒绝小数、指数和超 `Int64` 整数。[D-018](DECISIONS.md#d-018json-保留合法十进制数字的原字面) 的扩展数字契约、宏、算法及原生后端在 [Y08](PROGRESS.md#yjson-独立恢复点) 另行签收。
+首版签收的 `oros.json` 采用整数剖面，拒绝小数、指数和超 `Int64` 整数。[D-018](DECISIONS.md#d-018json-保留合法十进制数字的原字面) 的扩展数字契约、宏、算法及原生后端在 [Y08](docs/PROGRESS.md#yjson-独立恢复点) 另行签收。
 
-**Y08 yjson 归档，已签收。** 限[归档 `3ab24bc8…`](evidence/yjson-cursor-regression/native-dom-export.tsv)及其冻结源码，Linux x86_64 GNU、Cangjie Daily `1.3.0-alpha.20261126001016`。原生 JSON 制品与 `oros_linux` I/O provider 单独选择；IDN 仅在选择 `oros_json_schema_formats` 时需要 `libidn2`。
+**Y08 yjson 归档，已签收。** 限[归档 `3ab24bc8…`](evidence/yjson/yjson-cursor-regression/native-dom-export.tsv)及其冻结源码，Linux x86_64 GNU、Cangjie Daily `1.3.0-alpha.20261126001016`。原生 JSON 制品与 `oros_linux` I/O provider 单独选择；IDN 仅在选择 `oros_json_schema_formats` 时需要 `libidn2`。
 
 | 组合 | 已验证 |
 | --- | --- |
-| Pure `oros.json`／`Value` | 文本、单字节 Reader、DOM view；短写、预算、异常身份、精确窄化；[数值与流证据](evidence/yjson-number-and-stream/events.tsv) |
-| `ExactNumber` 浮点转换 | [Float32 直接舍入](evidence/yjson-float-width/events.log)的中点、次正规数和溢出；Float64 的 4,594 个独立数值向量 |
+| Pure `oros.json`／`Value` | 文本、单字节 Reader、DOM view；短写、预算、异常身份、精确窄化；[数值与流证据](evidence/yjson/yjson-number-and-stream/events.tsv) |
+| `ExactNumber` 浮点转换 | [Float32 直接舍入](evidence/yjson/yjson-float-width/events.log)的中点、次正规数和溢出；Float64 的 4,594 个独立数值向量 |
 | 编译期宏 | 搬迁后的 `@JsonCodec`／`@Json` V1 与格式中立 `@DeriveValue` 分别实跑；运行时不需要宏动态库 |
-| `oros_json_algorithms`／IDN | [Pure](evidence/yjson-standards/pure.tsv) 2,741 项、[显式 IDN](evidence/yjson-standards/formats.tsv) 333 项标准向量；两种依赖闭包分别验证 |
-| Custom Native／yyjson／加速 | 单独搬迁消费与实际组合均实跑；[C 检查](evidence/yjson-native-audit/results.log) 区分标量、SIMD、双版本 co-link 与差分 |
+| `oros_json_algorithms`／IDN | [Pure](evidence/yjson/yjson-standards/pure.tsv) 2,741 项、[显式 IDN](evidence/yjson/yjson-standards/formats.tsv) 333 项标准向量；两种依赖闭包分别验证 |
+| Custom Native／yyjson／加速 | 单独搬迁消费与实际组合均实跑；[C 检查](evidence/yjson/yjson-native-audit/results.log) 区分标量、SIMD、双版本 co-link 与差分 |
 
-该签收不追溯修改首版，也不扩展 Wirestack 或其他平台。发布与复测证据见 [Y08 记录](PROGRESS.md#yjson-独立恢复点)。
+该签收不追溯修改首版，也不扩展 Wirestack 或其他平台。发布与复测证据见 [Y08 记录](docs/PROGRESS.md#yjson-独立恢复点)。
 
 ### D-051：归档索引与查询
 
-范围以[修订输入](evidence/p4-d051/accepted.sha256)、[依赖清单](evidence/p4-d051/inputs.sha256)和[逐项裁决](evidence/p4-d051/acceptance.tsv)为准。Linux x86_64 GNU、Daily `1.3.0-alpha.20261126001016`。原提交 `914d32ead0` 的 PCRE2 在关闭叠加输入超限时误报 `LimitExceeded`；RX5 只适用于修订后的独立模块，不能把旧二进制标为通过。
+范围以[修订输入](evidence/p4/p4-d051/accepted.sha256)、[依赖清单](evidence/p4/p4-d051/inputs.sha256)和[逐项裁决](evidence/p4/p4-d051/acceptance.tsv)为准。Linux x86_64 GNU、Daily `1.3.0-alpha.20261126001016`。原提交 `914d32ead0` 的 PCRE2 在关闭叠加输入超限时误报 `LimitExceeded`；RX5 只适用于修订后的独立模块，不能把旧二进制标为通过。
 
 | 组合 | 限定范围 |
 |---|---|
@@ -80,7 +80,7 @@
 
 ### D-050：资源复用与指标
 
-[专项输入](evidence/p4-d050/selected.sha256)及[依赖清单](evidence/p4-d050/inputs.sha256)限 Linux x86_64 GNU、Daily `1.3.0-alpha.20261126001016`、纯库源码静态和重定位 combined 消费。[接口与限制](docs/oros/api.md#资源复用和指标d-050)及[逐项裁决](evidence/p4-d050/acceptance.tsv)。
+[专项输入](evidence/p4/p4-d050/selected.sha256)及[依赖清单](evidence/p4/p4-d050/inputs.sha256)限 Linux x86_64 GNU、Daily `1.3.0-alpha.20261126001016`、纯库源码静态和重定位 combined 消费。[接口与限制](docs/oros/api.md#资源复用和指标d-050)及[逐项裁决](evidence/p4/p4-d050/acceptance.tsv)。
 
 - `oros.cache`：按条数限容的 LRU，写入 TTL 惰性过期，不接管值。
 - `oros.pool`：同步工厂和销毁，显式租约、有界 FIFO、可停止的借用与排空。取得槽位和出队一起生效；不抢占已接纳的工厂或租约。
@@ -90,14 +90,14 @@
 
 ### D-049：版本化打包
 
-[独立验收](evidence/p4-d049/acceptance.tsv)限 Linux x86_64 GNU、Daily `1.3.0-alpha.20261126001016` 和[冻结输入](evidence/p4-d049/selected.sha256)。[使用方式及格式限制](docs/oros/api.md#版本化打包与抽样d-049)。
+[独立验收](evidence/p4/p4-d049/acceptance.tsv)限 Linux x86_64 GNU、Daily `1.3.0-alpha.20261126001016` 和[冻结输入](evidence/p4/p4-d049/selected.sha256)。[使用方式及格式限制](docs/oros/api.md#版本化打包与抽样d-049)。
 
 | 组合 | 通过范围 |
 |---|---|
 | 纯库源码静态及重定位 combined | `glob`、`semver`、`uuid`、`random`、`hash`、`compress` 协议与限额、`archive` 普通文件 USTAR 和 ZIP32 Store。纯库不拉入系统 zlib。 |
 | 源码静态显式选配 | `oros_linux_zlib` 静态适配器动态链接系统 `libz.so.1`（实测 zlib 1.4），同步单成员 gzip、zlib、裸 DEFLATE 和 ZIP32 方法 8。`bundle` 的 UUID v4 另选 Linux 熵源。 |
 
-不含 native combined、其他格式、平台或正式性能结论；不追溯改变首版。详见[验收记录](PROGRESS.md)。
+不含 native combined、其他格式、平台或正式性能结论；不追溯改变首版。详见[验收记录](docs/PROGRESS.md)。
 
 ## 3. Linux 显式静态后端
 
@@ -113,7 +113,7 @@
 | NE06 单桥“暂不可写 → 对端断连” | 已验证：同一 engine 上两个独立 completion 在暂不可写期间同时排队并各结算一次，随后真实 `EPIPE`，binding 退役且 `Joined=1` | `E-P1-016` |
 | NE12 初始化中途停止与监听退役次序 | 已验证（`E-P1-017`） |
 | Linux TCP 与 OS pipe stream | P2-03 技术资格通过；Linux x86_64、指定 Daily、显式正常静态 archive | `E-P2-059`，[逐义务证据](docs/oros/provider-resource-kinds.md#7-义务实现断言证据) |
-| Linux 进程管线 | `P2-04` 通过，限本表 Daily 与正常静态选配；启动、退出、捕获、回收及制品资格分别核对 | `E-P2-087`，[逐项义务](TRACEABILITY.md#p2-04-进程管线义务) |
+| Linux 进程管线 | `P2-04` 通过，限本表 Daily 与正常静态选配；启动、退出、捕获、回收及制品资格分别核对 | `E-P2-087`，[逐项义务](docs/TRACEABILITY.md#p2-04-进程管线义务) |
 | Linux 工具链应用 `process_tool` | 有界文件／JSON 到两段真实进程；实际退出与回收分开；不选 `oros.term` | `E-P2-089` |
 | Linux 网络栈 | 正常静态数值 TCP、UDP 报文、显式系统解析、明文 HTTP/1.1；HTTP 核心可无网络或 TLS 独立消费 | `E-P3-030`；不含 HTTPS 或 native combined |
 | 配置与网络应用 `config_http` | 显式 TOML 来源、数值 IP 明文客户端、65536 字节解码上限；不使用系统解析或 TLS | `E-P3-031` |
@@ -137,14 +137,14 @@
 | 目标 | `evidence/sdk.txt` | `Target: x86_64-unknown-linux-gnu` |
 | 平台 | `evidence/platform.txt` | `Linux x86_64` |
 | 构建工具 | `evidence/cjpm.txt`、`evidence/cc.txt` | 本次为 CJPM `1.3.0-alpha.11`、GCC `16.2.1 20260810`；三门记录均经核对 |
-| 源码绑定 | `evidence/sources.sha256` | 清单摘要写入 `PROGRESS.md` 的证据行 |
+| 源码绑定 | `evidence/sources.sha256` | 清单摘要写入 `docs/PROGRESS.md` 的证据行 |
 | 制品绑定 | `evidence/artifacts.sha256` | 归档、各消费方二进制与 `cjpm.lock` 的摘要 |
-| 规范交付 | `evidence/oros-specification.tar`、`evidence/specification.sha256` | 十四篇提案按原相对目录交付，另附六篇补充页、许可与第三方声明；解包逐文件复核 |
-| 发布复核 | `release-anchor.json`、`daily-pass.sha256`、两份 `packaging-pass.sha256` | 由 `release_runner.py` 记录三个实际退出码为零的门；独立复核原始事件、重算矩阵与两份制品字节。签发方式见[发布账本](docs/oros/release-ledger.md#4-复现方式)，使用者须信任并保管外部锚点。 |
+| 规范交付 | `evidence/daily/oros-specification.tar`、`evidence/specification.sha256` | 十四篇提案按原相对目录交付，另附六篇补充页、许可与第三方声明；解包逐文件复核 |
+| 发布复核 | `release-anchor.json`、`daily-pass.sha256`、两份 `packaging-pass.sha256` | 由 `scripts/release_runner.py` 记录三个实际退出码为零的门；独立复核原始事件、重算矩阵与两份制品字节。签发方式见[发布账本](docs/oros/release-ledger.md#4-复现方式)，使用者须信任并保管外部锚点。 |
 | 漏装归档 | `linux_file-missing-native.log`、`process-missing-native.log` | 显式选择 provider 但缺 archive 时构建失败；这不是未选择 provider 的纯库路径 |
 | 已选配路径 | `linux-file`／`linux-mixed` | 显式链接 archive，同一外部消费方同时操作实际文件与 OS pipe |
 | 纯库 combined | `combined-bytes`、`combined-pure-io`、`combined-url`、`combined-http-core` | 四个独立消费者均实际链接 `liboros.so`；26 个公共 `.cjo`，无 `oros.testing` 或 native provider |
 
-**未选配与已选配必须分别验证。** `validate_packaging.sh` 先验证纯库消费方无 provider 链接，再验证缺 archive 拒绝构建，最后显式链接 archive，检查文件与流原生符号并运行外部消费方。任一步失败都不会产出制品清单。
+**未选配与已选配必须分别验证。** `scripts/validate_packaging.sh` 先验证纯库消费方无 provider 链接，再验证缺 archive 拒绝构建，最后显式链接 archive，检查文件与流原生符号并运行外部消费方。任一步失败都不会产出制品清单。
 
 **什么才算支持。** 只有同时满足以下条件的组合才列为支持：`sdk.txt` 与 `platform.txt` 与声明一致；`sources.sha256` 能被 `sha256sum -c` 验证；`artifacts.sha256` 覆盖归档与二进制；外部消费方实跑。`cjpm.toml` 的 `cjc-version` 只是清单字段，不是支持声明。Linux 以外平台、STS 1.1.3、未启用的构建模式都没有证据，因此不在支持范围内。

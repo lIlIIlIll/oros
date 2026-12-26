@@ -1,3 +1,0 @@
-[sse] get=1 parent=100ms retry=1000ms reconnects=0 requests=0 buffers=0 alarms=0
-[sse] post=1 event=x chunk=UnexpectedEof(0) reconnects=0 requests=0 buffers=0
-PASS net-sse-deadline

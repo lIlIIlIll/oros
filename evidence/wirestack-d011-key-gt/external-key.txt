@@ -1,4 +1,0 @@
-PASS qualify routed_ec: TLS 1.2/1.3 same-leaf dispatch; correct echo, throwing service rejected, wrong SPKI refused
-PASS qualify raw_rsa: static TLS 1.2 decrypted once; ECDHE-RSA TLS 1.2 and TLS 1.3 only signed
-PASS qualify client_mtls: independent server requires the external client certificate in TLS 1.2 and 1.3
-PASS qualify identity_preflight: duplicate schemes and mismatched/mutated SPKI refused before any signing callback

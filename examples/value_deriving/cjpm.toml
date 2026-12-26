@@ -6,4 +6,4 @@
 
 [dependencies]
   oros = { path = "../../core" }
-  oros_json_macros = { path = "../../json_macros" }
+  oros_json_macros = { path = "../../json/json_macros" }

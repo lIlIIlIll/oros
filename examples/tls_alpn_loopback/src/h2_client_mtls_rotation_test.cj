@@ -176,7 +176,7 @@ private func mtlsDrive(peer: MtlsPeer, provider: TlsProvider, network: LinuxNetw
 
 private func mtlsMain(): Unit {
     let script = getVariable("OROS_H2_MTLS_PEER").getOrThrow({ =>
-        IllegalStateException("set OROS_H2_MTLS_PEER to consumer/h2_client_mtls_rotation_interop.py")
+        IllegalStateException("set OROS_H2_MTLS_PEER to consumer/interop/h2_client_mtls_rotation_interop.py")
     })
     let work = Directory.createTemp(getVariable("TMPDIR") ?? ".").toString()
     try {

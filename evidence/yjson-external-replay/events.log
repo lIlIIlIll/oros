@@ -1,6 +1,0 @@
-PASS external-release-core
-PASS external-release-macro
-PASS external-release-algorithms
-PASS external-release-schema_formats
-PASS external-release-native
-PASS external-release-yyjson

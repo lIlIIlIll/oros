@@ -2,7 +2,7 @@
 
 # Oros Provider：按资源种类装配
 
-服务于 [`P2-03` 原生 stream 资格](../../IMPLEMENTATION_PLAN.md#p2p4沿依赖扩展)。范围是已取得的 TCP 连接及 OS pipe 端点的底层装配、收发、停止、半关闭和退役。前置 `P1-10` 已按收窄的 Linux 叶子文件范围签收；文件资源 M20 的两个 shutdown 窗口另见 `E-P2-037`，不计入本页的 TCP／OS pipe 资格；`P0-02` 公共注入面已由 `E-P0-011` 闭合。本提案拆分 [`TOOLS-STREAM`](../../TRACEABILITY.md#p2p4-范围与工作包分配)，沿用 [`NIO-HOST`／`NIO-NOTIFY`](../../TRACEABILITY.md#p1-能力族) 的宿主与通知义务，不继承文件 provider 的资源资格，也不把底层资格当成公开 `oros.net` 发布。
+服务于 [`P2-03` 原生 stream 资格](../IMPLEMENTATION_PLAN.md#p2p4沿依赖扩展)。范围是已取得的 TCP 连接及 OS pipe 端点的底层装配、收发、停止、半关闭和退役。前置 `P1-10` 已按收窄的 Linux 叶子文件范围签收；文件资源 M20 的两个 shutdown 窗口另见 `E-P2-037`，不计入本页的 TCP／OS pipe 资格；`P0-02` 公共注入面已由 `E-P0-011` 闭合。本提案拆分 [`TOOLS-STREAM`](../TRACEABILITY.md#p2p4-范围与工作包分配)，沿用 [`NIO-HOST`／`NIO-NOTIFY`](../TRACEABILITY.md#p1-能力族) 的宿主与通知义务，不继承文件 provider 的资源资格，也不把底层资格当成公开 `oros.net` 发布。
 
 ## 1. 规范增量
 
@@ -169,13 +169,13 @@ dispatcher 在复制或 ack 前核验原生记录的身份、退役、结果、�
 | [`contracts.cj`](../../core/src/io/contracts.cj) | `OperationRequest` 仅追加 `ShutdownWrite`，不改变旧分支或其载荷；新增流掩码和 §3 新声明。`Completion` 增加 §5.1 的公开失败工厂和内联原因表示，既有构造、字段与文件观察结果不变。`Admission` 的序号和归属由宿主私有初始化，对 provider 的读取方式不变；`CapabilitySet` 构造、`AdmittedRequest`／`ProviderBinding`／`AttachedProvider`／`ProviderHost`、`StopState`／`TerminationMode`、`EngineLimits` 不改公开签名。既有消费者若穷举 `OperationRequest`，重编时须显式处理新增分支；文件 adapter 应视其为不可能收到的协议违约。新旧制品不承诺二进制混用。 |
 | [`engine.cj`](../../core/src/io/engine.cj) | 文件和流共用 `publish` 封存与 `authorityRetired` 公开结算；公开结果前归还接纳资源，`ShutdownWrite` 在同一提交中置 `Finished`。文件保持单槽、定位、进度、额度和错误分类；文件首次终结预留仍按 §4.1。`FileViews`／`AsyncFile`／`DirectFile` 签名不变。 |
 | [`linux.cj`](../../linux/src/linux.cj) 与 [`stream.cj`](../../linux/src/stream.cj) | 组合入口统一拥有宿主和两个 driver；保留各自 native 执行模型、数据路径与 ABI。旧独立入口保留；文件穷举分派不把 `ShutdownWrite` 映射成文件动作。 |
-| 文件回归 | 保留既有 69 场景。`credit-after-ack`、`nm-m36-byte-peak` 及 M36 改为区分封存与公开完成；连续短传输在同一作用域内直接续发，不等 `spawnScoped` 退出。迁移 [`three-observers`](../../consumer/src/scope_matrix.cj#L59) 及 M11：用既有 `BeforeDrain`／`AfterPublish` 两段栅栏，保留原三观察者与取消断言，再加仅在封存后发起的第四个 `await`。`matrix.py` 分别验 M11 的登记、恢复与结果顺序以及 M36 的额度轨迹。历史结果仍绑定旧源码，M20 缺口不变。 |
+| 文件回归 | 保留既有 69 场景。`credit-after-ack`、`nm-m36-byte-peak` 及 M36 改为区分封存与公开完成；连续短传输在同一作用域内直接续发，不等 `spawnScoped` 退出。迁移 [`three-observers`](../../consumer/src/scope_matrix.cj#L59) 及 M11：用既有 `BeforeDrain`／`AfterPublish` 两段栅栏，保留原三观察者与取消断言，再加仅在封存后发起的第四个 `await`。`scripts/matrix.py` 分别验 M11 的登记、恢复与结果顺序以及 M36 的额度轨迹。历史结果仍绑定旧源码，M20 缺口不变。 |
 
 ## 7. 义务、实现、断言、证据
 
 以下归 `P2-03`，表中实现与断言是验收定位；既有证据见 §11，R1／R2 已在 Linux POSIX 流资格中实测。证据绑定同一源码、SDK、平台、架构、后端与容量配置。计划组：`H`＝`E-P2-03-HOST`，`T`＝`E-P2-03-TCP`，`P`＝`E-P2-03-OSPIPE`，`D`＝`E-P2-03-DAILY`，`K`＝`E-P2-03-PACK`，`X`＝`E-P2-03-MIXED`。`T`／`P` 分资源、平台与后端取证；`X` 走生产组合入口。
 
-运行场景放 [`consumer/src`](../../consumer/src)，接入消费包分派和 `validate.sh`；负编译夹具进 `consumer/negative/`。场景名对应原始 `<场景>.log`。`D` 用指定 Daily 执行 `bash validate.sh <new-evidence-dir>`，`K` 用 `bash validate_packaging.sh <new-evidence-dir>`。`H`／`T`／`P`／`X` 在 Daily 入口分别记宿主、TCP、OS pipe 和混合轨迹；额外平台或 libuv 单独保留外部构建与探针日志。留存命令、夹具配置、原始事件和返回码；混合轨迹不进入文件 M1–M36。
+运行场景放 [`consumer/src`](../../consumer/src)，接入消费包分派和 `scripts/validate.sh`；负编译夹具进 `consumer/negative/`。场景名对应原始 `<场景>.log`。`D` 用指定 Daily 执行 `bash scripts/validate.sh <new-evidence-dir>`，`K` 用 `bash scripts/validate_packaging.sh <new-evidence-dir>`。`H`／`T`／`P`／`X` 在 Daily 入口分别记宿主、TCP、OS pipe 和混合轨迹；额外平台或 libuv 单独保留外部构建与探针日志。留存命令、夹具配置、原始事件和返回码；混合轨迹不进入文件 M1–M36。
 
 | 义务 ID／规范来源 | 实现位置及分支 | 场景与断言 | 证据组／事件 |
 | --- | --- | --- | --- |
@@ -216,7 +216,7 @@ dispatcher 在复制或 ack 前核验原生记录的身份、退役、结果、�
 | `SR-SIGPIPE` · Native §4.2／§8 | `ol_stream.c` poll worker 生命周期内屏蔽 SIGPIPE，保留进程 disposition | `pipe-lane`：默认且初始未屏蔽，真实断读端写得到 `EPIPE(0)`，直至关闭、join 与销毁均存活 | `E-P2-057`；旧实现退出时解除屏蔽被信号终止。 |
 | `SR-EXIT` · Provider §3.1／PR22、Native §9／I7 | `stream.cj` 关闭 dispatcher 后只协作等待；`ol_stream.c` 原生管理线程 join 并保持独立确认，托管 ack 后原生归还该块 | `exit-lane` 在 posted 未消费时拒绝确认，分段观测 `QUIESCENT`／`JOINED`／`DESTROYABLE`；`stream-exit-standalone` 在原生 manager 固定栅栏内确认托管方仍可推进，随后 `join → ack → control retired → destroy → return`，业务对端保留 | 文件和组合关闭另按各自证据；不以通知 EOF 或托管任务退出代替 join。 |
 | `SR-FILE` · Provider §3.1／§3.9、Native §12 | `engine.cj` File 分支；`linux.cj` 文件 adapter | 保留 `capabilities`、`shared-slot`、游标、精确量、控制额度等原断言；迁移 §6 点名的完成时序判据并跑全部文件回归。M20 仍按实际覆盖判定 | D：同源码 `scenarios.tsv`、`matrix.tsv` 和文件日志；历史 69 项不证明 R1 |
-| `SR-PACK` · Provider §12、Native §11、Acceptance §2、D-001／D-002 | `oros.io` 公共制品与现有 `oros_linux` 提供方 | `validate_packaging.sh`：独立项目用公开 `LinuxCombined` 同时绑定文件与 OS pipe；纯 bytes／内存 I/O 不带 provider；已选配、缺 archive 拒绝及测试面隔离分别验证 | `E-P2-058`：指定 Daily／Linux x86_64 正常静态 archive。纯库 combined 见 `E-P0-012`；不外推到 native provider combined。 |
+| `SR-PACK` · Provider §12、Native §11、Acceptance §2、D-001／D-002 | `oros.io` 公共制品与现有 `oros_linux` 提供方 | `scripts/validate_packaging.sh`：独立项目用公开 `LinuxCombined` 同时绑定文件与 OS pipe；纯 bytes／内存 I/O 不带 provider；已选配、缺 archive 拒绝及测试面隔离分别验证 | `E-P2-058`：指定 Daily／Linux x86_64 正常静态 archive。纯库 combined 见 `E-P0-012`；不外推到 native provider combined。 |
 
 ## 8. 独立评审检查清单
 

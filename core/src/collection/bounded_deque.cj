@@ -55,9 +55,12 @@ public class BoundedDeque<T> <: Iterable<T> {
     private var count: Int64 = 0
     // Weakly reference the shared token so exhausted/dropped iterators leave no owner<->token cycle under cjnative GC.
     private var activeToken: ?WeakRef<DequeModToken<T>> = None
+    // Tracks live weak token without exposing DequeModToken/WeakRef inside @Frozen mutator bodies (D-063).
+    private var hasIter: Bool = false
 
     /// Create an empty deque bounded to `maxSize` elements without preallocation.
     /// Negative `maxSize` throws `IllegalArgumentException`.
+    @Frozen
     public init(maxSize: Int64) {
         if (maxSize < 0) {
             throw IllegalArgumentException("BoundedDeque maxSize must not be negative")
@@ -66,127 +69,152 @@ public class BoundedDeque<T> <: Iterable<T> {
     }
 
     /// Number of stored elements in O(1).
+    @Frozen
     public prop size: Int64 {
         get() { count }
     }
 
     /// Configured element limit in O(1).
+    @Frozen
     public prop maxSize: Int64 {
         get() { limit }
     }
 
     /// Allocated ring-slot count in O(1); always `size <= capacity <= maxSize`.
+    @Frozen
     public prop capacity: Int64 {
         get() { ring.size }
     }
 
     /// Whether the deque is empty in O(1).
+    @Frozen
     public prop isEmpty: Bool {
         get() { count == 0 }
     }
 
     /// Whether `size == maxSize` in O(1).
+    @Frozen
     public prop isFull: Bool {
         get() { count == limit }
     }
 
     /// Push `value` to the front in amortized O(1), throwing `IllegalStateException` when full.
+    @Frozen
     public func pushFront(value: T): Unit {
         if (count == limit) {
             throw IllegalStateException("BoundedDeque has reached maxSize (${limit})")
         }
         if (count == ring.size) {
-            let next = Array<Option<T>>(nextOrderCapacity(ring.size, limit), repeat: None)
-            for (i in 0..count) {
-                next[i + 1] = ring[slotAt(i)]
-            }
-            next[0] = Some(value)
-            ring = next
-            head = 0
-        } else {
-            head = if (head == 0) { ring.size - 1 } else { head - 1 }
-            ring[head] = Some(value)
+            growPushFront(value)
+            return
         }
+        head = if (head == 0) { ring.size - 1 } else { head - 1 }
+        ring[head] = Some(value)
         count++
-        invalidateIterators()
+        if (hasIter) {
+            invalidateIterators()
+        }
     }
 
     /// Push `value` to the back in amortized O(1), throwing `IllegalStateException` when full.
+    @Frozen
     public func pushBack(value: T): Unit {
         if (count == limit) {
             throw IllegalStateException("BoundedDeque has reached maxSize (${limit})")
         }
         if (count == ring.size) {
-            let next = Array<Option<T>>(nextOrderCapacity(ring.size, limit), repeat: None)
-            for (i in 0..count) {
-                next[i] = ring[slotAt(i)]
-            }
-            next[count] = Some(value)
-            ring = next
-            head = 0
-        } else {
-            ring[slotAt(count)] = Some(value)
+            growPushBack(value)
+            return
         }
+        let right = ring.size - head
+        let slot = if (count < right) { head + count } else { count - right }
+        ring[slot] = Some(value)
         count++
-        invalidateIterators()
+        if (hasIter) {
+            invalidateIterators()
+        }
     }
 
     /// Remove and return the front element, or `None` if empty.
+    @Frozen
     public func popFront(): Option<T> {
         if (count == 0) {
             return None
         }
-        let value = itemAt(head)
+        let value = match (ring[head]) {
+            case Some(v) => v
+            case None => throw IllegalStateException("BoundedDeque ring slot unexpectedly empty")
+        }
         ring[head] = None
         count--
         head = if (count == 0 || head + 1 == ring.size) { 0 } else { head + 1 }
-        invalidateIterators()
+        if (hasIter) {
+            invalidateIterators()
+        }
         Some(value)
     }
 
     /// Remove and return the back element, or `None` if empty.
+    @Frozen
     public func popBack(): Option<T> {
         if (count == 0) {
             return None
         }
-        let tail = slotAt(count - 1)
-        let value = itemAt(tail)
+        let offset = count - 1
+        let right = ring.size - head
+        let tail = if (offset < right) { head + offset } else { offset - right }
+        let value = match (ring[tail]) {
+            case Some(v) => v
+            case None => throw IllegalStateException("BoundedDeque ring slot unexpectedly empty")
+        }
         ring[tail] = None
         count--
         if (count == 0) {
             head = 0
         }
-        invalidateIterators()
+        if (hasIter) {
+            invalidateIterators()
+        }
         Some(value)
     }
 
     /// Return the front element without removing or invalidating iterators, or `None` if empty.
+    @Frozen
     public func peekFront(): Option<T> {
         if (count == 0) {
             return None
         }
-        Some(itemAt(head))
+        ring[head]
     }
 
     /// Return the back element without removing or invalidating iterators, or `None` if empty.
+    @Frozen
     public func peekBack(): Option<T> {
         if (count == 0) {
             return None
         }
-        Some(itemAt(slotAt(count - 1)))
+        let offset = count - 1
+        let right = ring.size - head
+        let tail = if (offset < right) { head + offset } else { offset - right }
+        ring[tail]
     }
 
     /// Remove all elements while retaining ring capacity. Empty clear does not invalidate iterators.
+    @Frozen
     public func clear(): Unit {
         if (count == 0) {
             return
         }
+        let right = ring.size - head
         for (i in 0..count) {
-            ring[slotAt(i)] = None
+            let slot = if (i < right) { head + i } else { i - right }
+            ring[slot] = None
         }
         head = 0
         count = 0
-        invalidateIterators()
+        if (hasIter) {
+            invalidateIterators()
+        }
     }
 
     /// Return an independent front-to-back array snapshot.
@@ -205,13 +233,41 @@ public class BoundedDeque<T> <: Iterable<T> {
             case None =>
                 let created = DequeModToken<T>(this)
                 activeToken = Some(WeakRef(created, CleanupPolicy.EAGER))
+                hasIter = true
                 created
         }
         BoundedDequeIterator<T>(token)
     }
 
+    internal func growPushFront(value: T): Unit {
+        let next = Array<Option<T>>(nextOrderCapacity(ring.size, limit), repeat: None)
+        for (i in 0..count) {
+            next[i + 1] = ring[slotAt(i)]
+        }
+        next[0] = Some(value)
+        ring = next
+        head = 0
+        count++
+        invalidateIterators()
+    }
+
+    internal func growPushBack(value: T): Unit {
+        let next = Array<Option<T>>(nextOrderCapacity(ring.size, limit), repeat: None)
+        for (i in 0..count) {
+            next[i] = ring[slotAt(i)]
+        }
+        next[count] = Some(value)
+        ring = next
+        head = 0
+        count++
+        invalidateIterators()
+    }
+
     internal func readLogical(offset: Int64): T {
-        itemAt(slotAt(offset))
+        match (ring[slotAt(offset)]) {
+            case Some(value) => value
+            case None => throw IllegalStateException("BoundedDeque ring slot unexpectedly empty")
+        }
     }
 
     private func slotAt(offset: Int64): Int64 {
@@ -219,19 +275,13 @@ public class BoundedDeque<T> <: Iterable<T> {
         if (offset < right) { head + offset } else { offset - right }
     }
 
-    private func itemAt(slot: Int64): T {
-        match (ring[slot]) {
-            case Some(value) => value
-            case None => throw IllegalStateException("BoundedDeque ring slot unexpectedly empty")
-        }
-    }
-
-    private func invalidateIterators(): Unit {
+    internal func invalidateIterators(): Unit {
         if (let Some(wr) <- activeToken) {
             if (let Some(token) <- wr.value) {
                 token.owner = None
             }
             activeToken = None
         }
+        hasIter = false
     }
 }

@@ -1,4 +1,0 @@
-PASS server tickets TLSv1_2: abandoned ClientHello retired; 6 negotiated TCP sessions; 3 distinct offers; invalid preflight leaves A resumable; prepared B full handshake, A still resumes; mTLS and clean close
-PASS client tickets TLSv1_2: 12 fresh connections; 4 offers/resumptions; isolated epochs/ports/providers, disabled and absent port never offer, active engine exchanges after provider close; exact bodies and close_notify
-PASS server tickets TLSv1_3: abandoned ClientHello retired; 6 negotiated TCP sessions; 3 distinct offers; invalid preflight leaves A resumable; prepared B full handshake, A still resumes; mTLS and clean close
-PASS client tickets TLSv1_3: 12 fresh connections; 4 offers/resumptions; isolated epochs/ports/providers, disabled and absent port never offer, active engine exchanges after provider close; exact bodies and close_notify

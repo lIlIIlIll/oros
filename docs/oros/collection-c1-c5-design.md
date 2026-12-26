@@ -2,8 +2,8 @@
 
 > 状态：`APPROVED_FOR_DESIGN_FREEZE`（2026-12-24，依据 [D-061](../../DECISIONS.md#d-061强制立项-collection-专项-c1-c5)）。
 > 独立设计评审：Round 1（`REV-C-1..8`、`REV-R-1..11`）19/19 于 Round 2 关闭并获 `APPROVED_FOR_DESIGN_FREEZE`；Rev 3 修复 `§8.2 BiMap.put` 替换分支 `missingPrev` 回滚遗漏（改为 `BiEntry.value: var`，彻底消除 `forward.add`）并补齐 `§5.2 peek`、`§6.2`/`§8.2` 写方法 `accessState = -1` 显式说明，经 Round 3 定向复核签发 `APPROVED_FOR_DESIGN_FREEZE`。
-> 范围：10 个独立切片（`P2-01-collection-c1` 至 `c5`），不含 `C6`，不改动已签收的 [D-060](../../DECISIONS.md#d-060c2-插入保序映射-linkedhashmap) `core/src/collection/linked_hash_map.cj` 或 `evidence/p2-01-collection/`。
-> C1–C5 已于 2026-12-24（Daily `1.3.0-alpha.15 (cjnative)`）完成两轮独立代码审查（16/16 关闭、9/9 `PASS`）、跨容器 `WeakRef<*ModToken>` 统一破环修订（Rev 4，含 `§0`）、独立验收审计及独立 NUMA 服务器 `pyperf` 观测采样：**102/103 原子义务 `pass`、`1/103` `partial`**（`COLL-C5-PERF` 已完成采样并如实记录 `-O2` 较标准基线慢 `1.85×–12.26×`，未设前置成本阈值且待独立复核，见 [perf-notes.md](../../evidence/p2-01-collection-c5/perf-notes.md)）。`D-060` 已签收的 `LinkedHashMap` 按历史快照 `cd01e83` 未改（保留强 `activeToken` 环，实测 `owner=false elem=false`）；`MultiSet`/`BiMap` 未轮询失效迭代器仍保留旧 `HashMapIterator`（符合 `§0`/`§7.1`/`§8.1`）。
+> 范围：10 个独立切片（`P2-01-collection-c1` 至 `c5`），不含 `C6`，不改动已签收的 [D-060](../../DECISIONS.md#d-060c2-插入保序映射-linkedhashmap) `core/src/collection/linked_hash_map.cj` 或 `evidence/p2/p2-01-collection/`。
+> C1–C5 已于 2026-12-24（Daily `1.3.0-alpha.15 (cjnative)`）完成两轮独立代码审查（16/16 关闭、9/9 `PASS`）、跨容器 `WeakRef<*ModToken>` 统一破环修订（Rev 4，含 `§0`）、独立验收审计及独立 NUMA 服务器 `pyperf` 观测采样：**102/103 原子义务 `pass`、`1/103` `partial`**（`COLL-C5-PERF` 已完成采样并如实记录 `-O2` 较标准基线慢 `1.85×–12.26×`，未设前置成本阈值且待独立复核，见 [perf-notes.md](../../evidence/p2/p2-01-collection-c5/perf-notes.md)）。`D-060` 已签收的 `LinkedHashMap` 按历史快照 `cd01e83` 未改（保留强 `activeToken` 环，实测 `owner=false elem=false`）；`MultiSet`/`BiMap` 未轮询失效迭代器仍保留旧 `HashMapIterator`（符合 `§0`/`§7.1`/`§8.1`）。
 
 ## 0. 共同契约与复用机制
 
@@ -403,13 +403,13 @@ public func difference<T>(left: Array<T>, right: Array<T>): Array<T> where T <: 
 
 ## 10. `P2-01-collection-c5`：验证、成本对照与独立验收协议
 
-每个已实现切片独立执行下列 7 项门槛，互不抵消；未实现或未通过评审前不得修改 `consumer/negative/collection_unselected.cj` 或 `validate_packaging.sh`。**每切片使用独立证据目录（如 `evidence/p2-01-collection-c1/`、`evidence/p2-01-collection-c2-set/` 等），绝不修改或覆写历史 `evidence/p2-01-collection/`**（`evidence/p2-01-collection/selected.sha256` 绑定的是 `D-060` 历史提交树）。
+每个已实现切片独立执行下列 7 项门槛，互不抵消；未实现或未通过评审前不得修改 `consumer/negative/collection_unselected.cj` 或 `scripts/validate_packaging.sh`。**每切片使用独立证据目录（如 `evidence/p2/p2-01-collection-c1/`、`evidence/p2/p2-01-collection-c2-set/` 等），绝不修改或覆写历史 `evidence/p2/p2-01-collection/`**（`evidence/p2/p2-01-collection/selected.sha256` 绑定的是 `D-060` 历史提交树）。
 
 1. **`COLL-C5-DIFF`**：固定种子差分测试（每容器 ≥ 5,000 步、多组上限含 `0`/小表/扩容边界/满表），每步对比独立朴素参考模型；保留种子与最短失败前缀。
 2. **`COLL-C5-RELEASE`**：隔离栈帧 + `WeakRef(..., CleanupPolicy.EAGER)` 验证所有含引用容器（`Vector`、`LinkedHashSet`、`PriorityQueue`、`BoundedDeque`、`MultiMap` 含 `m >= 2` 的 `removeFirst`、`MultiSet`、`BiMap` 含已失效/已结束 `inner` 置 `None`）在删、替、清、扩/缩容与遗弃容器后活迭代器仍可回收过期强引用。`BitSet`（纯 `Int64`）无元素引用可测，仅验证迭代器 `token = None`。
-3. **`COLL-C5-OOM`**：`ulimit -v 1048576`、`cjHeapSize=8MB` 对照 `128MB` 触发真实 `OutOfMemoryError`，覆盖：`Vector`（`reserve`/`add`/`insertAll` 扩容）、`LinkedHashSet`（`order`/`index`/`clear`）、`BitSet`（`set`/`unionWith`/`xorWith` 扩容）、`PriorityQueue`（`preparedHeap`）、`BoundedDeque`（`ring` 扩容）、`MultiMap`（新桶/已有桶 `ArrayList.add`/`clear`）、`MultiSet`（`addIfAbsent`/`clear`）、`BiMap`（双索引 `put` 新建与替换、回滚路径、双 `HashMap(0)` `clear`）。注意 `validate_packaging.sh:201` 当前硬编码 `for step in order index clear`，扩展新切片时须同步扩展校验夹具并保持历史 `D-060` 夹具可复现。
+3. **`COLL-C5-OOM`**：`ulimit -v 1048576`、`cjHeapSize=8MB` 对照 `128MB` 触发真实 `OutOfMemoryError`，覆盖：`Vector`（`reserve`/`add`/`insertAll` 扩容）、`LinkedHashSet`（`order`/`index`/`clear`）、`BitSet`（`set`/`unionWith`/`xorWith` 扩容）、`PriorityQueue`（`preparedHeap`）、`BoundedDeque`（`ring` 扩容）、`MultiMap`（新桶/已有桶 `ArrayList.add`/`clear`）、`MultiSet`（`addIfAbsent`/`clear`）、`BiMap`（双索引 `put` 新建与替换、回滚路径、双 `HashMap(0)` `clear`）。注意 `scripts/validate_packaging.sh:201` 当前硬编码 `for step in order index clear`，扩展新切片时须同步扩展校验夹具并保持历史 `D-060` 夹具可复现。
 4. **`COLL-C5-CONSUMER`**：新切片优先使用独立消费入口或版本化夹具（避免静默破坏历史 `D-060` `examples/collection` 对照），验证静态消费、Daily overlay 与负编译禁止表面（`std.collection` 互换、容器 `==`/`hashCode`、内部测试钩子）。
-5. **`COLL-C5-PACK`**：纯库 `combined`（`liboros.so` 排除 `core/src/testing/*` 与原生符号）重定位消费；`readelf`/`nm` 无原生及测试符号；仅在对应切片验收通过后同步从 `consumer/negative/collection_unselected.cj` 与 `validate_packaging.sh:129` 移出已交付符号（若改动被历史 `D-060` `selected.sha256` 固定的文件，须注明该清单仅对应 `cd01e83` 历史快照）。
+5. **`COLL-C5-PACK`**：纯库 `combined`（`liboros.so` 排除 `core/src/testing/*` 与原生符号）重定位消费；`readelf`/`nm` 无原生及测试符号；仅在对应切片验收通过后同步从 `consumer/negative/collection_unselected.cj` 与 `scripts/validate_packaging.sh:129` 移出已交付符号（若改动被历史 `D-060` `selected.sha256` 固定的文件，须注明该清单仅对应 `cd01e83` 历史快照）。
 6. **`COLL-C5-PERF`**：正式性能测试放 `bench/src/main.cj`（AGENTS §1.1），按 [AGENTS §8.1](../../AGENTS.md#81-性能测试在独立服务器运行) 在独立 NUMA 服务器先执行 `numactl --hardware` 核对拓扑（绑定失败即停止），运行：
    `pyperf command --affinity="${BENCH_CPU:?}" --rigorous -o "${BENCH_RUN:?}/result.json" -- numactl --membind="${BENCH_NODE:?}" "${BENCH_EXE:?}"`
    该命令含进程启动成本，不作单次 API 调用耗时；各切片对照基线：`LinkedHashMap` vs `HashMap + ArrayList`、`LinkedHashSet` vs `HashSet + ArrayList`、`Vector` vs `ArrayList`、`BoundedDeque` vs `ArrayDeque`、`BitSet` vs `Array<Bool>`、`MultiMap` vs `HashMap<K, ArrayList<V>>`、`MultiSet` vs `HashMap<T, Int64>`。开发机计时不作性能结论。

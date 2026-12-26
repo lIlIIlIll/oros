@@ -5,10 +5,10 @@
 ```bash
 mkdir -p -m 700 "$HOME/.cache/agent-tmp"
 work=$(mktemp -d "$HOME/.cache/agent-tmp/oros-package.XXXXXX")
-bash validate_packaging.sh "$work/evidence"
+bash scripts/validate_packaging.sh "$work/evidence"
 ```
 
-脚本逐个运行消费程序，并保存源码清单、构建日志、符号、动态依赖和制品摘要。Linux 消费项目另验证漏装原生归档会以预期原因拒绝构建。故障注入与 Native I/O 资格见 [`validate.sh`](../validate.sh)。
+脚本逐个运行消费程序，并保存源码清单、构建日志、符号、动态依赖和制品摘要。Linux 消费项目另验证漏装原生归档会以预期原因拒绝构建。故障注入与 Native I/O 资格见 [`scripts/validate.sh`](../validate.sh)。
 
 公开 API 和源码／combined 选配见[交付使用手册](../docs/oros/api.md)。示例目录本身不是发布物：安装、选配和重定位以交付包 `README.txt` 为准。[流式编码](encoding_stream/src/main.cj)与[流式 JSON](json_stream/src/main.cj)分别以短读、短写和失败前缀验证；JSON 的 `Reader`／`Writer` 入口处理一份完整文档，使用 `Value` 树及结构限额。两个示例是静态独立消费入口；纯库 combined 的具名验证范围见[支持表](../SUPPORT.md#5-制品资格记录p0-03)。
 
@@ -32,7 +32,7 @@ index="$work/app/release/bin/main"
 "$index" space "$work"
 "$index" index "$work/index.sqlite" input.tar '.*\.cj'
 "$index" report "$work/index.sqlite"
-python3 consumer/archive_index_interop.py "$index"
+python3 consumer/interop/archive_index_interop.py "$index"
 ```
 
 `index` 按完整文件名匹配并事务替换索引，`report` 只读重开。数据库用绝对路径，另保留同名 `.lock` 文件。输出包含命中数、总数、精确比例及非空样本的极值、均值和中位数。独立互操作程序自建输入，验证跨进程共享和排他、绑定文本、写冲突及失败回滚，成功输出 `PASS archive-index statvfs flock sqlite rollback regex exact-statistics`。
@@ -147,7 +147,7 @@ printf 'AAAAAAA' > "$work/file"
 
 `LinuxEngine.openExisting` 拒绝含 NUL 的路径；系统打开失败为 `IOException(Other, transferred: 0)`，`nativeStatus` 保留 Linux errno。`LinuxEngine.shutdown()` 先关闭绑定再停止驱动，不接受 `owner:` 参数。归档与该版本的 `ol_native.h`、托管库应配套重建。
 
-`OROS_NATIVE_DIR` 必须指向包含 `liboros_linux_native.a` 的目录。`linux/build_native.sh` 构建生产对象，不定义 `OL_TEST_PROBES`，也不链接消费夹具或 syscall 替换。`validate_packaging.sh` 核对归档成员、最终 ELF 和外部不可见的测试接口。测试专用归档由 `validate.sh` 单独构建；二者不可互换。
+`OROS_NATIVE_DIR` 必须指向包含 `liboros_linux_native.a` 的目录。`linux/build_native.sh` 构建生产对象，不定义 `OL_TEST_PROBES`，也不链接消费夹具或 syscall 替换。`scripts/validate_packaging.sh` 核对归档成员、最终 ELF 和外部不可见的测试接口。测试专用归档由 `scripts/validate.sh` 单独构建；二者不可互换。
 
 ## 启动管线并保留有限输出
 
@@ -180,7 +180,7 @@ printf '%s' '"keep this\nskip\n"' > "$work/input.json"
 
 ```bash
 (cd examples/http_loopback && OROS_NATIVE_DIR="$work/native" cjpm build --target-dir "$work/http")
-python3 -E consumer/http_interop.py "$work/http/release/bin/main"
+python3 -E consumer/interop/http_interop.py "$work/http/release/bin/main"
 ```
 
 互操作通过时，服务端在五条无效或截断的请求后仍可接受新连接；同一有效连接依次返回 `400`、固定长度响应和分块响应。可用 `--listen 127.0.0.1:0 --requests 3` 启动服务端，从 stderr 的 `LISTEN port=…` 读取实际端口。客户端用 `--url` 传入 `http://` 地址，stdout 为解码后的响应体（限 65536 字节），状态与字节数写到 stderr，不混入二进制内容。
@@ -191,7 +191,7 @@ python3 -E consumer/http_interop.py "$work/http/release/bin/main"
 
 ```bash
 (cd examples/config_http && OROS_NATIVE_DIR="$work/native" cjpm build --target-dir "$work/config-http")
-python3 -E consumer/config_http_interop.py "$work/config-http/release/bin/main" "$work/config-http-cases"
+python3 -E consumer/interop/config_http_interop.py "$work/config-http/release/bin/main" "$work/config-http-cases"
 ```
 
 也可把应用指向自己的明文服务。下面从 A 取 origin、从 B 取 target；把端口改为服务实际监听的端口：

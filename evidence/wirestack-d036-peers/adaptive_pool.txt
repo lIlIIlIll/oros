@@ -1,2 +1,0 @@
-PASS adaptive http/1.1->h2 physical-slots=1 close-notify=both upload=abc/def
-PASS adaptive h2->http/1.1 physical-slots=1 close-notify=both upload=abc/def

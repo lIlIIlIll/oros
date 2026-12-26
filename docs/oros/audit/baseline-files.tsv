@@ -12,8 +12,8 @@ THIRD_PARTY_NOTICES.md	repository	nonproduction.md
 TRACEABILITY.md	repository	nonproduction.md
 consumer/cjpm.lock	consumer/cjpm.lock	consumer.md
 consumer/cjpm.toml	consumer/cjpm.toml	consumer.md
-consumer/config_http_interop.py	consumer/config_http_interop.py	consumer.md
-consumer/http_interop.py	consumer/http_interop.py	consumer.md
+consumer/interop/config_http_interop.py	consumer/interop/config_http_interop.py	consumer.md
+consumer/interop/http_interop.py	consumer/interop/http_interop.py	consumer.md
 consumer/native/config_http_connect.c	consumer/native	consumer.md
 consumer/native/exit_probe.c	consumer/native	consumer.md
 consumer/native/file_probe_surface.c	consumer/native	consumer.md
@@ -49,7 +49,7 @@ consumer/negative/process_not_selected.cj	consumer/negative	consumer.md
 consumer/negative/process_qualification_surface.cj	consumer/negative	consumer.md
 consumer/negative/qualification_surface.cj	consumer/negative	consumer.md
 consumer/negative/stream_surface.cj	consumer/negative	consumer.md
-consumer/process_tool_interop.py	consumer/process_tool_interop.py	consumer.md
+consumer/interop/process_tool_interop.py	consumer/interop/process_tool_interop.py	consumer.md
 consumer/qualification/linux_exit.cj	consumer/qualification	consumer.md
 consumer/qualification/m23_completion_storage.cj	consumer/qualification	consumer.md
 consumer/qualification/network_qualification.cj	consumer/qualification	consumer.md
@@ -299,10 +299,10 @@ linux/src/process_native.cj	oros_linux	process-net.md
 linux/src/process_observation.cj	oros_linux	process-net.md
 linux/src/process_qualification.cj	oros_linux	process-net.md
 linux/src/stream.cj	oros_linux	linux-io.md
-matrix.py	repository	release.md
-release_inputs.py	repository	release.md
-release_runner.py	repository	release.md
-release_selftest.py	repository	release.md
-validate.sh	repository	release.md
-validate_packaging.sh	repository	release.md
-verify_delivery.py	repository	release.md
+scripts/matrix.py	repository	release.md
+scripts/release_inputs.py	repository	release.md
+scripts/release_runner.py	repository	release.md
+scripts/release_selftest.py	repository	release.md
+scripts/validate.sh	repository	release.md
+scripts/validate_packaging.sh	repository	release.md
+scripts/verify_delivery.py	repository	release.md

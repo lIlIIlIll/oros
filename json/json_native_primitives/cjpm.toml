@@ -1,0 +1,12 @@
+[package]
+  cjc-version = "1.3.0"
+  name = "oros_json_native_primitives"
+  version = "0.1.0"
+  output-type = "static"
+  compile-option = "-O2"
+
+[dependencies]
+  oros = { path = "../../core" }
+
+[ffi.c]
+  ol_json_primitives = { path = "${OROS_JSON_NATIVE_DIR}" }

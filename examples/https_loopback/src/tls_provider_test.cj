@@ -16,7 +16,7 @@
  * the example that already links `liboros_tls_awslc.a`, and no socket is opened
  * — two real engines exchange ciphertext in memory. No certificate or private
  * key is embedded here or committed anywhere: the test reads material from an
- * external directory (or creates it with `consumer/tls_provider_material.py`)
+ * external directory (or creates it with `consumer/interop/tls_provider_material.py`)
  * and the SPKI digest is computed independently by openssl. The mutation
  * corpora are the upstream ones at 512 rounds and every input is classified
  * twice; this is a bounded deterministic corpus, not a fuzz campaign, and it
@@ -54,7 +54,7 @@ private let TEST_WILDCARD_HOST: String = "node.example.org"
 /*
  * One private material directory for the life of one case: either the caller's
  * `OROS_TLS_TEST_MATERIAL`, or a fresh directory created by
- * `consumer/tls_provider_material.py`. Nothing is written inside the repository,
+ * `consumer/interop/tls_provider_material.py`. Nothing is written inside the repository,
  * and every byte is removed when the case ends.
  */
 private class TlsMaterial {
@@ -71,7 +71,7 @@ private class TlsMaterial {
             return TlsMaterial(existing, false)
         }
         let script = getVariable("OROS_TLS_PROVIDER_MATERIAL") ??
-            "../../consumer/tls_provider_material.py"
+            "../../consumer/interop/tls_provider_material.py"
         let base = getVariable("TMPDIR").getOrThrow({ =>
             IllegalStateException("set TMPDIR to a private directory outside the source tree")
         })

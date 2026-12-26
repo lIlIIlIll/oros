@@ -1,3 +1,0 @@
-PASS http-files rooted lookup: nested exact, both symlinks refused, missing distinct, no fallback
-PASS http-files native stage lease: close deferred before duplication, retired before staging creation
-PASS http-files shared root: both acquisitions retained original identity; staged commit after close

@@ -72,7 +72,7 @@
 | `consumer/negative/linux_probe_surface.cj`（1–38）／`stream_surface.cj`（1–20） | 阴性针对真实公开构造参数/资格方法、两 facade 逐成员没有 file-only 能力，未单验 owner:false bypass，LNX-01。 |
 | `examples/fs/src/main.cj`（1–107）／`examples/linux_file/src/main.cj`（1–85） | 纯模拟只验 mode 和 absent，实际静态消费真文件与 OS pipe 同时已绑定；不把该短例代替完整账本。 |
 
-范围外关联阅读：`core/src/path/path.cj` 全部（Path 的 FFI 前置）；`core/src/io/engine.cj:250–435,990–1218,1320–1455` 与 `contracts.cj:1–117`（宿主链）；`consumer/src/async_composition.cj:1–300`（真实文件只有 :99–146；301–377 纯内存层不在本文），`validate.sh:97–203,258–331`、`validate_packaging.sh:307–336`、`linux/build_native.sh`（只核本入口）。`host_matrix.cj` 与纯 core/provider、网络、process 测试由对应 review owner；未逐行追这些跨包文件其余范围，也未对全部 docs/matrix/release 脚本重做发布审计。本任务点名的生产文件无未读范围。
+范围外关联阅读：`core/src/path/path.cj` 全部（Path 的 FFI 前置）；`core/src/io/engine.cj:250–435,990–1218,1320–1455` 与 `contracts.cj:1–117`（宿主链）；`consumer/src/async_composition.cj:1–300`（真实文件只有 :99–146；301–377 纯内存层不在本文），`scripts/validate.sh:97–203,258–331`、`scripts/validate_packaging.sh:307–336`、`linux/build_native.sh`（只核本入口）。`host_matrix.cj` 与纯 core/provider、网络、process 测试由对应 review owner；未逐行追这些跨包文件其余范围，也未对全部 docs/matrix/release 脚本重做发布审计。本任务点名的生产文件无未读范围。
 
 ## 其他未决与不升级项
 

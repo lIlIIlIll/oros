@@ -1,5 +1,0 @@
-PASS file-replay passes=2 handler-error=500 connection=close active=0
-PASS file-multipart binary=exact multiple=400 unsafe-name=400 limit=413 staged=0
-PASS file-root-close download retains real TCP body after root retirement
-[files-http] get=exact framing=single traversal=refused directory=refused post=201 conflict=409 bytes=kept
-PASS files-http

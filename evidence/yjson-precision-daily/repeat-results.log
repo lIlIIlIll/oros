@@ -1,4 +1,0 @@
-Summary: TOTAL: 1176
-    PASSED: 1176, SKIPPED: 0, ERROR: 0
-validate.sh exit=0; Daily receipt issued.
-PASS independently sealed same-source gates scenarios=184 matrix=95 artifacts=142
