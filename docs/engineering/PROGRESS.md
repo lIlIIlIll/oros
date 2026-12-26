@@ -1,5 +1,16 @@
 # Oros 进度与恢复点
 
+**DR-03：JSON 与 P4 现版复核（`ed10a01fc946fe7b1f094b95e0d1bd0f8524d945`）。**
+Linux x86_64 GNU、Daily `1.3.0-alpha.15 (cjnative)`，使用下述 DR-01 的 `f9b7b05b…` 安装包及同源三门。
+[复核范围和限制](../oros/non-network-completeness.md#dr-03现版专项复核)、
+[义务索引](../acceptance/TRACEABILITY.md#dr-03现版证据)、
+[留存清单](../../evidence/non-network/dr03-ed10a01/SHA256SUMS)
+（SHA-256 `af8e817269fc89a1ab3ab36db2f17f43da73dd8d627a1e7f771837c15c3d83d9`）。
+JSON 已关联 1,128 条 API、3,965 个独立事件、90 条分组输入及 58 项 Oros 义务；
+P4 的 D-049／050／051 共 82 项均有当前观测。复核不更改历史签收。B3 仍为 `partial`：
+正式性能须先为本候选另行冻结、评审和授权。P4 四个 Linux 适配器为源码选配，不在基础包内。
+后续分别处理性能资格、选配发行范围和 DR-05 独立交接。
+
 **DR-01／DR-02：现版交付工具与专项复跑。** [操作入口](../oros/release-ledger.md#现版候选从三门到接收)、
 [接收端](../oros/trial.md#复现命令)。Linux x86_64 GNU、Daily `1.3.0-alpha.15 (cjnative)`，
 复核 `16eec46c` 的三门锚点 `7bfc6f045a76e7f38cbba89c50f8f72db8d8d537cd4ca470c917338c17aef0a4`；
@@ -10,7 +21,9 @@
 本地基准不作正式性能证据；历史首版用 `8365547` 的原接收工程复核。未签发新版本逐项裁决或接收结论。
 
 - Wirestack 分版复核覆盖 397 个源码输入、1,084 个上游用例映射；历史门清单 329 项中原缺 4 项。
-  当前协议门、解析器与 TLS 分区、安装后 ALPN 和自适应池通过；安装前核对 355 项同源输入。
+  `validate_wirestack_protocols.sh` 通过，随后串联的安装复验因使用中间归档而拒绝，整条命令退出 1。
+  改用最终归档单独重跑 `wirestack-relocated.sh`，355 项同源输入、ALPN 和自适应池通过。
+  解析器与 TLS 分区另行通过；未重跑整条串联命令。
 - [JSON 差分](../oros/json-linear-regex.md#lr01lr0708复跑)：`e62db95961` 与现版探针构建通过，
   3,513 行差分结果一致。缺少原冻结大文档与图片语料，未重跑 `boundaries.py`、`measure.py --check`。
   下一步仍按候选范围独立复核 JSON、P4、W7 和正式交付，历史签收不自动续期。

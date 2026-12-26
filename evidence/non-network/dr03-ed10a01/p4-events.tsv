@@ -1,0 +1,148 @@
+witness	event
+p4/logs/interop-archive_index.log:1	PASS archive-index statvfs flock sqlite rollback regex exact-statistics
+p4/logs/interop-bundle.log:1	PASS bundle gzip zlib raw tar store zip
+p4/logs/missing-os.log:1	Error: can not find the library 'oros_os_native' which is listed in 'ffi.c' field at ./cjpm.toml
+p4/logs/missing-pcre2.log:1	Error: can not find the library 'oros_pcre2_native' which is listed in 'ffi.c' field at ./cjpm.toml
+p4/logs/missing-sqlite.log:1	Error: can not find the library 'oros_sqlite_native' which is listed in 'ffi.c' field at ./cjpm.toml
+p4/logs/missing-zlib.log:1	Error: can not find the library 'oros_zlib_native' which is listed in 'ffi.c' field at ./cjpm.toml
+p4/logs/test-archive_index.log:1306	[ PASSED ] CASE: failedLockReleaseCannotChangeThePrimaryStatus
+p4/logs/test-core-p4.log:6116	[ PASSED ] CASE: poolLimitsReuseAndOneTerminalWinner
+p4/logs/test-core-p4.log:6118	[ PASSED ] CASE: firstReturnedItemIsReusedFirst
+p4/logs/test-core-p4.log:6120	[ PASSED ] CASE: admittedFactoryOutlivesItsWaitLimit
+p4/logs/test-core-p4.log:6122	[ PASSED ] CASE: idleExpiresFromReturnNotCreation
+p4/logs/test-core-p4.log:6124	[ PASSED ] CASE: failedFactoryRestoresCapacityAndInFlightFactoryKeepsItsGrant
+p4/logs/test-core-p4.log:6126	[ PASSED ] CASE: destructionAttemptsEveryItemAndReplaysTheFirstFailure
+p4/logs/test-core-p4.log:6128	[ PASSED ] CASE: failedIdleReplacementReleasesCapacityAndPreservesTheCause
+p4/logs/test-core-p4.log:6130	[ PASSED ] CASE: destructionErrorTakesPriorityWithoutSkippingLaterItems
+p4/logs/test-core-p4.log:6132	[ PASSED ] CASE: factoryCannotQueueBehindItself
+p4/logs/test-core-p4.log:6134	[ PASSED ] CASE: disposalCannotWaitForItsOwnSlot
+p4/logs/test-core-p4.log:6136	[ PASSED ] CASE: boundedQueueCannotBeBypassed
+p4/logs/test-core-p4.log:6138	[ PASSED ] CASE: queuedHeadKeepsItsPlaceWhileDetachingAndDrainWaitsForWithdrawal
+p4/logs/test-core-p4.log:6140	[ PASSED ] CASE: oldCancellationCannotWakeThePoolAfterExit
+p4/logs/test-core-p4.log:6142	[ PASSED ] CASE: cancellationTimeoutAndSealWithdrawWaiters
+p4/logs/test-core-p4.log:6144	[ PASSED ] CASE: occupiedWaiterSlotInvalidatesEarlierDeadlineSample
+p4/logs/test-core-p4.log:6146	[ PASSED ] CASE: stopWinsBeforeRetryAndRegistrationFailureWithdraws
+p4/logs/test-core-p4.log:6148	[ PASSED ] CASE: stopDuringDetachCannotConsumeCapacity
+p4/logs/test-core-p4.log:6150	[ PASSED ] CASE: stopBeforeAdmissionDoesNotRunFactory
+p4/logs/test-core-p4.log:6152	[ PASSED ] CASE: drainObservationStopsWithoutReleasingTheDestroyingSlot
+p4/logs/test-core-p4.log:6159	[ PASSED ] CASE: counterAndGaugeRejectOverflowWithoutMutation
+p4/logs/test-core-p4.log:6161	[ PASSED ] CASE: inclusiveBucketsAndSnapshotIsolation
+p4/logs/test-core-p4.log:6163	[ PASSED ] CASE: failedObservationDoesNotIncrementBucketsOrCount
+p4/logs/test-core-p4.log:6165	[ PASSED ] CASE: saturatedCountRejectsAZeroObservationAtomically
+p4/logs/test-core-p4.log:6167	[ PASSED ] CASE: registryRejectsCollisionsInEitherOrderWithoutUsingCapacity
+p4/logs/test-core-p4.log:6169	[ PASSED ] CASE: concurrentUpdatesPreserveExactInstrumentTotals
+p4/logs/test-core-p4.log:6176	[ PASSED ] CASE: fixedSequencesMatchIndependentSplitMix64
+p4/logs/test-core-p4.log:6177	[ PASSED ] CASE: rejectionPathIsUnbiasedAndDeterministic
+p4/logs/test-core-p4.log:6178	[ PASSED ] CASE: invalidBoundsAndCountsDoNotAdvance
+p4/logs/test-core-p4.log:6179	[ PASSED ] CASE: shuffleAndSampleMatchFisherYatesAndPreserveInput
+p4/logs/test-core-p4.log:6186	[ PASSED ] CASE: distinctIntegerBoundsMustSurviveFloatLabelNormalization
+p4/logs/test-core-p4.log:6188	[ PASSED ] CASE: textConsumesOnlyTheCapturedSamples
+p4/logs/test-core-p4.log:6195	[ PASSED ] CASE: exactUstarAndStoreBudgetsAndBorrowing
+p4/logs/test-core-p4.log:6197	[ PASSED ] CASE: rejectNamesAndLimitsBeforePublishingEntries
+p4/logs/test-core-p4.log:6199	[ PASSED ] CASE: detectDamagedHeadersDirectoriesAndEndMarkers
+p4/logs/test-core-p4.log:6201	[ PASSED ] CASE: emptyContainersHaveRealEndRecords
+p4/logs/test-core-p4.log:6208	[ PASSED ] CASE: matchesOriginalSegmentedPathsAndLiteralSpelling
+p4/logs/test-core-p4.log:6210	[ PASSED ] CASE: matchesOneScalarAndCharacterClassesAndRanges
+p4/logs/test-core-p4.log:6212	[ PASSED ] CASE: matchesStarsInsideOneSegmentAndRecursiveDoubleStar
+p4/logs/test-core-p4.log:6216	[ PASSED ] CASE: rejectsMalformedPatternsAtConstruction
+p4/logs/test-core-p4.log:6223	[ PASSED ] CASE: capacityAndAccessOrder
+p4/logs/test-core-p4.log:6225	[ PASSED ] CASE: recentHitDoesNotProtectAnExpiredKey
+p4/logs/test-core-p4.log:6227	[ PASSED ] CASE: delayedWriterCannotRegressExpiryOrder
+p4/logs/test-core-p4.log:6229	[ PASSED ] CASE: concurrentReplacementHasOneFirstWriter
+p4/logs/test-core-p4.log:6236	[ PASSED ] CASE: providerOffsetsMustBeCompleteUtf8AndAreSnapshotted
+p4/logs/test-core-p4.log:6238	[ PASSED ] CASE: rejectInvalidEngineBudgets
+p4/logs/test-core-p4.log:6245	[ PASSED ] CASE: parsesStrictGrammarAndPreservesOriginalText
+p4/logs/test-core-p4.log:6247	[ PASSED ] CASE: comparesPrecedenceWithoutNarrowingNumericIdentifiers
+p4/logs/test-core-p4.log:6249	[ PASSED ] CASE: ignoresBuildMetadataInPrecedenceAndRange
+p4/logs/test-core-p4.log:6251	[ PASSED ] CASE: enforcesHalfOpenRangeAndRejectsReversedBounds
+p4/logs/test-core-p4.log:6277	[ PASSED ] CASE: crc32KeepsIeeeVectors
+p4/logs/test-core-p4.log:6278	[ PASSED ] CASE: crc32cMatchesCastagnoliVectors
+p4/logs/test-core-p4.log:6279	[ PASSED ] CASE: crc32cStreamsAndResets
+p4/logs/test-core-p4.log:6281	[ PASSED ] CASE: xxh64PublishedAndIndependentVectors
+p4/logs/test-core-p4.log:6282	[ PASSED ] CASE: xxh64MatchesLibxxhashAcrossLengths
+p4/logs/test-core-p4.log:6283	[ PASSED ] CASE: xxh64ChunkingValueAndSnapshots
+p4/logs/test-core-p4.log:6284	[ PASSED ] CASE: xxh64ResetRestoresSeed
+p4/logs/test-core-p4.log:6291	[ PASSED ] CASE: parseStrictCanonicalText
+p4/logs/test-core-p4.log:6292	[ PASSED ] CASE: bytesAreNetworkOrderSnapshots
+p4/logs/test-core-p4.log:6293	[ PASSED ] CASE: v4SetsVersionAndVariantBits
+p4/logs/test-core-p4.log:6294	[ PASSED ] CASE: badEntropySizeAndFailurePropagate
+p4/logs/test-core-p4.log:6301	[ PASSED ] CASE: rationalNormalizationAndFormatting
+p4/logs/test-core-p4.log:6303	[ PASSED ] CASE: rationalArithmeticComparisonAndHashing
+p4/logs/test-core-p4.log:6305	[ PASSED ] CASE: rationalLargeNumeratorsReduceBeforeMultiplying
+p4/logs/test-core-p4.log:6307	[ PASSED ] CASE: describeIntegersPreservesInputAndHandlesOddSamples
+p4/logs/test-core-p4.log:6309	[ PASSED ] CASE: describeIntegersUsesExactEvenMedianAndInt64Extremes
+p4/logs/test-oros_linux_os.log:1434	[ PASSED ] CASE: spaceReportsBytesAndMissingPathErrno
+p4/logs/test-oros_linux_os.log:1436	[ PASSED ] CASE: sharedAndExclusiveLocksFollowOwnershipAndContendWithoutError
+p4/logs/test-oros_linux_os.log:1438	[ PASSED ] CASE: symlinkLockFilesAreRejected
+p4/logs/test-oros_linux_pcre2.log:2042	[ PASSED ] CASE: capturesUseOriginalByteOffsetsAndSurviveClose
+p4/logs/test-oros_linux_pcre2.log:2044	[ PASSED ] CASE: closedProgramTakesPriorityOverInputBudget
+p4/logs/test-oros_linux_pcre2.log:2046	[ PASSED ] CASE: emptyNulAndAnchoredAlternatives
+p4/logs/test-oros_linux_pcre2.log:2048	[ PASSED ] CASE: anchoredMatchRetainsPcreResetAndAbsentTrailingGroups
+p4/logs/test-oros_linux_pcre2.log:2050	[ PASSED ] CASE: heapBudgetIsAnEngineFailureNotAMiss
+p4/logs/test-oros_linux_pcre2.log:2052	[ PASSED ] CASE: syntaxAndByteBudgetsAreNotMisses
+p4/logs/test-oros_linux_pcre2.log:2054	[ PASSED ] CASE: engineEnforcesWorkAndDepthSeparately
+p4/logs/test-oros_linux_sqlite.log:3194	[ PASSED ] CASE: typedRowsRemainValidAfterAdvanceAndConnectionRelease
+p4/logs/test-oros_linux_sqlite.log:3196	[ PASSED ] CASE: transactionRollbackPreservesCallerAndPreventsAccidentalCommit
+p4/logs/test-oros_linux_sqlite.log:3198	[ PASSED ] CASE: rejectMultipleStatementsTransactionControlAndParameterMismatches
+p4/logs/test-oros_linux_sqlite.log:3200	[ PASSED ] CASE: queryStopsBeforeTheNextRowAndChecksBudgetsBeforeDelivery
+p4/logs/test-oros_linux_sqlite.log:3202	[ PASSED ] CASE: limitsRejectBeforeDeliveryAndNonFiniteNumbersNeverBecomeNull
+p4/logs/test-oros_linux_sqlite.log:3204	[ PASSED ] CASE: busyCommitRollsBackAndAllowsTheNextTransaction
+p4/logs/test-oros_linux_sqlite.log:3206	[ PASSED ] CASE: temporarySchemaCannotShadowAPersistentTableAcrossLeases
+p4/logs/test-oros_linux_sqlite.log:3208	[ PASSED ] CASE: stoppingTheFirstRowNeverEvaluatesTheSecond
+p4/logs/test-oros_linux_sqlite.log:3210	[ PASSED ] CASE: scopeAndStopChecksProtectTheBorrowedConnection
+p4/logs/test-oros_linux_sqlite.log:3212	[ PASSED ] CASE: transactionPreservesBothCleanupErrorsAndDiscardsOnlyTheFailedLease
+p4/logs/test-oros_linux_sqlite.log:3214	[ PASSED ] CASE: queuedCancellationAndCloseCannotStealTheInFlightConnection
+p4/logs/test-oros_linux_zlib.log:1290	[ PASSED ] CASE: allFormatsHandleShortTransfersEmptyAndMultipleWindows
+p4/logs/test-oros_linux_zlib.log:1292	[ PASSED ] CASE: limitProbeAndWriterFailureKeepTheActualPrefix
+p4/logs/test-oros_linux_zlib.log:1294	[ PASSED ] CASE: rejectsBadTrailerTruncationAndExtraBytes
+release/daily/resource-policies.log:1	PASS resource-policies
+release/packaging-a/tools.log:1	PASS tools-explicit-current
+supplement/boundary.log:1	archive_metrics size=4194304 exit=0 bytes=4192768 in_use=0
+supplement/boundary.log:2	archive_metrics size=4194305 exit=1 rejected before report
+supplement/boundary.log:3	combined-archive_metrics size=4194304 exit=0 bytes=4192768 in_use=0
+supplement/boundary.log:4	combined-archive_metrics size=4194305 exit=1 rejected before report
+supplement/d049_combined_combined.out:1	PASS combined glob NUL rejected at construction
+supplement/d049_combined_combined.out:2	PASS combined singleton shuffle and sample advance
+supplement/d049_combined_combined.out:3	PASS combined glob semver uuid random hash
+supplement/d049_combined_combined.out:4	PASS combined compress limits archive USTAR Store ZIP prefixes=6
+supplement/d049_combined_static.out:1	PASS combined glob NUL rejected at construction
+supplement/d049_combined_static.out:2	PASS combined singleton shuffle and sample advance
+supplement/d049_combined_static.out:3	PASS combined glob semver uuid random hash
+supplement/d049_combined_static.out:4	PASS combined compress limits archive USTAR Store ZIP prefixes=6
+supplement/d050_combined_combined.out:1	PASS cache negative-ttl shared=4 implicit-closes=0
+supplement/d050_combined_combined.out:2	PASS pool cancellation reuse seal drain releases=1
+supplement/d050_combined_combined.out:3	PASS registry families=4096 name=128 zero-delta reverse-collisions=3
+supplement/d050_combined_combined.out:4	PASS prometheus integer=9007199254740993 exact-budget minus-one-rejected
+supplement/d050_combined_static.out:1	PASS cache negative-ttl shared=4 implicit-closes=0
+supplement/d050_combined_static.out:2	PASS pool cancellation reuse seal drain releases=1
+supplement/d050_combined_static.out:3	PASS registry families=4096 name=128 zero-delta reverse-collisions=3
+supplement/d050_combined_static.out:4	PASS prometheus integer=9007199254740993 exact-budget minus-one-rejected
+supplement/d051_os_static.out:1	PASS OS ENOENT, concurrent close and replacement lock
+supplement/d051_pcre2_static.out:1	PASS PCRE2 256/257 groups, 128/129 levels, UCP and retained spans
+supplement/d051_pcre2_static.out:2	PASS PCRE2 compiled-size status=120
+supplement/d051_pcre2_static.out:3	PASS closed before input limit search=1 full=1
+supplement/d051_pure_combined.out:1	PASS integer rows, extreme median, singleton, wide rational and zero quotient
+supplement/d051_pure_combined.out:2	PASS UTF-8 captures, lock modes and errno boundary
+supplement/d051_pure_static.out:1	PASS integer rows, extreme median, singleton, wide rational and zero quotient
+supplement/d051_pure_static.out:2	PASS UTF-8 captures, lock modes and errno boundary
+supplement/d051_sqlite_static.out:1	PASS SQLite exact SQL/row/parameter limits, plus one and empty values
+supplement/d051_sqlite_static.out:2	PASS SQLite autocommit survives, implicit rollback, authorization=23 primary-key=1555 and reopen
+supplement/d051_sqlite_static.out:3	PASS SQLite read-only readable, downgrade=8 symlink=1550
+supplement/handoff.log:70	[ PASSED ] CASE: chargedHeadNoLongerOccupiesTheOnlyWaitingSlot
+supplement/limits-valgrind.log:15	ERROR SUMMARY: 0 errors from 0 contexts (suppressed: 0 from 0)
+supplement/limits-valgrind.log:6	PASS PCRE2 configured=1048576 calls=2 link-size=2 earlier-engine-limit=120
+supplement/old-handoff.log:83	handoff owned=1 idle=0 waiting=1 full=true
+supplement/original-rx.log:7	Unexpected whole=false reason=RegexFailure.LimitExceeded
+supplement/original-rx.log:8	Unexpected whole=true reason=RegexFailure.LimitExceeded
+supplement/os.log:1	PASS os-space exact=1 overflow=3 zero-unit=1
+supplement/prometheus.log:1	PASS prometheus-client=0.23.1 families=5 samples=10 static=combined
+supplement/trace/bad.trace:11	I/O IOErrorKind.InvalidData after 5 bytes
+supplement/trace/bad.trace:13	PASS zlib begin=1 end=1 same-handle cleared exit=3
+supplement/trace/corrupt.trace:11	I/O IOErrorKind.UnexpectedEof after 5 bytes
+supplement/trace/corrupt.trace:13	PASS zlib begin=1 end=1 same-handle cleared exit=3
+supplement/trace/dict.trace:11	I/O IOErrorKind.InvalidData after 0 bytes
+supplement/trace/dict.trace:13	PASS zlib begin=1 end=1 same-handle cleared exit=3
+supplement/trace/limit.trace:11	I/O IOErrorKind.LimitExceeded after 20971520 bytes
+supplement/trace/limit.trace:13	PASS zlib begin=1 end=1 same-handle cleared exit=3
+supplement/trace/plain.trace:12	PASS zlib begin=1 end=1 same-handle cleared exit=0
+supplement/trace/valid.trace:12	PASS zlib begin=1 end=1 same-handle cleared exit=0

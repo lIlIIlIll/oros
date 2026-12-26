@@ -86,6 +86,26 @@
 
 [B3 交付复核](../oros/non-network-completeness.md#b3-交付复核)单列 `defc8f16d1` 加 Java 工具修正的 Y07、Y08 证据。[外部摘要](../../evidence/non-network/non-network-defc8f1/external.sha256)绑定 `final/` 三门及等字节导出消费；不覆盖旧断言映射或正式性能门。
 
+## DR-03：现版证据
+
+[输入清单](../../evidence/non-network/dr03-ed10a01/inputs.sha256)绑定 `ed10a01f` 的源账本、三门、
+V2 收据、归档和外部夹具。`observed` 表示定位到实测事件或指定范围内的组证据，不替代独立 `pass`。
+以下 ID 与历史表一致，不按新路径重算历史摘要。
+
+| 范围 | 反查方法 |
+|---|---|
+| Y01／Y08-API | [声明索引](../../evidence/non-network/dr03-ed10a01/json-api.tsv) 的 `api_line` 是 [API 原表](../oros/yjson-api.tsv) 含表头物理行号；同名重载按该行的属主和完整声明区分。 |
+| Y02–Y08 回归 | [事件](../../evidence/non-network/dr03-ed10a01/json-events.tsv)和[分组](../../evidence/non-network/dr03-ed10a01/json-groups.tsv)的 `ledger_line` 互斥覆盖[断言原表](../oros/yjson-assertions.tsv)第 2–4056 行。按 `witness` 和 `line` 定位，原始行号不是测试 ID。 |
+| Oros 自有 JSON／序列化 | [58 项索引](../../evidence/non-network/dr03-ed10a01/json-oros.tsv)对应[原义务](../oros/yjson-oros-obligations.tsv)；共享消费场景不重复计作独立用例。 |
+| Y08 交付与资源 | [示例身份](../../evidence/non-network/dr03-ed10a01/json-doc-examples.tsv)、[分配观测](../../evidence/non-network/dr03-ed10a01/allocation.tsv)、[夹具源码](../../evidence/non-network/dr03-ed10a01/json-sources.sha256)、[事件摘要](../../evidence/non-network/dr03-ed10a01/json-witnesses.sha256)、[分组摘要](../../evidence/non-network/dr03-ed10a01/json-group-witnesses.sha256)。 |
+| P4-01 | [82 项映射](../../evidence/non-network/dr03-ed10a01/p4-observations.tsv)按 `suite`、`id` 回指各批 `acceptance.tsv`；[事件摘录](../../evidence/non-network/dr03-ed10a01/p4-events.tsv)去除颜色、进程号和单测用时；[原件摘要](../../evidence/non-network/dr03-ed10a01/p4-witnesses.sha256)保留原始字节身份。 |
+
+`SHA256SUMS` 只校验本轮留存文件。各 `.sha256` 是仓外原件索引：`source/` 为冻结仓库，`gates/`、
+`release/` 为三门根，`daily/` 为其中 Daily，`public/`、`installed/` 分别为收据目录、解包根，
+`external/` 为按文件名列出的外部输入，`p4/` 和 `supplement/` 分别为 P4 工作区和补验目录。
+JSON 包测试日志按文件名登记，`programs/` 等是专项输出，不是仓内文件。
+重放结论见[非网络复核](../oros/non-network-completeness.md#dr-03现版专项复核)。
+
 ## 终端消费扩展（D-043 至 D-045）
 
 下列各子项独立判定。独立消费与测试编号不代表签收；源码绑定和发布状态见 [PROGRESS](../engineering/PROGRESS.md)。
