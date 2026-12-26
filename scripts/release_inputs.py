@@ -204,7 +204,7 @@ PRODUCTION_FIXED_LOGS = (
 )
 PRODUCTION_JSON_LOGS = (
     'json-packaging.log',
-    *(f'json-packaging/{package}.log' for package in JSON_MODULES),
+    *(f'json-packaging/{Path(package).name}.log' for package in JSON_MODULES),
     *(f'json-packaging/{name}.log' for name in JSON_REJECTIONS),
     *(f'json-packaging/macro-docs/{name}{suffix}.log'
       for name in ('JsonCodec', 'JsonUsing', 'JsonSubtype', 'Json') for suffix in ('-build', '')),
@@ -324,7 +324,8 @@ def apply_trimpath(root):
         if 'target' in toml.relative_to(root).parts:
             continue
         text = toml.read_text()
-        rewritten, changed = trimpath_rewrite(text, option, combine=toml.relative_to(root).parts[0] in JSON_MODULES)
+        rewritten, changed = trimpath_rewrite(text, option,
+                                              combine=toml.relative_to(root).parent.as_posix() in JSON_MODULES)
         if changed:
             toml.write_text(rewritten)
             patched += 1
@@ -376,7 +377,7 @@ def verify_compiled_tree(run, inputs):
         compiled = compiled_path.read_bytes()
         if name.endswith(CONFIG_NAME):
             expected, changed = trimpath_rewrite(original.decode(), option,
-                                                 combine=Path(name).parts[0] in JSON_MODULES)
+                                                 combine=Path(name).parent.as_posix() in JSON_MODULES)
             rewritten += changed
             if compiled != expected.encode():
                 raise ValueError(f'compiled manifest differs from the snapshot: {name}')

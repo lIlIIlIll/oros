@@ -1683,7 +1683,7 @@ public macro JsonCodec(input: Tokens): Tokens {
  * @tag macro
  */
 public macro JsonUsing(attrs: Tokens, input: Tokens): Tokens {
-    let expression = Token(TokenKind.STRING_LITERAL, attrs.toString().trimAscii())
+    let expression = encodeMetadataLiteral(attrs.toString().trimAscii())
     quote(
         @JsonUsingMetadata[$expression]
         $input
@@ -1721,7 +1721,7 @@ public macro JsonUsing(attrs: Tokens, input: Tokens): Tokens {
  * @tag macro
  */
 public macro JsonSubtype(attrs: Tokens, input: Tokens): Tokens {
-    let expression = Token(TokenKind.STRING_LITERAL, attrs.toString().trimAscii())
+    let expression = encodeMetadataLiteral(attrs.toString().trimAscii())
     quote(
         @JsonSubtypeMetadata[$expression]
         $input

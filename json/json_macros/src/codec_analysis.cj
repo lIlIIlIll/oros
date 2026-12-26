@@ -120,12 +120,57 @@ private func collectFieldArguments(
     result
 }
 
+internal func encodeMetadataLiteral(value: String): Token {
+    let sb = StringBuilder()
+    for (r in value.runes()) {
+        match (r) {
+            case r'\\' => sb.append("\\\\")
+            case r'"' => sb.append("\\\"")
+            case r'\n' => sb.append("\\n")
+            case r'\r' => sb.append("\\r")
+            case r'\t' => sb.append("\\t")
+            case r'$' => sb.append("\\$")
+            case _ => sb.append(r)
+        }
+    }
+    Token(TokenKind.STRING_LITERAL, sb.toString())
+}
+
+private func unescapeMetadataChar(r: Rune, sb: StringBuilder): Unit {
+    match (r) {
+        case r'\\' => sb.append(r'\\')
+        case r'"' => sb.append(r'"')
+        case r'\'' => sb.append(r'\'')
+        case r'$' => sb.append(r'$')
+        case r'n' => sb.append(r'\n')
+        case r'r' => sb.append(r'\r')
+        case r't' => sb.append(r'\t')
+        case r'0' => sb.append(r'\0')
+        case _ =>
+            sb.append(r'\\')
+            sb.append(r)
+    }
+}
+
 private func retainedExpression(value: String): String {
     let text = value.trimAscii()
-    if (text.size >= 2 && text.startsWith("\"") && text.endsWith("\"")) {
-        return text[1..text.size - 1]
+    if (text.size < 2 || !text.startsWith("\"") || !text.endsWith("\"")) {
+        return text
     }
-    text
+    let sb = StringBuilder()
+    var escaping = false
+    for (r in text[1..text.size - 1].runes()) {
+        if (escaping) {
+            unescapeMetadataChar(r, sb)
+            escaping = false
+        } else if (r == r'\\') {
+            escaping = true
+        } else {
+            sb.append(r)
+        }
+    }
+    if (escaping) { sb.append(r'\\') }
+    sb.toString()
 }
 
 internal func namedArgumentValue(value: String): String {
