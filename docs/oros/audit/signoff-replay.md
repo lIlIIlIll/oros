@@ -12,8 +12,8 @@ mkdir -p -m 700 "$HOME/.cache/agent-tmp"
 work=$(mktemp -d "$HOME/.cache/agent-tmp/oros-release.XXXXXXXX")
 mkdir "$work/tmp"
 export TMPDIR="$work/tmp" TMP="$work/tmp" TEMP="$work/tmp"
-python3 -B release_runner.py --work "$work/gates"
-python3 -B release_export.py --anchor "$work/gates/release-anchor.json" \
+python3 -B scripts/release_runner.py --work "$work/gates"
+python3 -B scripts/release_export.py --anchor "$work/gates/release-anchor.json" \
   "$work/gates/daily" "$work/gates/packaging-a" \
   "$work/gates/packaging-b" --output "$work/oros-linux-x86_64-daily.tar"
 ```
@@ -47,4 +47,4 @@ Git 中的 `evidence/` 只收录公开收据、判定表和清单，不是三门
 
 运行裁决包内的 `replay.sh`，传入 `--checker supplemental/signoff_check.py`、`--checker-sha256`、两份 `--original-config` / `--candidate-config` 及相应的 `--original-receipt-sha256` / `--candidate-receipt-sha256`、`--attestation-sha256`。驱动重新验证两个 release 身份、全部 ID 及 P1 的真实独立前置，随后逐字节比对结果。`0` 表示此范围的证据重放成功；`3` 表示仍有适用义务未关；身份或文件错误不能按跳过处理。即使重放成功，也不给其他平台、资源种类、未选配 provider 或外部发布操作授予资格。
 
-按归档摘要选择驱动。[限定平台首版交接](../first-delivery.md)列出当前包、证据和重放入口。归档 `1d0cd5a8…` 使用自己的 [V2 `replay.sh`](../../../evidence/oros-evidence-1d0cd5a8-v2/replay.sh) 和[信任摘要](../release-signoff.md#发布决定)；更早的签收仍用其目录自带驱动和原 62 项索引，不混用不同归档的证据。
+按归档摘要选择驱动。[限定平台首版交接](../first-delivery.md)列出当前包、证据和重放入口。归档 `1d0cd5a8…` 使用自己的 [V2 `replay.sh`](../../../evidence/daily/oros-evidence-1d0cd5a8-v2/replay.sh) 和[信任摘要](../release-signoff.md#发布决定)；更早的签收仍用其目录自带驱动和原 62 项索引，不混用不同归档的证据。

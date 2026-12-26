@@ -6,7 +6,7 @@
  * one TCP connection so that "the sibling finished and the event stream kept
  * going" is a real HTTP/2 multiplexing fact rather than two sockets.
  *
- * Peer contract implemented by `consumer/h2_sse_interop.py` (hyper-h2):
+ * Peer contract implemented by `consumer/interop/h2_sse_interop.py` (hyper-h2):
  *   /events   status 200, `content-type: text/event-stream`, then an unbounded
  *             sequence of `id: <n>` / `data: x` events, one every few
  *             milliseconds, and it never ends the stream by itself.

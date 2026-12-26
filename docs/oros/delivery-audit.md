@@ -11,7 +11,7 @@
 [基线 307 个版本化文件索引](audit/baseline-files.tsv)给出每个路径的包和对应分区报告；它是导航，不是 307 项测试通过。另见[规范逐条补读及边界](audit/contract-delta.md)。
 按发现编号定位修复、真实外部断言和不能外推的范围，见[整改与验收索引](audit/closure.md)。
 
-R1 的归档（本地 `dist/oros-linux-x86_64-daily/oros-linux-x86_64-daily.tar`，不入 Git）、[公开回执](../../evidence/oros-linux-x86_64-daily/receipt.json)、[逐场景](../../evidence/oros-linux-x86_64-daily/scenarios.tsv)与[逐义务结果](../../evidence/oros-linux-x86_64-daily/matrix.tsv)均保留，不覆盖。新检出可按[发布与 API 指南](api.md)及 `release_runner.py`、`release_export.py` 生成自己的候选。原始机器日志不在归档中。
+R1 的归档（本地 `dist/oros-linux-x86_64-daily/oros-linux-x86_64-daily.tar`，不入 Git）、[公开回执](../../evidence/daily/oros-linux-x86_64-daily/receipt.json)、[逐场景](../../evidence/daily/oros-linux-x86_64-daily/scenarios.tsv)与[逐义务结果](../../evidence/daily/oros-linux-x86_64-daily/matrix.tsv)均保留，不覆盖。新检出可按[发布与 API 指南](api.md)及 `scripts/release_runner.py`、`scripts/release_export.py` 生成自己的候选。原始机器日志不在归档中。
 
 | 生产范围 | 关键路径与验收边界 | 逐文件记录 |
 |---|---|---|
@@ -65,9 +65,9 @@ R1 的归档（本地 `dist/oros-linux-x86_64-daily/oros-linux-x86_64-daily.tar`
 
 | 检查 | 观察结果 |
 |---|---|
-| `release_runner.py`：一次 Daily、两次独立生产打包 | 三门均成功；115 个共同输入、97 个 Daily 专属、103 个打包专属、6 个 overlay。188/188 核心测试通过，无跳过；184/184 场景、95/95 矩阵行通过，188 份日志受门控。 |
+| `scripts/release_runner.py`：一次 Daily、两次独立生产打包 | 三门均成功；115 个共同输入、97 个 Daily 专属、103 个打包专属、6 个 overlay。188/188 核心测试通过，无跳过；184/184 场景、95/95 矩阵行通过，188 份日志受门控。 |
 | 同源码、同制品 | Daily 源清单 SHA-256 `0713cc96c3051f862238fbc7402cb52f09ae764dacef7a4577bbd4a7427c8cb5`；两个生产源清单均为 `2447a7b55f9366c8e23d167e51cf7a173f13c003f82224bce20aa323cffd1115`；两份 95 项制品清单均为 `08f8b9e075c28ab51e3a3fb875114954ddeb9056b0dd1280148af7a2ca91bd38`。 |
-| `release_export.py`，实际搬迁后校验和重链 | 导出 35,665,920 字节、214 个普通成员；迁移后逐项核对 213 个 payload。独立运行 `http-core`、`json-stream`、`encoding-stream`，均确认动态加载迁移目录内的 `liboros.so`；以包内原生静态库重链运行 `linux-process`，四项均通过。 |
+| `scripts/release_export.py`，实际搬迁后校验和重链 | 导出 35,665,920 字节、214 个普通成员；迁移后逐项核对 213 个 payload。独立运行 `http-core`、`json-stream`、`encoding-stream`，均确认动态加载迁移目录内的 `liboros.so`；以包内原生静态库重链运行 `linux-process`，四项均通过。 |
 | 公开归档 SHA-256 | `2b14dc1d93bd3e8fc97566c990793c88927075d460061a950fa73873d54a6fb4`。公开的源码、场景、矩阵、制品与微基准清单可用同目录 `sha256sum -c SHA256SUMS` 核对。 |
 | 封装勘误 | 先前导出的归档 `6f53ce0ef14bb9a3178b7b3cdf518d7fe9eb3d92113046cbe5db9a3685bd3691` 已被上行归档取代。三门输入完全相同；沿用同一锚点重新导出。逐成员核对后仅 `README.txt`（创建独立构建目录的命令）和 `SHA256SUMS` 有变化，其余 212 个成员内容与元数据一致。实际执行新 README 的两个例子以及两个流式 combined 消费者均通过；分别漏掉两个指南或两个新示例的 manifest／源码共六种负控均被拒绝。 |
 

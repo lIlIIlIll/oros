@@ -43,10 +43,10 @@
 |`linux/src/process.cj` 695|引擎预配容量、session/children/plan 入场、三端 adoption、commit 与 fence、捕获任务与真实事件独立、关闭阶段先 stdin 后输出再收参考；`process_commit.cj:45–175`、`process_matrix.cj:218–240,295–434,472–654`、`process_observers.cj:319–353`。|
 |`linux/src/process_native.cj` 166|FFI 负状态、C 字符串、计数字节/指针表、stage 逐个设置、FD 所有权和 join/ack/destroy；`process_arguments`、原生 `process_retirement_probe` 和 `process_inheritance`。无 `execvp`/shell 回退。|
 |`linux/src/process_observation.cj` 147|每个 observer 自有 stop、时钟域、monitor 决定，exit 与 reap 独立字段、WaitCause 稳定身份；已验证缺陷 P1。`process_observers.cj:87–153,230–307,319–350`。|
-|`linux/src/process_qualification.cj` 27|正式 `ObserveProcess=false`；所有资格观察/容量替代在独立 overlay，默认预算原样返回，不开放公开构造注入。`validate.sh:73–97` 静态检查构建机制；正常制品符号未重验。|
+|`linux/src/process_qualification.cj` 27|正式 `ObserveProcess=false`；所有资格观察/容量替代在独立 overlay，默认预算原样返回，不开放公开构造注入。`scripts/validate.sh:73–97` 静态检查构建机制；正常制品符号未重验。|
 |`linux/src/net/network.cj` 1630|Grant／StopSources／prepared connection 的 ownership；endpoint pin/live、preparing/jobs、native 内核结果到公开提交、交付后 listener 独立、close followers/关停；`net_retiring_credit.cj:48–77`、`net_cleanup.cj:125,197,319`、`net_shutdown_fence.cj:74–194`。N3/N4/N5、E2 及关停临时分配见上。|
 |`linux/src/net/network_native.cj` 477|地址 octet/family/port/scope 转换及 pin/release；申请拒绝和已决定 errno 的语义分开；request buffer/拷贝、fd 移交、join/ack/destroy。`net_decided_errno.cj`、`net_settlement.cj:62–136`、N1。|
-|`linux/src/net/network_qualification.cj` 45|两项静态 false、park/no-op/真实 read 透传，对照 `consumer/qualification/network_qualification.cj` 及 `validate.sh:73–97`；生产禁开公共 probe 参数。|
+|`linux/src/net/network_qualification.cj` 45|两项静态 false、park/no-op/真实 read 透传，对照 `consumer/qualification/network_qualification.cj` 及 `scripts/validate.sh:73–97`；生产禁开公共 probe 参数。|
 |`linux/src/net/resolver/system_resolver.cj` 803|显式 bounded worker；host 长度、scope、外域/预停止、绝对到期提交前复查，stage/refusal 回滚、原结果与 WakeToken 清理优先级、对 EAI 保真、关停等待；`examples/resolver/src/main.cj:56–226` 和 `consumer/src/resolver_fault.cj:32–80`。R1、hint 预分配缺口。|
 |`linux/native/ol_process.h` 137|opaque engine/plan、阶段状态、取 fd、事件、出口握手；对照 native 实现与 Cangjie foreign 签名，区分传输和工作状态。|
 |`linux/native/ol_process.c` 2522|plan/slot/record 配额，pipe2 及子侧 fd flags/closefrom、SIGCHLD 策略、spawn claim、逐 PID waitid/WNOWAIT 与 waitpid、ready/event 引用回收、notify fault、manager 和 exit 独立确认；`process_wait_probe.c:146–234`、`process_observers.cj:160–350`、`process_inheritance`、`process_capacity`。|

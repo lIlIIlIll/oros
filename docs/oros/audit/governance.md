@@ -39,4 +39,4 @@
 | `oros.cli` | `parse(root, argv)` 接显式 argv，不带程序名；分支 `Command.subcommand`，叶子定义选项；`complete` 仅返回候选，不启动 shell/不把提示作白名单；`usage(program, command)` 用运行时声明生成帮助。`core/src/cli/cli.cj:38–101,415–458`、`completion.cj`、`examples/tools/src/cli_extension.cj`。 | `E-P2-002` 覆盖显式 argv、传统选项、`--`、类型化取值和声明生成帮助，不授予子命令或补全；没有 `cli.deriving` 资格。 |
 | `oros.csv`／`oros.toml`／`config`／`log` | CSV 与 TOML 处理内存 `String`，不是 `Reader/Writer` API。TOML `render` 是限额内记录根子集整文档输出（`maxOutputBytes`），不保留注释或原始拼写；不宣称完整 TOML。配置来源、sink 和宏各自选配，`config.deriving`、文件/异步 log sink 不属于这一纯库签收。`core/src/{csv,toml}`、`examples/tools/src/toml_extension.cj`。 | `E-P3-002`／`E-P3-004` 仍保留旧 CSV、TOML 解析、显式来源与纯日志切片；不授予 TOML 写出。 |
 
-`validate_packaging.sh:109–121` 为两个 stream 示例接静态独立消费门，验其退出与 `PASS encoding-stream`／`PASS json-stream`，并检查没有 native provider 符号；它们不是 §5 原四个具名 combined 消费者。只从源码确认这些断言和入口存在。本次未运行、未验证锚点渲染或历史制品，未改仓。
+`scripts/validate_packaging.sh:109–121` 为两个 stream 示例接静态独立消费门，验其退出与 `PASS encoding-stream`／`PASS json-stream`，并检查没有 native provider 符号；它们不是 §5 原四个具名 combined 消费者。只从源码确认这些断言和入口存在。本次未运行、未验证锚点渲染或历史制品，未改仓。

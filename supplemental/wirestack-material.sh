@@ -18,7 +18,7 @@ grep -Fxq 'source=0058686c2ce423c9c416c0597ae84bb30d07ee71271acf58e110f69f802f64
 mkdir "$out/src"
 cp -a --parents core/{cjpm.toml,src} linux/{cjpm.toml,src,native,build_native.sh} LICENSE tls/{cjpm.toml,src} \
     examples/https_loopback/{cjpm.toml,src} consumer/qualification/{tls_material,gzip_wire}_test.cj \
-    consumer/{tls_provider_material,gzip_interop,gzip_wire_interop}.py \
+    consumer/interop/{tls_provider_material,gzip_interop,gzip_wire_interop}.py \
     supplemental/wirestack-material.sh "$out/src/"
 cd "$out/src"
 find . -type f -printf '%P\n' | LC_ALL=C sort | xargs -d '\n' sha256sum > "$out/inputs.sha256"
@@ -29,7 +29,7 @@ export OROS_NATIVE_DIR="$out/native" OROS_TLS_NATIVE_DIR="$tls/lib"
     --no-progress --no-color) > "$out/build.log" 2>&1
 export OROS_TLS_TEST_MATERIAL="$out/material"
 trap 'rm -rf -- "$out/material"' EXIT
-timeout -k 2s 45s python3 consumer/tls_provider_material.py "$out/material"
+timeout -k 2s 45s python3 consumer/interop/tls_provider_material.py "$out/material"
 cp "$out/material/leaf.pk8" "$out/material/trailing.pk8"
 printf '\0' >> "$out/material/trailing.pk8"
 truncate -s 262145 "$out/material/oversize"
@@ -41,6 +41,6 @@ for test in explicitTrustBundleDoesNotPutTheReferenceNameInClientHello \
     timeout -k 3s 30s "$exe" --filter="$test" --timeout-each=20s --no-progress --no-color > "$out/$test.log" 2>&1
     grep -F "[ PASSED ] CASE: $test (" "$out/$test.log"
 done
-timeout -k 5s 75s python3 consumer/gzip_wire_interop.py "$exe" > "$out/gzip.log" 2>&1
+timeout -k 5s 75s python3 consumer/interop/gzip_wire_interop.py "$exe" > "$out/gzip.log" 2>&1
 grep -F '[ PASSED ] CASE: gzipWireMetadataCodingAndIncrementalLimitsOnBothRoutes (' "$out/gzip.log"
 grep -Fx 'PASS gzip HTTP=24 HTTPS=22 metadata coding bodyless failure abandon incremental' "$out/gzip.log"

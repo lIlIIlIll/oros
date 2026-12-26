@@ -5,7 +5,7 @@
 | 可证伪条件 | 实际观察入口 |
 |---|---|
 | 原记录已取但未放行：目的区、operation、scope、shutdown 不得提前交付；放行后只能有一次原 ack、封存与权威退还，最终归还额度 | `daily/escaped-invoke.log`：`record-taken native-ack=0`；随后 key=1 的 ack、publish、同步 `authority-returned`；`trusted-record completion=closed:0 scope-return=7 shutdown=returned host-credits=0 host-bytes=0`。`authority-retired` 是调用返回后的输出，只计次数，不用于和观察者排序。 |
-| 原记录未重放：同一 dispatcher 必须仍能关闭另一个绑定，但不得借它释放原请求 | `daily/escaped-invoke-withheld.log`：`original record withheld`、`peer-closed=true`、`host-credits=1 host-bytes=2048`、`remained-pending-after-ready`、进程由外部 watchdog 以 124 结束。`consumer/src/evidence_matrix.cj:33–48` 重复核对未改的目的字节、scope、真实 native 账本、未 join、未停止与宿主额度。`matrix.py:683–712` 对原 key 的 ack/copy/publish/retirement 及提前释放另作负断言。 |
+| 原记录未重放：同一 dispatcher 必须仍能关闭另一个绑定，但不得借它释放原请求 | `daily/escaped-invoke-withheld.log`：`original record withheld`、`peer-closed=true`、`host-credits=1 host-bytes=2048`、`remained-pending-after-ready`、进程由外部 watchdog 以 124 结束。`consumer/src/evidence_matrix.cj:33–48` 重复核对未改的目的字节、scope、真实 native 账本、未 join、未停止与宿主额度。`scripts/matrix.py:683–712` 对原 key 的 ack/copy/publish/retirement 及提前释放另作负断言。 |
 
 **任意时长的结论来自转移条件，不来自 watchdog 时长。** `ProviderEngine.faultDispatch` 只置故障、停接纳、请求停止和启动 shutdown，不产生 `Completion`。`LinuxEngine.drain` 没有记录即返回；非本代只 ack 该记录，不进入 `returnRecord`；只有匹配的记录才读取计数、复制、封存。`Pending.publish` 在 `host.publish` 后实际释放原生引用，再调用 `authorityRetired`。`ProviderEngine.publish` 对 delegated 请求只写 `sealed`；`authorityRetired` 缺封存或重复到达均拒绝，只有成功分支释放槽/额度、交付结果并注销 scope。终结 worker 在资源不 idle 时不能发出 close；`shutdown` 在 bindings/worker 未清空时不能置 `stopped`。停止位、超时和另一个绑定的记录均不能满足缺失前置。因此只要原记录持续缺席，公开完成或可销毁就不可达；这不承诺失联请求最终进展。
 

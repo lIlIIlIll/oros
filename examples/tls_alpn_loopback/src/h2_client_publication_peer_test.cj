@@ -2,7 +2,7 @@
  * Managed consumer proof for the D-028 strict/adaptive HTTP/2 native slice.
  *
  * Explicit opt-in only: this test runs when `OROS_H2_PUBLICATION_PEER` names the
- * independent Python peer (`consumer/h2_client_publication_interop.py`). It
+ * independent Python peer (`consumer/interop/h2_client_publication_interop.py`). It
  * fails instead of self-skipping, so a green run always means the real peer ran.
  *
  * Per prepared role (`strict` = Http2Client, `adaptive` = HttpAdaptiveClient)

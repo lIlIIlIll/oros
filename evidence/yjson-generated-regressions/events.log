@@ -1,5 +1,0 @@
-PASS directArrayUsesInt64ArrayHook
-PASS nestedArrayMapUsesWholeMapHook
-PASS generatedPrimitiveFamiliesAcquireOneCursorAndAvoidSemanticWriter
-PASS concreteStringEntryUsesDefaultBufferedValueBudget
-PASS generatedExampleSupportContracts

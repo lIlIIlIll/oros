@@ -1,2 +1,0 @@
-PASS http1_configured_pool caps: 3 native TCP accepts, 4 exact requests, 2 refusals, one retained connection
-PASS http1_shared_owners: 2 additional TCP accepts, 3 exact requests, idle eviction, no cross-pool eviction

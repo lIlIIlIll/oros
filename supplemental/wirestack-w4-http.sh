@@ -23,7 +23,7 @@ export TMPDIR="$out/tmp" TMP="$out/tmp" TEMP="$out/tmp" CJPM_HOME="$out/home"
 cp -a --parents core/{cjpm.toml,src} linux/{cjpm.toml,src,native,build_native.sh} LICENSE tls/{cjpm.toml,src} \
     examples/https_loopback/{cjpm.toml,src} \
     consumer/qualification/{http_w4_facade_server,http_w4_h2_concurrency,https_partition,adaptive_wire}_test.cj \
-    consumer/{tls_provider_material,tls_native_interop,https_partition_interop,adaptive_wire_interop}.py \
+    consumer/interop/{tls_provider_material,tls_native_interop,https_partition_interop,adaptive_wire_interop}.py \
     supplemental/wirestack-w4-http.sh "$out/src/"
 cd "$out/src"
 find . -type f -printf '%P\n' | LC_ALL=C sort | xargs -d '\n' sha256sum > "$out/inputs.sha256"
@@ -42,7 +42,7 @@ if grep -Eq ' ol_(stage_(socket|connect|bind|accept|set|close|arm|finish)|test_c
 fi
 
 trap 'rm -rf -- "$out/material"' EXIT
-timeout -k 2s 45s python3 consumer/tls_provider_material.py "$out/material"
+timeout -k 2s 45s python3 consumer/interop/tls_provider_material.py "$out/material"
 export OROS_TLS_TEST_MATERIAL="$out/material"
 
 for test in \

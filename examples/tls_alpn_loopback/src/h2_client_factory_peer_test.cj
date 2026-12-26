@@ -238,7 +238,7 @@ private func factoryRejectReplacement(client: Http2Client, peer: FactoryPeer, pr
 
 private func factoryCase(mode: String): Unit {
     let script = getVariable("OROS_H2_FACTORY_PEER").getOrThrow({ =>
-        IllegalStateException("set OROS_H2_FACTORY_PEER to consumer/h2_client_factory_interop.py")
+        IllegalStateException("set OROS_H2_FACTORY_PEER to consumer/interop/h2_client_factory_interop.py")
     })
     let work = Directory.createTemp(getVariable("TMPDIR") ?? ".").toString()
     let process = launch("python3", [script, mode, work], stdIn: ProcessRedirect.Inherit,

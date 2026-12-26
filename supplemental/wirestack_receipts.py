@@ -244,33 +244,33 @@ PEER_LOG.update({'D036-replay-https': 'https.txt', 'D036-replay-authority': 'h2-
 PEER_CANDIDATES = {'D011-gzip-members-ru', 'D036-gzip'}
 
 PEER_COMPANIONS = {
-    'D011-sse-peer-nj': ('examples/http_loopback/src/sse.cj', 'consumer/sse_interop.py', 'consumer/http_interop.py'),
+    'D011-sse-peer-nj': ('examples/http_loopback/src/sse.cj', 'consumer/interop/sse_interop.py', 'consumer/interop/http_interop.py'),
     'D025-h2-direct-authority-oy': (
-        'consumer/h2_drain_interop.py', 'consumer/h2_interop.py', 'consumer/http_interop.py',
-        'consumer/https_interop.py', 'consumer/race_route_interop.py', 'consumer/route_interop.py',
-        'consumer/server_rotation_interop.py', 'consumer/sse_interop.py', 'consumer/ticket_interop.py',
-        'consumer/tls_native_interop.py', 'consumer/websocket_interop.py', 'consumer/wss_interop.py',
+        'consumer/interop/h2_drain_interop.py', 'consumer/interop/h2_interop.py', 'consumer/interop/http_interop.py',
+        'consumer/interop/https_interop.py', 'consumer/interop/race_route_interop.py', 'consumer/interop/route_interop.py',
+        'consumer/interop/server_rotation_interop.py', 'consumer/interop/sse_interop.py', 'consumer/interop/ticket_interop.py',
+        'consumer/interop/tls_native_interop.py', 'consumer/interop/websocket_interop.py', 'consumer/interop/wss_interop.py',
         'examples/https_loopback/src/main.cj', 'examples/https_loopback/src/outbound_budget.cj',
     ),
     'D011-client-resolver-pl': (
-        'consumer/h2_drain_interop.py', 'consumer/h2_resolver_generation_interop.py',
-        'consumer/h2_retry_interop.py', 'consumer/http_interop.py', 'consumer/tls_native_interop.py',
+        'consumer/interop/h2_drain_interop.py', 'consumer/interop/h2_resolver_generation_interop.py',
+        'consumer/interop/h2_retry_interop.py', 'consumer/interop/http_interop.py', 'consumer/interop/tls_native_interop.py',
         'examples/tls_alpn_loopback/src/main.cj', 'examples/tls_alpn_loopback/src/resolver_generation.cj',
     ),
     'D011-h1-resolver-ps': (
-        'consumer/http_interop.py', 'examples/http_loopback/src/main.cj',
+        'consumer/interop/http_interop.py', 'examples/http_loopback/src/main.cj',
         'examples/http_loopback/src/resolver_retention.cj', 'examples/http_loopback/src/rotate_resolver.cj',
     ),
     'D011-h1-resolver-qb': (
-        'consumer/http_interop.py', 'examples/http_loopback/src/main.cj',
+        'consumer/interop/http_interop.py', 'examples/http_loopback/src/main.cj',
         'examples/http_loopback/src/resolver_retention.cj', 'examples/http_loopback/src/rotate_resolver.cj',
     ),
     'D029-h1-security-qn': (
-        'consumer/http_interop.py', 'examples/http_loopback/src/main.cj',
+        'consumer/interop/http_interop.py', 'examples/http_loopback/src/main.cj',
         'examples/http_loopback/src/resolver_retention.cj', 'examples/http_loopback/src/rotate_resolver.cj',
         'examples/http_loopback/src/resolver_security.cj',
     ),
-    'D011-dns-peer-qx': ('examples/dns_loopback/src/main.cj', 'consumer/http_interop.py'),
+    'D011-dns-peer-qx': ('examples/dns_loopback/src/main.cj', 'consumer/interop/http_interop.py'),
     'D011-gzip-members-ru': (
         'examples/http_loopback/src/gzip.cj', 'examples/http_loopback/src/main.cj',
         'core/src/http/gzip/client.cj', 'core/src/http/gzip/decoder.cj', 'core/src/http/gzip/model.cj',
@@ -280,13 +280,13 @@ PEER_COMPANIONS['D025-h2-direct-authority-qx'] = PEER_COMPANIONS['D025-h2-direct
 PEER_COMPANIONS['D036-authority'] = PEER_COMPANIONS['D025-h2-direct-authority-qx']
 PEER_COMPANIONS['D036-replay-authority'] = PEER_COMPANIONS['D036-authority']
 PEER_COMPANIONS['D036-replay-rotation'] = (
-    'consumer/https_interop.py', 'consumer/tls_native_interop.py', 'consumer/h2_drain_interop.py',
-    'consumer/h2_interop.py', 'examples/https_loopback/src/main.cj', 'examples/https_loopback/src/rotating_server.cj',
+    'consumer/interop/https_interop.py', 'consumer/interop/tls_native_interop.py', 'consumer/interop/h2_drain_interop.py',
+    'consumer/interop/h2_interop.py', 'examples/https_loopback/src/main.cj', 'examples/https_loopback/src/rotating_server.cj',
     'core/src/http/secure/server_listener.cj', 'core/src/http/secure/server_worker.cj',
     'core/src/http/server_connection.cj', 'core/src/tls/connection.cj',
 )
 PEER_COMPANIONS['D036-replay-https'] = (
-    'consumer/tls_native_interop.py', 'examples/https_loopback/src/main.cj',
+    'consumer/interop/tls_native_interop.py', 'examples/https_loopback/src/main.cj',
     'examples/https_loopback/src/server.cj', 'core/src/tls/context.cj', 'core/src/tls/identity.cj',
     'core/src/tls/connection.cj', 'tls/src/provider.cj', 'tls/native/aws_lc/oros_tls_provider.c',
     'tls/native/aws_lc/oros_tls_provider.h',
@@ -297,21 +297,21 @@ PEER_COMPANIONS['D036-dns'] = PEER_COMPANIONS['D011-dns-peer-qx'] + (
 
 # Some harnesses name their executed group differently from its Python entry.
 PEER_OUTPUT = {
-    ('D011-dns-peer-qx', 'consumer/dns_interop.py#serve@types'): 'PASS DNS UDP/TCP types',
-    ('D011-gzip-members-ru', 'consumer/gzip_interop.py#main@members'):
+    ('D011-dns-peer-qx', 'consumer/interop/dns_interop.py#serve@types'): 'PASS DNS UDP/TCP types',
+    ('D011-gzip-members-ru', 'consumer/interop/gzip_interop.py#main@members'):
         'PASS http-gzip-members default=MemberLimit:10 exact=2:60:20 verified-eof=1',
 }
 
 for scenario in ('types', 'silent-pass', 'silent-server', 'refused'):
-    PEER_OUTPUT['D036-dns', f'consumer/dns_interop.py#serve@{scenario}'] = f'PASS DNS UDP/TCP {scenario}'
+    PEER_OUTPUT['D036-dns', f'consumer/interop/dns_interop.py#serve@{scenario}'] = f'PASS DNS UDP/TCP {scenario}'
 
-PIN_TARGET = 'consumer/https_interop.py#pin_profiles@'
+PIN_TARGET = 'consumer/interop/https_interop.py#pin_profiles@'
 PEER_OUTPUT['D036-replay-https', PIN_TARGET + 'hello'] = 'PASS client-hello modern strict13 pinned'
 for version in ('TLSv1_2', 'TLSv1_3'):
     PEER_OUTPUT['D036-replay-https', PIN_TARGET + version] = (
         f'PASS pin profiles {version}: matching leaf, wrong name, wrong digest, incomplete chain')
 
-GZIP_MEMBERS = 'consumer/gzip_interop.py#main@members'
+GZIP_MEMBERS = 'consumer/interop/gzip_interop.py#main@members'
 PEER_OUTPUT['D036-gzip', GZIP_MEMBERS] = PEER_OUTPUT['D011-gzip-members-ru', GZIP_MEMBERS]
 
 # Rerun affected clients with their original peer contracts and dependencies.
@@ -327,12 +327,12 @@ for replay, original in (
         if key == original:
             PEER_OUTPUT[replay, target] = event
 for mode in ('snapshot-close', 'snapshot-cache'):
-    PEER_OUTPUT['D041-dns', f'consumer/dns_interop.py#observe_queue@{mode}'] = f'PASS DNS UDP/TCP {mode}'
+    PEER_OUTPUT['D041-dns', f'consumer/interop/dns_interop.py#observe_queue@{mode}'] = f'PASS DNS UDP/TCP {mode}'
 
 PEER_LOG['D011-observable-dial'] = 'dial-error.txt'
 PEER_COMPANIONS['D011-observable-dial'] = (
     'examples/race_loopback/src/dial_errors.cj', 'examples/race_loopback/src/main.cj')
-PEER_OUTPUT['D011-observable-dial', 'consumer/dial_error_interop.py#dial_error@refused'] = (
+PEER_OUTPUT['D011-observable-dial', 'consumer/interop/dial_error_interop.py#dial_error@refused'] = (
     'PASS dial_error refused: Linux Other(0), ECONNREFUSED, TcpConnect/ConnectRefused and exact attempted peer; '
     'no endpoint classification for pre-stopped dial; same socket then listens and transfers bytes')
 PEER_LOG['D011-flow-dns'] = 'dns.txt'
@@ -341,7 +341,7 @@ for (key, target), event in tuple(PEER_OUTPUT.items()):
     if key == 'D041-dns':
         PEER_OUTPUT['D011-flow-dns', target] = event
 for symbol, mode in (('serve', 'query-cache'), ('observe_queue', 'caller-cancel')):
-    PEER_OUTPUT['D011-flow-dns', f'consumer/dns_interop.py#{symbol}@{mode}'] = f'PASS DNS UDP/TCP {mode}'
+    PEER_OUTPUT['D011-flow-dns', f'consumer/interop/dns_interop.py#{symbol}@{mode}'] = f'PASS DNS UDP/TCP {mode}'
 
 # The protocol runner executes all seven cases together. Preserve each
 # original case set, dependency closure and exact peer-event multiplicity.

@@ -1,6 +1,6 @@
 # yjson 来源准入与验收索引
 
-`Y01` 固定迁入 Oros 的 yjson 源码、许可和断言输入。`Y02`–`Y08` 的目标路径是迁移映射，不代表已发布接口或已通过的测试。工作状态见 [PROGRESS](../../PROGRESS.md#yjson-独立恢复点)，新数字契约见 [D-018](../../DECISIONS.md#d-018json-保留合法十进制数字的原字面)。
+`Y01` 固定迁入 Oros 的 yjson 源码、许可和断言输入。`Y02`–`Y08` 的目标路径是迁移映射，不代表已发布接口或已通过的测试。工作状态见 [PROGRESS](../PROGRESS.md#yjson-独立恢复点)，新数字契约见 [D-018](../../DECISIONS.md#d-018json-保留合法十进制数字的原字面)。
 
 ## 固定输入
 
@@ -23,14 +23,14 @@ R 的 `packages/yjson_macros` 是指向 M 的 `160000` gitlink。`.gitmodules` �
 校验两个固定提交的 Git checkout：
 
 ```bash
-python3 verify_yjson_intake.py "$runtime" "$macros" --corpora "$suites"
+python3 scripts/verify_yjson_intake.py "$runtime" "$macros" --corpora "$suites"
 ```
 
 `runtime` 和 `macros` 是上表两个 checkout。`suites` 包含下表中经 SHA-256 校验的压缩包，文件名为 `<仓库名>-<提交>.tar.gz`。不提供 `--corpora` 时用固定索引摘要校验向量身份；提供时逐条与语料原件核对。成功输出 `PASS yjson intake`，表示账本与输入一致，不表示运行时功能通过。公开声明另按固定 `generate_public_api_snapshot.py` 对真实 CJ 声明、独立宏及 C 头生成并核对；生成器运行时将配对宏源码放入 gitlink 对应路径，不同步分支。生成协议须在 Y05 用真实展开、已编译 V1 消费者和错误版本拒绝验证。
 
-`not-run` 行不填执行结果或摘要。常规实测行引用 `evidence/yjson-…/` 内的 JSONL 记录，绑定判定、原断言 ID（仓库、源路径、case）、Oros 入口和同轮 `sources.sha256` 摘要。验证器同时核对 Oros 入口文件字节和日志摘要；上游日志或历史同名事件不能作为当前通过证据。
+`not-run` 行不填执行结果或摘要。常规实测行引用 `evidence/yjson/yjson-…/` 内的 JSONL 记录，绑定判定、原断言 ID（仓库、源路径、case）、Oros 入口和同轮 `sources.sha256` 摘要。验证器同时核对 Oros 入口文件字节和日志摘要；上游日志或历史同名事件不能作为当前通过证据。
 
-搬迁后的 combined JSON 消费单独核对[分支回执](../../evidence/yjson-branch-combined/results.tsv)：打包门实际输出 `PASS combined-json-stream`，在无原源码的搬迁目录用交付件重链后输出 `PASS json-stream`，并核对装载的 `liboros.so`。回执绑定这次消费的源码清单和两个输出，不替代冻结归档的资格记录。
+搬迁后的 combined JSON 消费单独核对[分支回执](../../evidence/yjson/yjson-branch-combined/results.tsv)：打包门实际输出 `PASS combined-json-stream`，在无原源码的搬迁目录用交付件重链后输出 `PASS json-stream`，并核对装载的 `liboros.so`。回执绑定这次消费的源码清单和两个输出，不替代冻结归档的资格记录。
 
 ## 许可与分发
 
@@ -50,12 +50,12 @@ Y02–Y04 在一个可构建变更中替换 Pure 文法、`Value` 解码和 Oros
 
 ### 资格输入回放
 
-使用项目指定的 Daily 和同一轮安装制品。`combined` 指 combined 包中含 `liboros.so` 与 `.cjo` 的目录，`install` 指 JSON 选配安装根；`new-work` 必须不存在。回放工具使用已冻结的上游输入，不改上游 checkout，不替代 `validate.sh` 或 `validate_packaging.sh`。
+使用项目指定的 Daily 和同一轮安装制品。`combined` 指 combined 包中含 `liboros.so` 与 `.cjo` 的目录，`install` 指 JSON 选配安装根；`new-work` 必须不存在。回放工具使用已冻结的上游输入，不改上游 checkout，不替代 `scripts/validate.sh` 或 `scripts/validate_packaging.sh`。
 
 | 工具（从仓库根运行） | 参数顺序 | 判定 |
 | --- | --- | --- |
-| `python3 -B json_qualification/replay_programs.py` | `runtime macros suites combined install new-work` | 七个程序入口；运行时冻结逐进程验证，标准向量含 Pure、IDN 两条独立执行线。 |
-| `python3 -B json_qualification/replay_doc_profiles.py` | `runtime doc-ir.json combined install new-work` | 输入为固定 `cjdoc` 0.7.8 生成的 Doc IR v18；对照上游声明清单，逐例执行原编译、输出或诊断契约。`runtime` 须含原声明清单和工具脚本。 |
-| `python3 -B json_qualification/replay_benchmark_inputs.py` | `runtime combined install new-work` | 复跑选定输入、语义前置断言、固定工作量和 Pure／Native 校验和。SDK 的 `CANGJIE_STDX_PATH` 指向已安装 stdx。 |
-| `python3 -B json_qualification/compare_java_fixtures.py` | `runtime jars combined install new-work` | 用同一输入字节核对 Fastjson2 2.0.52、Jackson 2.17.2 的模型字段；JMH 1.37 及其依赖摘要见[对照收据](../../evidence/yjson-qualified-java/checks.json)。 |
-| `python3 -B json_qualification/replay_seven_preflight.py` | `runtime peers candidate sdk new-work` | `peers` 是按[外部收据](../../evidence/yjson-qualification-external/checks.json)校验并重建的比较器目录；`candidate` 是仓颉基准回放已构建的工作区。只执行七库正确性前置门，不生成正式计时收据。 |
+| `python3 -B json/json_qualification/replay_programs.py` | `runtime macros suites combined install new-work` | 七个程序入口；运行时冻结逐进程验证，标准向量含 Pure、IDN 两条独立执行线。 |
+| `python3 -B json/json_qualification/replay_doc_profiles.py` | `runtime doc-ir.json combined install new-work` | 输入为固定 `cjdoc` 0.7.8 生成的 Doc IR v18；对照上游声明清单，逐例执行原编译、输出或诊断契约。`runtime` 须含原声明清单和工具脚本。 |
+| `python3 -B json/json_qualification/replay_benchmark_inputs.py` | `runtime combined install new-work` | 复跑选定输入、语义前置断言、固定工作量和 Pure／Native 校验和。SDK 的 `CANGJIE_STDX_PATH` 指向已安装 stdx。 |
+| `python3 -B json/json_qualification/compare_java_fixtures.py` | `runtime jars combined install new-work` | 用同一输入字节核对 Fastjson2 2.0.52、Jackson 2.17.2 的模型字段；JMH 1.37 及其依赖摘要见[对照收据](../../evidence/yjson/yjson-qualified-java/checks.json)。 |
+| `python3 -B json/json_qualification/replay_seven_preflight.py` | `runtime peers candidate sdk new-work` | `peers` 是按[外部收据](../../evidence/yjson/yjson-qualification-external/checks.json)校验并重建的比较器目录；`candidate` 是仓颉基准回放已构建的工作区。只执行七库正确性前置门，不生成正式计时收据。 |

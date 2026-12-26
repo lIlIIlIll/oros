@@ -507,8 +507,8 @@ TCP／OS pipe、进程和 UDP 不进入本矩阵；各资源需要独立的平�
 
 任一步未通过时，后续步骤的结果不能用来反推前一步成立；这是单向门槛，不是加权评分。
 
-首个 Linux 实现验证入口为仓库根目录的 [`validate.sh`](../../validate.sh)。在目标 SDK 环境中，从仓库根目录运行
-`bash validate.sh ./validation-run`，其中 `validation-run` 必须尚不存在。
+首个 Linux 实现验证入口为仓库根目录的 [`scripts/validate.sh`](../../validate.sh)。在目标 SDK 环境中，从仓库根目录运行
+`bash scripts/validate.sh ./validation-run`，其中 `validation-run` 必须尚不存在。
 脚本构建独立消费包，保存原始日志、源码摘要和逐项矩阵。返回码 `0` 表示矩阵通过，`3` 表示已运行检查未失败但矩阵尚未闭合；
 运行或构建失败返回非零，不能用冒烟成功代替门槛。
 

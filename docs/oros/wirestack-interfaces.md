@@ -51,7 +51,7 @@ Unix 数据报首批交付保留显式 `sendTo`、owned receive 与准确的原�
 
 **服务端。** HTTP/1.1 连接处理接收已接受、已转交的双工能力；监听、TLS 握手与协议选择留在外层装配。调用方在作用域内运行连接处理；连接由处理者或其连接池拥有，监听器独立关闭。HTTP 不要求读侧 shutdown 或 TLS 的 `close_notify`；TLS 的关闭政策由 TLS 层兑现。HTTPS 装配须在交给相同 HTTP 核心前完成证书／主机名检查；未启用 HTTP/2 时只协商受支持的协议，不将不认识的 ALPN 当 HTTP/1.1 使用。
 
-`oros.http.secure.acceptHttp2Tls` 自调用入口起拥有已经接受的 `HttpDuplex`；配置或握手拒绝也须释放它。仅接受 ALPN 列表 `["h2"]`，握手完成且协商到 h2 后才交付未启动的 `Http2Connection`。是否强制客户端证书取决于显式 `TlsServerContext`；通过 PKIX 验证不是应用层授权。独立对端的[实测范围](../../evidence/wirestack-d011-mutual-tls/https.txt)包括两种 TLS 版本和错根、缺证、协议错配。
+`oros.http.secure.acceptHttp2Tls` 自调用入口起拥有已经接受的 `HttpDuplex`；配置或握手拒绝也须释放它。仅接受 ALPN 列表 `["h2"]`，握手完成且协商到 h2 后才交付未启动的 `Http2Connection`。是否强制客户端证书取决于显式 `TlsServerContext`；通过 PKIX 验证不是应用层授权。独立对端的[实测范围](../../evidence/wirestack/wirestack-d011-mutual-tls/https.txt)包括两种 TLS 版本和错根、缺证、协议错配。
 
 `Http2Connection.start` 的选项约束前言写入与接管前检查，不给该连接持有的两个作用域任务设置寿命。前言失败的 `IOException.transferred` 是已验证的前言／SETTINGS 线上前缀，不是正文、密文或 TCP 送达证明。`shutdown` 封闭接纳并提交 GOAWAY，不结束既有流；队列拒绝后只显式重试同一边界。`finish` 先排空 writer，再取得实际传输退役证据并汇合启动、reader 和 writer；排空观察可取消或超时，不能以未汇合冒充完成。需要强制终结时走 `abort`；拒绝会原样报告，连接尚不可视为已退役。
 

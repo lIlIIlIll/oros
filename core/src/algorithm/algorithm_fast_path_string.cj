@@ -20,21 +20,36 @@ func distinctString(items: Array<String>): Array<String> {
     out.toArray()
 }
 
+/// Concrete non-generic overload avoiding generic-entry closure thunk overhead (D-063).
+public func groupBy(items: Array<String>, key: (String) -> String): Array<(String, Array<String>)> {
+    if (items.size == 0) {
+        return Array<(String, Array<String>)>()
+    }
+    groupByString(items, key)
+}
+
+/// Concrete non-generic overload avoiding generic-entry closure thunk overhead (D-063).
+public func countBy(items: Array<String>, key: (String) -> String): Array<(String, Int64)> {
+    if (items.size == 0) {
+        return Array<(String, Int64)>()
+    }
+    countByString(items, key)
+}
+
 func groupByString(items: Array<String>, key: (String) -> String): Array<(String, Array<String>)> {
     let index = HashMap<String, Int64>()
     let keys = ArrayList<String>()
     let groups = ArrayList<ArrayList<String>>()
     for (item in items) {
         let k = key(item)
-        if (let Some(pos) <- index.get(k)) {
-            groups[pos].add(item)
-        } else {
-            let pos = groups.size
-            let _ = index.add(k, pos)
-            keys.add(k)
-            let bucket = ArrayList<String>()
-            bucket.add(item)
-            groups.add(bucket)
+        let pos = groups.size
+        match (index.addIfAbsent(k, pos)) {
+            case Some(existing) => groups[existing].add(item)
+            case None =>
+                keys.add(k)
+                let bucket = ArrayList<String>()
+                bucket.add(item)
+                groups.add(bucket)
         }
     }
     Array<(String, Array<String>)>(keys.size, { i => (keys[i], groups[i].toArray()) })
@@ -46,13 +61,12 @@ func countByString(items: Array<String>, key: (String) -> String): Array<(String
     let counts = ArrayList<Int64>()
     for (item in items) {
         let k = key(item)
-        if (let Some(pos) <- index.get(k)) {
-            counts[pos] += 1
-        } else {
-            let pos = counts.size
-            let _ = index.add(k, pos)
-            keys.add(k)
-            counts.add(1)
+        let pos = counts.size
+        match (index.addIfAbsent(k, pos)) {
+            case Some(existing) => counts[existing] += 1
+            case None =>
+                keys.add(k)
+                counts.add(1)
         }
     }
     Array<(String, Int64)>(keys.size, { i => (keys[i], counts[i]) })

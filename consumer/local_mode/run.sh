@@ -2,7 +2,7 @@
 # Opt-in: bash consumer/local_mode/run.sh in a Cangjie SDK shell with local mode support.
 set -euo pipefail
 root=$(cd -- "$(dirname -- "$0")/../.." && pwd)
-source "$root/release_gate.sh"
+source "$root/scripts/release_gate.sh"
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 export TMPDIR="$work" TMP="$work" TEMP="$work" LC_ALL=C

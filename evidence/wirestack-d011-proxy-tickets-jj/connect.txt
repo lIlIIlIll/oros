@@ -1,3 +1,0 @@
-PASS main connect: actual TCP authority, 103 then 204, ordered upgraded bytes, readable 407, two terminal sockets
-PASS pooled CONNECT: one charged tunnel survives both seals and client close, then refunds on real EOF
-PASS pooled CONNECT via proxy: one authority-form hop on each socket, policy credentials, readable 407

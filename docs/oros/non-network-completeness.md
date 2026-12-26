@@ -14,19 +14,19 @@
 | D | 标准库已有，无须重复实现 | 只指可直接替代的那部分。例：目录枚举可用标准库，不等于标准写流能报告失败前缀。 |
 | E | 有实际需求、待设计评审的扩展 | 有可定位的调用方和现有方案的局限。先验证现有路径，再决定是否扩公共面。 |
 
-同一包按能力分列标签，不把标签相加计算完成率。`—` 仅用作范围说明：未选配、未发现独立需求或设计名与交付名不同，不是第六种功能判定。下文的 A/B/C/D/E 不是建设阶段，也不替代[正式判据](../../ACCEPTANCE.md)中的 `pass`、`partial`、`fail`、`not-run` 和 `n/a`。
+同一包按能力分列标签，不把标签相加计算完成率。`—` 仅用作范围说明：未选配、未发现独立需求或设计名与交付名不同，不是第六种功能判定。下文的 A/B/C/D/E 不是建设阶段，也不替代[正式判据](../ACCEPTANCE.md)中的 `pass`、`partial`、`fail`、`not-run` 和 `n/a`。
 
 ### 证据索引
 
-- **F｜首版 `11baa5ca`。** [交接范围](first-delivery.md)、[最终逐项裁决](../../evidence/oros-linux-x86_64-daily-11baa5ca/signoff/current.tsv)和[交接摘要](../../evidence/oros-linux-x86_64-daily-11baa5ca/DELIVERY-SHA256SUMS)。全表 1,079 行 `pass`、20 行 `n/a`，含网络行，不是本表的非网络计数。下文大写义务 ID 可在该 TSV 中精确查找。按最终裁决而非早期 `initial-*` 表判断。
-- **Y｜JSON 专项 `3ab24bc8`。** [Y08 独立签收](../../PROGRESS.md#yjson-独立恢复点)、[发布锚点](../../evidence/yjson-cursor-regression/native-dom-release.tsv)、[解包回放](../../evidence/yjson-cursor-regression/native-dom-exported-replays.tsv)、[替换的旧义务](yjson-oros-obligations.tsv)。仅限冻结版，不能将首版的整数限制或 Y08 的性能结论直接套到当前 `Json`。
-- **T｜终端消费扩展。** [TC-01 至 TC-12 的实现、断言和缺测](../../TRACEABILITY.md#终端消费扩展d-043-至-d-045)、[独立复审及最终交付记录](../../PROGRESS.md)。锚点 `401a20a027a0cf78ce994158ce5a964b722c0c42f19e0493c8eeb5c7869b8a4a`，对应 2,078 个核心用例、197 个场景、97 行矩阵及两轮 146 项一致制品。A/T 指复审通过的子项，不包括未经注入的窗口。原始目录不在仓内；本次核对了留存锚点、门回执、输入清单和相关日志摘要。
-- **L｜后续 Linux 合并候选。** [源码清单](../../evidence/wirestack-d011-observable/sources.sha256)、[场景](../../evidence/wirestack-d011-observable/scenarios.tsv)、[矩阵](../../evidence/wirestack-d011-observable/matrix.tsv)、[重定位](../../evidence/wirestack-d011-observable/base-relocation.tsv)、[交付摘要](../../evidence/wirestack-d011-observable/delivery.sha256)。只引用共享基础包、文件和进程结果。L 证明相应版本参加了哪些门槛，不为每个新 API 补发独立签收。
+- **F｜首版 `11baa5ca`。** [交接范围](first-delivery.md)、[最终逐项裁决](../../evidence/daily/oros-linux-x86_64-daily-11baa5ca/signoff/current.tsv)和[交接摘要](../../evidence/daily/oros-linux-x86_64-daily-11baa5ca/DELIVERY-SHA256SUMS)。全表 1,079 行 `pass`、20 行 `n/a`，含网络行，不是本表的非网络计数。下文大写义务 ID 可在该 TSV 中精确查找。按最终裁决而非早期 `initial-*` 表判断。
+- **Y｜JSON 专项 `3ab24bc8`。** [Y08 独立签收](../PROGRESS.md#yjson-独立恢复点)、[发布锚点](../../evidence/yjson/yjson-cursor-regression/native-dom-release.tsv)、[解包回放](../../evidence/yjson/yjson-cursor-regression/native-dom-exported-replays.tsv)、[替换的旧义务](yjson-oros-obligations.tsv)。仅限冻结版，不能将首版的整数限制或 Y08 的性能结论直接套到当前 `Json`。
+- **T｜终端消费扩展。** [TC-01 至 TC-12 的实现、断言和缺测](../TRACEABILITY.md#终端消费扩展d-043-至-d-045)、[独立复审及最终交付记录](../PROGRESS.md)。锚点 `401a20a027a0cf78ce994158ce5a964b722c0c42f19e0493c8eeb5c7869b8a4a`，对应 2,078 个核心用例、197 个场景、97 行矩阵及两轮 146 项一致制品。A/T 指复审通过的子项，不包括未经注入的窗口。原始目录不在仓内；本次核对了留存锚点、门回执、输入清单和相关日志摘要。
+- **L｜后续 Linux 合并候选。** [源码清单](../../evidence/wirestack/wirestack-d011-observable/sources.sha256)、[场景](../../evidence/wirestack/wirestack-d011-observable/scenarios.tsv)、[矩阵](../../evidence/wirestack/wirestack-d011-observable/matrix.tsv)、[重定位](../../evidence/wirestack/wirestack-d011-observable/base-relocation.tsv)、[交付摘要](../../evidence/wirestack/wirestack-d011-observable/delivery.sha256)。只引用共享基础包、文件和进程结果。L 证明相应版本参加了哪些门槛，不为每个新 API 补发独立签收。
 - **平台。** F、Y、T、L 的 Linux 结论限 x86_64 GNU、Cangjie Daily `1.3.0-alpha.20261126001016`（cjnative）及各自明列的构建模式。Linux 进程后端显式选用 `orosProcess=enabled`，依赖 glibc 2.34 起的 `addclosefrom_np`。STS 1.2.0 为下游验证，不提升为支持基线；见 [SUPPORT](../../SUPPORT.md)。
 
 ## 非网络增量复核
 
-对象为 `ea48b6a` 的生产实现，Linux x86_64 GNU、Daily `1.3.0-alpha.20261126001016`。复用 TC-09g/h 的 `release-anchor.json`（SHA-256 `b745e986afc6f20c8b004035c48547d68adc115b0167e17bda8193088dc0efd9`），逐门核对回执和事件清单。494 项共同输入及 137 项 Daily 附加输入与提交相同。下表为独立复核结论；[补验摘要](../../evidence/non-network-ea48b6a/supplement.sha256)以仓外补验目录为根，`scoped.sha256` 以其中 `src/` 为根。补验不改写原轮记录。
+对象为 `ea48b6a` 的生产实现，Linux x86_64 GNU、Daily `1.3.0-alpha.20261126001016`。复用 TC-09g/h 的 `release-anchor.json`（SHA-256 `b745e986afc6f20c8b004035c48547d68adc115b0167e17bda8193088dc0efd9`），逐门核对回执和事件清单。494 项共同输入及 137 项 Daily 附加输入与提交相同。下表为独立复核结论；[补验摘要](../../evidence/non-network/non-network-ea48b6a/supplement.sha256)以仓外补验目录为根，`scoped.sha256` 以其中 `src/` 为根。补验不改写原轮记录。
 
 | 项 | 判定 | 实现、直接断言与运行证据 |
 |---|---|---|
@@ -41,16 +41,16 @@ B1/B4 在隔离的 `examples/tools` 以 `cjpm build -j2` 构建，分别运行�
 ### JSON 功能补验
 
 - **Y02–Y04：** 同源 Daily 的 JSON 605 项、序列化 4 项及普通、combined 流消费可复用。[数值对照](../../json_qualification/make_value_vectors.py)与 `value_oracle` 新跑 4,594 例；[收据对照](../../trial/receipt_cases.py)在可写副本上用纯库与原 Linux 后端分别接受等价拼写、拒绝重算摘要后的数值变更。只读目录造成的权限拒绝不计作数值拒绝。
-- **Y05–Y06：** `examples/json_codec` 156 项、`json_algorithms` 132 项全过。`Json` 正编译，`YJson` 导入被拒。相同 combined 核心与独立程序，旧安装算法错误接受 `$.[0]`；新安装算法对该式和 `$[? @.[0]]` 分别报字节 2、6，对 `[11,[22]]` 的 `$[0]` 和 `$..[0]` 分别返回 `11` 和 `11,22`。
+- **Y05–Y06：** `examples/json_codec` 156 项、`json/json_algorithms` 132 项全过。`Json` 正编译，`YJson` 导入被拒。相同 combined 核心与独立程序，旧安装算法错误接受 `$.[0]`；新安装算法对该式和 `$[? @.[0]]` 分别报字节 2、6，对 `[11,[22]]` 的 `$[0]` 和 `$..[0]` 分别返回 `11` 和 `11,22`。
 - **标准语料：** [固定三份归档](yjson-intake.md)校验后运行 [run_standards.py](../../json_qualification/run_standards.py)。Pure 2,737、Formats 337，共 3,074 项有效性通过；另有 Pure 必选词汇表拒绝 2 项、可选忽略 2 项，均符合预期。
 - **Y07：** 复制打包 A 的已验证输入，将 `lib_json_path.cj` 和 `json_path_test.cj` 更新为 `ea48b6a` 版本。按原规则重写构建路径，复用 A 的 combined 库，重跑[选配安装](../../json_qualification/verify_packages.sh)与[六种独立消费](../../json_qualification/replay_consumers.py)。`lib/` 仅算法 `.a`、`.cjo` 与格式 `.so` 不同。普通优化版扫描器、Custom 和 yyjson 用例通过；默认命中 `scan_positive_integers_avx2`，强制标量未命中两个数字 AVX2 断点。两种 yyjson 版本的静、动态共链接通过。
 - **初审阻塞：** `ea48b6a` 未跟踪 [PSL 来源元数据](../../third_party/public_suffix/source.json)，干净归档在生成输入清单时被拒。`defc8f16d1` 已纳入原件并仅对该路径解除忽略；与打包 A 的 SHA-256 一致，未改变列表、许可或生成数据。
 
 ### B3 交付复核
 
-**验证对象。** `defc8f16d1` 的全新 Git 归档通过 `python3 -B third_party/public_suffix/generate.py --check`，977 项输入齐全。首个成功归档的 Java 对照程序将 `Json` 类型当成同名宏。修正[对照调用](../../json_qualification/compare_java_fixtures.py)后，只有这一项打包输入变化；它不进入发行归档。最终候选为该提交加该脚本（SHA-256 `677e100f1962da99097ecd2e6c9d9242b05f9678b63a91998fab88d388f764ca`），不含后续并行改动。两轮 `release_runner.py` 成功候选各自有锚点，`release_export.py` 导出的两份 tar 逐字节相同；修正后 Java 回放所用脚本与最终锚点相符。
+**验证对象。** `defc8f16d1` 的全新 Git 归档通过 `python3 -B third_party/public_suffix/generate.py --check`，977 项输入齐全。首个成功归档的 Java 对照程序将 `Json` 类型当成同名宏。修正[对照调用](../../json_qualification/compare_java_fixtures.py)后，只有这一项打包输入变化；它不进入发行归档。最终候选为该提交加该脚本（SHA-256 `677e100f1962da99097ecd2e6c9d9242b05f9678b63a91998fab88d388f764ca`），不含后续并行改动。两轮 `scripts/release_runner.py` 成功候选各自有锚点，`scripts/release_export.py` 导出的两份 tar 逐字节相同；修正后 Java 回放所用脚本与最终锚点相符。
 
-[外部证据摘要](../../evidence/non-network-defc8f1/external.sha256)以本次仓外运行目录为根，不是自包含证据包。`final/` 为修正后的三门，`qualified/` 为修正前的完整对照。仅对相同归档、相同入口和断言复用结果。
+[外部证据摘要](../../evidence/non-network/non-network-defc8f1/external.sha256)以本次仓外运行目录为根，不是自包含证据包。`final/` 为修正后的三门，`qualified/` 为修正前的完整对照。仅对相同归档、相同入口和断言复用结果。
 
 | 义务 | 独立复核结果 |
 |---|---|
@@ -62,11 +62,11 @@ B1/B4 在隔离的 `examples/tools` 以 `cjpm build -j2` 构建，分别运行�
 
 **失败记录。** 默认调度首轮 `process-wait-fence` 关闭标准输入得到 `Cancelled(0)`；串行轮 `process-observers` 也在关闭时被取消，`stream-exit-standalone` 未观察到 EAGAIN。三场景在默认、4、8 三种配置下各单跑十次均通过，不能据此认定已修复。首次八线程打包 A 因空间不足中止；恢复空间后从头执行。夹具原轮 12/13，单线程小堆一轮中断、另一轮 11/13，包含生命周期超时和标准库 DOM 基准统计异常，均不拼入通过轮。
 
-**历史与现行输入。** 在 `61e1bf6` 用同版 `verify_yjson_intake.py`、固定上游及三份语料复验，2,171 个文件加 gitlink、1,128 条 API、4,055 个断言输入及 58 条义务通过。当前树执行旧映射仍失败：旧 `test_json_yjson.c`、`test_yjson_colink.c` 对应现有 `test_json_yyjson.c`、`test_yyjson_colink.c`；原 JSON 专用内存流已由 `BytesReader`、`MemoryStream` 和 `readToEnd` 等替代。旧断言表按目标文件检查有 947 行字节不符、11 行路径不存在，不能用重命名或重算摘要替代逐项裁决。
+**历史与现行输入。** 在 `61e1bf6` 用同版 `scripts/verify_yjson_intake.py`、固定上游及三份语料复验，2,171 个文件加 gitlink、1,128 条 API、4,055 个断言输入及 58 条义务通过。当前树执行旧映射仍失败：旧 `test_json_yjson.c`、`test_yjson_colink.c` 对应现有 `test_json_yyjson.c`、`test_yyjson_colink.c`；原 JSON 专用内存流已由 `BytesReader`、`MemoryStream` 和 `readToEnd` 等替代。旧断言表按目标文件检查有 947 行字节不符、11 行路径不存在，不能用重命名或重算摘要替代逐项裁决。
 
-**现行候选索引。** `ledger_line` 对应[原断言表](yjson-assertions.tsv)物理行号，含表头。新增五个模块原生与格式测试共 82 项通过。[逐事件表](../../evidence/non-network-defc8f1/case-events.tsv)将 891 条测试、3,074 条标准有效性输入分别定位到不同的通过事件。读取器同名测试依上游所属类区分；第 275、281、289、291 行是 yyjson 不回退后的替代断言，不认定为旧行为等价。第 1792–1795 行的有效性由 Formats 执行。
+**现行候选索引。** `ledger_line` 对应[原断言表](yjson-assertions.tsv)物理行号，含表头。新增五个模块原生与格式测试共 82 项通过。[逐事件表](../../evidence/non-network/non-network-defc8f1/case-events.tsv)将 891 条测试、3,074 条标准有效性输入分别定位到不同的通过事件。读取器同名测试依上游所属类区分；第 275、281、289、291 行是 yyjson 不回退后的替代断言，不认定为旧行为等价。第 1792–1795 行的有效性由 Formats 执行。
 
-[另外 90 条](../../evidence/non-network-defc8f1/case-groups.tsv)登记分组证据和限制，包含未单跑的 Fastjson2 启动脚本，不按行数报通过。[关联摘要](../../evidence/non-network-defc8f1/bindings.sha256)相对仓外运行目录；`first-gates.tar.zst` 保留修正前的完整三门。索引证明可定位，不是 4,055 条重新签收。B3 仍需复核现行 API、替代断言与分组证据，并单独审批正式性能复验。
+[另外 90 条](../../evidence/non-network/non-network-defc8f1/case-groups.tsv)登记分组证据和限制，包含未单跑的 Fastjson2 启动脚本，不按行数报通过。[关联摘要](../../evidence/non-network/non-network-defc8f1/bindings.sha256)相对仓外运行目录；`first-gates.tar.zst` 保留修正前的完整三门。索引证明可定位，不是 4,055 条重新签收。B3 仍需复核现行 API、替代断言与分组证据，并单独审批正式性能复验。
 
 ### 只读试用
 
@@ -79,7 +79,7 @@ B1/B4 在隔离的 `examples/tools` 以 `cjpm build -j2` 构建，分别运行�
 ## 逐包矩阵
 
 此表保留初审分类，B1–B4、E1 和 TC-09g/h 以后续[增量复核](#非网络增量复核)为准。
-包名链接指向实现。`tools` 指[独立工具消费方](../../examples/tools/src/main.cj)；`wireFields` 虽得名于协议，实际直接断言字节序、ASCII、区间数字、Base64、CRC32，不需要网络。涉及的工作包按[实施计划](../../IMPLEMENTATION_PLAN.md)与[追踪表](../../TRACEABILITY.md)定位。
+包名链接指向实现。`tools` 指[独立工具消费方](../../examples/tools/src/main.cj)；`wireFields` 虽得名于协议，实际直接断言字节序、ASCII、区间数字、Base64、CRC32，不需要网络。涉及的工作包按[实施计划](../IMPLEMENTATION_PLAN.md)与[追踪表](../TRACEABILITY.md)定位。
 
 ### P1：基础类型、I/O 和测试
 
@@ -92,7 +92,7 @@ B1/B4 在隔离的 `examples/tools` 以 `cjpm build -j2` 构建，分别运行�
 | [`oros.text`](../../core/src/text/) | A · B · D · E | F：码点切片、字节位置、ASCII 转义，`MAN-TEXT-SLICE`。T：TC-01、07，单标量扫描、SDK 整串小写包含；[边界测试](../../core/src/text/utf8_scan_test.cj)、[搜索差分](../../core/src/text/search_test.cj)。 | B：D-036 ASCII 字节工具有 `wireFields`；扫描快路与 T 有差异，见 B2。D：大小写规则由 `std.unicode` 提供。E2：缓存候选与查询复用。不承诺折叠后位置。 |
 | [`oros.text.utf8`](../../core/src/text/utf8/lead.cj) | A | T：模块内 `utf8LeadShape` 为 TC-01 提供首字节宽度与续字节范围；`rejectBeforeExpectedWidth` 覆盖非法短前缀。 | `protected package`，随 `scanUtf8` 验证；不独立发布，不替调用者选择非法序列的消费步长。 |
 | [`oros.concurrent`](../../core/src/concurrent/) | A · B · D | F：取消注销、父子作用域退役、`Channel` 满槽及关闭后排空、`Limiter`；`MAN-CANCEL-CALL-WINS`、`MAN-SCOPE-PARENT`、`MAN-CONC-CHANNEL-CLOSE`。 | B：`preparePublication` 分开发布与投递，见[两种胜序](../../examples/concurrent/src/main.cj)及 TC-10f。D：复用 `spawn`、`Future` 和同步原语。通用 Promise 为 `MAN-CONC-COMPLETION` 原定 `n/a`，不是已漏实现的 P1 接口。 |
-| [`oros.io`](../../core/src/io/) | A · B · D | F：Sync、Async、Direct、内存介质、整段工具、组合读、缓冲、严格 UTF-8、[有界管道](../../examples/pipe/src/main.cj)及 provider；`MAN-ATOOL-COPY-LATE-PREFIX`、`MAN-PIPE-BACKPRESSURE`。T：TC-03、04 的[有界输入](../../core/src/io/tools.cj)和[借用输出](../../core/src/io/standard_stream.cj)。 | B：`pipeDirectOnClock`、`awaitConsumed` 有[专项记录](../../PROGRESS.md)和管道消费断言，非首版原义务。D：普通 `InputStream`／`OutputStream` 照用；前者不猜测异常进度，后者不能反向伪装精确 `Writer`。 |
+| [`oros.io`](../../core/src/io/) | A · B · D | F：Sync、Async、Direct、内存介质、整段工具、组合读、缓冲、严格 UTF-8、[有界管道](../../examples/pipe/src/main.cj)及 provider；`MAN-ATOOL-COPY-LATE-PREFIX`、`MAN-PIPE-BACKPRESSURE`。T：TC-03、04 的[有界输入](../../core/src/io/tools.cj)和[借用输出](../../core/src/io/standard_stream.cj)。 | B：`pipeDirectOnClock`、`awaitConsumed` 有[专项记录](../PROGRESS.md)和管道消费断言，非首版原义务。D：普通 `InputStream`／`OutputStream` 照用；前者不猜测异常进度，后者不能反向伪装精确 `Writer`。 |
 | [`oros.fs`](../../core/src/fs/) | A · B · D · E | F：`openWith` 缺后端、拒绝未声明模式及真文件进度，`MAN-FS-ABSENT`、`MAN-FS-PROGRESS`。T：TC-08、09，`FileSnapshotSource` 与 `AtomicFilePublisher` 分权，[实际消费](../../examples/linux_file/src/main.cj)。 | B：TC-09g 定向通过，待新制品验收。D：目录、元数据、临时目录走 `std.fs`。E1：普通只读消费。`ReadOnly` 等枚举值不等于该后端宣称支持。 |
 | [`oros.fs.capture`](../../core/src/fs/capture/regular_capture.cj) | B · D | 内部 `captureRegularFile` 使用 `std.fs.FileInfo` 和 `File`，检查普通文件、上下限、截断及增长；将 FS 异常归为 `Unreadable`。L 有源码绑定。 | `protected package`；已有系统配置调用，不将网络调用的验证外推为通用文件读取验收。不能替代 TC-08 的精确 I/O 契约。 |
 | [`oros.testing`](../../core/src/testing/) | A · B · D | F：脚本化短传输、`ManualClock` 和真实宿主晚完成／退役；`MAN-TEST-RETIRE-RETURN`、[scriptedLateRetirement](../../examples/testing/src/retirement.cj)。 | B：D-039 `MemoryDuplex`、`MemoryListener`、`TransferGate` 有[定向断言](../../core/src/testing/memory_duplex_test.cj)，最新清理测试与 T 不同。D：沿用 `std.unittest`。测试包不进生产 combined，见 `MAN-ARCH-TESTING-EXCLUDED`。 |
@@ -148,7 +148,7 @@ B1/B4 在隔离的 `examples/tools` 以 `cjpm build -j2` 构建，分别运行�
 
 **修复后（TC-09g）。** [单文件事务](fs.md#单文件事务候选)保留首次 `fstat` 的错误，只通过原 fd 恢复身份。原第 5 案六次均清除本次空文件；第 6、8 案共 12 次保留替换物并附 `ESTALE`；第 10 案六次均报告 `ENOMEM` 和 `EACCES`，不再丢失次错。
 
-[永久探针](../../consumer/native/file_publish_probe.c)和[公开入口断言](../../consumer/src/file_publish_early.cj)还覆盖恢复身份失败、名字核验失败、恢复后删除被拒、删除与三个关闭同时失败。最后一案的 `causes` 依次为 `ENOMEM`、`EACCES`、`EIO`、`ENOSPC`、`EDQUOT`。不能确认身份或无法删除时仍可能残留，不按文件名盲删。同根重试不负责清扫上次残留。核对与删除不是 CAS，仍要求可信目录和外部改名串行化。[定向验证记录](../../PROGRESS.md)不修改 T/L 的历史判定。
+[永久探针](../../consumer/native/file_publish_probe.c)和[公开入口断言](../../consumer/src/file_publish_early.cj)还覆盖恢复身份失败、名字核验失败、恢复后删除被拒、删除与三个关闭同时失败。最后一案的 `causes` 依次为 `ENOMEM`、`EACCES`、`EIO`、`ENOSPC`、`EDQUOT`。不能确认身份或无法删除时仍可能残留，不按文件名盲删。同根重试不负责清扫上次残留。核对与删除不是 CAS，仍要求可信目录和外部改名串行化。[定向验证记录](../PROGRESS.md)不修改 T/L 的历史判定。
 
 #### 修复前的十个故障窗口
 
@@ -176,7 +176,7 @@ B1/B4 在隔离的 `examples/tools` 以 `cjpm build -j2` 构建，分别运行�
 |---|---|---|
 | B1 | [D-042](../../DECISIONS.md#d-042反向字节搜索与单项环境设置) 仍在进度账本标为待独立验收。T 中两轮 `bytes.log`、`tools.log` 已有，不能把运行成功等同裁决。 | 独立复核[重叠起点、空针、子视图越界](../../examples/bytes/src/storage.cj)和[隔离进程缺省、空值、修改、删除、NUL](../../examples/tools/src/main.cj)，绑定相应源码与日志后再更新状态。 |
 | B2 | T 后的非网络变化为 `text/utf8_scan.cj`、`encoding/utf8_decoder.cj`、`encoding/utf8_decoder_test.cj`、`testing/duplex_cleanup_test.cj`。L 已收录这些输入。 | 复用 L 的相同字节，核对非法短前缀、尾段重启、别名及延迟清理；如需签收下游，再绑定下游使用的同版依赖。不能从 T 外推新版本或以算术边界代替真实超大分配。 |
-| B3 | [D-035](../../DECISIONS.md#d-035json-使用-oros-的命名和基础能力) 明确旧签收不覆盖同版命名切换。已有[定向回归](../../PROGRESS.md#json-集成)和后续安装门，但未找到以当前完整输入重签的 Y08 级专项裁决。 | 先区分旧清单原始摘要不符与当前实现差异。按 Y02–Y08 复核受影响的生成代码、选配链接、标准语料、数值与性能证据；只补不能复用的项，保留旧账本。 |
+| B3 | [D-035](../../DECISIONS.md#d-035json-使用-oros-的命名和基础能力) 明确旧签收不覆盖同版命名切换。已有[定向回归](../PROGRESS.md#json-集成)和后续安装门，但未找到以当前完整输入重签的 Y08 级专项裁决。 | 先区分旧清单原始摘要不符与当前实现差异。按 Y02–Y08 复核受影响的生成代码、选配链接、标准语料、数值与性能证据；只补不能复用的项，保留旧账本。 |
 | B4 | D-019、D-036、D-039 等共享增量有直接断言、专项或组合验证；范围不等于各自独立通用包签收。 | 先核对 `tools.wireFields`、`splitCancellationPublication`、`awaitConsumed` 和测试双工的逐项证据。没有单独交付需求的内部能力，随实际消费者复核，不额外造包。 |
 
 TC-12 属下游装配，不增设 Oros 包。默认与 Linux 选配的编辑、保存冲突、剪贴板及终端恢复已有 T 记录；构造回滚包含静态审阅，未注入全部分配故障。这是验证边界，不是已证明的构造错误。
@@ -208,9 +208,9 @@ TC-12 属下游装配，不增设 Oros 包。默认与 Linux 选配的编辑、�
 
 [D-060](../../DECISIONS.md#d-060c2-插入保序映射-linkedhashmap) 已交付 `oros.collection.LinkedHashMap`，[D-061](../../DECISIONS.md#d-061强制立项-collection-专项-c1-c5) 已强制立项 `C1–C5`（待独立设计评审与实现）。[D-050](../../DECISIONS.md#d-050第三批资源复用与指标采集) 已选择 `cache`、`pool` 和 `metrics`，Prometheus 为只读快照的编码包，未选择额外容器或传输服务。下表保留选择前的初审结果。
 
-以下保留初审时点。[D-049](../../DECISIONS.md#d-049版本化文件包与抽样复核) 后续选择 `glob`、`semver`、`uuid`、`random`、`compress`、`archive` 及已有 `hash` 的增量能力。当前范围与验证另见[接口](api.md#版本化打包与抽样d-049)和[进度](../../PROGRESS.md)，不改写初审判定。
+以下保留初审时点。[D-049](../../DECISIONS.md#d-049版本化文件包与抽样复核) 后续选择 `glob`、`semver`、`uuid`、`random`、`compress`、`archive` 及已有 `hash` 的增量能力。当前范围与验证另见[接口](api.md#版本化打包与抽样d-049)和[进度](../PROGRESS.md)，不改写初审判定。
 
-以下 19 个名称来自[包表及可选宏表](packages.md)，不与 39 个实际包重复。未选项以 [P4-01](../../IMPLEMENTATION_PLAN.md) 或所属工作包的显式选择为准，不按包名推导开发任务。
+以下 19 个名称来自[包表及可选宏表](packages.md)，不与 39 个实际包重复。未选项以 [P4-01](../IMPLEMENTATION_PLAN.md) 或所属工作包的显式选择为准，不按包名推导开发任务。
 
 | 规划名 | 分类 | 处理依据 |
 |---|---|---|

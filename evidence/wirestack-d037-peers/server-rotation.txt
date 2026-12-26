@@ -1,8 +1,0 @@
-PASS exercise_http1 graceful: pinned TLS 1.2, fresh TLS 1.3 on same listener, sealed pipeline, zero returned owners
-PASS exercise_http1 security: pinned TLS 1.2, fresh TLS 1.3 on same listener, sealed pipeline, zero returned owners
-PASS exercise_http2 graceful: pinned TLS 1.2 stream, fresh TLS 1.3 on same listener, zero returned owners
-PASS exercise_http2 security: pinned TLS 1.2 stream, fresh TLS 1.3 on same listener, zero returned owners
-PASS exercise_pending both: accepted TCP pins TLS policy; security retires a peer that sent no ClientHello
-PASS exercise_capacity reclaim: refusal at 64, reclaim without another accept, 64 held sockets retired by close
-PASS exercise_rejected_update closed: rejected key left the original generation active; 80 updates retained one
-PASS exercise_sole_slot reuse: accept and rotation reap the original connection; 16 next-generation exchanges

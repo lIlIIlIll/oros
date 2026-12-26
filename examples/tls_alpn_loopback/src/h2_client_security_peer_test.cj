@@ -2,7 +2,7 @@
  * Managed consumer proof for the D-028 SecurityReplacement native slice.
  *
  * Explicit opt-in only: `OROS_H2_SECURITY_PEER` must name
- * `consumer/h2_client_security_interop.py`; without it this test fails instead
+ * `consumer/interop/h2_client_security_interop.py`; without it this test fails instead
  * of self-skipping.
  *
  * Strict role only (`Http2Client`), real AWS-LC archive, real loopback TCP.

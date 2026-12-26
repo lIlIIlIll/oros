@@ -2,7 +2,7 @@
 
 本页记录有同源码证据的**历史发布范围**，以及后续版本需要重新验证的判据。历史声明只覆盖第 1 节的明确组合；未列能力不在该次发布范围。
 
-判定口径见 [ACCEPTANCE.md](../../ACCEPTANCE.md)，逐项证据索引见 [PROGRESS.md](../../PROGRESS.md)，SDK／平台记录见 [SUPPORT.md](../../SUPPORT.md)。
+判定口径见 [ACCEPTANCE.md](../ACCEPTANCE.md)，逐项证据索引见 [PROGRESS.md](../PROGRESS.md)，SDK／平台记录见 [SUPPORT.md](../../SUPPORT.md)。
 
 以下范围及签收均绑定于相应历史输入，不随源码变更自动续期。当前限定平台交付的范围、入口与裁决见[首版交付](first-delivery.md)。
 
@@ -86,7 +86,7 @@
 | 义务 | 历史判定 | 依据或限制 |
 | --- | --- | --- |
 | Async／Direct 缓冲包装 | 已签收（`E-P1-049`） | `async-buffers` 的共享槽、借用退役、缓冲进度与关闭断言；不扩大到其他 provider。 |
-| 管道上的文本层、`leaveOpen` 所有权传播 | 已签收（`E-P1-049`） | `async-text` 核对 UTF-8、EOF 与错误进度；包装器所有权范围见 [P1-04 逐项断言](../../PROGRESS.md#p1-04-验收记录)。 |
+| 管道上的文本层、`leaveOpen` 所有权传播 | 已签收（`E-P1-049`） | `async-text` 核对 UTF-8、EOF 与错误进度；包装器所有权范围见 [P1-04 逐项断言](../PROGRESS.md#p1-04-验收记录)。 |
 | `ByteBuffer`／`MemoryStream` 增长失败 | 指定 Daily 定向签收（`E-P1-050`） | `ByteBuffer.append/reserve` 与 `MemoryStream.ensureCapacity/write`：同一操作在 128 MB 堆成功、8 MB 堆抛原 `OutOfMemoryError`；失败的原对象保持状态并可继续使用。 |
 | 同步 `copy` 多块背压 | 已验证（`E-P1-025` 及顺序断言） | `examples/sync` 用 2 字节缓冲复制 `abcde` 到每次只收 1 字节的 writer。每次读取（包括最后一次 EOF）先核对源偏移等于 sink 已收字节数；前一块尚未写尽时再读会失败。指定 Daily 独立消费 `PASS sync`，输入摘要 `2fda4432f91c2c2db2f2fa485ab3a5cce9e8a1d5ec5c8a041f7afc9a449ade4d`。 |
 | 同步 `peek`／`view` 有效期 | 指定 Daily 定向签收（`E-P1-050`） | 五类容器验证查询和无动作调用不会改变已借视图；实际变更后重新借用，快照不随覆写改变。不要求失效的旧视图继续可读或抛异常。 |
@@ -100,13 +100,13 @@
 ```bash
 mkdir -p -m 700 "$HOME/.cache/agent-tmp"
 work=$(mktemp -d "$HOME/.cache/agent-tmp/oros-release.XXXXXX")
-python3 release_runner.py --work "$work/run"
+python3 scripts/release_runner.py --work "$work/run"
 # 复核留存证据，无需重新构建：
-python3 verify_delivery.py --anchor "$work/run/release-anchor.json" \
+python3 scripts/verify_delivery.py --anchor "$work/run/release-anchor.json" \
     "$work/run/daily" "$work/run/packaging-a" "$work/run/packaging-b"
 ```
 
-`release_runner.py` 是受信执行入口，实际启动一次 Daily、两次不同目录的打包。各门退出成功才记录入口和收据的摘要；锚点在三个证据目录之外，应单独保管。`verify_delivery.py` 以该锚点复核共有源码、原始事件、重算的矩阵和两份实际制品。复制第一次打包不能替代第二次；不能防御同时重写签发器或受信锚点的一方。旧运行无锚点，不追授发布资格。
+`scripts/release_runner.py` 是受信执行入口，实际启动一次 Daily、两次不同目录的打包。各门退出成功才记录入口和收据的摘要；锚点在三个证据目录之外，应单独保管。`scripts/verify_delivery.py` 以该锚点复核共有源码、原始事件、重算的矩阵和两份实际制品。复制第一次打包不能替代第二次；不能防御同时重写签发器或受信锚点的一方。旧运行无锚点，不追授发布资格。
 
 ## 5. 历史声明措辞
 

@@ -1,4 +1,0 @@
-PASS race_routes clear: two started/accepted TCP attempts, loser zero-byte EOF; Host verified; no fresh TCP attempt
-PASS race_routes h1: two started/accepted TCP attempts, loser zero-byte EOF; TLSv1.3 http/1.1, SNI and original authority verified; no fresh TCP attempt
-PASS race_routes h2: two started/accepted TCP attempts, loser zero-byte EOF; TLSv1.3 h2, SNI and original authority verified; no fresh TCP attempt
-PASS race_routes h1-untrusted: two started/accepted TCP attempts, loser zero-byte EOF; typed certificate rejection; no HTTP or plaintext fallback; no fresh TCP attempt

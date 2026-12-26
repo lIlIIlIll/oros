@@ -24,11 +24,11 @@ NFA 路径中，每个输入位置首次展开一个状态收一步（含 epsilo
 
 ## LR01、LR07–08：复跑
 
-Linux x86_64 GNU，Python 3.11+。先加载指定 Daily `1.3.0-alpha.20261126001016`；STS 1.2.1 在另一棵树独立运行。`A`、`B` 指向仓库外新建的基线和候选源码副本；`RUN` 指向空的磁盘任务目录，`INPUT` 指向只读历史输入。将候选的 `json_qualification/linear_regex` 同样放进基线副本；不要把构建产物写回冻结源。锁定清单见 [inputs.sha256](../../json_qualification/linear_regex/inputs.sha256)。
+Linux x86_64 GNU，Python 3.11+。先加载指定 Daily `1.3.0-alpha.20261126001016`；STS 1.2.1 在另一棵树独立运行。`A`、`B` 指向仓库外新建的基线和候选源码副本；`RUN` 指向空的磁盘任务目录，`INPUT` 指向只读历史输入。将候选的 `json/json_qualification/linear_regex` 同样放进基线副本；不要把构建产物写回冻结源。锁定清单见 [inputs.sha256](../../json_qualification/linear_regex/inputs.sha256)。
 
 ```bash
 export TMPDIR="$RUN" TMP="$RUN" TEMP="$RUN"
-P=json_qualification/linear_regex
+P=json/json_qualification/linear_regex
 for side in A B; do
     root=${!side}
     (cd "$root/$P" && cjpm build) || exit 1

@@ -1,8 +1,0 @@
-[resolver] storage-fault worker=1 lookup=original destroy=1 replay=same
-[resolver] hint-report lookup=127.0.0.1:756 next=Closed shutdown=Error destroy=1 replay=same
-[clock] scheduled id=1
-[clock] due id=1
-[clock] quiet id=1
-[resolver] staging-expiry=TimedOut(0) callback=held lookup=0 successor=86
-[resolver] hint=EPIPE original=127.0.0.1:754 next=Closed repeated=same
-PASS resolver-notify-fault

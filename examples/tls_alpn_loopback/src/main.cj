@@ -2,7 +2,7 @@
  * Independent consumer for the opt-in authenticated TLS protocol selection.
  *
  * It drives a foreign TLS peer (Python `ssl` + `hyper-h2` in
- * `consumer/tls_alpn_interop.py`) over Linux TCP and the selected AWS-LC
+ * `consumer/interop/tls_alpn_interop.py`) over Linux TCP and the selected AWS-LC
  * provider. Each invocation performs exactly one handshake and one exchange:
  *
  *   main <https-url> <root.der> <hosts-file> select|h1|h2 <expected>

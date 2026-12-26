@@ -119,7 +119,7 @@ public func openWith(backend: Option<FileBackend>, path: Path, mode: OpenMode): 
 
 规则：
 
-1. 纯库消费（只 `import oros.fs`）**不启动线程、不加载 native**。[`validate_packaging.sh`](../../validate_packaging.sh) 单独构建 [`examples/fs`](../../examples/fs/src/main.cj) 并检查最终链接，无须安装 native 归档。
+1. 纯库消费（只 `import oros.fs`）**不启动线程、不加载 native**。[`scripts/validate_packaging.sh`](../../validate_packaging.sh) 单独构建 [`examples/fs`](../../examples/fs/src/main.cj) 并检查最终链接，无须安装 native 归档。
 2. 已获资格的后端只有一个：`oros_linux` 的叶子文件 provider，按限定 Linux x86_64 组合验收（[release-ledger §1](release-ledger.md#1-可声明的范围)）。
 3. 后端缺失（`None`）时抛 `IOException(IOErrorKind.Other)` 并在消息里指明缺失的是后端而非文件，避免把“没有 provider”伪装成“文件不存在”。参数取 `Option<FileBackend>` 而不是让调用方自己判空，是因为“缺失”必须是一个可断言的公开结果，不能靠调用方约定。
 
@@ -170,7 +170,7 @@ D-044 只在已打开的可信父目录内操作单个普通文件。单组件�
 
 ## 8. 验收范围
 
-`P1-11` 的出口按 [IMPLEMENTATION_PLAN](../../IMPLEMENTATION_PLAN.md#p1基础与精确-io) 是“外部消费证明精确传输、共享状态和关闭；纯库消费证明选配边界”。对应到本设计：
+`P1-11` 的出口按 [IMPLEMENTATION_PLAN](../IMPLEMENTATION_PLAN.md#p1基础与精确-io) 是“外部消费证明精确传输、共享状态和关闭；纯库消费证明选配边界”。对应到本设计：
 
 | 义务 ID | 内容 | 证据形式 |
 | --- | --- | --- |
@@ -183,14 +183,14 @@ D-044 只在已打开的可信父目录内操作单个普通文件。单组件�
 
 `FS-PURE` 与 `FS-ABSENT` 不依赖任何后端资格，可先做；`FS-OPEN` 的拒绝半边同理。其余依赖 `P1-10` 的叶子文件资格结论。
 
-**已完成（`E-P1-022`）：** `FS-ABSENT`、`FS-OPEN` 的拒绝半边、`FS-PURE`。消费方 [`examples/fs`](../../examples/fs/src/main.cj) 在 `validate_packaging.sh` 中独立构建运行，最终链接无 provider 符号；两条变异（静默降级模式、把缺失后端报成缺失文件）都被捕获。
+**已完成（`E-P1-022`）：** `FS-ABSENT`、`FS-OPEN` 的拒绝半边、`FS-PURE`。消费方 [`examples/fs`](../../examples/fs/src/main.cj) 在 `scripts/validate_packaging.sh` 中独立构建运行，最终链接无 provider 符号；两条变异（静默降级模式、把缺失后端报成缺失文件）都被捕获。
 
-**已完成（`E-P1-023`）：** `FS-OPEN` 成功半边、`FS-PROGRESS`、`FS-SHARE`、`FS-CLOSE`。后端适配器 [`linux/src/fs_backend.cj`](../../linux/src/fs_backend.cj) 声明 `supportedModes = [ReadWrite]`，场景 [`consumer/src/fs_matrix.cj`](../../consumer/src/fs_matrix.cj) 在 `validate.sh` 中执行；虚报模式声明与丢弃关闭停止类两条变异都被捕获。
+**已完成（`E-P1-023`）：** `FS-OPEN` 成功半边、`FS-PROGRESS`、`FS-SHARE`、`FS-CLOSE`。后端适配器 [`linux/src/fs_backend.cj`](../../linux/src/fs_backend.cj) 声明 `supportedModes = [ReadWrite]`，场景 [`consumer/src/fs_matrix.cj`](../../consumer/src/fs_matrix.cj) 在 `scripts/validate.sh` 中执行；虚报模式声明与丢弃关闭停止类两条变异都被捕获。
 
 **已知限制：** 库只校验后端**声明**的模式，无法判断声明是否与其原生实现一致。因此每个后端必须自带声明断言；`fs-open` 对 `LinuxFileBackend` 做了这一断言，新增后端需自行补上。
 
 ## 9. 当前状态
 
-- 已实现并验证 `oros.fs`，并接入 `validate.sh`／`validate_packaging.sh`；`FS-ABSENT`／`FS-PURE` 见 `E-P1-022`，`FS-OPEN`／`FS-PROGRESS`／`FS-SHARE`／`FS-CLOSE` 见 `E-P1-023`。
+- 已实现并验证 `oros.fs`，并接入 `scripts/validate.sh`／`scripts/validate_packaging.sh`；`FS-ABSENT`／`FS-PURE` 见 `E-P1-022`，`FS-OPEN`／`FS-PROGRESS`／`FS-SHARE`／`FS-CLOSE` 见 `E-P1-023`。
 - 前置 `P1-10` 的叶子文件资格已按收窄范围签收；`P0-02` 公共注入面由 `E-P0-011` 闭合。二者都不扩大本包资格范围。
-- 本页对应 [TRACEABILITY](../../TRACEABILITY.md) 的 `FS-SURFACE` 义务。目录、真路径、`FileInfo` 与临时资源仍直接使用 `std.fs`，不属于本包范围。
+- 本页对应 [TRACEABILITY](../TRACEABILITY.md) 的 `FS-SURFACE` 义务。目录、真路径、`FileInfo` 与临时资源仍直接使用 `std.fs`，不属于本包范围。

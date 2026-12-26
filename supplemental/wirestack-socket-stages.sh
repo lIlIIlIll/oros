@@ -16,7 +16,7 @@ mkdir "$out/src" "$out/qualified"
 cp -a --parents core/{cjpm.toml,src} linux/{cjpm.toml,src,native,build_native.sh} LICENSE \
     examples/resolver/{cjpm.toml,src/main.cj} examples/race_loopback/{cjpm.toml,src} \
     consumer/qualification/{network_qualification,socket_stage_test}.cj consumer/negative/socket_stages.cj \
-    consumer/native/{socket_stage,transport_option_window,network_probe}.c consumer/dial_error_interop.py \
+    consumer/native/{socket_stage,transport_option_window,network_probe}.c consumer/interop/dial_error_interop.py \
     supplemental/wirestack-socket-stages.sh "$out/src/"
 cd "$out/src"
 find . -type f -printf '%P\n' | LC_ALL=C sort | xargs -d '\n' sha256sum > "$out/inputs.sha256"
@@ -29,7 +29,7 @@ if grep -Eq ' ol_(stage_(socket|connect|bind|accept|set|close|arm|finish|local|s
     "$out/symbols"; then exit 1; fi
 export OROS_NATIVE_DIR="$out/native"
 (cd examples/race_loopback && timeout -k 5s 240s cjpm build -j3 --target-dir "$out/race") > "$out/race-build.log" 2>&1
-timeout 30s python3 consumer/dial_error_interop.py "$out/race/release/bin/main" > "$out/dial.log" 2>&1
+timeout 30s python3 consumer/interop/dial_error_interop.py "$out/race/release/bin/main" > "$out/dial.log" 2>&1
 grep '^PASS dial_error ' "$out/dial.log"
 flags=(-std=c17 -O2 -Wall -Wextra -Werror -pthread -Ilinux/native -DOL_TEST_PROBES)
 cc "${flags[@]}" consumer/native/network_probe.c linux/native/ol_network.c \
