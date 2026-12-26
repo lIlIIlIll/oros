@@ -64,9 +64,31 @@ def release_with_receipt(source, dest, receipt):
     subprocess.run(['sha256sum', '--check', '--strict', '--status', names.name], cwd=dest, check=True)
 
 
+def run_lanes(executables, case, release, extract, archive, expected, needle=None):
+    for lane, exe in executables.items():
+        process = subprocess.run([exe, '--release', release, '--bundle', release / 'signoff',
+                                  '--extract', extract, '--archive', archive], capture_output=True)
+        if process.returncode != expected:
+            raise ValueError(f'{lane} {case}: status {process.returncode}, expected {expected}')
+        if needle is not None and needle.encode() not in process.stderr + process.stdout:
+            raise ValueError(f'{lane} {case}: output did not mention {needle!r}')
+        if expected == 0 and not process.stdout.endswith(f'trial-{lane}: PASS\n'.encode()):
+            raise ValueError(f'{lane} {case}: no success record')
+        print(f'PASS receipt-{case} {lane}')
+
+
+def replace_receipt_field(text, key, old_value, new_value):
+    pattern = r'(' + re.escape(json.dumps(key)) + r'\s*:\s*)' + re.escape(json.dumps(old_value))
+    changed, matches = re.subn(pattern, lambda match: match[1] + json.dumps(new_value), text)
+    if matches != 1 or changed == text:
+        raise ValueError(f'receipt mutation did not replace exactly one {key} field')
+    return changed.encode()
+
+
 def check_receipt_numbers(source, work, archive, extract, executables):
     text = (source / 'receipt.json').read_text(encoding='utf-8')
-    medians = json.loads(text, parse_float=Decimal)['median_ns_per_operation']
+    parsed = json.loads(text, parse_float=Decimal)
+    medians = parsed['median_ns_per_operation']
     cases = []
     for key, value in medians.items():
         decimal = Decimal(value)
@@ -85,16 +107,49 @@ def check_receipt_numbers(source, work, archive, extract, executables):
             raise ValueError('receipt mutation did not replace exactly one number')
         release = work / case
         release_with_receipt(source, release, changed.encode())
-        for lane, exe in executables.items():
-            process = subprocess.run([exe, '--release', release, '--bundle', release / 'signoff',
-                                      '--extract', extract, '--archive', archive], capture_output=True)
-            if process.returncode != expected:
-                raise ValueError(f'{lane} {case}: status {process.returncode}, expected {expected}')
-            if expected == 4 and f'{key} median does not equal'.encode() not in process.stderr + process.stdout:
-                raise ValueError(f'{lane} {case}: refusal did not identify the mutated median')
-            if expected == 0 and not process.stdout.endswith(f'trial-{lane}: PASS\n'.encode()):
-                raise ValueError(f'{lane} {case}: no success record')
-            print(f'PASS receipt-{case} {lane}')
+        needle = f'{key} median does not equal' if expected == 4 else None
+        run_lanes(executables, case, release, extract, archive, expected, needle)
+
+    # Archive path independence: a differently named symlink to the same bytes must pass.
+    renamed = work / 'renamed-consumer-copy.tar'
+    renamed.symlink_to(archive)
+    run_lanes(executables, 'renamed-archive', source, extract, renamed, 0)
+
+    # Receipt target and archive metadata refusals under recomputed digests.
+    target = parsed['target']
+    arc = parsed['archive']
+    flipped = arc['sha256'][:-1] + ('0' if arc['sha256'][-1] != '0' else '1')
+    for case, key, old, new, needle in [
+        ('bad-target-format', 'target', target, target.replace(' / Cangjie Daily ', ' / Cangjie '), 'receipt.json: target must start with'),
+        ('archive-name-mismatch', 'name', arc['name'], 'other-name.tar', 'receipt archive name'),
+        ('archive-digest-mismatch', 'sha256', arc['sha256'], flipped, 'receipt archive digest'),
+    ]:
+        release = work / case
+        release_with_receipt(source, release, replace_receipt_field(text, key, old, new))
+        run_lanes(executables, case, release, extract, archive, 4, needle)
+
+    # Extracted README first line must match receipt.target.
+    bad_extract = work / 'bad-readme-extract'
+    bad_extract.mkdir()
+    for entry in extract.iterdir():
+        if entry.name == 'README.txt':
+            lines = entry.read_text(encoding='utf-8').splitlines(keepends=True)
+            lines[0] = 'Oros for the pinned Linux x86_64 Cangjie Daily 1.3.0-alpha.19990101000000\n'
+            (bad_extract / entry.name).write_text(''.join(lines), encoding='utf-8')
+        else:
+            link_tree(entry, bad_extract / entry.name)
+    run_lanes(executables, 'readme-target-mismatch', source, bad_extract, archive, 4, 'README.txt target')
+
+    # DELIVERY-SHA256SUMS with two .tar entries must be refused.
+    two_tars = work / 'manifest-two-tars'
+    two_tars.mkdir()
+    for entry in source.iterdir():
+        if entry.name == 'DELIVERY-SHA256SUMS':
+            extra = f"{arc['sha256']}  extra-copy.tar\n"
+            (two_tars / entry.name).write_text(entry.read_text(encoding='utf-8') + extra, encoding='utf-8')
+        else:
+            link_tree(entry, two_tars / entry.name)
+    run_lanes(executables, 'manifest-two-tars', two_tars, extract, archive, 4, 'DELIVERY-SHA256SUMS names 2 archives')
 
 
 if __name__ == '__main__':

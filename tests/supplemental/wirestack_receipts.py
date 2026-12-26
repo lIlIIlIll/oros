@@ -1,5 +1,62 @@
 """Source manifests and execution contracts for the offline Wirestack inventory."""
 
+import re
+
+
+LEGACY_PREFIXES = (
+    ('core/', 'src/core/'),
+    ('linux/', 'src/platforms/linux/'),
+    ('tls/', 'src/providers/tls/'),
+    ('json/', 'src/json/'),
+    ('consumer/', 'tests/consumer/'),
+    ('interop/', 'tests/interop/'),
+    ('supplemental/', 'tests/supplemental/'),
+    ('trial/', 'tests/trial/'),
+)
+
+
+# Frozen receipt manifests flattened scripts/* and consumer/interop/*.py.
+HISTORICAL_SCRIPT_KEYS = frozenset((
+    'daily_scenarios.tsv', 'matrix.py', 'release_gate.sh', 'release_inputs.py',
+    'validate.sh', 'validate_wirestack_protocols.sh', 'verify_delivery.py',
+))
+
+
+def receipt_key(name):
+    """Map a logical pre-layout repo path to its frozen receipt manifest key."""
+    if name.startswith('scripts/') and name.removeprefix('scripts/') in HISTORICAL_SCRIPT_KEYS:
+        return name.removeprefix('scripts/')
+    if re.fullmatch(r'consumer/interop/[^/]+\.py', name):
+        return 'consumer/' + name.removeprefix('consumer/interop/')
+    return name
+
+
+def repo_path(key):
+    """Map a frozen receipt manifest key back to its logical pre-layout repo path."""
+    if key in HISTORICAL_SCRIPT_KEYS:
+        return 'scripts/' + key
+    if re.fullmatch(r'consumer/[^/]+\.py', key):
+        return 'consumer/interop/' + key.removeprefix('consumer/')
+    return key
+
+
+def live_name(name):
+    name = repo_path(name)
+    for old, new in LEGACY_PREFIXES:
+        if name.startswith(old):
+            return new + name.removeprefix(old)
+    return name
+
+
+def resolve_path(root, name):
+    # Select by tree layout, never by which file happens to match a receipt.
+    if (root / 'src/core').is_dir():
+        return root / live_name(name)
+    if (root / 'scripts').is_dir() and not (root / 'validate.sh').is_file():
+        return root / repo_path(name)
+    return root / receipt_key(name)
+
+
 EVIDENCE = {
     'D011-foundation': ('wirestack-d011-foundation', 'sources.sha256'),
     'D011-integrated-a': ('wirestack-d011-integrated-a', 'sources.sha256'),

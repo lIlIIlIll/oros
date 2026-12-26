@@ -183,10 +183,24 @@ def production_counts(daily):
     return {'core_tests': total, 'daily/scenarios.tsv': len(scenarios), 'daily/matrix.tsv': len(matrix)}
 
 
-def archive_projection(path, exporter, first, src, art):
+CURRENT = 'oros-delivery-v2'
+
+
+def release_target(run, current):
+    if not current:
+        return TARGET, COMPILER
+    sdk = regular(run, 'daily/sdk.txt').read_bytes()
+    match = re.fullmatch(rb'Cangjie Compiler: (1\.3\.0(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?) \(cjnative\)\n'
+                         rb'Target: x86_64-unknown-linux-gnu\n', sdk)
+    need(match, 'invalid candidate compiler or target')
+    return 'Linux x86_64 / Cangjie Daily ' + match[1].decode(), sdk.splitlines()[0].decode()
+
+
+def archive_projection(path, exporter, first, src, art, *, current=False):
     selected = exporter.select(first, src, art)
     expected = {n: digest for n, (_, digest) in selected.items()}
-    expected['README.txt'] = hashlib.sha256(exporter.GUIDE).hexdigest()
+    guide = exporter.delivery_guide(regular(first, 'sdk.txt').read_bytes()) if current else exporter.GUIDE
+    expected['README.txt'] = hashlib.sha256(guide).hexdigest()
     manifest = ''.join(f'{digest}  {name}\n' for name, digest in sorted(expected.items())).encode()
     expected['SHA256SUMS'] = hashlib.sha256(manifest).hexdigest()
     offset = 0
@@ -213,12 +227,67 @@ def archive_projection(path, exporter, first, src, art):
     return expected
 
 
+def release_tools(tools, inv, exporter_pin, current):
+    modules = {}
+    for module in ('release_inputs', 'verify_delivery', 'release_export'):
+        tool = module + '.py'
+        key = 'scripts/' + tool if current else tool
+        expected_tool = exporter_pin if module == 'release_export' else inv['daily'][key]
+        path = regular(tools, tool)
+        data = path.read_bytes()
+        need(hashlib.sha256(data).hexdigest() == pin(expected_tool), f'untrusted or wrong checker revision: {tool}')
+        modules[module] = ModuleType(module)
+        modules[module].__file__ = str(path)
+        sys.modules[module] = modules[module]
+        exec(compile(data, str(path), 'exec'), vars(modules[module]))
+    return modules['verify_delivery'], modules['release_export']
+
+
+def bind_witnesses(args, run, inv, witness, digest):
+    anchor_digest = witness['release-anchor.json']
+    bound = {p: (run, h) for p, h in witness.items()}
+    for gate, gate_receipt in RECEIPTS.items():
+        base = run / gate
+        source = 'source' if gate == 'daily' else 'inputs'
+        bound.update({f'{gate}/{source}/{name}': (run, digest) for name, digest in inv[gate].items()})
+        manifests = [gate_receipt, 'events.sha256']
+        if gate != 'daily':
+            manifests.append('artifacts.sha256')
+        for manifest in manifests:
+            for path, h in sums(regular(base, manifest)).items():
+                key = f'{gate}/{path}'
+                need(key not in bound or bound[key][1] == h, f'conflicting witness digests: {key}')
+                bound[key] = run, h
+    for value in (args.extra_index, args.extra_root, args.extra_index_sha256):
+        need(bool(value) == bool(args.extra_index), 'extra index, its digest and its root must be supplied together')
+    loader_targets = {}
+    if args.extra_index:
+        need(sha(args.extra_index) == pin(args.extra_index_sha256), 'extra evidence index is not the trusted one')
+        data = read_json(args.extra_index)
+        fields = {'archive_sha256', 'anchor_sha256', 'files'}
+        need(fields <= data.keys() <= fields | {'loader_targets'} and data['archive_sha256'] == digest
+             and data['anchor_sha256'] == anchor_digest and data['files'], 'extra evidence belongs to another release')
+        for path, h in data['files'].items():
+            need(relative(path).split('/')[0] not in (*GATES, 'release-anchor.json'),
+                 f'extra evidence may not replace gate evidence: {path}')
+            bound[path] = args.extra_root.resolve(strict=True), pin(h)
+        for path, target in data.get('loader_targets', {}).items():
+            need(path in data['files'] and path.endswith('.loaded') and
+                 set(target) == {'relative', 'absolute_sha256'}, 'invalid index loader target')
+            loader_targets[path] = relative(target['relative']), pin(target['absolute_sha256'])
+    print('receipt relocation labels are not execution evidence; use an independently pinned extra index')
+    return bound, loader_targets
+
+
 def verify_release(args):
     public, run, tools = args.public.resolve(strict=True), args.run.resolve(strict=True), args.tools.resolve(strict=True)
     receipt_path = regular(public, 'receipt.json')
     need(sha(receipt_path) == pin(args.receipt_sha256), 'public receipt digest is not the trusted one')
     receipt = read_json(receipt_path)
-    need(receipt['target'] == TARGET, 'receipt target is not pinned Linux x86_64 Daily')
+    current = 'schema' in receipt
+    need(not current or receipt['schema'] == CURRENT, 'unknown release receipt schema')
+    target, compiler = release_target(run, current)
+    need(receipt['target'] == target, 'receipt target is not the measured Linux x86_64 Daily')
     description = receipt['archive']
     name = relative(description['name'])
     need('/' not in name and name.endswith('.tar'), 'receipt archive name is not a local tar basename')
@@ -253,25 +322,18 @@ def verify_release(args):
 
     daily, first, second = (run / g for g in GATES)
     inv = {g: sums(regular(run, f'{g}/sources.sha256')) for g in GATES}
-    modules = {}
-    for module in ('release_inputs', 'verify_delivery', 'release_export'):
-        tool = module + '.py'
-        expected_tool = (receipt['tools'][tool] if module == 'release_export' else inv['daily'][tool])
-        path = regular(tools, tool)
-        data = path.read_bytes()
-        need(hashlib.sha256(data).hexdigest() == pin(expected_tool), f'untrusted or wrong checker revision: {tool}')
-        modules[module] = ModuleType(module)
-        modules[module].__file__ = str(path)
-        sys.modules[module] = modules[module]
-        exec(compile(data, str(path), 'exec'), vars(modules[module]))
-    verifier, exporter = modules['verify_delivery'], modules['release_export']
+    exporter_key = 'scripts/release_export.py' if current else 'release_export.py'
+    verifier, exporter = release_tools(tools, inv, receipt['tools'][exporter_key], current)
     verifier.verify(daily, first, second, run / 'release-anchor.json')
     for gate in GATES:
         need((run / gate / 'platform.txt').read_text().strip() == 'Linux x86_64' and
-             {COMPILER, TRIPLE} <= set((run / gate / 'sdk.txt').read_text().splitlines()),
+             (run / gate / 'sdk.txt').read_text().splitlines() == [compiler, TRIPLE],
              f'{gate}: unmeasured target')
 
     checkout = args.checkout.resolve(strict=True)
+    if current:
+        for name in ('scripts/release_runner.py', 'scripts/release_export.py'):
+            need(sha(regular(checkout, name)) == pin(receipt['tools'][name]), f'wrong release tool: {name}')
     changed = []
     for path, expected_digest in (inv['daily'] | inv['packaging-a']).items():
         try:
@@ -284,7 +346,7 @@ def verify_release(args):
     need(verifier.inputs.frozen_inventories(checkout) == read_json(run / 'release-anchor.json')['inventories'],
          'claimed checkout inventory contains added or changed gate inputs')
     art = sums(regular(first, 'artifacts.sha256'))
-    payloads = archive_projection(archive, exporter, first, inv['packaging-a'], art)
+    payloads = archive_projection(archive, exporter, first, inv['packaging-a'], art, current=current)
     members = len(payloads)
     need(members == description['regular_members'], 'archive member count differs from receipt')
     counts = production_counts(daily)
@@ -293,37 +355,7 @@ def verify_release(args):
     print(f'anchor sha256={anchor_digest} receipt sha256={args.receipt_sha256} '
           f'core_tests={counts["core_tests"]} scenarios={counts["daily/scenarios.tsv"]} '
           f'matrix={counts["daily/matrix.tsv"]} production_artifacts={len(art)}')
-    bound = {p: (run, h) for p, h in witness.items()}
-    for gate, gate_receipt in RECEIPTS.items():
-        base = run / gate
-        source = 'source' if gate == 'daily' else 'inputs'
-        bound.update({f'{gate}/{source}/{name}': (run, digest) for name, digest in inv[gate].items()})
-        manifests = [gate_receipt, 'events.sha256']
-        if gate != 'daily':
-            manifests.append('artifacts.sha256')
-        for manifest in manifests:
-            for path, h in sums(regular(base, manifest)).items():
-                key = f'{gate}/{path}'
-                need(key not in bound or bound[key][1] == h, f'conflicting witness digests: {key}')
-                bound[key] = run, h
-    for value in (args.extra_index, args.extra_root, args.extra_index_sha256):
-        need(bool(value) == bool(args.extra_index), 'extra index, its digest and its root must be supplied together')
-    loader_targets = {}
-    if args.extra_index:
-        need(sha(args.extra_index) == pin(args.extra_index_sha256), 'extra evidence index is not the trusted one')
-        data = read_json(args.extra_index)
-        fields = {'archive_sha256', 'anchor_sha256', 'files'}
-        need(fields <= data.keys() <= fields | {'loader_targets'} and data['archive_sha256'] == digest
-             and data['anchor_sha256'] == anchor_digest and data['files'], 'extra evidence belongs to another release')
-        for path, h in data['files'].items():
-            need(relative(path).split('/')[0] not in (*GATES, 'release-anchor.json'),
-                 f'extra evidence may not replace gate evidence: {path}')
-            bound[path] = args.extra_root.resolve(strict=True), pin(h)
-        for path, target in data.get('loader_targets', {}).items():
-            need(path in data['files'] and path.endswith('.loaded') and
-                 set(target) == {'relative', 'absolute_sha256'}, 'invalid index loader target')
-            loader_targets[path] = relative(target['relative']), pin(target['absolute_sha256'])
-    print('receipt relocation labels are not execution evidence; use an independently pinned extra index')
+    bound, loader_targets = bind_witnesses(args, run, inv, witness, digest)
     return bound, payloads, tuple(verifier.inputs.COMBINED_EXAMPLES), loader_targets
 
 

@@ -24,15 +24,16 @@ NFA 路径中，每个输入位置首次展开一个状态收一步（含 epsilo
 
 ## LR01、LR07–08：复跑
 
-Linux x86_64 GNU，Python 3.11+。先加载指定 Daily `1.3.0-alpha.20261126001016`；STS 1.2.1 在另一棵树独立运行。`A`、`B` 指向仓库外新建的基线和候选源码副本；`RUN` 指向空的磁盘任务目录，`INPUT` 指向只读历史输入。将候选的 `src/json/json_qualification/linear_regex` 同样放进基线副本；不要把构建产物写回冻结源。锁定清单见 [inputs.sha256](../../src/json/json_qualification/linear_regex/inputs.sha256)。
+Linux x86_64 GNU，Python 3.11+。先加载指定 Daily `1.3.0-alpha.20261126001016`；STS 1.2.1 在另一棵树独立运行。`A`、`B` 指向仓库外新建的基线和候选源码副本；`RUN` 指向空的磁盘任务目录，`INPUT` 指向只读历史输入。探针副本在 `$RUN/<side>.probe` 下按旧（`core/`、`json_algorithms/`）或新（`src/core/`、`src/json/json_algorithms/`）目录布局绑定依赖后构建，无需改动基线副本，也不要把构建产物写回冻结源。锁定清单见 [inputs.sha256](../../src/json/json_qualification/linear_regex/inputs.sha256)。
 
 ```bash
 export TMPDIR="$RUN" TMP="$RUN" TEMP="$RUN"
 P=src/json/json_qualification/linear_regex
 for side in A B; do
     root=${!side}
-    (cd "$root/$P" && cjpm build) || exit 1
-    cp "$root/$P/target/release/bin/main" "$RUN/$side"
+    python3 -B "$B/$P/differential.py" --probe "$root" "$RUN/$side.probe" || exit 1
+    (cd "$RUN/$side.probe/probe" && cjpm build) || exit 1
+    cp "$RUN/$side.probe/probe/target/release/bin/main" "$RUN/$side" || exit 1
     if [[ $side == B ]]; then
         python3 -B "$B/$P/boundaries.py" "$INPUT" "$RUN/$side" "$RUN/$side.edges" || exit 1
     fi

@@ -96,20 +96,49 @@ def program():
     return source
 
 
+def resolve_layout(root):
+    current = [(root / name).is_dir() for name in ('src/core', 'src/json/json_algorithms')]
+    legacy = [(root / name).is_dir() for name in ('core', 'json_algorithms')]
+    if not ((all(current) and not any(legacy)) or (all(legacy) and not any(current))):
+        raise SystemExit(f'unexpected source layout: {root}')
+    if all(current):
+        return 'src/core', 'src/json/json_algorithms', 'oros = { path = "../../core" }'
+    return 'core', 'json_algorithms', 'oros = { path = "../core" }'
+
+
+def stage_probe(out):
+    here = Path(__file__).resolve().parent
+    text = (here / 'cjpm.toml').read_text()
+    for old, new in (('../../../core', '../core'), ('../../json_algorithms', '../json_algorithms')):
+        if text.count(f'path = "{old}"') != 1:
+            raise SystemExit('unexpected probe manifest')
+        text = text.replace(f'path = "{old}"', f'path = "{new}"')
+    shutil.copytree(here / 'src', out / 'probe/src')
+    (out / 'probe/cjpm.toml').write_text(text)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('root', type=Path)
     parser.add_argument('out', type=Path)
+    parser.add_argument('--probe', action='store_true', help='stage the external probe instead of the internal oracle')
     args = parser.parse_args()
-    args.out.mkdir()
-    for package in ('src/core', 'src/json/json_algorithms'):
-        shutil.copytree(args.root / package, args.out / package, ignore=shutil.ignore_patterns('target', 'cjpm.lock'))
-    manifest = args.out / 'src/json/json_algorithms/cjpm.toml'
-    text = manifest.read_text()
-    if text.count('output-type = "static"') != 1:
+    core_rel, algo_rel, expected_dep = resolve_layout(args.root)
+    text = (args.root / algo_rel / 'cjpm.toml').read_text()
+    if text.count('output-type = "static"') != 1 or text.count(expected_dep) != 1:
         raise SystemExit('unexpected algorithms manifest')
-    manifest.write_text(text.replace('output-type = "static"', 'output-type = "executable"'))
-    (args.out / 'src/json/json_algorithms/src/oracle.cj').write_text(program())
+    args.out.mkdir()
+    for package, name in ((core_rel, 'core'), (algo_rel, 'json_algorithms')):
+        target = args.out / name
+        shutil.copytree(args.root / package / 'src', target / 'src')
+    shutil.copyfile(args.root / core_rel / 'cjpm.toml', args.out / 'core/cjpm.toml')
+    text = text.replace(expected_dep, 'oros = { path = "../core" }', 1)
+    if args.probe:
+        stage_probe(args.out)
+    else:
+        text = text.replace('output-type = "static"', 'output-type = "executable"', 1)
+        (args.out / 'json_algorithms/src/oracle.cj').write_text(program())
+    (args.out / 'json_algorithms/cjpm.toml').write_text(text)
 
 
 if __name__ == '__main__':

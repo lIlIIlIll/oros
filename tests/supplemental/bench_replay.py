@@ -18,6 +18,8 @@ import subprocess as sp
 import tarfile
 
 BASE = '9e62e2ab5e67e83ae3db9335ee2a92402130d763'
+# Same audited three operations for both variants, independent of the growing development bench.
+HARNESS_REV = '212580dccb654b8ef7b13758a13ae8995b005632'
 HARNESS = {'bench/src/main.cj': '3fa8ccc596c8ba712a368ceeda6bcf4f561daf737d429c709c2a6f37e538d8e0',
            'bench/cjpm.toml': '094d52fbc519bc64b744563d8e88733380340bd17c35041f98ce603588b63108'}
 HIST = '11805d6d6e40397cb97ea45a496461300647410c3dadd680a7f67558fdf0410b'
@@ -82,10 +84,52 @@ def materialize(archive, root, candidate):
             p.write_bytes(b)
         return chosen
 
+def build_variants(repo, archive_copy, roots, harness, capture, logged):
+    inputs, artifacts, executables = {}, {}, {}
+    for v,root in roots.items():
+        candidate=(v=='candidate'); root.mkdir()
+        if candidate:
+            with archive_copy.open('rb') as f:
+                inputs[v]=materialize(f,root,True)
+        else:
+            git_tar=capture(['git','archive','--format=tar',BASE,'core','linux','LICENSE'],repo)
+            inputs[v]=materialize(io.BytesIO(git_tar),root,False)
+            logged(['bash','linux/build_native.sh','native'],root,'HEAD-native.log')
+        for n,b in harness.items():
+            p=root/n; p.parent.mkdir(parents=True,exist_ok=True); p.write_bytes(b)
+        target=root/'target'; native=root/'native'; archive=native/'liboros_linux_native.a'
+        require(archive.is_file() and not any(native.glob('*.so*')), 'expected private static native archive only')
+        logged(['cjpm','build','-V','--target-dir',str(target)],root/'bench',v+'-build.log',{'OROS_NATIVE_DIR':str(native)})
+        exe=target/'release/bin/main'; symbols=capture(['nm','-g','--defined-only',exe]).decode(); deps=capture(['readelf','-d',exe]).decode()
+        required=['ol_engine_new','ol_file_dispose']
+        lib_symbols=capture(['nm','-g','--defined-only',archive]).decode()
+        require(all(re.search(r'\bT '+s+'$',t,re.M) for s in required for t in (symbols,lib_symbols)),'production native definitions missing in archive or executable')
+        needed=re.findall(r'\(NEEDED\).*?\[(.*?)\]',deps); require(needed and not any('oros' in s for s in needed),'unexpected dynamic Oros dependency')
+        buildlog=(root.parent/(v+'-build.log')).read_text(errors='replace')
+        import shlex
+        links=[shlex.split(line.split(' cjc ',1)[1]) for line in buildlog.splitlines() if line.startswith('Compiling package `oros_delivery_bench`:') and ' cjc ' in line]
+        require(len(links)==1 and any(links[0][i:i+3]==['-L',str(native),'-loros_linux_native'] for i in range(len(links[0]))),'missing selected archive search/link option in executable command')
+        profiles=json.loads((target/'.cjpm-history').read_bytes())['resolves']
+        static_profiles=[row for row in profiles if row['output-type']=='static']
+        static=len(static_profiles)
+        expected_libs={'lib'+row['fullName']+'.a' for row in static_profiles}
+        produced_libs={p.name for p in (target/'release').rglob('*.a')}
+        require(static>0 and static+1==len(profiles) and produced_libs==expected_libs and
+                all(not row['compile-option'] and not row['native-compile-option'] for row in profiles) and
+                not any(re.fullmatch(r'-O\S*|-g',arg) for arg in links[0]),'unexpected resolved compiler profile or produced static library set')
+        artifacts[v]={'native_sha256':hashfile(archive),'executable_sha256':hashfile(exe),'defined_native_symbols':required,
+                      'native_source':'supplied archive member' if candidate else 'pinned baseline production build_native.sh',
+                      'dynamic_oros_libraries':[], 'release_target':True, 'cjc_static_packages':static,'cjc_executables':1,
+                      'explicit_package_compile_options':[], 'explicit_entry_cjc_optimization_and_debug_flags':[], 'native_link_flags':['-L','<variant-native-dir>','-loros_linux_native']}
+        executables[v]=exe
+    return inputs, artifacts, executables
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     for key in ('repo','archive','archive-sha256','out'):
         ap.add_argument('--'+key, required=True)
+    ap.add_argument('--current', action='store_true', help='use measured Daily and pinned release harness')
     a = ap.parse_args()
     repo, arc, out = map(lambda x: Path(x).resolve(), (a.repo,a.archive,a.out))
     os.umask(0o077)
@@ -110,53 +154,24 @@ def main():
             result = sp.run(cmd,cwd=cwd,env=env | (extra or {}),stdout=f,stderr=err)
         require(result.returncode == 0, 'failed; see private/'+log)
     cjc = capture(['cjc','-v']).decode().strip(); cjpm = capture(['cjpm','-v']).decode().strip()
-    require(cjc.splitlines()==['Cangjie Compiler: 1.3.0-alpha.20261126001016 (cjnative)','Target: x86_64-unknown-linux-gnu']
+    version = re.fullmatch(r'Cangjie Compiler: (1\.3\.0(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?) \(cjnative\)\n'
+                           r'Target: x86_64-unknown-linux-gnu', cjc)
+    require(version and (a.current or version[1] == '1.3.0-alpha.20261126001016')
             and re.fullmatch(r'Cangjie Project Manager: [0-9.a-zA-Z-]+',cjpm), 'wrong compiler, target or package manager')
     hist = (repo/'bench/baseline.tsv').read_bytes(); require(digest(hist)==HIST and hist.startswith(HEADER.encode()), 'wrong historical raw baseline')
     hist_body=hist[len(HEADER):]; historical=validate(hist_body.decode())
     require(digest(hist_body)=='68f8c0b2f7a6b2f4227ec21bbf79905f7ac33c75d353fda9271ea2ba2f09a9b5', 'historical raw payload mismatch')
-    harness={n:(repo/n).read_bytes() for n in HARNESS}
+    harness = {n: capture(['git', 'show', f'{HARNESS_REV}:{n}'], repo) if a.current else (repo/n).read_bytes()
+               for n in HARNESS}
     require({n:digest(b) for n,b in harness.items()}==HARNESS,'benchmark harness has changed; review before using')
     roots = {v:private/v for v in ('HEAD','candidate')}
-    inputs={}; artifacts={}; executables={}
     archive_copy=private/'candidate.tar'; shutil.copyfile(arc,archive_copy)
     require(re.fullmatch('[0-9a-f]{64}',a.archive_sha256) and hashfile(archive_copy)==a.archive_sha256,'trusted archive hash mismatch')
-    for v,root in roots.items():
-        candidate=(v=='candidate'); root.mkdir()
-        if candidate:
-            with archive_copy.open('rb') as f:
-                inputs[v]=materialize(f,root,True)
-        else:
-            git_tar=capture(['git','archive','--format=tar',BASE,'core','linux','LICENSE'],repo)
-            inputs[v]=materialize(io.BytesIO(git_tar),root,False)
-            logged(['bash','linux/build_native.sh','native'],root,'HEAD-native.log')
-        for n,b in harness.items():
-            p=root/n; p.parent.mkdir(parents=True,exist_ok=True); p.write_bytes(b)
-        target=root/'target'; native=root/'native'; archive=native/'liboros_linux_native.a'
-        require(archive.is_file() and not any(native.glob('*.so*')), 'expected private static native archive only')
-        logged(['cjpm','build','-V','--target-dir',str(target)],root/'bench',v+'-build.log',{'OROS_NATIVE_DIR':str(native)})
-        exe=target/'release/bin/main'; symbols=capture(['nm','-g','--defined-only',exe]).decode(); deps=capture(['readelf','-d',exe]).decode()
-        required=['ol_engine_new','ol_file_dispose']
-        lib_symbols=capture(['nm','-g','--defined-only',archive]).decode()
-        require(all(re.search(r'\bT '+s+'$',t,re.M) for s in required for t in (symbols,lib_symbols)),'production native definitions missing in archive or executable')
-        needed=re.findall(r'\(NEEDED\).*?\[(.*?)\]',deps); require(needed and not any('oros' in s for s in needed),'unexpected dynamic Oros dependency')
-        buildlog=(private/(v+'-build.log')).read_text(errors='replace')
-        import shlex
-        links=[shlex.split(line.split(' cjc ',1)[1]) for line in buildlog.splitlines() if line.startswith('Compiling package `oros_delivery_bench`:') and ' cjc ' in line]
-        require(len(links)==1 and any(links[0][i:i+3]==['-L',str(native),'-loros_linux_native'] for i in range(len(links[0]))),'missing selected archive search/link option in executable command')
-        profiles=json.loads((target/'.cjpm-history').read_bytes())['resolves']
-        static_profiles=[row for row in profiles if row['output-type']=='static']
-        static=len(static_profiles)
-        expected_libs={'lib'+row['fullName']+'.a' for row in static_profiles}
-        produced_libs={p.name for p in (target/'release').rglob('*.a')}
-        require(static>0 and static+1==len(profiles) and produced_libs==expected_libs and
-                all(not row['compile-option'] and not row['native-compile-option'] for row in profiles) and
-                not any(re.fullmatch(r'-O\S*|-g',arg) for arg in links[0]),'unexpected resolved compiler profile or produced static library set')
-        artifacts[v]={'native_sha256':hashfile(archive),'executable_sha256':hashfile(exe),'defined_native_symbols':required,
-                      'native_source':'supplied archive member' if candidate else 'pinned baseline production build_native.sh',
-                      'dynamic_oros_libraries':[], 'release_target':True, 'cjc_static_packages':static,'cjc_executables':1,
-                      'explicit_package_compile_options':[], 'explicit_entry_cjc_optimization_and_debug_flags':[], 'native_link_flags':['-L','<variant-native-dir>','-loros_linux_native']}
-        executables[v]=exe
+    if a.current:
+        with tarfile.open(archive_copy, 'r:') as package:
+            expected = f'Oros for the pinned Linux x86_64 Cangjie Daily {version[1]}\n'
+            require(package.extractfile('README.txt').readline() == expected.encode(), 'archive SDK differs from compiler')
+    inputs, artifacts, executables = build_variants(repo, archive_copy, roots, harness, capture, logged)
     fixture=private/'input'; fixture.write_bytes(b'a'*4096)
     raw=['round\tvariant\tbatch\t'+HEADER.rstrip()]; per_run=['round\tvariant\toperation\tmedian_ns_op\tq1_ns_op\tq3_ns_op\tiqr_ns_op']; medians={v:{op:[] for op in OPS} for v in roots}
     for rnd,letter in enumerate('ABBABAAB',1):

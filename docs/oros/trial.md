@@ -17,7 +17,8 @@
 
 ## 复现命令
 
-在已加载 Cangjie Daily `1.3.0-alpha.20261126001016` 的 Linux x86_64 环境，从仓库根执行：
+首版 `11baa5ca` 的 `oros.serialization` 尚未提供 `ExactNumber`；复核它时使用首版接收工程，
+不要用现版接收程序编译旧库。在已加载 Cangjie Daily `1.3.0-alpha.20261126001016` 的 Linux x86_64 环境，从仓库根执行：
 
 ```bash
 mkdir -p -m 700 "$HOME/.cache/agent-tmp"
@@ -25,12 +26,19 @@ work=$(mktemp -d "$HOME/.cache/agent-tmp/oros-trial.XXXXXXXX")
 delivery=dist/oros-linux-x86_64-daily-11baa5ca
 # 从可信交接记录取得，不从待验目录计算。
 manifest=be056b76995011405e1f37d3143e62394044f8d7459198c1946aee788e21160d
-bash tests/trial/run.sh "$delivery" "$delivery/oros-linux-x86_64-daily.tar" "$work/run" "$manifest"
+git archive 8365547043ea1734cea68e323e8059e80bc6f4ef trial | tar -x -C "$work"
+bash "$work/trial/run.sh" "$delivery" "$delivery/oros-linux-x86_64-daily.tar" "$work/run" "$manifest"
 ```
 
 `run.sh` 校验交接清单及其全部载荷，校验解包目录的内部清单，再把消费工程自身的源码复制到新目录。CJPM 的 `OROS_TRIAL_ROOT` 只指向解包根，不继承先前工程的 lockfile 或构建产物。缺参、缺文件和数据不一致分别断言退出状态；成功还须两条路径对账一致，且其场景数、矩阵数、归档身份和基准中位数与收据独立相符。
 
 第 4 个参数须由可信交接方另行提供。如果同时用待验方改写的记录、清单和新摘要，对账一致也不能证明来源。总清单绑定 `gates/release-anchor.json` 的实际字节，消费程序比对各记录对同一锚的引用；这两步不替代签发者身份认证。
+
+现版按[候选签收流程](release-ledger.md#现版候选从三门到接收)准备同轮完整交接目录，使用
+`bash tests/trial/run.sh "$delivery" "$tarball" "$work/run" "$manifest"`。
+`manifest` 必须是独立提供的 `DELIVERY-SHA256SUMS` 摘要，不是 tar 摘要。归档可在本地改名，
+但清单中的唯一归档名、内容摘要必须与收据一致。接收端核对 `receipt.json` 的 `target`、
+实际 `cjc -v` 和安装说明首行，拒绝跨 SDK 组合。
 
 ## 实际结果（新包）
 

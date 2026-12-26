@@ -4,6 +4,7 @@
 import argparse
 import ast
 from collections import Counter
+from dataclasses import dataclass
 import csv
 import hashlib
 import json
@@ -16,33 +17,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from tests.supplemental.wirestack_receipts import (
     EVIDENCE, H2_REPLAYS, NATIVE_H2_STATUS, NETWORK_RECEIPTS, NETWORK_SCENARIOS,
     PEER_CANDIDATES, PEER_COMPANIONS, PEER_LOG, PEER_OUTPUT, WIRE_EXTERNAL, WORK_PACKAGES,
+    receipt_key, resolve_path,
 )
 
 ROOT = Path(__file__).resolve().parent.parent
-LEGACY_PREFIXES = (
-    ('core/', 'src/core/'),
-    ('linux/', 'src/platforms/linux/'),
-    ('tls/', 'src/providers/tls/'),
-    ('json/', 'src/json/'),
-    ('consumer/', 'tests/consumer/'),
-    ('interop/', 'tests/interop/'),
-    ('supplemental/', 'tests/supplemental/'),
-    ('trial/', 'tests/trial/'),
-)
-
-
-def live_name(name):
-    for old, new in LEGACY_PREFIXES:
-        if name.startswith(old):
-            return new + name.removeprefix(old)
-    return name
-
-
-def resolve_path(root, name):
-    candidate = root / live_name(name)
-    if candidate.exists() or root == ROOT:
-        return candidate
-    return root / name
 CATALOG = ROOT / 'docs/oros/wirestack-sources.tsv'
 GATES = ROOT / 'docs/oros/wirestack-gates.tsv'
 ASSERTIONS = ROOT / 'docs/oros/wirestack-assertions.tsv'
@@ -139,7 +117,7 @@ def upstream_cases(text):
 
 
 @cache
-def verify_network_target(target, receipt):
+def verify_network_target(target, receipt, source_root):
     match = re.fullmatch(r'consumer/src/(\w+\.cj)#(\w+)@([a-z-]+)', target)
     if not match:
         raise ValueError(f'invalid network assertion: {target}')
@@ -165,9 +143,9 @@ def verify_network_target(target, receipt):
         namespace = ROOT / 'evidence/wirestack' / EVIDENCE[receipt][0] / 'namespace-inputs.sha256'
         digests = {**digests, dispatcher: manifest_hashes(namespace).get(dispatcher)}
     for item in inputs:
-        if file_digest(ROOT / live_name(item)) != digests.get(item):
+        if file_digest(resolve_path(source_root, item)) != digests.get(receipt_key(item)):
             raise ValueError(f'{receipt}: network scenario source differs for {item}')
-    if not re.search(rf'^(?:private )?func {symbol}\(', (ROOT / live_name(path)).read_text(), re.MULTILINE):
+    if not re.search(rf'^(?:private )?func {symbol}\(', resolve_path(source_root, path).read_text(), re.MULTILINE):
         raise ValueError(f'{receipt}: missing network assertion {target}')
     directory = ROOT / 'evidence/wirestack' / EVIDENCE[receipt][0]
     verify_network_run(directory, dispatcher, log, scenario, digests)
@@ -259,17 +237,17 @@ def passing_peer_cases(receipt):
 
 
 @cache
-def verify_peer_target(target, receipt):
+def verify_peer_target(target, receipt, source_root):
     match = re.fullmatch(r'(consumer/interop/\w+_interop\.py)#(\w+)@([\w-]+)', target)
     if not match:
         raise ValueError(f'invalid peer assertion: {target}')
     name, symbol, variant = match.groups()
-    data = (ROOT / live_name(name)).read_bytes()
+    data = resolve_path(source_root, name).read_bytes()
     digests = receipt_hashes(receipt)
-    if hashlib.sha256(data).hexdigest() != digests.get(name):
+    if hashlib.sha256(data).hexdigest() != digests.get(receipt_key(name)):
         raise ValueError(f'{receipt}: peer assertion source differs for {target}')
     for item in PEER_COMPANIONS.get(receipt, ()):
-        if file_digest(ROOT / live_name(item)) != digests.get(item):
+        if file_digest(resolve_path(source_root, item)) != digests.get(receipt_key(item)):
             raise ValueError(f'{receipt}: peer companion source differs for {item}')
     if not any(isinstance(node, ast.FunctionDef) and node.name == symbol for node in ast.parse(data).body):
         raise ValueError(f'missing peer assertion: {target}')
@@ -307,7 +285,7 @@ FILE_CASES = {
 }
 
 
-def verify_file_target(row):
+def verify_file_target(row, source_root):
     case = FILE_CASES.get(row['upstream_case'])
     if (not case or row['upstream_test'] != 'src/http/file_handler_test.cj' or
             row['target_assertions'] != case[0] or row['status'] != 'targeted'):
@@ -327,14 +305,14 @@ def verify_file_target(row):
                  'linux/oros_linux_http_files/validate_upload_lifecycle.sh',
                  'consumer/qualification/http_files_upload_qualification.cj',
                  'consumer/native/http_files_upload_lifecycle.c'):
-        if file_digest(ROOT / live_name(name)) != digests.get(name):
+        if file_digest(resolve_path(source_root, name)) != digests.get(receipt_key(name)):
             raise ValueError(f'file service: tested source differs for {name}')
-    if not re.search(rf'^func {symbol}\(', (ROOT / live_name(path)).read_text(), re.MULTILINE):
+    if not re.search(rf'^func {symbol}\(', resolve_path(source_root, path).read_text(), re.MULTILINE):
         raise ValueError(f'missing file-service assertion: {case[0]}')
     if receipt in ('D037-files', 'D011-flow-files', 'D011-wire-files'):
         for source in ('interop/websocket/src/file_replay.cj', 'core/src/http/file_body.cj',
                        'core/src/http/secure/server_worker.cj'):
-            if file_digest(ROOT / live_name(source)) != digests.get(source):
+            if file_digest(resolve_path(source_root, source)) != digests.get(receipt_key(source)):
                 raise ValueError(f'file replay: input differs for {source}')
     verify_file_events(receipt, case)
 
@@ -463,7 +441,7 @@ def native_h2_dependencies(receipt):
 
 
 @cache
-def verify_provider_cases():
+def verify_provider_cases(source_root=ROOT):
     prior = ROOT / 'evidence/wirestack' / EVIDENCE['D037-provider'][0]
     if (file_digest(prior / 'inputs.sha256') != 'ae3e9d10fa11f759d73b3a388ba0b8345ba18be851eafffc960f5945d2d2db61'
             or file_digest(prior / 'provider-cases.txt') != '1724cff1bb3b47c0a7ca4318072a3db936947e941b2dac0d733cd61c6e4c4f99'):
@@ -476,9 +454,9 @@ def verify_provider_cases():
                  'consumer/interop/tls_provider_material.py', 'scripts/validate_wirestack_protocols.sh',
                  'tls/src/provider.cj', 'tls/native/aws_lc/oros_tls_provider.c',
                  'tls/native/aws_lc/oros_tls_provider.h', 'core/src/tls/context.cj'):
-        if file_digest(ROOT / live_name(path)) != inputs.get(path):
+        if file_digest(resolve_path(source_root, path)) != inputs.get(receipt_key(path)):
             raise ValueError(f'{receipt}: provider input differs for {path}')
-    cases = TARGET_CASE.findall((ROOT / live_name(test)).read_text())
+    cases = TARGET_CASE.findall(resolve_path(source_root, test).read_text())
     passed = (directory / 'provider-cases.txt').read_text().splitlines()
     if not cases or len(set(cases)) != len(cases) or sorted(cases) != sorted(passed):
         raise ValueError(f'{receipt}: missing, duplicate or unexpected provider case')
@@ -495,21 +473,28 @@ def verify_provider_cases():
     return set(passed)
 
 
-def review_source(receipt, candidate_root, datagram_root=ROOT, diagnostic_root=ROOT):
-    # The queue/observation run predates D-054's hosts capture layout.
-    if receipt == 'D011-resolver-observation':
-        return ROOT
-    # These tests or dependencies changed when D-059 separated stage and operation.
-    # Earlier overrides in scoped_input_root still apply to their native inputs.
-    if receipt in ('D055-endpoints', 'D011-gzip-stop', 'D057-socket-stage', 'D058-datagram'):
-        return datagram_root
-    if receipt == 'D059-diagnostic':
-        return diagnostic_root
-    return candidate_root if receipt in CANDIDATE_REVIEWS else ROOT
+@dataclass(frozen=True)
+class ReplayRoots:
+    base: Path = ROOT
+    candidate: Path = ROOT
+    endpoint: Path = ROOT
+    socket: Path = ROOT
+    datagram: Path = ROOT
+    diagnostic: Path = ROOT
+
+    def for_review(self, receipt):
+        if receipt == 'D011-resolver-observation':
+            return self.base
+        # W4 changed HTTP/1 after the D-056 budget run. Use the pre-D059 replay
+        # for that batch, retaining the older per-file overrides below.
+        if receipt in ('D055-endpoints', 'D011-gzip-stop', 'D056-budget', 'D057-socket-stage', 'D058-datagram'):
+            return self.datagram
+        if receipt == 'D059-diagnostic':
+            return self.diagnostic
+        return self.candidate if receipt in CANDIDATE_REVIEWS else self.base
 
 
-def verify_reviewed_mappings(rows, candidate_root=ROOT, endpoint_root=ROOT, socket_root=ROOT,
-                             datagram_root=ROOT, diagnostic_root=ROOT):
+def verify_reviewed_mappings(rows, roots):
     """Preserve historical verdicts and require current inputs for the latest replay."""
     for version, review, delivery in (
         ('d039', PINNED_D039_REVIEW, PINNED_D039_DELIVERY),
@@ -549,60 +534,57 @@ def verify_reviewed_mappings(rows, candidate_root=ROOT, endpoint_root=ROOT, sock
     verify_review_manifest(receive, PINNED_RECEIVE_DELIVERY, 'delivery.sha256')
     identity = ROOT / 'evidence/wirestack' / EVIDENCE['D011-identity-core'][0]
     verify_review_manifest(identity, PINNED_IDENTITY_REVIEW)
-    partition = verify_scoped_inputs('D011-partition', PINNED_PARTITION_REVIEW)
-    queue_tls = verify_scoped_inputs('D011-queue-tls', PINNED_QUEUE_TLS_REVIEW)
-    transport = verify_scoped_inputs('D011-transport', PINNED_TRANSPORT_REVIEW)
-    candidates = [verify_scoped_inputs(key, pin,
-                                       review_source(key, candidate_root, datagram_root, diagnostic_root),
-                                       endpoint_root, socket_root)
-                  for key, pin in CANDIDATE_REVIEWS.items()]
+    partition = verify_scoped_inputs('D011-partition', PINNED_PARTITION_REVIEW, roots)
+    queue_tls = verify_scoped_inputs('D011-queue-tls', PINNED_QUEUE_TLS_REVIEW, roots)
+    transport = verify_scoped_inputs('D011-transport', PINNED_TRANSPORT_REVIEW, roots)
+    candidates = [verify_scoped_inputs(key, pin, roots) for key, pin in CANDIDATE_REVIEWS.items()]
     verify_mapping_batches(rows, (directory, parity, flow, admission, resources, observable, wire,
                                   receive, identity, partition, queue_tls, transport, *candidates))
     verify_flow_inputs(flow, admission, resources)
     verify_observable_inputs(observable)
     verify_wire_inputs(wire)
-    verify_receive_inputs(receive)
+    verify_receive_inputs(receive, roots.base)
     for batch in (*reversed(candidates), transport, queue_tls, partition, identity):
         verify_assertion_balance(rows, batch)
         rows = previous_assertions(rows, batch)
     verify_assertion_balance(rows, receive)
 
 
-def scoped_input_root(receipt, path, source_root, endpoint_root, socket_root):
+def scoped_input_root(receipt, path, roots):
     # Select a frozen version by review and path, never by whichever hash matches.
     if receipt in ('D054-hosts', 'D011-address') and path in (
             'core/src/net/dns_client.cj', 'core/src/net/dns_client_model.cj'):
-        return socket_root
+        return roots.socket
     if receipt == 'D055-endpoints' and path == 'linux/src/net/udp.cj':
-        return endpoint_root
+        return roots.endpoint
     if receipt == 'D057-socket-stage' and path in (
             'core/src/net/network_exception.cj', 'linux/src/net/udp.cj', 'linux/src/net/network_native.cj',
             'linux/native/ol_network.c', 'linux/native/ol_network.h'):
-        return socket_root
+        return roots.socket
     if path == 'core/src/http/http2_connection.cj' and receipt in (
             'D052-053', 'D011-messages', 'D056-budget', 'D011-h2-retirement'):
-        return ROOT
+        return roots.base
     if receipt in ('D011-ownership', 'D054-hosts') and path in (
             'core/src/net/endpoint.cj', 'linux/src/net/network.cj', 'linux/src/net/udp.cj'):
-        return ROOT
+        return roots.base
     if receipt in ('D011-joins', 'D011-ownership', 'D011-messages', 'D011-tls-session', 'D011-gzip-stop') and path in (
             'core/src/http/connection.cj', 'core/src/http/gzip/client.cj'):
-        return ROOT
+        return roots.base
     if receipt == 'D011-ownership' and path == 'core/src/net/network_exception.cj':
-        return ROOT
+        return roots.base
     if receipt in ('D055-endpoints', 'D011-gzip-stop', 'D056-budget') and path in (
             'linux/native/ol_network.c', 'linux/native/ol_network.h', 'linux/src/net/network_native.cj',
             'core/src/net/network_exception.cj', 'consumer/native/network_probe.c'):
-        return endpoint_root
-    return source_root
+        return roots.endpoint
+    return roots.for_review(receipt)
 
 
-def verify_scoped_inputs(receipt, expected, source_root=ROOT, endpoint_root=ROOT, socket_root=ROOT):
+def verify_scoped_inputs(receipt, expected, roots=ReplayRoots()):
     directory = ROOT / 'evidence/wirestack' / EVIDENCE[receipt][0]
     verify_review_manifest(directory, expected)
     for path, digest in receipt_hashes(receipt).items():
-        base = scoped_input_root(receipt, path, source_root, endpoint_root, socket_root)
-        if file_digest(base / path) != digest:
+        base = scoped_input_root(receipt, path, roots)
+        if file_digest(resolve_path(base, path)) != digest:
             raise ValueError(f'{receipt}: tested source differs for {path}')
     return directory
 
@@ -652,8 +634,10 @@ def verify_mapping_batches(rows, batches):
                     or row['status'] == 'alternative-verified'):
                 raise ValueError('unreviewed Wirestack mapping')
             continue
-        if any(item[k] != row[k] for k in ('target_assertions', 'status', 'evidence')):
-            raise ValueError('changed Wirestack mapping')
+        targets = ';'.join(receipt_key(path) + sep + selector for path, sep, selector in
+                           (target.partition('#') for target in row['target_assertions'].split(';')))
+        if targets != item['target_assertions'] or any(item[k] != row[k] for k in ('status', 'evidence')):
+            raise ValueError(f'changed Wirestack mapping: {row["upstream_case"]}')
         if item['status'] == 'alternative-verified' and (
                 item['decision'] not in ('D-003', 'D-007', 'D-011', 'D-013', 'D-025', 'D-037', 'D-039', 'D-041',
                                          'D-046', 'D-048', 'D-052', 'D-054', 'D-055', 'D-056', 'D-057', 'D-059')
@@ -728,7 +712,7 @@ def verify_wire_inputs(directory):
     verify_wire_events(directory)
 
 
-def verify_receive_inputs(directory):
+def verify_receive_inputs(directory, source_root=ROOT):
     daily = receipt_hashes('D048-network')
     peers = manifest_hashes(directory / 'protocol-inputs.sha256')
     if not (receipt_hashes('D011-wire-core').keys() <= daily.keys()
@@ -737,7 +721,7 @@ def verify_receive_inputs(directory):
     if not all(daily[path] == peers[path] for path in daily.keys() & peers.keys()):
         raise ValueError('read shutdown: Daily and protocol inputs disagree')
     for path, digest in (daily | peers).items():
-        if file_digest(ROOT / live_name(path)) != digest:
+        if file_digest(resolve_path(source_root, path)) != digest:
             raise ValueError(f'read shutdown: tested source differs for {path}')
     verify_wire_events(directory, 'D048-network')
     with (directory / 'matrix.tsv').open(newline='') as source:
@@ -795,8 +779,7 @@ def verify_review_manifest(directory, expected, name='review.sha256'):
             raise ValueError(f'{directory.name}: changed review input {path}')
 
 
-def verify_assertions(upstream, candidate_root=ROOT, endpoint_root=ROOT, socket_root=ROOT,
-                      datagram_root=ROOT, diagnostic_root=ROOT):
+def verify_assertions(upstream, roots):
     with CATALOG.open(encoding='utf-8', newline='') as source:
         cases = [(row['upstream_path'], method, row['capability'])
                  for row in csv.DictReader(source, delimiter='\t')
@@ -806,13 +789,13 @@ def verify_assertions(upstream, candidate_root=ROOT, endpoint_root=ROOT, socket_
         rows = list(csv.DictReader(stream, delimiter='\t'))
     if cases != [(row['upstream_test'], row['upstream_case'], row['capability']) for row in rows]:
         raise ValueError('assertion map must cover every upstream method in source order')
-    verify_reviewed_mappings(rows, candidate_root, endpoint_root, socket_root, datagram_root, diagnostic_root)
-    receipts = assertion_receipts()
+    verify_reviewed_mappings(rows, roots)
+    receipts = assertion_receipts(roots.base)
     definitions = {}
     for row in rows:
         # A later provider test can have the same path but different contents.
         # Keep all earlier source checks pinned to the original replay tree.
-        source_root = review_source(row['evidence'], candidate_root, datagram_root, diagnostic_root)
+        source_root = roots.for_review(row['evidence'])
         verify_mapping(row, upstream, definitions, receipts, source_root)
 
 
@@ -830,12 +813,12 @@ def transport_profiles():
     return {'bench/src/operation_context.cj#' + stage for stage in checks}
 
 
-def assertion_receipts():
+def assertion_receipts(base):
     receipts = {key: set((ROOT / 'evidence/wirestack' / directory / 'unit-cases.txt')
                          .read_text(encoding='utf-8').splitlines())
                 for key, (directory, _) in EVIDENCE.items()
                 if key not in PEER_LOG and key not in NETWORK_RECEIPTS and key not in FILE_RECEIPTS}
-    receipts['D011-wire-provider'] = verify_provider_cases()
+    receipts['D011-wire-provider'] = verify_provider_cases(base)
     receipts['D011-transport'].update(transport_profiles())
     for receipt in ('D011-flow-mtls', 'D046-mtls', 'D047-mtls'):
         tls_log = ROOT / 'evidence/wirestack' / EVIDENCE[receipt][0] / 'h2-client-tls.txt'
@@ -864,7 +847,7 @@ def verify_mapping(row, upstream, definitions, receipts, source_root=ROOT):
     if targets == '-':
         return
     if receipt in FILE_RECEIPTS:
-        verify_file_target(row)
+        verify_file_target(row, source_root)
         return
     if NATIVE_H2_STATUS.get(receipt) == 'targeted':
         names = [target.partition('#')[2] for target in targets.split(';')]
@@ -878,7 +861,7 @@ def verify_mapping(row, upstream, definitions, receipts, source_root=ROOT):
             if state != 'targeted' and receipt not in (
                     'D041-network', 'D011-flow-network', 'D011-observable-network', 'D011-wire-network', 'D048-network'):
                 raise ValueError(f'{receipt}: network evidence must use targeted status')
-            verify_network_target(target, receipt)
+            verify_network_target(target, receipt, source_root)
             continue
         if receipt in PEER_LOG:
             peer_status = 'candidate' if receipt in PEER_CANDIDATES else 'targeted'
@@ -886,7 +869,7 @@ def verify_mapping(row, upstream, definitions, receipts, source_root=ROOT):
                 peer_status = 'alternative-verified'
             if state != peer_status and not (receipt == 'D011-flow-dns' and state == 'alternative-verified'):
                 raise ValueError(f'{receipt}: peer evidence must use {peer_status} status')
-            verify_peer_target(target, receipt)
+            verify_peer_target(target, receipt, source_root)
             continue
         name, sep, symbol = target.partition('#')
         native_h2 = receipt in NATIVE_H2_STATUS
@@ -1055,7 +1038,7 @@ def verify_mapping(row, upstream, definitions, receipts, source_root=ROOT):
             inputs = receipt_hashes(receipt)
             sources = (name,) + native_h2_dependencies(receipt) if native_h2 else (name,)
             for source in sources:
-                if hashlib.sha256(resolve_path(source_root, source).read_bytes()).hexdigest() != inputs.get(source):
+                if hashlib.sha256(resolve_path(source_root, source).read_bytes()).hexdigest() != inputs.get(receipt_key(source)):
                     raise ValueError(f'{receipt}: tested source differs for {source}')
 
 
@@ -1086,6 +1069,8 @@ def verify_gates(source):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('source', type=Path, help='unmodified extracted tree or checkout')
+    parser.add_argument('--base-root', type=Path, default=ROOT,
+                        help='original replay sources; ledgers and immutable receipts still come from this checkout')
     parser.add_argument('--candidate-root', type=Path, default=ROOT,
                         help='source root for new scoped reviews only; earlier receipts require the replay tree')
     parser.add_argument('--endpoint-root', type=Path, default=ROOT,
@@ -1100,8 +1085,9 @@ def main():
     try:
         files, cases = verify(args.source, CATALOG, PINNED_INVENTORY)
         required, missing = verify_gates(args.source)
-        verify_assertions(args.source, args.candidate_root.resolve(), args.endpoint_root.resolve(),
-                          args.socket_root.resolve(), args.datagram_root.resolve(), args.diagnostic_root.resolve())
+        roots = ReplayRoots(args.base_root.resolve(), args.candidate_root.resolve(), args.endpoint_root.resolve(),
+                            args.socket_root.resolve(), args.datagram_root.resolve(), args.diagnostic_root.resolve())
+        verify_assertions(args.source, roots)
     except (OSError, ValueError) as exc:
         parser.exit(1, f'intake: {exc}\n')
     print(f'PASS Wirestack {PIN}: {files} source inputs, {cases} upstream test cases (inventory only)')

@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Assemble a local, no-overwrite envelope from completed Oros release measurements.
 
-Use --checker supplemental/signoff_check.py (or a trusted copy). Trust pins
+Use --current for D-064 candidates and --checker tests/supplemental/signoff_check.py. Trust pins
 must originate from the local jobs you started and retained: the runner anchor,
 exporter, archive, benchmark SHA256SUMS, and successful relocation stdout.
 Do not derive trust pins from an untrusted payload. --benchmark is the public/
-directory produced by supplemental/bench_replay.py. --relocation is the work
-returned by supplemental/relocated.sh and --relocation-log its captured stdout.
+directory produced by tests/supplemental/bench_replay.py. --relocation is the work
+returned by tests/supplemental/relocated.sh and --relocation-log its captured stdout.
 All input trees must be frozen while assembling. The script never runs a build,
 benchmark or candidate binary, and does not publish anywhere.
 
@@ -33,6 +33,7 @@ import tempfile
 from types import ModuleType
 
 BASE = '9e62e2ab5e67e83ae3db9335ee2a92402130d763'
+HARNESS_REV = '212580dccb654b8ef7b13758a13ae8995b005632'
 OLD_ARCHIVE = '2b14dc1d93bd3e8fc97566c990793c88927075d460061a950fa73873d54a6fb4'
 OLD_RECEIPT = '5ca1d0b93c064c0a950cbfae8a6da80807cb7acd62a5f09044a3184eef38e340'
 OPS = {'utf8-rune': (4096, 397312), 'path-normalize-128': (64, 32768),
@@ -59,10 +60,8 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def module(path, name, pin=None):
+def module(path, name):
     data = path.read_bytes()
-    if pin is not None:
-        require(digest(data) == pin, f'{path.name}: wrong trusted tool bytes')
     result = ModuleType(name)
     result.__file__ = str(path)
     sys.modules[name] = result
@@ -121,7 +120,7 @@ def batches(rows):
     return data
 
 
-def bench_evidence(args, s, payloads, archive_digest, attach):
+def bench_evidence(args, s, payloads, archive_digest, attach, compiler):
     root = args.benchmark.resolve(strict=True)
     manifest = s.regular(root, 'SHA256SUMS')
     require(s.sha(manifest) == s.pin(args.benchmark_sums_sha256), 'benchmark checksum pin mismatch')
@@ -132,7 +131,7 @@ def bench_evidence(args, s, payloads, archive_digest, attach):
     record = s.read_json(root / 'receipt.json')
     require(record['candidate_tar_sha256'] == archive_digest, 'benchmark ran a different candidate archive')
     require(record['baseline_commit'] == BASE and record['target'] == 'Linux x86_64' and
-            record['compiler'] == [s.COMPILER, s.TRIPLE] and
+            record['compiler'] == [compiler, s.TRIPLE] and
             re.fullmatch(r'Cangjie Project Manager: [0-9.a-zA-Z-]+', record['cjpm']) and
             record['harness_external_sha256'] == HARNESS and record['fixture_sha256'] == digest(b'a' * 4096) and
             record['checksums'] == {op: {'iterations': n, 'checksum': c} for op, (n, c) in OPS.items()},
@@ -141,9 +140,13 @@ def bench_evidence(args, s, payloads, archive_digest, attach):
             record['historical_headerless_sha256'] == HIST_BODY and
             digest((root / 'historical-baseline.tsv').read_bytes().partition(b'\n')[2]) == HIST_BODY,
             'benchmark historical baseline differs from pinned sample')
+    if args.current:
+        require(record['cjpm'] == s.regular(args.run, 'daily/cjpm.txt').read_text().strip(),
+                'benchmark used a different package manager')
     for name, expected in HARNESS.items():
-        require(s.sha(s.regular(args.checkout, name)) == expected,
-                f'benchmark harness changed: {name}')
+        measured = (digest(subprocess.check_output(['git', 'show', f'{HARNESS_REV}:{name}'], cwd=args.checkout))
+                    if args.current else s.sha(s.regular(args.checkout, name)))
+        require(measured == expected, f'benchmark harness changed: {name}')
     expected_sources = {n: h for n, h in payloads.items() if n in ('core/cjpm.toml', 'linux/cjpm.toml', NATIVE) or
                         n.startswith(('core/src/', 'linux/src/'))}
     require(s.sums(root / 'candidate-inputs.sha256') == expected_sources,
@@ -201,7 +204,7 @@ def match_lines(raw, exact, label):
             f'{label}: missing or repeated expected result')
 
 
-def relocation_evidence(args, s, payloads, a_sha, anchor_sha, private):
+def relocation_evidence(args, s, payloads, a_sha, anchor_sha, private, compiler):
     root = args.relocation.resolve(strict=True)
     output = input_file(args.relocation_log).read_bytes()
     require(digest(output) == s.pin(args.relocation_log_sha256), 'relocation completion log pin mismatch')
@@ -219,7 +222,7 @@ def relocation_evidence(args, s, payloads, a_sha, anchor_sha, private):
         controls = {label: label + '.log' for label in ('process', *labels)}
         require(output.decode('utf-8', errors='replace').splitlines()[-1:] == [f'PASS relocation sha256={a_sha}'],
                 'relocation did not report completion for this exact tar')
-        require(s.regular(root, 'sdk.txt').read_text().splitlines() == [s.COMPILER, s.TRIPLE], 'wrong relocation SDK')
+        require(s.regular(root, 'sdk.txt').read_text().splitlines() == [compiler, s.TRIPLE], 'wrong relocation SDK')
     # Compare installed identity files (including packaged .cjo and consumer
     # sources) against the tar, not against relative links or bootstrap output.
     for name, h in payloads.items():
@@ -282,39 +285,45 @@ def assemble(args, stage):
     h = s.sha(anchor)
     require(h == s.pin(args.anchor_sha256), 'release anchor pin mismatch')
     inv = {g: s.sums(s.regular(run, f'{g}/sources.sha256')) for g in s.GATES}
-    for n in ('release_inputs', 'verify_delivery', 'release_export'):
-        tool = n + '.py'
-        module(s.regular(tools, tool), n, s.pin(args.exporter_sha256) if n == 'release_export' else inv['daily'][tool])
-    verifier, exporter = sys.modules['verify_delivery'], sys.modules['release_export']
+    verifier, exporter = s.release_tools(tools, inv, args.exporter_sha256, args.current)
     d, p, q = (run / g for g in s.GATES)
     verifier.verify(d, p, q, anchor)
     require(verifier.inputs.frozen_inventories(checkout) == s.read_json(anchor)['inventories'], 'checkout differs from frozen anchor')
     for name, h_source in (inv['daily'] | inv['packaging-a']).items():
         require(s.sha(s.regular(checkout, name)) == h_source, f'checkout source changed: {name}')
+    target, compiler = s.release_target(run, args.current)
+    if args.current:
+        require(not args.legacy_relocation_receipt, 'current release requires fresh relocation')
+        require(s.sha(s.regular(checkout, 'scripts/release_export.py')) == args.exporter_sha256,
+                'exporter differs from checkout')
     for gate in s.GATES:
         require((run / gate / 'platform.txt').read_text().strip() == 'Linux x86_64' and
-                {s.COMPILER, s.TRIPLE} <= set((run / gate / 'sdk.txt').read_text().splitlines()), 'unmeasured release target')
+                (run / gate / 'sdk.txt').read_text().splitlines() == [compiler, s.TRIPLE], 'unmeasured release target')
     archive = input_file(args.archive)
     archive_sha = s.pin(args.archive_sha256)
     require(s.sha(archive) == archive_sha, 'candidate archive pin mismatch')
     name = s.relative(args.archive.name)
     require(name.endswith('.tar'), 'candidate archive expects a tar basename')
     art = s.sums(s.regular(p, 'artifacts.sha256'))
-    payloads = s.archive_projection(archive, exporter, p, inv['packaging-a'], art)
+    payloads = s.archive_projection(archive, exporter, p, inv['packaging-a'], art, current=args.current)
     public, attach, private = (stage / n for n in ('public', 'benchmark-evidence', 'private-evidence'))
-    for target in (public, attach, private):
-        target.mkdir()
-    bench, metrics, paired = bench_evidence(args, s, payloads, archive_sha, attach)
-    consumers, relocation_index, relocated_executables = relocation_evidence(args, s, payloads, archive_sha, h, private)
+    for directory in (public, attach, private):
+        directory.mkdir()
+    bench, metrics, paired = bench_evidence(args, s, payloads, archive_sha, attach, compiler)
+    consumers, relocation_index, relocated_executables = relocation_evidence(
+        args, s, payloads, archive_sha, h, private, compiler)
     capture = {**{n: s.sha(s.regular(run, n)) for n in (*s.PROJECTIONS, 'packaging-b/sources.sha256',
                 'packaging-b/artifacts.sha256', *(f'{g}/{r}' for g, r in s.RECEIPTS.items()))}, 'release-anchor.json': h}
+    prefix = 'scripts/' if args.current else ''
     receipt = {'archive': {'name': name, 'sha256': archive_sha, 'bytes': archive.stat().st_size, 'regular_members': len(payloads)},
-        'baseline': BASE, 'target': s.TARGET, 'passed': s.production_counts(d), 'witness_digests': capture,
-        'tools': {**HARNESS, 'scripts/release_export.py': args.exporter_sha256,
-                  'scripts/release_runner.py': s.sha(s.regular(checkout, 'scripts/release_runner.py'))},
+        'baseline': BASE, 'target': target, 'passed': s.production_counts(d), 'witness_digests': capture,
+        'tools': {**HARNESS, prefix + 'release_export.py': args.exporter_sha256,
+                  prefix + 'release_runner.py': s.sha(s.regular(checkout, prefix + 'release_runner.py'))},
         'benchmark_raw_sha256': digest(bench), 'median_ns_per_operation': metrics, 'benchmark_projection': paired,
         'relocated_consumers': consumers, 'relocation_evidence_index_sha256': relocation_index,
         'relocated_executable_sha256': relocated_executables}
+    if args.current:
+        receipt['schema'] = s.CURRENT
     copy_checked(archive, public / name, archive_sha, s)
     for src, dst in s.PROJECTIONS.items():
         require(not (public / dst).exists(), 'archive collides with public sidecar')
@@ -333,6 +342,7 @@ def main():
         parser.add_argument('--' + name, type=Path, required=True)
     for name in ('anchor-sha256','exporter-sha256','archive-sha256','benchmark-sums-sha256','relocation-log-sha256'):
         parser.add_argument('--' + name, required=True)
+    parser.add_argument('--current', action='store_true', help='D-064 layout and measured Daily SDK (receipt v2)')
     parser.add_argument('--legacy-relocation-receipt', type=Path, help='old audited envelope only; unavailable for new candidates')
     args = parser.parse_args()
     try:

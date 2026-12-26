@@ -18,21 +18,13 @@ export TMPDIR="$work/tmp" TMP="$work/tmp" TEMP="$work/tmp" LC_ALL=C PYTHONDONTWR
 unset LIBRARY_PATH OROS_NATIVE_DIR OROS_TLS_NATIVE_DIR PYTHONOPTIMIZE
 cjc -v > "$work/sdk.txt"
 cmp "$work/sdk.txt" "$run/sdk.txt"
-grep -Fxq 'Cangjie Compiler: 1.3.0-alpha.20261126001016 (cjnative)' "$work/sdk.txt"
+grep -Eq '^Cangjie Compiler: 1\.3\.0(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)? \(cjnative\)$' "$work/sdk.txt"
 grep -Fxq 'Target: x86_64-unknown-linux-gnu' "$work/sdk.txt"
-(cd "$run/src" && sha256sum --quiet --strict -c "$run/inputs.sha256")
+[[ $(uname -sm) == 'Linux x86_64' ]]
 (cd "$root" && sha256sum --quiet --strict -c "$run/inputs.sha256")
 cmp "$tls/SHA256SUMS" "$run/tls-input/SHA256SUMS"
 (cd "$tls" && sha256sum --quiet --strict -c SHA256SUMS)
-(cd "$base" && sha256sum --quiet --strict -c SHA256SUMS)
-# Require the same provider and managed production sources, not just a matching SDK.
-while read -r digest name; do
-    case "$name" in
-        *_test.cj) continue ;;
-        core/src/*.cj|linux/src/*.cj|linux/src/cfg.toml|linux/native/*.c|linux/native/*.h|linux/build_native.sh)
-            grep -Fxq "$digest  $name" "$base/SHA256SUMS" ;;
-    esac
-done < "$run/inputs.sha256"
+python3 -B "$root/tests/supplemental/wirestack_sources.py" "$run" "$base"
 for module in oros oros_linux oros_awslc; do
     mkdir "$work/stage/$module"
     producer="$run/https-target/release/$module"
@@ -86,7 +78,7 @@ if grep -Eq 'NEEDED.*(libssl|libcrypto|wirestack|liboros)' dynamic.txt ||
     exit 1
 fi
 for peer in tls_alpn adaptive_pool; do
-    timeout -k 5s 180s python3 -B "$run/src/tests/consumer/${peer}_interop.py" "$exe" > "$peer.txt"
+    timeout -k 5s 180s python3 -B "$run/src/tests/consumer/interop/${peer}_interop.py" "$exe" > "$peer.txt"
     grep -q '^PASS ' "$peer.txt"
     cmp "$peer.txt" "$run/${peer//_/-}.txt"
 done

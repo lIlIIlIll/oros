@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import io
 import os
+import posixpath
 import re
 import stat
 import subprocess
@@ -34,7 +35,7 @@ PSL_LIST = 'third_party/public_suffix/public_suffix_list.dat'
 # Keep the exception bound to those bytes and the two declared PSL members.
 PSL_IANA_URLS_SHA256 = '4b673689999dbaca60b93fa3e1da5752505ef9717b1c4dc44acbfdafd35679ea'
 READ_BLOCK = 128 * 1024
-GUIDE = b'''Oros for the pinned Linux x86_64 Cangjie Daily 1.3.0-alpha.20261126001016
+GUIDE_BODY = b'''\
 
 For public APIs and selection boundaries see docs/oros/api.md.
 From the extracted root, run: sha256sum -c SHA256SUMS
@@ -82,6 +83,18 @@ same relative bin-dependencies. combined/oros is the supplied .so/.cjo provider.
 After both consumers exit, remove the temporary build directory if desired:
     rm -r -- "$scratch"
 '''
+
+
+def sdk_version(sdk):
+    match = re.fullmatch(rb'Cangjie Compiler: (1\.3\.0(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?) \(cjnative\)\n'
+                         rb'Target: x86_64-unknown-linux-gnu\n', sdk)
+    if not match:
+        raise ValueError('invalid Linux x86_64 cjnative Daily SDK record')
+    return match[1].decode('ascii')
+
+
+def delivery_guide(sdk):
+    return f'Oros for the pinned Linux x86_64 Cangjie Daily {sdk_version(sdk)}\n'.encode() + GUIDE_BODY
 
 
 def export_source_name(name):
@@ -149,6 +162,55 @@ def combined_entry(name):
     return None
 
 
+# These references describe the source checkout, not installable components.
+REPOSITORY_ONLY = {
+    'DECISIONS.md', 'SUPPORT.md', 'docs/engineering/PROGRESS.md',
+    'docs/oros/collection.md', 'docs/oros/collection-c1-c5-design.md', 'docs/oros/json-linear-regex.md',
+    'examples/README.md', 'tests/consumer/src/collection_values.cj',
+    *(f'examples/{name}/src/main.cj' for name in ('archive_index', 'archive_metrics', 'bundle')),
+}
+DOC_LINK = re.compile(r'\[([^\]\n]+)\]\(([^)\n]+)\)')
+MANUALS = ('docs/oros/api.md', 'docs/oros/encoding-streams.md', 'THIRD_PARTY_NOTICES.md',
+           'native/THIRD_PARTY_NOTICES.md', 'combined/THIRD_PARTY_NOTICES.md')
+
+
+def installation_doc(name, raw, members):
+    base = posixpath.dirname(name)
+
+    def link(match):
+        label, url = match.groups()
+        if url.startswith(('https://', 'http://', '#')):
+            return match[0]
+        target, marker, anchor = url.partition('#')
+        # The notices have one source root but three installation locations.
+        origin = '' if name.endswith('THIRD_PARTY_NOTICES.md') else base
+        relative = posixpath.normpath(posixpath.join(origin, target))
+        installed = export_source_name(relative)
+        if installed in members or installed == 'README.txt':
+            return f'[{label}]({posixpath.relpath(installed, base)}{marker}{anchor})'
+        if relative in REPOSITORY_ONLY or relative.startswith('evidence/'):
+            return f'{label}（源码仓库：`{relative}{marker}{anchor}`）'
+        raise ValueError(f'unresolved installation link in {name}: {url}')
+
+    text = raw.decode().replace('`src/core/', '`core/')
+    if name == 'docs/oros/api.md':
+        text = text.replace('### 从源码运行', '### 从完整源码仓库运行（非安装包命令）')
+        text = text.replace('# Oros API 入口与迁移\n', '# Oros API 入口与迁移\n\n'
+                            '> 本包的安装范围见 [README.txt](../../README.txt)。标注“源码仓库”的资料、'
+                            '未选配的 Provider 及源码构建命令不在本包内。\n', 1)
+    return DOC_LINK.sub(link, text).encode()
+
+
+def project_manuals(items):
+    for name in MANUALS:
+        source, digest = items[name]
+        raw = read_regular_bytes(name, source)
+        if hashlib.sha256(raw).hexdigest() != digest:
+            raise ValueError(f'export input changed before packaging: {name}')
+        data = installation_doc(name, raw, items)
+        items[name] = data, hashlib.sha256(data).hexdigest()
+
+
 def select(first, sources, artifacts):
     missing = FIXED_SOURCES - sources.keys()
     if missing:
@@ -176,10 +238,15 @@ def select(first, sources, artifacts):
         for member in inputs.json_delivery_members():
             name = JSON_DELIVERY + member
             items['json-delivery/' + member] = (first / name, artifacts[name])
+        # Keep the original notice and its relative license link valid in both packages.
+        for prefix in ('combined/', 'json-delivery/'):
+            items[prefix + 'third_party/yjson/native/vendor/yyjson/LICENSE'] = items[
+                'json-delivery/third_party/yyjson/LICENSE']
     for name, digest in artifacts.items():
         target = combined_entry(name)
         if target is not None:
             items[target] = (first / name, digest)
+    project_manuals(items)
     return items
 
 
@@ -203,6 +270,20 @@ def add_file(archive, name, source):
         if not stat.S_ISREG(metadata.st_mode):
             raise ValueError(f'non-regular export input: {name}')
         add(archive, name, stream, metadata.st_size)
+
+
+def check_manual_links(archive, members):
+    for name in members:
+        if name not in MANUALS and not name.endswith('/yjson/THIRD_PARTY_NOTICES.md'):
+            continue
+        with archive.extractfile(name) as stream:
+            text = stream.read().decode()
+        for _, url in DOC_LINK.findall(text):
+            if url.startswith(('https://', 'http://', '#')):
+                continue
+            path = posixpath.normpath(posixpath.join(posixpath.dirname(name), url.partition('#')[0]))
+            if path not in members:
+                raise ValueError(f'unresolved installation link in {name}: {url}')
 
 
 def check_archive(file, expected, private):
@@ -231,6 +312,7 @@ def check_archive(file, expected, private):
                 raise ValueError(f'exported payload differs from its bound input: {name}')
         if archive.next() is not None:
             raise ValueError('unexpected member in exported archive')
+        check_manual_links(archive, expected)
 
 
 def export(daily, first, second, anchor, output):
@@ -257,7 +339,11 @@ def export(daily, first, second, anchor, output):
             raise ValueError(f'inventory changed before export: {manifest}')
     items = select(first, sources, artifacts)
     sums = {name: digest for name, (_, digest) in items.items()}
-    sums['README.txt'] = hashlib.sha256(GUIDE).hexdigest()
+    sdk = read_regular_bytes('sdk.txt', first / 'sdk.txt')
+    if hashlib.sha256(sdk).hexdigest() != receipt['sdk.txt']:
+        raise ValueError('SDK record changed before export')
+    guide = delivery_guide(sdk)
+    sums['README.txt'] = hashlib.sha256(guide).hexdigest()
     checksums = ''.join(f'{digest}  {name}\n' for name, digest in sorted(sums.items())).encode()
     sums['SHA256SUMS'] = hashlib.sha256(checksums).hexdigest()
     _, trimpath = inputs.trimpath_option(first)
@@ -269,7 +355,7 @@ def export(daily, first, second, anchor, output):
         with tarfile.open(fileobj=pending, mode='w', format=tarfile.USTAR_FORMAT) as archive:
             for name in sorted(sums):
                 if name == 'README.txt' or name == 'SHA256SUMS':
-                    content = GUIDE if name == 'README.txt' else checksums
+                    content = guide if name == 'README.txt' else checksums
                     add(archive, name, io.BytesIO(content), len(content))
                 elif isinstance(items[name][0], bytes):
                     content = items[name][0]

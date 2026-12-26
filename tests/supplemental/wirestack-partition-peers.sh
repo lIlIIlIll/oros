@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run under the pinned Linux Daily with the output of tls/build_native.sh.
+# Run under the pinned Linux Daily with the output of src/providers/tls/build_native.sh.
 set -euo pipefail
 umask 077
 if (($# != 2)); then echo "usage: $0 TLS_DELIVERY NEW_DIRECTORY" >&2; exit 2; fi
@@ -10,8 +10,9 @@ out=$(cd "$2" && pwd)
 export TMPDIR="$out" TMP="$out" TEMP="$out" PYTHONDONTWRITEBYTECODE=1
 cd "$root"
 cjc -v > "$out/sdk.txt"
-grep -Fx 'Cangjie Compiler: 1.3.0-alpha.20261126001016 (cjnative)' "$out/sdk.txt"
-grep -Fx 'Target: x86_64-unknown-linux-gnu' "$out/sdk.txt"
+grep -Eq '^Cangjie Compiler: 1\.3\.0(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)? \(cjnative\)$' "$out/sdk.txt"
+grep -Fxq 'Target: x86_64-unknown-linux-gnu' "$out/sdk.txt"
+[[ $(uname -sm) == 'Linux x86_64' ]]
 (cd "$tls" && sha256sum --quiet -c SHA256SUMS)
 grep -Fxq 'source=0058686c2ce423c9c416c0597ae84bb30d07ee71271acf58e110f69f802f6478' "$tls/build-inputs.txt"
 (cd src/providers/tls/native/aws_lc && cmp <(sha256sum oros_tls_provider.h oros_tls_provider.c) <(tail -2 "$tls/build-inputs.txt"))
@@ -20,7 +21,7 @@ cp "$tls/lib/liboros_tls_awslc.a" "$out/provider/"
 (cd "$out/provider" && grep '  lib/liboros_tls_awslc.a$' "$tls/SHA256SUMS" | sed 's|  lib/|  |' | sha256sum -c -)
 cp -a --parents src/core/{cjpm.toml,src} src/platforms/linux/{cjpm.toml,src,native,build_native.sh} LICENSE src/providers/tls/{cjpm.toml,src} \
     examples/{resolver,https_loopback}/{cjpm.toml,src} tests/consumer/native/resolver_{retirement,queue}.c \
-    tests/consumer/qualification/{resolver_queue,https_partition}_test.cj tests/consumer/*.py "$out/src/"
+    tests/consumer/qualification/{resolver_queue,https_partition}_test.cj tests/consumer/interop/*.py "$out/src/"
 cd "$out/src"
 find . -type f -printf '%P\n' | LC_ALL=C sort | xargs -d '\n' sha256sum > "$out/inputs.sha256"
 bash src/platforms/linux/build_native.sh "$out/native"

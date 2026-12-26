@@ -2,15 +2,21 @@
 # Run in the pinned Linux x86_64 Daily shell, on a trusted release_export.py archive.
 set -euo pipefail
 umask 077
-if (( $# != 3 )); then echo 'usage: relocated.sh ARCHIVE EXPECTED_SHA256 NEW_DISK_DIRECTORY' >&2; exit 2; fi
+current=false
+if [[ ${1:-} == --current ]]; then current=true; shift; fi
+if (( $# != 3 )); then echo 'usage: relocated.sh [--current] ARCHIVE EXPECTED_SHA256 NEW_DISK_DIRECTORY' >&2; exit 2; fi
 archive=$(realpath -e -- "$1"); digest=$2; work=$(realpath -m -- "$3")
 [[ $digest =~ ^[a-f0-9]{64}$ && $(sha256sum < "$archive" | cut -d' ' -f1) == "$digest" ]]
 mkdir -m700 -- "$work"; cd "$work"; mkdir tmp install projects target
 export TMPDIR="$PWD/tmp" TMP="$PWD/tmp" TEMP="$PWD/tmp"
 unset LD_PRELOAD
-cjc -v > sdk.txt; grep -Fxq 'Cangjie Compiler: 1.3.0-alpha.20261126001016 (cjnative)' sdk.txt
+cjc -v > sdk.txt
+if ! "$current"; then
+    grep -Fxq 'Cangjie Compiler: 1.3.0-alpha.20261126001016 (cjnative)' sdk.txt
+fi
 grep -Fxq 'Target: x86_64-unknown-linux-gnu' sdk.txt; [[ $(uname -sm) == 'Linux x86_64' ]]
-python3 - "$archive" <<'PY'
+python3 - "$archive" "$current" <<'PY'
+import re
 import sys, tarfile
 from pathlib import Path
 with tarfile.open(sys.argv[1], 'r:') as archive:
@@ -21,6 +27,12 @@ with tarfile.open(sys.argv[1], 'r:') as archive:
                 or path.as_posix() != item.name or item.uid or item.gid or item.mtime or item.pax_headers):
             raise ValueError('invalid release member')
         names.add(item.name)
+    if sys.argv[2] == 'true':
+        sdk = re.fullmatch(rb'Cangjie Compiler: (1\.3\.0(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?) \(cjnative\)\n'
+                           rb'Target: x86_64-unknown-linux-gnu\n', Path('sdk.txt').read_bytes())
+        if not sdk or archive.extractfile('README.txt').readline() != (
+                b'Oros for the pinned Linux x86_64 Cangjie Daily ' + sdk[1] + b'\n'):
+            raise ValueError('archive SDK differs from compiler')
     archive.extractall('install', filter='data')
 PY
 (cd install; sha256sum --quiet -c SHA256SUMS)

@@ -1,5 +1,20 @@
 # Oros 进度与恢复点
 
+**DR-01／DR-02：现版交付工具与专项复跑。** [操作入口](../oros/release-ledger.md#现版候选从三门到接收)、
+[接收端](../oros/trial.md#复现命令)。Linux x86_64 GNU、Daily `1.3.0-alpha.15 (cjnative)`，
+复核 `16eec46c` 的三门锚点 `7bfc6f045a76e7f38cbba89c50f8f72db8d8d537cd4ca470c917338c17aef0a4`；
+1,171 项输入未变，沿用 2,391 项核心单测、203 场景、97 行矩阵和两轮一致的 167 项制品。
+重新导出的 593 项归档 `f9b7b05b73e627f6898aef4e24a6236d1c75d67a7ea45dd0c6815d30e91c1739`
+通过安装手册及许可链接检查、静态 Linux 和四路 combined 重定位、现版收据重放。
+收据 `e89f9e0bf069a02a9de061bda89873d9fd78ac5abc38e0122c03ecb2020632bd` 仅用于工具验证，
+本地基准不作正式性能证据；历史首版用 `8365547` 的原接收工程复核。未签发新版本逐项裁决或接收结论。
+
+- Wirestack 分版复核覆盖 397 个源码输入、1,084 个上游用例映射；历史门清单 329 项中原缺 4 项。
+  当前协议门、解析器与 TLS 分区、安装后 ALPN 和自适应池通过；安装前核对 355 项同源输入。
+- [JSON 差分](../oros/json-linear-regex.md#lr01lr0708复跑)：`e62db95961` 与现版探针构建通过，
+  3,513 行差分结果一致。缺少原冻结大文档与图片语料，未重跑 `boundaries.py`、`measure.py --check`。
+  下一步仍按候选范围独立复核 JSON、P4、W7 和正式交付，历史签收不自动续期。
+
 **Collection 基础设施专项（C2 `LinkedHashMap` 已通过独立代码审查与验收复审签收）。** 依据 [D-060](../../DECISIONS.md#d-060c2-插入保序映射-linkedhashmap)、[API 手册](../oros/api.md#插入保序映射d-060)、[实施切片 `P2-01-collection`](IMPLEMENTATION_PLAN.md#p2-01-collectionc2-插入保序映射设计) 及 [`COLL-LHM-*`](../acceptance/TRACEABILITY.md#p2-01-collectionlinkedhashmap-义务)，[`src/core/src/collection/linked_hash_map.cj`](../../src/core/src/collection/linked_hash_map.cj) 实现纯仓颉 `LinkedHashMap<K, V> <: Iterable<(K, V)>`（288 SLOC、15 个直接构造/方法、零 Oros 生产或测试依赖），并由未参与实现的 `CodeReviewer`（Round 2 `APPROVED`）与 `AcceptanceVerifier`（Round 3 `APPROVED`，[12/12 `pass`](../../evidence/p2/p2-01-collection/acceptance.tsv)）完成独立复审，绑定 [selected.sha256](../../evidence/p2/p2-01-collection/selected.sha256)（11 项输入）与 [receipts.sha256](../../evidence/p2/p2-01-collection/receipts.sha256)（31 项回执，Linux x86_64 GNU、`1.3.0-alpha.20261221001010`）：含 `core` 全包 2,316/2,316（`oros.collection` 13/13）单测、[`examples/collection`](../../examples/collection/src/main.cj) 静态与排除 `src/core/src/testing/*` 的纯库 `liboros.so` 重定位 `combined` 消费（`nm -D` 零测试/原生符号）、三路 `8MB` 真实 `OutOfMemoryError`（`insertNew` `order`/`addIfAbsent` 与非空 `clear()`）、静态/`combined` 各 6+3 项负编译拒绝及隔离 Daily `collection-values` overlay 实跑。不改变既有 `P2-01` 历史签收及 `SUPPORT.md` 首版基线；`LinkedHashSet` 与 `Vector` 未实现；独立服务器正式性能对比仍为 `not-run`（详见[独立验收记录](#p2-01-collection-独立代码与验收复审)）。
 
 - **全仓发布门接入与三门重放（Linux x86_64 GNU、`1.3.0-alpha.20261126001016`）**：已在 [scripts/release_inputs.py](../../scripts/release_inputs.py) 与 [scripts/validate_packaging.sh](../../scripts/validate_packaging.sh) 接入 `examples/collection`、`combined-collection`、6 路 `8MB`/`128MB` OOM 日志及静态/`combined` 负编译拒绝检查；基于 `34f0e646f5` 同源码归档运行 `scripts/release_runner.py` 并在独立仓外目录通过 `scripts/verify_delivery.py`：`PASS delivery common=562 daily=149 packaging=392 scenarios=203 matrix=97 artifacts=167 overlays=6 logs=207`（锚点 `release-anchor.json` SHA-256 `50fba071809eaa022bc023917f0dfa00496773c9db3a5a9330e7beaec00a6b4f`，双轮 `artifacts.sha256` 一致且摘要为 `88f890e9a5d4960cd712fc420c00c68619efa1936b1edf80e653163fa619cfc6`，含 `core` 2,228/2,228 与 `oros.collection` 13/13、Daily `collection-values`、静态及排除 `src/core/src/testing/*` 的纯库 `liboros.so` 重定位 `combined-collection`，[仓外交付回执摘要](../../evidence/p2/p2-01-collection/delivery.sha256) 58 项）。[signoff.sha256](../../evidence/p2/p2-01-collection/signoff.sha256) 仅保留提交字节与 `20261221` 轮 Round 3 签收快照一致的 7 项（`DECISIONS.md`/`TRACEABILITY.md`/`PROGRESS.md`/`docs/oros/api.md` 原快照混有未提交并行修改及后续发布门说明更新，未混入本次提交校验）。

@@ -74,6 +74,9 @@ def main():
     with tempfile.TemporaryDirectory(dir=base, prefix='oros-export-selftest.') as scratch:
         tmp = Path(scratch)
         source = fixture.build_fixture(tmp)
+        fixture.SDK = 'Cangjie Compiler: 1.3.0-alpha.15 (cjnative)\nTarget: x86_64-unknown-linux-gnu\n'
+        fixture.write(source / 'docs/oros/api.md',
+                      '[source](../../src/core/src/x.cj) [scope](../../SUPPORT.md) [guide](encoding-streams.md)\n')
         psl = (Path(__file__).resolve().parent.parent / exporter.PSL_LIST).read_bytes()
         (source / exporter.PSL_LIST).write_bytes(psl)
         for name in exporter.STATIC_EXAMPLES:
@@ -92,6 +95,21 @@ def main():
         check_archive(destination)
         with tarfile.open(destination, 'r:') as archive:
             assert archive.extractfile(exporter.PSL_LIST).read() == psl
+            assert archive.extractfile('README.txt').readline().endswith(b' Daily 1.3.0-alpha.15\n')
+            manual = archive.extractfile('docs/oros/api.md').read().decode()
+            assert '[source](../../core/src/x.cj)' in manual and '[guide](encoding-streams.md)' in manual
+            assert 'scope' in manual and 'SUPPORT.md' in manual and '](../../SUPPORT.md)' not in manual
+        for bad in ('1.2.1', '1.3.0-alpha.15 extra', '1.3.0-'):
+            try:
+                exporter.delivery_guide(fixture.SDK.replace('1.3.0-alpha.15', bad).encode())
+            except ValueError:
+                continue
+            raise AssertionError('accepted invalid delivery SDK')
+        fixture.write(source / 'docs/oros/api.md', '[missing](../../core/src/absent.cj)\n')
+        missing = tmp / 'missing-doc'
+        missing_anchor = fixture.build_evidence(source, missing)
+        expect_rejection(missing, missing_anchor, tmp / 'broken.tar', 'unresolved installation link')
+        fixture.write(source / 'docs/oros/api.md', 'API\n')
         try:
             exporter.export(*args, destination)
         except ValueError as error:

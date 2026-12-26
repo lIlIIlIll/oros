@@ -6,6 +6,50 @@
 
 以下范围及签收均绑定于相应历史输入，不随源码变更自动续期。当前限定平台交付的范围、入口与裁决见[首版交付](first-delivery.md)。
 
+## 现版候选：从三门到接收
+
+D-064 布局使用 `oros-delivery-v2` 收据。以下从仓库根执行，`GATES` 为同轮三门根，`OUT` 为仓外独立目录。
+冻结源码后再导出；从执行方独立保留 `ANCHOR_SHA`、`EXPORTER_SHA` 和导出时打印的 `TAR_SHA`，
+不得用待验目录中的摘要代替受信记录。安装包使用 `core/`、`linux/`，并非仓库的 `src/` 布局。
+API 手册只链接随包交付的文件，未选配示例、专项设计和证据标为源码仓库引用。
+
+```bash
+tarball="$OUT/oros-linux-x86_64-daily.tar"
+python3 scripts/release_export.py --anchor "$GATES/release-anchor.json" \
+    "$GATES/daily" "$GATES/packaging-a" "$GATES/packaging-b" --output "$tarball"
+```
+
+加载实测同版 SDK。重定位须使用新目录；基准保留原先三个工作负载，从提交 `212580dccb654b8ef7b13758a13ae8995b005632`
+提取并核对两份冻结输入，不使用当前多场景的 `bench/` 替代。需完整本地历史（含基线 `9e62e2ab`）。
+正式计时须按仓库规范在独立服务器绑定 CPU 和内存；本地运行只验证功能及收据链，不授予性能资格。
+
+```bash
+tools=tests/supplemental
+bash "$tools/relocated.sh" --current "$tarball" "$TAR_SHA" "$OUT/relocated" > "$OUT/relocation.log"
+python3 "$tools/bench_replay.py" --current --repo . --archive "$tarball" \
+    --archive-sha256 "$TAR_SHA" --out "$OUT/bench"
+```
+
+分别在两项运行成功时保留 `relocation.log` 和 `bench/public/SHA256SUMS` 的受信摘要。
+用同版工具生成候选收据：
+
+```bash
+python3 "$tools/signoff_envelope.py" --current --checkout . --tools scripts \
+    --checker "$tools/signoff_check.py" --run "$GATES" --archive "$tarball" \
+    --anchor-sha256 "$ANCHOR_SHA" --exporter-sha256 "$EXPORTER_SHA" --archive-sha256 "$TAR_SHA" \
+    --benchmark "$OUT/bench/public" --benchmark-sums-sha256 "$BENCH_SHA" \
+    --relocation "$OUT/relocated" --relocation-log "$OUT/relocation.log" \
+    --relocation-log-sha256 "$RELOCATION_SHA" --out "$OUT/envelope"
+```
+
+`signoff_check.py` 依据受信收据区分现版和历史输入。历史签收沿用原轮工具、SDK、输入和摘要，不加 `--current`。
+候选收据不等于逐项签收；仍需按[验收规范](../acceptance/ACCEPTANCE.md)独立评审并交付裁决表、
+`DELIVERY-SHA256SUMS` 和独立传递的信任摘要。`tests/trial/run.sh` 在构建前核对编译器和唯一归档，
+再由两条消费路径对账。Wirestack 重放可用 `scripts/verify_wirestack_intake.py` 的 `--base-root`
+指定原版源码树，其他分版参数见[版本矩阵](wirestack-matrix.md)。`--datagram-root` 使用 D-058 后、
+D-059 前的完整树，包含 D-056 的 HTTP/1 和 gzip 源码；不能用 W4 收口后的源码替代。
+校验器和历史清单仍从当前仓库读取。
+
 ## 1. 可声明的范围
 
 | 范围 | 状态 | 依据 |

@@ -169,30 +169,72 @@ public func parseData(text: String, name: String, width: Int64): Table {
 
 /* ---- the audit ---- */
 
+let ReceiptTargetPrefix = "Linux x86_64 / Cangjie Daily "
+let ReadmeTargetPrefix = "Oros for the pinned Linux x86_64 Cangjie Daily "
+
+func isAsciiAlphaNum(byte: UInt8): Bool {
+    (byte >= 0x30u8 && byte <= 0x39u8) || (byte >= 0x41u8 && byte <= 0x5au8) ||
+        (byte >= 0x61u8 && byte <= 0x7au8)
+}
+
+func isDailyVersion(version: String): Bool {
+    if (!version.startsWith("1.3.0")) { return false }
+    if (version.size == 5) { return true }
+    if (version[5] != 0x2du8 || version.size == 6) { return false }
+    var segmentStart = true
+    for (index in 6..version.size) {
+        let byte = version[index]
+        if (byte == 0x2eu8) {
+            if (segmentStart) { return false }
+            segmentStart = true
+        } else if (isAsciiAlphaNum(byte)) {
+            segmentStart = false
+        } else {
+            return false
+        }
+    }
+    !segmentStart
+}
+
+func receiptDailyVersion(target: String): String {
+    if (!target.startsWith(ReceiptTargetPrefix)) {
+        dataFailure("receipt.json: target must start with '${ReceiptTargetPrefix}'")
+    }
+    let version = target[ReceiptTargetPrefix.size..target.size]
+    if (!isDailyVersion(version)) {
+        dataFailure("receipt.json: invalid Daily version in target ${target}")
+    }
+    version
+}
+
 public func auditAll(source: TextSource, inputs: TrialInputs, facts: FactList): Unit {
     let extract = reconcileRelease(source, inputs.release, inputs.archive, facts)
     reconcileBundle(source, inputs.bundle, inputs.release, extract, facts)
-    reconcileExtract(source, inputs.extract, facts)
+    reconcileExtract(source, inputs.extract, extract.readmeTarget, facts)
 }
 
 /*
  * What the release documents a consumer can check without re-hashing: the
- * archive digest the delivery manifest declares, and that manifest itself.
- * Byte counts and member counts are derived from the extract later, never
- * asserted as literals.
+ * archive digest the delivery manifest declares, that manifest itself, and the
+ * README target line implied by `receipt.target`. Byte counts and member counts
+ * are derived from the extract later, never asserted as literals.
  */
 class ArchiveFacts {
     let sha256: String
     let delivery: Table
+    let readmeTarget: String
 
-    init(sha256: String, delivery: Table) {
+    init(sha256: String, delivery: Table, readmeTarget: String) {
         this.sha256 = sha256
         this.delivery = delivery
+        this.readmeTarget = readmeTarget
     }
 }
 
 func reconcileRelease(source: TextSource, release: String, archivePath: String, facts: FactList): ArchiveFacts {
     let receipt = readJson(source, "${release}/receipt.json", "receipt.json")
+    let target = textField(receipt, "target", "receipt.json")
+    let expectedReadmeTarget = "${ReadmeTargetPrefix}${receiptDailyVersion(target)}"
     let medians = objectField(receipt, "median_ns_per_operation", "receipt.json")
     let projection = objectField(receipt, "benchmark_projection", "receipt.json")
     let batches = intField(projection, "batches_per_operation", "receipt.json benchmark_projection")
@@ -233,10 +275,14 @@ func reconcileRelease(source: TextSource, release: String, archivePath: String, 
         }
     }
     if (archiveEntries != 1) { dataFailure("DELIVERY-SHA256SUMS names ${archiveEntries} archives, expected 1") }
+    let archiveMeta = objectField(receipt, "archive", "receipt.json")
+    expectEqualString(textField(archiveMeta, "name", "receipt.json.archive"), archiveName, "receipt archive name")
+    expectEqualString(textField(archiveMeta, "sha256", "receipt.json.archive"), archiveSha, "receipt archive digest")
+    expectEqualInt(intField(archiveMeta, "bytes", "receipt.json.archive"), archiveBytes, "receipt archive bytes")
     facts.add("release.archive.name", archiveName)
     facts.add("release.archive.sha256", archiveSha)
     facts.add("release.delivery_sums.entries", delivery.size)
-    ArchiveFacts(archiveSha, delivery)
+    ArchiveFacts(archiveSha, delivery, expectedReadmeTarget)
 }
 
 /*
@@ -505,7 +551,7 @@ func isDirectory(source: TextSource, path: String): Bool {
  * itself, the required members by role must be present, and the shipped
  * manifests must name the versions the report cites.
  */
-func reconcileExtract(source: TextSource, extract: String, facts: FactList): Unit {
+func reconcileExtract(source: TextSource, extract: String, expectedReadmeTarget: String, facts: FactList): Unit {
     let sumsText = source.readText("${extract}/SHA256SUMS", 1 << 20)
     let sums = sumsTable(sumsText, "extract SHA256SUMS")
     facts.add("extract.sums.entries", sums.size)
@@ -538,9 +584,8 @@ func reconcileExtract(source: TextSource, extract: String, facts: FactList): Uni
     if (!readme.contains("sha256sum -c SHA256SUMS")) {
         dataFailure("README.txt does not tell the consumer how to verify the archive")
     }
-    /* The target line is recorded verbatim; the trial does not pin its text. */
     let targetLine = firstLine(readme)
-    if (!targetLine.contains("Cangjie")) { dataFailure("README.txt does not name a Cangjie target") }
+    expectEqualString(targetLine, expectedReadmeTarget, "README.txt target")
     facts.add("extract.readme.target", targetLine)
     facts.add("extract.readme.bytes", Int64(readme.size))
 
