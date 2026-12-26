@@ -127,6 +127,7 @@ PACKAGING_EXTRAS = (
     'consumer/interop/config_http_interop.py', 'consumer/native/config_http_connect.c',
     'consumer/negative/qualification_surface.cj', 'consumer/negative/io_error_kind.cj',
     'consumer/negative/collection_surface.cj', 'consumer/negative/collection_unselected.cj',
+    'consumer/negative/collection_d063.cj',
     'consumer/negative/process_qualification_surface.cj',
     'consumer/negative/process_module_surface.cj',
     'consumer/negative/process_not_selected.cj',

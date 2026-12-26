@@ -1,6 +1,10 @@
 package oros_collection_example
 
-import oros.collection.LinkedHashMap
+import oros.algorithm.{countBy, difference, distinct, groupBy, intersect, union}
+import oros.collection.{
+    BiMap, BitSet, BoundedDeque, Int64BiMap, Int64LinkedHashMap, Int64LinkedHashSet,
+    Int64MultiMap, Int64MultiSet, Int64PriorityQueue, Int64Vector, LinkedHashMap
+}
 import std.collection.{ArrayList, ConcurrentModificationException}
 
 private class IdentityKey <: Hashable & Equatable<IdentityKey> {
@@ -256,10 +260,75 @@ private func verifyOomOutcome(mode: String, step: String): Unit {
     println("[collection] oom mode=${mode} step=${step} result=OutOfMemoryError")
 }
 
+private func verifyD063Surface(): Unit {
+    let bs = BitSet(256)
+    let _ = bs.set(3)
+    let _ = bs.set(130)
+    let bsIt = bs.iterator()
+    let _ = bs.clear(3)
+    var bsCme = false
+    try { let _ = bsIt.next() } catch (_: ConcurrentModificationException) { bsCme = true }
+    require(bsCme && bs.nextSetBit(0) == Some(130), "BitSet D-063 smoke")
+
+    let dq = BoundedDeque<Int64>(16)
+    dq.pushBack(10)
+    dq.pushFront(20)
+    for (i in 0..8) { dq.pushBack(i) }
+    require(dq.popFront() == Some(20) && dq.peekBack() == Some(7), "BoundedDeque D-063 smoke")
+
+    let words: Array<String> = ["ab", "ac", "ba", "ab", "bb"]
+    let g = groupBy(words, { s: String => s[0..1] })
+    let c = countBy(words, { s: String => s[0..1] })
+    require(g.size == 2 && g[0][0] == "a" && g[0][1].size == 3 && c[1][0] == "b" && c[1][1] == 2,
+        "algorithm String overload smoke")
+    require(groupBy(Array<String>(), { _ => throw IllegalStateException("must not call") }).size == 0,
+        "algorithm empty groupBy")
+    require(countBy(Array<String>(), { _ => throw IllegalStateException("must not call") }).size == 0,
+        "algorithm empty countBy")
+    let nums: Array<Int64> = [3, 1, 3, 2]
+    let other: Array<Int64> = [2, 4]
+    require(distinct(nums) == [3, 1, 2] && union(nums, other) == [3, 1, 2, 4] &&
+        intersect(nums, other) == [2] && difference(nums, other) == [3, 1], "algorithm Int64 fast path")
+
+    let v = Int64Vector(16)
+    v.reserve(4)
+    v.add(1); v.add(2); v.add(3)
+    let _ = v.insertAll(1, [9])
+    require(v.capacity == 4 && v.toArray() == [1, 9, 2, 3], "Int64Vector smoke")
+
+    let m = Int64LinkedHashMap(16)
+    let _ = m.put(2, 20); let _ = m.put(1, 10); let _ = m.put(2, 200)
+    require(m.keyAt(0) == 2 && m.valueAt(0) == 200 && m.get(1) == Some(10), "Int64LinkedHashMap smoke")
+
+    let s = Int64LinkedHashSet(16)
+    let _ = s.add(5); let _ = s.add(3); let _ = s.add(5)
+    require(s.elementAt(0) == 5 && s.toArray() == [5, 3], "Int64LinkedHashSet smoke")
+
+    let pq = Int64PriorityQueue(16)
+    pq.push(9); pq.push(2); pq.push(5)
+    require(pq.pop() == Some(2) && pq.peek() == Some(5), "Int64PriorityQueue smoke")
+
+    let mm = Int64MultiMap(32)
+    for (i in 0..12) { mm.add(7, i) }
+    require(mm.removeFirst(7) == Some(0) && mm.valueCount(7) == 11, "Int64MultiMap smoke")
+
+    let ms = Int64MultiSet(16)
+    let _ = ms.add(0, delta: 2)
+    require(ms.count(0) == 2 && ms.remove(0, delta: 1) == 1, "Int64MultiSet smoke")
+
+    let bm = Int64BiMap(16)
+    let _ = bm.put(1, 100)
+    require(bm.getKey(100) == Some(1) && bm.removeValue(100) == Some(1), "Int64BiMap smoke")
+
+    let _ = BiMap<Int64, Int64>(1)
+    println("[collection] d063=ok")
+}
+
 main(args: Array<String>): Int64 {
     if (args.size == 0) {
         verifyBaselineFlow()
         verifyIdentityOptionsAndReentry()
+        verifyD063Surface()
         println("PASS collection")
         return 0
     }
