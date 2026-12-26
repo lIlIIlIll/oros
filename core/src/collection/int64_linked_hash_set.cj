@@ -33,12 +33,12 @@ private class Int64LinkedHashSetIterator <: Iterator<Int64> {
             }
             case None => throw ConcurrentModificationException("Int64LinkedHashSet was modified during iteration")
         }
-        if (cursor >= owner.size) {
+        if (cursor >= owner.count) {
             done = true
             token = None
             return None
         }
-        let value = owner.readUnchecked(cursor)
+        let value = owner.values[owner.order[cursor]]
         cursor++
         Some(value)
     }
@@ -50,12 +50,17 @@ private class Int64LinkedHashSetIterator <: Iterator<Int64> {
  */
 public class Int64LinkedHashSet <: Iterable<Int64> {
     private let limit: Int64
-    private var values = Array<Int64>()
+    internal var values = Array<Int64>()
+    // Maps live entryId -> slot index; freed entryIds chain through slotOfPos via freeHead.
     private var slotOfPos = Array<Int64>()
+    internal var order = Array<Int64>()
     private var slots = Array<Int64>()
     private var threshold: Int64 = 0
-    private var count: Int64 = 0
+    private var entryHigh: Int64 = 0
+    private var freeHead: Int64 = -1
+    internal var count: Int64 = 0
     private var activeToken: ?WeakRef<Int64LhsModToken> = None
+    private var hasIter: Bool = false
 
     /// Create an empty set bounded to at most `maxSize` distinct elements without preallocation.
     public init(maxSize: Int64) {
@@ -96,19 +101,34 @@ public class Int64LinkedHashSet <: Iterable<Int64> {
         if (count == limit) {
             throw IllegalStateException("Int64LinkedHashSet has reached maxSize (${limit})")
         }
-        ensureCapacityForInsert()
+        ensureSlotCapacity()
+        let preparedOrder: ?Array<Int64> = if (count == order.size) {
+            let newCap = int64ArrayGrowCap(order.size, limit)
+            let nextOrder = Array<Int64>(newCap, repeat: 0)
+            if (count > 0) {
+                order.copyTo(nextOrder, 0, 0, count)
+            }
+            Some(nextOrder)
+        } else {
+            None
+        }
+        let id = allocEntryId()
+        if (let Some(nextOrder) <- preparedOrder) {
+            order = nextOrder
+        }
         let idx = int64FindEmptySlot(slots, value)
-        values[count] = value
-        slotOfPos[count] = idx
-        slots[idx] = count + 1
+        values[id] = value
+        slotOfPos[id] = idx
+        slots[idx] = id + 1
+        order[count] = id
         count++
-        if (activeToken.isSome()) {
+        if (hasIter) {
             invalidateIterators()
         }
         true
     }
 
-    /// Remove `value` if present in O(n), compacting without rehashing suffix elements.
+    /// Remove `value` if present in O(n), shifting only the order array.
     public func remove(value: Int64): Bool {
         if (count == 0) {
             return false
@@ -117,19 +137,17 @@ public class Int64LinkedHashSet <: Iterable<Int64> {
         if (slot < 0) {
             return false
         }
-        let pos = slots[slot] - 1
+        let id = slots[slot] - 1
         int64BackwardShiftDelete(slots, values, slotOfPos, slot)
+        slotOfPos[id] = freeHead
+        freeHead = id
+        let pos = int64FindInOrder(order, count, id)
         let newCount = count - 1
-        var i = pos
-        while (i < newCount) {
-            values[i] = values[i + 1]
-            let movedSlot = slotOfPos[i + 1]
-            slotOfPos[i] = movedSlot
-            slots[movedSlot] = i + 1
-            i++
+        if (newCount > pos) {
+            order.copyTo(order, pos + 1, pos, newCount - pos)
         }
         count = newCount
-        if (activeToken.isSome()) {
+        if (hasIter) {
             invalidateIterators()
         }
         true
@@ -141,10 +159,12 @@ public class Int64LinkedHashSet <: Iterable<Int64> {
             return
         }
         for (i in 0..count) {
-            slots[slotOfPos[i]] = 0
+            slots[slotOfPos[order[i]]] = 0
         }
         count = 0
-        if (activeToken.isSome()) {
+        entryHigh = 0
+        freeHead = -1
+        if (hasIter) {
             invalidateIterators()
         }
     }
@@ -154,7 +174,7 @@ public class Int64LinkedHashSet <: Iterable<Int64> {
         if (index < 0 || index >= count) {
             throw IndexOutOfBoundsException("Index ${index} out of bounds for size ${count}")
         }
-        values[index]
+        values[order[index]]
     }
 
     /// Return an independent snapshot in insertion order.
@@ -162,9 +182,9 @@ public class Int64LinkedHashSet <: Iterable<Int64> {
         if (count == 0) {
             return Array<Int64>()
         }
-        let out = Array<Int64>(count, repeat: 0)
-        values.copyTo(out, 0, 0, count)
-        out
+        let vs = values
+        let ord = order
+        Array<Int64>(count, { i => vs[ord[i]] })
     }
 
     /// Borrow a fast-fail insertion-order iterator sharing a lazy modification token.
@@ -178,14 +198,12 @@ public class Int64LinkedHashSet <: Iterable<Int64> {
             case None =>
                 let created = Int64LhsModToken(this)
                 activeToken = Some(WeakRef(created, CleanupPolicy.EAGER))
+                hasIter = true
                 created
         }
         Int64LinkedHashSetIterator(token)
     }
 
-    internal func readUnchecked(index: Int64): Int64 {
-        values[index]
-    }
 
     private func findSlot(value: Int64): Int64 {
         if (count == 0) {
@@ -206,27 +224,36 @@ public class Int64LinkedHashSet <: Iterable<Int64> {
         -1
     }
 
-    private func ensureCapacityForInsert(): Unit {
-        if (count == values.size) {
-            let newCap = nextOrderCapacity(values.size, limit)
+    private func allocEntryId(): Int64 {
+        if (freeHead >= 0) {
+            let reuse = freeHead
+            freeHead = slotOfPos[reuse]
+            return reuse
+        }
+        if (entryHigh == values.size) {
+            let newCap = int64ArrayGrowCap(values.size, limit)
             let nextValues = Array<Int64>(newCap, repeat: 0)
             let nextSlotOfPos = Array<Int64>(newCap, repeat: 0)
-            if (count > 0) {
-                values.copyTo(nextValues, 0, 0, count)
-                slotOfPos.copyTo(nextSlotOfPos, 0, 0, count)
+            if (entryHigh > 0) {
+                values.copyTo(nextValues, 0, 0, entryHigh)
+                slotOfPos.copyTo(nextSlotOfPos, 0, 0, entryHigh)
             }
             values = nextValues
             slotOfPos = nextSlotOfPos
         }
+        let fresh = entryHigh
+        entryHigh++
+        fresh
+    }
+
+    private func ensureSlotCapacity(): Unit {
         if (slots.size == 0) {
             let initCap = int64InitialHashCap(limit)
             slots = Array<Int64>(initCap, repeat: 0)
             threshold = int64GrowThreshold(initCap)
         } else if (count >= threshold) {
             let newSlotsCap = int64NextSlotsCap(slots.size)
-            let (nextSlots, nextSlotOfPos) = int64RehashSlots(values, count, newSlotsCap)
-            slots = nextSlots
-            slotOfPos = nextSlotOfPos
+            slots = int64RehashOrdered(values, order, count, slotOfPos, newSlotsCap)
             threshold = int64GrowThreshold(newSlotsCap)
         }
     }
@@ -238,5 +265,6 @@ public class Int64LinkedHashSet <: Iterable<Int64> {
             }
             activeToken = None
         }
+        hasIter = false
     }
 }

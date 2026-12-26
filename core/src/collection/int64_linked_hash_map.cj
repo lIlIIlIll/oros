@@ -33,14 +33,14 @@ private class Int64LinkedHashMapIterator <: Iterator<(Int64, Int64)> {
             }
             case None => throw ConcurrentModificationException("Int64LinkedHashMap was modified during iteration")
         }
-        if (cursor >= owner.size) {
+        if (cursor >= owner.count) {
             done = true
             token = None
             return None
         }
-        let pair = owner.entryPairAt(cursor)
+        let id = owner.order[cursor]
         cursor++
-        Some(pair)
+        Some((owner.keysArr[id], owner.values[id]))
     }
 }
 
@@ -50,13 +50,18 @@ private class Int64LinkedHashMapIterator <: Iterator<(Int64, Int64)> {
  */
 public class Int64LinkedHashMap <: Iterable<(Int64, Int64)> {
     private let limit: Int64
-    private var keysArr = Array<Int64>()
-    private var values = Array<Int64>()
+    internal var keysArr = Array<Int64>()
+    internal var values = Array<Int64>()
+    // Maps live entryId -> slot index; freed entryIds chain through slotOfPos via freeHead.
     private var slotOfPos = Array<Int64>()
+    internal var order = Array<Int64>()
     private var slots = Array<Int64>()
     private var threshold: Int64 = 0
-    private var count: Int64 = 0
+    private var entryHigh: Int64 = 0
+    private var freeHead: Int64 = -1
+    internal var count: Int64 = 0
     private var activeToken: ?WeakRef<Int64LhmModToken> = None
+    private var hasIter: Bool = false
 
     /// Create an empty map bounded to at most `maxSize` distinct keys without preallocation.
     public init(maxSize: Int64) {
@@ -103,10 +108,10 @@ public class Int64LinkedHashMap <: Iterable<(Int64, Int64)> {
         if (count > 0) {
             let slot = findSlot(key)
             if (slot >= 0) {
-                let pos = slots[slot] - 1
-                let previous = values[pos]
-                values[pos] = value
-                if (activeToken.isSome()) {
+                let id = slots[slot] - 1
+                let previous = values[id]
+                values[id] = value
+                if (hasIter) {
                     invalidateIterators()
                 }
                 return Some(previous)
@@ -119,7 +124,7 @@ public class Int64LinkedHashMap <: Iterable<(Int64, Int64)> {
         None
     }
 
-    /// Remove `key` if present and return its value in O(n), compacting without rehashing suffix keys.
+    /// Remove `key` if present and return its value in O(n), shifting only the order array.
     public func remove(key: Int64): Option<Int64> {
         if (count == 0) {
             return None
@@ -128,21 +133,18 @@ public class Int64LinkedHashMap <: Iterable<(Int64, Int64)> {
         if (slot < 0) {
             return None
         }
-        let pos = slots[slot] - 1
-        let previous = values[pos]
+        let id = slots[slot] - 1
+        let previous = values[id]
         int64BackwardShiftDelete(slots, keysArr, slotOfPos, slot)
+        slotOfPos[id] = freeHead
+        freeHead = id
+        let pos = int64FindInOrder(order, count, id)
         let newCount = count - 1
-        var i = pos
-        while (i < newCount) {
-            keysArr[i] = keysArr[i + 1]
-            values[i] = values[i + 1]
-            let movedSlot = slotOfPos[i + 1]
-            slotOfPos[i] = movedSlot
-            slots[movedSlot] = i + 1
-            i++
+        if (newCount > pos) {
+            order.copyTo(order, pos + 1, pos, newCount - pos)
         }
         count = newCount
-        if (activeToken.isSome()) {
+        if (hasIter) {
             invalidateIterators()
         }
         Some(previous)
@@ -154,10 +156,12 @@ public class Int64LinkedHashMap <: Iterable<(Int64, Int64)> {
             return
         }
         for (i in 0..count) {
-            slots[slotOfPos[i]] = 0
+            slots[slotOfPos[order[i]]] = 0
         }
         count = 0
-        if (activeToken.isSome()) {
+        entryHigh = 0
+        freeHead = -1
+        if (hasIter) {
             invalidateIterators()
         }
     }
@@ -167,7 +171,7 @@ public class Int64LinkedHashMap <: Iterable<(Int64, Int64)> {
         if (index < 0 || index >= count) {
             throw IndexOutOfBoundsException("Index ${index} out of bounds for size ${count}")
         }
-        keysArr[index]
+        keysArr[order[index]]
     }
 
     /// Return the value at zero-based insertion `index` in O(1).
@@ -175,7 +179,7 @@ public class Int64LinkedHashMap <: Iterable<(Int64, Int64)> {
         if (index < 0 || index >= count) {
             throw IndexOutOfBoundsException("Index ${index} out of bounds for size ${count}")
         }
-        values[index]
+        values[order[index]]
     }
 
     /// Return an independent snapshot of keys in insertion order.
@@ -183,9 +187,9 @@ public class Int64LinkedHashMap <: Iterable<(Int64, Int64)> {
         if (count == 0) {
             return Array<Int64>()
         }
-        let out = Array<Int64>(count, repeat: 0)
-        keysArr.copyTo(out, 0, 0, count)
-        out
+        let ks = keysArr
+        let ord = order
+        Array<Int64>(count, { i => ks[ord[i]] })
     }
 
     /// Return an independent snapshot of `(key, value)` pairs in insertion order.
@@ -195,7 +199,11 @@ public class Int64LinkedHashMap <: Iterable<(Int64, Int64)> {
         }
         let ks = keysArr
         let vs = values
-        Array<(Int64, Int64)>(count, { i => (ks[i], vs[i]) })
+        let ord = order
+        Array<(Int64, Int64)>(count, { i =>
+            let id = ord[i]
+            (ks[id], vs[id])
+        })
     }
 
     /// Borrow a fast-fail insertion-order iterator sharing a lazy modification token.
@@ -209,14 +217,12 @@ public class Int64LinkedHashMap <: Iterable<(Int64, Int64)> {
             case None =>
                 let created = Int64LhmModToken(this)
                 activeToken = Some(WeakRef(created, CleanupPolicy.EAGER))
+                hasIter = true
                 created
         }
         Int64LinkedHashMapIterator(token)
     }
 
-    internal func entryPairAt(index: Int64): (Int64, Int64) {
-        (keysArr[index], values[index])
-    }
 
     private func findSlot(key: Int64): Int64 {
         if (count == 0) {
@@ -238,42 +244,66 @@ public class Int64LinkedHashMap <: Iterable<(Int64, Int64)> {
     }
 
     private func insertNew(key: Int64, value: Int64): Unit {
-        ensureCapacityForInsert()
+        ensureSlotCapacity()
+        let preparedOrder: ?Array<Int64> = if (count == order.size) {
+            let newCap = int64ArrayGrowCap(order.size, limit)
+            let nextOrder = Array<Int64>(newCap, repeat: 0)
+            if (count > 0) {
+                order.copyTo(nextOrder, 0, 0, count)
+            }
+            Some(nextOrder)
+        } else {
+            None
+        }
+        let id = allocEntryId()
+        if (let Some(nextOrder) <- preparedOrder) {
+            order = nextOrder
+        }
         let idx = int64FindEmptySlot(slots, key)
-        keysArr[count] = key
-        values[count] = value
-        slotOfPos[count] = idx
-        slots[idx] = count + 1
+        keysArr[id] = key
+        values[id] = value
+        slotOfPos[id] = idx
+        slots[idx] = id + 1
+        order[count] = id
         count++
-        if (activeToken.isSome()) {
+        if (hasIter) {
             invalidateIterators()
         }
     }
 
-    private func ensureCapacityForInsert(): Unit {
-        if (count == keysArr.size) {
-            let newCap = nextOrderCapacity(keysArr.size, limit)
+    private func allocEntryId(): Int64 {
+        if (freeHead >= 0) {
+            let reuse = freeHead
+            freeHead = slotOfPos[reuse]
+            return reuse
+        }
+        if (entryHigh == keysArr.size) {
+            let newCap = int64ArrayGrowCap(keysArr.size, limit)
             let nextKeys = Array<Int64>(newCap, repeat: 0)
             let nextValues = Array<Int64>(newCap, repeat: 0)
             let nextSlotOfPos = Array<Int64>(newCap, repeat: 0)
-            if (count > 0) {
-                keysArr.copyTo(nextKeys, 0, 0, count)
-                values.copyTo(nextValues, 0, 0, count)
-                slotOfPos.copyTo(nextSlotOfPos, 0, 0, count)
+            if (entryHigh > 0) {
+                keysArr.copyTo(nextKeys, 0, 0, entryHigh)
+                values.copyTo(nextValues, 0, 0, entryHigh)
+                slotOfPos.copyTo(nextSlotOfPos, 0, 0, entryHigh)
             }
             keysArr = nextKeys
             values = nextValues
             slotOfPos = nextSlotOfPos
         }
+        let fresh = entryHigh
+        entryHigh++
+        fresh
+    }
+
+    private func ensureSlotCapacity(): Unit {
         if (slots.size == 0) {
             let initCap = int64InitialHashCap(limit)
             slots = Array<Int64>(initCap, repeat: 0)
             threshold = int64GrowThreshold(initCap)
         } else if (count >= threshold) {
             let newSlotsCap = int64NextSlotsCap(slots.size)
-            let (nextSlots, nextSlotOfPos) = int64RehashSlots(keysArr, count, newSlotsCap)
-            slots = nextSlots
-            slotOfPos = nextSlotOfPos
+            slots = int64RehashOrdered(keysArr, order, count, slotOfPos, newSlotsCap)
             threshold = int64GrowThreshold(newSlotsCap)
         }
     }
@@ -285,5 +315,6 @@ public class Int64LinkedHashMap <: Iterable<(Int64, Int64)> {
             }
             activeToken = None
         }
+        hasIter = false
     }
 }

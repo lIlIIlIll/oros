@@ -1,6 +1,8 @@
 package oros.collection
 
 import std.collection.{ArrayList, ConcurrentModificationException, HashMap, HashSet}
+import std.ref.{CleanupPolicy, WeakRef}
+import std.runtime.gc
 import std.unittest.*
 import std.unittest.testmacro.*
 
@@ -327,5 +329,509 @@ func int64MultiSetAndBiMapDifferential(): Unit {
             }
         }
         @Expect(bm.size, rf.size)
+    }
+}
+
+private func i64ScrubStack(depth: Int64): Int64 {
+    let a = depth * 3 + 1
+    let b = depth * 5 + 2
+    let c = depth * 7 + 3
+    if (depth <= 0) { return a + b + c }
+    i64ScrubStack(depth - 1) ^ a ^ b ^ c
+}
+
+private func i64AllocNoise(): Int64 {
+    var acc: Int64 = 0
+    for (i in 0..512) {
+        let arr = Array<Byte>(4096, repeat: UInt8(i & 0x7f))
+        acc += Int64(arr[0])
+    }
+    acc
+}
+
+private func i64ForceGc(): Unit {
+    for (_ in 0..3) {
+        let _ = i64ScrubStack(64)
+        gc(heavy: true)
+        let _ = blackBox(i64AllocNoise())
+    }
+    let _ = i64ScrubStack(64)
+    gc(heavy: true)
+}
+
+private func i64ExpectInvalidArg(body: () -> Unit): Unit {
+    try {
+        body()
+        @Fail("Expected IllegalArgumentException")
+    } catch (_: IllegalArgumentException) {}
+}
+
+private func i64ExpectState(body: () -> Unit): Unit {
+    try {
+        body()
+        @Fail("Expected IllegalStateException")
+    } catch (_: IllegalStateException) {}
+}
+
+private func i64ExpectOob(body: () -> Unit): Unit {
+    try {
+        body()
+        @Fail("Expected IndexOutOfBoundsException")
+    } catch (_: IndexOutOfBoundsException) {}
+}
+
+private func i64ExpectCme(body: () -> Unit): Unit {
+    try {
+        body()
+        @Fail("Expected ConcurrentModificationException")
+    } catch (_: ConcurrentModificationException) {}
+}
+
+private class Int64SingleShotIterable <: Iterable<Int64> {
+    private let values: Array<Int64>
+    private let hook: (Int64) -> Unit
+
+    init(values: Array<Int64>, hook: (Int64) -> Unit) {
+        this.values = values
+        this.hook = hook
+    }
+
+    public func iterator(): Iterator<Int64> {
+        Int64SingleShotIterator(values, hook)
+    }
+}
+
+private class Int64SingleShotIterator <: Iterator<Int64> {
+    private let values: Array<Int64>
+    private let hook: (Int64) -> Unit
+    private var idx: Int64 = 0
+
+    init(values: Array<Int64>, hook: (Int64) -> Unit) {
+        this.values = values
+        this.hook = hook
+    }
+
+    public func next(): Option<Int64> {
+        if (idx >= values.size) {
+            return None
+        }
+        let v = values[idx]
+        idx++
+        hook(v)
+        Some(v)
+    }
+}
+
+@Test
+func int64AllTypesLimitsAndZeroMax(): Unit {
+    for (neg in [-1, Int64.Min]) {
+        i64ExpectInvalidArg({ => let _ = Int64Vector(neg) })
+        i64ExpectInvalidArg({ => let _ = Int64LinkedHashMap(neg) })
+        i64ExpectInvalidArg({ => let _ = Int64LinkedHashSet(neg) })
+        i64ExpectInvalidArg({ => let _ = Int64PriorityQueue(neg) })
+        i64ExpectInvalidArg({ => let _ = Int64MultiMap(neg) })
+        i64ExpectInvalidArg({ => let _ = Int64MultiSet(neg) })
+        i64ExpectInvalidArg({ => let _ = Int64BiMap(neg) })
+    }
+
+    let zSet = Int64LinkedHashSet(0)
+    @Expect(zSet.isEmpty, true)
+    i64ExpectState({ => let _ = zSet.add(1) })
+    let zMm = Int64MultiMap(0)
+    @Expect(zMm.get(0).size, 0)
+    @Expect(zMm.removeFirst(0), None)
+    i64ExpectState({ => zMm.add(0, 1) })
+    let zMs = Int64MultiSet(0)
+    @Expect(zMs.count(0), 0)
+    @Expect(zMs.remove(0), 0)
+    @Expect(zMs.remove(0, delta: 0), 0)
+    @Expect(zMs.add(0, delta: 0), 0)
+    i64ExpectState({ => let _ = zMs.add(0) })
+    let zBm = Int64BiMap(0)
+    @Expect(zBm.get(0), None)
+    @Expect(zBm.getKey(0), None)
+    @Expect(zBm.removeKey(0), None)
+    @Expect(zBm.removeValue(0), None)
+    i64ExpectState({ => let _ = zBm.put(0, 1) })
+
+    // maxSize == 1 and Int64.Max: no preallocation, no overflow.
+    let v1 = Int64Vector(1)
+    v1.add(7)
+    i64ExpectState({ => v1.add(8) })
+    let vh = Int64Vector(Int64.Max)
+    @Expect(vh.capacity, 0)
+    vh.add(Int64.Min)
+    i64ExpectState({ => vh.reserve(Int64.Max) })
+
+    let m1 = Int64LinkedHashMap(1)
+    @Expect(m1.put(10, 20), None)
+    @Expect(m1.put(10, 30), Some(20))
+    i64ExpectState({ => let _ = m1.put(11, 40) })
+    let mh = Int64LinkedHashMap(Int64.Max)
+    @Expect(mh.put(Int64.Max, 1), None)
+
+    let s1 = Int64LinkedHashSet(1)
+    @Expect(s1.add(10), true)
+    @Expect(s1.add(10), false)
+    i64ExpectState({ => let _ = s1.add(11) })
+    let sh = Int64LinkedHashSet(Int64.Max)
+    @Expect(sh.add(Int64.Min), true)
+
+    let pq1 = Int64PriorityQueue(1)
+    pq1.push(5)
+    i64ExpectState({ => pq1.push(6) })
+    let pqh = Int64PriorityQueue(Int64.Max)
+    pqh.push(42)
+
+    let mm1 = Int64MultiMap(1)
+    mm1.add(1, 2)
+    i64ExpectState({ => mm1.add(1, 3) })
+    let mmh = Int64MultiMap(Int64.Max)
+    mmh.add(Int64.Max, Int64.Min)
+
+    let ms1 = Int64MultiSet(1)
+    @Expect(ms1.add(3, delta: 2), 2)
+    @Expect(ms1.add(3, delta: 0), 2)
+    @Expect(ms1.remove(3, delta: 0), 0)
+    i64ExpectInvalidArg({ => let _ = ms1.remove(3, delta: -1) })
+    i64ExpectState({ => let _ = ms1.add(4) })
+    let msh = Int64MultiSet(Int64.Max)
+    @Expect(msh.add(9, delta: 3), 3)
+
+    let bm1 = Int64BiMap(1)
+    @Expect(bm1.put(1, 2), None)
+    @Expect(bm1.put(1, 2), Some(2))
+    i64ExpectState({ => let _ = bm1.put(3, 4) })
+    let bmh = Int64BiMap(Int64.Max)
+    @Expect(bmh.put(Int64.Min, Int64.Max), None)
+}
+
+@Test
+func int64VectorReentryOverlapAndPositionalBounds(): Unit {
+    let vec = Int64Vector(12)
+    for (i in 0..6) {
+        vec.add(i)
+    }
+    // Overlapping insertAll shift where added (2) < count - at (5).
+    @Expect(vec.insertAll(1, [90, 91]), 2)
+    @Expect(vec.toArray(), [0, 90, 91, 1, 2, 3, 4, 5])
+
+    // Read-only reentry succeeds and mutating reentry throws during insertAll staging.
+    let probe: Array<Int64> = [-1, 0]
+    let src = Int64SingleShotIterable([77]) { _ =>
+        probe[0] = vec[0]
+        @Expect(vec.toArray().size, 8)
+        let innerIt = vec.iterator()
+        @Expect(innerIt.next(), Some(0))
+        try { vec.add(1) } catch (_: IllegalStateException) { probe[1]++ }
+        try { vec.reserve(1) } catch (_: IllegalStateException) { probe[1]++ }
+        try { let _ = vec.remove(0) } catch (_: IllegalStateException) { probe[1]++ }
+        try { vec[0] = 5 } catch (_: IllegalStateException) { probe[1]++ }
+        try { vec.clear() } catch (_: IllegalStateException) { probe[1]++ }
+        try { let _ = vec.removeIf { _ => false } } catch (_: IllegalStateException) { probe[1]++ }
+    }
+    @Expect(vec.insertAll(2, src), 1)
+    @Expect(probe[0], 0)
+    @Expect(probe[1], 6)
+    @Expect(vec[2], 77)
+
+    // Source failure during insertAll leaves vec and live iterator intact.
+    let itBefore = vec.iterator()
+    let failing = Int64SingleShotIterable([100, 101]) { v =>
+        if (v == 101) { throw Int64TestBoom("stage boom") }
+    }
+    try {
+        let _ = vec.insertAll(0, failing)
+        @Fail("Expected Int64TestBoom")
+    } catch (_: Int64TestBoom) {}
+    @Expect(vec.size, 9)
+    @Expect(itBefore.next(), Some(0))
+
+    // Positional bounds and CME on LinkedHashMap / LinkedHashSet.
+    let m = Int64LinkedHashMap(4)
+    let _ = m.put(1, 10)
+    let _ = m.put(2, 20)
+    for (bad in [-1, 2, Int64.Min, Int64.Max]) {
+        i64ExpectOob({ => let _ = m.keyAt(bad) })
+        i64ExpectOob({ => let _ = m.valueAt(bad) })
+    }
+    let mit = m.iterator()
+    let _ = m.put(2, 200)
+    i64ExpectCme({ => let _ = mit.next() })
+
+    let s = Int64LinkedHashSet(4)
+    let _ = s.add(1)
+    let _ = s.add(2)
+    for (bad in [-1, 2, Int64.Min, Int64.Max]) {
+        i64ExpectOob({ => let _ = s.elementAt(bad) })
+    }
+    let sit = s.iterator()
+    let _ = s.remove(1)
+    i64ExpectCme({ => let _ = sit.next() })
+
+    // MultiSet remove(delta: 0) and add(delta: 0) preserve live iterator.
+    let ms = Int64MultiSet(2)
+    let _ = ms.add(5, delta: 3)
+    let msIt = ms.iterator()
+    @Expect(ms.remove(5, delta: 0), 0)
+    @Expect(ms.remove(99, delta: 0), 0)
+    @Expect(ms.add(99, delta: 0), 0)
+    match (msIt.next()) {
+        case Some((k, c)) =>
+            @Expect(k, 5)
+            @Expect(c, 3)
+        case None => @Fail("Expected Some((5, 3))")
+    }
+}
+
+@Test
+func int64MultiMapWrappedRingGrowthAndDifferentials(): Unit {
+    // Wrap ring buffer so head != 0, then grow past 8 and past 16 preserving FIFO order.
+    let mmWrap = Int64MultiMap(64)
+    for (i in 0..8) {
+        mmWrap.add(7, i)
+    }
+    for (i in 0..5) {
+        @Expect(mmWrap.removeFirst(7), Some(i))
+    }
+    for (i in 8..26) {
+        mmWrap.add(7, i)
+    }
+    let expected = Array<Int64>(21, { i => i + 5 })
+    @Expect(mmWrap.get(7), expected)
+    @Expect(mmWrap.valueCount(7), 21)
+    @Expect(mmWrap.removeFirst(7), Some(5))
+
+    var rng: Int64 = 135791
+    // Vector differential vs ArrayList<Int64>.
+    for (limit in [1, 4, 16, 48]) {
+        let v = Int64Vector(limit)
+        let ref = ArrayList<Int64>()
+        for (_ in 0..1250) {
+            rng = stepRng(rng)
+            let op = rng % 6
+            rng = stepRng(rng)
+            if (op == 0 && ref.size < limit) {
+                v.add(rng)
+                ref.add(rng)
+            } else if (op == 1 && ref.size > 0) {
+                let idx = rng % ref.size
+                v[idx] = rng
+                ref[idx] = rng
+            } else if (op == 2 && ref.size > 0) {
+                let idx = rng % ref.size
+                @Expect(v.remove(idx), ref.remove(at: idx))
+            } else if (op == 3 && ref.size < limit) {
+                let room = limit - ref.size
+                let batch = (rng % 3) + 1
+                let take = if (batch <= room) { batch } else { room }
+                let at = if (ref.size == 0) { 0 } else { rng % (ref.size + 1) }
+                let baseVal = rng
+                let arr = Array<Int64>(take, { j => baseVal + j })
+                @Expect(v.insertAll(at, arr), take)
+                for (j in 0..take) {
+                    ref.add(arr[j], at: at + j)
+                }
+            } else if (op == 4) {
+                let mod = (rng % 3) + 2
+                let removed = v.removeIf { x => (x % mod) == 0 }
+                let kept = ArrayList<Int64>()
+                for (x in ref) {
+                    if ((x % mod) != 0) { kept.add(x) }
+                }
+                @Expect(removed, ref.size - kept.size)
+                ref.clear()
+                for (x in kept) { ref.add(x) }
+            } else if (op == 5) {
+                if ((rng & 31) == 0) {
+                    v.clear()
+                    ref.clear()
+                }
+                @Expect(v.toArray(), ref.toArray())
+            }
+        }
+        @Expect(v.size, ref.size)
+    }
+
+    // PriorityQueue differential vs sorted ArrayList<Int64>.
+    for (limit in [1, 4, 16, 64]) {
+        let pq = Int64PriorityQueue(limit)
+        let ref = ArrayList<Int64>()
+        for (_ in 0..1250) {
+            rng = stepRng(rng)
+            let op = rng % 4
+            rng = stepRng(rng)
+            if (op < 2 && ref.size < limit) {
+                let val = (rng % (limit * 3 + 5)) - limit
+                pq.push(val)
+                var pos: Int64 = ref.size
+                for (j in 0..ref.size) {
+                    if (val < ref[j]) { pos = j; break }
+                }
+                ref.add(val, at: pos)
+            } else if (op == 2) {
+                let exp: Option<Int64> = if (ref.size == 0) { None } else { Some(ref.remove(at: 0)) }
+                @Expect(pq.pop(), exp)
+            } else {
+                let exp: Option<Int64> = if (ref.size == 0) { None } else { Some(ref[0]) }
+                @Expect(pq.peek(), exp)
+                @Expect(pq.size, ref.size)
+            }
+        }
+    }
+
+    // MultiMap differential vs HashMap<Int64, ArrayList<Int64>> + insertion-order keys.
+    for (limit in [1, 4, 16, 48]) {
+        let mm = Int64MultiMap(limit)
+        let ref = HashMap<Int64, ArrayList<Int64>>()
+        let refKeys = ArrayList<Int64>()
+        var refTotal: Int64 = 0
+        for (_ in 0..1250) {
+            rng = stepRng(rng)
+            let op = rng % 5
+            rng = stepRng(rng)
+            let k = rng % (limit + 5)
+            if (op < 2 && refTotal < limit) {
+                mm.add(k, rng)
+                match (ref.get(k)) {
+                    case Some(list) => list.add(rng)
+                    case None =>
+                        let list = ArrayList<Int64>()
+                        list.add(rng)
+                        let _ = ref.add(k, list)
+                        refKeys.add(k)
+                }
+                refTotal++
+            } else if (op == 2) {
+                match (ref.get(k)) {
+                    case Some(list) =>
+                        @Expect(mm.removeFirst(k), Some(list.remove(at: 0)))
+                        refTotal--
+                        if (list.isEmpty()) {
+                            let _ = ref.remove(k)
+                            for (j in 0..refKeys.size) {
+                                if (refKeys[j] == k) { let _ = refKeys.remove(at: j); break }
+                            }
+                        }
+                    case None => @Expect(mm.removeFirst(k), None)
+                }
+            } else if (op == 3) {
+                match (ref.remove(k)) {
+                    case Some(list) =>
+                        @Expect(mm.removeAll(k), list.toArray())
+                        refTotal -= list.size
+                        for (j in 0..refKeys.size) {
+                            if (refKeys[j] == k) { let _ = refKeys.remove(at: j); break }
+                        }
+                    case None => @Expect(mm.removeAll(k).size, 0)
+                }
+            } else {
+                @Expect(mm.keys(), refKeys.toArray())
+                @Expect(mm.size, refTotal)
+                match (ref.get(k)) {
+                    case Some(list) => @Expect(mm.get(k), list.toArray())
+                    case None => @Expect(mm.get(k).size, 0)
+                }
+            }
+        }
+    }
+}
+
+private func i64VecOwner(exhausted: Bool): (Iterator<Int64>, WeakRef<Int64Vector>) {
+    let c = Int64Vector(4)
+    c.add(1)
+    let wr = WeakRef(c, CleanupPolicy.EAGER)
+    let it = c.iterator()
+    if (exhausted) { let _ = it.next(); let _ = it.next() } else { c.add(2) }
+    (it, wr)
+}
+
+private func i64LhmOwner(exhausted: Bool): (Iterator<(Int64, Int64)>, WeakRef<Int64LinkedHashMap>) {
+    let c = Int64LinkedHashMap(4)
+    let _ = c.put(1, 10)
+    let wr = WeakRef(c, CleanupPolicy.EAGER)
+    let it = c.iterator()
+    if (exhausted) { let _ = it.next(); let _ = it.next() } else { let _ = c.put(2, 20) }
+    (it, wr)
+}
+
+private func i64LhsOwner(exhausted: Bool): (Iterator<Int64>, WeakRef<Int64LinkedHashSet>) {
+    let c = Int64LinkedHashSet(4)
+    let _ = c.add(1)
+    let wr = WeakRef(c, CleanupPolicy.EAGER)
+    let it = c.iterator()
+    if (exhausted) { let _ = it.next(); let _ = it.next() } else { let _ = c.add(2) }
+    (it, wr)
+}
+
+private func i64PqOwner(exhausted: Bool): (Iterator<Int64>, WeakRef<Int64PriorityQueue>) {
+    let c = Int64PriorityQueue(4)
+    c.push(1)
+    let wr = WeakRef(c, CleanupPolicy.EAGER)
+    let it = c.iterator()
+    if (exhausted) { let _ = it.next(); let _ = it.next() } else { c.push(2) }
+    (it, wr)
+}
+
+private func i64MmOwner(exhausted: Bool): (Iterator<(Int64, Int64)>, WeakRef<Int64MultiMap>) {
+    let c = Int64MultiMap(4)
+    c.add(1, 10)
+    let wr = WeakRef(c, CleanupPolicy.EAGER)
+    let it = c.iterator()
+    if (exhausted) { let _ = it.next(); let _ = it.next() } else { c.add(2, 20) }
+    (it, wr)
+}
+
+private func i64MsOwner(exhausted: Bool): (Iterator<(Int64, Int64)>, WeakRef<Int64MultiSet>) {
+    let c = Int64MultiSet(4)
+    let _ = c.add(1)
+    let wr = WeakRef(c, CleanupPolicy.EAGER)
+    let it = c.iterator()
+    if (exhausted) { let _ = it.next(); let _ = it.next() } else { let _ = c.add(2) }
+    (it, wr)
+}
+
+private func i64BmOwner(exhausted: Bool): (Iterator<(Int64, Int64)>, WeakRef<Int64BiMap>) {
+    let c = Int64BiMap(4)
+    let _ = c.put(1, 10)
+    let wr = WeakRef(c, CleanupPolicy.EAGER)
+    let it = c.iterator()
+    if (exhausted) { let _ = it.next(); let _ = it.next() } else { let _ = c.put(2, 20) }
+    (it, wr)
+}
+
+@Test
+func int64ContainersWeakRefReleaseOwner(): Unit {
+    for (exhausted in [true, false]) {
+        var cVec: Int64 = 0
+        var cLhm: Int64 = 0
+        var cLhs: Int64 = 0
+        var cPq: Int64 = 0
+        var cMm: Int64 = 0
+        var cMs: Int64 = 0
+        var cBm: Int64 = 0
+        for (_ in 0..5) {
+            let (i1, r1) = i64VecOwner(exhausted); i64ForceGc(); if (r1.value.isNone()) { cVec++ }
+            if (exhausted) { @Expect(i1.next().isNone()) } else { i64ExpectCme({ => let _ = i1.next() }) }
+            let (i2, r2) = i64LhmOwner(exhausted); i64ForceGc(); if (r2.value.isNone()) { cLhm++ }
+            if (exhausted) { @Expect(i2.next().isNone()) } else { i64ExpectCme({ => let _ = i2.next() }) }
+            let (i3, r3) = i64LhsOwner(exhausted); i64ForceGc(); if (r3.value.isNone()) { cLhs++ }
+            if (exhausted) { @Expect(i3.next().isNone()) } else { i64ExpectCme({ => let _ = i3.next() }) }
+            let (i4, r4) = i64PqOwner(exhausted); i64ForceGc(); if (r4.value.isNone()) { cPq++ }
+            if (exhausted) { @Expect(i4.next().isNone()) } else { i64ExpectCme({ => let _ = i4.next() }) }
+            let (i5, r5) = i64MmOwner(exhausted); i64ForceGc(); if (r5.value.isNone()) { cMm++ }
+            if (exhausted) { @Expect(i5.next().isNone()) } else { i64ExpectCme({ => let _ = i5.next() }) }
+            let (i6, r6) = i64MsOwner(exhausted); i64ForceGc(); if (r6.value.isNone()) { cMs++ }
+            if (exhausted) { @Expect(i6.next().isNone()) } else { i64ExpectCme({ => let _ = i6.next() }) }
+            let (i7, r7) = i64BmOwner(exhausted); i64ForceGc(); if (r7.value.isNone()) { cBm++ }
+            if (exhausted) { @Expect(i7.next().isNone()) } else { i64ExpectCme({ => let _ = i7.next() }) }
+        }
+        @Expect(cVec >= 1, true)
+        @Expect(cLhm >= 1, true)
+        @Expect(cLhs >= 1, true)
+        @Expect(cPq >= 1, true)
+        @Expect(cMm >= 1, true)
+        @Expect(cMs >= 1, true)
+        @Expect(cBm >= 1, true)
     }
 }

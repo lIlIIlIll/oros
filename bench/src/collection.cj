@@ -2,7 +2,9 @@ package oros_delivery_bench
 
 import oros.algorithm.{countBy, difference, distinct, groupBy, intersect, union}
 import oros.collection.{
-    BiMap, BitSet, BoundedDeque, LinkedHashMap, LinkedHashSet, MultiMap, MultiSet, PriorityQueue, Vector
+    BiMap, BitSet, BoundedDeque, Int64BiMap, Int64LinkedHashMap, Int64LinkedHashSet, Int64MultiMap,
+    Int64MultiSet, Int64PriorityQueue, Int64Vector, LinkedHashMap, LinkedHashSet, MultiMap, MultiSet,
+    PriorityQueue, Vector
 }
 import std.collection.{ArrayDeque, ArrayList, HashMap, HashSet}
 import std.convert.Parsable
@@ -36,10 +38,28 @@ private func defaultIters(name: String): Int64 {
 }
 
 private func runCase(name: String, variant: String, iters: Int64): Int64 {
+    if (variant == "std-heap" && name == "priority-queue") {
+        return benchPqHeapStd(iters)
+    }
+    if (variant == "opt") {
+        return match (name) {
+            case "linked-hash-map" => benchLhmOpt(iters)
+            case "linked-hash-set" => benchLhsOpt(iters)
+            case "vector" => benchVecOpt(iters)
+            case "bit-set" => benchBitSetOros(iters)
+            case "priority-queue" => benchPqOpt(iters)
+            case "bounded-deque" => benchDequeOros(iters)
+            case "multi-map" => benchMultiMapOpt(iters)
+            case "multi-set" => benchMultiSetOpt(iters)
+            case "bi-map" => benchBiMapOpt(iters)
+            case "algorithm" => benchAlgorithm(true, iters)
+            case _ => throw IllegalArgumentException("Unknown collection bench case: ${name}")
+        }
+    }
     let isOros = match (variant) {
         case "oros" => true
         case "std" => false
-        case _ => throw IllegalArgumentException("Variant must be oros or std, got: ${variant}")
+        case _ => throw IllegalArgumentException("Variant must be oros, opt, std, or std-heap (priority-queue), got: ${variant}")
     }
     match (name) {
         case "linked-hash-map" => if (isOros) { benchLhmOros(iters) } else { benchLhmStd(iters) }
@@ -60,7 +80,7 @@ func collectionMode(args: Array<String>): Unit {
     let inProc = args.size >= 2 && args[1] == "inproc"
     let base = if (inProc) { 2 } else { 1 }
     if (args.size < base + 2 || args.size > base + 3) {
-        throw IllegalArgumentException("Usage: collection [inproc] <case> <oros|std> [iters]")
+        throw IllegalArgumentException("Usage: collection [inproc] <case> <oros|opt|std|std-heap> [iters]")
     }
     let name = args[base]
     let variant = args[base + 1]
@@ -85,6 +105,231 @@ func collectionMode(args: Array<String>): Unit {
     }
 }
 
+private func benchLhmOpt(iters: Int64): Int64 {
+    let n: Int64 = 512
+    var total: Int64 = 0
+    for (r in 0..iters) {
+        let map = Int64LinkedHashMap(n)
+        for (i in 0..n) { let _ = map.put(i * 3 + 1, i + r) }
+        for (i in 0..(n / 2)) { let _ = map.put((i * 2) * 3 + 1, i * 5 + r) }
+        var acc: Int64 = 0
+        for (i in 0..n) {
+            if (let Some(v) <- map.get(i * 3 + (i & 1) * 2)) { acc = mixCheck(acc, v) }
+        }
+        for (i in 0..(n / 4)) { let _ = map.remove((i * 4) * 3 + 1) }
+        for (i in 0..(n / 4)) { let _ = map.put(10000 + i, i + r) }
+        for ((k, v) in map) { acc = mixCheck(acc, k + v * 7) }
+        let snap = map.toArray()
+        acc = mixCheck(acc, snap.size)
+        map.clear()
+        total = (total + acc) & CheckMask
+    }
+    total
+}
+
+private func benchLhsOpt(iters: Int64): Int64 {
+    let n: Int64 = 512
+    var total: Int64 = 0
+    for (r in 0..iters) {
+        let set = Int64LinkedHashSet(n)
+        for (i in 0..n) { let _ = set.add(i * 3 + 1) }
+        for (i in 0..(n / 2)) { let _ = set.add((i * 2) * 3 + 1) }
+        var acc: Int64 = r
+        for (i in 0..n) {
+            if (set.contains(i * 3 + (i & 1) * 2)) { acc = mixCheck(acc, i) }
+        }
+        for (i in 0..(n / 4)) { let _ = set.remove((i * 4) * 3 + 1) }
+        for (i in 0..(n / 4)) { let _ = set.add(10000 + i) }
+        for (v in set) { acc = mixCheck(acc, v) }
+        let snap = set.toArray()
+        acc = mixCheck(acc, snap.size)
+        set.clear()
+        total = (total + acc) & CheckMask
+    }
+    total
+}
+
+private func benchVecOpt(iters: Int64): Int64 {
+    let n: Int64 = 2048
+    let patch = Array<Int64>(256, { i => 5000 + i })
+    var total: Int64 = 0
+    for (r in 0..iters) {
+        let vec = Int64Vector(n)
+        for (i in 0..n) { vec.add(i + r) }
+        let _ = vec.removeIf { v => (v & 1) == 0 }
+        let _ = vec.insertAll(64, patch)
+        var acc: Int64 = 0
+        for (i in 0..vec.size) {
+            let v = vec[i]
+            vec[i] = v + 1
+            acc = mixCheck(acc, vec[i])
+        }
+        for (v in vec) { acc = mixCheck(acc, v) }
+        vec.clear()
+        total = (total + acc) & CheckMask
+    }
+    total
+}
+
+private func benchPqOpt(iters: Int64): Int64 {
+    let n: Int64 = 512
+    var total: Int64 = 0
+    var seed: Int64 = 1234567
+    for (_ in 0..iters) {
+        let pq = Int64PriorityQueue(n)
+        for (_ in 0..n) {
+            seed = nextRng(seed)
+            pq.push(seed & 0x3ff)
+        }
+        var acc: Int64 = 0
+        for (_ in 0..(n / 2)) {
+            if (let Some(v) <- pq.pop()) { acc = mixCheck(acc, v) }
+        }
+        for (_ in 0..(n / 2)) {
+            seed = nextRng(seed)
+            pq.push(seed & 0x3ff)
+        }
+        while (let Some(v) <- pq.pop()) {
+            acc = mixCheck(acc, v)
+        }
+        total = (total + acc) & CheckMask
+    }
+    total
+}
+
+private func heapPush(heap: ArrayList<Int64>, value: Int64): Unit {
+    heap.add(value)
+    var i = heap.size - 1
+    while (i > 0) {
+        let parent = (i - 1) >> 1
+        if (heap[parent] <= heap[i]) { break }
+        let tmp = heap[parent]
+        heap[parent] = heap[i]
+        heap[i] = tmp
+        i = parent
+    }
+}
+
+private func heapPop(heap: ArrayList<Int64>): Option<Int64> {
+    if (heap.size == 0) { return None }
+    let top = heap[0]
+    let last = heap.remove(at: heap.size - 1)
+    if (heap.size > 0) {
+        heap[0] = last
+        var i: Int64 = 0
+        let n = heap.size
+        while (true) {
+            let left = (i << 1) + 1
+            if (left >= n) { break }
+            let right = left + 1
+            let smallest = if (right < n && heap[right] < heap[left]) { right } else { left }
+            if (heap[i] <= heap[smallest]) { break }
+            let tmp = heap[i]
+            heap[i] = heap[smallest]
+            heap[smallest] = tmp
+            i = smallest
+        }
+    }
+    Some(top)
+}
+
+private func benchPqHeapStd(iters: Int64): Int64 {
+    let n: Int64 = 512
+    var total: Int64 = 0
+    var seed: Int64 = 1234567
+    for (_ in 0..iters) {
+        let heap = ArrayList<Int64>()
+        for (_ in 0..n) {
+            seed = nextRng(seed)
+            heapPush(heap, seed & 0x3ff)
+        }
+        var acc: Int64 = 0
+        for (_ in 0..(n / 2)) {
+            if (let Some(v) <- heapPop(heap)) { acc = mixCheck(acc, v) }
+        }
+        for (_ in 0..(n / 2)) {
+            seed = nextRng(seed)
+            heapPush(heap, seed & 0x3ff)
+        }
+        while (let Some(v) <- heapPop(heap)) {
+            acc = mixCheck(acc, v)
+        }
+        total = (total + acc) & CheckMask
+    }
+    total
+}
+
+private func benchMultiMapOpt(iters: Int64): Int64 {
+    let keys: Int64 = 128
+    let vals: Int64 = 8
+    var total: Int64 = 0
+    for (r in 0..iters) {
+        let mm = Int64MultiMap(keys * vals)
+        for (v in 0..vals) {
+            for (k in 0..keys) { mm.add(k, v * 100 + k + r) }
+        }
+        var acc: Int64 = 0
+        for (k in 0..keys) {
+            let group = mm.get(k)
+            var h: Int64 = k
+            for (v in group) { h = mixCheck(h, v) }
+            acc = (acc + h) & CheckMask
+        }
+        for (k in 0..(keys / 2)) {
+            if (let Some(v) <- mm.removeFirst(k * 2)) { acc = (acc + v) & CheckMask }
+        }
+        for (k in 0..(keys / 4)) {
+            let removed = mm.removeAll(k * 4 + 1)
+            acc = (acc + removed.size) & CheckMask
+        }
+        for (k in 0..(keys / 4)) { mm.add(k * 4 + 1, 9000 + r) }
+        acc = (acc + mm.size + mm.keyCount) & CheckMask
+        mm.clear()
+        total = (total + acc) & CheckMask
+    }
+    total
+}
+
+private func benchMultiSetOpt(iters: Int64): Int64 {
+    let distinctN: Int64 = 256
+    var total: Int64 = 0
+    for (r in 0..iters) {
+        let ms = Int64MultiSet(distinctN)
+        for (round in 0..4) {
+            let delta = if ((round & 1) == 0) { 1 } else { 3 }
+            for (k in 0..distinctN) { let _ = ms.add(k, delta: delta) }
+        }
+        var acc: Int64 = r
+        for (k in 0..distinctN) { acc = (acc + ms.count(k)) & CheckMask }
+        for (k in 0..(distinctN / 2)) { let _ = ms.remove(k * 2, delta: 5) }
+        for (k in 0..(distinctN / 4)) { let _ = ms.remove(k * 4 + 1, delta: 8) }
+        for ((k, c) in ms) { acc = (acc + k * 31 + c) & CheckMask }
+        ms.clear()
+        total = (total + acc) & CheckMask
+    }
+    total
+}
+
+private func benchBiMapOpt(iters: Int64): Int64 {
+    let n: Int64 = 512
+    var total: Int64 = 0
+    for (r in 0..iters) {
+        let bm = Int64BiMap(n)
+        for (i in 0..n) { let _ = bm.put(i, 10000 + i + r) }
+        for (i in 0..(n / 4)) { let _ = bm.put(i * 4, 20000 + i + r) }
+        var acc: Int64 = 0
+        for (i in 0..n) {
+            if (let Some(v) <- bm.get(i)) { acc = (acc + v) & CheckMask }
+            if (let Some(k) <- bm.getKey(10000 + i + r)) { acc = (acc + k) & CheckMask }
+        }
+        for (i in 0..(n / 8)) { let _ = bm.removeKey(i * 8 + 1) }
+        for (i in 0..(n / 8)) { let _ = bm.removeValue(10000 + i * 8 + 2 + r) }
+        for ((k, v) in bm) { acc = (acc + k * 31 + v * 17) & CheckMask }
+        bm.clear()
+        total = (total + acc) & CheckMask
+    }
+    total
+}
 private func benchLhmOros(iters: Int64): Int64 {
     let n: Int64 = 512
     var total: Int64 = 0

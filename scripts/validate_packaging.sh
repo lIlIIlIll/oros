@@ -117,9 +117,13 @@ check_collection_negatives() {
     fi
     grep -Fq "expected 'Interface-Map<Struct-String, Int64>', found 'Class-LinkedHashMap<Struct-String, Int64>'" "$surface_log"
     grep -Fq "invalid binary operator '==' on type 'Class-LinkedHashMap<Struct-String, Int64>'" "$surface_log"
-    for member in hashCode accessStateForTest stepIterator orderCapacityForTest; do
+    for member in hashCode accessStateForTest orderCapacityForTest; do
         grep -Fq "'$member' is not a member of class 'LinkedHashMap<Struct-String, Int64>'" "$surface_log"
     done
+    if ! grep -Fq "'stepIterator' is not a member of class 'LinkedHashMap<Struct-String, Int64>'" "$surface_log"; then
+        grep -A1 -F "no matching function declaration for function call 'stepIterator'" "$surface_log" |
+            grep -Fq "consumer/negative/collection_surface.cj:20:"
+    fi
     if ! expect_compile_rejection cjc --error-count-limit all --output-type=staticlib \
         --import-path="$import_dir" consumer/negative/collection_unselected.cj \
         -o "$work/${prefix}collection-unselected-negative.a" > "$unselected_log" 2>&1; then

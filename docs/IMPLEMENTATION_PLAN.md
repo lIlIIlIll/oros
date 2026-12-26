@@ -157,3 +157,4 @@
 | `P2-01-collection-c4-bimap` | `C0`、独立设计评审 | `oros.collection.BiMap`（见 [Collection §5.2](oros/collection.md#52-c4关系容器与算法分工d-061-立项已冻结)） | 冻结双端冲突与 OOM 原子提交、`T012`（`BiMap`）、`COLL-BM-*` 与独立代码／验收评审 |
 | `P2-01-collection-c4-algorithm` | `C0`、独立设计评审 | `oros.algorithm` 一次分组／计数／集合算法（见 [Collection §5.2](oros/collection.md#52-c4关系容器与算法分工d-061-立项已冻结)） | 保持无反向依赖、`T013`、`COLL-ALG-*` 与独立代码／验收评审 |
 | `P2-01-collection-c5` | 对应候选实现完成（含已签收 `D-060`） | 外部消费、负编译、差分、独立服务器成本对照与独立验收（按候选逐项执行） | `T014`、`COLL-C5-*`、同机绑定采样证据（AGENTS §8.1）及打包门同步放开 |
+| `P2-01-collection-d063` | `C1–C5` 实现、[D-063](../DECISIONS.md#d-063collection-专项受控-frozen-与具体类型增量追平标准库) | `BitSet`/`BoundedDeque<T>` 受控 `@Frozen`、`oros.algorithm` 具体 `String` 重载及 7 个零 `@Frozen` `Int64*` 具体容器（见 [API 手册](oros/api.md#集合容器与算法增量d-061)） | `COLL-D063-*`、`BitSet`/`BoundedDeque`/`oros.algorithm` 复采、静态/`combined`/负编译/OOM/`WeakRef`/`.cjo` 证据与独立代码／验收复审 |

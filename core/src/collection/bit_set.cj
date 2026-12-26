@@ -55,16 +55,122 @@ private func popcountU64(word: UInt64): Int64 {
     Int64(x & 0x7fu64)
 }
 
-internal func trailingZerosU64(word: UInt64): Int64 {
-    var x = word
-    var count: Int64 = 0
-    if ((x & 0xffffffffu64) == 0u64) { count += 32; x >>= 32 }
-    if ((x & 0xffffu64) == 0u64) { count += 16; x >>= 16 }
-    if ((x & 0xffu64) == 0u64) { count += 8; x >>= 8 }
-    if ((x & 0xfu64) == 0u64) { count += 4; x >>= 4 }
-    if ((x & 0x3u64) == 0u64) { count += 2; x >>= 2 }
-    if ((x & 0x1u64) == 0u64) { count += 1 }
-    count
+// Generic @Frozen helpers bypass cjc 1.3.0-alpha.15's refusal to inline non-generic @Frozen
+// methods that index Array<UInt64> across packages, preserving public class BitSet unchanged (D-063).
+internal func throwBitIndexOob(bit: Int64, limit: Int64): Nothing {
+    throw IndexOutOfBoundsException("Bit index ${bit} out of bounds for maxBits ${limit}")
+}
+
+internal func throwBitFromIndexOob(fromIndex: Int64, limit: Int64): Nothing {
+    throw IndexOutOfBoundsException("BitSet fromIndex ${fromIndex} out of bounds for maxBits ${limit}")
+}
+
+@Frozen
+internal func bitTestWord<T>(words: Array<UInt64>, limit: Int64, bit: Int64, _: T): Bool {
+    if (bit < 0 || bit >= limit) {
+        throwBitIndexOob(bit, limit)
+    }
+    let wordIdx = bit >> 6
+    if (wordIdx >= words.size) {
+        return false
+    }
+    (words[wordIdx] & (1u64 << UInt64(bit & 63))) != 0u64
+}
+
+@Frozen
+internal func bitSetFast<T>(bs: BitSet, bit: Int64, _: T): Bool {
+    if (bit < 0 || bit >= bs.limit) {
+        throwBitIndexOob(bit, bs.limit)
+    }
+    let wordIdx = bit >> 6
+    let mask = 1u64 << UInt64(bit & 63)
+    let w = bs.words
+    if (wordIdx >= w.size) {
+        return bs.growAndSet(wordIdx, mask)
+    }
+    let oldWord = w[wordIdx]
+    let updated = oldWord | mask
+    if (updated == oldWord) {
+        return false
+    }
+    w[wordIdx] = updated
+    bs.setCount++
+    if (bs.hasIter) {
+        bs.invalidateIterators()
+    }
+    true
+}
+
+@Frozen
+internal func bitClearFast<T>(bs: BitSet, bit: Int64, _: T): Bool {
+    if (bit < 0 || bit >= bs.limit) {
+        throwBitIndexOob(bit, bs.limit)
+    }
+    let wordIdx = bit >> 6
+    let w = bs.words
+    if (wordIdx >= w.size) {
+        return false
+    }
+    let mask = 1u64 << UInt64(bit & 63)
+    let oldWord = w[wordIdx]
+    let updated = oldWord & (!mask)
+    if (updated == oldWord) {
+        return false
+    }
+    w[wordIdx] = updated
+    bs.setCount--
+    if (bs.hasIter) {
+        bs.invalidateIterators()
+    }
+    true
+}
+
+internal func bitNextSetScan(words: Array<UInt64>, startWord: Int64): Option<Int64> {
+    let size = words.size
+    var wordIdx = startWord
+    while (wordIdx < size) {
+        let word = words[wordIdx]
+        if (word != 0u64) {
+            var x = word
+            var tz: Int64 = 0
+            if ((x & 0xffffffffu64) == 0u64) { tz += 32; x >>= 32 }
+            if ((x & 0xffffu64) == 0u64) { tz += 16; x >>= 16 }
+            if ((x & 0xffu64) == 0u64) { tz += 8; x >>= 8 }
+            if ((x & 0xfu64) == 0u64) { tz += 4; x >>= 4 }
+            if ((x & 0x3u64) == 0u64) { tz += 2; x >>= 2 }
+            if ((x & 0x1u64) == 0u64) { tz += 1 }
+            return Some((wordIdx << 6) + tz)
+        }
+        wordIdx++
+    }
+    None
+}
+
+@Frozen
+internal func bitNextSet<T>(words: Array<UInt64>, limit: Int64, setCount: Int64, fromIndex: Int64, _: T): Option<Int64> {
+    if (fromIndex < 0 || fromIndex > limit) {
+        throwBitFromIndexOob(fromIndex, limit)
+    }
+    if (fromIndex == limit || setCount == 0) {
+        return None
+    }
+    let wordIdx = fromIndex >> 6
+    if (wordIdx >= words.size) {
+        return None
+    }
+    let word = words[wordIdx] & (UInt64.Max << UInt64(fromIndex & 63))
+    if (word != 0u64) {
+        var x = word
+        var tz: Int64 = 0
+        if ((x & 0xffffffffu64) == 0u64) { tz += 32; x >>= 32 }
+        if ((x & 0xffffu64) == 0u64) { tz += 16; x >>= 16 }
+        if ((x & 0xffu64) == 0u64) { tz += 8; x >>= 8 }
+        if ((x & 0xfu64) == 0u64) { tz += 4; x >>= 4 }
+        if ((x & 0x3u64) == 0u64) { tz += 2; x >>= 2 }
+        if ((x & 0x1u64) == 0u64) { tz += 1 }
+        return Some((wordIdx << 6) + tz)
+    }
+    bitNextSetScan(words, wordIdx + 1)
 }
 
 private func effectiveWordLength(arr: Array<UInt64>): Int64 {
@@ -81,14 +187,14 @@ private func effectiveWordLength(arr: Array<UInt64>): Int64 {
  * define content equality/hashCode.
  */
 public class BitSet <: Iterable<Int64> {
-    private let limit: Int64
+    internal let limit: Int64
     private let maxWords: Int64
-    private var words = Array<UInt64>()
-    private var setCount: Int64 = 0
+    internal var words = Array<UInt64>()
+    internal var setCount: Int64 = 0
     // Weakly reference the shared token so an exhausted iterator leaves no owner<->token cycle under cjnative GC.
     private var activeToken: ?WeakRef<BitSetModToken> = None
     // Tracks live weak token without exposing BitSetModToken/WeakRef inside @Frozen mutator bodies (D-063).
-    private var hasIter: Bool = false
+    internal var hasIter: Bool = false
 
     /// Create an empty bitset covering bit indices `0..<maxBits` without preallocation.
     /// Negative `maxBits` throws `IllegalArgumentException`.
@@ -126,62 +232,19 @@ public class BitSet <: Iterable<Int64> {
     /// Return whether `bit` is set. Throws `IndexOutOfBoundsException` outside `0..<maxBits`.
     @Frozen
     public func test(bit: Int64): Bool {
-        if (bit < 0 || bit >= limit) {
-            throw IndexOutOfBoundsException("Bit index ${bit} out of bounds for maxBits ${limit}")
-        }
-        let wordIdx = bit >> 6
-        if (wordIdx >= words.size) {
-            return false
-        }
-        (words[wordIdx] & (1u64 << UInt64(bit & 63))) != 0u64
+        bitTestWord<Unit>(words, limit, bit, ())
     }
 
     /// Set `bit` and return `true` only if it transitioned from 0 to 1.
     @Frozen
     public func set(bit: Int64): Bool {
-        if (bit < 0 || bit >= limit) {
-            throw IndexOutOfBoundsException("Bit index ${bit} out of bounds for maxBits ${limit}")
-        }
-        let wordIdx = bit >> 6
-        let mask = 1u64 << UInt64(bit & 63)
-        if (wordIdx >= words.size) {
-            return growAndSet(wordIdx, mask)
-        }
-        let oldWord = words[wordIdx]
-        let updated = oldWord | mask
-        if (updated == oldWord) {
-            return false
-        }
-        words[wordIdx] = updated
-        setCount++
-        if (hasIter) {
-            invalidateIterators()
-        }
-        true
+        bitSetFast<Unit>(this, bit, ())
     }
 
     /// Clear `bit` and return `true` only if it transitioned from 1 to 0.
     @Frozen
     public func clear(bit: Int64): Bool {
-        if (bit < 0 || bit >= limit) {
-            throw IndexOutOfBoundsException("Bit index ${bit} out of bounds for maxBits ${limit}")
-        }
-        let wordIdx = bit >> 6
-        if (wordIdx >= words.size) {
-            return false
-        }
-        let mask = 1u64 << UInt64(bit & 63)
-        let oldWord = words[wordIdx]
-        let updated = oldWord & (!mask)
-        if (updated == oldWord) {
-            return false
-        }
-        words[wordIdx] = updated
-        setCount--
-        if (hasIter) {
-            invalidateIterators()
-        }
-        true
+        bitClearFast<Unit>(this, bit, ())
     }
 
     /// Clear all bits while retaining backing word storage. Empty clear does not invalidate iterators.
@@ -200,27 +263,7 @@ public class BitSet <: Iterable<Int64> {
     /// Throws `IndexOutOfBoundsException` outside `0..=maxBits`.
     @Frozen
     public func nextSetBit(fromIndex: Int64): Option<Int64> {
-        if (fromIndex < 0 || fromIndex > limit) {
-            throw IndexOutOfBoundsException("BitSet fromIndex ${fromIndex} out of bounds for maxBits ${limit}")
-        }
-        if (fromIndex == limit || setCount == 0) {
-            return None
-        }
-        var wordIdx = fromIndex >> 6
-        if (wordIdx >= words.size) {
-            return None
-        }
-        var word = words[wordIdx] & (UInt64.Max << UInt64(fromIndex & 63))
-        while (wordIdx < words.size) {
-            if (word != 0u64) {
-                return Some((wordIdx << 6) + trailingZerosU64(word))
-            }
-            wordIdx++
-            if (wordIdx < words.size) {
-                word = words[wordIdx]
-            }
-        }
-        None
+        bitNextSet<Unit>(words, limit, setCount, fromIndex, ())
     }
 
     /// Mutate this set to the union with `other`; returns `true` if any bit changed.
@@ -343,7 +386,7 @@ public class BitSet <: Iterable<Int64> {
 
     internal func growAndSet(wordIdx: Int64, mask: UInt64): Bool {
         let needed = wordIdx + 1
-        let grown = nextOrderCapacity(words.size, maxWords)
+        let grown = int64ArrayGrowCap(words.size, maxWords)
         let target = if (needed > grown) { needed } else { grown }
         let next = Array<UInt64>(target, repeat: 0u64)
         if (words.size > 0) {
