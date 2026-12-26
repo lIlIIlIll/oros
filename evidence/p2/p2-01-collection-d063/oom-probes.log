@@ -1,0 +1,22 @@
+PASS oom-capped-bitset-set oom=true
+PASS oom-control-bitset-set oom=false
+PASS oom-capped-bitset-unionWith oom=true
+PASS oom-control-bitset-unionWith oom=false
+PASS oom-capped-bitset-xorWith oom=true
+PASS oom-control-bitset-xorWith oom=false
+PASS oom-capped-deque oom=true size=4
+PASS oom-control-deque oom=false size=500000
+PASS oom-capped-i64-vec oom=true
+PASS oom-control-i64-vec oom=false
+PASS oom-capped-i64-lhm oom=true size=16384
+PASS oom-control-i64-lhm oom=false size=500000
+PASS oom-capped-i64-lhs oom=true size=16384
+PASS oom-control-i64-lhs oom=false size=500000
+PASS oom-capped-i64-pq oom=true size=16384
+PASS oom-control-i64-pq oom=false size=500000
+PASS oom-capped-i64-mm oom=true keys=8192
+PASS oom-control-i64-mm oom=false keys=200000
+PASS oom-capped-i64-ms oom=true distinct=16384
+PASS oom-control-i64-ms oom=false distinct=500000
+PASS oom-capped-i64-bm oom=true size=16384
+PASS oom-control-i64-bm oom=false size=500000

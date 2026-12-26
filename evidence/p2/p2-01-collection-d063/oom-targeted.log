@@ -1,0 +1,28 @@
+  [i64-lhm-alloc]      23 Cannot allocate memory of 524312(B), throw an OutOfMemory exception
+  [i64-lhm-alloc]       1 Cannot allocate memory of 65552(B), throw an OutOfMemory exception
+PASS targeted-capped-i64-lhm-alloc oom=true attempts=3 canary=2fit/4fail post_canary=ok dropped64k=21 size=65537 limit=65537
+PASS targeted-control-i64-lhm-alloc oom=false size=65537
+  [i64-lhm-prepared]       1 Cannot allocate memory of 131096(B), throw an OutOfMemory exception
+  [i64-lhm-prepared]       1 Cannot allocate memory of 65552(B), throw an OutOfMemory exception
+PASS targeted-capped-i64-lhm-prepared oom=true size=16385 limit=16385
+PASS targeted-control-i64-lhm-prepared oom=false size=16385
+  [i64-lhs-alloc]      17 Cannot allocate memory of 524312(B), throw an OutOfMemory exception
+  [i64-lhs-alloc]       1 Cannot allocate memory of 65552(B), throw an OutOfMemory exception
+PASS targeted-capped-i64-lhs-alloc oom=true attempts=3 canary=2fit/3fail post_canary=ok dropped64k=15 size=65537 limit=65537
+PASS targeted-control-i64-lhs-alloc oom=false size=65537
+  [i64-lhs-prepared]       1 Cannot allocate memory of 131096(B), throw an OutOfMemory exception
+  [i64-lhs-prepared]       1 Cannot allocate memory of 65552(B), throw an OutOfMemory exception
+PASS targeted-capped-i64-lhs-prepared oom=true size=16385 limit=16385
+PASS targeted-control-i64-lhs-prepared oom=false size=16385
+  [i64-mm-alloc]       6 Cannot allocate memory of 131096(B), throw an OutOfMemory exception
+  [i64-mm-alloc]       1 Cannot allocate memory of 65552(B), throw an OutOfMemory exception
+PASS targeted-capped-i64-mm-alloc oom=true attempts=3 canary=2fit/4fail post_canary=ok dropped64k=4 keys=16385 limit=16385
+PASS targeted-control-i64-mm-alloc oom=false keys=16385
+  [i64-mm-prepared]       1 Cannot allocate memory of 131096(B), throw an OutOfMemory exception
+  [i64-mm-prepared]       1 Cannot allocate memory of 65552(B), throw an OutOfMemory exception
+PASS targeted-capped-i64-mm-prepared oom=true keys=16385 limit=16385
+PASS targeted-control-i64-mm-prepared oom=false keys=16385
+  [i64-bm-rehash]       9 Cannot allocate memory of 524304(B), throw an OutOfMemory exception
+  [i64-bm-rehash]       1 Cannot allocate memory of 65552(B), throw an OutOfMemory exception
+PASS targeted-capped-i64-bm-rehash oom=true attempts=3 canary=1fit/2fail post_canary=ok dropped64k=7 size=24640
+PASS targeted-control-i64-bm-rehash oom=false size=24577
