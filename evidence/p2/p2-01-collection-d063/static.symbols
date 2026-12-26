@@ -1,0 +1,7 @@
+=== liboros.iter.a disallowed symbol check ===
+OK clean: liboros.iter.a
+=== liboros.collection.a disallowed symbol check ===
+OK clean: liboros.collection.a
+=== liboros.algorithm.a disallowed symbol check ===
+OK clean: liboros.algorithm.a
+OK algorithm archive independent of oros.collection

@@ -42,10 +42,10 @@ func groupByString(items: Array<String>, key: (String) -> String): Array<(String
     let groups = ArrayList<ArrayList<String>>()
     for (item in items) {
         let k = key(item)
-        let pos = groups.size
-        match (index.addIfAbsent(k, pos)) {
+        match (index.get(k)) {
             case Some(existing) => groups[existing].add(item)
             case None =>
+                let _ = index.add(k, groups.size)
                 keys.add(k)
                 let bucket = ArrayList<String>()
                 bucket.add(item)
@@ -61,10 +61,10 @@ func countByString(items: Array<String>, key: (String) -> String): Array<(String
     let counts = ArrayList<Int64>()
     for (item in items) {
         let k = key(item)
-        let pos = counts.size
-        match (index.addIfAbsent(k, pos)) {
+        match (index.get(k)) {
             case Some(existing) => counts[existing] += 1
             case None =>
+                let _ = index.add(k, counts.size)
                 keys.add(k)
                 counts.add(1)
         }

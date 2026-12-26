@@ -33,12 +33,12 @@ private class Int64BiMapIterator <: Iterator<(Int64, Int64)> {
             }
             case None => throw ConcurrentModificationException("Int64BiMap was modified during iteration")
         }
-        if (cursor >= owner.size) {
+        if (cursor >= owner.count) {
             done = true
             token = None
             return None
         }
-        let pair = owner.pairAt(cursor)
+        let pair = (owner.keys[cursor], owner.values[cursor])
         cursor++
         Some(pair)
     }
@@ -50,15 +50,16 @@ private class Int64BiMapIterator <: Iterator<(Int64, Int64)> {
  */
 public class Int64BiMap <: Iterable<(Int64, Int64)> {
     private let limit: Int64
-    private var keys = Array<Int64>()
-    private var values = Array<Int64>()
+    internal var keys = Array<Int64>()
+    internal var values = Array<Int64>()
     private var fwdSlotOf = Array<Int64>()
     private var revSlotOf = Array<Int64>()
     private var fwdSlots = Array<Int64>()
     private var revSlots = Array<Int64>()
     private var threshold: Int64 = 0
-    private var count: Int64 = 0
+    internal var count: Int64 = 0
     private var activeToken: ?WeakRef<Int64BmModToken> = None
+    private var hasIter: Bool = false
 
     /// Create an empty bijection bounded to `maxSize` pairs without preallocation.
     public init(maxSize: Int64) {
@@ -110,21 +111,31 @@ public class Int64BiMap <: Iterable<(Int64, Int64)> {
         if (limit == 0) {
             throw IllegalStateException("Int64BiMap has maxSize 0")
         }
+        let keyHash = mixInt64(key)
+        let valHash = mixInt64(value)
+        var fIdx: Int64 = -1
+        var rIdx: Int64 = -1
         if (count > 0) {
-            let fSlot = findFwdSlot(key)
-            if (fSlot >= 0) {
-                return replaceExisting(fwdSlots[fSlot] - 1, value)
+            let fRes = findSlotOrEmpty(fwdSlots, keys, key, keyHash)
+            if (fRes >= 0) {
+                return replaceExisting(fwdSlots[fRes] - 1, value, valHash)
             }
+            fIdx = -(fRes + 1)
         }
         if (count == limit) {
             throw IllegalStateException("Int64BiMap has reached maxSize (${limit})")
         }
-        if (count > 0 && findRevSlot(value) >= 0) {
-            throw IllegalStateException("Int64BiMap value is already bound to another key")
+        if (count > 0) {
+            let rRes = findSlotOrEmpty(revSlots, values, value, valHash)
+            if (rRes >= 0) {
+                throw IllegalStateException("Int64BiMap value is already bound to another key")
+            }
+            rIdx = -(rRes + 1)
         }
-        ensureCapacityForInsert()
-        let fIdx = int64FindEmptySlot(fwdSlots, key)
-        let rIdx = int64FindEmptySlot(revSlots, value)
+        if (ensureCapacityForInsert() || fIdx < 0 || rIdx < 0) {
+            fIdx = findEmptyHashed(fwdSlots, keyHash)
+            rIdx = findEmptyHashed(revSlots, valHash)
+        }
         keys[count] = key
         values[count] = value
         fwdSlotOf[count] = fIdx
@@ -132,7 +143,7 @@ public class Int64BiMap <: Iterable<(Int64, Int64)> {
         fwdSlots[fIdx] = count + 1
         revSlots[rIdx] = count + 1
         count++
-        if (activeToken.isSome()) {
+        if (hasIter) {
             invalidateIterators()
         }
         None
@@ -172,7 +183,7 @@ public class Int64BiMap <: Iterable<(Int64, Int64)> {
             revSlots[revSlotOf[i]] = 0
         }
         count = 0
-        if (activeToken.isSome()) {
+        if (hasIter) {
             invalidateIterators()
         }
     }
@@ -198,19 +209,16 @@ public class Int64BiMap <: Iterable<(Int64, Int64)> {
             case None =>
                 let created = Int64BmModToken(this)
                 activeToken = Some(WeakRef(created, CleanupPolicy.EAGER))
+                hasIter = true
                 created
         }
         Int64BiMapIterator(token)
     }
 
-    internal func pairAt(index: Int64): (Int64, Int64) {
-        (keys[index], values[index])
-    }
-
-    private func replaceExisting(pos: Int64, value: Int64): Option<Int64> {
-        let rSlot = findRevSlot(value)
-        if (rSlot >= 0) {
-            if (revSlots[rSlot] - 1 != pos) {
+    private func replaceExisting(pos: Int64, value: Int64, valHash: Int64): Option<Int64> {
+        let rRes = findSlotOrEmpty(revSlots, values, value, valHash)
+        if (rRes >= 0) {
+            if (revSlots[rRes] - 1 != pos) {
                 throw IllegalStateException("Int64BiMap value is already bound to another key")
             }
             return Some(values[pos])
@@ -218,13 +226,39 @@ public class Int64BiMap <: Iterable<(Int64, Int64)> {
         let oldVal = values[pos]
         int64BackwardShiftDelete(revSlots, values, revSlotOf, revSlotOf[pos])
         values[pos] = value
-        let newRSlot = int64FindEmptySlot(revSlots, value)
+        // Backward-shift delete may shift probe chains, so re-find the empty slot with the cached hash.
+        let newRSlot = findEmptyHashed(revSlots, valHash)
         revSlotOf[pos] = newRSlot
         revSlots[newRSlot] = pos + 1
-        if (activeToken.isSome()) {
+        if (hasIter) {
             invalidateIterators()
         }
         Some(oldVal)
+    }
+
+    private func findSlotOrEmpty(slots: Array<Int64>, arr: Array<Int64>, target: Int64, hash: Int64): Int64 {
+        let mask = slots.size - 1
+        var idx = hash & mask
+        while (true) {
+            let entry = slots[idx]
+            if (entry == 0) {
+                return -(idx + 1)
+            }
+            if (arr[entry - 1] == target) {
+                return idx
+            }
+            idx = (idx + 1) & mask
+        }
+        -1
+    }
+
+    private func findEmptyHashed(slots: Array<Int64>, hash: Int64): Int64 {
+        let mask = slots.size - 1
+        var idx = hash & mask
+        while (slots[idx] != 0) {
+            idx = (idx + 1) & mask
+        }
+        idx
     }
 
     private func removeAtPos(pos: Int64): Unit {
@@ -242,7 +276,7 @@ public class Int64BiMap <: Iterable<(Int64, Int64)> {
             revSlots[lastRevSlot] = pos + 1
         }
         count = last
-        if (activeToken.isSome()) {
+        if (hasIter) {
             invalidateIterators()
         }
     }
@@ -285,9 +319,9 @@ public class Int64BiMap <: Iterable<(Int64, Int64)> {
         -1
     }
 
-    private func ensureCapacityForInsert(): Unit {
+    private func ensureCapacityForInsert(): Bool {
         if (count == keys.size) {
-            let newCap = nextOrderCapacity(keys.size, limit)
+            let newCap = int64ArrayGrowCap(keys.size, limit)
             let nextKeys = Array<Int64>(newCap, repeat: 0)
             let nextValues = Array<Int64>(newCap, repeat: 0)
             let nextFwdOf = Array<Int64>(newCap, repeat: 0)
@@ -305,19 +339,25 @@ public class Int64BiMap <: Iterable<(Int64, Int64)> {
         }
         if (fwdSlots.size == 0) {
             let initCap = int64InitialHashCap(limit)
-            fwdSlots = Array<Int64>(initCap, repeat: 0)
-            revSlots = Array<Int64>(initCap, repeat: 0)
-            threshold = int64GrowThreshold(initCap)
-        } else if (count >= threshold) {
-            let newSlotsCap = int64NextSlotsCap(fwdSlots.size)
-            let (nextFwd, nextFwdOf) = int64RehashSlots(keys, count, newSlotsCap)
-            let (nextRev, nextRevOf) = int64RehashSlots(values, count, newSlotsCap)
+            let nextFwd = Array<Int64>(initCap, repeat: 0)
+            let nextRev = Array<Int64>(initCap, repeat: 0)
             fwdSlots = nextFwd
-            fwdSlotOf = nextFwdOf
             revSlots = nextRev
-            revSlotOf = nextRevOf
-            threshold = int64GrowThreshold(newSlotsCap)
+            threshold = int64GrowThreshold(initCap)
+            return true
         }
+        if (count >= threshold) {
+            let newSlotsCap = int64NextSlotsCap(fwdSlots.size)
+            let nextFwd = Array<Int64>(newSlotsCap, repeat: 0)
+            let nextRev = Array<Int64>(newSlotsCap, repeat: 0)
+            int64FillDense(keys, count, nextFwd, fwdSlotOf)
+            int64FillDense(values, count, nextRev, revSlotOf)
+            fwdSlots = nextFwd
+            revSlots = nextRev
+            threshold = int64GrowThreshold(newSlotsCap)
+            return true
+        }
+        false
     }
 
     private func invalidateIterators(): Unit {
@@ -327,5 +367,6 @@ public class Int64BiMap <: Iterable<(Int64, Int64)> {
             }
             activeToken = None
         }
+        hasIter = false
     }
 }

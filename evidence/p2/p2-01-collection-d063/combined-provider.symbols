@@ -1,0 +1,4 @@
+OK liboros.so clean (zero testing/native/TLS symbols)
+liboros.so oros.collection.cjo Frozen=32
+liboros.so oros.algorithm.cjo Frozen=0
+liboros.so oros.testing.cjo absent=true

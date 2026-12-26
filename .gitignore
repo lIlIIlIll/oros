@@ -170,3 +170,7 @@ __pycache__/
 !/evidence/yjson-y08-preregistered-timing/results/attempt-0[1-4]/benchmark-env.json
 !/evidence/yjson-y08-preregistered-timing/results/attempt-0[1-4]/host-before.txt
 !/evidence/yjson-y08-preregistered-timing/results/attempt-0[1-4]/host-after.txt
+
+# D-063 collection evidence receipts bound by receipts.sha256.
+!/evidence/p2/p2-01-collection-d063/*.log
+!/evidence/p2/p2-01-collection-d063/*.txt

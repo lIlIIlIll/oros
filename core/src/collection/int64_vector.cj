@@ -33,13 +33,12 @@ private class Int64VectorIterator <: Iterator<Int64> {
             }
             case None => throw ConcurrentModificationException("Int64Vector was modified during iteration")
         }
-        owner.checkReadable("Cannot advance iterator during an active modification")
-        if (cursor >= owner.size) {
+        if (cursor >= owner.count) {
             done = true
             token = None
             return None
         }
-        let value = owner.readUnchecked(cursor)
+        let value = owner.items[cursor]
         cursor++
         Some(value)
     }
@@ -51,10 +50,11 @@ private class Int64VectorIterator <: Iterator<Int64> {
  */
 public class Int64Vector <: Iterable<Int64> {
     private let limit: Int64
-    private var items = Array<Int64>()
-    private var count: Int64 = 0
-    private var accessState: Int64 = 0
+    internal var items = Array<Int64>()
+    internal var count: Int64 = 0
+    internal var accessState: Int64 = 0
     private var activeToken: ?WeakRef<Int64VectorModToken> = None
+    private var hasIter: Bool = false
 
     /// Create an empty vector bounded to `maxSize` elements without preallocation.
     public init(maxSize: Int64) {
@@ -86,9 +86,6 @@ public class Int64Vector <: Iterable<Int64> {
 
     /// Return element at zero-based `index` in O(1).
     public operator func [](index: Int64): Int64 {
-        if (accessState < 0) {
-            throw IllegalStateException("Cannot read Int64Vector during an active modification")
-        }
         if (index < 0 || index >= count) {
             throw IndexOutOfBoundsException("Index ${index} out of bounds for size ${count}")
         }
@@ -104,7 +101,7 @@ public class Int64Vector <: Iterable<Int64> {
             throw IndexOutOfBoundsException("Index ${index} out of bounds for size ${count}")
         }
         items[index] = value
-        if (activeToken.isSome()) {
+        if (hasIter) {
             invalidateIterators()
         }
     }
@@ -137,7 +134,7 @@ public class Int64Vector <: Iterable<Int64> {
         }
         items[count] = value
         count++
-        if (activeToken.isSome()) {
+        if (hasIter) {
             invalidateIterators()
         }
     }
@@ -166,13 +163,13 @@ public class Int64Vector <: Iterable<Int64> {
         }
         let removed = items[at]
         let newCount = count - 1
-        var i = at
-        while (i < newCount) {
-            items[i] = items[i + 1]
-            i++
+        if (newCount > at) {
+            items.copyTo(items, at + 1, at, newCount - at)
         }
         count = newCount
-        invalidateIterators()
+        if (hasIter) {
+            invalidateIterators()
+        }
         removed
     }
 
@@ -182,22 +179,69 @@ public class Int64Vector <: Iterable<Int64> {
         if (count == 0) {
             return 0
         }
-        let (marksOpt, removedCount) = markMatches(predicate)
-        let marks = match (marksOpt) {
-            case Some(bits) => bits
-            case None => return 0
+        let wordCount = ((count - 1) >> 6) + 1
+        var marks = Array<UInt64>()
+        var removedCount: Int64 = 0
+        let buf = items
+        let total = count
+        accessState++
+        try {
+            var wi: Int64 = 0
+            while (wi < wordCount) {
+                let base = wi << 6
+                let end = if (base + 64 < total) { base + 64 } else { total }
+                var word: UInt64 = 0u64
+                var bit: UInt64 = 1u64
+                var i = base
+                while (i < end) {
+                    if (predicate(buf[i])) {
+                        word |= bit
+                        removedCount++
+                    }
+                    bit <<= 1
+                    i++
+                }
+                if (word != 0u64) {
+                    if (marks.size == 0) {
+                        marks = Array<UInt64>(wordCount, repeat: 0u64)
+                    }
+                    marks[wi] = word
+                }
+                wi++
+            }
+        } finally {
+            accessState--
+        }
+        if (removedCount == 0) {
+            return 0
         }
         var write: Int64 = 0
-        for (i in 0..count) {
-            if ((marks[i >> 6] & (1u64 << UInt64(i & 63))) == 0u64) {
-                if (write != i) {
-                    items[write] = items[i]
+        for (wi in 0..wordCount) {
+            var mask = marks[wi]
+            let base = wi << 6
+            let end = if (base + 64 < total) { base + 64 } else { total }
+            if (mask == 0u64) {
+                let len = end - base
+                if (write != base) {
+                    buf.copyTo(buf, base, write, len)
                 }
-                write++
+                write += len
+            } else {
+                for (i in base..end) {
+                    if ((mask & 1u64) == 0u64) {
+                        if (write != i) {
+                            buf[write] = buf[i]
+                        }
+                        write++
+                    }
+                    mask >>= 1
+                }
             }
         }
         count = write
-        invalidateIterators()
+        if (hasIter) {
+            invalidateIterators()
+        }
         removedCount
     }
 
@@ -208,14 +252,13 @@ public class Int64Vector <: Iterable<Int64> {
             return
         }
         count = 0
-        if (activeToken.isSome()) {
+        if (hasIter) {
             invalidateIterators()
         }
     }
 
     /// Return an independent O(n) array snapshot of stored elements.
     public func toArray(): Array<Int64> {
-        checkReadable("Cannot snapshot Int64Vector during an active modification")
         if (count == 0) {
             return Array<Int64>()
         }
@@ -226,7 +269,6 @@ public class Int64Vector <: Iterable<Int64> {
 
     /// Borrow a fast-fail iterator sharing a lazy modification token.
     public func iterator(): Iterator<Int64> {
-        checkReadable("Cannot iterate Int64Vector during an active modification")
         let existing: Option<Int64VectorModToken> = match (activeToken) {
             case Some(wr) => wr.value
             case None => None
@@ -236,19 +278,10 @@ public class Int64Vector <: Iterable<Int64> {
             case None =>
                 let created = Int64VectorModToken(this)
                 activeToken = Some(WeakRef(created, CleanupPolicy.EAGER))
+                hasIter = true
                 created
         }
         Int64VectorIterator(token)
-    }
-
-    internal func checkReadable(message: String): Unit {
-        if (accessState < 0) {
-            throw IllegalStateException(message)
-        }
-    }
-
-    internal func readUnchecked(index: Int64): Int64 {
-        items[index]
     }
 
     private func insertArray(at: Int64, src: Array<Int64>): Int64 {
@@ -271,15 +304,15 @@ public class Int64Vector <: Iterable<Int64> {
             }
             items = next
         } else {
-            var i = count - 1
-            while (i >= at) {
-                items[i + added] = items[i]
-                i--
+            if (count > at) {
+                items.copyTo(items, at, at + added, count - at)
             }
             src.copyTo(items, 0, at, added)
         }
         count = needed
-        invalidateIterators()
+        if (hasIter) {
+            invalidateIterators()
+        }
         added
     }
 
@@ -329,30 +362,6 @@ public class Int64Vector <: Iterable<Int64> {
         staged
     }
 
-    private func markMatches(predicate: (Int64) -> Bool): (Option<Array<UInt64>>, Int64) {
-        var marks: ?Array<UInt64> = None
-        var removedCount: Int64 = 0
-        accessState++
-        try {
-            for (i in 0..count) {
-                if (predicate(items[i])) {
-                    let bits = match (marks) {
-                        case Some(existing) => existing
-                        case None =>
-                            let created = Array<UInt64>(((count - 1) >> 6) + 1, repeat: 0u64)
-                            marks = Some(created)
-                            created
-                    }
-                    bits[i >> 6] |= (1u64 << UInt64(i & 63))
-                    removedCount++
-                }
-            }
-        } finally {
-            accessState--
-        }
-        (marks, removedCount)
-    }
-
     private func invalidateIterators(): Unit {
         if (let Some(wr) <- activeToken) {
             if (let Some(token) <- wr.value) {
@@ -360,5 +369,6 @@ public class Int64Vector <: Iterable<Int64> {
             }
             activeToken = None
         }
+        hasIter = false
     }
 }

@@ -1,0 +1,8 @@
+oros.iter.cjo Frozen=0
+oros.collection.cjo Frozen=32
+oros.algorithm.cjo Frozen=0
+oros.algorithm.cjo references oros.collection=0
+source @Frozen annotation lines BitSet=11
+source @Frozen annotation lines BoundedDeque=13
+source @Frozen annotation lines Int64*=0
+source @Frozen annotation lines algorithm=0

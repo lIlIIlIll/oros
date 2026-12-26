@@ -33,15 +33,20 @@ private class Int64MultiSetIterator <: Iterator<(Int64, Int64)> {
             }
             case None => throw ConcurrentModificationException("Int64MultiSet was modified during iteration")
         }
-        match (owner.nextOccupied(slot)) {
-            case Some((nextSlot, key, freq)) =>
-                slot = nextSlot + 1
-                Some((key, freq))
-            case None =>
-                done = true
-                token = None
-                None
+        let counts = owner.counts
+        let size = counts.size
+        var i = slot
+        while (i < size) {
+            let freq = counts[i]
+            if (freq != 0) {
+                slot = i + 1
+                return Some((owner.keys[i], freq))
+            }
+            i++
         }
+        done = true
+        token = None
+        None
     }
 }
 
@@ -51,12 +56,13 @@ private class Int64MultiSetIterator <: Iterator<(Int64, Int64)> {
  */
 public class Int64MultiSet <: Iterable<(Int64, Int64)> {
     private let limit: Int64
-    private var keys = Array<Int64>()
-    private var counts = Array<Int64>()
+    internal var keys = Array<Int64>()
+    internal var counts = Array<Int64>()
     private var threshold: Int64 = 0
     private var distinct: Int64 = 0
     private var total: Int64 = 0
     private var activeToken: ?WeakRef<Int64MsModToken> = None
+    private var hasIter: Bool = false
 
     /// Create an empty multiset bounded to `maxDistinct` unique `Int64` items without preallocation.
     public init(maxDistinct: Int64) {
@@ -109,13 +115,44 @@ public class Int64MultiSet <: Iterable<(Int64, Int64)> {
         if (delta > Int64.Max - total) {
             throw OverflowException("Int64MultiSet totalCount overflow")
         }
+        let hash = mixInt64(item)
+        if (counts.size > 0 && distinct < threshold) {
+            let mask = counts.size - 1
+            var idx = hash & mask
+            while (true) {
+                let freq = counts[idx]
+                if (freq == 0) {
+                    if (distinct == limit) {
+                        throw IllegalStateException("Int64MultiSet has reached maxDistinct (${limit})")
+                    }
+                    keys[idx] = item
+                    counts[idx] = delta
+                    distinct++
+                    total += delta
+                    if (hasIter) {
+                        invalidateIterators()
+                    }
+                    return delta
+                }
+                if (keys[idx] == item) {
+                    let updated = freq + delta
+                    counts[idx] = updated
+                    total += delta
+                    if (hasIter) {
+                        invalidateIterators()
+                    }
+                    return updated
+                }
+                idx = (idx + 1) & mask
+            }
+        }
         if (distinct > 0) {
-            let slot = findSlot(item)
+            let slot = findSlotHashed(item, hash)
             if (slot >= 0) {
                 let updated = counts[slot] + delta
                 counts[slot] = updated
                 total += delta
-                if (activeToken.isSome()) {
+                if (hasIter) {
                     invalidateIterators()
                 }
                 return updated
@@ -125,12 +162,16 @@ public class Int64MultiSet <: Iterable<(Int64, Int64)> {
             throw IllegalStateException("Int64MultiSet has reached maxDistinct (${limit})")
         }
         ensureCapacityForInsert()
-        let idx = findEmptySlot(item)
+        let mask = counts.size - 1
+        var idx = hash & mask
+        while (counts[idx] != 0) {
+            idx = (idx + 1) & mask
+        }
         keys[idx] = item
         counts[idx] = delta
         distinct++
         total += delta
-        if (activeToken.isSome()) {
+        if (hasIter) {
             invalidateIterators()
         }
         delta
@@ -153,14 +194,14 @@ public class Int64MultiSet <: Iterable<(Int64, Int64)> {
             deleteSlot(slot)
             distinct--
             total -= prev
-            if (activeToken.isSome()) {
+            if (hasIter) {
                 invalidateIterators()
             }
             return prev
         }
         counts[slot] = prev - delta
         total -= delta
-        if (activeToken.isSome()) {
+        if (hasIter) {
             invalidateIterators()
         }
         delta
@@ -176,7 +217,7 @@ public class Int64MultiSet <: Iterable<(Int64, Int64)> {
         deleteSlot(slot)
         distinct--
         total -= removed
-        if (activeToken.isSome()) {
+        if (hasIter) {
             invalidateIterators()
         }
         removed
@@ -192,7 +233,7 @@ public class Int64MultiSet <: Iterable<(Int64, Int64)> {
         }
         distinct = 0
         total = 0
-        if (activeToken.isSome()) {
+        if (hasIter) {
             invalidateIterators()
         }
     }
@@ -224,29 +265,23 @@ public class Int64MultiSet <: Iterable<(Int64, Int64)> {
             case None =>
                 let created = Int64MsModToken(this)
                 activeToken = Some(WeakRef(created, CleanupPolicy.EAGER))
+                hasIter = true
                 created
         }
         Int64MultiSetIterator(token)
     }
 
-    internal func nextOccupied(fromSlot: Int64): Option<(Int64, Int64, Int64)> {
-        var i = fromSlot
-        while (i < counts.size) {
-            let freq = counts[i]
-            if (freq != 0) {
-                return Some((i, keys[i], freq))
-            }
-            i++
-        }
-        None
-    }
 
     private func findSlot(item: Int64): Int64 {
         if (distinct == 0) {
             return -1
         }
+        findSlotHashed(item, mixInt64(item))
+    }
+
+    private func findSlotHashed(item: Int64, hash: Int64): Int64 {
         let mask = counts.size - 1
-        var idx = mixInt64(item) & mask
+        var idx = hash & mask
         while (true) {
             let freq = counts[idx]
             if (freq == 0) {
@@ -258,15 +293,6 @@ public class Int64MultiSet <: Iterable<(Int64, Int64)> {
             idx = (idx + 1) & mask
         }
         -1
-    }
-
-    private func findEmptySlot(item: Int64): Int64 {
-        let mask = counts.size - 1
-        var idx = mixInt64(item) & mask
-        while (counts[idx] != 0) {
-            idx = (idx + 1) & mask
-        }
-        idx
     }
 
     private func deleteSlot(startHole: Int64): Unit {
@@ -325,5 +351,6 @@ public class Int64MultiSet <: Iterable<(Int64, Int64)> {
             }
             activeToken = None
         }
+        hasIter = false
     }
 }

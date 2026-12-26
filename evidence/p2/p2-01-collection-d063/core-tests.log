@@ -1,0 +1,390 @@
+[?25l[0J7[;r8
+[1F7[9999E8[0J7[;r8
+
+
+
+[4F7[9999E[3F📦 group oros.collection               1% [--------------------]      (00:00:00)
+🧪 test TestCase_biMapReentryAndWeakRefRelease.biMapReentryAn...      (00:00:00)
+
+passed: 1, failed: 0                  1% [--------------------]  1/58 (00:00:00) 8[0J7[;r8
+
+
+
+[4F7[9999E[3F📦 group oros.collection               9% [|-------------------]      (00:00:00)
+🧪 test TestCase_bitSetDifferentialMatchesBoolArrayModel.bitS...      (00:00:00)
+
+passed: 5, failed: 0                  8% [|-------------------]  5/58 (00:00:00) 8[0J7[;r8
+
+
+
+[4F7[9999E[3F📦 group oros.collection              15% [|||-----------------]      (00:00:01)
+🧪 test TestCase_boundedDequeWeakRefReleases.boundedDequeWeak...      (00:00:00)
+
+passed: 8, failed: 0                 13% [||------------------]  8/58 (00:00:01) 8[0J7[;r8
+
+
+
+[4F7[9999E[3F📦 group oros.collection              15% [|||-----------------]      (00:00:01)
+🧪 test TestCase_boundedDequeWeakRefReleases.boundedDequeWeak...      (00:00:00)
+
+passed: 8, failed: 0                 13% [||------------------]  8/58 (00:00:01) 8[0J7[;r8
+
+
+
+[4F7[9999E[3F📦 group oros.collection              33% [||||||--------------]      (00:00:01)
+🧪 test TestCase_int64ContainersWeakRefReleaseOwner.int64Cont...      (00:00:00)
+
+passed: 18, failed: 0                31% [||||||--------------] 18/58 (00:00:01) 8[0J7[;r8
+
+
+
+[4F7[9999E[3F📦 group oros.collection              33% [||||||--------------]      (00:00:02)
+🧪 test TestCase_int64ContainersWeakRefReleaseOwner.int64Cont...      (00:00:00)
+
+passed: 18, failed: 0                31% [||||||--------------] 18/58 (00:00:02) 8[0J7[;r8
+
+
+
+[4F7[9999E[3F📦 group oros.collection              33% [||||||--------------]      (00:00:02)
+🧪 test TestCase_int64ContainersWeakRefReleaseOwner.int64Cont...      (00:00:00)
+
+passed: 18, failed: 0                31% [||||||--------------] 18/58 (00:00:02) 8[0J7[;r8
+
+
+
+[4F7[9999E[3F📦 group oros.collection              33% [||||||--------------]      (00:00:02)
+🧪 test TestCase_int64ContainersWeakRefReleaseOwner.int64Cont...      (00:00:01)
+
+passed: 18, failed: 0                31% [||||||--------------] 18/58 (00:00:02) 8[0J7[;r8
+
+
+
+[4F7[9999E[3F📦 group oros.collection              33% [||||||--------------]      (00:00:03)
+🧪 test TestCase_int64ContainersWeakRefReleaseOwner.int64Cont...      (00:00:01)
+
+passed: 18, failed: 0                31% [||||||--------------] 18/58 (00:00:03) 8[0J7[;r8
+
+
+
+[4F7[9999E[3F📦 group oros.collection              33% [||||||--------------]      (00:00:03)
+🧪 test TestCase_int64ContainersWeakRefReleaseOwner.int64Cont...      (00:00:01)
+
+passed: 18, failed: 0                31% [||||||--------------] 18/58 (00:00:03) 8[0J7[;r8
+
+
+
+[4F7[9999E[3F📦 group oros.collection              33% [||||||--------------]      (00:00:03)
+🧪 test TestCase_int64ContainersWeakRefReleaseOwner.int64Cont...      (00:00:02)
+
+passed: 18, failed: 0                31% [||||||--------------] 18/58 (00:00:03) 8[0J7[;r8
+
+
+
+[4F7[9999E[3F📦 group oros.collection              33% [||||||--------------]      (00:00:04)
+🧪 test TestCase_int64ContainersWeakRefReleaseOwner.int64Cont...      (00:00:02)
+
+passed: 18, failed: 0                31% [||||||--------------] 18/58 (00:00:04) 8[0J7[;r8
+
+
+
+[4F7[9999E[3F📦 group oros.collection              33% [||||||--------------]      (00:00:04)
+🧪 test TestCase_int64ContainersWeakRefReleaseOwner.int64Cont...      (00:00:03)
+
+passed: 18, failed: 0                31% [||||||--------------] 18/58 (00:00:04) 8[0J7[;r8
+
+
+
+[4F7[9999E[3F📦 group oros.collection              33% [||||||--------------]      (00:00:04)
+🧪 test TestCase_int64ContainersWeakRefReleaseOwner.int64Cont...      (00:00:03)
+
+passed: 18, failed: 0                31% [||||||--------------] 18/58 (00:00:04) 8[0J7[;r8
+
+
+
+[4F7[9999E[3F📦 group oros.collection              33% [||||||--------------]      (00:00:05)
+🧪 test TestCase_int64ContainersWeakRefReleaseOwner.int64Cont...      (00:00:03)
+
+passed: 18, failed: 0                31% [||||||--------------] 18/58 (00:00:05) 8[0J7[;r8
+
+
+
+[4F7[9999E[3F📦 group oros.collection              33% [||||||--------------]      (00:00:05)
+🧪 test TestCase_int64ContainersWeakRefReleaseOwner.int64Cont...      (00:00:04)
+
+passed: 18, failed: 0                31% [||||||--------------] 18/58 (00:00:05) 8[0J7[;r8
+
+
+
+[4F7[9999E[3F📦 group oros.collection              33% [||||||--------------]      (00:00:05)
+🧪 test TestCase_int64ContainersWeakRefReleaseOwner.int64Cont...      (00:00:04)
+
+passed: 18, failed: 0                31% [||||||--------------] 18/58 (00:00:05) 8[0J7[;r8
+
+
+
+[4F7[9999E[3F📦 group oros.collection              33% [||||||--------------]      (00:00:06)
+🧪 test TestCase_int64ContainersWeakRefReleaseOwner.int64Cont...      (00:00:04)
+
+passed: 18, failed: 0                31% [||||||--------------] 18/58 (00:00:06) 8[0J7[;r8
+
+
+
+[4F7[9999E[3F📦 group oros.collection              33% [||||||--------------]      (00:00:06)
+🧪 test TestCase_int64ContainersWeakRefReleaseOwner.int64Cont...      (00:00:05)
+
+passed: 18, failed: 0                31% [||||||--------------] 18/58 (00:00:06) 8[0J7[;r8
+
+
+
+[4F7[9999E[3F📦 group oros.collection              33% [||||||--------------]      (00:00:06)
+🧪 test TestCase_int64ContainersWeakRefReleaseOwner.int64Cont...      (00:00:05)
+
+passed: 18, failed: 0                31% [||||||--------------] 18/58 (00:00:07) 8[0J7[;r8
+
+
+
+[4F7[9999E[3F📦 group oros.collection              33% [||||||--------------]      (00:00:07)
+🧪 test TestCase_int64ContainersWeakRefReleaseOwner.int64Cont...      (00:00:05)
+
+passed: 18, failed: 0                31% [||||||--------------] 18/58 (00:00:07) 8[0J7[;r8
+
+
+
+[4F7[9999E[3F📦 group oros.collection              33% [||||||--------------]      (00:00:07)
+🧪 test TestCase_int64ContainersWeakRefReleaseOwner.int64Cont...      (00:00:06)
+
+passed: 18, failed: 0                31% [||||||--------------] 18/58 (00:00:07) 8[0J7[;r8
+
+
+
+[4F7[9999E[3F📦 group oros.collection              33% [||||||--------------]      (00:00:08)
+🧪 test TestCase_int64ContainersWeakRefReleaseOwner.int64Cont...      (00:00:06)
+
+passed: 18, failed: 0                31% [||||||--------------] 18/58 (00:00:08) 8[0J7[;r8
+
+
+
+[4F7[9999E[3F📦 group oros.collection              33% [||||||--------------]      (00:00:08)
+🧪 test TestCase_int64ContainersWeakRefReleaseOwner.int64Cont...      (00:00:06)
+
+passed: 18, failed: 0                31% [||||||--------------] 18/58 (00:00:08) 8[0J7[;r8
+
+
+
+[4F7[9999E[3F📦 group oros.collection              33% [||||||--------------]      (00:00:08)
+🧪 test TestCase_int64ContainersWeakRefReleaseOwner.int64Cont...      (00:00:07)
+
+passed: 18, failed: 0                31% [||||||--------------] 18/58 (00:00:08) 8[0J7[;r8
+
+
+
+[4F7[9999E[3F📦 group oros.collection              33% [||||||--------------]      (00:00:09)
+🧪 test TestCase_int64ContainersWeakRefReleaseOwner.int64Cont...      (00:00:07)
+
+passed: 18, failed: 0                31% [||||||--------------] 18/58 (00:00:09) 8[0J7[;r8
+
+
+
+[4F7[9999E[3F📦 group oros.collection              54% [||||||||||----------]      (00:00:09)
+🧪 test TestCase_weakRefReleasesClearedAndGrownEntriesAndIter...      (00:00:00)
+
+passed: 29, failed: 0                50% [||||||||||----------] 29/58 (00:00:09) 8[0J7[;r8
+
+
+
+[4F7[9999E[3F📦 group oros.collection              64% [||||||||||||--------]      (00:00:09)
+🧪 test TestCase_linkedHashSetWeakRefReleases.linkedHashSetWe...      (00:00:00)
+
+passed: 34, failed: 0                58% [|||||||||||---------] 34/58 (00:00:09) 8[0J7[;r8
+
+
+
+[4F7[9999E[3F📦 group oros.collection              64% [||||||||||||--------]      (00:00:10)
+🧪 test TestCase_linkedHashSetWeakRefReleases.linkedHashSetWe...      (00:00:00)
+
+passed: 34, failed: 0                58% [|||||||||||---------] 34/58 (00:00:10) 8[0J7[;r8
+
+
+
+[4F7[9999E[3F📦 group oros.collection              71% [||||||||||||||------]      (00:00:10)
+🧪 test TestCase_multiMapWeakRefReleasesIncludingMultiValueRe...      (00:00:00)
+
+passed: 38, failed: 0                65% [|||||||||||||-------] 38/58 (00:00:10) 8[0J7[;r8
+
+
+
+[4F7[9999E[3F📦 group oros.collection              71% [||||||||||||||------]      (00:00:10)
+🧪 test TestCase_multiMapWeakRefReleasesIncludingMultiValueRe...      (00:00:00)
+
+passed: 38, failed: 0                65% [|||||||||||||-------] 38/58 (00:00:10) 8[0J7[;r8
+
+
+
+[4F7[9999E[3F📦 group oros.collection              77% [|||||||||||||||-----]      (00:00:11)
+🧪 test TestCase_multiSetReentryAndWeakRefRelease.multiSetRee...      (00:00:00)
+
+passed: 41, failed: 0                70% [||||||||||||||------] 41/58 (00:00:11) 8[0J7[;r8
+
+
+
+[4F7[9999E[3F📦 group oros.collection              77% [|||||||||||||||-----]      (00:00:11)
+🧪 test TestCase_multiSetReentryAndWeakRefRelease.multiSetRee...      (00:00:00)
+
+passed: 41, failed: 0                70% [||||||||||||||------] 41/58 (00:00:11) 8[0J7[;r8
+
+
+
+[4F7[9999E[3F📦 group oros.collection              84% [||||||||||||||||----]      (00:00:11)
+🧪 test TestCase_priorityQueueWeakRefReleases.priorityQueueWe...      (00:00:00)
+
+passed: 45, failed: 0                77% [|||||||||||||||-----] 45/58 (00:00:11) 8[0J7[;r8
+
+
+
+[4F7[9999E[3F📦 group oros.collection              96% [|||||||||||||||||||-]      (00:00:12)
+🧪 test TestCase_vectorWeakRefReleases.vectorWeakRefReleases          (00:00:00)
+
+passed: 51, failed: 0                87% [|||||||||||||||||---] 51/58 (00:00:12) 8[0J7[;r8
+
+
+
+[4F7[9999E[3F📦 group oros.collection              96% [|||||||||||||||||||-]      (00:00:12)
+🧪 test TestCase_vectorWeakRefReleases.vectorWeakRefReleases          (00:00:00)
+
+passed: 51, failed: 0                87% [|||||||||||||||||---] 51/58 (00:00:12) 8--------------------------------------------------------------------------------------------------
+TP: oros.collection, time elapsed: 12832530839 ns, RESULT:
+    TCS: TestCase_biMapBijectionConflictOptionAndRollback, time elapsed: 1439810 ns, RESULT:
+    [ PASSED ] CASE: biMapBijectionConflictOptionAndRollback (764489 ns)
+    TCS: TestCase_biMapReentryAndWeakRefRelease, time elapsed: 605107425 ns, RESULT:
+    [ PASSED ] CASE: biMapReentryAndWeakRefRelease (604754557 ns)
+    TCS: TestCase_biMapDifferentialMatchesDualHashMapModel, time elapsed: 23595658 ns, RESULT:
+    [ PASSED ] CASE: biMapDifferentialMatchesDualHashMapModel (23197545 ns)
+    TCS: TestCase_bitSetBoundsWordEdgesAndMaxInt64, time elapsed: 423694 ns, RESULT:
+    [ PASSED ] CASE: bitSetBoundsWordEdgesAndMaxInt64 (204497 ns)
+    TCS: TestCase_bitSetSetOpsAliasTrimmingAndChangeDetection, time elapsed: 247021 ns, RESULT:
+    [ PASSED ] CASE: bitSetSetOpsAliasTrimmingAndChangeDetection (81377 ns)
+    TCS: TestCase_bitSetDifferentialMatchesBoolArrayModel, time elapsed: 54870490 ns, RESULT:
+    [ PASSED ] CASE: bitSetDifferentialMatchesBoolArrayModel (54621710 ns)
+    TCS: TestCase_bitSetIteratorReleasesOwner, time elapsed: 189829340 ns, RESULT:
+    [ PASSED ] CASE: bitSetIteratorReleasesOwner (189494106 ns)
+    TCS: TestCase_boundedDequeCapacityWrapClearAndIterator, time elapsed: 681575 ns, RESULT:
+    [ PASSED ] CASE: boundedDequeCapacityWrapClearAndIterator (349074 ns)
+    TCS: TestCase_boundedDequeWeakRefReleases, time elapsed: 556417596 ns, RESULT:
+    [ PASSED ] CASE: boundedDequeWeakRefReleases (556001579 ns)
+    TCS: TestCase_boundedDequeDifferentialMatchesListModel, time elapsed: 13354110 ns, RESULT:
+    [ PASSED ] CASE: boundedDequeDifferentialMatchesListModel (13000777 ns)
+    TCS: TestCase_int64VectorContractsAndAtomicOps, time elapsed: 351321 ns, RESULT:
+    [ PASSED ] CASE: int64VectorContractsAndAtomicOps (111338 ns)
+    TCS: TestCase_int64LinkedHashMapAndSetContractsAndDiff, time elapsed: 21412558 ns, RESULT:
+    [ PASSED ] CASE: int64LinkedHashMapAndSetContractsAndDiff (21136907 ns)
+    TCS: TestCase_int64PriorityQueueContracts, time elapsed: 325410 ns, RESULT:
+    [ PASSED ] CASE: int64PriorityQueueContracts (88034 ns)
+    TCS: TestCase_int64MultiMapMultiSetBiMapContracts, time elapsed: 352121 ns, RESULT:
+    [ PASSED ] CASE: int64MultiMapMultiSetBiMapContracts (149900 ns)
+    TCS: TestCase_int64MultiSetAndBiMapDifferential, time elapsed: 14699780 ns, RESULT:
+    [ PASSED ] CASE: int64MultiSetAndBiMapDifferential (14352516 ns)
+    TCS: TestCase_int64AllTypesLimitsAndZeroMax, time elapsed: 576277 ns, RESULT:
+    [ PASSED ] CASE: int64AllTypesLimitsAndZeroMax (297370 ns)
+    TCS: TestCase_int64VectorReentryOverlapAndPositionalBounds, time elapsed: 439200 ns, RESULT:
+    [ PASSED ] CASE: int64VectorReentryOverlapAndPositionalBounds (179895 ns)
+    TCS: TestCase_int64MultiMapWrappedRingGrowthAndDifferentials, time elapsed: 24012651 ns, RESULT:
+    [ PASSED ] CASE: int64MultiMapWrappedRingGrowthAndDifferentials (23624080 ns)
+    TCS: TestCase_int64ContainersWeakRefReleaseOwner, time elapsed: 7664581636 ns, RESULT:
+    [ PASSED ] CASE: int64ContainersWeakRefReleaseOwner (7664139759 ns)
+    TCS: TestCase_capacityBoundsAndGrowthArithmetic, time elapsed: 469255 ns, RESULT:
+    [ PASSED ] CASE: capacityBoundsAndGrowthArithmetic (138874 ns)
+    TCS: TestCase_insertionOrderIdentityAndPositionalBounds, time elapsed: 597542 ns, RESULT:
+    [ PASSED ] CASE: insertionOrderIdentityAndPositionalBounds (360894 ns)
+    TCS: TestCase_optionValuesRemainDistinctFromAbsentKeys, time elapsed: 203520 ns, RESULT:
+    [ PASSED ] CASE: optionValuesRemainDistinctFromAbsentKeys (62806 ns)
+    TCS: TestCase_hashCollisionsReadsAndEmptyNoCallback, time elapsed: 220015 ns, RESULT:
+    [ PASSED ] CASE: hashCollisionsReadsAndEmptyNoCallback (87143 ns)
+    TCS: TestCase_removeDoesNotRehashOrCompareSuffixKeys, time elapsed: 188285 ns, RESULT:
+    [ PASSED ] CASE: removeDoesNotRehashOrCompareSuffixKeys (51776 ns)
+    TCS: TestCase_clearRetainsOrderCapacityAndEmptyClearPreservesTokens, time elapsed: 204513 ns, RESULT:
+    [ PASSED ] CASE: clearRetainsOrderCapacityAndEmptyClearPreservesTokens (62423 ns)
+    TCS: TestCase_sharedModTokenAllBoundaryCases, time elapsed: 240500 ns, RESULT:
+    [ PASSED ] CASE: sharedModTokenAllBoundaryCases (102032 ns)
+    TCS: TestCase_snapshotsAreIndependentAndMatchLinearModel, time elapsed: 33144246 ns, RESULT:
+    [ PASSED ] CASE: snapshotsAreIndependentAndMatchLinearModel (32923806 ns)
+    TCS: TestCase_reentryPriorityLookupNestingAndErrorRecovery, time elapsed: 546881 ns, RESULT:
+    [ PASSED ] CASE: reentryPriorityLookupNestingAndErrorRecovery (359047 ns)
+    TCS: TestCase_weakRefReleasesRemovedAndReplacedEntries, time elapsed: 204380494 ns, RESULT:
+    [ PASSED ] CASE: weakRefReleasesRemovedAndReplacedEntries (204067223 ns)
+    TCS: TestCase_weakRefReleasesClearedAndGrownEntriesAndIterators, time elapsed: 204275197 ns, RESULT:
+    [ PASSED ] CASE: weakRefReleasesClearedAndGrownEntriesAndIterators (203838846 ns)
+    TCS: TestCase_weakRefReleasesAbandonedMapBehindLiveIterators, time elapsed: 119975347 ns, RESULT:
+    [ PASSED ] CASE: weakRefReleasesAbandonedMapBehindLiveIterators (119519067 ns)
+    TCS: TestCase_flakyKeyDuplicateAddIfAbsentPreservesIndexAndOrder, time elapsed: 889304 ns, RESULT:
+    [ PASSED ] CASE: flakyKeyDuplicateAddIfAbsentPreservesIndexAndOrder (261056 ns)
+    TCS: TestCase_linkedHashSetCapacityOrderAndIdentity, time elapsed: 958732 ns, RESULT:
+    [ PASSED ] CASE: linkedHashSetCapacityOrderAndIdentity (472170 ns)
+    TCS: TestCase_linkedHashSetReentryClearAndFlakyGuard, time elapsed: 848279 ns, RESULT:
+    [ PASSED ] CASE: linkedHashSetReentryClearAndFlakyGuard (476314 ns)
+    TCS: TestCase_linkedHashSetWeakRefReleases, time elapsed: 470283637 ns, RESULT:
+    [ PASSED ] CASE: linkedHashSetWeakRefReleases (469767322 ns)
+    TCS: TestCase_linkedHashSetDifferentialMatchesReferenceModel, time elapsed: 32968066 ns, RESULT:
+    [ PASSED ] CASE: linkedHashSetDifferentialMatchesReferenceModel (32467443 ns)
+    TCS: TestCase_multiMapOrderDuplicatesOptionAndPrune, time elapsed: 679820 ns, RESULT:
+    [ PASSED ] CASE: multiMapOrderDuplicatesOptionAndPrune (453922 ns)
+    TCS: TestCase_multiMapReentryClearAndIterator, time elapsed: 421050 ns, RESULT:
+    [ PASSED ] CASE: multiMapReentryClearAndIterator (230852 ns)
+    TCS: TestCase_multiMapWeakRefReleasesIncludingMultiValueRemoveFirst, time elapsed: 780372951 ns, RESULT:
+    [ PASSED ] CASE: multiMapWeakRefReleasesIncludingMultiValueRemoveFirst (780024803 ns)
+    TCS: TestCase_multiMapDifferentialMatchesNaiveModel, time elapsed: 23832309 ns, RESULT:
+    [ PASSED ] CASE: multiMapDifferentialMatchesNaiveModel (23436226 ns)
+    TCS: TestCase_multiSetBoundsOverflowDeltaAndPrune, time elapsed: 700085 ns, RESULT:
+    [ PASSED ] CASE: multiSetBoundsOverflowDeltaAndPrune (443730 ns)
+    TCS: TestCase_multiSetReentryAndWeakRefRelease, time elapsed: 568021584 ns, RESULT:
+    [ PASSED ] CASE: multiSetReentryAndWeakRefRelease (567719677 ns)
+    TCS: TestCase_multiSetDifferentialMatchesHashMapModel, time elapsed: 7541061 ns, RESULT:
+    [ PASSED ] CASE: multiSetDifferentialMatchesHashMapModel (7240151 ns)
+    TCS: TestCase_priorityQueueCapacityOrderAndOption, time elapsed: 300778 ns, RESULT:
+    [ PASSED ] CASE: priorityQueueCapacityOrderAndOption (128232 ns)
+    TCS: TestCase_priorityQueueAtomicThrowReentryAndClear, time elapsed: 515818 ns, RESULT:
+    [ PASSED ] CASE: priorityQueueAtomicThrowReentryAndClear (349054 ns)
+    TCS: TestCase_priorityQueueWeakRefReleases, time elapsed: 529929523 ns, RESULT:
+    [ PASSED ] CASE: priorityQueueWeakRefReleases (529616728 ns)
+    TCS: TestCase_priorityQueueDifferentialMatchesSortedModel, time elapsed: 13164067 ns, RESULT:
+    [ PASSED ] CASE: priorityQueueDifferentialMatchesSortedModel (12843770 ns)
+    TCS: TestCase_vectorCapacityReserveAndIndex, time elapsed: 416763 ns, RESULT:
+    [ PASSED ] CASE: vectorCapacityReserveAndIndex (198703 ns)
+    TCS: TestCase_vectorInsertAllSelfAndBoundaries, time elapsed: 353255 ns, RESULT:
+    [ PASSED ] CASE: vectorInsertAllSelfAndBoundaries (146940 ns)
+    TCS: TestCase_vectorRemoveIfAtomicAndMultiWord, time elapsed: 596277 ns, RESULT:
+    [ PASSED ] CASE: vectorRemoveIfAtomicAndMultiWord (369145 ns)
+    TCS: TestCase_vectorClearIteratorAndSnapshot, time elapsed: 282525 ns, RESULT:
+    [ PASSED ] CASE: vectorClearIteratorAndSnapshot (52071 ns)
+    TCS: TestCase_vectorWeakRefReleases, time elapsed: 628883981 ns, RESULT:
+    [ PASSED ] CASE: vectorWeakRefReleases (628511238 ns)
+    TCS: TestCase_vectorDifferentialMatchesReferenceModel, time elapsed: 26384456 ns, RESULT:
+    [ PASSED ] CASE: vectorDifferentialMatchesReferenceModel (25921679 ns)
+Summary: TOTAL: 53
+    PASSED: 53, SKIPPED: 0, ERROR: 0
+    FAILED: 0
+--------------------------------------------------------------------------------------------------
+TP: oros.algorithm, time elapsed: 10067102 ns, RESULT:
+    TCS: TestCase_algorithmDistinctArrayAndCursor, time elapsed: 1829161 ns, RESULT:
+    [ PASSED ] CASE: algorithmDistinctArrayAndCursor (762866 ns)
+    TCS: TestCase_algorithmGroupByAndCountBy, time elapsed: 1099366 ns, RESULT:
+    [ PASSED ] CASE: algorithmGroupByAndCountBy (806460 ns)
+    TCS: TestCase_algorithmSetOperationsOrderAndEmpty, time elapsed: 461528 ns, RESULT:
+    [ PASSED ] CASE: algorithmSetOperationsOrderAndEmpty (263208 ns)
+    TCS: TestCase_algorithmConcreteDispatchAndFallback, time elapsed: 384832 ns, RESULT:
+    [ PASSED ] CASE: algorithmConcreteDispatchAndFallback (203388 ns)
+    TCS: TestCase_algorithmFlatTableEdgesAndResize, time elapsed: 5874926 ns, RESULT:
+    [ PASSED ] CASE: algorithmFlatTableEdgesAndResize (5589935 ns)
+Summary: TOTAL: 5
+    PASSED: 5, SKIPPED: 0, ERROR: 0
+    FAILED: 0
+--------------------------------------------------------------------------------------------------
+Project tests finished, time elapsed: 12859708226 ns, RESULT:
+TP: oros.*, time elapsed: 12859607117 ns, RESULT:
+    PASSED:
+    TP: oros.collection, time elapsed: 12832530839 ns
+    TP: oros.algorithm, time elapsed: 10067102 ns
+Summary: TOTAL: 58
+    PASSED: 58, SKIPPED: 0, ERROR: 0
+    FAILED: 0
+--------------------------------------------------------------------------------------------------
+[0J7[;r8[?25hcjpm test success

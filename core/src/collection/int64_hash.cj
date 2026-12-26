@@ -1,12 +1,11 @@
 package oros.collection
 
-import std.overflow.WrappingOp
-
 // Shared pure helpers for concrete Int64 flat open-addressing tables and bounded arrays (D-063).
 // Kept non-generic with no class wrappers so cjc -O2 avoids per-element field barriers.
 
+@OverflowWrapping
 internal func mixInt64(value: Int64): Int64 {
-    let h = value.wrappingMul(0x517cc1b727220a95)
+    let h = value * 0x517cc1b727220a95
     (h ^ (h >> 32)) & 0x7fff_ffff_ffff_ffff
 }
 
@@ -30,15 +29,50 @@ internal func int64NextSlotsCap(current: Int64): Int64 {
     current << 1
 }
 
-internal func int64InitialHashCap(maxSize: Int64): Int64 {
-    let target = if (maxSize <= 0) {
-        16
-    } else if (maxSize < 16) {
-        maxSize * 2
-    } else {
-        16
+internal func int64ArrayGrowCap(current: Int64, limit: Int64): Int64 {
+    if (current == 0) {
+        return if (limit < 16) { limit } else { 16 }
     }
-    int64Pow2Cap(target)
+    if (current > limit - current) {
+        return limit
+    }
+    current << 1
+}
+
+internal func int64InitialHashCap(maxSize: Int64): Int64 {
+    if (maxSize >= 9) { 32 } else { 16 }
+}
+
+internal func int64FindInOrder(order: Array<Int64>, count: Int64, target: Int64): Int64 {
+    var i: Int64 = 0
+    while (i < count) {
+        if (order[i] == target) {
+            return i
+        }
+        i++
+    }
+    -1
+}
+
+internal func int64RehashOrdered(
+    keys: Array<Int64>,
+    order: Array<Int64>,
+    count: Int64,
+    slotOfPos: Array<Int64>,
+    newCap: Int64
+): Array<Int64> {
+    let newSlots = Array<Int64>(newCap, repeat: 0)
+    let mask = newCap - 1
+    for (p in 0..count) {
+        let id = order[p]
+        var idx = mixInt64(keys[id]) & mask
+        while (newSlots[idx] != 0) {
+            idx = (idx + 1) & mask
+        }
+        newSlots[idx] = id + 1
+        slotOfPos[id] = idx
+    }
+    newSlots
 }
 
 internal func int64BackwardShiftDelete(
@@ -73,13 +107,14 @@ internal func int64FindEmptySlot(slots: Array<Int64>, key: Int64): Int64 {
     idx
 }
 
-internal func int64RehashSlots(keys: Array<Int64>, count: Int64, newCap: Int64): (Array<Int64>, Array<Int64>) {
-    let newSlots = Array<Int64>(newCap, repeat: 0)
-    let newSlotOfPos = Array<Int64>(keys.size, repeat: 0)
+internal func int64FillDense(keys: Array<Int64>, count: Int64, newSlots: Array<Int64>, slotOfPos: Array<Int64>): Unit {
+    let mask = newSlots.size - 1
     for (i in 0..count) {
-        let idx = int64FindEmptySlot(newSlots, keys[i])
+        var idx = mixInt64(keys[i]) & mask
+        while (newSlots[idx] != 0) {
+            idx = (idx + 1) & mask
+        }
         newSlots[idx] = i + 1
-        newSlotOfPos[i] = idx
+        slotOfPos[i] = idx
     }
-    (newSlots, newSlotOfPos)
 }

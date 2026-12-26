@@ -117,9 +117,13 @@ check_collection_negatives() {
     fi
     grep -Fq "expected 'Interface-Map<Struct-String, Int64>', found 'Class-LinkedHashMap<Struct-String, Int64>'" "$surface_log"
     grep -Fq "invalid binary operator '==' on type 'Class-LinkedHashMap<Struct-String, Int64>'" "$surface_log"
-    for member in hashCode accessStateForTest stepIterator orderCapacityForTest; do
+    for member in hashCode accessStateForTest orderCapacityForTest; do
         grep -Fq "'$member' is not a member of class 'LinkedHashMap<Struct-String, Int64>'" "$surface_log"
     done
+    if ! grep -Fq "'stepIterator' is not a member of class 'LinkedHashMap<Struct-String, Int64>'" "$surface_log"; then
+        grep -A1 -F "no matching function declaration for function call 'stepIterator'" "$surface_log" |
+            grep -Fq "consumer/negative/collection_surface.cj:20:"
+    fi
     if ! expect_compile_rejection cjc --error-count-limit all --output-type=staticlib \
         --import-path="$import_dir" consumer/negative/collection_unselected.cj \
         -o "$work/${prefix}collection-unselected-negative.a" > "$unselected_log" 2>&1; then
@@ -128,6 +132,30 @@ check_collection_negatives() {
     fi
     for symbol in nextOrderCapacity; do
         grep -Fq "'$symbol' is not accessible in package 'oros.collection'" "$unselected_log"
+    done
+    local d063_log="$work/${prefix}collection-d063-negative.log"
+    if ! expect_compile_rejection cjc --error-count-limit all --output-type=staticlib \
+        --import-path="$import_dir" consumer/negative/collection_d063.cj \
+        -o "$work/${prefix}collection-d063-negative.a" > "$d063_log" 2>&1; then
+        printf 'Expected a normal compiler rejection: %s\n' "$d063_log" >&2
+        exit 1
+    fi
+    for sym in bitTestWord bitSetFast bitClearFast bitNextSet mixInt64 int64FillDense; do
+        grep -Fq "undeclared identifier '$sym'" "$d063_log"
+    done
+    for sym in growAndSet growPushFront growPushBack invalidateIterators; do
+        grep -Fq "no matching function declaration for function call '$sym'" "$d063_log"
+    done
+    for member in limit words setCount hasIter ring head count accessState; do
+        grep -Fq "can not access field '$member'" "$d063_log"
+    done
+    grep -Fq "expected 'Interface-List<Int64>', found 'Class-Int64Vector'" "$d063_log"
+    grep -Fq "expected 'Interface-Map<Int64, Int64>', found 'Class-Int64LinkedHashMap'" "$d063_log"
+    grep -Fq "expected 'Interface-Set<Int64>', found 'Class-Int64LinkedHashSet'" "$d063_log"
+    for cls in Int64Vector Int64LinkedHashMap Int64LinkedHashSet Int64PriorityQueue \
+        Int64MultiMap Int64MultiSet Int64BiMap; do
+        grep -Fq "invalid binary operator '==' on type 'Class-${cls}' and 'Class-${cls}'" "$d063_log"
+        grep -Fq "'hashCode' is not a member of class '${cls}'" "$d063_log"
     done
 }
 
@@ -198,6 +226,7 @@ for example in "${examples[@]}"; do
         exit 1
     fi
     if [[ $example == collection ]]; then
+        grep -Fxq '[collection] d063=ok' "$work/$label.log"
         for step in order index clear; do
             for mode in control capped; do
                 heap=128MB; result=ok
@@ -299,6 +328,8 @@ combined_library="$combined_delivery/oros/liboros.so"
 cp "$work/combined-target/release/oros/liboros.so" "$work/combined-target/release/oros/"*.cjo \
     "$combined_delivery/oros/"
 [[ ! -e "$combined_delivery/oros/oros.testing.cjo" ]]
+[[ $(strings "$combined_delivery/oros/oros.algorithm.cjo" | grep -c Frozen || true) -eq 0 ]]
+[[ $(strings "$combined_delivery/oros/oros.algorithm.cjo" | grep -c 'oros\.collection' || true) -eq 0 ]]
 inspect_binary "$combined_library" "$work/combined-provider"
 if grep -Eiq 'oros[.$_]testing|[[:space:]]ol_(stream|engine|proc|net|resolver|tls)_|wirestack_tls|[[:space:]](SSL_connect|SSL_new|OPENSSL_init_ssl)$' "$work/combined-provider.symbols"; then
     printf 'Unexpected testing/provider code in the combined artifact\n' >&2
@@ -331,6 +362,7 @@ MANIFEST
         timeout 15s "$binary" > "$work/combined-$example.log" 2>&1
     grep -Fxq "PASS ${example//_/-}" "$work/combined-$example.log"
     if [[ $example == url ]]; then check_url "$work/combined-$example.log"; fi
+    if [[ $example == collection ]]; then grep -Fxq '[collection] d063=ok' "$work/combined-$example.log"; fi
     # The build manifest is private evidence; deliver the portable bin-dependency.
     mv -- "$consumer/cjpm.toml" "$work/combined-compile-manifests/$example.toml"
     sed '/^  compile-option = /d' "$work/combined-compile-manifests/$example.toml" > "$consumer/cjpm.toml"
