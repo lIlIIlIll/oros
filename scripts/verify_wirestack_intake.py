@@ -134,8 +134,8 @@ def verify_network_target(target, receipt):
         inputs.add('consumer/src/net_scenarios.cj')
     if scenario == 'resolver-result-status':
         inputs.update(('consumer/native/resolver_status_fixture.c', 'linux/native/ol_resolver.c',
-                       'linux/native/ol_resolver.h', 'linux/src/net/resolver/system_resolver.cj', 'matrix.py'))
-        inputs.update(('consumer/native/resolver_probe.c', 'daily_scenarios.tsv'))
+                       'linux/native/ol_resolver.h', 'linux/src/net/resolver/system_resolver.cj', 'scripts/matrix.py'))
+        inputs.update(('consumer/native/resolver_probe.c', 'scripts/daily_scenarios.tsv'))
     digests = receipt_hashes(receipt)
     if scenario == 'net-udp-groups' and log == 'udp-groups.txt':
         namespace = ROOT / 'evidence/wirestack' / EVIDENCE[receipt][0] / 'namespace-inputs.sha256'
@@ -236,7 +236,7 @@ def passing_peer_cases(receipt):
 
 @cache
 def verify_peer_target(target, receipt):
-    match = re.fullmatch(r'(consumer/\w+_interop\.py)#(\w+)@([\w-]+)', target)
+    match = re.fullmatch(r'(consumer/interop/\w+_interop\.py)#(\w+)@([\w-]+)', target)
     if not match:
         raise ValueError(f'invalid peer assertion: {target}')
     name, symbol, variant = match.groups()
@@ -297,7 +297,7 @@ def verify_file_target(row):
         receipt = 'D011-wire-files'
     digests = receipt_hashes(receipt)
     for name in (path, 'core/src/http/file_service.cj', 'core/src/http/multipart.cj',
-                 'interop/websocket/src/main.cj', 'validate_wirestack_protocols.sh',
+                 'interop/websocket/src/main.cj', 'scripts/validate_wirestack_protocols.sh',
                  'linux/src/rooted_upload.cj', 'linux/oros_linux_http_files/src/http_files.cj',
                  'linux/oros_linux_http_files/native/oros_http_files.c',
                  'linux/oros_linux_http_files/validate_upload_lifecycle.sh',
@@ -449,7 +449,7 @@ def verify_provider_cases():
     inputs = receipt_hashes(receipt)
     test = 'examples/https_loopback/src/tls_provider_test.cj'
     for path in (test, 'examples/https_loopback/cjpm.toml', 'examples/https_loopback/src/main.cj',
-                 'consumer/interop/tls_provider_material.py', 'validate_wirestack_protocols.sh',
+                 'consumer/interop/tls_provider_material.py', 'scripts/validate_wirestack_protocols.sh',
                  'tls/src/provider.cj', 'tls/native/aws_lc/oros_tls_provider.c',
                  'tls/native/aws_lc/oros_tls_provider.h', 'core/src/tls/context.cj'):
         if file_digest(ROOT / path) != inputs.get(path):

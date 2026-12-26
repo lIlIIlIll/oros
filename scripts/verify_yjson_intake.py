@@ -91,7 +91,7 @@ OROS_NEW = frozenset((
 SUPERSEDED = frozenset(('JSON-INTEGER-OVERFLOW', 'JSON-NONINTEGER-REJECTION'))
 COMBINED_OBLIGATION = 'JSON-STREAM-COMBINED-RELOCATED'
 COMBINED_EVENT = 'PASS combined-json-stream'
-COMBINED_TARGET = f'validate_packaging.sh#{COMBINED_EVENT}'
+COMBINED_TARGET = f'scripts/validate_packaging.sh#{COMBINED_EVENT}'
 COMBINED_RECEIPT = 'evidence/yjson/yjson-dom-prefix-combined/results.tsv'
 
 
@@ -449,7 +449,7 @@ def verify_combined_result(row):
             f'{name}: source or event evidence digest differs')
     require(events.splitlines() == [COMBINED_EVENT.encode(), b'PASS json-stream'],
             f'{name}: missing exact packaging or relocated consumer event')
-    inputs = {'validate_packaging.sh', 'release_inputs.py', 'release_gate.sh', 'core/cjpm.toml',
+    inputs = {'scripts/validate_packaging.sh', 'scripts/release_inputs.py', 'scripts/release_gate.sh', 'core/cjpm.toml',
               'examples/json_stream/cjpm.toml'}
     inputs.update(path.relative_to(ROOT).as_posix() for path in (ROOT / 'core/src').rglob('*.cj')
                   if not path.is_relative_to(ROOT / 'core/src/testing'))

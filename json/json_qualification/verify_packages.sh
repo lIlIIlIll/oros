@@ -42,14 +42,14 @@ SH
 chmod 700 "$work/tools/cjc"
 export PATH="$work/tools:$PATH"
 
-for pkg in json/json_macros json/json_algorithms json/json_backends json/json_native_primitives json/json_native_accel json/json_native json/json_yyjson json/json_schema_formats; do
+for pkg in json_macros json_algorithms json_backends json_native_primitives json_native_accel json_native json_yyjson json_schema_formats; do
     name=oros_$pkg
     # Keep core dependency scans serial, just as in the parent packaging gate.
-    (cd "$root/$pkg"; timeout -k 10s 600s cjpm build -j1 --target-dir "$work/optional-target") > "$work/$pkg.log" 2>&1
+    (cd "$root/json/$pkg"; timeout -k 10s 600s cjpm build -j1 --target-dir "$work/optional-target") > "$work/$pkg.log" 2>&1
     dir=$work/optional-target/release/$name
     case "$pkg" in
-        json/json_macros) file="lib-macro_$name.so" ;;
-        json/json_native|json/json_yyjson|json/json_schema_formats) file="lib$name.so" ;;
+        json_macros) file="lib-macro_$name.so" ;;
+        json_native|json_yyjson|json_schema_formats) file="lib$name.so" ;;
         *) file="lib$name.a" ;;
     esac
     producer=$work/producer/$name
@@ -94,7 +94,7 @@ app_manifest() {
 EOF_MANIFEST
 }
 choice_paths='"../oros"'
-for module in json/json_algorithms json/json_backends json/json_native_primitives json/json_native_accel json/json_native json/json_yyjson json/json_schema_formats; do
+for module in json_algorithms json_backends json_native_primitives json_native_accel json_native json_yyjson json_schema_formats; do
     choice_paths+=', "../choices/oros_'"$module"'"'
 done
 app_manifest oros_json_installed_native "$choice_paths" > "$relocated/smoke/cjpm.toml"
@@ -148,7 +148,7 @@ standalone() {
         cp -r "$relocated/choices/oros_$path" "$dir/lib/"
         paths+=', "../lib/oros_'"$path"'"'
         loader+=:$dir/lib/oros_$path
-        if [[ $path == json/json_native_primitives ]]; then ffi=primitives; fi
+        if [[ $path == json_native_primitives ]]; then ffi=primitives; fi
     done
     app_manifest "oros_installed_$selection" "$paths" > "$dir/consumer/cjpm.toml"
     if [[ $ffi == primitives ]]; then
@@ -162,11 +162,11 @@ standalone() {
         timeout 15s "$binary" > "$work/standalone-$selection.log"
     grep -Fxq "PASS json-standalone-$selection" "$work/standalone-$selection.log"
 }
-standalone algorithms json/json_algorithms
-standalone yyjson json/json_backends json/json_native_primitives json/json_yyjson
-standalone custom json/json_backends json/json_native_primitives json/json_native
-standalone accel json/json_native_primitives json/json_native_accel
-standalone formats json/json_algorithms json/json_schema_formats
+standalone algorithms json_algorithms
+standalone yyjson json_backends json_native_primitives json_yyjson
+standalone custom json_backends json_native_primitives json_native
+standalone accel json_native_primitives json_native_accel
+standalone formats json_algorithms json_schema_formats
 
 (
     cd "$relocated"
