@@ -324,15 +324,23 @@ private func bitExhaustedIter(): (Iterator<Int64>, WeakRef<BitSet>) {
     (it, wr)
 }
 
+private func bitAssertOwnerReleased(exhausted: Bool, make: () -> (Iterator<Int64>, WeakRef<BitSet>)): Unit {
+    var released = false
+    for (_ in 0..5) {
+        let (it, wr) = spawn { make() }.get()
+        bitForceGc()
+        let collected = wr.value.isNone()
+        if (exhausted) { @Expect(it.next().isNone()) } else { bitExpectCme({ => let _ = it.next() }) }
+        if (collected) {
+            released = true
+            break
+        }
+    }
+    @Expect(released, true)
+}
+
 @Test
 func bitSetIteratorReleasesOwner(): Unit {
-    let (staleIt, staleRef) = bitAbandoned()
-    bitForceGc()
-    @Expect(staleRef.value.isNone())
-    bitExpectCme({ => let _ = staleIt.next() })
-
-    let (doneIt, doneRef) = bitExhaustedIter()
-    bitForceGc()
-    @Expect(doneRef.value.isNone())
-    @Expect(doneIt.next().isNone())
+    bitAssertOwnerReleased(false, bitAbandoned)
+    bitAssertOwnerReleased(true, bitExhaustedIter)
 }

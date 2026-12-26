@@ -800,38 +800,37 @@ private func i64BmOwner(exhausted: Bool): (Iterator<(Int64, Int64)>, WeakRef<Int
     (it, wr)
 }
 
+private func i64AssertOwnerReleased<T, O>(
+    label: String,
+    exhausted: Bool,
+    make: (Bool) -> (Iterator<T>, WeakRef<O>)
+): Unit where O <: Object {
+    var released = false
+    for (_ in 0..5) {
+        let (it, wr) = spawn { make(exhausted) }.get()
+        i64ForceGc()
+        let collected = wr.value.isNone()
+        if (exhausted) { @Expect(it.next().isNone()) } else { i64ExpectCme({ => let _ = it.next() }) }
+        if (collected) {
+            released = true
+            break
+        }
+    }
+    @Expect(released, true)
+    if (!released) {
+        @Fail("WeakRef owner not released for ${label} (exhausted=${exhausted})")
+    }
+}
+
 @Test
 func int64ContainersWeakRefReleaseOwner(): Unit {
     for (exhausted in [true, false]) {
-        var cVec: Int64 = 0
-        var cLhm: Int64 = 0
-        var cLhs: Int64 = 0
-        var cPq: Int64 = 0
-        var cMm: Int64 = 0
-        var cMs: Int64 = 0
-        var cBm: Int64 = 0
-        for (_ in 0..5) {
-            let (i1, r1) = i64VecOwner(exhausted); i64ForceGc(); if (r1.value.isNone()) { cVec++ }
-            if (exhausted) { @Expect(i1.next().isNone()) } else { i64ExpectCme({ => let _ = i1.next() }) }
-            let (i2, r2) = i64LhmOwner(exhausted); i64ForceGc(); if (r2.value.isNone()) { cLhm++ }
-            if (exhausted) { @Expect(i2.next().isNone()) } else { i64ExpectCme({ => let _ = i2.next() }) }
-            let (i3, r3) = i64LhsOwner(exhausted); i64ForceGc(); if (r3.value.isNone()) { cLhs++ }
-            if (exhausted) { @Expect(i3.next().isNone()) } else { i64ExpectCme({ => let _ = i3.next() }) }
-            let (i4, r4) = i64PqOwner(exhausted); i64ForceGc(); if (r4.value.isNone()) { cPq++ }
-            if (exhausted) { @Expect(i4.next().isNone()) } else { i64ExpectCme({ => let _ = i4.next() }) }
-            let (i5, r5) = i64MmOwner(exhausted); i64ForceGc(); if (r5.value.isNone()) { cMm++ }
-            if (exhausted) { @Expect(i5.next().isNone()) } else { i64ExpectCme({ => let _ = i5.next() }) }
-            let (i6, r6) = i64MsOwner(exhausted); i64ForceGc(); if (r6.value.isNone()) { cMs++ }
-            if (exhausted) { @Expect(i6.next().isNone()) } else { i64ExpectCme({ => let _ = i6.next() }) }
-            let (i7, r7) = i64BmOwner(exhausted); i64ForceGc(); if (r7.value.isNone()) { cBm++ }
-            if (exhausted) { @Expect(i7.next().isNone()) } else { i64ExpectCme({ => let _ = i7.next() }) }
-        }
-        @Expect(cVec >= 1, true)
-        @Expect(cLhm >= 1, true)
-        @Expect(cLhs >= 1, true)
-        @Expect(cPq >= 1, true)
-        @Expect(cMm >= 1, true)
-        @Expect(cMs >= 1, true)
-        @Expect(cBm >= 1, true)
+        i64AssertOwnerReleased("Int64Vector", exhausted, i64VecOwner)
+        i64AssertOwnerReleased("Int64LinkedHashMap", exhausted, i64LhmOwner)
+        i64AssertOwnerReleased("Int64LinkedHashSet", exhausted, i64LhsOwner)
+        i64AssertOwnerReleased("Int64PriorityQueue", exhausted, i64PqOwner)
+        i64AssertOwnerReleased("Int64MultiMap", exhausted, i64MmOwner)
+        i64AssertOwnerReleased("Int64MultiSet", exhausted, i64MsOwner)
+        i64AssertOwnerReleased("Int64BiMap", exhausted, i64BmOwner)
     }
 }
