@@ -22,7 +22,7 @@ import release_inputs as inputs  # noqa: E402
 from verify_delivery import DAILY_RECEIPT, PACKAGING_RECEIPT  # noqa: E402
 
 CROSS = tuple(name for name in inputs.PACKAGING_EXTRAS
-              if name.startswith('consumer/negative/'))
+              if name.startswith('tests/consumer/negative/'))
 STUB_MATRIX = '''"""Fixture matrix: retains one row per scenario."""
 import csv
 import sys
@@ -71,17 +71,17 @@ def manifest(root, names, destination):
 
 def build_fixture(base):
     root = base / 'checkout'
-    write(root / 'core/cjpm.toml', MANIFEST)
-    write(root / 'core/src/x.cj', 'x\n')
-    write(root / 'core/src/http/public_suffix_data.cj', '// generated MPL fixture\n')
-    write(root / 'core/src/testing/t.cj', 'testing\n')
-    write(root / 'core/src/io/completion_storage.cj', 'original storage\n')
-    write(root / 'linux/cjpm.toml', MANIFEST)
-    write(root / 'linux/native/x.h', 'x\n')
-    write(root / 'linux/src/cfg.toml', 'cfg\n')
-    write(root / 'linux/src/net/network_qualification.cj', 'original network\n')
-    write(root / 'consumer/cjpm.toml', MANIFEST)
-    write(root / 'consumer/src/extra.cj', '// fixture\n')
+    write(root / 'src/core/cjpm.toml', MANIFEST)
+    write(root / 'src/core/src/x.cj', 'x\n')
+    write(root / 'src/core/src/http/public_suffix_data.cj', '// generated MPL fixture\n')
+    write(root / 'src/core/src/testing/t.cj', 'testing\n')
+    write(root / 'src/core/src/io/completion_storage.cj', 'original storage\n')
+    write(root / 'src/platforms/linux/cjpm.toml', MANIFEST)
+    write(root / 'src/platforms/linux/native/x.h', 'x\n')
+    write(root / 'src/platforms/linux/src/cfg.toml', 'cfg\n')
+    write(root / 'src/platforms/linux/src/net/network_qualification.cj', 'original network\n')
+    write(root / 'tests/consumer/cjpm.toml', MANIFEST)
+    write(root / 'tests/consumer/src/extra.cj', '// fixture\n')
     write(root / 'examples/pipe/cjpm.toml', MANIFEST)
     write(root / 'examples/pipe/src/main.cj', '// fixture\n')
     for example in inputs.EXAMPLES:
@@ -89,7 +89,7 @@ def build_fixture(base):
         write(root / f'examples/{example}/src/main.cj', f'// {example}\n')
     for source, target in inputs.DAILY_OVERLAYS:
         existing = root / target
-        if not existing.exists() and target != 'linux/src/probe_qualification.cj':
+        if not existing.exists() and target != 'src/platforms/linux/src/probe_qualification.cj':
             write(existing, f'original {target}\n')
         write(root / source, f'substitution for {target}\n')
     for name in CROSS:
@@ -99,7 +99,7 @@ def build_fixture(base):
         # only stubs the ones it does not otherwise need.
         if not (root / name).exists():
             write(root / name, f'fixture {name}\n')
-    for path in (*inputs.JSON_PACKAGE_ROOTS, 'consumer/json_native'):
+    for path in (*inputs.JSON_PACKAGE_ROOTS, 'tests/consumer/json_native'):
         write(root / path / 'fixture.cj', '// inventory fixture\n')
     for name in inputs.JSON_HEADERS:
         write(root / name, f'/* installed header fixture {name} */\n')
@@ -191,14 +191,14 @@ def build_packaging(root, destination):
     build = destination / 'source/combined-build'
     selected = inputs.combined_sources(destination / 'inputs')
     for name, path in selected.items():
-        target = build / 'core/src' / name
+        target = build / 'src/core/src' / name
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(path, target)
     manifest_text, _ = inputs.trimpath_rewrite(
-        (destination / 'inputs/core/cjpm.toml').read_text(), option)
-    write(build / 'core/cjpm.toml',
+        (destination / 'inputs/src/core/cjpm.toml').read_text(), option)
+    write(build / 'src/core/cjpm.toml',
           manifest_text + '\n[profile.build.combined]\n  oros = "dynamic"\n')
-    write(build / 'core/cjpm.lock', 'lock\n')
+    write(build / 'src/core/cjpm.lock', 'lock\n')
 
     provider = destination / 'source/combined-delivery/oros'
     target = destination / 'combined-target/release/oros'
@@ -361,7 +361,7 @@ def gate_main(argv):
     else:
         build_packaging(Path.cwd(), destination)
     if os.environ.get('FIXTURE_EDIT') == destination.name:
-        (Path.cwd() / 'core/src/x.cj').write_text('edited mid-run\n')
+        (Path.cwd() / 'src/core/src/x.cj').write_text('edited mid-run\n')
     return 0
 
 
@@ -494,10 +494,10 @@ def selftest(tmp):
                    .write_text('unrecorded installed executable\n'), 'relocated.sha256')
     restore()
     expect_failure(work, 'removed compile input',
-                   lambda: (work / 'packaging-b/inputs/core/src/x.cj').unlink(), 'missing file')
+                   lambda: (work / 'packaging-b/inputs/src/core/src/x.cj').unlink(), 'missing file')
     restore()
     expect_failure(work, 'mismatched compiled tree',
-                   lambda: (work / 'packaging-b/source/core/src/x.cj').write_text('different\n'),
+                   lambda: (work / 'packaging-b/source/src/core/src/x.cj').write_text('different\n'),
                    'compiled tree differs')
     restore()
     expect_failure(work, 'rewritten trimpath log',
@@ -506,13 +506,13 @@ def selftest(tmp):
     restore()
 
     def overlay_drift():
-        (work / 'daily/qualification/core/src/io/completion_storage.cj').write_text('tampered\n')
+        (work / 'daily/qualification/src/core/src/io/completion_storage.cj').write_text('tampered\n')
         write_receipt(work / 'daily', 'daily-pass.sha256', sorted(DAILY_RECEIPT))
     expect_failure(work, 'overlay substitution drift', overlay_drift, 'qualification')
     restore()
 
     def extra_file():
-        (work / 'daily/qualification/core/src/extra.cj').write_text('sneaky\n')
+        (work / 'daily/qualification/src/core/src/extra.cj').write_text('sneaky\n')
         write_receipt(work / 'daily', 'daily-pass.sha256', sorted(DAILY_RECEIPT))
     expect_failure(work, 'undeclared qualification file', extra_file, 'qualification')
     restore()
@@ -520,11 +520,11 @@ def selftest(tmp):
     # Two different gaps: a qualification-only target that was never copied,
     # and a substitution of an original that the overlay tree dropped.
     expect_failure(work, 'missing qualification-only compilation unit',
-                   lambda: (work / 'daily/qualification/linux/src/probe_qualification.cj').unlink(),
+                   lambda: (work / 'daily/qualification/src/platforms/linux/src/probe_qualification.cj').unlink(),
                    'missing declared overlay target')
     restore()
     expect_failure(work, 'missing substituted original',
-                   lambda: (work / 'daily/qualification/linux/src/net/network_qualification.cj')
+                   lambda: (work / 'daily/qualification/src/platforms/linux/src/net/network_qualification.cj')
                    .unlink(), 'missing copied input')
     restore()
 
@@ -532,8 +532,8 @@ def selftest(tmp):
         # The anchor claims a substitution the gate never copied.
         path = work / 'release-anchor.json'
         data = json.loads(path.read_text())
-        data['overlays'].append({'source': 'consumer/qualification/m23_completion_storage.cj',
-                                 'target': 'core/src/io/never_applied.cj'})
+        data['overlays'].append({'source': 'tests/consumer/qualification/m23_completion_storage.cj',
+                                 'target': 'src/core/src/io/never_applied.cj'})
         path.write_text(json.dumps(data))
     expect_failure(work, 'anchor records a substitution the gate never applied',
                    overlay_recorded_not_applied, 'missing declared overlay target')
@@ -543,7 +543,7 @@ def selftest(tmp):
         # Substitutions may only land under the roots the overlay tree copies.
         path = work / 'release-anchor.json'
         data = json.loads(path.read_text())
-        data['overlays'].append({'source': 'consumer/qualification/m23_completion_storage.cj',
+        data['overlays'].append({'source': 'tests/consumer/qualification/m23_completion_storage.cj',
                                  'target': 'docs/oros/elsewhere.cj'})
         path.write_text(json.dumps(data))
     expect_failure(work, 'overlay target outside the qualification roots',
@@ -557,16 +557,22 @@ def selftest(tmp):
                    'top-level entries')
     restore()
 
+    def overlay_sibling():
+        (work / 'daily/qualification/src/platforms/extra').mkdir()
+        write_receipt(work / 'daily', 'daily-pass.sha256', sorted(DAILY_RECEIPT))
+    expect_failure(work, 'undeclared qualification platform', overlay_sibling, 'top-level entries')
+    restore()
+
     def combined_drift():
-        (work / 'packaging-b/source/combined-build/core/src/testing/t.cj').parent.mkdir(
+        (work / 'packaging-b/source/combined-build/src/core/src/testing/t.cj').parent.mkdir(
             parents=True, exist_ok=True)
-        (work / 'packaging-b/source/combined-build/core/src/testing/t.cj').write_text('sneaky\n')
+        (work / 'packaging-b/source/combined-build/src/core/src/testing/t.cj').write_text('sneaky\n')
         write_receipt(work / 'packaging-b', 'packaging-pass.sha256', sorted(PACKAGING_RECEIPT))
     expect_failure(work, 'testing package in combined build', combined_drift, 'combined')
     restore()
 
     def undeclared_negative():
-        name = 'consumer/negative/undeclared_surface.cj'
+        name = 'tests/consumer/negative/undeclared_surface.cj'
         for gate in ('packaging-a', 'packaging-b'):
             run = work / gate
             (run / 'inputs' / name).write_text('// new negative\n')
@@ -582,7 +588,7 @@ def selftest(tmp):
 
     def overlay_undeclared():
         # Record nothing extra, but substitute a different retained file.
-        (work / 'daily/qualification/core/src/x.cj').write_text('elsewhere\n')
+        (work / 'daily/qualification/src/core/src/x.cj').write_text('elsewhere\n')
         write_receipt(work / 'daily', 'daily-pass.sha256', sorted(DAILY_RECEIPT))
     expect_failure(work, 'undeclared substitution of an original', overlay_undeclared,
                    'qualification')
@@ -591,16 +597,16 @@ def selftest(tmp):
     def anchor_overlay_drift():
         path = work / 'release-anchor.json'
         data = json.loads(path.read_text())
-        data['overlays'].append({'source': 'consumer/qualification/m23_completion_storage.cj',
-                                 'target': 'core/src/io/completion_storage.cj'})
+        data['overlays'].append({'source': 'tests/consumer/qualification/m23_completion_storage.cj',
+                                 'target': 'src/core/src/io/completion_storage.cj'})
         path.write_text(json.dumps(data))
     expect_failure(work, 'duplicate overlay in the anchor', anchor_overlay_drift, 'overlay')
     restore()
 
     # A runner-declared extra overlay is accepted, and tampering with it is not.
     extra_root = build_fixture(tmp / 'extra')
-    extra_source = 'consumer/qualification/shipping_probe.cj'
-    extra_target = 'linux/src/shipping_probe.cj'
+    extra_source = 'tests/consumer/qualification/shipping_probe.cj'
+    extra_target = 'src/platforms/linux/src/shipping_probe.cj'
     write(extra_root / extra_source, 'shipping probe substitution\n')
     extra_work = tmp / 'extra-run'
     build_evidence(extra_root, extra_work, [f'{extra_source}:{extra_target}'])
@@ -618,7 +624,7 @@ def selftest(tmp):
         raise AssertionError('verification accepted a tampered extra overlay')
 
     def forged_receipt():
-        (work / 'packaging-b/inputs/core/src/x.cj').write_text('forged\n')
+        (work / 'packaging-b/inputs/src/core/src/x.cj').write_text('forged\n')
         manifest(work / 'packaging-b/inputs',
                  sorted(inputs.frozen_inventories(root)['packaging']
                         | inputs.frozen_inventories(root)['common']),
@@ -725,7 +731,7 @@ def runner_test(tmp):
     unchanged = tmp / 'unapplied-overlay'
     completed = subprocess.run(
         [sys.executable, str(root / 'scripts/release_runner.py'), '--work', str(unchanged),
-         '--overlay', 'consumer/qualification/m23_completion_storage.cj:core/src/unapplied.cj'],
+         '--overlay', 'tests/consumer/qualification/m23_completion_storage.cj:src/core/src/unapplied.cj'],
         cwd=tmp, capture_output=True, text=True)
     if (completed.returncode != 2 or unchanged.exists()
             or 'unrecognized arguments: --overlay' not in completed.stderr):
@@ -768,8 +774,8 @@ def runner_test(tmp):
     data = json.loads((drifted / 'release-anchor.json').read_text())
     if any(gate['gate'] == 'packaging-a' for gate in data['gates']):
         raise AssertionError('runner anchored a gate after the inventory drifted')
-    if inputs.sha256_file(root / 'core/src/x.cj') == \
-            data['inventories']['common']['core/src/x.cj']:
+    if inputs.sha256_file(root / 'src/core/src/x.cj') == \
+            data['inventories']['common']['src/core/src/x.cj']:
         raise AssertionError('fixture gate did not actually edit the checkout')
     print('rejected mid-run inventory drift without anchoring it')
 

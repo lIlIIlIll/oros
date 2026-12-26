@@ -10,8 +10,8 @@ receipts.  This module owns the decisions those receipts do not encode:
 * no compilable `.cj`/`.c`/`.h`/`.toml` file sits under a copied package root
   without being named by `sources.sha256`, both in the retained `inputs/` copy
   and in the tree actually built;
-* the combined provider was built from exactly the selected pure `core/src`
-  tree, with `core/src/testing` excluded;
+* the combined provider was built from exactly the selected pure `src/core/src`
+  tree, with `src/core/src/testing` excluded;
 * every combined-delivery example holds exactly its declared inputs and the
   generated manifest from the declared template;
 * the Daily qualification tree is exactly the snapshot plus explicitly named
@@ -52,17 +52,19 @@ TRIMPATH_LOG = 'trimpath.log'
 LOG_MANIFEST = 'events.sha256'
 HEX = re.compile(r'[0-9a-f]{64}\Z')
 
-DAILY_ROOTS = ('core', 'linux', 'consumer', 'examples')
-QUALIFICATION_ROOTS = ('core', 'linux', 'consumer')
-JSON_MODULES = ('json/json_macros', 'json/json_algorithms', 'json/json_backends', 'json/json_native_primitives',
-                'json/json_native_accel', 'json/json_native', 'json/json_yyjson', 'json/json_schema_formats')
+DAILY_ROOTS = ('src/core', 'src/platforms/linux', 'tests/consumer', 'examples')
+QUALIFICATION_ROOTS = ('src/core', 'src/platforms/linux', 'tests/consumer')
+JSON_MODULES = ('src/json/json_macros', 'src/json/json_algorithms', 'src/json/json_backends',
+                'src/json/json_native_primitives', 'src/json/json_native_accel', 'src/json/json_native',
+                'src/json/json_yyjson', 'src/json/json_schema_formats')
 JSON_LICENSES = ('third_party/yjson/LICENSE', 'third_party/yjson/THIRD_PARTY_NOTICES.md',
                  'third_party/yjson_macros/LICENSE', 'third_party/yyjson/LICENSE')
-JSON_PACKAGE_ROOTS = (*JSON_MODULES, 'json/json_qualification', 'third_party/yyjson')
-JSON_GATE = 'json/json_qualification/verify_packages.sh'
-JSON_HEADERS = ('json/json_native_primitives/native/ol_json_compact.h',
-                'json/json_native_primitives/native/ol_json_scanner.h',
-                'json/json_yyjson/native/ol_json_yyjson.h', 'json/json_schema_formats/native/ol_schema_formats.h')
+JSON_PACKAGE_ROOTS = (*JSON_MODULES, 'src/json/json_qualification', 'third_party/yyjson')
+JSON_GATE = 'src/json/json_qualification/verify_packages.sh'
+JSON_HEADERS = ('src/json/json_native_primitives/native/ol_json_compact.h',
+                'src/json/json_native_primitives/native/ol_json_scanner.h',
+                'src/json/json_yyjson/native/ol_json_yyjson.h',
+                'src/json/json_schema_formats/native/ol_schema_formats.h')
 JSON_STANDALONE = ('algorithms', 'yyjson', 'custom', 'accel', 'formats')
 JSON_CONSUMERS = ('smoke', 'macro', 'deriving')
 JSON_REJECTIONS = ('json_ctor_mismatch', 'json_double_using', 'json_duplicate_alias', 'json_duplicate_name',
@@ -70,7 +72,7 @@ JSON_REJECTIONS = ('json_ctor_mismatch', 'json_double_using', 'json_duplicate_al
                    'json_immutable_no_ctor', 'json_polymorphic_discriminator_conflict',
                    'json_polymorphic_duplicate_discriminator', 'json_polymorphic_empty',
                    'json_subtype_invalid', 'json_unsupported_decl', 'missing_protocol', 'removed_json_value')
-PRODUCTION_ROOTS = ('core', 'linux', 'examples', 'consumer', *JSON_PACKAGE_ROOTS)
+PRODUCTION_ROOTS = ('src/core', 'src/platforms/linux', 'examples', 'tests/consumer', *JSON_PACKAGE_ROOTS)
 
 # Declared selections, mirrored from validate_packaging.sh.  A new consumer
 # must be added here; otherwise its logs and artifacts drop out silently.
@@ -95,60 +97,60 @@ SPECIFICATION_MEMBERS = (
 PSL_INPUTS = tuple('third_party/public_suffix/' + name for name in (
     'LICENSE.MPL-2.0', 'source.json', 'generate.py', 'public_suffix_list.dat'
 ))
-PSL_SOURCE = (*PSL_INPUTS, 'core/src/http/public_suffix_data.cj')
+PSL_SOURCE = (*PSL_INPUTS, 'src/core/src/http/public_suffix_data.cj')
 
 # The complete set of substitutions validate.sh may make on the qualification
 # copy. No undeclared substitution can change the compiled tree.
 DAILY_OVERLAYS = (
-    ('consumer/qualification/m23_completion_storage.cj',
-     'core/src/io/completion_storage.cj'),
-    ('consumer/qualification/linux_exit.cj',
-     'linux/src/exit_qualification.cj'),
-    ('consumer/qualification/process_qualification.cj',
-     'linux/src/process_qualification.cj'),
-    ('consumer/qualification/network_qualification.cj',
-     'linux/src/net/network_qualification.cj'),
-    ('consumer/qualification/resolver_qualification.cj',
-     'linux/src/net/resolver/resolver_qualification.cj'),
-    ('consumer/qualification/probe_qualification.cj',
-     'linux/src/probe_qualification.cj'),
+    ('tests/consumer/qualification/m23_completion_storage.cj',
+     'src/core/src/io/completion_storage.cj'),
+    ('tests/consumer/qualification/linux_exit.cj',
+     'src/platforms/linux/src/exit_qualification.cj'),
+    ('tests/consumer/qualification/process_qualification.cj',
+     'src/platforms/linux/src/process_qualification.cj'),
+    ('tests/consumer/qualification/network_qualification.cj',
+     'src/platforms/linux/src/net/network_qualification.cj'),
+    ('tests/consumer/qualification/resolver_qualification.cj',
+     'src/platforms/linux/src/net/resolver/resolver_qualification.cj'),
+    ('tests/consumer/qualification/probe_qualification.cj',
+     'src/platforms/linux/src/probe_qualification.cj'),
 )
 
-PROCESS_SCAN_WRAPPER = 'linux/process-cfg/cjc'
+PROCESS_SCAN_WRAPPER = 'src/platforms/linux/process-cfg/cjc'
 
 PACKAGING_EXTRAS = (
     *SPECIFICATION_MEMBERS,
     *PSL_INPUTS,
     'docs/oros/api.md', 'docs/oros/encoding-streams.md',
     'scripts/validate_packaging.sh', 'scripts/release_gate.sh', 'scripts/verify_delivery.py', 'scripts/release_inputs.py',
-    'linux/build_native.sh', PROCESS_SCAN_WRAPPER, 'consumer/interop/http_interop.py',
-    'consumer/interop/process_tool_interop.py', 'consumer/native/process_tool_child.c',
-    'consumer/native/process_tool_reap.c',
-    'consumer/interop/config_http_interop.py', 'consumer/native/config_http_connect.c',
-    'consumer/negative/qualification_surface.cj', 'consumer/negative/io_error_kind.cj',
-    'consumer/negative/collection_surface.cj', 'consumer/negative/collection_unselected.cj',
-    'consumer/negative/collection_d063.cj',
-    'consumer/negative/process_qualification_surface.cj',
-    'consumer/negative/process_module_surface.cj',
-    'consumer/negative/process_not_selected.cj',
-    'consumer/negative/network_qualification_surface.cj',
-    'consumer/negative/network_registry_surface.cj',
-    'consumer/negative/resolver_qualification_surface.cj',
-    'consumer/qualification/network_qualification.cj',
-    'consumer/qualification/resolver_qualification.cj',
-    'consumer/negative/linux_probe_surface.cj',
-    'linux/src/cfg.toml', 'consumer/native/process_inheritance.c',
+    'src/platforms/linux/build_native.sh', PROCESS_SCAN_WRAPPER, 'tests/consumer/interop/http_interop.py',
+    'tests/consumer/interop/process_tool_interop.py', 'tests/consumer/native/process_tool_child.c',
+    'tests/consumer/native/process_tool_reap.c',
+    'tests/consumer/interop/config_http_interop.py', 'tests/consumer/native/config_http_connect.c',
+    'tests/consumer/negative/qualification_surface.cj', 'tests/consumer/negative/io_error_kind.cj',
+    'tests/consumer/negative/collection_surface.cj', 'tests/consumer/negative/collection_unselected.cj',
+    'tests/consumer/negative/collection_d063.cj',
+    'tests/consumer/negative/process_qualification_surface.cj',
+    'tests/consumer/negative/process_module_surface.cj',
+    'tests/consumer/negative/process_not_selected.cj',
+    'tests/consumer/negative/network_qualification_surface.cj',
+    'tests/consumer/negative/network_registry_surface.cj',
+    'tests/consumer/negative/resolver_qualification_surface.cj',
+    'tests/consumer/qualification/network_qualification.cj',
+    'tests/consumer/qualification/resolver_qualification.cj',
+    'tests/consumer/negative/linux_probe_surface.cj',
+    'src/platforms/linux/src/cfg.toml', 'tests/consumer/native/process_inheritance.c',
     *JSON_LICENSES, 'scripts/build_json_native.sh', 'scripts/verify_yjson_intake.py',
     'docs/oros/yjson-intake.md', 'docs/oros/yjson-api.tsv', 'docs/oros/yjson-sources.tsv',
     'docs/oros/yjson-assertions.tsv', 'docs/oros/yjson-oros-obligations.tsv',
-    'json/json_qualification/run_standards.py', 'json/json_qualification/verify_native.sh',
-    'json/json_qualification/verify_installed_colink.sh',
-    JSON_GATE, 'json/json_qualification/measure_value.py',
-    'json/json_qualification/make_value_vectors.py', 'json/json_qualification/run_macro_docs.py',
-    'json/json_qualification/replay_consumers.py',
-    'json/json_qualification/installed_probe.py', 'json/json_qualification/replay_programs.py',
-    'json/json_qualification/replay_doc_profiles.py', 'json/json_qualification/replay_benchmark_inputs.py',
-    'json/json_qualification/compare_java_fixtures.py', 'json/json_qualification/replay_seven_preflight.py',
+    'src/json/json_qualification/run_standards.py', 'src/json/json_qualification/verify_native.sh',
+    'src/json/json_qualification/verify_installed_colink.sh',
+    JSON_GATE, 'src/json/json_qualification/measure_value.py',
+    'src/json/json_qualification/make_value_vectors.py', 'src/json/json_qualification/run_macro_docs.py',
+    'src/json/json_qualification/replay_consumers.py',
+    'src/json/json_qualification/installed_probe.py', 'src/json/json_qualification/replay_programs.py',
+    'src/json/json_qualification/replay_doc_profiles.py', 'src/json/json_qualification/replay_benchmark_inputs.py',
+    'src/json/json_qualification/compare_java_fixtures.py', 'src/json/json_qualification/replay_seven_preflight.py',
 )
 DAILY_SCENARIO_PLAN = 'scripts/daily_scenarios.tsv'
 DAILY_EXTRAS = ('scripts/validate.sh', 'scripts/release_gate.sh', DAILY_SCENARIO_PLAN, PROCESS_SCAN_WRAPPER,
@@ -343,7 +345,7 @@ def trimpath_option(run):
     match = re.fullmatch(r'patched (\d+) manifests; option-sha256=([a-f0-9]{64})\n', log.read_text())
     if not match:
         raise ValueError(f'{TRIMPATH_LOG}: invalid rewrite record')
-    manifest = run / 'source/core' / CONFIG_NAME
+    manifest = run / 'source/src/core' / CONFIG_NAME
     if manifest.is_symlink() or not manifest.is_file():
         raise ValueError('missing compiled core manifest')
     option = re.search(r'^\s*compile-option\s*=\s*"(--trimpath=[^"\n]+)"\s*$', manifest.read_text(), re.M)
@@ -433,11 +435,11 @@ def verify_no_extra_inputs(root, entries, roots=PRODUCTION_ROOTS):
 
 
 def combined_sources(inputs):
-    """Declared combined provider input: pure `core/src` without `testing`."""
+    """Declared combined provider input: pure `src/core/src` without `testing`."""
     selected = {}
-    source = Path(inputs) / 'core' / 'src'
+    source = Path(inputs) / 'src' / 'core' / 'src'
     if not source.is_dir():
-        raise ValueError('core/src: missing combined source selection')
+        raise ValueError('src/core/src: missing combined source selection')
     for path in sorted(source.rglob('*.cj')):
         if path.is_symlink() or not path.is_file():
             continue
@@ -446,7 +448,7 @@ def combined_sources(inputs):
             continue
         selected[rel.as_posix()] = path
     if not selected:
-        raise ValueError('core/src: empty combined source selection')
+        raise ValueError('src/core/src: empty combined source selection')
     return selected
 
 
@@ -458,9 +460,9 @@ def verify_combined_build(run):
     if build.is_symlink() or not build.is_dir():
         raise ValueError('combined-build: missing compiled tree')
     selected = combined_sources(inputs)
-    tree = build / 'core' / 'src'
+    tree = build / 'src' / 'core' / 'src'
     if tree.is_symlink() or not tree.is_dir():
-        raise ValueError('combined-build/core/src: missing compiled sources')
+        raise ValueError('combined-build/src/core/src: missing compiled sources')
     actual = {}
     for path in sorted(tree.rglob('*')):
         if path.is_symlink():
@@ -472,8 +474,8 @@ def verify_combined_build(run):
                   'combined-build source tree')
     if any(name.split('/', 1)[0] == 'testing' for name in actual):
         raise ValueError('combined-build includes the testing package')
-    allowed = {'core/' + CONFIG_NAME, 'core/' + LOCK}
-    allowed.update('core/src/' + name for name in selected)
+    allowed = {'src/core/' + CONFIG_NAME, 'src/core/' + LOCK}
+    allowed.update('src/core/src/' + name for name in selected)
     extras = []
     for path in sorted(build.rglob('*')):
         if path.is_symlink():
@@ -485,15 +487,15 @@ def verify_combined_build(run):
     if extras:
         raise ValueError('combined-build has undeclared files: ' + ', '.join(extras[:8]))
     _, option = trimpath_option(run)
-    original = (inputs / 'core' / CONFIG_NAME).read_text()
+    original = (inputs / 'src' / 'core' / CONFIG_NAME).read_text()
     rewritten, _ = trimpath_rewrite(original, option)
     expected = rewritten + '\n[profile.build.combined]\n  oros = "dynamic"\n'
-    manifest = build / 'core' / CONFIG_NAME
+    manifest = build / 'src' / 'core' / CONFIG_NAME
     if manifest.is_symlink() or not manifest.is_file():
         raise ValueError('combined-build: missing generated manifest')
     if manifest.read_text() != expected:
         raise ValueError('combined-build: manifest is not the declared transformation')
-    lock = build / 'core' / LOCK
+    lock = build / 'src' / 'core' / LOCK
     if lock.is_symlink() or not lock.is_file():
         raise ValueError('combined-build: missing generated lock')
     return len(selected)
@@ -653,7 +655,7 @@ def declared_overlays(extra=(), defaults=True):
     for source, target in pairs:
         if target in targets:
             raise ValueError(f'duplicate overlay target: {target}')
-        if target.split('/', 1)[0] not in QUALIFICATION_ROOTS:
+        if not any(target.startswith(root + '/') for root in QUALIFICATION_ROOTS):
             raise ValueError(f'overlay target is outside the qualification roots: {target}')
         if target.endswith('/' + LOCK) or target == LOCK:
             raise ValueError(f'overlay target cannot be a generated lock: {target}')
@@ -674,9 +676,16 @@ def verify_overlay(run, extra=(), defaults=True, entries=None):
     qualification = run / 'qualification'
     if qualification.is_symlink() or not qualification.is_dir():
         raise ValueError('qualification: missing overlay tree')
-    top = sorted(path.name for path in qualification.iterdir())
-    require_equal({name: None for name in QUALIFICATION_ROOTS},
-                  {name: None for name in top}, 'qualification top-level entries')
+    # Check every intermediate directory, not just the shared src/ and tests/ prefixes.
+    children = {}
+    for root in QUALIFICATION_ROOTS:
+        parent = qualification
+        for part in Path(root).parts:
+            children.setdefault(parent, set()).add(part)
+            parent /= part
+    for parent, expected in children.items():
+        if parent.is_symlink() or not parent.is_dir() or {p.name for p in parent.iterdir()} != expected:
+            raise ValueError(f'qualification top-level entries: {parent.relative_to(qualification)}')
     generated_locks = {f'{top_name}/{LOCK}' for top_name in QUALIFICATION_ROOTS}
     overlays = declared_overlays(extra, defaults=defaults)
     replacements = {}
@@ -899,14 +908,14 @@ def frozen_inventories(root):
     """
     root = Path(root).resolve(strict=True)
     common = {}
-    for top in ('core', 'linux', 'examples/pipe'):
+    for top in ('src/core', 'src/platforms/linux', 'examples/pipe'):
         common.update(_tree(root, top))
-    common['linux/src/cfg.toml'] = _required_digest(root, 'linux/src/cfg.toml')
+    common['src/platforms/linux/src/cfg.toml'] = _required_digest(root, 'src/platforms/linux/src/cfg.toml')
     daily = {name: _required_digest(root, name) for name in DAILY_EXTRAS}
-    daily.update(_tree(root, 'consumer'))
+    daily.update(_tree(root, 'tests/consumer'))
     packaging = {name: _required_digest(root, name) for name in PACKAGING_EXTRAS}
     packaging.update(_tree(root, 'examples'))
-    for top in (*JSON_PACKAGE_ROOTS, 'consumer/json_native'):
+    for top in (*JSON_PACKAGE_ROOTS, 'tests/consumer/json_native'):
         packaging.update(_tree(root, top))
     if not common or not daily or not packaging:
         raise ValueError('frozen inventories must not be empty')
@@ -924,10 +933,10 @@ def declared_snapshot(root=Path(__file__).resolve().parent.parent):
     inventories = frozen_inventories(root)
     daily = set(inventories['common'])
     daily.update(inventories['daily'])
-    daily.add('linux/src/cfg.toml')
+    daily.add('src/platforms/linux/src/cfg.toml')
     packaging = set(inventories['common'])
     packaging.update(inventories['packaging'])
-    packaging.add('linux/src/cfg.toml')
+    packaging.add('src/platforms/linux/src/cfg.toml')
     for group in (daily, packaging):
         missing = sorted(name for name in group if not (root / name).is_file())
         if missing:
@@ -984,10 +993,11 @@ def json_delivery_members():
     for module in JSON_MODULES:
         name = 'oros_' + Path(module).name
         files.add(f'lib/{name}/{name}.cjo')
-        if module == 'json/json_macros':
+        if module == 'src/json/json_macros':
             files.add(f'lib/{name}/lib-macro_{name}.so')
         else:
-            suffix = 'so' if module in ('json/json_native', 'json/json_yyjson', 'json/json_schema_formats') else 'a'
+            suffix = 'so' if module in ('src/json/json_native', 'src/json/json_yyjson',
+                                        'src/json/json_schema_formats') else 'a'
             files.add(f'lib/{name}/lib{name}.{suffix}')
     for native in ('primitives', 'custom', 'yyjson', 'schema_formats'):
         files.add(f'lib/native/libol_json_{native}.a')

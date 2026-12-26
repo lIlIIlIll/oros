@@ -17,7 +17,7 @@ R1 的归档（本地 `dist/oros-linux-x86_64-daily/oros-linux-x86_64-daily.tar`
 |---|---|---|
 | bytes、path、text、binary、encoding、serialization、json、toml、config、csv、cli 等纯包 | TOML 路径经 config 展平；URI 到 HTTP 请求目标；字段/字节位置和资源限额 | [纯值与工具](audit/pure-data.md) |
 | io：同步、组合、内存 I/O | 原始前缀 → 聚合进度；父停止、子关闭／升级、实际退役、公开结果 | [托管 I/O](audit/managed-io.md)、[独立终结复审](audit/composite-review.md) |
-| io：ProviderEngine、contracts | 资源绑定 → 登记 → 真实终结 → 卸载 → 结果可见。见下表 | `core/src/io/{engine,contracts,engine_test}.cj` |
+| io：ProviderEngine、contracts | 资源绑定 → 登记 → 真实终结 → 卸载 → 结果可见。见下表 | `src/core/src/io/{engine,contracts,engine_test}.cj` |
 | fs、Linux File／Stream／Combined、C ABI | fd 归属、每代原因、读写前缀、真实 join；共享宿主必须同时跑真实文件和流 | [Linux I/O](audit/linux-io.md) |
 | process、net、resolver | 观察停止不是回收；UDP 空报文不是 EOF；resolver 只在显式选配时工作 | [进程与网络](audit/process-net.md) |
 | time、concurrent、testing、HTTP | 时间域与注销；脚本化输入的真实前缀；连接、请求体、响应体的所有者 | [时钟、取消与 HTTP](audit/http-time.md) |
@@ -45,7 +45,7 @@ R1 的归档（本地 `dist/oros-linux-x86_64-daily/oros-linux-x86_64-daily.tar`
 
 文件第一次对比慢 13.1%，但七批范围重叠。为区分代码差异与运行次序，使用原来的两个 release 二进制、相同输入文件和 SDK，按 `ABBA BAAB` 交错启动八个进程（A 为 HEAD）。各组四个进程中位数再取中位数：文件读 HEAD 244086.7、候选 226379.5 ns/op，方向反转；不能认定文件读有稳定回退或加速。另两项交错结果分别为 529.5 → 231.2 与 93475.3 → 66893.2。见[交错原始样本](../../bench/paired.tsv)。未测吞吐上限、尾延迟、RSS 或跨 SDK。
 
-重跑：载入所列 Daily；新建恰含 4096 个 ASCII `a` 的可写文件；`bash linux/build_native.sh "$work/native"`；`(cd bench && OROS_NATIVE_DIR="$work/native" cjpm build --target-dir "$work/bench")`；`"$work/bench/release/bin/main" "$work/input"`。
+重跑：载入所列 Daily；新建恰含 4096 个 ASCII `a` 的可写文件；`bash src/platforms/linux/build_native.sh "$work/native"`；`(cd bench && OROS_NATIVE_DIR="$work/native" cjpm build --target-dir "$work/bench")`；`"$work/bench/release/bin/main" "$work/input"`。
 
 ## 运行中的反证及修复
 

@@ -31,8 +31,8 @@ Anchor schema (ANCHOR_SCHEMA)::
     {"schema": "oros-release-anchor/1",
      "inventories": {"common": {"<repo-relative path>": "<sha256>"},
                      "daily": {...}, "packaging": {...}},
-     "overlays": [{"source": "consumer/qualification/<file>.cj",
-                   "target": "core|linux|consumer/<path>.cj"}, ...],
+     "overlays": [{"source": "tests/consumer/qualification/<file>.cj",
+                   "target": "src/core|src/platforms/linux|tests/consumer/<path>.cj"}, ...],
      "gates": [{"gate": "daily" | "packaging-a" | "packaging-b",
                 "destination": "daily" | "packaging-a" | "packaging-b",
                 "receipt": "daily-pass.sha256" | "packaging-pass.sha256",
@@ -98,7 +98,7 @@ REQUIRED_ARTIFACTS = (
       for example in inputs.COMBINED_EXAMPLES],
 )
 REQUIRED_LOCKS = (
-    'source/combined-build/core/cjpm.lock',
+    'source/combined-build/src/core/cjpm.lock',
     *(f'source/examples/{name}/cjpm.lock' for name in
       (*inputs.EXAMPLES, 'linux_file', 'process', 'process_tool', 'http_loopback', 'config_http', 'resolver')),
     *(f'source/combined-delivery/{name}/cjpm.lock' for name in inputs.COMBINED_EXAMPLES),
@@ -236,7 +236,7 @@ def require_declared_negatives(manifests, inventories):
         if gate == 'daily':
             continue
         for name in entries:
-            if name.startswith('consumer/negative/') and name not in declared:
+            if name.startswith('tests/consumer/negative/') and name not in declared:
                 problems.append(f'{gate}:{name}')
     if problems:
         raise ValueError('undeclared negative fixture compiled: ' + ', '.join(problems[:8]))

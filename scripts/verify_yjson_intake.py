@@ -135,6 +135,21 @@ def checkout(root, key):
     return entries
 
 
+LEGACY_PREFIXES = (
+    ('json/', 'src/json/'),
+    ('core/', 'src/core/'),
+    ('linux/', 'src/platforms/linux/'),
+    ('consumer/', 'tests/consumer/'),
+)
+
+
+def live_name(name):
+    for old, new in LEGACY_PREFIXES:
+        if name.startswith(old):
+            return new + name.removeprefix(old)
+    return name
+
+
 def checked_path(root, name):
     path = PurePosixPath(name)
     require(path.parts and path.as_posix() == name and not path.is_absolute() and '..' not in path.parts,
@@ -209,7 +224,7 @@ def verify_sources(entries):
             require(disposition == 'test-only' and row['kind'] in TEST_INPUT_KINDS,
                     f'{key}:{name}: upstream target must be a test input')
         elif target != '-':
-            destination = checked_path(ROOT, target)
+            destination = checked_path(ROOT, live_name(target))
             require(destination.is_file(), f'{key}:{name}: source target does not exist: {target}')
             if disposition == 'retain':
                 require(digest(destination.read_bytes()) == sha, f'{key}:{name}: retained bytes differ')
@@ -252,7 +267,7 @@ def verify_api(roots, sources):
                 f'{key}:{name}: unknown API mapping')
         target, sep, symbol = row['target'].partition('#')
         require(sep and symbol, f'{key}:{name}: API row must target a path and symbol')
-        destination = checked_path(ROOT, target)
+        destination = checked_path(ROOT, live_name(target))
         require(destination.is_file(), f'{key}:{name}: API target does not exist: {target}')
         if target not in target_text:
             target_text[target] = destination.read_text()
@@ -451,11 +466,11 @@ def verify_combined_result(row):
             f'{name}: missing exact packaging or relocated consumer event')
     inputs = {'scripts/validate_packaging.sh', 'scripts/release_inputs.py', 'scripts/release_gate.sh', 'core/cjpm.toml',
               'examples/json_stream/cjpm.toml'}
-    inputs.update(path.relative_to(ROOT).as_posix() for path in (ROOT / 'core/src').rglob('*.cj')
-                  if not path.is_relative_to(ROOT / 'core/src/testing'))
+    inputs.update(path.relative_to(ROOT / 'src').as_posix() for path in (ROOT / 'src/core/src').rglob('*.cj')
+                  if not path.is_relative_to(ROOT / 'src/core/src/testing'))
     inputs.update(path.relative_to(ROOT).as_posix()
                   for path in (ROOT / 'examples/json_stream/src').glob('*.cj'))
-    manifest = [f'{digest(checked_path(ROOT, path).read_bytes())}  {path}' for path in sorted(inputs)]
+    manifest = [f'{digest(checked_path(ROOT, live_name(path)).read_bytes())}  {path}' for path in sorted(inputs)]
     require(sources.decode().splitlines() == manifest, f'{name}: wrong run source snapshot')
 
 
@@ -467,7 +482,7 @@ def verify_results(rows):
         require(state in ('not-run', 'pass', 'fail', 'n/a'), f'{key}: unknown assertion status')
         target_file, sep, event = target.partition('#')
         require(sep and event, f'{key}: assertion target has no exact event')
-        file = checked_path(ROOT, target_file)
+        file = checked_path(ROOT, live_name(target_file))
         if state in ('not-run', 'n/a'):
             require((log, sha) == ('-', '-'), f'{key}: unexecuted assertion has a receipt')
             require(state != 'n/a' or event.startswith('excluded:') and bool(event.removeprefix('excluded:')),

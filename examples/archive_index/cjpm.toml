@@ -13,10 +13,10 @@
   package-configuration = {}
 
 [dependencies]
-  oros = { path = "../../core" }
-  oros_linux_os = { path = "../../linux/oros_linux_os" }
-  oros_linux_pcre2 = { path = "../../linux/oros_linux_pcre2" }
-  oros_linux_sqlite = { path = "../../linux/oros_linux_sqlite" }
+  oros = { path = "../../src/core" }
+  oros_linux_os = { path = "../../src/platforms/linux/oros_linux_os" }
+  oros_linux_pcre2 = { path = "../../src/platforms/linux/oros_linux_pcre2" }
+  oros_linux_sqlite = { path = "../../src/platforms/linux/oros_linux_sqlite" }
 
 [ffi.c]
   oros_os_native = { path = "${OROS_OS_DIR}" }

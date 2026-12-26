@@ -6,9 +6,9 @@
 
 | 制品／源码位置 | 归属与依赖 | 显式选配 |
 | --- | --- | --- |
-| `core/` → 模块 `oros` | `oros.net`、`oros.http` 放在 `core/src/net/`、`core/src/http/`；复用 `oros.url`、`oros.io`、`oros.time`、`oros.concurrent`。同模块不等于共享 `internal`。 | 只含托管契约与协议实现。包导入不启动线程、不取系统信任、不查找原生库。不在根包重导出类型。 |
+| `src/core/` → 模块 `oros` | `oros.net`、`oros.http` 放在 `src/core/src/net/`、`src/core/src/http/`；复用 `oros.url`、`oros.io`、`oros.time`、`oros.concurrent`。同模块不等于共享 `internal`。 | 只含托管契约与协议实现。包导入不启动线程、不取系统信任、不查找原生库。不在根包重导出类型。 |
 | Linux 网络后端 → 现有独立模块 `oros_linux` | 依赖公开 `oros.net` 装配接口及 `oros.io`；在 Linux 侧拥有 DNS 系统接入、地址转码、socket 建立和流装配。复用现有 stream engine，不新增一套 TCP 数据轮询。 | 应用显式构造后端；将 `ffi.c`／原生构建输入留在后端及其显式链接配置。`oros.net` 和 HTTP 均不反向依赖后端。 |
-| `oros.tls` 与独立 TLS provider 制品 | `core/src/tls` 持有 provider 无关的身份、上下文及记录泵。`oros.http.secure.HttpsAssembly` 装配 HTTP/1.1；`Http2TlsConnector` 独立要求 ALPN `h2`，不作为 HTTP/1.1 路由注入。两者复用认证通道，只消费公开接口，父包 `oros.http` 不依赖它们。`tls/` 模块 `oros_awslc` 持有执行适配、FFI 和 AWS-LC 构建入口。 | 导入纯协议或安全装配都不选择 native provider。应用显式提供 provider、信任策略及连接能力；`core/cjpm.toml` 不声明原生 TLS 归档。详见[原生制品实测边界](wirestack-tls-native.md)。 |
+| `oros.tls` 与独立 TLS provider 制品 | `src/core/src/tls` 持有 provider 无关的身份、上下文及记录泵。`oros.http.secure.HttpsAssembly` 装配 HTTP/1.1；`Http2TlsConnector` 独立要求 ALPN `h2`，不作为 HTTP/1.1 路由注入。两者复用认证通道，只消费公开接口，父包 `oros.http` 不依赖它们。`src/providers/tls/` 模块 `oros_awslc` 持有执行适配、FFI 和 AWS-LC 构建入口。 | 导入纯协议或安全装配都不选择 native provider。应用显式提供 provider、信任策略及连接能力；`src/core/cjpm.toml` 不声明原生 TLS 归档。详见[原生制品实测边界](wirestack-tls-native.md)。 |
 
 Linux 先采用常规静态库；模块级 `[profile.build.combined]` 是单独验收的二进制模式。`oros = "dynamic"` 把未被根包导入的子包也合到 `liboros.so`；缺少 `import` 不是隔离。`oros.tls` 的纯契约可随 combined 合入；TLS 执行和 provider 必须留在独立制品，不以符号裁剪代替模块分离。生产源码不依赖 `oros.testing`；若发布不含测试设施的 combined 包，须从打包输入剔除测试包并用 `.cjo`／符号复核，不能仅靠消费方不 import。两个构建模式均不承诺将 `oros.net` 或 `oros.http` 作为独立点号根模块发行。
 
@@ -122,7 +122,7 @@ HTTP/1.1 服务端只在定长非空或分块请求的首个实际传输读取�
 
 ## 5. 链接证据与验收边界
 
-`WS02-LINK`：Linux x86_64，Cangjie Daily `1.3.0-alpha.20261126001016`、CJPM `1.3.0-alpha.11`。基线为 Oros 提交 `8ca02c476ce0597d2de8345955549c01e896068d` 的 `core/src`；另加临时 `oros.net`／`oros.http`、一个独立 FFI 模块和三个消费夹具。这是本地一次性探针；源码树不含探针脚本或原始日志，不能仅从 checkout 复跑。取得留存的 `probe.sh` 后，可校验 SHA-256 `14edbc1bf92d1ad705d1d1f45b90f2361be5816c7239321e8aee91bda4032caf`，再复制脚本到空工作目录，用指定 SDK 运行 `bash <scratch>/probe.sh <oros-checkout> 8ca02c476ce0597d2de8345955549c01e896068d`。
+`WS02-LINK`：Linux x86_64，Cangjie Daily `1.3.0-alpha.20261126001016`、CJPM `1.3.0-alpha.11`。基线为 Oros 提交 `8ca02c476ce0597d2de8345955549c01e896068d` 的 `src/core/src`；另加临时 `oros.net`／`oros.http`、一个独立 FFI 模块和三个消费夹具。这是本地一次性探针；源码树不含探针脚本或原始日志，不能仅从 checkout 复跑。取得留存的 `probe.sh` 后，可校验 SHA-256 `14edbc1bf92d1ad705d1d1f45b90f2361be5816c7239321e8aee91bda4032caf`，再复制脚本到空工作目录，用指定 SDK 运行 `bash <scratch>/probe.sh <oros-checkout> 8ca02c476ce0597d2de8345955549c01e896068d`。
 
 | 探针 | 已观察结果 |
 | --- | --- |

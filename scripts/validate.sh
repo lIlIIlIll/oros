@@ -27,10 +27,10 @@ cc --version | sed -n '1p' > "$work/cc.txt"
 mkdir -- "$work/source"
 (
     cd "$root"
-    mapfile -d '' -t files < <(find core linux consumer examples/pipe -type f ! -path '*/target/*' \
+    mapfile -d '' -t files < <(find src/core src/platforms/linux tests/consumer examples/pipe -type f ! -path '*/target/*' \
         \( -name '*.cj' -o -name '*.c' -o -name '*.h' -o -name cjpm.toml \) -print0 | sort -z)
     files=(scripts/validate.sh scripts/release_gate.sh scripts/daily_scenarios.tsv scripts/matrix.py scripts/release_inputs.py scripts/verify_delivery.py
-        linux/src/cfg.toml linux/process-cfg/cjc "${files[@]}")
+        src/platforms/linux/src/cfg.toml src/platforms/linux/process-cfg/cjc "${files[@]}")
     sha256sum "${files[@]}" > "$work/sources.sha256"
     cp --parents -- "${files[@]}" "$work/source"
     cd "$work/source"
@@ -39,7 +39,7 @@ mkdir -- "$work/source"
 root="$work/source"
 source "$root/scripts/release_gate.sh"
 (
-    cd "$root/core"
+    cd "$root/src/core"
     cjpm test -j1 --target-dir "$work/core-test-target" --timeout-each=15s --no-progress --no-color
 ) > "$work/core-tests.log" 2>&1 || {
     grep -E -A7 '^error:|^Error:|LLVM ERROR:|\[ FAILED \]' "$work/core-tests.log" >&2
@@ -57,29 +57,29 @@ rm -rf -- "$work/core-test-target"
 cc -std=c17 -O2 -g -Wall -Wextra -Werror -pthread -fdebug-prefix-map="$root"=. -DOL_TEST_PROBES \
     -Dpread=ol_probe_pread -Dpwrite=ol_probe_pwrite -Drenameat=ol_probe_renameat \
     -Dol_engine_take=ol_engine_take_uninstrumented -Dol_request_new=ol_request_new_uninstrumented \
-    -c "$root/consumer/native/file_publish_probe.c" -o "$work/native/ol_native.o"
-cc -std=c17 -O2 -g -Wall -Wextra -Werror -pthread -c "$root/consumer/native/scope_probe.c" -o "$work/native/scope_probe.o"
-cc -std=c17 -O2 -g -Wall -Wextra -Werror -pthread -c "$root/consumer/native/p1_probe.c" -o "$work/native/p1_probe.o"
+    -c "$root/tests/consumer/native/file_publish_probe.c" -o "$work/native/ol_native.o"
+cc -std=c17 -O2 -g -Wall -Wextra -Werror -pthread -c "$root/tests/consumer/native/scope_probe.c" -o "$work/native/scope_probe.o"
+cc -std=c17 -O2 -g -Wall -Wextra -Werror -pthread -c "$root/tests/consumer/native/p1_probe.c" -o "$work/native/p1_probe.o"
 cc -std=c17 -O2 -g -Wall -Wextra -Werror -pthread -DOL_TEST_PROBES \
-    -c "$root/consumer/native/matrix_probe.c" -o "$work/native/matrix_probe.o"
+    -c "$root/tests/consumer/native/matrix_probe.c" -o "$work/native/matrix_probe.o"
 cc -std=c17 -O2 -g -Wall -Wextra -Werror -pthread -DOL_TEST_PROBES \
-    -c "$root/consumer/native/ne12_probe.c" -o "$work/native/ne12_probe.o"
+    -c "$root/tests/consumer/native/ne12_probe.c" -o "$work/native/ne12_probe.o"
 # Instrumented: the TCP fixture helpers exist only in this archive.
 cc -std=c17 -O2 -g -Wall -Wextra -Werror -pthread -DOL_TEST_PROBES -fdebug-prefix-map="$root"=. \
-    -c "$root/linux/native/ol_stream.c" -o "$work/native/ol_stream.o"
+    -c "$root/src/platforms/linux/native/ol_stream.c" -o "$work/native/ol_stream.o"
 cc -std=c17 -O2 -g -Wall -Wextra -Werror -pthread -DOL_TEST_PROBES -fdebug-prefix-map="$root"=. \
-    -I"$root/linux/native" -c "$root/consumer/native/stream_tcp_fixture.c" -o "$work/native/stream_tcp_fixture.o"
+    -I"$root/src/platforms/linux/native" -c "$root/tests/consumer/native/stream_tcp_fixture.c" -o "$work/native/stream_tcp_fixture.o"
 cc -std=c17 -O2 -g -Wall -Wextra -Werror -pthread -DOL_TEST_PROBES -fdebug-prefix-map="$root"=. \
-    -Dwaitpid=ol_test_gate_waitpid -Dwaitid=ol_test_gate_waitid -c "$root/linux/native/ol_process.c" -o "$work/native/ol_process.o"
+    -Dwaitpid=ol_test_gate_waitpid -Dwaitid=ol_test_gate_waitid -c "$root/src/platforms/linux/native/ol_process.c" -o "$work/native/ol_process.o"
 cc -std=c17 -O2 -g -Wall -Wextra -Werror -pthread -fdebug-prefix-map="$root"=. \
-    -c "$root/consumer/native/process_wait_gate.c" -o "$work/native/process_wait_gate.o"
+    -c "$root/tests/consumer/native/process_wait_gate.c" -o "$work/native/process_wait_gate.o"
 cc -std=c17 -O2 -g -Wall -Wextra -Werror -pthread -DOL_TEST_PROBES -fdebug-prefix-map="$root"=. \
     -Drecvmsg=ol_test_net_recvmsg -Dol_net_submit=ol_net_submit_uninstrumented \
-    -c "$root/linux/native/ol_network.c" -o "$work/native/ol_network.o"
+    -c "$root/src/platforms/linux/native/ol_network.c" -o "$work/native/ol_network.o"
 cc -std=c17 -O2 -g -Wall -Wextra -Werror -pthread \
-    -c "$root/consumer/native/net_receive_error.c" -o "$work/native/net_receive_error.o"
+    -c "$root/tests/consumer/native/net_receive_error.c" -o "$work/native/net_receive_error.o"
 cc -std=c17 -O2 -g -Wall -Wextra -Werror -pthread -DOL_TEST_PROBES -fdebug-prefix-map="$root"=. \
-    -r -nostdlib "$root/linux/native/ol_resolver.c" "$root/linux/native/ol_resolver_request.c" \
+    -r -nostdlib "$root/src/platforms/linux/native/ol_resolver.c" "$root/src/platforms/linux/native/ol_resolver_request.c" \
     -o "$work/native/ol_resolver.o"
 ar rcs "$work/native/liboros_linux_native.a" "$work/native/ol_stream.o" "$work/native/ol_native.o" "$work/native/ol_process.o" \
     "$work/native/ol_network.o" "$work/native/ol_resolver.o" "$work/native/process_wait_gate.o" \
@@ -89,19 +89,19 @@ ar rcs "$work/native/liboros_linux_native.a" "$work/native/ol_stream.o" "$work/n
 # Only the qualification build swaps the host's no-op probe policy. Keep the
 # verified source snapshot intact so both sides of the overlay are reviewable.
 mkdir -- "$work/qualification"
-cp -a -- "$root/core" "$root/linux" "$root/consumer" "$work/qualification/"
+(cd "$root" && cp -a --parents -- src/core src/platforms/linux tests/consumer "$work/qualification/")
 python3 "$root/scripts/release_inputs.py" overlays > "$work/qualification-overlays.tsv"
 while IFS=: read -r source target; do
     cp -- "$root/$source" "$work/qualification/$target"
 done < "$work/qualification-overlays.tsv"
 (
-    cd "$work/qualification/consumer"
+    cd "$work/qualification/tests/consumer"
     # The process-enabled consumer needs the same flags during dependency scans.
     export OROS_PROCESS_CJC
     OROS_PROCESS_CJC=$(type -P cjc)
-    chmod 700 "$root/linux/process-cfg/cjc"
-    export PATH="$root/linux/process-cfg:$PATH"
-    [[ $(type -P cjc) == "$root/linux/process-cfg/cjc" ]]
+    chmod 700 "$root/src/platforms/linux/process-cfg/cjc"
+    export PATH="$root/src/platforms/linux/process-cfg:$PATH"
+    [[ $(type -P cjc) == "$root/src/platforms/linux/process-cfg/cjc" ]]
     timeout -k 10s 600s cjpm build -j1 --target-dir "$work/target"
 ) > "$work/build.log" 2>&1 || { cat "$work/build.log" >&2; exit 1; }
 consumer="$work/target/release/bin/main"
@@ -114,21 +114,21 @@ fi
 # fixture cannot establish that only the normal build hides its controls.
 for fixture in network_qualification_surface network_registry_surface; do
     cjc --output-type=staticlib --import-path="$work/target/release" \
-        "$root/consumer/negative/$fixture.cj" -o "$work/$fixture.a" \
+        "$root/tests/consumer/negative/$fixture.cj" -o "$work/$fixture.a" \
         >> "$work/network-qualification-positive.log" 2>&1
 done
 printf 'PASS network qualification calls\n' >> "$work/network-qualification-positive.log"
 cjc --output-type=staticlib --import-path="$work/target/release" \
-    "$root/consumer/negative/resolver_qualification_surface.cj" -o "$work/resolver_qualification_surface.a" \
+    "$root/tests/consumer/negative/resolver_qualification_surface.cj" -o "$work/resolver_qualification_surface.a" \
     > "$work/resolver-qualification-positive.log" 2>&1
 printf 'PASS resolver qualification calls\n' >> "$work/resolver-qualification-positive.log"
 
 cc -std=c17 -O2 -g -Wall -Wextra -Werror -fdebug-prefix-map="$root"=. \
-    "$root/consumer/native/process_child.c" -o "$work/process-child"
+    "$root/tests/consumer/native/process_child.c" -o "$work/process-child"
 cc -std=c17 -O2 -g -Wall -Wextra -Werror -fdebug-prefix-map="$root"=. \
-    "$root/consumer/native/process_observer_child.c" -o "$work/process-observer-child"
+    "$root/tests/consumer/native/process_observer_child.c" -o "$work/process-observer-child"
 cc -std=c17 -O2 -Wall -Wextra -Werror -fPIC -shared \
-    "$root/consumer/native/resolver_status_fixture.c" -ldl -o "$work/resolver-status-fixture.so"
+    "$root/tests/consumer/native/resolver_status_fixture.c" -ldl -o "$work/resolver-status-fixture.so"
 
 printf 'scenario\tstatus\tlog\n' > "$work/scenarios.tsv"
 printf 'core-lifecycle-tests\tpass\tcore-tests.log\n' >> "$work/scenarios.tsv"
@@ -211,7 +211,7 @@ done
 # Production omits the legacy file controls; their qualification build must
 # still exercise real requests, transfer counts, notifications and retirement.
 cc -std=c17 -O2 -Wall -Wextra -Werror -pthread -DOL_TEST_PROBES \
-    "$root/consumer/native/file_probe_surface.c" -L "$work/native" -loros_linux_native -o "$work/file-probe-surface"
+    "$root/tests/consumer/native/file_probe_surface.c" -L "$work/native" -loros_linux_native -o "$work/file-probe-surface"
 printf 'AAAAAAA' > "$work/fixtures/file-probe-surface"
 mkdir "$work/fixtures/rooted-file"
 printf 'abc' > "$work/fixtures/rooted-file/content"
@@ -241,8 +241,8 @@ done
 printf 'file-probe-surface\t%s\tfile-probe-surface.log\n' "$status" >> "$work/scenarios.tsv"
 
 # Hold the downstream spawn at the real upstream full-pipe observation.
-cc -std=c17 -O2 -g -Wall -Wextra -Werror -pthread -DOL_TEST_PROBES -I"$root/linux/native" -fdebug-prefix-map="$root"=. \
-    "$root/consumer/native/process_probe.c" -L "$work/native" -loros_linux_native \
+cc -std=c17 -O2 -g -Wall -Wextra -Werror -pthread -DOL_TEST_PROBES -I"$root/src/platforms/linux/native" -fdebug-prefix-map="$root"=. \
+    "$root/tests/consumer/native/process_probe.c" -L "$work/native" -loros_linux_native \
     -Wl,--wrap=posix_spawn -Wl,--wrap=waitpid -Wl,--wrap=free -o "$work/process-probe"
 status=pass
 timeout -k 2s 15s "$work/process-probe" "$work/process-child" "$work/fixtures/process-marker" \
@@ -251,8 +251,8 @@ if [[ $status == pass ]] && ! grep -Fxq 'PROCESS PROBE PASS' "$work/process-nati
 [[ $status == pass ]] || failed=1
 printf 'process-native\t%s\tprocess-native.log\n' "$status" >> "$work/scenarios.tsv"
 
-cc -std=c17 -O2 -g -Wall -Wextra -Werror -pthread -DOL_TEST_PROBES -I"$root/linux/native" -fdebug-prefix-map="$root"=. \
-    "$root/consumer/native/process_wait_probe.c" -L "$work/native" -loros_linux_native -o "$work/process-wait-probe"
+cc -std=c17 -O2 -g -Wall -Wextra -Werror -pthread -DOL_TEST_PROBES -I"$root/src/platforms/linux/native" -fdebug-prefix-map="$root"=. \
+    "$root/tests/consumer/native/process_wait_probe.c" -L "$work/native" -loros_linux_native -o "$work/process-wait-probe"
 status=pass
 timeout -k 2s 15s "$work/process-wait-probe" "$work/process-child" > "$work/process-wait.log" 2>&1 || status="fail:$?"
 grep -Fxq 'PROCESS WAIT PROBE PASS' "$work/process-wait.log" || status=fail
@@ -261,8 +261,8 @@ printf 'process-wait\t%s\tprocess-wait.log\n' "$status" >> "$work/scenarios.tsv"
 
 wraps=(pthread_mutex_init pthread_mutex_destroy pthread_cond_init pthread_cond_destroy pthread_create pthread_join
     pthread_cond_wait pthread_cond_broadcast pthread_sigmask posix_spawn_file_actions_init)
-cc -std=c17 -O2 -g -Wall -Wextra -Werror -pthread -DOL_TEST_PROBES -I"$root/linux/native" \
-    "$root/consumer/native/process_retirement_probe.c" -L "$work/native" -loros_linux_native \
+cc -std=c17 -O2 -g -Wall -Wextra -Werror -pthread -DOL_TEST_PROBES -I"$root/src/platforms/linux/native" \
+    "$root/tests/consumer/native/process_retirement_probe.c" -L "$work/native" -loros_linux_native \
     "${wraps[@]/#/-Wl,--wrap=}" -o "$work/process-retirement-probe"
 status=pass
 for mode in slot-mutex slot-cond slot-thread final-plan stop-first error-first mask-error; do
@@ -271,8 +271,8 @@ done
 [[ $status == pass ]] || failed=1
 printf 'process-retirement\t%s\tprocess-retirement.log\n' "$status" >> "$work/scenarios.tsv"
 
-cc -std=c17 -O2 -g -Wall -Wextra -Werror -pthread -I"$root/linux/native" -fdebug-prefix-map="$root"=. \
-    "$root/consumer/native/process_inheritance.c" -L "$work/native" -loros_linux_native -o "$work/process-inheritance"
+cc -std=c17 -O2 -g -Wall -Wextra -Werror -pthread -I"$root/src/platforms/linux/native" -fdebug-prefix-map="$root"=. \
+    "$root/tests/consumer/native/process_inheritance.c" -L "$work/native" -loros_linux_native -o "$work/process-inheritance"
 status=pass
 timeout -k 2s 20s "$work/process-inheritance" > "$work/process-inheritance.log" 2>&1 || status="fail:$?"
 for mode in open closed; do
@@ -281,8 +281,8 @@ done
 [[ $status == pass ]] || failed=1
 printf 'process-inheritance\t%s\tprocess-inheritance.log\n' "$status" >> "$work/scenarios.tsv"
 
-cc -std=c17 -O2 -g -Wall -Wextra -Werror -pthread -DOL_TEST_PROBES -I"$root/linux/native" -fdebug-prefix-map="$root"=. \
-    "$root/consumer/native/network_probe.c" -L "$work/native" -loros_linux_native \
+cc -std=c17 -O2 -g -Wall -Wextra -Werror -pthread -DOL_TEST_PROBES -I"$root/src/platforms/linux/native" -fdebug-prefix-map="$root"=. \
+    "$root/tests/consumer/native/network_probe.c" -L "$work/native" -loros_linux_native \
     -Wl,--wrap=malloc,--wrap=recv,--wrap=fcntl,--wrap=socket,--wrap=connect,--wrap=getpeername,--wrap=getsockopt \
     -o "$work/network-probe"
 status=pass
@@ -291,8 +291,8 @@ if [[ $status == pass ]] && ! grep -Eq '^NETWORK PROBE PASS checks=[1-9][0-9]* f
 [[ $status == pass ]] || failed=1
 printf 'network-kernel\t%s\tnetwork-kernel.log\n' "$status" >> "$work/scenarios.tsv"
 
-cc -std=c17 -O2 -g -Wall -Wextra -Werror -pthread -DOL_TEST_PROBES -I"$root/linux/native" \
-    -fdebug-prefix-map="$root"=. "$root/consumer/native/unix_stream_probe.c" \
+cc -std=c17 -O2 -g -Wall -Wextra -Werror -pthread -DOL_TEST_PROBES -I"$root/src/platforms/linux/native" \
+    -fdebug-prefix-map="$root"=. "$root/tests/consumer/native/unix_stream_probe.c" \
     -L "$work/native" -loros_linux_native -o "$work/unix-stream-probe"
 status=pass
 timeout -k 2s 60s "$work/unix-stream-probe" > "$work/unix-kernel.log" 2>&1 || status="fail:$?"
@@ -309,8 +309,8 @@ fi
 [[ $status == pass ]] || failed=1
 printf 'unix-kernel\t%s\tunix-kernel.log\n' "$status" >> "$work/scenarios.tsv"
 
-cc -std=c17 -O2 -g -Wall -Wextra -Werror -pthread -DOL_TEST_PROBES -I"$root/linux/native" \
-    -fdebug-prefix-map="$root"=. "$root/consumer/native/unix_datagram_probe.c" \
+cc -std=c17 -O2 -g -Wall -Wextra -Werror -pthread -DOL_TEST_PROBES -I"$root/src/platforms/linux/native" \
+    -fdebug-prefix-map="$root"=. "$root/tests/consumer/native/unix_datagram_probe.c" \
     -L "$work/native" -loros_linux_native -o "$work/unix-datagram-probe"
 status=pass
 timeout -k 2s 30s "$work/unix-datagram-probe" > "$work/unix-datagram-kernel.log" 2>&1 || status="fail:$?"
@@ -361,8 +361,8 @@ fi
 [[ $status == pass ]] || failed=1
 printf 'unix-datagram-kernel\t%s\tunix-datagram-kernel.log\n' "$status" >> "$work/scenarios.tsv"
 
-cc -std=c17 -O2 -g -Wall -Wextra -Werror -pthread -DOL_TEST_PROBES -I"$root/linux/native" -fdebug-prefix-map="$root"=. \
-    "$root/consumer/native/resolver_probe.c" -L "$work/native" -loros_linux_native -o "$work/resolver-probe"
+cc -std=c17 -O2 -g -Wall -Wextra -Werror -pthread -DOL_TEST_PROBES -I"$root/src/platforms/linux/native" -fdebug-prefix-map="$root"=. \
+    "$root/tests/consumer/native/resolver_probe.c" -L "$work/native" -loros_linux_native -o "$work/resolver-probe"
 status=pass
 timeout -k 2s 15s "$work/resolver-probe" > "$work/resolver-kernel.log" 2>&1 || status="fail:$?"
 grep -Eq '^RESOLVER PROBE PASS checks=[1-9][0-9]* failures=0$' "$work/resolver-kernel.log" || status=fail
@@ -394,8 +394,8 @@ printf 'managed-pipe\t%s\tmanaged-pipe.log\n' "$status" >> "$work/scenarios.tsv"
 
 # Stream lane: the exported read/write/half-close/close paths under a real
 # socketpair, driven directly so the poll thread is observable.
-cc -std=c17 -O2 -g -Wall -Wextra -Werror -pthread -DOL_TEST_PROBES -I"$root/linux/native" \
-    "$root/consumer/native/stream_probe.c" -L "$work/native" -loros_linux_native -lpthread \
+cc -std=c17 -O2 -g -Wall -Wextra -Werror -pthread -DOL_TEST_PROBES -I"$root/src/platforms/linux/native" \
+    "$root/tests/consumer/native/stream_probe.c" -L "$work/native" -loros_linux_native -lpthread \
     -o "$work/stream-probe" > "$work/stream-probe-build.log" 2>&1 || { cat "$work/stream-probe-build.log" >&2; exit 1; }
 status=pass
 timeout 60s "$work/stream-probe" > "$work/stream-lane.log" 2>&1 || status="fail:$?"
@@ -405,8 +405,8 @@ printf 'stream-lane\t%s\tstream-lane.log\n' "$status" >> "$work/scenarios.tsv"
 
 # Real TCP on loopback: the paths that exist only on a connected socket
 # (half-close over the wire, EPIPE instead of SIGPIPE, reset handling).
-cc -std=c17 -O2 -g -Wall -Wextra -Werror -pthread -DOL_TEST_PROBES -I"$root/linux/native" \
-    "$root/consumer/native/tcp_probe.c" -L "$work/native" -loros_linux_native -lpthread \
+cc -std=c17 -O2 -g -Wall -Wextra -Werror -pthread -DOL_TEST_PROBES -I"$root/src/platforms/linux/native" \
+    "$root/tests/consumer/native/tcp_probe.c" -L "$work/native" -loros_linux_native -lpthread \
     -o "$work/tcp-probe" > "$work/tcp-probe-build.log" 2>&1 || { cat "$work/tcp-probe-build.log" >&2; exit 1; }
 status=pass
 timeout 60s "$work/tcp-probe" > "$work/tcp-lane.log" 2>&1 || status="fail:$?"
@@ -416,8 +416,8 @@ printf 'tcp-lane\t%s\ttcp-lane.log\n' "$status" >> "$work/scenarios.tsv"
 
 # Connected-TCP lifetime options: the real kernel value after each set, the
 # protocol refusals, and the applied-prefix/stop rules, on a real connection.
-cc -std=c17 -O2 -g -Wall -Wextra -Werror -pthread -DOL_TEST_PROBES -I"$root/linux/native" \
-    "$root/consumer/native/tcp_options_probe.c" -L "$work/native" -loros_linux_native -lpthread \
+cc -std=c17 -O2 -g -Wall -Wextra -Werror -pthread -DOL_TEST_PROBES -I"$root/src/platforms/linux/native" \
+    "$root/tests/consumer/native/tcp_options_probe.c" -L "$work/native" -loros_linux_native -lpthread \
     -Wl,--wrap=setsockopt \
     -o "$work/tcp-options-probe" > "$work/tcp-options-probe-build.log" 2>&1 || { cat "$work/tcp-options-probe-build.log" >&2; exit 1; }
 status=pass
@@ -436,8 +436,8 @@ fi
 [[ $status == pass ]] || failed=1
 printf 'tcp-options-lane\t%s\ttcp-options-lane.log\n' "$status" >> "$work/scenarios.tsv"
 
-cc -std=c17 -O2 -g -Wall -Wextra -Werror -pthread -I"$root/linux/native" \
-    "$root/consumer/native/tcp_listener_options_probe.c" -L "$work/native" -loros_linux_native \
+cc -std=c17 -O2 -g -Wall -Wextra -Werror -pthread -I"$root/src/platforms/linux/native" \
+    "$root/tests/consumer/native/tcp_listener_options_probe.c" -L "$work/native" -loros_linux_native \
     -o "$work/tcp-listener-options-probe"
 status=pass
 timeout -k 2s 30s "$work/tcp-listener-options-probe" > "$work/tcp-listener-options-lane.log" 2>&1 || status="fail:$?"
@@ -454,8 +454,8 @@ printf 'tcp-listener-options-lane\t%s\ttcp-listener-options-lane.log\n' "$status
 
 # OS pipe: the two one-way stream profiles, a partial write larger than
 # PIPE_BUF, and EOF only after the last write end closes.
-cc -std=c17 -O2 -g -Wall -Wextra -Werror -pthread -DOL_TEST_PROBES -I"$root/linux/native" \
-    "$root/consumer/native/pipe_probe.c" -L "$work/native" -loros_linux_native -lpthread \
+cc -std=c17 -O2 -g -Wall -Wextra -Werror -pthread -DOL_TEST_PROBES -I"$root/src/platforms/linux/native" \
+    "$root/tests/consumer/native/pipe_probe.c" -L "$work/native" -loros_linux_native -lpthread \
     -o "$work/pipe-probe" > "$work/pipe-probe-build.log" 2>&1 || { cat "$work/pipe-probe-build.log" >&2; exit 1; }
 status=pass
 timeout 60s "$work/pipe-probe" > "$work/pipe-lane.log" 2>&1 || status="fail:$?"
@@ -465,8 +465,8 @@ printf 'pipe-lane\t%s\tpipe-lane.log\n' "$status" >> "$work/scenarios.tsv"
 
 # Notification failure: a broken wake channel must cost one round, not a record,
 # and must not terminate the process (the wake runs on the caller's thread).
-cc -std=c17 -O2 -g -Wall -Wextra -Werror -pthread -DOL_TEST_PROBES -I"$root/linux/native" \
-    "$root/consumer/native/notify_probe.c" -L "$work/native" -loros_linux_native -lpthread \
+cc -std=c17 -O2 -g -Wall -Wextra -Werror -pthread -DOL_TEST_PROBES -I"$root/src/platforms/linux/native" \
+    "$root/tests/consumer/native/notify_probe.c" -L "$work/native" -loros_linux_native -lpthread \
     -o "$work/notify-probe" > "$work/notify-probe-build.log" 2>&1 || { cat "$work/notify-probe-build.log" >&2; exit 1; }
 status=pass
 timeout 60s "$work/notify-probe" > "$work/notify-lane.log" 2>&1 || status="fail:$?"
@@ -475,8 +475,8 @@ grep -qx 'NOTIFY PROBE PASS' "$work/notify-lane.log" || status=fail
 printf 'notify-lane\t%s\tnotify-lane.log\n' "$status" >> "$work/scenarios.tsv"
 
 # Exit handshake: quiescent < joined < destroyable, each observed separately.
-cc -std=c17 -O2 -g -Wall -Wextra -Werror -pthread -DOL_TEST_PROBES -I"$root/linux/native" \
-    "$root/consumer/native/exit_probe.c" -L "$work/native" -loros_linux_native -lpthread \
+cc -std=c17 -O2 -g -Wall -Wextra -Werror -pthread -DOL_TEST_PROBES -I"$root/src/platforms/linux/native" \
+    "$root/tests/consumer/native/exit_probe.c" -L "$work/native" -loros_linux_native -lpthread \
     -o "$work/exit-probe" > "$work/exit-probe-build.log" 2>&1 || { cat "$work/exit-probe-build.log" >&2; exit 1; }
 status=pass
 timeout 60s "$work/exit-probe" > "$work/exit-lane.log" 2>&1 || status="fail:$?"
@@ -485,7 +485,7 @@ grep -qx 'EXIT PROBE PASS checks=30 failures=0 quiescent=1 joined=1 destroyable=
 printf 'exit-lane\t%s\texit-lane.log\n' "$status" >> "$work/scenarios.tsv"
 
 if grep -q $'^foreign-unscoped\tfail:139\t' "$work/scenarios.tsv"; then
-    cjc "$root/consumer/native/foreign_min.cj" -L "$work/native" -loros_linux_native -lpthread \
+    cjc "$root/tests/consumer/native/foreign_min.cj" -L "$work/native" -loros_linux_native -lpthread \
         -o "$work/foreign-min" > "$work/foreign-min-build.log" 2>&1
     foreign_status=0
     timeout 15s "$work/foreign-min" > "$work/foreign-min.log" 2>&1 || foreign_status=$?
@@ -493,7 +493,7 @@ if grep -q $'^foreign-unscoped\tfail:139\t' "$work/scenarios.tsv"; then
 fi
 modules="$work/target/release"
 if ! expect_compile_rejection cjc --error-count-limit all --output-type=staticlib --import-path="$modules" \
-    "$root/consumer/negative/pipe_factory_clock.cj" -o "$work/pipe-factory-clock.a" \
+    "$root/tests/consumer/negative/pipe_factory_clock.cj" -o "$work/pipe-factory-clock.a" \
     > "$work/pipe-factory-clock.log" 2>&1; then
     status=fail
 elif [[ $(grep -Ec "unknown named argument prefix 'clock:'|extra argument given for parameter list" \
@@ -508,7 +508,7 @@ fi
 printf 'pipe-factory-clock-negative\t%s\tpipe-factory-clock.log\n' "$status" >> "$work/scenarios.tsv"
 
 if ! expect_compile_rejection cjc --output-type=staticlib --import-path="$modules" \
-    "$root/consumer/negative/budget.cj" -o "$work/budget-negative.a" > "$work/budget-negative.log" 2>&1; then
+    "$root/tests/consumer/negative/budget.cj" -o "$work/budget-negative.a" > "$work/budget-negative.log" 2>&1; then
     status=fail
 elif grep -q 'cannot assign to immutable value' "$work/budget-negative.log" &&
     grep -q "'admit' is not a member of interface 'ProviderHost'" "$work/budget-negative.log" &&
@@ -521,7 +521,7 @@ fi
 [[ $status == pass ]] || failed=1
 printf 'budget-negative\t%s\tbudget-negative.log\n' "$status" >> "$work/scenarios.tsv"
 if ! expect_compile_rejection cjc --error-count-limit all --output-type=staticlib --import-path="$modules" \
-    "$root/consumer/negative/stream_surface.cj" -o "$work/stream-surface-negative.a" \
+    "$root/tests/consumer/negative/stream_surface.cj" -o "$work/stream-surface-negative.a" \
     > "$work/stream-surface-negative.log" 2>&1; then
     status=fail
 else
@@ -536,7 +536,7 @@ fi
 [[ $status == pass ]] || failed=1
 printf 'stream-surface-negative\t%s\tstream-surface-negative.log\n' "$status" >> "$work/scenarios.tsv"
 if ! expect_compile_rejection cjc --error-count-limit all --output-type=staticlib --import-path="$modules" \
-    "$root/consumer/negative/rooted_file_surface.cj" -o "$work/rooted-file-surface.a" \
+    "$root/tests/consumer/negative/rooted_file_surface.cj" -o "$work/rooted-file-surface.a" \
     > "$work/rooted-file-surface-negative.log" 2>&1; then
     status=fail
 else
@@ -553,7 +553,7 @@ printf 'rooted-file-surface-negative\t%s\trooted-file-surface-negative.log\n' "$
 # The public API exposes neither probe hooks nor result-storage injection;
 # refusal behavior is exercised through a core-only test constructor.
 if ! expect_compile_rejection cjc --output-type=staticlib --import-path="$modules" \
-    "$root/consumer/negative/probe_surface.cj" -o "$work/probe-surface.a" > "$work/probe-surface.log" 2>&1; then
+    "$root/tests/consumer/negative/probe_surface.cj" -o "$work/probe-surface.a" > "$work/probe-surface.log" 2>&1; then
     status=fail
 elif [[ $(grep -c "undeclared type name 'EngineProbes'" "$work/probe-surface.log") == 1 ]] &&
     [[ $(grep -c "undeclared type name 'CompletionStorage'" "$work/probe-surface.log") == 1 ]] &&

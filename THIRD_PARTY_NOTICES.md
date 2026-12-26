@@ -17,9 +17,9 @@ inventory does not grant permission to redistribute it under different terms.
 
 ## Optional system SQLite and PCRE2
 
-`linux/oros_linux_sqlite` links the system [SQLite 3](https://sqlite.org/)
+`src/platforms/linux/oros_linux_sqlite` links the system [SQLite 3](https://sqlite.org/)
 library ([public domain dedication](https://sqlite.org/copyright.html)).
-`linux/oros_linux_pcre2` links system [PCRE2](https://www.pcre.org/) in
+`src/platforms/linux/oros_linux_pcre2` links system [PCRE2](https://www.pcre.org/) in
 8-bit mode ([BSD 3-Clause license](https://github.com/PCRE2Project/pcre2/blob/master/LICENCE)).
 The adapters are separate Oros archives; neither third-party implementation,
 header nor binary is redistributed here. Build with the corresponding system
@@ -28,7 +28,7 @@ dependency is required by the pure core.
 
 ## Optional system zlib
 
-`linux/oros_linux_zlib` uses the system [zlib](https://zlib.net/) C API
+`src/platforms/linux/oros_linux_zlib` uses the system [zlib](https://zlib.net/) C API
 (`libz.so.1`, [zlib license](https://zlib.net/zlib_license.html)). The
 adapter archive contains only Oros code. No zlib source, headers or library
 are redistributed. Applications selecting it need the system development
@@ -36,7 +36,7 @@ headers at build time and the shared library at run time.
 
 ## Optional AWS-LC provider
 
-`tls/native/aws_lc/oros_tls_provider.{c,h}` adapts the pinned Wirestack C
+`src/providers/tls/native/aws_lc/oros_tls_provider.{c,h}` adapts the pinned Wirestack C
 provider; the shim is Apache-2.0. The separately built static provider contains
 [AWS-LC v5.5.0](https://github.com/aws/aws-lc/tree/991e67ff4cf04df4dd89e407f8b920c6936cb56a).
 Its delivery includes the upstream `LICENSE` and `NOTICE` verbatim under
@@ -50,7 +50,7 @@ The CookieJar uses the [Public Suffix List](https://publicsuffix.org/list/),
 revision `3955e3ec29b94c3cca7bd4509c5f14a7c0959e26`, under MPL-2.0. The
 snapshot, license text, provenance and offline generator are supplied in
 `third_party/public_suffix/`; the corresponding generated source is
-`core/src/http/public_suffix_data.cj`. The standalone combined distribution
+`src/core/src/http/public_suffix_data.cj`. The standalone combined distribution
 includes both at the same relative paths under `mpl-source/`. Run
 `python3 third_party/public_suffix/generate.py --check` from that source root.
 The MPL applies to the covered files, not to the rest of Oros.
@@ -59,7 +59,7 @@ The MPL applies to the covered files, not to the rest of Oros.
 
 `oros.http.h2` reproduces the [RFC 7541](https://www.rfc-editor.org/rfc/rfc7541.txt)
 (May 2015) Appendix A static table and Appendix B Huffman code, in
-`core/src/http/h2/hpack_core.cj` and `core/src/http/h2/hpack_huffman.cj`.
+`src/core/src/http/h2/hpack_core.cj` and `src/core/src/http/h2/hpack_huffman.cj`.
 These are IETF Code Components published after the current
 [IETF Trust Legal Provisions](https://trustee.ietf.org/documents/trust-legal-provisions/tlp-5/)
 took effect, so §4.c licenses them on the Revised BSD terms and §4.e requires

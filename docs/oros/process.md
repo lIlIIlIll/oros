@@ -1,6 +1,6 @@
 # 进程管线
 
-`oros.process` 定义进程策略，不链接原生 provider。Linux POSIX 后端默认不编入 `oros_linux`。需要它的消费包在 `[package]` 中设置 `override-compile-option = "--cfg=orosProcess=enabled,orosHttpFiles=disabled"`，导入 `oros_linux.LinuxProcessEngine` 并链接生产静态归档。覆盖 `--cfg` 时须列出两个选择值；不覆盖时均由 `linux/src/cfg.toml` 默认关闭。见 [`examples/process_policy`](../../examples/process_policy) 和 [`examples/process`](../../examples/process)。
+`oros.process` 定义进程策略，不链接原生 provider。Linux POSIX 后端默认不编入 `oros_linux`。需要它的消费包在 `[package]` 中设置 `override-compile-option = "--cfg=orosProcess=enabled,orosHttpFiles=disabled"`，导入 `oros_linux.LinuxProcessEngine` 并链接生产静态归档。覆盖 `--cfg` 时须列出两个选择值；不覆盖时均由 `src/platforms/linux/src/cfg.toml` 默认关闭。见 [`examples/process_policy`](../../examples/process_policy) 和 [`examples/process`](../../examples/process)。
 
 ## 输入和输出
 
@@ -28,4 +28,4 @@ Linux 在启动认领前仲裁撤销，认领后接管真实结果。原始 PID 
 
 `shutdown` 停止接纳，对显式受管调用提出 `EngineStopped`。普通捕获停止继续排空：先关闭各会话的父侧 stdin，再收拢父侧读取端。读到真实 EOF 与被引擎停止是不同的捕获终态。引擎等待捕获任务、所有原始子进程的回收或已记录的所有权故障，以及 provider 的独立退出确认。仍在运行的原始子进程可以让停机一直等待。普通管线不发终止信号；关闭最后一个读端后，再写该管道的子进程可能收到 `SIGPIPE`。
 
-资格与当前验证状态见 [`PROC-*`](../TRACEABILITY.md#p2-04-进程管线义务) 和 [`PROGRESS.md`](../PROGRESS.md)。
+资格与当前验证状态见 [`PROC-*`](../acceptance/TRACEABILITY.md#p2-04-进程管线义务) 和 [`PROGRESS.md`](../engineering/PROGRESS.md)。

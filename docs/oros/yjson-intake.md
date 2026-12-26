@@ -1,6 +1,6 @@
 # yjson 来源准入与验收索引
 
-`Y01` 固定迁入 Oros 的 yjson 源码、许可和断言输入。`Y02`–`Y08` 的目标路径是迁移映射，不代表已发布接口或已通过的测试。工作状态见 [PROGRESS](../PROGRESS.md#yjson-独立恢复点)，新数字契约见 [D-018](../../DECISIONS.md#d-018json-保留合法十进制数字的原字面)。
+`Y01` 固定迁入 Oros 的 yjson 源码、许可和断言输入。`Y02`–`Y08` 的目标路径是迁移映射，不代表已发布接口或已通过的测试。工作状态见 [PROGRESS](../engineering/PROGRESS.md#yjson-独立恢复点)，新数字契约见 [D-018](../../DECISIONS.md#d-018json-保留合法十进制数字的原字面)。
 
 ## 固定输入
 
@@ -54,8 +54,8 @@ Y02–Y04 在一个可构建变更中替换 Pure 文法、`Value` 解码和 Oros
 
 | 工具（从仓库根运行） | 参数顺序 | 判定 |
 | --- | --- | --- |
-| `python3 -B json/json_qualification/replay_programs.py` | `runtime macros suites combined install new-work` | 七个程序入口；运行时冻结逐进程验证，标准向量含 Pure、IDN 两条独立执行线。 |
-| `python3 -B json/json_qualification/replay_doc_profiles.py` | `runtime doc-ir.json combined install new-work` | 输入为固定 `cjdoc` 0.7.8 生成的 Doc IR v18；对照上游声明清单，逐例执行原编译、输出或诊断契约。`runtime` 须含原声明清单和工具脚本。 |
-| `python3 -B json/json_qualification/replay_benchmark_inputs.py` | `runtime combined install new-work` | 复跑选定输入、语义前置断言、固定工作量和 Pure／Native 校验和。SDK 的 `CANGJIE_STDX_PATH` 指向已安装 stdx。 |
-| `python3 -B json/json_qualification/compare_java_fixtures.py` | `runtime jars combined install new-work` | 用同一输入字节核对 Fastjson2 2.0.52、Jackson 2.17.2 的模型字段；JMH 1.37 及其依赖摘要见[对照收据](../../evidence/yjson/yjson-qualified-java/checks.json)。 |
-| `python3 -B json/json_qualification/replay_seven_preflight.py` | `runtime peers candidate sdk new-work` | `peers` 是按[外部收据](../../evidence/yjson/yjson-qualification-external/checks.json)校验并重建的比较器目录；`candidate` 是仓颉基准回放已构建的工作区。只执行七库正确性前置门，不生成正式计时收据。 |
+| `python3 -B src/json/json_qualification/replay_programs.py` | `runtime macros suites combined install new-work` | 七个程序入口；运行时冻结逐进程验证，标准向量含 Pure、IDN 两条独立执行线。 |
+| `python3 -B src/json/json_qualification/replay_doc_profiles.py` | `runtime doc-ir.json combined install new-work` | 输入为固定 `cjdoc` 0.7.8 生成的 Doc IR v18；对照上游声明清单，逐例执行原编译、输出或诊断契约。`runtime` 须含原声明清单和工具脚本。 |
+| `python3 -B src/json/json_qualification/replay_benchmark_inputs.py` | `runtime combined install new-work` | 复跑选定输入、语义前置断言、固定工作量和 Pure／Native 校验和。SDK 的 `CANGJIE_STDX_PATH` 指向已安装 stdx。 |
+| `python3 -B src/json/json_qualification/compare_java_fixtures.py` | `runtime jars combined install new-work` | 用同一输入字节核对 Fastjson2 2.0.52、Jackson 2.17.2 的模型字段；JMH 1.37 及其依赖摘要见[对照收据](../../evidence/yjson/yjson-qualified-java/checks.json)。 |
+| `python3 -B src/json/json_qualification/replay_seven_preflight.py` | `runtime peers candidate sdk new-work` | `peers` 是按[外部收据](../../evidence/yjson/yjson-qualification-external/checks.json)校验并重建的比较器目录；`candidate` 是仓颉基准回放已构建的工作区。只执行七库正确性前置门，不生成正式计时收据。 |

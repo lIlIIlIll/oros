@@ -151,7 +151,10 @@ def main() -> int:
     generated_paths = metadata.get("generated")
     if not isinstance(generated_paths, list) or generated_paths != ["../../core/src/http/public_suffix_data.cj"]:
         raise SystemExit("source.json generated paths do not match the generator contract")
-    output = (HERE / generated_paths[0]).resolve()
+    # The metadata names the distribution member. Source snapshots group modules under src/.
+    root = HERE.parents[1]
+    modules = root / "src" if (root / "src").is_dir() else root
+    output = modules / "core/src/http/public_suffix_data.cj"
     content = generated_source(version, revision, digest, exact, wildcard, exception)
     if args.check:
         if not output.exists() or output.read_text(encoding="utf-8") != content:

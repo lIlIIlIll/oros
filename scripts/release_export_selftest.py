@@ -30,9 +30,10 @@ def check_archive(path):
                          'examples/json_stream/cjpm.toml', 'examples/json_stream/src/main.cj'})
         required.add('linux/process-cfg/cjc')
         for name in exporter.inputs.PSL_SOURCE:
-            embedded = 'combined/mpl-source/' + name
-            required.update((name, embedded))
-            assert archive.extractfile(name).read() == archive.extractfile(embedded).read()
+            exported = exporter.export_source_name(name)
+            embedded = 'combined/mpl-source/' + exported
+            required.update((exported, embedded))
+            assert archive.extractfile(exported).read() == archive.extractfile(embedded).read()
         assert required <= set(names), required - set(names)
         assert not {'combined/oros/oros.testing.cjo', 'core/src/not_publish_test.cj', 'unexpected.log'} & set(names)
         assert not any(name.startswith(('consumer/', 'source/', 'qualification/')) for name in names)
@@ -78,7 +79,7 @@ def main():
         for name in exporter.STATIC_EXAMPLES:
             fixture.write(source / f'examples/{name}/cjpm.toml', fixture.MANIFEST)
             fixture.write(source / f'examples/{name}/src/main.cj', '// illustrative external fixture\n')
-        fixture.write(source / 'core/src/not_publish_test.cj', '// test must not be exported\n')
+        fixture.write(source / 'src/core/src/not_publish_test.cj', '// test must not be exported\n')
         run = tmp / 'run'
         anchor = fixture.build_evidence(source, run)
         fixture.write(run / 'packaging-a/unexpected.log', '/home/example-user/internal\n')
@@ -103,11 +104,11 @@ def main():
         licence.unlink()
         licence.symlink_to(run / 'packaging-a/inputs/LICENSE')
         expect_rejection(run, anchor, tmp / 'nonregular.tar', 'native/LICENSE')
-        fixture.write(source / 'core/src/x.cj', 'x' * (exporter.READ_BLOCK - 3) + '/home/example-user/release\n')
+        fixture.write(source / 'src/core/src/x.cj', 'x' * (exporter.READ_BLOCK - 3) + '/home/example-user/release\n')
         private_run = tmp / 'path-leak'
         private_anchor = fixture.build_evidence(source, private_run)
         expect_rejection(private_run, private_anchor, tmp / 'private.tar', 'private directory in exported payload')
-        fixture.write(source / 'core/src/x.cj', 'x\n')
+        fixture.write(source / 'src/core/src/x.cj', 'x\n')
         (source / exporter.PSL_LIST).write_bytes(psl + b'\n// /root/example-user/release\n')
         changed_psl = tmp / 'changed-psl'
         changed_anchor = fixture.build_evidence(source, changed_psl)

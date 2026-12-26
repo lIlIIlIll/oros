@@ -13,9 +13,9 @@
   package-configuration = {}
 
 [dependencies]
-  oros = { path = "../../core" }
-  oros_linux = { path = "../../linux" }
-  oros_linux_zlib = { path = "../../linux/oros_linux_zlib" }
+  oros = { path = "../../src/core" }
+  oros_linux = { path = "../../src/platforms/linux" }
+  oros_linux_zlib = { path = "../../src/platforms/linux/oros_linux_zlib" }
 
 [ffi.c]
   oros_linux_native = { path = "${OROS_NATIVE_DIR}" }

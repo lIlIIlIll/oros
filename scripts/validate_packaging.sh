@@ -34,7 +34,7 @@ proposals=(docs/oros/{design,packages,platform,foundations,native-io,provider}.m
 companions=(docs/oros/{fs,process,provider-resource-kinds,wirestack-migration,wirestack-interfaces,wirestack-intake,wirestack-matrix,wirestack-network,wirestack-http1,wirestack-http2,wirestack-tls,wirestack-tls-native,wirestack-content}.md)
 specification=("${proposals[@]}" "${companions[@]}" docs/oros/wirestack-{sources,gates,assertions}.tsv LICENSE THIRD_PARTY_NOTICES.md third_party/rfc7541/LICENSE)
 psl_inputs=(third_party/public_suffix/{LICENSE.MPL-2.0,source.json,generate.py,public_suffix_list.dat})
-psl_source=("${psl_inputs[@]}" core/src/http/public_suffix_data.cj)
+psl_source=("${psl_inputs[@]}" src/core/src/http/public_suffix_data.cj)
 declared_sources=$(python3 -B scripts/release_inputs.py snapshot packaging)
 mapfile -t files <<< "$declared_sources"
 sha256sum "${files[@]}" > "$work/sources.sha256"
@@ -72,13 +72,13 @@ printf 'PASS specification proposals=%s companions=%s\n' "${#proposals[@]}" "${#
 python3 scripts/release_inputs.py trimpath "$work/source" > "$work/trimpath.log" 2>&1
 cat "$work/trimpath.log"
 
-chmod 700 "$work/source/linux/process-cfg/cjc"
+chmod 700 "$work/source/src/platforms/linux/process-cfg/cjc"
 
 run_build() (
     cd -- "$work/source/examples/$1"
     if [[ $1 == process || $1 == process_tool ]]; then
         export OROS_PROCESS_CJC=$(command -v cjc)
-        export PATH="$work/source/linux/process-cfg:$PATH"
+        export PATH="$work/source/src/platforms/linux/process-cfg:$PATH"
     fi
     # Parallel dependency scans can strand cjc on a full 8 KiB output pipe.
     # Use the same serial build as the combined provider and bound the wait.
@@ -110,7 +110,7 @@ check_collection_negatives() {
     local surface_log="$work/${prefix}collection-surface-negative.log"
     local unselected_log="$work/${prefix}collection-unselected-negative.log"
     if ! expect_compile_rejection cjc --error-count-limit all --output-type=staticlib \
-        --import-path="$import_dir" consumer/negative/collection_surface.cj \
+        --import-path="$import_dir" tests/consumer/negative/collection_surface.cj \
         -o "$work/${prefix}collection-surface-negative.a" > "$surface_log" 2>&1; then
         printf 'Expected a normal compiler rejection: %s\n' "$surface_log" >&2
         exit 1
@@ -122,10 +122,10 @@ check_collection_negatives() {
     done
     if ! grep -Fq "'stepIterator' is not a member of class 'LinkedHashMap<Struct-String, Int64>'" "$surface_log"; then
         grep -A1 -F "no matching function declaration for function call 'stepIterator'" "$surface_log" |
-            grep -Fq "consumer/negative/collection_surface.cj:20:"
+            grep -Fq "tests/consumer/negative/collection_surface.cj:20:"
     fi
     if ! expect_compile_rejection cjc --error-count-limit all --output-type=staticlib \
-        --import-path="$import_dir" consumer/negative/collection_unselected.cj \
+        --import-path="$import_dir" tests/consumer/negative/collection_unselected.cj \
         -o "$work/${prefix}collection-unselected-negative.a" > "$unselected_log" 2>&1; then
         printf 'Expected a normal compiler rejection: %s\n' "$unselected_log" >&2
         exit 1
@@ -135,7 +135,7 @@ check_collection_negatives() {
     done
     local d063_log="$work/${prefix}collection-d063-negative.log"
     if ! expect_compile_rejection cjc --error-count-limit all --output-type=staticlib \
-        --import-path="$import_dir" consumer/negative/collection_d063.cj \
+        --import-path="$import_dir" tests/consumer/negative/collection_d063.cj \
         -o "$work/${prefix}collection-d063-negative.a" > "$d063_log" 2>&1; then
         printf 'Expected a normal compiler rejection: %s\n' "$d063_log" >&2
         exit 1
@@ -252,7 +252,7 @@ for example in "${examples[@]}"; do
     fi
 done
 if ! expect_compile_rejection cjc --output-type=staticlib --import-path="$work/pure-io-target/release" \
-    consumer/negative/qualification_surface.cj -o "$work/qualification-surface.a" \
+    tests/consumer/negative/qualification_surface.cj -o "$work/qualification-surface.a" \
     > "$work/qualification-surface.log" 2>&1; then
     printf 'Expected a normal compiler rejection: qualification-surface.log\n' >&2
     exit 1
@@ -261,7 +261,7 @@ grep -Fq "undeclared identifier 'hostLedgerForQualification'" "$work/qualificati
 grep -Fq "undeclared identifier 'hostCallsForQualification'" "$work/qualification-surface.log"
 printf 'PASS qualification-surface\n'
 if ! expect_compile_rejection cjc --error-count-limit all --output-type=staticlib \
-    --import-path="$work/pure-io-target/release" consumer/negative/io_error_kind.cj -o "$work/io-error-kind-negative.a" \
+    --import-path="$work/pure-io-target/release" tests/consumer/negative/io_error_kind.cj -o "$work/io-error-kind-negative.a" \
     > "$work/io-error-kind-negative.log" 2>&1; then
     printf 'Expected a normal compiler rejection: io-error-kind-negative.log\n' >&2
     exit 1
@@ -290,12 +290,12 @@ cp --parents -- third_party/rfc7541/LICENSE third_party/yjson/{LICENSE,THIRD_PAR
 mkdir "$combined_delivery/mpl-source"
 cp --parents -- "${psl_source[@]}" "$combined_delivery/mpl-source/"
 (cd "$combined_delivery/mpl-source" && python3 third_party/public_suffix/generate.py --check)
-mapfile -d '' -t combined_sources < <(find core/src -type f -name '*.cj' ! -path 'core/src/testing/*' -print0)
+mapfile -d '' -t combined_sources < <(find src/core/src -type f -name '*.cj' ! -path 'src/core/src/testing/*' -print0)
 cp --parents -- "${combined_sources[@]}" "$combined_build"
 {
-    cat core/cjpm.toml
+    cat src/core/cjpm.toml
     printf '\n[profile.build.combined]\n  oros = "dynamic"\n'
-} > "$combined_build/core/cjpm.toml"
+} > "$combined_build/src/core/cjpm.toml"
 # CJC hashes the spelling of -p into file-private type IDs before applying
 # --trimpath. Preserve the source tree and pass the same directory relatively.
 mkdir "$work/combined-tools"
@@ -317,7 +317,7 @@ exec "$OROS_REAL_CJC" "${args[@]}"
 CJC
 chmod 700 "$work/combined-tools/cjc"
 (
-    cd "$combined_build/core"
+    cd "$combined_build/src/core"
     OROS_REAL_CJC=$(type -P cjc)
     export OROS_REAL_CJC OROS_COMBINED_ROOT="$PWD" OROS_COMBINED_INPUTS="$work/combined-input-paths.log"
     # CJPM's final --whole-archive list follows package completion order.
@@ -371,7 +371,7 @@ done
 check_collection_negatives "$combined_delivery/oros" "combined-"
 printf 'PASS combined-collection-negative\n'
 
-bash json/json_qualification/verify_packages.sh "$work/json-packaging" "$combined_delivery/oros" \
+bash src/json/json_qualification/verify_packages.sh "$work/json-packaging" "$combined_delivery/oros" \
     "$work/source/json-delivery" > "$work/json-packaging.log" 2>&1
 grep -Fxq 'PASS json-installed-protocol-negative' "$work/json-packaging.log"
 printf 'PASS json-installed-choices\n'
@@ -389,7 +389,7 @@ for example in linux_file process; do
 done
 printf 'PASS process-missing-native\n'
 
-bash -x linux/build_native.sh "$work/native" > "$work/native-build.log" 2>&1
+bash -x src/platforms/linux/build_native.sh "$work/native" > "$work/native-build.log" 2>&1
 archive="$work/native/liboros_linux_native.a"
 ar t "$archive" > "$work/archive.members"
 # Keep native acquisition, data and process acquisition separate at final link.
@@ -432,7 +432,7 @@ grep -Fx 'PASS linux-file' "$work/linux.log"
 grep -Fx 'PASS linux-mixed' "$work/linux.log"
 [[ $(cat "$work/file") == AabAAAA ]]
 if ! expect_compile_rejection cjc --output-type=staticlib --import-path="$work/linux-target/release" \
-    consumer/negative/process_not_selected.cj -o "$work/unselected-process.a" \
+    tests/consumer/negative/process_not_selected.cj -o "$work/unselected-process.a" \
     > "$work/process-not-selected.log" 2>&1; then
     printf 'Expected a normal compiler rejection: process-not-selected.log\n' >&2
     exit 1
@@ -441,7 +441,7 @@ grep -Fq "undeclared identifier 'LinuxProcessEngine'" "$work/process-not-selecte
 printf 'PASS process-not-selected\n'
 
 if ! expect_compile_rejection cjc --output-type=staticlib --import-path="$work/linux-target/release" \
-    consumer/negative/linux_probe_surface.cj -o "$work/linux-probe-surface.a" \
+    tests/consumer/negative/linux_probe_surface.cj -o "$work/linux-probe-surface.a" \
     > "$work/linux-probe-surface.log" 2>&1; then
     printf 'Expected a normal compiler rejection: linux-probe-surface.log\n' >&2
     exit 1
@@ -463,8 +463,8 @@ if grep -Eq '[[:space:]][Tt] ol_(net|resolver)_|oros(_linux)?\.net([[:digit:]:.]
     exit 1
 fi
 timeout -k 2s 15s "$process" > "$work/linux-process.log" 2>&1
-cc -std=c17 -O2 -Wall -Wextra -Werror -pthread -Ilinux/native \
-    consumer/native/process_inheritance.c "$archive" -o "$work/production-inheritance"
+cc -std=c17 -O2 -Wall -Wextra -Werror -pthread -Isrc/platforms/linux/native \
+    tests/consumer/native/process_inheritance.c "$archive" -o "$work/production-inheritance"
 timeout -k 2s 20s "$work/production-inheritance" > "$work/production-inheritance.log" 2>&1
 for mode in open closed; do
     grep -Fxq "inherit-supervisor mode=$mode scenario=ok exit=0" "$work/production-inheritance.log"
@@ -489,7 +489,7 @@ if grep -Eiq '[[:space:]](ol_(net|resolver|tls)_|SSL_connect$|SSL_new$)|wirestac
     printf 'Tool application linked an unselected network or TLS provider\n' >&2
     exit 1
 fi
-timeout -k 2s 120s python3 -E consumer/interop/process_tool_interop.py "$tool" "$work/process-tool-cases" \
+timeout -k 2s 120s python3 -E tests/consumer/interop/process_tool_interop.py "$tool" "$work/process-tool-cases" \
     > "$work/process-tool-interop.log" 2>&1
 tool_log="$work/process-tool-interop.log"
 for item in file-exact:0 argv:2 file-missing:2 file-over:2 file-over-many:2 \
@@ -529,7 +529,7 @@ if grep -Eiq '[[:space:]](ol_(proc|resolver|tls)_|SSL_connect$|SSL_new$)|wiresta
 fi
 timeout -k 2s 30s "$http" > "$work/http-loopback.log" 2>&1
 grep -Fx 'PASS http-loopback accepts=2 dials=2 requests=5 truncated=1' "$work/http-loopback.log"
-timeout -k 2s 45s python3 -E consumer/interop/http_interop.py "$http" > "$work/http-interop.log" 2>&1
+timeout -k 2s 45s python3 -E tests/consumer/interop/http_interop.py "$http" > "$work/http-interop.log" 2>&1
 grep -Fx 'PASS http-interop client=207/9 binary=exact server=fixed,chunked rejected=5 bad-payload=400 requests=3 accepts=6' "$work/http-interop.log"
 
 OROS_NATIVE_DIR="$work/native" run_build config_http config-http-target > "$work/config-http-build.log" 2>&1
@@ -543,7 +543,7 @@ if grep -Eiq '[[:space:]](ol_(proc|resolver|tls|test)_|SSL_connect$|SSL_new$)|wi
     printf 'Configuration client linked an unselected implementation\n' >&2
     exit 1
 fi
-timeout -k 2s 120s python3 -E consumer/interop/config_http_interop.py "$client" "$work/config-http-cases" \
+timeout -k 2s 120s python3 -E tests/consumer/interop/config_http_interop.py "$client" "$work/config-http-cases" \
     > "$work/config-http-interop.log" 2>&1
 config_log="$work/config-http-interop.log"
 for item in a-first:0 b-first:0 split:0 invalid-config:2 invalid-target-grammar:2 https:2 \
@@ -647,7 +647,7 @@ timeout -k 2s 30s "$work/numeric-minimal-target/release/bin/main" > "$work/numer
 grep -Fxq 'PASS http-loopback accepts=2 dials=2 requests=5 truncated=1' "$work/numeric-minimal.log"
 printf 'PASS numeric-without-process-or-resolver\n'
 if ! expect_compile_rejection cjc --output-type=staticlib --import-path="$work/linux-process-target/release" \
-    consumer/negative/process_qualification_surface.cj -o "$work/process-qualification-surface.a" \
+    tests/consumer/negative/process_qualification_surface.cj -o "$work/process-qualification-surface.a" \
     > "$work/process-qualification-surface.log" 2>&1; then
     printf 'Expected a normal compiler rejection: process-qualification-surface.log\n' >&2
     exit 1
@@ -657,7 +657,7 @@ grep -Fq "undeclared identifier 'beforeToolSubmission'" "$work/process-qualifica
 grep -Fq "undeclared identifier 'parkProcessWakeFailure'" "$work/process-qualification-surface.log"
 printf 'PASS process-qualification-surface\n'
 if ! expect_compile_rejection cjc --output-type=staticlib --import-path="$work/linux-process-target/release" \
-    consumer/negative/process_module_surface.cj -o "$work/process-module-surface.a" \
+    tests/consumer/negative/process_module_surface.cj -o "$work/process-module-surface.a" \
     > "$work/process-module-surface.log" 2>&1; then
     printf 'Expected a normal compiler rejection: process-module-surface.log\n' >&2
     exit 1
@@ -684,12 +684,12 @@ qualification_surface() {
     while IFS= read -r helper; do grep -Fq "undeclared identifier '$helper'" "$log"; done < "$controls"
     printf 'PASS %s-qualification-surface\n' "$label"
 }
-qualification_surface network http-loopback-target consumer/qualification/network_qualification.cj \
-    consumer/negative/network_{qualification,registry}_surface.cj
+qualification_surface network http-loopback-target tests/consumer/qualification/network_qualification.cj \
+    tests/consumer/negative/network_{qualification,registry}_surface.cj
 # This is the very same normal CJO whose external resolver above was built and ran;
 # the numeric HTTP consumer alone cannot prove the selected resolver surface.
-qualification_surface resolver resolver-target consumer/qualification/resolver_qualification.cj \
-    consumer/negative/resolver_qualification_surface.cj
+qualification_surface resolver resolver-target tests/consumer/qualification/resolver_qualification.cj \
+    tests/consumer/negative/resolver_qualification_surface.cj
 
 cd "$work"
 # Derived from the consumer list so a new consumer cannot silently drop out of
@@ -728,7 +728,7 @@ for example in "${examples[@]}"; do
 done
 locks+=("source/examples/linux_file/cjpm.lock" "source/examples/process/cjpm.lock" "source/examples/process_tool/cjpm.lock"
     "source/examples/http_loopback/cjpm.lock" "source/examples/config_http/cjpm.lock" "source/examples/resolver/cjpm.lock")
-locks+=("source/combined-build/core/cjpm.lock")
+locks+=("source/combined-build/src/core/cjpm.lock")
 for example in "${combined_examples[@]}"; do
     locks+=("source/combined-delivery/$example/cjpm.lock")
 done

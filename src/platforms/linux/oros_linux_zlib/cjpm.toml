@@ -1,0 +1,19 @@
+[package]
+  cjc-version = "1.3.0"
+  name = "oros_linux_zlib"
+  organization = ""
+  description = "Optional synchronous DEFLATE provider for Oros using system zlib"
+  version = "1.0.0"
+  target-dir = ""
+  script-dir = ""
+  output-type = "static"
+  compile-option = ""
+  override-compile-option = ""
+  link-option = "-lz"
+  package-configuration = {}
+
+[dependencies]
+  oros = { path = "../../../core" }
+
+[ffi.c]
+  oros_zlib_native = { path = "${OROS_ZLIB_DIR}" }

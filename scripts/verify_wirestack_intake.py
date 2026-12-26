@@ -13,12 +13,36 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from supplemental.wirestack_receipts import (
+from tests.supplemental.wirestack_receipts import (
     EVIDENCE, H2_REPLAYS, NATIVE_H2_STATUS, NETWORK_RECEIPTS, NETWORK_SCENARIOS,
     PEER_CANDIDATES, PEER_COMPANIONS, PEER_LOG, PEER_OUTPUT, WIRE_EXTERNAL, WORK_PACKAGES,
 )
 
 ROOT = Path(__file__).resolve().parent.parent
+LEGACY_PREFIXES = (
+    ('core/', 'src/core/'),
+    ('linux/', 'src/platforms/linux/'),
+    ('tls/', 'src/providers/tls/'),
+    ('json/', 'src/json/'),
+    ('consumer/', 'tests/consumer/'),
+    ('interop/', 'tests/interop/'),
+    ('supplemental/', 'tests/supplemental/'),
+    ('trial/', 'tests/trial/'),
+)
+
+
+def live_name(name):
+    for old, new in LEGACY_PREFIXES:
+        if name.startswith(old):
+            return new + name.removeprefix(old)
+    return name
+
+
+def resolve_path(root, name):
+    candidate = root / live_name(name)
+    if candidate.exists() or root == ROOT:
+        return candidate
+    return root / name
 CATALOG = ROOT / 'docs/oros/wirestack-sources.tsv'
 GATES = ROOT / 'docs/oros/wirestack-gates.tsv'
 ASSERTIONS = ROOT / 'docs/oros/wirestack-assertions.tsv'
@@ -141,9 +165,9 @@ def verify_network_target(target, receipt):
         namespace = ROOT / 'evidence/wirestack' / EVIDENCE[receipt][0] / 'namespace-inputs.sha256'
         digests = {**digests, dispatcher: manifest_hashes(namespace).get(dispatcher)}
     for item in inputs:
-        if file_digest(ROOT / item) != digests.get(item):
+        if file_digest(ROOT / live_name(item)) != digests.get(item):
             raise ValueError(f'{receipt}: network scenario source differs for {item}')
-    if not re.search(rf'^(?:private )?func {symbol}\(', (ROOT / path).read_text(), re.MULTILINE):
+    if not re.search(rf'^(?:private )?func {symbol}\(', (ROOT / live_name(path)).read_text(), re.MULTILINE):
         raise ValueError(f'{receipt}: missing network assertion {target}')
     directory = ROOT / 'evidence/wirestack' / EVIDENCE[receipt][0]
     verify_network_run(directory, dispatcher, log, scenario, digests)
@@ -240,12 +264,12 @@ def verify_peer_target(target, receipt):
     if not match:
         raise ValueError(f'invalid peer assertion: {target}')
     name, symbol, variant = match.groups()
-    data = (ROOT / name).read_bytes()
+    data = (ROOT / live_name(name)).read_bytes()
     digests = receipt_hashes(receipt)
     if hashlib.sha256(data).hexdigest() != digests.get(name):
         raise ValueError(f'{receipt}: peer assertion source differs for {target}')
     for item in PEER_COMPANIONS.get(receipt, ()):
-        if file_digest(ROOT / item) != digests.get(item):
+        if file_digest(ROOT / live_name(item)) != digests.get(item):
             raise ValueError(f'{receipt}: peer companion source differs for {item}')
     if not any(isinstance(node, ast.FunctionDef) and node.name == symbol for node in ast.parse(data).body):
         raise ValueError(f'missing peer assertion: {target}')
@@ -303,14 +327,14 @@ def verify_file_target(row):
                  'linux/oros_linux_http_files/validate_upload_lifecycle.sh',
                  'consumer/qualification/http_files_upload_qualification.cj',
                  'consumer/native/http_files_upload_lifecycle.c'):
-        if file_digest(ROOT / name) != digests.get(name):
+        if file_digest(ROOT / live_name(name)) != digests.get(name):
             raise ValueError(f'file service: tested source differs for {name}')
-    if not re.search(rf'^func {symbol}\(', (ROOT / path).read_text(), re.MULTILINE):
+    if not re.search(rf'^func {symbol}\(', (ROOT / live_name(path)).read_text(), re.MULTILINE):
         raise ValueError(f'missing file-service assertion: {case[0]}')
     if receipt in ('D037-files', 'D011-flow-files', 'D011-wire-files'):
         for source in ('interop/websocket/src/file_replay.cj', 'core/src/http/file_body.cj',
                        'core/src/http/secure/server_worker.cj'):
-            if file_digest(ROOT / source) != digests.get(source):
+            if file_digest(ROOT / live_name(source)) != digests.get(source):
                 raise ValueError(f'file replay: input differs for {source}')
     verify_file_events(receipt, case)
 
@@ -452,9 +476,9 @@ def verify_provider_cases():
                  'consumer/interop/tls_provider_material.py', 'scripts/validate_wirestack_protocols.sh',
                  'tls/src/provider.cj', 'tls/native/aws_lc/oros_tls_provider.c',
                  'tls/native/aws_lc/oros_tls_provider.h', 'core/src/tls/context.cj'):
-        if file_digest(ROOT / path) != inputs.get(path):
+        if file_digest(ROOT / live_name(path)) != inputs.get(path):
             raise ValueError(f'{receipt}: provider input differs for {path}')
-    cases = TARGET_CASE.findall((ROOT / test).read_text())
+    cases = TARGET_CASE.findall((ROOT / live_name(test)).read_text())
     passed = (directory / 'provider-cases.txt').read_text().splitlines()
     if not cases or len(set(cases)) != len(cases) or sorted(cases) != sorted(passed):
         raise ValueError(f'{receipt}: missing, duplicate or unexpected provider case')
@@ -713,7 +737,7 @@ def verify_receive_inputs(directory):
     if not all(daily[path] == peers[path] for path in daily.keys() & peers.keys()):
         raise ValueError('read shutdown: Daily and protocol inputs disagree')
     for path, digest in (daily | peers).items():
-        if file_digest(ROOT / path) != digest:
+        if file_digest(ROOT / live_name(path)) != digest:
             raise ValueError(f'read shutdown: tested source differs for {path}')
     verify_wire_events(directory, 'D048-network')
     with (directory / 'matrix.tsv').open(newline='') as source:
@@ -1011,7 +1035,7 @@ def verify_mapping(row, upstream, definitions, receipts, source_root=ROOT):
             raise ValueError(f'invalid target assertion: {target}')
         if native_h2 and state != NATIVE_H2_STATUS[receipt]:
             raise ValueError(f'{receipt}: native H2 evidence must use {NATIVE_H2_STATUS[receipt]} status')
-        path = source_root / name
+        path = resolve_path(source_root, name)
         if path not in definitions:
             definitions[path] = set(TARGET_CASE.findall(path.read_text(encoding='utf-8')))
         if symbol not in definitions[path]:
@@ -1031,7 +1055,7 @@ def verify_mapping(row, upstream, definitions, receipts, source_root=ROOT):
             inputs = receipt_hashes(receipt)
             sources = (name,) + native_h2_dependencies(receipt) if native_h2 else (name,)
             for source in sources:
-                if hashlib.sha256((source_root / source).read_bytes()).hexdigest() != inputs.get(source):
+                if hashlib.sha256(resolve_path(source_root, source).read_bytes()).hexdigest() != inputs.get(source):
                     raise ValueError(f'{receipt}: tested source differs for {source}')
 
 

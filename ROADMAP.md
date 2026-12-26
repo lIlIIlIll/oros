@@ -1,6 +1,6 @@
 # Oros 路线图
 
-按 [全库设计 §3](docs/oros/design.md#3-四阶段落地顺序) 划分 P1–P4。包清单和直接依赖以 [包边界](docs/oros/packages.md) 为准。本页规定何时可以进入下一建设阶段；执行顺序见 [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md)，通过证据见 [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md)，当前所处位置见 [docs/PROGRESS.md](docs/PROGRESS.md)。
+按 [全库设计 §3](docs/oros/design.md#3-四阶段落地顺序) 划分 P1–P4。包清单和直接依赖以 [包边界](docs/oros/packages.md) 为准。本页规定何时可以进入下一建设阶段；执行顺序见 [docs/engineering/IMPLEMENTATION_PLAN.md](docs/engineering/IMPLEMENTATION_PLAN.md)，通过证据见 [docs/acceptance/ACCEPTANCE.md](docs/acceptance/ACCEPTANCE.md)，当前所处位置见 [docs/engineering/PROGRESS.md](docs/engineering/PROGRESS.md)。
 
 以下四阶段是建设顺序记录。限定平台（Linux x86_64／指定 Daily）上，本页 P0–P3 所列的**已选范围**已通过并留有同源证据；未列出的条目与其他平台不随阶段推进自动获得资格。P4 未纳入本次交付，仍按应用需求逐项启用。
 

@@ -5,5 +5,5 @@
   output-type = "executable"
 
 [dependencies]
-  oros = { path = "../../core" }
-  oros_json_macros = { path = "../../json/json_macros" }
+  oros = { path = "../../src/core" }
+  oros_json_macros = { path = "../../src/json/json_macros" }

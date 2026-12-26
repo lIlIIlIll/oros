@@ -507,7 +507,7 @@ TCP／OS pipe、进程和 UDP 不进入本矩阵；各资源需要独立的平�
 
 任一步未通过时，后续步骤的结果不能用来反推前一步成立；这是单向门槛，不是加权评分。
 
-首个 Linux 实现验证入口为仓库根目录的 [`scripts/validate.sh`](../../validate.sh)。在目标 SDK 环境中，从仓库根目录运行
+首个 Linux 实现验证入口为仓库根目录的 [`scripts/validate.sh`](../../scripts/validate.sh)。在目标 SDK 环境中，从仓库根目录运行
 `bash scripts/validate.sh ./validation-run`，其中 `validation-run` 必须尚不存在。
 脚本构建独立消费包，保存原始日志、源码摘要和逐项矩阵。返回码 `0` 表示矩阵通过，`3` 表示已运行检查未失败但矩阵尚未闭合；
 运行或构建失败返回非零，不能用冒烟成功代替门槛。
@@ -534,7 +534,7 @@ M29 给两个文件各留一份普通完成和字节额度，使用两个 worker
 首轮原型使用 POSIX loopback 通知与有界文件 worker；其记录不验证 libuv loop 或 stream provider 的资格。
 
 在 Linux x86_64 的 STS 1.1.3 上，M10 的外部 `pthread` 回调路径出现进程收尾崩溃。
-不依赖 Oros 的 [`consumer/native/foreign_min.cj`](../../consumer/native/foreign_min.cj) 也能正常返回回调值，
+不依赖 Oros 的 [`tests/consumer/native/foreign_min.cj`](../../tests/consumer/native/foreign_min.cj) 也能正常返回回调值，
 随后在 `CJ_SchmonPreemptRunning` 收到 `SIGSEGV`。运行器遇到该信号退出会额外保留独立复现的日志和退出码。
 在目标 SDK 能正常收尾前，不把这条路径计入通过，也不放宽 foreign 上下文的拒绝策略。
 

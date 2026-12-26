@@ -10,7 +10,7 @@ cd -- "$1"
 export TMPDIR="$PWD" TMP="$PWD" TEMP="$PWD"
 compiler=(timeout -k 2s 45s cjc -O2)
 cjc --version | tee sdk.txt
-cp -R -- "$root/core/src/"{path,glob} .
+cp -R -- "$root/src/core/src/"{path,glob} .
 cp -- "$root/bench/local_mode/"{glob.patch,glob_match.cj,run.sh} .
 sha256sum path/*.cj glob/*.cj glob.patch glob_match.cj run.sh > inputs.sha256
 mkdir oros

@@ -34,4 +34,4 @@ mkdir oros-install && tar -xf oros-linux-x86_64-daily.tar -C oros-install &&
 
 `DELIVERY-SHA256SUMS` 校验由接收方拿到的文件是否一致。重新裁决还需取得**同一轮**三门根、冻结源码和工具、补证原件，以及对照用的历史原始配置。不要用新目录现算的摘要替代受信摘要，也不要把公开摘要校验称为重跑原始场景。参见[资格重放步骤](audit/signoff-replay.md)。
 
-[`qualification-tools.sha256`](../../evidence/daily/oros-linux-x86_64-daily-11baa5ca/qualification-tools.sha256) 只列出 `supplemental/` 补证文件的摘要；要核对这些摘要还需对应的源码。根目录的 `scripts/release_runner.py`、`scripts/release_export.py` 等工具另见[公开收据](../../evidence/daily/oros-linux-x86_64-daily-11baa5ca/receipt.json)的 `tools` 字段。这两份清单都不是可单独执行的完整工具包。
+[`qualification-tools.sha256`](../../evidence/daily/oros-linux-x86_64-daily-11baa5ca/qualification-tools.sha256) 只列出 `tests/supplemental/` 补证文件的摘要；要核对这些摘要还需对应的源码。根目录的 `scripts/release_runner.py`、`scripts/release_export.py` 等工具另见[公开收据](../../evidence/daily/oros-linux-x86_64-daily-11baa5ca/receipt.json)的 `tools` 字段。这两份清单都不是可单独执行的完整工具包。

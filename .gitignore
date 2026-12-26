@@ -25,10 +25,10 @@ __pycache__/
 !/docs/oros/audit/independent-signoff.txt
 !/docs/oros/audit/independent-signoff-v2.txt
 !/docs/oros/audit/original-reviewed-pins.txt
-!/supplemental/file-extra.patch
-!/supplemental/stream-proc.patch
-!/supplemental/cancel-quiet/*.patch
-!/supplemental/managed-sync/*.patch
+!/tests/supplemental/file-extra.patch
+!/tests/supplemental/stream-proc.patch
+!/tests/supplemental/cancel-quiet/*.patch
+!/tests/supplemental/managed-sync/*.patch
 !/evidence/**/receipt.json
 !/evidence/**/attestation.json
 !/evidence/**/evidence-index.json

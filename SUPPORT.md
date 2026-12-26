@@ -1,6 +1,6 @@
 # Oros 支持范围与制品资格
 
-本页各 E 组只记录对应冻结输入**已实测**的组合。限定平台交付的范围与入口见[首版交付](docs/oros/first-delivery.md)。清单里的 `cjc-version` 不是最低 SDK 承诺；未列出的 SDK、平台、架构或构建模式都没有证据，不能据推断为支持。证据组编号见 [docs/PROGRESS.md](docs/PROGRESS.md)，验收口径见 [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md)。
+本页各 E 组只记录对应冻结输入**已实测**的组合。限定平台交付的范围与入口见[首版交付](docs/oros/first-delivery.md)。清单里的 `cjc-version` 不是最低 SDK 承诺；未列出的 SDK、平台、架构或构建模式都没有证据，不能据推断为支持。证据组编号见 [docs/engineering/PROGRESS.md](docs/engineering/PROGRESS.md)，验收口径见 [docs/acceptance/ACCEPTANCE.md](docs/acceptance/ACCEPTANCE.md)。
 
 ## 1. 已验证的基线
 
@@ -51,7 +51,7 @@
 
 **M20：** `E-P2-037` 以 `@When[test]` 栅栏固定已派发／未发布与已接纳／未派发两个窗口；矩阵在文件资源范围内 `pass`，不增加生产公共钩子。
 
-首版签收的 `oros.json` 采用整数剖面，拒绝小数、指数和超 `Int64` 整数。[D-018](DECISIONS.md#d-018json-保留合法十进制数字的原字面) 的扩展数字契约、宏、算法及原生后端在 [Y08](docs/PROGRESS.md#yjson-独立恢复点) 另行签收。
+首版签收的 `oros.json` 采用整数剖面，拒绝小数、指数和超 `Int64` 整数。[D-018](DECISIONS.md#d-018json-保留合法十进制数字的原字面) 的扩展数字契约、宏、算法及原生后端在 [Y08](docs/engineering/PROGRESS.md#yjson-独立恢复点) 另行签收。
 
 **Y08 yjson 归档，已签收。** 限[归档 `3ab24bc8…`](evidence/yjson/yjson-cursor-regression/native-dom-export.tsv)及其冻结源码，Linux x86_64 GNU、Cangjie Daily `1.3.0-alpha.20261126001016`。原生 JSON 制品与 `oros_linux` I/O provider 单独选择；IDN 仅在选择 `oros_json_schema_formats` 时需要 `libidn2`。
 
@@ -63,7 +63,7 @@
 | `oros_json_algorithms`／IDN | [Pure](evidence/yjson/yjson-standards/pure.tsv) 2,741 项、[显式 IDN](evidence/yjson/yjson-standards/formats.tsv) 333 项标准向量；两种依赖闭包分别验证 |
 | Custom Native／yyjson／加速 | 单独搬迁消费与实际组合均实跑；[C 检查](evidence/yjson/yjson-native-audit/results.log) 区分标量、SIMD、双版本 co-link 与差分 |
 
-该签收不追溯修改首版，也不扩展 Wirestack 或其他平台。发布与复测证据见 [Y08 记录](docs/PROGRESS.md#yjson-独立恢复点)。
+该签收不追溯修改首版，也不扩展 Wirestack 或其他平台。发布与复测证据见 [Y08 记录](docs/engineering/PROGRESS.md#yjson-独立恢复点)。
 
 ### D-051：归档索引与查询
 
@@ -97,11 +97,11 @@
 | 纯库源码静态及重定位 combined | `glob`、`semver`、`uuid`、`random`、`hash`、`compress` 协议与限额、`archive` 普通文件 USTAR 和 ZIP32 Store。纯库不拉入系统 zlib。 |
 | 源码静态显式选配 | `oros_linux_zlib` 静态适配器动态链接系统 `libz.so.1`（实测 zlib 1.4），同步单成员 gzip、zlib、裸 DEFLATE 和 ZIP32 方法 8。`bundle` 的 UUID v4 另选 Linux 熵源。 |
 
-不含 native combined、其他格式、平台或正式性能结论；不追溯改变首版。详见[验收记录](docs/PROGRESS.md)。
+不含 native combined、其他格式、平台或正式性能结论；不追溯改变首版。详见[验收记录](docs/engineering/PROGRESS.md)。
 
 ## 3. Linux 显式静态后端
 
-`linux` 模块名固定为 `oros_linux`，原生归档由 `linux/build_native.sh` 单独构建，消费方必须显式链接。
+`linux` 模块名固定为 `oros_linux`，原生归档由 `src/platforms/linux/build_native.sh` 单独构建，消费方必须显式链接。
 
 | 项 | 状态 | 证据 |
 | --- | --- | --- |
@@ -113,7 +113,7 @@
 | NE06 单桥“暂不可写 → 对端断连” | 已验证：同一 engine 上两个独立 completion 在暂不可写期间同时排队并各结算一次，随后真实 `EPIPE`，binding 退役且 `Joined=1` | `E-P1-016` |
 | NE12 初始化中途停止与监听退役次序 | 已验证（`E-P1-017`） |
 | Linux TCP 与 OS pipe stream | P2-03 技术资格通过；Linux x86_64、指定 Daily、显式正常静态 archive | `E-P2-059`，[逐义务证据](docs/oros/provider-resource-kinds.md#7-义务实现断言证据) |
-| Linux 进程管线 | `P2-04` 通过，限本表 Daily 与正常静态选配；启动、退出、捕获、回收及制品资格分别核对 | `E-P2-087`，[逐项义务](docs/TRACEABILITY.md#p2-04-进程管线义务) |
+| Linux 进程管线 | `P2-04` 通过，限本表 Daily 与正常静态选配；启动、退出、捕获、回收及制品资格分别核对 | `E-P2-087`，[逐项义务](docs/acceptance/TRACEABILITY.md#p2-04-进程管线义务) |
 | Linux 工具链应用 `process_tool` | 有界文件／JSON 到两段真实进程；实际退出与回收分开；不选 `oros.term` | `E-P2-089` |
 | Linux 网络栈 | 正常静态数值 TCP、UDP 报文、显式系统解析、明文 HTTP/1.1；HTTP 核心可无网络或 TLS 独立消费 | `E-P3-030`；不含 HTTPS 或 native combined |
 | 配置与网络应用 `config_http` | 显式 TOML 来源、数值 IP 明文客户端、65536 字节解码上限；不使用系统解析或 TLS | `E-P3-031` |
@@ -137,7 +137,7 @@
 | 目标 | `evidence/sdk.txt` | `Target: x86_64-unknown-linux-gnu` |
 | 平台 | `evidence/platform.txt` | `Linux x86_64` |
 | 构建工具 | `evidence/cjpm.txt`、`evidence/cc.txt` | 本次为 CJPM `1.3.0-alpha.11`、GCC `16.2.1 20260810`；三门记录均经核对 |
-| 源码绑定 | `evidence/sources.sha256` | 清单摘要写入 `docs/PROGRESS.md` 的证据行 |
+| 源码绑定 | `evidence/sources.sha256` | 清单摘要写入 `docs/engineering/PROGRESS.md` 的证据行 |
 | 制品绑定 | `evidence/artifacts.sha256` | 归档、各消费方二进制与 `cjpm.lock` 的摘要 |
 | 规范交付 | `evidence/daily/oros-specification.tar`、`evidence/specification.sha256` | 十四篇提案按原相对目录交付，另附六篇补充页、许可与第三方声明；解包逐文件复核 |
 | 发布复核 | `release-anchor.json`、`daily-pass.sha256`、两份 `packaging-pass.sha256` | 由 `scripts/release_runner.py` 记录三个实际退出码为零的门；独立复核原始事件、重算矩阵与两份制品字节。签发方式见[发布账本](docs/oros/release-ledger.md#4-复现方式)，使用者须信任并保管外部锚点。 |

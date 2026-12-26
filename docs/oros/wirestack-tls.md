@@ -8,21 +8,21 @@
 
 | Wirestack 源（固定 SHA-256） | Oros 目标 |
 | --- | --- |
-| `src/hostname_verifier.cj` `a0d06b89…`（SAN 匹配半部） | `core/src/tls/identity.cj` |
-| `src/internal/trust/{hostname,trust}_test.cj` `af8c24a4…`／`ef79ec13…` | `core/src/tls/identity_test.cj` |
-| `src/internal/tls_engine/context.cj` `6948fd27…` | `core/src/tls/context.cj` |
-| `src/internal/tls_engine/engine.cj` `84401dd3…` | `core/src/tls/engine.cj`、`connection.cj` |
-| `src/internal/tls_engine/connection.cj` `8640dff3…` | `core/src/tls/connection.cj`、`session_lifecycle.cj`，关闭与截断回归在 `context_test.cj` |
+| `src/hostname_verifier.cj` `a0d06b89…`（SAN 匹配半部） | `src/core/src/tls/identity.cj` |
+| `src/internal/trust/{hostname,trust}_test.cj` `af8c24a4…`／`ef79ec13…` | `src/core/src/tls/identity_test.cj` |
+| `src/internal/tls_engine/context.cj` `6948fd27…` | `src/core/src/tls/context.cj` |
+| `src/internal/tls_engine/engine.cj` `84401dd3…` | `src/core/src/tls/engine.cj`、`connection.cj` |
+| `src/internal/tls_engine/connection.cj` `8640dff3…` | `src/core/src/tls/connection.cj`、`session_lifecycle.cj`，关闭与截断回归在 `context_test.cj` |
 | `src/tls_contract.cj` `1cbeb940…`、`src/trust.cj` `f64b49d8…` | `context.cj`／`engine.cj` |
-| `native/tls/aws_lc/wirestack_tls_provider.{h,c}` `89bfa537…`／`6ef17497…` | `tls/native/aws_lc/oros_tls_provider.{h,c}`（`oros_tls_`／`OROS_TLS_`） |
-| `src/internal/tls_engine/package.cj` `1a6b9544…` | `tls/src/{ffi,provider}.cj` |
+| `native/tls/aws_lc/wirestack_tls_provider.{h,c}` `89bfa537…`／`6ef17497…` | `src/providers/tls/native/aws_lc/oros_tls_provider.{h,c}`（`oros_tls_`／`OROS_TLS_`） |
+| `src/internal/tls_engine/package.cj` `1a6b9544…` | `src/providers/tls/src/{ffi,provider}.cj` |
 
 首轮未包含会话恢复、SNI 选择、外部密钥和系统信任。后续的系统信任、mTLS 与 HTTP/2 ALPN 以各自证据为准，见 §5 和[分项矩阵](wirestack-matrix.md)。
 
 ## 2. 独立模块边界
 
-- `core/src/tls/` 只含 provider 无关契约：无 `foreign`、无 archive、无默认 provider。
-- `tls/` 是独立 CJPM 模块 `oros_awslc`。消费者显式选择它和 `oros_tls_awslc` 原生链接项。两者使用不同库名，避免链接器把托管 `.a` 误作 AWS-LC 归档；缺归档明确失败。
+- `src/core/src/tls/` 只含 provider 无关契约：无 `foreign`、无 archive、无默认 provider。
+- `src/providers/tls/` 是独立 CJPM 模块 `oros_awslc`。消费者显式选择它和 `oros_tls_awslc` 原生链接项。两者使用不同库名，避免链接器把托管 `.a` 误作 AWS-LC 归档；缺归档明确失败。
 - `oros`、`oros.http` 不导入 `oros.tls`；`SecureRouteUnavailable` 行为未改。
 
 ## 3. 会话并发与进度契约
@@ -41,7 +41,7 @@
 | 进度分层 | `Data`／`Consumed` 出现即计入本方向并归属调用方；`IOException.transferred` 只有本次明文；传输异常原样进 `causes`，其 `transferred` 不被改写；`transport.read` 的真实前缀在任何 stop 检查前计入 |
 | 句柄租约 | provider 与 engine 各自 `ProviderLease`／引擎租约：原生调用持租约，`close` 等最后一个租约返回后才 destroy |
 
-定向断言（`core/src/tls/context_test.cj`，共 38 项）：`plaintextAccountNeverAbsorbsACiphertextOrTransportFailure`、`transportBytesAreCountedBeforeAnyStopCheck`、`concurrentReadAndWriteDoNotShareASlotOrAScratch`、`refusedTransportStopIsReportedAndRetriedOnRealRelease`、`terminalTransitionWakesABlockedReaderAndDefersReleaseToIt`、`closeSendsCloseNotifyAndAbortNeverDoes`，以及上游 context／pump 规则迁移用例。
+定向断言（`src/core/src/tls/context_test.cj`，共 38 项）：`plaintextAccountNeverAbsorbsACiphertextOrTransportFailure`、`transportBytesAreCountedBeforeAnyStopCheck`、`concurrentReadAndWriteDoNotShareASlotOrAScratch`、`refusedTransportStopIsReportedAndRetriedOnRealRelease`、`terminalTransitionWakesABlockedReaderAndDefersReleaseToIt`、`closeSendsCloseNotifyAndAbortNeverDoes`，以及上游 context／pump 规则迁移用例。
 
 仍未授予：`TlsSession` 不实现 `DirectReader`／`DirectWriter`；三层计数的对外资格与 HTTPS 装配另需取证。
 
@@ -50,15 +50,15 @@
 不链接任何 provider 的构建：
 
 ```bash
-mkdir -p "$TMP/cj" && cp -r core "$TMP/cj/core" && rm -rf "$TMP/cj/core/src/http" "$TMP/cj/core/src/net"
+mkdir -p "$TMP/cj" && cp -r src/core "$TMP/cj/core" && rm -rf "$TMP/cj/core/src/http" "$TMP/cj/core/src/net"
 ( cd "$TMP/cj/core" && cjpm test --timeout-each=25s )
 ```
 
 已观察：`PASSED: 44, FAILED: 0`（`oros.tls` 44 项：identity 9 + context 35）。仅证明纯契约、脚本化 pump 与委派簿记，**不**证明 native 握手、证书链或真实 TCP。
 
-注：该隔离运行只保留 `core/src/tls` 的测试文件；其他包的 `_test.cj` 正被并行修改，不参与本切片判定。
+注：该隔离运行只保留 `src/core/src/tls` 的测试文件；其他包的 `_test.cj` 正被并行修改，不参与本切片判定。
 
-`tls/` 模块 `cjpm build` 通过，只是**编译**通过；manifest 未声明 archive，故不链接 AWS-LC、不证明任何握手。
+`src/providers/tls/` 模块 `cjpm build` 通过，只是**编译**通过；manifest 未声明 archive，故不链接 AWS-LC、不证明任何握手。
 
 ## 5. 扩展实现状态
 

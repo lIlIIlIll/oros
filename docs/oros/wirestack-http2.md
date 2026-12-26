@@ -19,7 +19,7 @@
 
 `internal package` 的选择：子包名 `oros.http.h2`，仅由直接父包 `oros.http` 导入。切片内**没有** `import oros.http`、`oros.net`、`oros.io`、`oros.tls`、`std.net` 或任何 transport 类型；生产文件直接导入 `oros.bytes`、`oros.binary`、`std.collection` 与 `std.sync`。帧长度和网络序字段复用定宽读写，保留位及帧类型约束仍由协议层处理。
 
-隔离验证：`supplemental/h2-slice-replay.sh` 把 `core/src/http/h2/*.cj` 和 `bytes`、`binary` 的生产源码复制到独立 CJPM 工程，父包只导入切片读取默认帧限额。这样可以独立检查协议实现，不依赖父包其余部分。
+隔离验证：`tests/supplemental/h2-slice-replay.sh` 把 `src/core/src/http/h2/*.cj` 和 `bytes`、`binary` 的生产源码复制到独立 CJPM 工程，父包只导入切片读取默认帧限额。这样可以独立检查协议实现，不依赖父包其余部分。
 
 ## 2. 设计裁决的落点
 
@@ -42,19 +42,19 @@
 
 | 上游源 | 目标 | 主要改动 |
 | --- | --- | --- |
-| `src/internal/http2/frame_model.cj` | `core/src/http/h2/frame_model.cj` | 包名；`Http2Limits` 去掉写队列／push 组，仅保留本切片消费者用到的上限 |
-| `src/internal/http2/frame_codec.cj` | `core/src/http/h2/frame_codec.cj` | 包名；删除 `writeHttp2Frame`；`Http2StreamBufferOwners` → `Http2ReceiveAdmission`／`Http2DataClaim` |
-| `src/internal/http2/settings.cj` | `core/src/http/h2/settings.cj` | 包名；三时点注释显式化 |
-| `src/internal/http2/hpack_core.cj` | `core/src/http/h2/hpack_core.cj` | 包名；`HpackException` 合并入此文件；静态表改为两张常量表（值不变） |
-| `src/internal/http2/hpack_huffman.cj` | `core/src/http/h2/hpack_huffman.cj` | 包名；常量名与排版；算法不变 |
-| `src/internal/http2/hpack_dynamic_table.cj` | `core/src/http/h2/hpack_dynamic_table.cj` | 包名 |
-| `src/internal/http2/hpack_block.cj` | `core/src/http/h2/hpack_block.cj` | 包名 |
-| `src/internal/http2/header_block.cj` | `core/src/http/h2/header_block.cj` | 包名 |
-| `src/internal/http2/flow_control.cj` | `core/src/http/h2/flow_control.cj` | 包名；删除等待队列、`OperationContext`、宿主预算与阻塞预约；`Mutex`+`condition` → `Monitor` |
-| `src/internal/http2/connection_state.cj`（及 `health_close.cj` 的 PING 编解码） | `core/src/http/h2/connection_state.cj` | 包名；合并 PING 编解码与 GOAWAY 重试证据类型；无 transport |
-| `src/internal/http2/stream_lifecycle.cj`（及 `reader_loop.cj` 的终止广播类型） | `core/src/http/h2/stream_lifecycle.cj` | 包名；`Http2ReaderTerminationRegistry` → `Http2StreamTerminationRegistry`（去掉 reader 依赖） |
-| `src/internal/http2/stream_reset.cj` | `core/src/http/h2/stream_reset.cj` | 包名；返回待发帧而非入队 |
-| `src/internal/http2/goaway.cj` | `core/src/http/h2/goaway.cj` | 包名；返回待发帧；监听回调传 `Http2GoAwayRetryEvidence` |
+| `src/internal/http2/frame_model.cj` | `src/core/src/http/h2/frame_model.cj` | 包名；`Http2Limits` 去掉写队列／push 组，仅保留本切片消费者用到的上限 |
+| `src/internal/http2/frame_codec.cj` | `src/core/src/http/h2/frame_codec.cj` | 包名；删除 `writeHttp2Frame`；`Http2StreamBufferOwners` → `Http2ReceiveAdmission`／`Http2DataClaim` |
+| `src/internal/http2/settings.cj` | `src/core/src/http/h2/settings.cj` | 包名；三时点注释显式化 |
+| `src/internal/http2/hpack_core.cj` | `src/core/src/http/h2/hpack_core.cj` | 包名；`HpackException` 合并入此文件；静态表改为两张常量表（值不变） |
+| `src/internal/http2/hpack_huffman.cj` | `src/core/src/http/h2/hpack_huffman.cj` | 包名；常量名与排版；算法不变 |
+| `src/internal/http2/hpack_dynamic_table.cj` | `src/core/src/http/h2/hpack_dynamic_table.cj` | 包名 |
+| `src/internal/http2/hpack_block.cj` | `src/core/src/http/h2/hpack_block.cj` | 包名 |
+| `src/internal/http2/header_block.cj` | `src/core/src/http/h2/header_block.cj` | 包名 |
+| `src/internal/http2/flow_control.cj` | `src/core/src/http/h2/flow_control.cj` | 包名；删除等待队列、`OperationContext`、宿主预算与阻塞预约；`Mutex`+`condition` → `Monitor` |
+| `src/internal/http2/connection_state.cj`（及 `health_close.cj` 的 PING 编解码） | `src/core/src/http/h2/connection_state.cj` | 包名；合并 PING 编解码与 GOAWAY 重试证据类型；无 transport |
+| `src/internal/http2/stream_lifecycle.cj`（及 `reader_loop.cj` 的终止广播类型） | `src/core/src/http/h2/stream_lifecycle.cj` | 包名；`Http2ReaderTerminationRegistry` → `Http2StreamTerminationRegistry`（去掉 reader 依赖） |
+| `src/internal/http2/stream_reset.cj` | `src/core/src/http/h2/stream_reset.cj` | 包名；返回待发帧而非入队 |
+| `src/internal/http2/goaway.cj` | `src/core/src/http/h2/goaway.cj` | 包名；返回待发帧；监听回调传 `Http2GoAwayRetryEvidence` |
 
 ### 断言映射（首轮 90 个用例，后续增量另计）
 
@@ -94,10 +94,10 @@
 mkdir -p -m 700 "$HOME/.cache/agent-tmp"
 out=$(mktemp -d "$HOME/.cache/agent-tmp/oros-h2.XXXXXXXX")
 rmdir "$out"                      # 脚本要求目标尚不存在
-bash supplemental/h2-slice-replay.sh "$out"
+bash tests/supplemental/h2-slice-replay.sh "$out"
 ```
 
-脚本在 `$out` 内建一个只含 `core/src/http/h2` 加一行父包 stub 的 CJPM 工程，运行该包测试，再重新抓取 RFC 7541 文本并逐项比对两张表。任一步失败即非零退出。步骤 1–2 离线，步骤 3 需要网络。
+脚本在 `$out` 内建一个只含 `src/core/src/http/h2` 加一行父包 stub 的 CJPM 工程，运行该包测试，再重新抓取 RFC 7541 文本并逐项比对两张表。任一步失败即非零退出。步骤 1–2 离线，步骤 3 需要网络。
 
 指定 SDK（本切片已用此版本验证）：`$HOME/.codex/scripts/codex_cangjie_env --sdk-root "$HOME/cangjie_sdk/main/linux_x64/vanilla/20261126" -- bash -c '…'`，Cangjie `1.3.0-alpha.20261126001016`。
 
@@ -105,7 +105,7 @@ bash supplemental/h2-slice-replay.sh "$out"
 
 ## 6. 连接子包设计（设计评审放行；实现与验收另判）
 
-非作者实施评审放行 §6.7 的写者先行切片及其后基于相同契约的 h2c 连接；四项原未决决策见 §6.8。放行只准进入实现。`internal package oros.http.h2` 保持纯协议状态；连接装配在 `core/src/http/http2*.cj`，不新建运行时、网络宿主或 Transport SPI。
+非作者实施评审放行 §6.7 的写者先行切片及其后基于相同契约的 h2c 连接；四项原未决决策见 §6.8。放行只准进入实现。`internal package oros.http.h2` 保持纯协议状态；连接装配在 `src/core/src/http/http2*.cj`，不新建运行时、网络宿主或 Transport SPI。
 
 ### 6.1 包依赖图
 
@@ -175,7 +175,7 @@ oros.http  (父包，连接层)  → import internal oros.http.h2
 
 ### 6.5 Linux 独立对端断言设计
 
-三条独立对端，全部只读本仓 `core/` + `linux/` 构建产物，不依赖 Wirestack：
+三条独立对端，全部只读本仓 `src/core/` + `src/platforms/linux/` 构建产物，不依赖 Wirestack：
 
 1. **Python `h2`（4.4.1，本机已具备）驱动 Oros 服务端**：建立 TCP，发送 preface + SETTINGS，开两条流（不同 `:path`），断言两次响应、HPACK 动态表跨流复用被正确解码、`WINDOW_UPDATE` 只在消费后返回、一条流 `RST_STREAM` 不影响另一条。
 2. **Oros 客户端驱动 Python `h2` 服务端**：断言请求头合法（伪首部顺序、`:authority`）、DATA 帧长不超过对端 `SETTINGS_MAX_FRAME_SIZE`、连接窗口与流窗口同时约束（故意把对端窗口调到很小，验证暂停而不是超发）。
@@ -211,7 +211,7 @@ oros.http  (父包，连接层)  → import internal oros.http.h2
 
 ## 7. 真实未解决项
 
-- **已接入 h2c 客户端：** `core/src/http/http2_{connection,reader,exchange,write_scheduler}.cj`。独立 `consumer/interop/h2_interop.py` 使用 hyper-h2，不改其 SETTINGS。一个真实 TCP 上发送三个 GET；服务器反序发头、交错发带 padding 的二进制 DATA、中间复位一个流；消费方逐字节比较另两流，服务器观察 SETTINGS ACK 与正常 GOAWAY。`Http2Connection.awaitReady` 在应用 peer settings 并将 ACK 入队后唤醒。
+- **已接入 h2c 客户端：** `src/core/src/http/http2_{connection,reader,exchange,write_scheduler}.cj`。独立 `tests/consumer/interop/h2_interop.py` 使用 hyper-h2，不改其 SETTINGS。一个真实 TCP 上发送三个 GET；服务器反序发头、交错发带 padding 的二进制 DATA、中间复位一个流；消费方逐字节比较另两流，服务器观察 SETTINGS ACK 与正常 GOAWAY。`Http2Connection.awaitReady` 在应用 peer settings 并将 ACK 入队后唤醒。
 - **第四流与终结竞争：** [同源输入](../../evidence/wirestack/wirestack-d011-h2-retirement/inputs.sha256)和[独立对端](../../evidence/wirestack/wirestack-d011-h2-retirement/h2.txt)。对端收到第 7 流前扣住 1／5 的 `END_STREAM`；3 的 RST 已由客户端观察，1／5 的 reader 与 7 的请求共同使用同一 TCP。逐字节比对三个成功响应，最终客户端 GOAWAY `last_stream_id=0`。[`oros.http` 205 项](../../evidence/wirestack/wirestack-d011-h2-retirement/unit-cases.txt)含重复 graceful 的取消／到期、原错误重抛与 abort 拒绝后重试。调度器不再以「已认领」作为「真实 close 已返回」，不把逻辑流失败当成 TCP 销毁证据。
 - **规范修正：** [RFC 9113 §6.5.2](https://www.rfc-editor.org/rfc/rfc9113#section-6.5.2) 允许服务端发送 `SETTINGS_ENABLE_PUSH=0`，禁止发送 `1`。上游 `serverEnablePushSettingIsRejectedInBothDirections` 拒绝两者，导致真实服务端在打开第一个流前被拒。目标 `serverMayDisablePushButCannotEnableItInEitherDirection` 保留双向拒绝 `1` 的断言，并验证 `0` 正常生效；默认服务端仍不发送这一项。
 - **显式 h2 TLS 客户端：** `oros.http.secure.Http2TlsConnector` 只接受 `["h2"]`，验证来源身份及协商结果后才移交尚未发前言的连接；不存在降级到 HTTP/1.1 或 h2c 的分支。[独立 TLS 1.2／1.3 对端](../../evidence/wirestack/wirestack-d011-h2-tls/https.txt)在同一连接复位 1、完成 3，校验二进制响应、SETTINGS ACK 与 GOAWAY。未共享 ALPN、缺 ALPN、错根、错名均拒绝；与[源码和链接清单](../../evidence/wirestack/wirestack-d011-h2-tls/inputs.sha256)对应。
@@ -224,6 +224,6 @@ oros.http  (父包，连接层)  → import internal oros.http.h2
 - **未签收：** 连接池、push 交付、持续百流竞争、连接和逻辑流的完整退役与长期资源趋势。
 - **DATA 准入只有接口。** `Http2ReceiveAdmission` 的宿主实现（归属账本、按流归属、与连接资源限额对齐）由父包装配时提供；切片只证明契约与解析侧调用顺序。
 - **`Http2Limits` 是有意收窄的子集。** 写队列与 push 相关上限随对应能力一起进入，避免本切片引入无消费者的策略值。
-- **`std.sync.Monitor` 在当前 SDK 上标记为 deprecated。** 切片沿用 Oros 既有代码（`core/src/io`、`core/src/concurrent`、`core/src/http`）的同一种写法以保持仓库一致，产生的 warning 与既有代码相同；迁移到 `Condition` 是全库范围的决定，不在本切片内单独改。
+- **`std.sync.Monitor` 在当前 SDK 上标记为 deprecated。** 切片沿用 Oros 既有代码（`src/core/src/io`、`src/core/src/concurrent`、`src/core/src/http`）的同一种写法以保持仓库一致，产生的 warning 与既有代码相同；迁移到 `Condition` 是全库范围的决定，不在本切片内单独改。
 - **未迁移测试文件的断言没有改为“已通过”。** 上表列出的连接、映射、push、调度、health close 用例仍需在连接工作包逐项重放，不能以本切片的 90 个用例替代。
 - **`docs/oros/wirestack-matrix.md` 的 `5 · H2FRAME / HPACK` 行仍按未完成记账。** 本页只登记实现与断言，不修改矩阵判定或发布范围。

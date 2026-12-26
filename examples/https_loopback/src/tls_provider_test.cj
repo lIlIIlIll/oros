@@ -71,7 +71,7 @@ private class TlsMaterial {
             return TlsMaterial(existing, false)
         }
         let script = getVariable("OROS_TLS_PROVIDER_MATERIAL") ??
-            "../../consumer/interop/tls_provider_material.py"
+            "../../tests/consumer/interop/tls_provider_material.py"
         let base = getVariable("TMPDIR").getOrThrow({ =>
             IllegalStateException("set TMPDIR to a private directory outside the source tree")
         })

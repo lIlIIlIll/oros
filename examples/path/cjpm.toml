@@ -13,4 +13,4 @@
   package-configuration = {}
 
 [dependencies]
-  oros = { path = "../../core" }
+  oros = { path = "../../src/core" }

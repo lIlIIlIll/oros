@@ -20,7 +20,7 @@
 | `http/`、`internal/{http1,http_model}/`、`internal/` 根目录 `.cj` | 52 | 49 | **复用 HTTP/1.1 协议，改造组合层**。从 `head_parser_test.cj`、`chunked_test.cj`、`response_reader_deadline_test.cj`、`connection_pool_test.cj` 与 facade 测试选回归。拆出 TLS、HTTP/2、默认 transport 与文件服务接线；CookieJar／PSL、multipart、Upgrade、WebSocket、代理独立选用。 |
 | `internal/http2/` | 25 | 26 | **单独评审与验收**。保留 frame／HPACK／流控的回归映射；RFC 表的通知见许可表。不能通过搬入 HTTP/1 pool 文件隐式把 HTTP/2 纳入首批。 |
 | `internal/http_files/` | 1 | 0 | **按能力选用**。C FFI 只跟文件服务；测试在 `http/file_handler_test.cj` 和 `tools/tests/fixtures/http_files/`，不进入 HTTP 基础链接。 |
-| `tls/`、`internal/{tls_engine,identity,trust,platform}/` | 20 | 16 | **P4 选配，改造 transport 与 provider 装配**。复用握手、证书身份、信任及 pump 的公开行为回归；按目标选择平台实现，不据平台目录授予资格。 |
+| `src/providers/tls/`、`internal/{tls_engine,identity,trust,platform}/` | 20 | 16 | **P4 选配，改造 transport 与 provider 装配**。复用握手、证书身份、信任及 pump 的公开行为回归；按目标选择平台实现，不据平台目录授予资格。 |
 | `gzip/`、`sse/`、`observability/` | 11 | 14 | **不纳入首批**。保留回指；分别评审数据限额、流生命周期和日志所有权。上游 notices 将 gzip 标成 Apache-2.0 自有实现，不引入 zlib。 |
 
 `examples/` 有 51 个文件，可选取明确映射的消费测试；`fuzz/` 有 10 个语料文件，逐条核对出处和再分发范围后才允许提取。上游发布工作流、任务和证据日志、基准工具、预编译归档与测试私钥不随源码导入。需要的 TLS 测试身份用来源明确的测试夹具；keylog 测试路径不得进入生产 provider。上游 STS 1.1.3 的运行记录只作回归线索。
@@ -60,15 +60,15 @@ Apache-2.0，来源为上述固定 SHA；上游根许可没有额外填入权利
 
 | Wirestack 源 | Oros 目标 | SHA-256（上游文件） |
 | --- | --- | --- |
-| `src/net/dns_wire.cj` | `core/src/net/dns_wire.cj` | `08b6bfb5fb7b46502a2a897f44a251765947359408398bcb93442504de28bde0` |
-| `src/net/dns_wire_test.cj` | `core/src/net/dns_wire_test.cj` | `3341da7328f396631f0666f722f88e5d954724619acab7c005b2e82046a32f2c` |
-| `src/http_model.cj` | `core/src/http/model.cj` | `993ad73017a4da224b98f851e1e39d46fe6016502044b934f7ab191fb0da5a8c` |
-| `src/internal/http1/head_parser.cj` | `core/src/http/head_parser.cj` | `7d19557be039d8f5d473020fc9ebaac6df3775f5621a84be42f99a3c2ce81701` |
-| `src/internal/http1/head_parser_test.cj` | `core/src/http/head_parser_test.cj` | `abb42c15f4ca018ab4a637d49f9ab4ac36b833da4b4cf86eab8278262f0e3cb1` |
-| `src/internal/http1/package.cj` | `core/src/http/framing.cj` | `6a9b999c912b7e0a78ccc798e57ccf6323c05a8f387af37cee275bd1e15260ee` |
-| `src/internal/http1/package_test.cj` | `core/src/http/head_parser_test.cj`（合并 framing 用例） | `b15395fa71d3e9f86570833f745fed8deaf47362b48cbf0e11549fb767cd6037` |
-| `src/internal/http1/chunked.cj` | `core/src/http/chunked.cj` | `1615715b17b802fcc3499a738f0a91deea5738a4ab73c91c8a9f2fa2192bb574` |
-| `src/internal/http1/chunked_test.cj` | `core/src/http/chunked_test.cj` | `0c9243cb8644874ecf209cac800e703ecb9b92a4bd270d7b728b6c350a6d70ea` |
+| `src/net/dns_wire.cj` | `src/core/src/net/dns_wire.cj` | `08b6bfb5fb7b46502a2a897f44a251765947359408398bcb93442504de28bde0` |
+| `src/net/dns_wire_test.cj` | `src/core/src/net/dns_wire_test.cj` | `3341da7328f396631f0666f722f88e5d954724619acab7c005b2e82046a32f2c` |
+| `src/http_model.cj` | `src/core/src/http/model.cj` | `993ad73017a4da224b98f851e1e39d46fe6016502044b934f7ab191fb0da5a8c` |
+| `src/internal/http1/head_parser.cj` | `src/core/src/http/head_parser.cj` | `7d19557be039d8f5d473020fc9ebaac6df3775f5621a84be42f99a3c2ce81701` |
+| `src/internal/http1/head_parser_test.cj` | `src/core/src/http/head_parser_test.cj` | `abb42c15f4ca018ab4a637d49f9ab4ac36b833da4b4cf86eab8278262f0e3cb1` |
+| `src/internal/http1/package.cj` | `src/core/src/http/framing.cj` | `6a9b999c912b7e0a78ccc798e57ccf6323c05a8f387af37cee275bd1e15260ee` |
+| `src/internal/http1/package_test.cj` | `src/core/src/http/head_parser_test.cj`（合并 framing 用例） | `b15395fa71d3e9f86570833f745fed8deaf47362b48cbf0e11549fb767cd6037` |
+| `src/internal/http1/chunked.cj` | `src/core/src/http/chunked.cj` | `1615715b17b802fcc3499a738f0a91deea5738a4ab73c91c8a9f2fa2192bb574` |
+| `src/internal/http1/chunked_test.cj` | `src/core/src/http/chunked_test.cj` | `0c9243cb8644874ecf209cac800e703ecb9b92a4bd270d7b728b6c350a6d70ea` |
 
 `P3-01` 首批只实施 DNS 编解码、HTTP/1.1 消息头及 chunked framing。网络取得、真实 TCP／UDP、流式 body 与连接归还仍需各自的实现和验收。
 

@@ -1,0 +1,689 @@
+--- a/tests/consumer/native/stream_probe.c
++++ b/tests/consumer/native/stream_probe.c
+@@ -16,6 +16,7 @@
+ #include <stdlib.h>
+ #include <string.h>
+ #include <sys/socket.h>
++#include <sys/stat.h>
+ #include <unistd.h>
+ 
+ static int failures;
+@@ -193,7 +194,37 @@
+            (long long)second_read.last_poll_size, (long long)second_read_polls);
+ }
+ 
+-int main(void)
++static void no_prefetch_real(const char *resource, int sv[2], int tcp)
++{
++    int count_before = failures;
++    struct stat info;
++    struct sockaddr_storage address;
++    socklen_t length = sizeof(address);
++    check(tcp ? getpeername(sv[0], (struct sockaddr *)&address, &length) == 0 &&
++                    address.ss_family == AF_INET
++              : fstat(sv[0], &info) == 0 && S_ISFIFO(info.st_mode),
++          "kernel verifies the requested peer resource kind");
++    void *engine = ol_test_stream_engine_new(4);
++    check(engine != NULL, "real no-prefetch engine started");
++    if (engine == NULL) exit(1);
++    void *stream = ol_stream_from_fd(engine, sv[0], NULL);
++    check(stream != NULL, "real no-prefetch endpoint adopted");
++    if (stream == NULL) exit(1);
++    printf("[stream] no-prefetch resource=%s begin\n", resource);
++    no_prefetch_probe(engine, stream, sv[1]);
++    void *request = ol_stream_request_new(stream, OL_SOP_CLOSE, 0, 102);
++    check(request != NULL && ol_stream_submit(engine, request) == 0, "close real no-prefetch endpoint");
++    if (request == NULL) exit(1);
++    take_settled(engine, request, 0, 0, "real no-prefetch close acknowledged");
++    check(ol_stream_released_fd(stream) == sv[0] && fcntl(sv[0], F_GETFD) == -1 && errno == EBADF,
++          "real no-prefetch fd actually released");
++    check(ol_stream_release(stream) == 0, "release real endpoint wrapper");
++    check(close(sv[1]) == 0, "release unowned peer");
++    check(ol_stream_engine_free(engine) == 0, "real no-prefetch engine joined");
++    if (failures == count_before) printf("[stream] no-prefetch resource=%s pass\n", resource);
++}
++
++int main(int argc, char **argv)
+ {
+     int sv[2];
+     void *engine;
+@@ -208,6 +239,13 @@
+      */
+     signal(SIGPIPE, SIG_IGN);
+     ol_stream_trace_set(3);
++    if (argc > 2 || (argc == 2 && strcmp(argv[1], "--prefetch-only") != 0)) return 2;
++    if (ol_test_tcp_pair(sv, 4096) != 0) return 2;
++    no_prefetch_real("tcp", sv, 1);
++    if (ol_test_pipe(sv) != 0) return 2;
++    no_prefetch_real("pipe", sv, 0);
++    if (argc == 2) return failures == 0 ? 0 : 1;
++
+     if (make_pair(sv) != 0) {
+         return 2;
+     }
+--- a/tests/consumer/native/process_wait_probe.c
++++ b/tests/consumer/native/process_wait_probe.c
+@@ -166,6 +166,16 @@
+     check(ol_test_wait_gate_reaps() == 0, "the parked waitpid reported no reap");
+     check(ol_test_proc_free_pids(engine) == 1, "the observed-but-not-reaped PID still charges its credit");
+ 
++    const pid_t external = fork();
++    check(external >= 0, "fork an externally owned child in the same host process");
++    if (external == 0) _exit(61);
++    siginfo_t info = {0};
++    int observed;
++    do { observed = waitid(P_PID, (id_t)external, &info, WEXITED | WNOWAIT); }
++    while (observed < 0 && errno == EINTR);
++    check(observed == 0 && info.si_pid == external && info.si_code == CLD_EXITED && info.si_status == 61,
++          "external child is already an unreaped zombie while A is parked");
++
+     void *second = prepare(engine, 71, helper, "wait-eof");
+     check(ol_proc_submit(second) == 0, "launch the sibling original");
+     take_key(engine, wake, 71, record);
+@@ -178,6 +188,15 @@
+     check(record[1] == OL_PROC_REAPED, "sibling reaped while the parked PID stayed parked");
+     check(ol_test_proc_free_pids(engine) == 1, "the sibling's credit returned without the parked one");
+ 
++    int status;
++    pid_t collected;
++    do { collected = waitpid(external, &status, 0); } while (collected < 0 && errno == EINTR);
++    check(collected == external && WIFEXITED(status) && WEXITSTATUS(status) == 61,
++          "the external owner, not the active process engine, consumes its original PID");
++    check(ol_test_wait_gate_reaps() == 0 && ol_proc_take(engine, record) == 0,
++          "the original A remains parked and the engine invents no extra event for the external PID");
++    puts("external-owner real-waitpid=61 sibling-reaped=1 first-parked=1 engine-extra-events=0");
++
+     check(ol_test_wait_gate_release() == 0, "release the parked waitpid");
+     take_key(engine, wake, 70, record);
+     check(record[1] == OL_PROC_REAPED, "the parked PID reaped after release");
+--- a/tests/consumer/native/process_child.c
++++ b/tests/consumer/native/process_child.c
+@@ -277,6 +277,22 @@
+         if (gate < 0 || pwrite(gate, &mark, 1, 0) != 1 || close(gate)) return 118;
+         return mark == 'E' ? 23 : 119;
+     }
++    if (strcmp(argv[1], "abandoned-capture") == 0 && argc == 3) {
++        if (await_release(argv[2])) return 120;
++        char input[4096];
++        size_t total = 0;
++        for (;;) {
++            const ssize_t n = read_some(STDIN_FILENO, input, sizeof(input));
++            if (n < 0) return 121;
++            if (!n) break;
++            for (ssize_t i = 0; i < n; ++i) if (input[i] != 'I') return 122;
++            total += (size_t)n;
++        }
++        if (total != 131073 || write_all(STDOUT_FILENO, "A", 1) || write_all(STDERR_FILENO, "B", 1)) return 123;
++        int gate = open(argv[2], O_WRONLY | O_CLOEXEC);
++        if (gate < 0 || pwrite(gate, "M", 1, 0) != 1 || close(gate)) return 124;
++        return 46;
++    }
+     if (strcmp(argv[1], "budget") == 0 && argc == 3) {
+         char byte;
+         if (await_release(argv[2]) || read_some(STDIN_FILENO, &byte, 1) != 1 || byte != 'I') return 91;
+--- a/tests/consumer/src/process_matrix.cj
++++ b/tests/consumer/src/process_matrix.cj
+@@ -765,6 +765,8 @@
+         case "process-capture-budget" => processCaptureBudget(helper, gate)
+         case "process-single-session" => processSingleSession(helper, gate)
+         case "process-commit-stop" => processCommitStop(helper, gate)
++        case "process-postattach-supplement" => processPostattachSupplement(helper, gate)
++        case "process-abandon-supplement" => processAbandonSupplement(helper, gate)
+         case "process-inherited-shutdown" => processInheritedShutdown(helper, gate)
+         case "process-close-ownership" => processCloseOwnership(helper)
+         case "process-stream-fault" => processStreamFault(helper, gate)
+--- a/src/platforms/linux/src/stream.cj
++++ b/src/platforms/linux/src/stream.cj
+@@ -713,6 +713,8 @@
+         try {
+             let adapter = LinuxStreamAdapter(engine, stream, host, release)
+             if (let Some(p) <- probe) { p.pause(ProbePoint.BeforeBindCommit) }
++            // Supplement qualification only: use the existing process-only overlay.
++            if (ObserveProcess && release.isSome()) { noteTrackedProcessAttach(fd) }
+             adapter
+         } catch (failure: Exception) {
+             unsafe { ol_stream_release(stream); () }
+--- a/src/platforms/linux/src/process_qualification.cj
++++ b/src/platforms/linux/src/process_qualification.cj
+@@ -1,6 +1,6 @@
+ package oros_linux
+ 
+-import oros.io.{EngineLimits, IOException}
++import oros.io.{EngineLimits, IOException, qualificationLogLine}
+ import std.net.TcpSocket
+ import std.sync.Monitor
+ 
+@@ -8,6 +8,7 @@
+     func ol_test_stream_fail_after_prefix(fd: Int32): Int32
+     func ol_test_stream_fail_release(fd: Int32): Int32
+     func ol_test_proc_wait_wake_error(engine: CPointer<Unit>): Int32
++    func ol_test_stream_status_flags(fd: Int32, blocking: Int32): Int32
+ }
+ 
+ /*
+@@ -23,6 +24,29 @@
+ private let descriptors = Array<Int32>(3, repeat: -1)
+ private var reaped: Int64 = 0
+ private var pendingCapacity: Option<EngineLimits> = None
++private var trackedAttach: Option<(Int32, Int32) -> Unit> = None
++private var trackedDescriptor: Int32 = -1
++private var trackedOriginalFlags: Int32 = -1
++
++public func afterTrackedProcessAttach(callback: (Int32, Int32) -> Unit): Unit {
++    synchronized(processGate) {
++        trackedAttach = Some(callback)
++        trackedDescriptor = -1
++        trackedOriginalFlags = -1
++    }
++}
++
++func noteTrackedProcessAttach(fd: Int32): Unit {
++    let (seen, original) = synchronized(processGate) {
++        if (fd == trackedDescriptor) {
++            let callback = trackedAttach
++            trackedAttach = None
++            trackedDescriptor = -1
++            (callback, trackedOriginalFlags)
++        } else { (Option<(Int32, Int32) -> Unit>.None, -1i32) }
++    }
++    if (let Some(callback) <- seen) { callback(fd, original) }
++}
+ private var snapshotCallback: Option<() -> Unit> = None
+ private var beforeCommitCallback: Option<(Bool) -> Unit> = None
+ private var afterCommitCallback: Option<(Bool) -> Unit> = None
+@@ -199,7 +223,7 @@
+ 
+ func noteProcessDiscard(fd: Int32, status: Int32): Unit {
+     synchronized(processGate) {
+-        if (armed) { println("[process] raw-close fd=${fd} status=${status}") }
++        if (armed) { qualificationLogLine("[process] raw-close fd=${fd} status=${status}") }
+     }
+ }
+ 
+@@ -214,6 +238,12 @@
+     var failure: Option<Exception> = None
+     var streamFault = false
+     synchronized(processGate) {
++        if (trackedAttach.isSome()) {
++            trackedDescriptor = fd
++            // The process launcher normally sets O_NONBLOCK first. A blocking
++            // control makes flag restoration on provisional detach observable.
++            trackedOriginalFlags = unsafe { ol_test_stream_status_flags(fd, 1) }
++        }
+         if (armed) {
+             failure = armedFailure
+             streamFault = armedStreamFault
+--- /dev/null
++++ b/tests/consumer/native/process_tool_preexit.c
+@@ -0,0 +1,118 @@
++/* Qualification only: all provider wait calls still reach the kernel. */
++#define _GNU_SOURCE
++#include <dlfcn.h>
++#include <errno.h>
++#include <limits.h>
++#include <spawn.h>
++#include <stdatomic.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/stat.h>
++#include <sys/wait.h>
++#include <unistd.h>
++
++static ssize_t (*read_original)(int, void *, size_t);
++static int (*spawn_original)(pid_t *, const char *, const posix_spawn_file_actions_t *,
++                              const posix_spawnattr_t *, char *const[], char *const[]);
++static int (*waitid_original)(idtype_t, id_t, siginfo_t *, int);
++static pid_t (*waitpid_original)(pid_t, int *, int);
++static const char *fault_path;
++static int fault_gate, healthy_gate;
++static _Atomic pid_t fault_pid;
++
++static int gate_number(const char *name) {
++    const char *text = getenv(name);
++    char *end;
++    if (text == NULL) _exit(125);
++    errno = 0;
++    long n = strtol(text, &end, 10);
++    if (errno || end == text || *end || n < 3 || n > INT_MAX) _exit(125);
++    return (int)n;
++}
++
++__attribute__((constructor)) static void setup(void) {
++    read_original = dlsym(RTLD_NEXT, "read");
++    spawn_original = dlsym(RTLD_NEXT, "posix_spawn");
++    waitid_original = dlsym(RTLD_NEXT, "waitid");
++    waitpid_original = dlsym(RTLD_NEXT, "waitpid");
++    fault_path = getenv("OROS_PREEXIT_STAGE");
++    if (!read_original || !spawn_original || !waitid_original || !waitpid_original || !fault_path) _exit(125);
++    fault_gate = gate_number("OROS_PREEXIT_FAULT_GATE");
++    healthy_gate = gate_number("OROS_PREEXIT_HEALTHY_GATE");
++}
++
++static void fact(const char *name, pid_t value, int detail) {
++    const int saved = errno;
++    char frame[128];
++    int length = snprintf(frame, sizeof frame, "\036qual %s caller=%ld pid=%ld detail=%d\037",
++                          name, (long)getpid(), (long)value, detail);
++    if (length <= 0 || (size_t)length >= sizeof frame) _exit(125);
++    ssize_t n;
++    do { n = write(STDOUT_FILENO, frame, (size_t)length); } while (n < 0 && errno == EINTR);
++    if (n != length) _exit(125);
++    errno = saved;
++}
++
++static void permit(int fd, char expected) {
++    char got;
++    ssize_t n;
++    do { n = read_original(fd, &got, 1); } while (n < 0 && errno == EINTR);
++    if (n != 1 || got != expected) _exit(125);
++}
++
++int posix_spawn(pid_t *restrict pid, const char *restrict path,
++                const posix_spawn_file_actions_t *actions, const posix_spawnattr_t *restrict attrs,
++                char *const argv[restrict], char *const env[restrict]) {
++    const int status = spawn_original(pid, path, actions, attrs, argv, env);
++    if (status == 0 && strcmp(path, fault_path) == 0 && atomic_exchange(&fault_pid, *pid) != 0) _exit(125);
++    fact("spawn", status == 0 ? *pid : 0, status);
++    return status;
++}
++
++ssize_t read(int fd, void *buf, size_t size) {
++    const ssize_t n = read_original(fd, buf, size);
++    if (size != 0 && n == 0) {
++        struct stat st;
++        if (fstat(fd, &st) == 0 && S_ISFIFO(st.st_mode)) fact("pipe-eof", fd, 0);
++    }
++    return n;
++}
++
++int waitid(idtype_t kind, id_t id, siginfo_t *info, int options) {
++    if (kind != P_PID || (pid_t)id != atomic_load(&fault_pid) || options != (WEXITED | WNOWAIT)) {
++        return waitid_original(kind, id, info, options);
++    }
++    fact("preexit-hold", (pid_t)id, 0);
++    permit(fault_gate, 'L');
++    int status;
++    pid_t stolen;
++    do { stolen = waitpid_original((pid_t)id, &status, 0); } while (stolen < 0 && errno == EINTR);
++    if (stolen != (pid_t)id) _exit(125);
++    fact("competing-waitpid", stolen, status);
++    const int rc = waitid_original(kind, id, info, options);
++    if (rc != -1 || errno != ECHILD) _exit(125);
++    fact("waitid-error", (pid_t)id, errno);
++    return rc;
++}
++
++pid_t waitpid(pid_t pid, int *status, int options) {
++    if (pid <= 0 || options != 0) return waitpid_original(pid, status, options);
++    if (pid == atomic_load(&fault_pid)) {
++        fact("unexpected-lost-reap", pid, 0);
++        _exit(125);
++    }
++    fact("healthy-hold", pid, 0);
++    permit(healthy_gate, 'H');
++    int ignored;
++    int *result = status == NULL ? &ignored : status;
++    const pid_t rc = waitpid_original(pid, result, options);
++    if (rc != pid) _exit(125);
++    fact("waitpid", pid, *result);
++    return rc;
++}
++
++__attribute__((destructor)) static void observe_exit(void) {
++    fact("exit-hold", getpid(), 0);
++    permit(fault_gate, 'Q');
++}
+--- /dev/null
++++ b/tests/consumer/interop/process_tool_preexit.py
+@@ -0,0 +1,155 @@
++"""Early kernel ECHILD through the exact packaged process-tool executable."""
++from contextlib import ExitStack
++import errno
++import os
++from pathlib import Path
++import re
++import selectors
++import signal
++import subprocess
++import sys
++from time import monotonic
++
++from process_tool_interop import (DOCUMENT, FILTER, FIRST_ERR, FLOOD, PAYLOAD, RELAY_ERR,
++                                  capture_pipes, identity, line_for_output, records, require, require_closed)
++
++QUAL = re.compile(rb"qual ([a-z-]+) caller=(\d+) pid=(\d+) detail=(\d+)")
++TIMEOUT = 10
++
++
++def main(binary, case):
++    case.mkdir(mode=0o700)
++    native = Path(__file__).resolve().parent / "native"
++    qualifier = case / "waitid.so"
++    children = [case / "first", case / "relay"]
++    cc = ["cc", "-std=c17", "-Wall", "-Wextra", "-Werror"]
++    for i, stage in enumerate(children):
++        subprocess.run([*cc, f"-DSTAGE={i}", native / "process_tool_child.c", "-o", stage],
++                       check=True, timeout=TIMEOUT)
++    subprocess.run([*cc, "-fPIC", "-shared", native / "process_tool_preexit.c", "-o", qualifier, "-ldl"],
++                   check=True, timeout=TIMEOUT)
++    (case / "mode").write_text("nonzero", encoding="ascii")
++    (case / "input.json").write_bytes(DOCUMENT)
++    stdout = b"relay:" + PAYLOAD + b"O" * FLOOD
++    stderr = FIRST_ERR + b"E" * FLOOD + RELAY_ERR
++    expected = [f"input bytes={len(DOCUMENT)}".encode(), f"stdin accepted={len(PAYLOAD)} end=finished".encode(),
++                line_for_output("stdout", stdout, 13), line_for_output("stderr", stderr, 13),
++                b"stage 0 wait-error=10", b"stage 1 exit=0", b"result published"]
++    with ExitStack() as stack, selectors.DefaultSelector() as selector:
++        fault_read, fault_write = os.pipe2(os.O_CLOEXEC)
++        healthy_read, healthy_write = os.pipe2(os.O_CLOEXEC)
++        for fd in (fault_read, fault_write, healthy_read, healthy_write):
++            stack.callback(os.close, fd)
++        env = {**os.environ, "LD_PRELOAD": str(qualifier), "OROS_PREEXIT_STAGE": str(children[0]),
++               "OROS_PREEXIT_FAULT_GATE": str(fault_read), "OROS_PREEXIT_HEALTHY_GATE": str(healthy_read)}
++        args = [binary, "input.json", str(len(DOCUMENT)), "4", "13", "13", FILTER, *children]
++        with subprocess.Popen(args, cwd=case, env=env, pass_fds=(fault_read, healthy_read),
++                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
++                              stderr=subprocess.PIPE, start_new_session=True) as app:
++            pipes = (app.stdout, app.stderr)
++            for i, pipe in enumerate(pipes):
++                selector.register(pipe, selectors.EVENT_READ, i)
++            deadline = monotonic() + TIMEOUT
++            buffers = [bytearray(), bytearray()]
++            states = {}
++            stages, output, diagnostics = [], [], []
++            eof = set()
++            allowed = fault_returned = healthy_released = exit_released = False
++            try:
++                while selector.get_map():
++                    events = selector.select(max(0, deadline - monotonic()))
++                    require(events, f"app stuck; events={tuple(states)}, output={output!r}")
++                    for key, _ in events:
++                        lane = key.data
++                        data = os.read(key.fd, 4096)
++                        if not data:
++                            require(not buffers[lane], "incomplete frame")
++                            selector.unregister(key.fileobj)
++                            continue
++                        buffers[lane].extend(data)
++                        for native, line in records(buffers[lane], lane == 0):
++                            if not native:
++                                if lane == 1:
++                                    diagnostics.append(line)
++                                    continue
++                                output.append(line)
++                                require(len(output) <= len(expected) and line == expected[len(output) - 1],
++                                        f"wrong application result at line {len(output)}: {line!r}")
++                                if line == b"result published":
++                                    require(fault_returned and not healthy_released and app.poll() is None,
++                                            "capture must expose early failure before the healthy PID is consumed")
++                                    print("preexit app captured stage0=wait-error:10 stage1=exit:0 both-stream-counts=exact")
++                                continue
++                            match = QUAL.fullmatch(line)
++                            require(match, f"invalid qualification frame {line!r}")
++                            event, owner, pid, detail = match.groups()
++                            event = event.decode()
++                            owner, pid, detail = int(owner), int(pid), int(detail)
++                            require(owner == app.pid, "observation from an unrelated process")
++                            if event == "spawn":
++                                require(detail == 0 and pid not in stages, "unexpected spawn")
++                                stages.append(pid)
++                            elif event == "pipe-eof":
++                                require(not allowed and detail == 0, "unexpected EOF after the loss")
++                                eof.add(pid)
++                            else:
++                                require(event not in states, f"duplicate {event}")
++                                states[event] = (pid, detail)
++                                if event == "waitid-error":
++                                    require(allowed and states.get("competing-waitpid") == (stages[0], 37 << 8)
++                                            and (pid, detail) == (stages[0], errno.ECHILD),
++                                            "not the original waitid's ECHILD before an exit observation")
++                                    fault_returned = True
++                                    print("preexit stage0 competitor real-waitpid=37 original-waitid=ECHILD no-reliable-exit=1")
++                                elif event == "waitpid":
++                                    require(healthy_released and (pid, detail) == (stages[1], 0),
++                                            "the healthy original PID was not consumed exactly once by the engine")
++                                    print("preexit stage1 original-waitpid=0 consumed-once=1")
++                                elif event == "exit-hold":
++                                    require(states.get("waitpid") == (stages[1], 0) and healthy_released and
++                                            output == expected and (pid, detail) == (app.pid, 0),
++                                            "app reached exit before real healthy reap")
++                                    objects = capture_pipes(case) | {"file": identity((case / "input.json").stat())}
++                                    require_closed(app.pid, objects)
++                                    require(os.write(fault_write, b"Q") == 1, "short exit release")
++                                    exit_released = True
++                                else:
++                                    require(event in ("preexit-hold", "competing-waitpid", "healthy-hold"),
++                                            f"unexpected native event: {event}")
++                    if not allowed and len(stages) == 2 and len(eof) == 2 and {"preexit-hold", "healthy-hold"} <= states.keys():
++                        require(states["preexit-hold"] == (stages[0], 0) and states["healthy-hold"] == (stages[1], 0),
++                                "the two wait gates did not belong to the original children")
++                        require(os.write(fault_write, b"L") == 1, "short pre-exit loss release")
++                        allowed = True
++                    if not healthy_released and output == expected:
++                        require("waitpid" not in states and "exit-hold" not in states and app.poll() is None,
++                                "shutdown returned with the healthy waitpid held")
++                        print("preexit healthy-waitpid=held result=published app-exit=pending")
++                        require(os.write(healthy_write, b"H") == 1, "short healthy reap release")
++                        healthy_released = True
++                status = app.wait(timeout=max(0, deadline - monotonic()))
++            finally:
++                if app.returncode is None:
++                    try:
++                        os.killpg(app.pid, signal.SIGKILL)
++                    except ProcessLookupError:
++                        pass
++                    app.wait(timeout=TIMEOUT)
++    original = b"Provider could not confirm the child's original wait status (native status 10)"
++    error = b"shutdown: " + original
++    require(status == 3 and allowed and fault_returned and healthy_released and exit_released and output == expected,
++            f"wrong app terminal state: {status=}")
++    require(diagnostics.count(error) == 1, "missing original shutdown ECHILD diagnostic")
++    supplemental = [line for line in diagnostics if line != error]
++    require(not supplemental or (len(supplemental) > 2 and supplemental[:2] == [b"An exception has occurred:",
++            b"Exception: " + original] and all(line.startswith(b"\t at ") for line in supplemental[2:])),
++            "unexpected extra application diagnostic")
++    same_pids = [int((case / f"stage{i}.pid").read_bytes()) for i in (0, 1)]
++    require(same_pids == stages, "wait facts did not come from actual child execs")
++    require((case / "stage0.stdin").read_bytes() == PAYLOAD and
++            (case / "stage1.stdin").read_bytes() == PAYLOAD + b"O" * FLOOD, "stream contents did not drain")
++    print("preexit app shutdown=ECHILD descriptors=closed os-exit=3")
++
++
++if __name__ == "__main__":
++    main(Path(sys.argv[1]).resolve(strict=True), Path(sys.argv[2]).resolve())
+--- /dev/null
++++ b/tests/consumer/src/process_supplement.cj
+@@ -0,0 +1,192 @@
++package oros_consumer
++
++import oros.bytes.ByteView
++import oros.env.Args
++import oros.io.{IOErrorKind, IOException, qualificationLogLine}
++import oros.path.Path
++import oros.process.{ProcessCaptureLimits, ProcessCommand}
++import oros_linux.{LinuxProcessEngine, afterTrackedProcessAttach, armProcessQualification,
++    finishProcessQualification, processObservedDescriptors, processRollbackLedger,
++    waitProcessAdmissionFenced, waitProcessCaptureTaskExits, waitProcessReaps}
++
++foreign {
++    func dup(fd: Int32): Int32
++}
++
++private func openSupplementGate(path: String): Int32 {
++    let native = unsafe { LibC.mallocCString(path) }
++    let fd = try { unsafe { open(native, 2) } } finally { unsafe { LibC.free(native.getChars()) } }
++    require(fd >= 0 && unsafe { flock(fd, 2) } == 0, "could not hold the independent child gate")
++    return fd
++}
++
++private func supplementMark(fd: Int32, reset!: Bool = false): Byte {
++    let buffer = Array<Byte>(1, repeat: 0x3f)
++    let size = unsafe {
++        let pin = acquireArrayRawData(buffer)
++        try {
++            if (reset) { pwrite(fd, pin.pointer, 1, 0) } else { pread(fd, pin.pointer, 1, 0) }
++        } finally { releaseArrayRawData(pin) }
++    }
++    require(size == 1, "could not observe the child's independent marker")
++    return buffer[0]
++}
++
++private func supplementalCommand(helper: String, mode: String, gate: String): ProcessCommand {
++    ProcessCommand(Path(helper), Args("qualification", [mode, gate]))
++}
++
++private func postAttachRound(helper: String, gatePath: String, forceError: Bool): Unit {
++    let gate = openSupplementGate(gatePath)
++    supplementMark(gate, reset: true)
++    let engine = LinuxProcessEngine(maxChildren: 1)
++    let parked = Latch()
++    let proceed = Latch()
++    let returned = Latch()
++    let original = IllegalStateException("force failure after the actual stdout stream attach")
++    let witness = Array<Int32>(3, repeat: -1)
++    armProcessQualification()
++    afterTrackedProcessAttach { fd, before =>
++        let flags = unsafe { ol_test_stream_status_flags(fd, 0) }
++        let alias = unsafe { dup(fd) }
++        witness[0] = fd
++        witness[1] = alias
++        witness[2] = before
++        parked.open()
++        proceed.wait()
++        require(alias >= 0 && before >= 0 && flags >= 0 && flags != before,
++            "the qualification gate did not observe actual native attach changing pipe flags")
++        if (forceError) { throw original }
++    }
++    try {
++        qualificationLogLine("[postattach] begin force-error=${forceError}")
++        let command = supplementalCommand(helper, "held-eof", gatePath)
++        let submitting = spawn {
++            try { engine.startPipeline([command]); Option<Exception>.None }
++            catch (error: Exception) { Some(error) }
++        }
++        let stopping = spawn {
++            parked.wait()
++            if (forceError) { returned.wait() }
++            engine.shutdown()
++        }
++        try {
++            parked.wait()
++            let fds = processObservedDescriptors()
++            require(fds[0] > 2 && fds[1] == witness[0] && fds[2] == -1 && witness[1] > 2,
++                "the prepared second endpoint was not distinct from the already committed first endpoint")
++            require(unsafe { ol_test_stream_status_flags(witness[1], 0) } != witness[2],
++                "the duplicate did not see the actual nonblocking attach")
++            qualificationLogLine("[postattach] prepared first=${fds[0]} second=${fds[1]}")
++            if (!forceError) {
++                require(waitProcessAdmissionFenced(), "stop did not win before binding commit")
++            }
++            proceed.open()
++            let failure = submitting.get().getOrThrow()
++            if (forceError) {
++                require(refEq(failure, original), "the attach rollback replaced the original error")
++            } else {
++                let io = (failure as IOException).getOrThrow()
++                require(io.kind == IOErrorKind.Closed && io.transferred == 0,
++                    "stop-first attach did not report Closed(0)")
++            }
++            let (bytes, slots, active) = processRollbackLedger()
++            require(bytes == 0 && slots == 0 && !active && supplementMark(gate) == 0x3f,
++                "rolled-back process retained a session or consumed the still-gated child")
++            require(unsafe { ol_test_stream_status_flags(witness[1], 0) } == witness[2],
++                "the refused native attach did not restore the caller's original flags")
++            let ends = processObservedDescriptors()
++            for (fd in ends) {
++                require(fd > 2 && unsafe { ol_test_fd_is_open(fd) } == 0,
++                    "the refused admission returned before an original endpoint closed")
++            }
++            returned.open()
++            require(unsafe { flock(gate, 8) } == 0, "could not release the held original child")
++            stopping.get()
++            let (_, reaps) = finishProcessQualification()
++            require(supplementMark(gate) == 0x45 && reaps == 1, "the original child did not receive EOF and reap once")
++            qualificationLogLine("[postattach] end force-error=${forceError} flags-restored=true all-fds-closed=true no-handle=true child-eof=true reaps=1")
++        } finally {
++            proceed.open()
++            returned.open()
++            unsafe { flock(gate, 8); () }
++        }
++    } finally {
++        if (witness[1] >= 0) { unsafe { close(witness[1]); () } }
++        unsafe { close(gate); () }
++        engine.shutdown()
++    }
++}
++
++func processPostattachSupplement(helper: String, gate: String): Unit {
++    unsafe { ol_stream_trace_set(3) }
++    postAttachRound(helper, gate, false)
++    postAttachRound(helper, gate, true)
++}
++
++private func abandonCommand(engine: LinuxProcessEngine, command: ProcessCommand, capture: Bool): Unit {
++    if (capture) {
++        let original = Array<Byte>(131073, repeat: 0x49)
++        engine.capturePipeline([command], ByteView(original), ProcessCaptureLimits(1, 1, 2))
++        ()
++    } else { engine.startPipeline([command]); () }
++}
++
++private func abandonRound(helper: String, gatePath: String, capture: Bool): Unit {
++    let gate = openSupplementGate(gatePath)
++    supplementMark(gate, reset: true)
++    let engine = LinuxProcessEngine(maxChildren: 2, maxSessions: Some(1))
++    let command = supplementalCommand(helper, if (capture) { "abandoned-capture" } else { "held-eof" }, gatePath)
++    armProcessQualification()
++    require(unsafe { ol_test_wait_gate_arm_any() } == 0, "could not observe the original waitpid")
++    try {
++        abandonCommand(engine, command, capture)
++        let fds = processObservedDescriptors()
++        for (fd in fds) {
++            require(fd > 2 && unsafe { ol_test_fd_is_open(fd) } == 1,
++                "dropping the last public handle prematurely closed a live pipe")
++        }
++        let pipes = unsafe { ol_test_proc_pipe_calls() }
++        let spawns = unsafe { ol_test_proc_spawn_calls() }
++        expectIO(IOErrorKind.Busy, 0, { => engine.startPipeline([command]); () })
++        require(unsafe { ol_test_proc_pipe_calls() } == pipes && unsafe { ol_test_proc_spawn_calls() } == spawns &&
++            unsafe { ol_test_wait_gate_reaps() } == 0 && supplementMark(gate) == 0x3f,
++            "abandonment changed session ownership or used the still-held child")
++        if (capture) {
++            require(unsafe { flock(gate, 8) } == 0, "could not release the original capture child")
++        }
++        let stopping = spawn {
++            if (capture) {
++                require(waitProcessCaptureTaskExits(1), "the abandoned capture stopped its own pumps")
++            }
++            engine.shutdown()
++        }
++        if (!capture) {
++            require(waitProcessAdmissionFenced(), "manual abandonment left no owner to shut down")
++            waitStreamProbe({ =>
++                if (unsafe { ol_test_fd_is_open(fds[0]) } == 0) { 1i32 } else { 0i32 }
++            })
++            require(unsafe { flock(gate, 8) } == 0, "could not release the original manual child")
++        }
++        waitStreamProbe({ => unsafe { ol_test_wait_gate_held(0) } })
++        require(unsafe { ol_test_wait_gate_reaps() } == 0 &&
++            supplementMark(gate) == (if (capture) { 0x4d } else { 0x45 }),
++            "child did not publish its kernel-I/O marker after abandonment")
++        require(unsafe { ol_test_wait_gate_release() } == 0 && waitProcessReaps(1),
++            "the retained engine did not collect the original child")
++        stopping.get()
++        let (_, reaps) = finishProcessQualification()
++        require(unsafe { ol_test_wait_gate_reaps() } == 1 && reaps == 1,
++            "the engine did not genuinely consume the original wait status exactly once")
++        for (fd in fds) { require(unsafe { ol_test_fd_is_open(fd) } == 0, "engine left an owned pipe open") }
++        println("[abandon] capture=${capture} last-public-handle=dropped live-pipes=3 busy-no-spawn=true marker=${if (capture) { "131073-input-and-both-outputs" } else { "engine-shutdown-eof" }} original-waitpid=1 closed=3")
++    } finally {
++        unsafe { flock(gate, 8); close(gate); ol_test_wait_gate_release(); () }
++        engine.shutdown()
++    }
++}
++
++func processAbandonSupplement(helper: String, gate: String): Unit {
++    abandonRound(helper, gate, false)
++    abandonRound(helper, gate, true)
++}

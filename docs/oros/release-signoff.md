@@ -17,7 +17,7 @@
 | 基础、托管 I/O、测试设施和 FS | [逐项](audit/initial-managed-obligations.tsv) |
 | 文件与流共享宿主、进程和进程工具 | [逐项](audit/initial-stream-proc-obligations.tsv) |
 | 工具、序列化、配置与配置应用 | [逐项](audit/initial-data-obligations.tsv) |
-| URL、HTTP、网络与显式系统解析器 | [逐项](audit/initial-network-obligations.tsv)；`supplemental/resolver-overlap.sh` 的补证与原始门的顺序重放区分 |
+| URL、HTTP、网络与显式系统解析器 | [逐项](audit/initial-network-obligations.tsv)；`tests/supplemental/resolver-overlap.sh` 的补证与原始门的顺序重放区分 |
 
 六张表共 1,099 个唯一 ID；原判 1,018 `pass`、50 `partial`、7 `not-run`、4 `fail`、20 `n/a`。这是**首轮记录**，含当时已有的补证，不是待签制品的成绩单。尤其 `PKG-PURE` 的初判只证明了链接选择；规范 §2.2 第 1 项还要在无相应可用 provider 的环境重新构建。
 
@@ -36,18 +36,18 @@ P1-11 不是一个运行标记：从 358 行前置表中核验全部 351 项适�
 
 ## 已发现的签收缺口与判定条件
 
-- **ProviderEngine 的终结时钟**：原反例是在首次 close 的期限检查中令 `Clock.now()` 抛错；若先读钟再锁存，将跳过必要释放。现在先拒绝外域参数，合法终结先锁存再读取时钟；重入可观察到 `Closed`。`core/src/io/engine_test.cj:terminalClockFailureRetiresBeforeObservation` 分别验证 Async 重复观察同一 `Exception`、Direct 保留原 `Error`，两者均不再接纳数据、禁止排空，只 close/shutdown 一次，重复 close/abort 不再读钟。已封存同绑定请求与其他绑定可等待，仍可能依赖本次停止的请求另有具名反例。
+- **ProviderEngine 的终结时钟**：原反例是在首次 close 的期限检查中令 `Clock.now()` 抛错；若先读钟再锁存，将跳过必要释放。现在先拒绝外域参数，合法终结先锁存再读取时钟；重入可观察到 `Closed`。`src/core/src/io/engine_test.cj:terminalClockFailureRetiresBeforeObservation` 分别验证 Async 重复观察同一 `Exception`、Direct 保留原 `Error`，两者均不再接纳数据、禁止排空，只 close/shutdown 一次，重复 close/abort 不再读钟。已封存同绑定请求与其他绑定可等待，仍可能依赖本次停止的请求另有具名反例。
 
 - **M11／PR13**：旧 `three-observers` 确实取消了 B，旧 `m11-seal` 确实在封存后加入第四人，但两次运行不能合成一次。新 `m11SealObservers` 使用同一 read、三位已等待的观察者、B 的取消和封存窗口内的第四位观察者。四个 `await` 各自核对实际结果、作用域的取消位和完成状态；B 的下一 I/O 另查 `Cancelled(0)`。宿主是否提前交接恢复与观察者何时返回分开核验。
 - **M25／PR27**：扣留可信记录时，若 `shutdown()` 异常退出也必须打开退出见证，不能把异常当作仍在等待。新夹具用 `finally` 标记两种退出。有限 watchdog、真实放行和永久缺席的条件证明分别见上表。
 - **I1**：`Operation.finish` 的调用点数量不是结果对象数量。普通已接纳、委托前失败和终结路径分别计同代、同一结果对象的首次写入及正常返回。一次终结多投影：预留 close 和 abort 各一，已 Closed 后的新调用不产生新接纳。
-- **Resolver shutdown**：两个先后调用获得同一错误不能证明并发。`supplemental/resolver-overlap.sh` 在原资格 CJO／归档上构造一位发起者和一位加入者均已进入真实等待点的窗口；每个调用返回时断言物理 destroy 已完成一次，第三次顺序重放独立检查。不把数值 HTTP 对端资格授给通用连接尝试策略。
+- **Resolver shutdown**：两个先后调用获得同一错误不能证明并发。`tests/supplemental/resolver-overlap.sh` 在原资格 CJO／归档上构造一位发起者和一位加入者均已进入真实等待点的窗口；每个调用返回时断言物理 destroy 已完成一次，第三次顺序重放独立检查。不把数值 HTTP 对端资格授给通用连接尝试策略。
 - **CSV**：`Options(maxItems, maxTextBytes)` 原来只约束读取。现在生成相同的记录行数与解码字段预算，标题亦计入；外部消费同时验两端的恰好达限与超限。无整份输出字节数承诺。
 - **配置 HTTP 应用的双故障**：对真正的已路由 socket 先完成 `close`，才向调用端返回 EIO。定长超限的正文全部被读到，响应可归还，二次错误在关闭客户端时显现；截断必须丢弃传输，二次错误在归还响应时显现。独立对端、真实关闭、准确前缀、两条有序诊断和 OS 退出 `4`／`3` 同时是验收条件。
 - **测试发现**：旧门对 `oros.testing` 报 EMPTY，不能为源码里存在的断言授证。将 `scriptedAdapterFailureDoesNotCommitAnAttachment` 移至 `_test.cj`；门还要求原始日志出现该具名成功，不接受只增加总数。
 - **公开错误类型**：`docs/oros-io/interfaces.md` §4 规定可模式匹配的 `IOErrorKind` 和强类型 `IOException.kind`；整数常量不是该 API。正例须编译并匹配公开枚举，负例须不能以任意整数伪造类别；原生状态码、停止先后、错误身份与已传输字节仍须保留。
 - **类型化错误复审的反例**：有零码的后因会在观察时抛参数异常，掩盖首因；`Int32.Min` 曾与 seek 私有码碰撞。工厂现在逐项拒绝零码和负总进度，seek 另带标签。`stream-cause-reset` 实际从同一操作两次取得首因，保留 `-77/71/2`、后因 `-88/5/1` 和 `-7/0/0`；独立验证 `Int32.Min` → `Other(0)`、native 72，并用 `p2-seek-range` 验真正的越界仍不移动游标。`SR-LATE-CAUSE` 缺少任一新见证即拒绝。
-- **选配**：`supplemental/bytes-absent.py` 在白名单根里实际链接和运行归档 bytes 消费者，另用 `--direct-cjc` 排除包管理器。这里的缺席指消费者没有可链接／可加载的 OpenSSL、zlib、数据库驱动；不声称官方 `cjpm` 自身没有内嵌 zlib。
+- **选配**：`tests/supplemental/bytes-absent.py` 在白名单根里实际链接和运行归档 bytes 消费者，另用 `--direct-cjc` 排除包管理器。这里的缺席指消费者没有可链接／可加载的 OpenSSL、zlib、数据库驱动；不声称官方 `cjpm` 自身没有内嵌 zlib。
 - **单字节分配**：撤回在通用 `ByteView[]` 上逐次 pin 的方案；只对五类同步读端采用 `byteAt`。各 4 轮 × 64,256 次实际读取均校验内容，热命中分配为零、GC 为零，对照装箱版本均产生分配；`writeByte` 只签不创建单元素数组，不外推所有标量操作。
 - **后因下标**：`Completion.laterCause(i)` 以前会将负数及超出实际长度的下标映射到其他槽。公开 `laterCauseCount` 现在给出已写前缀，越界抛 `IndexOutOfBoundsException`。宿主只遍历该前缀；独立外部调用覆盖长度 0–3、全部 6 个有效位置，以及 20 个越界访问。
 - **空传输与注销**：四个 exact/all 入口在开放／已关闭端点及六种选项下均须零次触达时钟、状态和数据端口，另用非空请求验证计数器确实工作。取消回调已进入后，两位注销者均须物理挂起；要看到回调真正返回，不能只看“已进入”标志。
@@ -55,9 +55,9 @@ P1-11 不是一个运行标记：从 358 行前置表中核验全部 351 项适�
 
 ## 文件描述符复用
 
-`F-SUBMIT-CLOSE` 的最小反例是 Linux 已释放文件 FD、报告 EIO，调用方又用旧编号关闭了另一份文件。`SubmittedClose` 只增加一次不能排除此错。`linux/native/ol_native.c` 的 `OL_OP_CLOSE` 在文件锁内先置 `closed`、清空 `fd`，然后才调用 `close`；最后引用析构只关闭仍持有的非负 FD。托管两套 facade 共用同一已关闭状态。
+`F-SUBMIT-CLOSE` 的最小反例是 Linux 已释放文件 FD、报告 EIO，调用方又用旧编号关闭了另一份文件。`SubmittedClose` 只增加一次不能排除此错。`src/platforms/linux/native/ol_native.c` 的 `OL_OP_CLOSE` 在文件锁内先置 `closed`、清空 `fd`，然后才调用 `close`；最后引用析构只关闭仍持有的非负 FD。托管两套 facade 共用同一已关闭状态。
 
-在签收 Daily ELF 上用 `supplemental/fd-reuse.sh` 立即以可区分的文件占用该编号；若编号已被并发占用，拒绝该次观察，不覆盖它。`p1-close-eio` 的正常、预取消、预超时三例均走真实释放后注入 EIO；`m33` 的八例覆盖两套 facade 的重复 close 和 abort；`shutdown-final` 的五例中含一次未提交 Close 的分配失败回退。三组 16 个替代文件在各自 shutdown 后均核对 inode、内容及无二次关闭。故意多关首个替代文件时，原消费者仍报告 `PASS`、物理释放数仍是 3，新判据却正确拒绝。未将注入 EIO 称为设备自然故障，也未将分开运行的 EIO 和 abort 写成同一次实测。
+在签收 Daily ELF 上用 `tests/supplemental/fd-reuse.sh` 立即以可区分的文件占用该编号；若编号已被并发占用，拒绝该次观察，不覆盖它。`p1-close-eio` 的正常、预取消、预超时三例均走真实释放后注入 EIO；`m33` 的八例覆盖两套 facade 的重复 close 和 abort；`shutdown-final` 的五例中含一次未提交 Close 的分配失败回退。三组 16 个替代文件在各自 shutdown 后均核对 inode、内容及无二次关闭。故意多关首个替代文件时，原消费者仍报告 `PASS`、物理释放数仍是 3，新判据却正确拒绝。未将注入 EIO 称为设备自然故障，也未将分开运行的 EIO 和 abort 写成同一次实测。
 
 V2 附卷绑定这四份原始见证，并以[签发前留存的摘要](audit/original-reviewed-pins.txt)固定六张首轮表。逐项结论与第一版相同，只有 `M33` 增加判别证据，并据此重算 P1 前置。附卷只更新签收工具和证据，不替换产品、SDK 或三门结果。
 

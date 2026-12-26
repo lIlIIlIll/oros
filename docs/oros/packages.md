@@ -98,7 +98,7 @@ DNS 与 TLS 共用模块内 `oros.fs.capture`，按普通文件大小及调用�
 
 `oros_json_algorithms` 依赖 `oros.json`，在公开视图上提供 Schema、Path、Pointer、Patch 与 Merge Patch；Path 和 Pointer 的整数通过 `oros.text.parse` 读取。`oros_json_backends` 定义高级后端契约，原生原语、显式加速安装、Custom Native、yyjson 和依赖 `libidn2` 的扩展格式为各自制品。任何选项都不由导入 `oros.json` 自动启用；它们不链接进 `oros_linux` 的文件／流引擎，也不把上游 yjson 包作为运行时依赖。具体支持由 Y05–Y08 独立验收。
 
-**文件服务的可选制品。** `oros.http` 只定义 `HttpFileRoot`／`HttpFileUpload`／`HttpFileStream`，不链接文件归档。Linux 使用组合或独立文件 Provider 打开可信根；显式选配 `oros_linux_http_files` 时在整个依赖闭包设置 `--cfg=orosProcess=disabled,orosHttpFiles=enabled`（若另选进程则同时开启），链接 ABI 2 的 `liboros_http_files_native.a` 与既有 `liboros_linux_native.a`。默认构建不选择上传桥接或选配归档；`interop/websocket` 示范选择与真实 HTTP 消费。
+**文件服务的可选制品。** `oros.http` 只定义 `HttpFileRoot`／`HttpFileUpload`／`HttpFileStream`，不链接文件归档。Linux 使用组合或独立文件 Provider 打开可信根；显式选配 `oros_linux_http_files` 时在整个依赖闭包设置 `--cfg=orosProcess=disabled,orosHttpFiles=enabled`（若另选进程则同时开启），链接 ABI 2 的 `liboros_http_files_native.a` 与既有 `liboros_linux_native.a`。默认构建不选择上传桥接或选配归档；`tests/interop/websocket` 示范选择与真实 HTTP 消费。
 
 **实施边界。** 下载已切换到 [D-033](../../DECISIONS.md#d-033描述符相对获取使用既有文件-provider-的普通仲裁) 的文件 worker，采用普通接纳、原权威退役及保留的关闭。上传开始从同一根取得真实租约，取得独立描述符后不再延长根的生命周期；暂存创建、写、`fsync`、发布仍由选配归档在调用线程执行，不宣称获得 Direct worker 的停止上界。支持范围及独立签收见 [SUPPORT.md](../../SUPPORT.md)。
 

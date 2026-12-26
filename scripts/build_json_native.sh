@@ -15,7 +15,7 @@ mkdir -m 700 -- "$destination"
 out=$(cd -- "$destination" && pwd)
 cc=${CC:-clang}
 ar=${AR:-ar}
-primitives=$root/json/json_native_primitives/native
+primitives=$root/src/json/json_native_primitives/native
 vendor=$root/third_party/yyjson
 flags=(-std=c17 -O2 -fPIC -Wall -Wextra -Werror "-ffile-prefix-map=$root=." -I"$primitives")
 build_primitives() {
@@ -34,13 +34,13 @@ for component in "$@"; do
         primitives) build_primitives ;;
         custom)
             build_primitives
-            "$cc" "${flags[@]}" -c "$root/json/json_native/native/ol_json_compact.c" -o "$out/custom.o"
-            "$cc" "${flags[@]}" -c "$root/json/json_native/native/ol_json_compact_stats.c" -o "$out/custom_stats.o"
+            "$cc" "${flags[@]}" -c "$root/src/json/json_native/native/ol_json_compact.c" -o "$out/custom.o"
+            "$cc" "${flags[@]}" -c "$root/src/json/json_native/native/ol_json_compact_stats.c" -o "$out/custom_stats.o"
             "$ar" rcsD "$out/libol_json_custom.a" "$out"/{custom,custom_stats}.o
             ;;
         yyjson)
             build_primitives
-            "$cc" "${flags[@]}" -I"$vendor" -c "$root/json/json_yyjson/native/ol_json_yyjson.c" -o "$out/yyjson_adapter.o"
+            "$cc" "${flags[@]}" -I"$vendor" -c "$root/src/json/json_yyjson/native/ol_json_yyjson.c" -o "$out/yyjson_adapter.o"
             "$cc" -std=c17 -O2 -fPIC -fvisibility=hidden -Wall -Wextra -c "$vendor/yyjson.c" -o "$out/yyjson_vendor.o"
             # Do not alter official source bytes. Isolate both the definitions and
             # the adapter's references even when another yyjson is linked statically.
@@ -55,7 +55,7 @@ for component in "$@"; do
         formats)
             pkg-config --exists libidn2
             read -r -a idn_flags <<< "$(pkg-config --cflags libidn2)"
-            "$cc" "${flags[@]}" "${idn_flags[@]}" -c "$root/json/json_schema_formats/native/ol_schema_formats.c" -o "$out/schema_formats.o"
+            "$cc" "${flags[@]}" "${idn_flags[@]}" -c "$root/src/json/json_schema_formats/native/ol_schema_formats.c" -o "$out/schema_formats.o"
             "$ar" rcsD "$out/libol_json_schema_formats.a" "$out/schema_formats.o"
             ;;
     esac

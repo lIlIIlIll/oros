@@ -18,7 +18,8 @@ STATIC_EXAMPLES = (*inputs.EXAMPLES, 'linux_file', 'process', 'process_tool', 'h
 FIXED_SOURCES = {*inputs.SPECIFICATION_MEMBERS,
                  *inputs.PSL_INPUTS,
                  'docs/oros/api.md', 'docs/oros/encoding-streams.md',
-                 'core/cjpm.toml', 'linux/cjpm.toml', 'linux/src/cfg.toml', 'linux/build_native.sh',
+                 'src/core/cjpm.toml', 'src/platforms/linux/cjpm.toml',
+                 'src/platforms/linux/src/cfg.toml', 'src/platforms/linux/build_native.sh',
                  inputs.PROCESS_SCAN_WRAPPER,
                  *(f'examples/{name}/cjpm.toml' for name in STATIC_EXAMPLES)}
 FIXED_ARTIFACTS = {'oros-specification.tar': 'oros-specification.tar',
@@ -83,17 +84,46 @@ After both consumers exit, remove the temporary build directory if desired:
 '''
 
 
+def export_source_name(name):
+    if name.startswith('src/core/'):
+        return 'core/' + name.removeprefix('src/core/')
+    if name.startswith('src/platforms/linux/'):
+        return 'linux/' + name.removeprefix('src/platforms/linux/')
+    return name
+
+
+def export_build_input(source_name, data):
+    if source_name == 'src/platforms/linux/build_native.sh':
+        return data.replace(b'$root/../../../LICENSE', b'$root/../LICENSE')
+    if source_name == 'src/platforms/linux/cjpm.toml':
+        return data.replace(b'path = "../../core"', b'path = "../core"')
+    if source_name.startswith('examples/') and source_name.endswith('/cjpm.toml'):
+        return (data.replace(b'path = "../../src/core"', b'path = "../../core"')
+                    .replace(b'path = "../../src/platforms/linux"', b'path = "../../linux"'))
+    return data
+
+
+def read_regular_bytes(name, source):
+    if source.resolve(strict=True) != source:
+        raise ValueError(f'non-regular export input: {name}')
+    with os.fdopen(os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as stream:
+        metadata = os.fstat(stream.fileno())
+        if not stat.S_ISREG(metadata.st_mode):
+            raise ValueError(f'non-regular export input: {name}')
+        return stream.read()
+
+
 def production_source(name):
     if name in FIXED_SOURCES:
         return True
     parts = Path(name).parts
     if len(parts) < 3 or parts[-1].endswith('_test.cj'):
         return False
-    if parts[:2] in (('core', 'src'), ('linux', 'src')):
+    if parts[:3] == ('src', 'core', 'src') or parts[:4] == ('src', 'platforms', 'linux', 'src'):
         # Keep the normal private *_qualification.cj stubs. Production calls
         # these even though the qualification overlay replacing them is private.
         return name.endswith('.cj')
-    if parts[:2] == ('linux', 'native'):
+    if parts[:4] == ('src', 'platforms', 'linux', 'native'):
         return Path(name).suffix in ('.c', '.h')
     return (len(parts) >= 4 and parts[0] == 'examples' and parts[1] in STATIC_EXAMPLES
             and parts[2] == 'src' and name.endswith('.cj'))
@@ -108,7 +138,7 @@ def combined_entry(name):
                 'oros/liboros.so', *inputs.JSON_LICENSES[:2]):
         return 'combined/' + tail
     if tail.startswith('mpl-source/') and tail.removeprefix('mpl-source/') in inputs.PSL_SOURCE:
-        return 'combined/' + tail
+        return 'combined/mpl-source/' + export_source_name(tail.removeprefix('mpl-source/'))
     if len(parts) == 2 and parts[0] == 'oros' and parts[1].endswith('.cjo'):
         return 'combined/' + tail
     if parts[0] in inputs.COMBINED_EXAMPLES:
@@ -123,8 +153,22 @@ def select(first, sources, artifacts):
     missing = FIXED_SOURCES - sources.keys()
     if missing:
         raise ValueError('missing required export source: ' + ', '.join(sorted(missing)))
-    items = {name: (first / 'inputs' / name, digest)
-             for name, digest in sources.items() if production_source(name)}
+    items = {}
+    for name, digest in sources.items():
+        if not production_source(name):
+            continue
+        target = export_source_name(name)
+        source = first / 'inputs' / name
+        if name in ('src/platforms/linux/cjpm.toml', 'src/platforms/linux/build_native.sh') or (
+                name.startswith('examples/') and name.endswith('/cjpm.toml')):
+            raw = read_regular_bytes(name, source)
+            if hashlib.sha256(raw).hexdigest() != digest:
+                raise ValueError(f'export input changed before packaging: {name}')
+            rewritten = export_build_input(name, raw)
+            if rewritten != raw:
+                items[target] = (rewritten, hashlib.sha256(rewritten).hexdigest())
+                continue
+        items[target] = (source, digest)
     items['native/THIRD_PARTY_NOTICES.md'] = items['THIRD_PARTY_NOTICES.md']
     for name, target in FIXED_ARTIFACTS.items():
         items[target] = (first / name, artifacts[name])
@@ -140,7 +184,7 @@ def select(first, sources, artifacts):
 
 
 def mode(name):
-    executable = name.startswith('bin/') or name in ('linux/build_native.sh', inputs.PROCESS_SCAN_WRAPPER)
+    executable = name.startswith('bin/') or name in ('linux/build_native.sh', 'linux/process-cfg/cjc')
     return 0o755 if executable else 0o644
 
 
@@ -226,6 +270,9 @@ def export(daily, first, second, anchor, output):
             for name in sorted(sums):
                 if name == 'README.txt' or name == 'SHA256SUMS':
                     content = GUIDE if name == 'README.txt' else checksums
+                    add(archive, name, io.BytesIO(content), len(content))
+                elif isinstance(items[name][0], bytes):
+                    content = items[name][0]
                     add(archive, name, io.BytesIO(content), len(content))
                 else:
                     add_file(archive, name, items[name][0])

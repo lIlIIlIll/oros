@@ -136,10 +136,10 @@
 
 ```bash
 export OROS_NATIVE_DIR="$work/native" OROS_ZLIB_DIR="$work/zlib"
-bash linux/build_native.sh "$OROS_NATIVE_DIR"
-bash linux/oros_linux_zlib/build_native.sh "$OROS_ZLIB_DIR"
+bash src/platforms/linux/build_native.sh "$OROS_NATIVE_DIR"
+bash src/platforms/linux/oros_linux_zlib/build_native.sh "$OROS_ZLIB_DIR"
 (cd examples/bundle && cjpm build --target-dir "$work/app")
-python3 consumer/interop/bundle_interop.py "$work/app/release/bin/main"
+python3 tests/consumer/interop/bundle_interop.py "$work/app/release/bin/main"
 ```
 
 成功输出 `PASS bundle gzip zlib raw tar store zip`。`pack FORMAT OUT VERSION LOWER UPPER GLOB [FILES...]` 只读取匹配的显式输入，输出批次 UUID、版本和文件数；`inspect FORMAT IN SEED` 抽取至多三个条目，列出名称的十六进制、长度、CRC32C 和 XXH64。`convert FROM TO IN OUT` 仅重封装，格式为 `tar`、`store` 或 `zip`。`encode`、`decode` 接受 `gzip|zlib|raw IN OUT`。示例限制 1024 个文件、16 MiB 内容、20 MiB 容器；请用新的输出路径。
@@ -179,7 +179,7 @@ Linux `beforePublish` 抛出 `Exception` 且撤销也失败时，捕获到的仍
 
 | 需要 | 选择 | 运行边界 |
 |---|---|---|
-| 内存字节、文本、同步 I/O、JSON、CLI、URI、HTTP/1.1 协议 | `core/` 的 `oros` 静态源码，或纯库 combined 的 `liboros.so` 和同版 `.cjo` | 不创建 Linux I/O 引擎；不提供 TLS、系统 DNS 或子进程实现。 |
+| 内存字节、文本、同步 I/O、JSON、CLI、URI、HTTP/1.1 协议 | `src/core/` 的 `oros` 静态源码，或纯库 combined 的 `liboros.so` 和同版 `.cjo` | 不创建 Linux I/O 引擎；不提供 TLS、系统 DNS 或子进程实现。 |
 | 编写可控时钟或短 I/O 测试 | 静态源码，显式 `import oros.testing` | 测试支持不是普通库的依赖，不在 combined 中。它不同于只在验收时替换的原生资格钩子。 |
 | 已存在文件、TCP、OS pipe、UDP、进程或系统解析 | 静态 `oros` + `oros_linux`，显式选择所需能力，并链接所附 native 归档 | 安装及重定位命令见制品 `README.txt`。文件的 M1–M36 不授予流、网络、进程或解析器。已打开端点见[移交已有描述符](#移交已有描述符-adopt-与-adoptstream)。 |
 
@@ -522,7 +522,7 @@ HTTP/2 每流最多接收 16 个信息响应，最终头的 `informational` 保�
 
 `oros.http.HttpFileBody(root, path, maximumBytes: limit, options: budget)` 借用 `HttpFileRoot`，只接受安全相对路径和非负字节上限。构造时开关一次文件取得 `length`，不读取内容；负数抛 `IllegalArgumentException`，路径和上限拒绝分别为 `HttpFileException` 的 `UnsafeName` 和 `TooLarge`。每次 `open(options: budget)` 独立重开并返回调用方必须关闭的 `HttpFileStream`，最多读 `length` 字节。上限内长度改变抛 `InvalidData(0)`。同长度替换不能被识别，调用方必须保证文件稳定。
 
-`file.withBody({ body => … }, options: budget)` 在同步回调内提供可重放的 `Http1MessageBody`，可用于 HTTP/1、HTTP/2 和自适应请求。按顺序使用，在回调内释放响应；每次重开前和退出时关闭前一条流。回调失败优先于清理失败。不得并发打开、保留读者或带出描述符，作用域结束后再打开抛 `IllegalStateException`。文件打开使用显式传入的预算，不自动继承协议阶段上限；重放能力不隐式启用重试。示例见 `interop/websocket/src/file_replay.cj`。
+`file.withBody({ body => … }, options: budget)` 在同步回调内提供可重放的 `Http1MessageBody`，可用于 HTTP/1、HTTP/2 和自适应请求。按顺序使用，在回调内释放响应；每次重开前和退出时关闭前一条流。回调失败优先于清理失败。不得并发打开、保留读者或带出描述符，作用域结束后再打开抛 `IllegalStateException`。文件打开使用显式传入的预算，不自动继承协议阶段上限；重放能力不隐式启用重试。示例见 `tests/interop/websocket/src/file_replay.cj`。
 
 ### HTTP/1.1 文件服务与 WebSocket 服务端握手
 
@@ -564,7 +564,7 @@ Linux 选配：先用 `LinuxEngine.openDirectory(path)` 或 `LinuxCombined.openD
 
 ### JSON 与格式中立映射
 
-本节数字扩展是 [D-018](../../DECISIONS.md#d-018json-保留合法十进制数字的原字面) 的目标契约，交付状态见 [Y01–Y08](../PROGRESS.md#yjson-独立恢复点)。首版归档仍使用原整数剖面。
+本节数字扩展是 [D-018](../../DECISIONS.md#d-018json-保留合法十进制数字的原字面) 的目标契约，交付状态见 [Y01–Y08](../engineering/PROGRESS.md#yjson-独立恢复点)。首版归档仍使用原整数剖面。
 
 | `oros.json` 入口 | 用途 |
 |---|---|
@@ -630,7 +630,7 @@ Linux 选配：先用 `LinuxEngine.openDirectory(path)` 或 `LinuxCombined.openD
 
 ## 插入保序映射（D-060）
 
-> 实现与单测位于 [`core/src/collection/`](../../core/src/collection/linked_hash_map.cj)，独立外部示例见 [`examples/collection`](../../examples/collection/src/main.cj)，Daily 消费见 [`collection-values`](../../consumer/src/collection_values.cj)；支持基线与验收边界见 [SUPPORT.md](../../SUPPORT.md)、[PROGRESS.md](../PROGRESS.md) 与 [设计说明](collection.md)。`LinkedHashSet`、`Vector` 及 `C3`/`C4` 其余容器与 `oros.algorithm` 增量已由 [D-061](../../DECISIONS.md#d-061强制立项-collection-专项-c1-c5) 完成实现与 C5 验收，并由 [D-063](../../DECISIONS.md#d-063collection-专项受控-frozen-与具体类型增量追平标准库) 补充受控 `@Frozen`（仅 `BitSet`/`BoundedDeque<T>`）及零 `@Frozen` 具体 `Int64*` 容器与 `String` 算法重载（见下节；经 `D-063` 独立复审后 C1–C5 `103/103 pass`、`0 partial`、`0 stale`；`COLL-D063-*` `10/10 pass`；`D-063` `-O2` 实测 `0.556×–1.570×`）。
+> 实现与单测位于 [`src/core/src/collection/`](../../src/core/src/collection/linked_hash_map.cj)，独立外部示例见 [`examples/collection`](../../examples/collection/src/main.cj)，Daily 消费见 [`collection-values`](../../tests/consumer/src/collection_values.cj)；支持基线与验收边界见 [SUPPORT.md](../../SUPPORT.md)、[PROGRESS.md](../engineering/PROGRESS.md) 与 [设计说明](collection.md)。`LinkedHashSet`、`Vector` 及 `C3`/`C4` 其余容器与 `oros.algorithm` 增量已由 [D-061](../../DECISIONS.md#d-061强制立项-collection-专项-c1-c5) 完成实现与 C5 验收，并由 [D-063](../../DECISIONS.md#d-063collection-专项受控-frozen-与具体类型增量追平标准库) 补充受控 `@Frozen`（仅 `BitSet`/`BoundedDeque<T>`）及零 `@Frozen` 具体 `Int64*` 容器与 `String` 算法重载（见下节；经 `D-063` 独立复审后 C1–C5 `103/103 pass`、`0 partial`、`0 stale`；`COLL-D063-*` `10/10 pass`；`D-063` `-O2` 实测 `0.556×–1.570×`）。
 
 `oros.collection.LinkedHashMap<K, V> <: Iterable<(K, V)> where K <: Hashable & Equatable<K>` 按首次插入顺序保存唯一键，位于纯库模块 `oros`，不依赖原生后端、后台任务或 `oros.testing`。不实现 `std.collection.Map<K, V>`（不提供活动键/值视图或可变条目视图）。
 
@@ -685,4 +685,4 @@ Linux 选配：先用 `LinuxEngine.openDirectory(path)` 或 `LinuxCombined.openD
 - `groupBy<T, K>(items: Array<T>, key: (T) -> K): Array<(K, Array<T>)>` 与 `countBy<T, K>(items: Array<T>, key: (T) -> K): Array<(K, Int64)>`（`K <: Hashable & Equatable<K>`）：首次键序与组内输入序，每项仅调一次 `key(item)`，保留原 `groupRuns` 不变。
 - `union`/`intersect`/`difference<T>(left: Array<T>, right: Array<T>): Array<T>`（`T <: Hashable & Equatable<T>`）：均不改输入，按首次出现序（`union` 先 `left` 后 `right`；`intersect`/`difference` 按 `left`）；`intersect` 用单次 `rightSet.remove` 去重判定。
 - 空输入零分配且不调用 `key`；`source.next()`、`key`、`hashCode`/`==` 与分配异常原样透传；`Float64.NaN` 不保证哈希语义；回调期间不得原地修改输入数组。
-- **无 `@Frozen` 整数组快速分派与具体 `String` 重载（[D-063](../../DECISIONS.md#d-063collection-专项受控-frozen-与具体类型增量追平标准库)）**：`oros.algorithm` 保持零 `@Frozen`，额外提供非泛型公开重载 `groupBy(items: Array<String>, key: (String) -> String): Array<(String, Array<String>)>` 与 `countBy(items: Array<String>, key: (String) -> String): Array<(String, Int64)>` 消除泛型入口闭包 thunk；非空 `distinct`/`union`/`intersect`/`difference` 对 `Array<Int64>`、`Array<String>` 及 `groupBy`/`countBy` 对 `(Array<Int64>, (Int64) -> Int64)` 在入口单次分派至包内非泛型实现：`Int64` 路径位于 [algorithm_fast_path.cj](../../core/src/algorithm/algorithm_fast_path.cj)（私有扁平开放寻址表，无 `HashSet`/`HashMap` 桶开销），`String` 路径位于 [algorithm_fast_path_string.cj](../../core/src/algorithm/algorithm_fast_path_string.cj)（直接复用 `HashSet<String>`/`HashMap<String, Int64>`/`ArrayList<String>` 保留首次键对象身份并避免预分配引用数组引发 GC）；`groupBy`/`countBy` 在调用 `key` 前校验精确结果数组类型以防超类键二次调用；`Cursor` 重载与其余类型组合回退泛型路径。注：[collection-c1-c5-design.md](collection-c1-c5-design.md) §9 仍绑定 2026-12-24 验收快照（`COLL-ALG-*`/`T013` 当时标为 `stale`，后已在 `D-063` 复审恢复为 `pass`）。
+- **无 `@Frozen` 整数组快速分派与具体 `String` 重载（[D-063](../../DECISIONS.md#d-063collection-专项受控-frozen-与具体类型增量追平标准库)）**：`oros.algorithm` 保持零 `@Frozen`，额外提供非泛型公开重载 `groupBy(items: Array<String>, key: (String) -> String): Array<(String, Array<String>)>` 与 `countBy(items: Array<String>, key: (String) -> String): Array<(String, Int64)>` 消除泛型入口闭包 thunk；非空 `distinct`/`union`/`intersect`/`difference` 对 `Array<Int64>`、`Array<String>` 及 `groupBy`/`countBy` 对 `(Array<Int64>, (Int64) -> Int64)` 在入口单次分派至包内非泛型实现：`Int64` 路径位于 [algorithm_fast_path.cj](../../src/core/src/algorithm/algorithm_fast_path.cj)（私有扁平开放寻址表，无 `HashSet`/`HashMap` 桶开销），`String` 路径位于 [algorithm_fast_path_string.cj](../../src/core/src/algorithm/algorithm_fast_path_string.cj)（直接复用 `HashSet<String>`/`HashMap<String, Int64>`/`ArrayList<String>` 保留首次键对象身份并避免预分配引用数组引发 GC）；`groupBy`/`countBy` 在调用 `key` 前校验精确结果数组类型以防超类键二次调用；`Cursor` 重载与其余类型组合回退泛型路径。注：[collection-c1-c5-design.md](collection-c1-c5-design.md) §9 仍绑定 2026-12-24 验收快照（`COLL-ALG-*`/`T013` 当时标为 `stale`，后已在 `D-063` 复审恢复为 `pass`）。

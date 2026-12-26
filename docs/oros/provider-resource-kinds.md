@@ -2,7 +2,7 @@
 
 # Oros Provider：按资源种类装配
 
-服务于 [`P2-03` 原生 stream 资格](../IMPLEMENTATION_PLAN.md#p2p4沿依赖扩展)。范围是已取得的 TCP 连接及 OS pipe 端点的底层装配、收发、停止、半关闭和退役。前置 `P1-10` 已按收窄的 Linux 叶子文件范围签收；文件资源 M20 的两个 shutdown 窗口另见 `E-P2-037`，不计入本页的 TCP／OS pipe 资格；`P0-02` 公共注入面已由 `E-P0-011` 闭合。本提案拆分 [`TOOLS-STREAM`](../TRACEABILITY.md#p2p4-范围与工作包分配)，沿用 [`NIO-HOST`／`NIO-NOTIFY`](../TRACEABILITY.md#p1-能力族) 的宿主与通知义务，不继承文件 provider 的资源资格，也不把底层资格当成公开 `oros.net` 发布。
+服务于 [`P2-03` 原生 stream 资格](../engineering/IMPLEMENTATION_PLAN.md#p2p4沿依赖扩展)。范围是已取得的 TCP 连接及 OS pipe 端点的底层装配、收发、停止、半关闭和退役。前置 `P1-10` 已按收窄的 Linux 叶子文件范围签收；文件资源 M20 的两个 shutdown 窗口另见 `E-P2-037`，不计入本页的 TCP／OS pipe 资格；`P0-02` 公共注入面已由 `E-P0-011` 闭合。本提案拆分 [`TOOLS-STREAM`](../acceptance/TRACEABILITY.md#p2p4-范围与工作包分配)，沿用 [`NIO-HOST`／`NIO-NOTIFY`](../acceptance/TRACEABILITY.md#p1-能力族) 的宿主与通知义务，不继承文件 provider 的资源资格，也不把底层资格当成公开 `oros.net` 发布。
 
 ## 1. 规范增量
 
@@ -166,16 +166,16 @@ dispatcher 在复制或 ack 前核验原生记录的身份、退役、结果、�
 
 | 位置 | 后续实现改动与不变量 |
 | --- | --- |
-| [`contracts.cj`](../../core/src/io/contracts.cj) | `OperationRequest` 仅追加 `ShutdownWrite`，不改变旧分支或其载荷；新增流掩码和 §3 新声明。`Completion` 增加 §5.1 的公开失败工厂和内联原因表示，既有构造、字段与文件观察结果不变。`Admission` 的序号和归属由宿主私有初始化，对 provider 的读取方式不变；`CapabilitySet` 构造、`AdmittedRequest`／`ProviderBinding`／`AttachedProvider`／`ProviderHost`、`StopState`／`TerminationMode`、`EngineLimits` 不改公开签名。既有消费者若穷举 `OperationRequest`，重编时须显式处理新增分支；文件 adapter 应视其为不可能收到的协议违约。新旧制品不承诺二进制混用。 |
-| [`engine.cj`](../../core/src/io/engine.cj) | 文件和流共用 `publish` 封存与 `authorityRetired` 公开结算；公开结果前归还接纳资源，`ShutdownWrite` 在同一提交中置 `Finished`。文件保持单槽、定位、进度、额度和错误分类；文件首次终结预留仍按 §4.1。`FileViews`／`AsyncFile`／`DirectFile` 签名不变。 |
-| [`linux.cj`](../../linux/src/linux.cj) 与 [`stream.cj`](../../linux/src/stream.cj) | 组合入口统一拥有宿主和两个 driver；保留各自 native 执行模型、数据路径与 ABI。旧独立入口保留；文件穷举分派不把 `ShutdownWrite` 映射成文件动作。 |
-| 文件回归 | 保留既有 69 场景。`credit-after-ack`、`nm-m36-byte-peak` 及 M36 改为区分封存与公开完成；连续短传输在同一作用域内直接续发，不等 `spawnScoped` 退出。迁移 [`three-observers`](../../consumer/src/scope_matrix.cj#L59) 及 M11：用既有 `BeforeDrain`／`AfterPublish` 两段栅栏，保留原三观察者与取消断言，再加仅在封存后发起的第四个 `await`。`scripts/matrix.py` 分别验 M11 的登记、恢复与结果顺序以及 M36 的额度轨迹。历史结果仍绑定旧源码，M20 缺口不变。 |
+| [`contracts.cj`](../../src/core/src/io/contracts.cj) | `OperationRequest` 仅追加 `ShutdownWrite`，不改变旧分支或其载荷；新增流掩码和 §3 新声明。`Completion` 增加 §5.1 的公开失败工厂和内联原因表示，既有构造、字段与文件观察结果不变。`Admission` 的序号和归属由宿主私有初始化，对 provider 的读取方式不变；`CapabilitySet` 构造、`AdmittedRequest`／`ProviderBinding`／`AttachedProvider`／`ProviderHost`、`StopState`／`TerminationMode`、`EngineLimits` 不改公开签名。既有消费者若穷举 `OperationRequest`，重编时须显式处理新增分支；文件 adapter 应视其为不可能收到的协议违约。新旧制品不承诺二进制混用。 |
+| [`engine.cj`](../../src/core/src/io/engine.cj) | 文件和流共用 `publish` 封存与 `authorityRetired` 公开结算；公开结果前归还接纳资源，`ShutdownWrite` 在同一提交中置 `Finished`。文件保持单槽、定位、进度、额度和错误分类；文件首次终结预留仍按 §4.1。`FileViews`／`AsyncFile`／`DirectFile` 签名不变。 |
+| [`linux.cj`](../../src/platforms/linux/src/linux.cj) 与 [`stream.cj`](../../src/platforms/linux/src/stream.cj) | 组合入口统一拥有宿主和两个 driver；保留各自 native 执行模型、数据路径与 ABI。旧独立入口保留；文件穷举分派不把 `ShutdownWrite` 映射成文件动作。 |
+| 文件回归 | 保留既有 69 场景。`credit-after-ack`、`nm-m36-byte-peak` 及 M36 改为区分封存与公开完成；连续短传输在同一作用域内直接续发，不等 `spawnScoped` 退出。迁移 [`three-observers`](../../tests/consumer/src/scope_matrix.cj#L59) 及 M11：用既有 `BeforeDrain`／`AfterPublish` 两段栅栏，保留原三观察者与取消断言，再加仅在封存后发起的第四个 `await`。`scripts/matrix.py` 分别验 M11 的登记、恢复与结果顺序以及 M36 的额度轨迹。历史结果仍绑定旧源码，M20 缺口不变。 |
 
 ## 7. 义务、实现、断言、证据
 
 以下归 `P2-03`，表中实现与断言是验收定位；既有证据见 §11，R1／R2 已在 Linux POSIX 流资格中实测。证据绑定同一源码、SDK、平台、架构、后端与容量配置。计划组：`H`＝`E-P2-03-HOST`，`T`＝`E-P2-03-TCP`，`P`＝`E-P2-03-OSPIPE`，`D`＝`E-P2-03-DAILY`，`K`＝`E-P2-03-PACK`，`X`＝`E-P2-03-MIXED`。`T`／`P` 分资源、平台与后端取证；`X` 走生产组合入口。
 
-运行场景放 [`consumer/src`](../../consumer/src)，接入消费包分派和 `scripts/validate.sh`；负编译夹具进 `consumer/negative/`。场景名对应原始 `<场景>.log`。`D` 用指定 Daily 执行 `bash scripts/validate.sh <new-evidence-dir>`，`K` 用 `bash scripts/validate_packaging.sh <new-evidence-dir>`。`H`／`T`／`P`／`X` 在 Daily 入口分别记宿主、TCP、OS pipe 和混合轨迹；额外平台或 libuv 单独保留外部构建与探针日志。留存命令、夹具配置、原始事件和返回码；混合轨迹不进入文件 M1–M36。
+运行场景放 [`tests/consumer/src`](../../tests/consumer/src)，接入消费包分派和 `scripts/validate.sh`；负编译夹具进 `tests/consumer/negative/`。场景名对应原始 `<场景>.log`。`D` 用指定 Daily 执行 `bash scripts/validate.sh <new-evidence-dir>`，`K` 用 `bash scripts/validate_packaging.sh <new-evidence-dir>`。`H`／`T`／`P`／`X` 在 Daily 入口分别记宿主、TCP、OS pipe 和混合轨迹；额外平台或 libuv 单独保留外部构建与探针日志。留存命令、夹具配置、原始事件和返回码；混合轨迹不进入文件 M1–M36。
 
 | 义务 ID／规范来源 | 实现位置及分支 | 场景与断言 | 证据组／事件 |
 | --- | --- | --- | --- |
@@ -185,7 +185,7 @@ dispatcher 在复制或 ack 前核验原生记录的身份、退役、结果、�
 | `SR-CONTEXT` · Provider §3.3／§7、Async §5.1 | `engine.cj` `start` 入口／`dispatch` | `stream-admission`：未获准上下文同步抛 `IllegalStateException` 且零分发；已停接纳后连空读和新绑定也失败为 `Closed(0)`；健康空读写不分发 | H：`no-scope invoke=0`、`empty-open`、`empty-closed` |
 | `SR-SLOT` · Provider §3.3、Async §5.4 | `engine.cj` 普通槽选择、`returnBudget` | `stream-admission`：双工两个方向各接纳一次；Async 占读槽时 Direct 第二读 `Busy(0)`，无二次分发；写与半关闭同样争同一槽 | H：`read=1 write=1`、`same-direction invoke-delta=0` |
 | `SR-BUDGET` · Provider §3.3／PR32、Native §4 | `engine.cj` 绑定／引擎同锁计费；独立 `Close` 预留 | `stream-admission`：两份 credit 但共享字节只够一项时，第二绑定只因引擎字节额度 `Busy(0)` 且无分发；普通完成容量为 1 的独立轮次，控制终结仍完成且不覆盖原记录。真实混合另见 `SR-MIXED` | H／T／P：拒绝归因、预留峰值、独立控制计数 |
-| `SR-ALLOC` · Provider §3.2／PR25 | `engine.cj` 接纳储备；`linux/src/stream.cj` 委托前失败销毁并结算 | `stream-allocation`：真实 TCP 上的 native 存储失败与分开注入的托管 `Error` 保持原对象；已取得的 native 请求销毁后才交付结果，两条失败代际均无 submit／ack，随后同一读槽和唯一 credit 成功交付 `aX` | `E-P2-042`，矩阵 `SR-ALLOC`；未模拟进程级不可恢复的堆耗尽。 |
+| `SR-ALLOC` · Provider §3.2／PR25 | `engine.cj` 接纳储备；`src/platforms/linux/src/stream.cj` 委托前失败销毁并结算 | `stream-allocation`：真实 TCP 上的 native 存储失败与分开注入的托管 `Error` 保持原对象；已取得的 native 请求销毁后才交付结果，两条失败代际均无 submit／ack，随后同一读槽和唯一 credit 成功交付 `aX` | `E-P2-042`，矩阵 `SR-ALLOC`；未模拟进程级不可恢复的堆耗尽。 |
 | `SR-STOP` · Provider §3.9／PR02、PR37、Native §7 | `engine.cj` `requestStop`／`delegate`、`ol_stream.c` 许可仲裁 | `stream-permit-tcp`／`stream-permit-pipe`：Async 在首次许可前取消，零 syscall、`Cancelled(0)`，原 peer 字节由下一代接收；另一个 Direct 读在 native ack 后、公开前取消仍成功 | `E-P2-049`，两种真实资源及分方向顺序见 `SR-STOP`；写侧已许可后停止见 `SR-WRITE`。 |
 | `SR-RETRY` · Provider §3.9、Native §6–7、本文 §4.2 | `ol_stream.c` 许可仲裁；`EAGAIN`／`EINTR` 使旧许可失效 | `stream-permit-tcp`／`stream-permit-pipe`：真实 read EAGAIN，停止先胜只有一次调用，下一次许可先胜则恰两次并得 `Cancelled(1)`。`stream-write-retries`：真实满 OS pipe 上固定同样两种胜序，取消无前缀或对端仅得 `b`。`stream-read-interrupt`／`stream-write-retries` 在 syscall 接缝注入零进度 EINTR，证明重取许可后才调用、取消先胜时保留未消费字节 | `E-P2-049`／`E-P2-055`；EINTR 是针对边界注入，非真实信号触发。 |
 | `SR-CLOCK` · Provider §5／§8、Native NE10 | `engine.cj` `checkDeadline`／`register`／`cancelSources`，`stream.cj` 单一委托权威 | `stream-clock-tcp`／`stream-clock-pipe`：正读栅栏确认已消费 `ab`，推进宿主 `ManualClock`，先保持 pending 和原目的区，后结算 `TimedOut(2)`／`abX`。异域 deadline 在两个外观均零分发；正常读注销尚未触发的 alarm，推进旧 deadline 时下一代仍 pending，收到 `d` 后成功 | `E-P2-038`；矩阵分别门控登记、到期、注销、无旧触发和下一代结果 |

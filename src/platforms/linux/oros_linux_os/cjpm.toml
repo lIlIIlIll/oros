@@ -1,0 +1,19 @@
+[package]
+  cjc-version = "1.3.0"
+  name = "oros_linux_os"
+  organization = ""
+  description = "Optional Linux filesystem space and advisory file-lock provider for Oros"
+  version = "1.0.0"
+  target-dir = ""
+  script-dir = ""
+  output-type = "static"
+  compile-option = ""
+  override-compile-option = ""
+  link-option = ""
+  package-configuration = {}
+
+[dependencies]
+  oros = { path = "../../../core" }
+
+[ffi.c]
+  oros_os_native = { path = "${OROS_OS_DIR}" }

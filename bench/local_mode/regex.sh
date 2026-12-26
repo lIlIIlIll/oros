@@ -10,8 +10,8 @@ cd -- "$1"
 export TMPDIR="$PWD" TMP="$PWD" TEMP="$PWD"
 cjc --version | tee sdk.txt
 mkdir core src
-cp -R "$root/core/"{cjpm.toml,src} core/
-cp "$root/json/json_algorithms/src/"{linear_regex,linear_regex_match,schema_regex_table,work_limits}.cj src/
+cp -R "$root/src/core/"{cjpm.toml,src} core/
+cp "$root/src/json/json_algorithms/src/"{linear_regex,linear_regex_match,schema_regex_table,work_limits}.cj src/
 cp "$root/bench/local_mode/regex_match.cj" src/
 cp "$root/bench/local_mode/"{linear_regex.patch,linear_regex_hybrid.patch,regex.sh} .
 find core src linear_regex*.patch regex.sh -type f -print0 | sort -z | xargs -0 sha256sum > inputs.sha256

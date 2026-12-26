@@ -4,12 +4,12 @@
 
 | 来源与目标 | 已运行的公开行为 | 未签收 |
 |---|---|---|
-| `src/sse/{model,decoder,encoder,session,writer}.cj` → `core/src/http/sse/` | 增量编解码；EOF 不派发不完整事件，但保留已处理的 `id:`。`oneShot` 保留方法、正文与调用者的 `Last-Event-ID`；`eventSource` 只发 GET，可显式启用有限重连。`SseWriter` 为 HTTP/1.1 和 HTTP/2 共用有界生产者；H2 的 `attach` 只接管一条流，不自动重投。 | TLS 上的 H2 SSE、持续吞吐与制品资格。 |
-| `src/gzip/` → `core/src/http/gzip/` | `GzipDecoder` 验证 stored/fixed/dynamic DEFLATE、成员 CRC32 和 ISIZE、可选头、串联成员、绝对上限及按成员的扩张率。原始输入字节、已经解码字节与实际交付的明文字节分别记账。 | `Accept-Encoding` 与响应头的协商、池化正文和早关的端到端回收、吞吐及长运行资格。 |
+| `src/sse/{model,decoder,encoder,session,writer}.cj` → `src/core/src/http/sse/` | 增量编解码；EOF 不派发不完整事件，但保留已处理的 `id:`。`oneShot` 保留方法、正文与调用者的 `Last-Event-ID`；`eventSource` 只发 GET，可显式启用有限重连。`SseWriter` 为 HTTP/1.1 和 HTTP/2 共用有界生产者；H2 的 `attach` 只接管一条流，不自动重投。 | TLS 上的 H2 SSE、持续吞吐与制品资格。 |
+| `src/gzip/` → `src/core/src/http/gzip/` | `GzipDecoder` 验证 stored/fixed/dynamic DEFLATE、成员 CRC32 和 ISIZE、可选头、串联成员、绝对上限及按成员的扩张率。原始输入字节、已经解码字节与实际交付的明文字节分别记账。 | `Accept-Encoding` 与响应头的协商、池化正文和早关的端到端回收、吞吐及长运行资格。 |
 
-[整合 Daily A 的用例](../../evidence/wirestack/wirestack-d011-integrated-a/unit-cases.txt)含 SSE 32 项和 gzip 14 项。定向重放：在 `core/` 分别运行 `cjpm test src/http/sse` 和 `cjpm test src/http/gzip`，SDK 见 [Daily 记录](../../evidence/wirestack/wirestack-d011-integrated-a/sdk.txt)。这是内容层资格，不代表 W6 的 WebSocket、multipart、文件服务或观测已独立验收。
+[整合 Daily A 的用例](../../evidence/wirestack/wirestack-d011-integrated-a/unit-cases.txt)含 SSE 32 项和 gzip 14 项。定向重放：在 `src/core/` 分别运行 `cjpm test src/http/sse` 和 `cjpm test src/http/gzip`，SDK 见 [Daily 记录](../../evidence/wirestack/wirestack-d011-integrated-a/sdk.txt)。这是内容层资格，不代表 W6 的 WebSocket、multipart、文件服务或观测已独立验收。
 
-**SSE 一次请求。** `oneShot` 不跟随重定向、不重发。开始时固定总期限；可为每次实际正文读设置更短的 idle cap，消费者处理事件的时间不算正文读空闲。会话关闭和原始 I/O 错误不伪装成 EOF；`204` 的关闭失败也不报告成功。客户端仍可用于普通 HTTP 请求。网络与定向回归分别使用 `consumer/interop/sse_interop.py` 和 `cjpm test src/http/sse`。
+**SSE 一次请求。** `oneShot` 不跟随重定向、不重发。开始时固定总期限；可为每次实际正文读设置更短的 idle cap，消费者处理事件的时间不算正文读空闲。会话关闭和原始 I/O 错误不伪装成 EOF；`204` 的关闭失败也不报告成功。客户端仍可用于普通 HTTP 请求。网络与定向回归分别使用 `tests/consumer/interop/sse_interop.py` 和 `cjpm test src/http/sse`。
 
 媒体类型参数按 [RFC 9110 §5.6.6](https://www.rfc-editor.org/rfc/rfc9110.html#section-5.6.6) 和 [§8.3.1](https://www.rfc-editor.org/rfc/rfc9110.html#section-8.3.1) 解析：允许空参数槽和合法带引号值；拒绝重复字段、逗号拼成的类型列表和无值的具名参数。`204` 不要求 `Content-Type`。
 

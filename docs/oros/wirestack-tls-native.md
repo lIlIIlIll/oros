@@ -1,6 +1,6 @@
 # 选配 AWS-LC：Linux x86_64 原生交付证据
 
-`tls/build_native.sh` 接受离线 AWS-LC 源码和一个新产物目录。验证和编译使用同一份私有复制品：重算完整 Git 树，脏树或已有产物直接拒绝。`liboros_tls_awslc.a` 合并 Oros shim、静态 SSL 与 crypto。`licenses/` 含 Oros 和 AWS-LC 的许可与通知。不分发测试共享库、证书、私钥或 keylog。构建信任 Linux 加载器、`/usr/bin` 和 Oros checkout；直接运行入口，不通过未清理的第三方 launcher。
+`src/providers/tls/build_native.sh` 接受离线 AWS-LC 源码和一个新产物目录。验证和编译使用同一份私有复制品：重算完整 Git 树，脏树或已有产物直接拒绝。`liboros_tls_awslc.a` 合并 Oros shim、静态 SSL 与 crypto。`licenses/` 含 Oros 和 AWS-LC 的许可与通知。不分发测试共享库、证书、私钥或 keylog。构建信任 Linux 加载器、`/usr/bin` 和 Oros checkout；直接运行入口，不通过未清理的第三方 launcher。
 
 入口只清理**启动后的**构建环境，不是对恶意加载器的隔离机制。调用方必须从可信外层进程以干净的 loader 环境启动；入口见到 `LD_PRELOAD`、`LD_AUDIT` 或 `LD_LIBRARY_PATH` 即拒绝，已被加载进进程的代码不能靠 Bash 撤销。
 
@@ -14,8 +14,8 @@
 复跑：先对照[同轮 Oros 输入](../../evidence/wirestack/wirestack-d011-awslc-linux-x86_64/sources.sha256)，再在磁盘工作目录执行：
 
 ```bash
-tls/build_native.sh "$AWS_LC_SOURCE" "$WORK/tls-release"
-python3 consumer/interop/tls_native_interop.py "$WORK/tls-release" evidence/wirestack/wirestack-d011-awslc-linux-x86_64/SHA256SUMS
+src/providers/tls/build_native.sh "$AWS_LC_SOURCE" "$WORK/tls-release"
+python3 tests/consumer/interop/tls_native_interop.py "$WORK/tls-release" evidence/wirestack/wirestack-d011-awslc-linux-x86_64/SHA256SUMS
 ```
 
 互操作检查以独立保留的清单为准，不信任归档自报的摘要。不同工具链的产物须建立自己的可信清单。截断结果证明 native 仍需输入而 TCP 已结束，不是 native 错误码或 Cangjie 传播的资格；协商出 ALPN 不证明 HTTP 协议可用。受管会话另见 [TLS 切片](wirestack-tls.md)。

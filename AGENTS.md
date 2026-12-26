@@ -10,22 +10,27 @@
 - Oros 扩展仓颉标准库，不复制标准库。优先使用 `String`、`Array`、`Option`、`Iterable`、标准集合、异常、时钟、GC 和调度能力。只有官方公开能力确实缺失或不能满足明确契约时才引入自有抽象。
 - 不修改或依赖私有 runtime/std/stdx/SDK 接口、对象布局、私有符号或调度 ABI；不实现平行调度器、GC 或通用任务框架。特定 SDK 的公开入口行为须以目标工具链验证。
 - 包只承担其声明的职责。生产依赖必须单向且符合包图；不得通过公共门面、别名、回调或 FFI 变相引入循环依赖。兄弟包 `internal` 不可访问；跨包接入使用明确的公共协议。
-- 首版交付以 `core/`（`oros`）与显式选配的 `linux/`（`oros_linux`）为范围。当前源码另有 [AWS-LC TLS provider](tls/cjpm.toml)、[HTTP 握手加密](linux/oros_linux_http_crypto/cjpm.toml)及 [HTTP 文件服务](linux/oros_linux_http_files/cjpm.toml)独立模块。源码存在不等于制品已签收；支持范围见 [SUPPORT.md](SUPPORT.md)。
+- 首版交付以 `src/core/`（`oros`）与显式选配的 `src/platforms/linux/`（`oros_linux`）为范围。当前源码另有 [AWS-LC TLS provider](src/providers/tls/cjpm.toml)、[HTTP 握手加密](src/platforms/linux/oros_linux_http_crypto/cjpm.toml)及 [HTTP 文件服务](src/platforms/linux/oros_linux_http_files/cjpm.toml)独立模块。源码存在不等于制品已签收；支持范围见 [SUPPORT.md](SUPPORT.md)。
 - 核心、I/O 宿主不得反向依赖 native provider；生产包不得依赖 `oros.testing`；运行时主包不得反向依赖派生宏。纯库导入不启动后台任务、不加载 native provider；HTTP 核心不强制链接 TLS。检查应用最终制品的链接闭包，不只看包声明。
 - 共享类型只有一个归属：`ByteView` 属于 `oros.bytes`，取消源与令牌属于 `oros.concurrent`，`Clock`、`ClockDomain`、`MonotonicInstant` 属于 `oros.time`，`Operation`、`IOOptions` 和精确 I/O 错误属于 `oros.io`。不为新包或迁移代码创建等价副本。
 - Wirestack 按 [D-011](DECISIONS.md) 迁入 `oros.net`、`oros.http` 等对应能力包；不保留 `wirestack.*` 发布别名或新增 `oros.wirestack` 门面。其他外部实现也按正式设计决定迁入，保留许可、来源提交及回归依据，不自动继承原项目资格。
 
 ### 1.1 新文件放在哪里
 
+生产模块统一放在 `src/`。通用库使用 `src/core/`，JSON 扩展使用 `src/json/`；新平台按
+`src/platforms/<平台>/` 独立建设，可选 Provider 按 `src/providers/<实现>/` 建设。
+平台专用适配器随对应平台维护，不在两处重复实现。目录归属不授予平台资格，也不改变包名或依赖方向。
+独立消费和验收工程放在 `tests/`，包内测试随实现。根目录 `README.md` 是使用者入口。
+
 **默认不新增顶层目录或根文件。** 先按职责选已有位置，不为单个任务、日期、作者或开发轮次在根目录建文件夹。已有顶层模块和脚本不是继续平铺同类条目的先例。
 
 | 新增内容 | 放置规则 |
 | --- | --- |
-| 生产代码、包内测试、原生后端 | 放在拥有该能力的模块内：如 `core/src/io/`、`linux/native/`、`tls/`、`json/json_*`。不要为整理目录改变包名或依赖方向。 |
-| 示例、消费验证 | 面向使用者的完整示例放 `examples/`；Daily 场景、负编译和原生探针放 `consumer/`（Python 互操作对端脚本放 `consumer/interop/`）；独立协议互操作项目放 `interop/`；发布接收方的试用放 `trial/`。 |
-| 性能测试 | 通用库 API 和跨模块基准放 `bench/`（入口：`bench/src/main.cj`）。依赖专项语料、对照后端或安装布局的基准随已有资格工具，例如 `json/json_qualification/value_bench/`。不另建顶层 `perf/` 或 `benchmarks/`，也不把同一负载复制到两处。 |
-| 构建与验证工具 | 仓库级验证、矩阵与发布工具统一放 `scripts/`；模块专用脚本随模块，如 `tls/build_native.sh`；JSON 专项资格工具放 `json/json_qualification/`，发布补证与重放工具放 `supplemental/`。不要为单个场景新增根级 `validate_*.sh`。 |
-| 文档、外部材料 | 设计、指南和审查材料放 `docs/oros/` 或对应的 `docs/oros-io/`；过程账本（`PROGRESS.md`、`TRACEABILITY.md`、`IMPLEMENTATION_PLAN.md`、`ACCEPTANCE.md`）放 `docs/`；获准引入的外部材料与许可放 `third_party/`。全仓规范、决策、支持声明、许可和必须从根目录发现的配置才直接放在根目录。 |
+| 生产代码、包内测试、原生后端 | 放在拥有该能力的模块内：如 `src/core/src/io/`、`src/platforms/linux/native/`、`src/providers/tls/`、`src/json/json_*`。不要为整理目录改变包名或依赖方向。 |
+| 示例、消费验证 | 面向使用者的完整示例放 `examples/`；Daily 场景、负编译和原生探针放 `tests/consumer/`（Python 互操作对端脚本放 `tests/consumer/interop/`）；独立协议互操作项目放 `tests/interop/`；发布接收方的试用放 `tests/trial/`。 |
+| 性能测试 | 通用库 API 和跨模块基准放 `bench/`（入口：`bench/src/main.cj`）。依赖专项语料、对照后端或安装布局的基准随已有资格工具，例如 `src/json/json_qualification/value_bench/`。不另建顶层 `perf/` 或 `benchmarks/`，也不把同一负载复制到两处。 |
+| 构建与验证工具 | 仓库级验证、矩阵与发布工具统一放 `scripts/`；模块专用脚本随模块，如 `src/providers/tls/build_native.sh`；JSON 专项资格工具放 `src/json/json_qualification/`，发布补证与重放工具放 `tests/supplemental/`。不要为单个场景新增根级 `validate_*.sh`。 |
+| 文档、外部材料 | 设计、指南和审查材料放 `docs/oros/` 或对应的 `docs/oros-io/`；工程账本（`PROGRESS.md`、`IMPLEMENTATION_PLAN.md`）放 `docs/engineering/`，验收账本（`TRACEABILITY.md`、`ACCEPTANCE.md`）放 `docs/acceptance/`；获准引入的外部材料与许可放 `third_party/`。全仓规范、决策、支持声明、许可、入口 `README.md` 和必须从根目录发现的配置才直接放在根目录。 |
 | 输出与证据 | 完整运行目录、临时对照树和原始日志写到仓库外的任务目录（见 §11）；`evidence/` 按阶段/领域分子目录（`wirestack/`、`yjson/`、`p2/`、`p4/`、`daily/`、`non-network/`），只收经审查、可由证据索引定位的留存材料。`dist/` 是本地分发输出，不作源码或证据账本。 |
 
 确需新增顶层条目时，在变更说明中写明**谁使用、为什么现有位置不合适、涉及哪些构建或发布入口**，由维护者确认后纳入布局。不要为“以后可能需要”创建空目录或通用杂项目录。
@@ -188,7 +193,7 @@
 ## 7. C 原生后端与 FFI
 
 - Linux native 实现采用 C17。C 导出符号前缀 `ol_`，常量/宏前缀 `OL_`，函数、字段与局部变量使用 `snake_case`，内部函数尽可能 `static`。头文件设 include guard；不向公共 ABI 暴露无关实现细节。
-- 修改 ABI 时同时检查 `foreign` 声明、`linux/native/ol_native.h` 及相关资源专用头文件。验证参数顺序、返回类型、整数位宽、符号、指针、对齐、结构布局及所有权。状态值区分 errno、provider 状态、未完成和成功；不混用。
+- 修改 ABI 时同时检查 `foreign` 声明、`src/platforms/linux/native/ol_native.h` 及相关资源专用头文件。验证参数顺序、返回类型、整数位宽、符号、指针、对齐、结构布局及所有权。状态值区分 errno、provider 状态、未完成和成功；不混用。
 - Native worker 只持有原生存储和句柄，不持有跨等待的托管地址，不调用托管回调。原生通知只唤醒，真实命令/完成由队列承载，合并/重复唤醒不得改变事实数量。
 - FFI 入口遵守其明确的非阻塞及有界操作契约；不得阻塞等待 worker、执行无限 I/O 或引入托管调度依赖。确需新增不同等待性质的入口，先修订接入契约并验证目标 SDK 行为。
 - 核对 `errno` 捕获时机、`EINTR`、部分读写、fd 复用、关闭次序、失败回滚及线程实际退出；重试策略必须符合具体 syscall 契约，不盲目重试所有调用（尤其 `close`）。动态内存分配、长度乘积和跨语言转换须检查失败与溢出。
@@ -230,14 +235,14 @@ pyperf command --affinity="${BENCH_CPU:?}" --rigorous \
 - 修复先有能够区分旧行为与目标行为的回归。新增/改变的契约同时覆盖正常、边界和失败路径；按适用性验证空输入、上下限、溢出、非法编码、精确前缀、短传输、重复操作、所有权交接、并发先后胜序、注销、关闭及恢复使用。
 - 优先断言公开行为、精确数值、数据与可区分的事件顺序。测试不依赖内部布局、未承诺的异常文本或不稳定的调度顺序；需要验证内部不变量时使用既有测试限定接入点。不得修改生产可见性、放宽断言、吞失败或跳过有效用例来得到全绿。
 - 并发测试用 `Latch`、`ManualClock`、`LinuxProbe` 等固定窗口，不用 sleep 判定胜负。注入只控制或观测目标路径，不能替代生产机制。对晚完成、失败分配和资源回收验证实际发生的事件，而不只断言最终返回。
-- 新增普通 Daily 消费场景，在 `consumer/src/main.cj` 接入分派，并在 [scripts/daily_scenarios.tsv](scripts/daily_scenarios.tsv) 登记 `consumer` 行。需要特殊夹具、超时或判定时再改 `scripts/validate.sh`。编译失败夹具在 `consumer/negative/`，原生探针在 `consumer/native/`。涉及 M1–M36 时同步 `scripts/matrix.py` 的映射与判据。`budget-negative` 必须编译拒绝并满足 `scripts/validate.sh` 的全部诊断条件，包括 `CallContext` 构造拒绝恰好一次。
+- 新增普通 Daily 消费场景，在 `tests/consumer/src/main.cj` 接入分派，并在 [scripts/daily_scenarios.tsv](scripts/daily_scenarios.tsv) 登记 `consumer` 行。需要特殊夹具、超时或判定时再改 `scripts/validate.sh`。编译失败夹具在 `tests/consumer/negative/`，原生探针在 `tests/consumer/native/`。涉及 M1–M36 时同步 `scripts/matrix.py` 的映射与判据。`budget-negative` 必须编译拒绝并满足 `scripts/validate.sh` 的全部诊断条件，包括 `CallContext` 构造拒绝恰好一次。
 - Python 验证工具、Shell 脚本应明确输入、超时、退出码和错误传播；路径加引号，使用独立临时目录。修改发布或矩阵判据时，用已知有效输入和能区分新旧判据的反例验证结论；缺日志、缺事件或版本不符不得判通过。保留源码、原始日志与判据的对应关系。
 
 ## 11. 实施与交付约束
 
-- 先读 [docs/PROGRESS.md](docs/PROGRESS.md)，按变更影响选流程，而不是按文件后缀。纯拼写、格式、注释只核对差异与受影响的引用；文档命令改动验证该命令。局部无语义重构做相关静态检查，按 §2.4 核对简化效果，按 §2.5 审查受影响的指标。上述改动若不改变工作包状态、证据或契约，不新增义务 ID、不改进度账本。
+- 先读 [docs/engineering/PROGRESS.md](docs/engineering/PROGRESS.md)，按变更影响选流程，而不是按文件后缀。纯拼写、格式、注释只核对差异与受影响的引用；文档命令改动验证该命令。局部无语义重构做相关静态检查，按 §2.4 核对简化效果，按 §2.5 审查受影响的指标。上述改动若不改变工作包状态、证据或契约，不新增义务 ID、不改进度账本。
 - 行为修复先有定向回归，再跑受影响的完整门槛；公开 API 变更另核对契约、文档与外部消费；并发和 native 修改另验证仲裁、退役、所有权及适用 ABI。改变规范、验收判据或发布资格，即使只改文档或脚本，也按治理或验收变更评审。
-- 实施工作包按 [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md) 核对范围、前置、义务 ID 和路径；前置缺失记阻塞。阶段出口见 [ROADMAP.md](ROADMAP.md)。按 [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md) 建立义务—实现—断言—证据映射；设计评审先于实现，检视与验收由未参与实现者完成。结论绑定受审源码和证据；二者变化后重审受影响的结论。交接时更新 PROGRESS 的状态、证据索引和下一动作，只有正式契约取舍才记入 DECISIONS。
+- 实施工作包按 [docs/engineering/IMPLEMENTATION_PLAN.md](docs/engineering/IMPLEMENTATION_PLAN.md) 核对范围、前置、义务 ID 和路径；前置缺失记阻塞。阶段出口见 [ROADMAP.md](ROADMAP.md)。按 [docs/acceptance/ACCEPTANCE.md](docs/acceptance/ACCEPTANCE.md) 建立义务—实现—断言—证据映射；设计评审先于实现，检视与验收由未参与实现者完成。结论绑定受审源码和证据；二者变化后重审受影响的结论。交接时更新 PROGRESS 的状态、证据索引和下一动作，只有正式契约取舍才记入 DECISIONS。
 - 测试全绿、行覆盖率、编译成功或脚本退出 0 不能单独证明契约完备。未执行、部分覆盖、失败及版本不匹配据实登记；未取证的 SDK、平台、provider 或构建模式不得宣布支持。交付证据不得夹带本地路径、账号或未经审查的日志制品。
 
 ### 检视范围与执行用量
@@ -246,7 +251,7 @@ pyperf command --affinity="${BENCH_CPU:?}" --rigorous \
 - 同一模型服务上的独立子任务优先从两个并行开始。多个任务同时遭遇 `429` 时，保留进度并降低并发，待限流缓解后继续。必须立即推进时，优先仅给阻塞交付的单个子任务临时换用消耗更高的模型。
 - 常规实现优先用中等推理强度。可确定的日志汇总、制品摘要和结果比对优先复用脚本，简单整理可用轻量模型。复杂契约、并发、FFI 和验收判据按风险选用足够的推理强度。
 - 长任务优先在实现、复审、验收之间用短交接开启新会话。交接只带当前差异或冻结版本、已验证项、待办和证据索引。长命令使用执行器的完成等待或通知，原始日志按 §1.1 留存，会话按需读取失败片段。
-- 先用适用的定向回归和离线预检排除阻塞，再进入受影响的完整发布或计时门槛。需要重跑时，保留失败证据，并记录触发重跑的新差异、环境变化或既有重跑判据。正式验收仍按 [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md) 和对应方案判定。
+- 先用适用的定向回归和离线预检排除阻塞，再进入受影响的完整发布或计时门槛。需要重跑时，保留失败证据，并记录触发重跑的新差异、环境变化或既有重跑判据。正式验收仍按 [docs/acceptance/ACCEPTANCE.md](docs/acceptance/ACCEPTANCE.md) 和对应方案判定。
 
 ### Linux 验证入口
 
@@ -275,7 +280,7 @@ replay=$(mktemp -d "$work/matrix.XXXXXX") &&
     python3 "$evidence/source/matrix.py" "$replay"
 ```
 
-比较副本与原轮 `matrix.tsv`；这不是重跑场景。要检验新判据，另建副本并记录新脚本版本，结果只作重新判定，不替代原轮验收证据。发布另按 [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md)、`scripts/validate_packaging.sh` 及[发布账本](docs/oros/release-ledger.md)验证，不以 Daily 代替制品验收。
+比较副本与原轮 `matrix.tsv`；这不是重跑场景。要检验新判据，另建副本并记录新脚本版本，结果只作重新判定，不替代原轮验收证据。发布另按 [docs/acceptance/ACCEPTANCE.md](docs/acceptance/ACCEPTANCE.md)、`scripts/validate_packaging.sh` 及[发布账本](docs/oros/release-ledger.md)验证，不以 Daily 代替制品验收。
 
 ## 12. 提交前检查
 

@@ -6,4 +6,4 @@
   output-type = "executable"
 
 [dependencies]
-  oros = { path = "../../core" }
+  oros = { path = "../../src/core" }

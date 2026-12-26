@@ -1,6 +1,6 @@
 # Oros 决策记录
 
-下列取舍约束后续设计与实现，不声明相应代码已经交付。现况和证据见 [docs/PROGRESS.md](docs/PROGRESS.md)。需要替换决策时，追加新 ID 并标记旧决策由谁替代；说明新事实、被重新比较的方案、影响的规范义务和迁移／验证计划。没有新证据的实现差异或验证困难，按缺陷或缺口处理，不重开设计选择。
+下列取舍约束后续设计与实现，不声明相应代码已经交付。现况和证据见 [docs/engineering/PROGRESS.md](docs/engineering/PROGRESS.md)。需要替换决策时，追加新 ID 并标记旧决策由谁替代；说明新事实、被重新比较的方案、影响的规范义务和迁移／验证计划。没有新证据的实现差异或验证困难，按缺陷或缺口处理，不重开设计选择。
 
 ## D-001：复用官方工具链，从公开接入面扩展
 
@@ -32,7 +32,7 @@
 
 ## D-008：契约覆盖和交付资格分开记账
 
-**采用。** 使用 [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md) 的义务—实现—断言—证据链。场景全绿只说明已执行断言成立；矩阵摘要不能给未验证义务授予资格。未覆盖项不计通过，发布范围不能大于实证范围。依据：原生最小验证要求 I1–I7 可独立观察，验证门槛单向推进；参见 [Native I/O §12](docs/oros/native-io.md#12-最小验证方案) 与 [当前证据边界](docs/PROGRESS.md)。
+**采用。** 使用 [docs/acceptance/ACCEPTANCE.md](docs/acceptance/ACCEPTANCE.md) 的义务—实现—断言—证据链。场景全绿只说明已执行断言成立；矩阵摘要不能给未验证义务授予资格。未覆盖项不计通过，发布范围不能大于实证范围。依据：原生最小验证要求 I1–I7 可独立观察，验证门槛单向推进；参见 [Native I/O §12](docs/oros/native-io.md#12-最小验证方案) 与 [当前证据边界](docs/engineering/PROGRESS.md)。
 
 ## D-009：时钟域身份用引用令牌，取消挂在唤醒凭据上
 
@@ -42,7 +42,7 @@
 
 ## D-010：路径保留原拼写，规范化必须显式
 
-**采用。** `oros.path.Path` 保存构造时的原字符串，不隐式折叠 `/`、不删除尾部 `/`、不消解 `.` 与 `..`。`normalize()` 才返回词法规范形式。理由是删除尾部 `/` 会改变目录要求，消解 `component/..` 在符号链接或尚不存在的组件上并不等价；词法规范化也不构成文件系统等价承诺。`join` 只组合：绝对右操作数替换基准，不校验或拒绝绝对/相对混合。`parent` 与 `fileName` 只截断语法，不解析。等值按原拼写精确比较并哈希，不做隐式规范化。剖面固定为 Linux/POSIX：`/` 是唯一分隔符，`\`、`:`、`~` 是普通文件名字节；不含盘符、UNC、URI 或主目录展开。含 U+0000 的输入在构造时拒绝，因为下游 C 字符串边界会截断。依据：[包边界 §1](docs/oros/packages.md#1-生产包职责与阶段)、[P1-01](docs/IMPLEMENTATION_PLAN.md)；实现与矩阵见 `core/src/path/path.cj` 与 `examples/path`。
+**采用。** `oros.path.Path` 保存构造时的原字符串，不隐式折叠 `/`、不删除尾部 `/`、不消解 `.` 与 `..`。`normalize()` 才返回词法规范形式。理由是删除尾部 `/` 会改变目录要求，消解 `component/..` 在符号链接或尚不存在的组件上并不等价；词法规范化也不构成文件系统等价承诺。`join` 只组合：绝对右操作数替换基准，不校验或拒绝绝对/相对混合。`parent` 与 `fileName` 只截断语法，不解析。等值按原拼写精确比较并哈希，不做隐式规范化。剖面固定为 Linux/POSIX：`/` 是唯一分隔符，`\`、`:`、`~` 是普通文件名字节；不含盘符、UNC、URI 或主目录展开。含 U+0000 的输入在构造时拒绝，因为下游 C 字符串边界会截断。依据：[包边界 §1](docs/oros/packages.md#1-生产包职责与阶段)、[P1-01](docs/engineering/IMPLEMENTATION_PLAN.md)；实现与矩阵见 `src/core/src/path/path.cj` 与 `examples/path`。
 
 **代价与边界。** String 接口无法表达非 UTF-8 文件名；需要按字节处理时另设显式入口，不做有损替换。规范化后的相等不表示文件系统同一对象。Windows 原生语义不在本剖面内。
 
@@ -122,7 +122,7 @@
 
 **采用。** P2-04 的 Linux 进程引擎独占流宿主及已启动 PID 的回收责任。每条手工或捕获管线在父侧占三个流方向：首段 stdin、末段 stdout、各段合并的 stderr。以有界会话数为每个方向保证一个普通请求的容量；关闭控制不与普通请求竞争。停机停止捕获并释放父侧端点，不等后代 EOF；停止一次观察不触发停机。
 
-**理由与边界。** 私有宿主把同向单槽变成可计算的管线容量，不向公共 Provider 增加通用批量预留入口；三个端点足以并发供给及排空，保留按段退出结果，但不承诺 stderr 的阶段归属。此选择不授权进程信号、所有权转让或 native combined。接管、字节预算和退出屏障见 [P2-04 设计](docs/IMPLEMENTATION_PLAN.md#p2-04linux-进程管线设计)；设计取舍不代替运行验收。
+**理由与边界。** 私有宿主把同向单槽变成可计算的管线容量，不向公共 Provider 增加通用批量预留入口；三个端点足以并发供给及排空，保留按段退出结果，但不承诺 stderr 的阶段归属。此选择不授权进程信号、所有权转让或 native combined。接管、字节预算和退出屏障见 [P2-04 设计](docs/engineering/IMPLEMENTATION_PLAN.md#p2-04linux-进程管线设计)；设计取舍不代替运行验收。
 
 ## D-016：首次终结时钟回调中的同步等待边界
 
@@ -370,7 +370,7 @@
 
 ## D-049：版本化文件包与抽样复核
 
-**选择。** [P4-01](docs/IMPLEMENTATION_PLAN.md) 的七项按需能力由独立文件打包工具消费。`scripts/release_inputs.py` 的路径筛选、`scripts/validate_packaging.sh` 的 tar 归档及 `json/json_qualification/make_value_vectors.py` 的固定种子属于已有工具场景，不替换这些判据。新的仓颉使用者按 SemVer 上下界和原始路径筛选，标识批次，计算快速校验并重放抽样。校验不代替发布摘要或认证。
+**选择。** [P4-01](docs/engineering/IMPLEMENTATION_PLAN.md) 的七项按需能力由独立文件打包工具消费。`scripts/release_inputs.py` 的路径筛选、`scripts/validate_packaging.sh` 的 tar 归档及 `src/json/json_qualification/make_value_vectors.py` 的固定种子属于已有工具场景，不替换这些判据。新的仓颉使用者按 SemVer 上下界和原始路径筛选，标识批次，计算快速校验并重放抽样。校验不代替发布摘要或认证。
 
 **第一批。** `Glob` 只作 POSIX 路径词法匹配，不遍历或规范化；`SemVer` 取 2.0.0 的优先级，保留构建信息，不定义包管理器表达式。`Uuid` 的 v4 必须显式接 `oros.crypto.SecureRandom`。`std.random.Random` 适用普通随机；抽检跨版本复现另固定 SplitMix64、拒绝采样与 Fisher–Yates，不用于安全生成。标准库和 stdx 的公开索引未提供上述组合。
 
@@ -468,19 +468,19 @@ Linux TCP 监听只在原生接口确认 `bind` 本身失败时发布 `NetworkIO
 
 迭代失效采用共享令牌 `ModToken(var owner: ?LinkedHashMap<K, V>)`：写入提交时置 `token.owner = None; activeToken = None` 立即断开所有失效迭代器对整个容器的强引用；迭代器初始 `done = false`（即使为空表），`next()` 严格按序检查：(1) `if (done) { return None }`（已结束永久保持 `None`）；(2) 若 `token?.owner` 为 `None` 抛 `std.collection.ConcurrentModificationException`（再次 `next()` 仍抛该异常）；(3) 若 `owner.accessState < 0` 抛 `IllegalStateException`；(4) 若 `cursor >= owner.count` 则置 `done = true; token = None` 返回 `None`；(5) 读取并推进游标（不得预置 `done`）。非线程安全，由调用方同步；不定义容器内容 `==` 或 `hashCode`。
 
-**代价与交付前提。** `remove` 为 `O(n)` 后缀移动，每个键额外分配一个条目对象；标准 `HashMap` 自身分配失败一致性已通过 `1.3.0-alpha.20261221001010` 黑盒测试但未审封闭源码，已在 `COLL-LHM-*` 单测与 `examples/collection` 三路 OOM 测试中保留断言。详见[设计说明](docs/oros/collection.md)、[API 手册](docs/oros/api.md#插入保序映射d-060)及[义务矩阵](docs/TRACEABILITY.md#p2-01-collectionlinkedhashmap-义务)。
+**代价与交付前提。** `remove` 为 `O(n)` 后缀移动，每个键额外分配一个条目对象；标准 `HashMap` 自身分配失败一致性已通过 `1.3.0-alpha.20261221001010` 黑盒测试但未审封闭源码，已在 `COLL-LHM-*` 单测与 `examples/collection` 三路 OOM 测试中保留断言。详见[设计说明](docs/oros/collection.md)、[API 手册](docs/oros/api.md#插入保序映射d-060)及[义务矩阵](docs/acceptance/TRACEABILITY.md#p2-01-collectionlinkedhashmap-义务)。
 
 ## D-061：强制立项 Collection 专项 C1-C5
 
 **采用（强制立项，不跳过设计与验收门槛）。** 依维护者 2026-12-24 显式指示，强制立项 Collection 专项 `C1–C5`（不含 `C6`），取代 [D-060](#d-060c2-插入保序映射-linkedhashmap) 中 `LinkedHashSet`／`Vector` 的「待消费证据裁决」前置，以及 [Collection 设计](docs/oros/collection.md) 中 `C1`、`C2 LinkedHashSet`、`C3`、`C4` 的「须有明确消费证据方可立项」准入门槛。`D-060` 已签收的 `LinkedHashMap` 契约、实现与 `12/12 pass` 验收账本保持不变。
 
-**保留的既有事实与风险（不虚构消费证据）。** 2026-12-23 复核确认：全仓生产源码无 `removeIf` 调用（[`CookieJar.purgeExpired`](core/src/http/cookie.cj#L483) 为无异常倒序逐项删除）；唯一保序去重消费 [`CLI CompletionList`](core/src/cli/completion.cj#L75) 只增不删，C0 实测 `HashSet+ArrayList` 2,000 项为 `685,680 B`、带条目集合为 `886,976 B`（多 `29.4%`）；[DNS 偏移标志](core/src/net/dns_wire.cj#L639) 仅需 14 位寻址上界；[HTTP 头](core/src/http/model.cj#L150) 需保留跨键交错顺序与协议比较规则，不构成通用多值映射证据。强制立项是维护者对建设范围的显式覆盖，不代表上述模块存在已证实的性能或功能缺口。
+**保留的既有事实与风险（不虚构消费证据）。** 2026-12-23 复核确认：全仓生产源码无 `removeIf` 调用（[`CookieJar.purgeExpired`](src/core/src/http/cookie.cj#L483) 为无异常倒序逐项删除）；唯一保序去重消费 [`CLI CompletionList`](src/core/src/cli/completion.cj#L75) 只增不删，C0 实测 `HashSet+ArrayList` 2,000 项为 `685,680 B`、带条目集合为 `886,976 B`（多 `29.4%`）；[DNS 偏移标志](src/core/src/net/dns_wire.cj#L639) 仅需 14 位寻址上界；[HTTP 头](src/core/src/http/model.cj#L150) 需保留跨键交错顺序与协议比较规则，不构成通用多值映射证据。强制立项是维护者对建设范围的显式覆盖，不代表上述模块存在已证实的性能或功能缺口。
 
-**范围、包边界与非目标。** 仍保持 `oros.collection` 零 Oros 生产依赖、仅使用公开标准能力、无 native／后台任务／测试依赖；一次分组、计数及只读集合算法归 `oros.algorithm`，动态维护关系才进入 `oros.collection`。不自动迁移既有的 `oros.serialization`、`oros.json`、`oros.cli`、`oros.http` 或 `oros.net`；`C6`（普通哈希表、排序树及其集合）维持暂缓。`consumer/negative/collection_unselected.cj` 与 `scripts/validate_packaging.sh` 暂不修改，待对应候选完成实现与验收后同步放开。
+**范围、包边界与非目标。** 仍保持 `oros.collection` 零 Oros 生产依赖、仅使用公开标准能力、无 native／后台任务／测试依赖；一次分组、计数及只读集合算法归 `oros.algorithm`，动态维护关系才进入 `oros.collection`。不自动迁移既有的 `oros.serialization`、`oros.json`、`oros.cli`、`oros.http` 或 `oros.net`；`C6`（普通哈希表、排序树及其集合）维持暂缓。`tests/consumer/negative/collection_unselected.cj` 与 `scripts/validate_packaging.sh` 暂不修改，待对应候选完成实现与验收后同步放开。
 
 **强制门禁与执行顺序。** 立项不等于设计批准或实现交付。各候选须独立通过「公开 API 与契约设计冻结 → 未参与实现者设计评审 → 最小实现与定向回归 → 独立代码审查 → 外部消费／打包／成本对照与独立验收（C5）」。顺序：`C1 Vector`、`C2 LinkedHashSet`（已有草案）→ `C3` 三项分别设计、实现与验收（`BitSet`、`PriorityQueue`、固定容量双端队列）→ `C4` 四项分别设计、实现与验收（`MultiMap`、`MultiSet`、`BiMap` 及 `oros.algorithm` 算法增量）→ 各入选项独立完成 `C5`（含既有 `D-060 LinkedHashMap` 的独立服务器正式性能对比）。
 
-**影响的义务与计划。** 10 个独立切片冻结设计（Rev 3，`APPROVED_FOR_DESIGN_FREEZE`，三轮独立评审关闭 19/19 发现项并复核 `BiMap` `BiEntry.value: var`）见 [docs/oros/collection-c1-c5-design.md](docs/oros/collection-c1-c5-design.md)，工作包切片见 [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md#p2-01-collection-c1-c5d-061-立项切片)，立项义务（当前全部 `not-run`）见 [docs/TRACEABILITY.md](docs/TRACEABILITY.md#p2-01-collection-c1-c5d-061-立项义务待设计与实现)，测试计划 `T002–T003`、`T008–T014` 见 [docs/oros/collection.md](docs/oros/collection.md#6-如何判定可以继续)。
+**影响的义务与计划。** 10 个独立切片冻结设计（Rev 3，`APPROVED_FOR_DESIGN_FREEZE`，三轮独立评审关闭 19/19 发现项并复核 `BiMap` `BiEntry.value: var`）见 [docs/oros/collection-c1-c5-design.md](docs/oros/collection-c1-c5-design.md)，工作包切片见 [docs/engineering/IMPLEMENTATION_PLAN.md](docs/engineering/IMPLEMENTATION_PLAN.md#p2-01-collection-c1-c5d-061-立项切片)，立项义务（当前全部 `not-run`）见 [docs/acceptance/TRACEABILITY.md](docs/acceptance/TRACEABILITY.md#p2-01-collection-c1-c5d-061-立项义务待设计与实现)，测试计划 `T002–T003`、`T008–T014` 见 [docs/oros/collection.md](docs/oros/collection.md#6-如何判定可以继续)。
 
 ## D-062：接受最新 1.3.0 cjnative Daily SDK
 
@@ -501,4 +501,13 @@ Linux TCP 监听只在原生接口确认 `bind` 本身失败时发布 `NetworkIO
 - **零 `@Frozen` 具体公开入口**：
   - `oros.algorithm`：新增非泛型公开重载 `groupBy(items: Array<String>, key: (String) -> String)` 与 `countBy(items: Array<String>, key: (String) -> String)`，消除泛型入口闭包 thunk，保留 `Int64` v3 扁平表与全部泛型回退。
   - `oros.collection`：新增 7 个无 `@Frozen`、无 `Option<Int64>` 装箱的具体类型 `Int64Vector`、`Int64LinkedHashMap`、`Int64LinkedHashSet`、`Int64PriorityQueue`、`Int64MultiMap`、`Int64MultiSet`、`Int64BiMap`（复用包内纯函数 `int64_hash.cj`），仅依赖公开标准库。`Int64PriorityQueue` 须同时对历史有序列表与真实二叉最小堆基线对照。
-- **非目标与验收**：不对 `oros.algorithm` 或其余 7 个泛型容器添加 `@Frozen`；不改写历史 `evidence/p2/p2-01-collection/` 快照。受影响的 `BitSet`/`BoundedDeque`/`oros.algorithm` 与新增 7 个具体类型须通过定向回归、包装/符号检查及独立 NUMA 服务器 `pyperf`/`inproc -O2` 复测后更新 `docs/TRACEABILITY.md` 与证据。
+- **非目标与验收**：不对 `oros.algorithm` 或其余 7 个泛型容器添加 `@Frozen`；不改写历史 `evidence/p2/p2-01-collection/` 快照。受影响的 `BitSet`/`BoundedDeque`/`oros.algorithm` 与新增 7 个具体类型须通过定向回归、包装/符号检查及独立 NUMA 服务器 `pyperf`/`inproc -O2` 复测后更新 `docs/acceptance/TRACEABILITY.md` 与证据。
+
+## D-064：仓库目录分层与平台／Provider 扩展布局
+
+- **背景**：根目录原有的生产模块（`core/`、`linux/`、`tls/`、`json/`）、独立验证工程（`consumer/`、`interop/`、`trial/`、`supplemental/`）与治理文档平铺在同一层级，缺少使用者入口 `README.md`，也不利于后续多平台与可选 Provider 扩展。
+- **决策**：按工程职责重组仓库布局，不改变任何 Cangjie 包名、模块名、依赖方向或外部交付包（`dist/` 导出物）目录结构：
+  - 生产源码统一归入 `src/`：核心库 `src/core/`、JSON 扩展 `src/json/`、平台后端按 `src/platforms/<platform>/` 组织（当前为 `src/platforms/linux/`）、跨平台可选 Provider 按 `src/providers/<provider>/` 组织（当前为 `src/providers/tls/`）。平台专用适配器随对应平台维护，不为尚未实现的平台预建空目录。
+  - 独立测试与验证工程统一归入 `tests/`：`tests/consumer/`、`tests/interop/`、`tests/trial/`、`tests/supplemental/`；包内单元测试继续随生产源码放置。
+  - 文档按职责分层：设计、API 与专项规范保留在 `docs/oros/` 与 `docs/oros-io/`；`PROGRESS.md`、`IMPLEMENTATION_PLAN.md` 迁至 `docs/engineering/`，`TRACEABILITY.md`、`ACCEPTANCE.md` 迁至 `docs/acceptance/`；新增根目录 `README.md` 作为统一入口，`DECISIONS.md`、`SUPPORT.md`、`ROADMAP.md`、`AGENTS.md`、`LICENSE`、`THIRD_PARTY_NOTICES.md` 留在根目录。
+- **历史证据边界**：`evidence/**` 下的全部历史快照、校验和清单及 `docs/oros/{wirestack-*,yjson-*}.tsv` 保持只读不改写。迁移前的 `selected.sha256`、`sources.sha256` 与 `daily-sources.sha256` 按对应迁移前提交复核；`scripts/verify_wirestack_intake.py` 与 `scripts/verify_yjson_intake.py` 在校验历史收据原路径的同时，通过旧→新路径映射核对当前工作树文件，不降低校验强度。新布局通过全量 Daily、打包及发布自检独立验证。
