@@ -32,6 +32,10 @@ main(args: Array<String>) {
         http1KeepAliveMode(args)
         return
     }
+    if (args.size >= 1 && args[0] == "collection") {
+        collectionMode(args)
+        return
+    }
     if (args.size != 1) { throw IllegalArgumentException("Expected a writable 4096-byte file filled with ASCII a") }
     let text = ByteView(Array<Byte>(4096, repeat: 0x61))
     sample("utf8-rune", 4096, 97 * 4096, { =>

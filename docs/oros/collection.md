@@ -1,8 +1,8 @@
 # Collection 基础设施专项：需求评审与设计
 
-**C0 与 C2 `LinkedHashMap`（[D-060](../../DECISIONS.md#d-060c2-插入保序映射-linkedhashmap)）已通过独立代码与验收复审签收（`12/12 pass`，[验收账本](../../evidence/p2-01-collection/acceptance.tsv)，限 Linux x86_64 GNU、Daily `1.3.0-alpha.20261221001010`、纯库静态及重定位 `combined` 消费，独立服务器正式性能对比仍为 `not-run`）。** 公开签名与语义见 [API 手册](api.md#插入保序映射d-060)；`LinkedHashSet` 与 `Vector` 仍为未立项候选，不作为 C2 `LinkedHashMap` 的前置。
+**C0 与 C2 `LinkedHashMap`（[D-060](../../DECISIONS.md#d-060c2-插入保序映射-linkedhashmap)）已通过独立代码与验收复审签收（`12/12 pass`，[验收账本](../../evidence/p2-01-collection/acceptance.tsv)，限 Linux x86_64 GNU、Daily `1.3.0-alpha.20261221001010`、纯库静态及重定位 `combined` 消费，独立服务器正式性能对比仍为 `not-run`）。** 公开签名与语义见 [API 手册](api.md#插入保序映射d-060)。**2026-12-24 依 [D-061](../../DECISIONS.md#d-061强制立项-collection-专项-c1-c5) 与 [D-062](../../DECISIONS.md#d-062接受最新-130-cjnative-daily-sdk) 完成 C1–C5 实现、独立验收与独立 NUMA `pyperf` 观测采样（不含 C6）**：Rev 4 冻结设计（[collection-c1-c5-design.md](collection-c1-c5-design.md)）及 10 个独立切片已在 Daily `1.3.0-alpha.15 (cjnative)` 通过三轮独立代码审查、验收审计及独立 NUMA 服务器 `pyperf 2.9.0 --rigorous` 观测采样（2026-12-24 快照 `102/103 pass`；因 2026-12-25 `oros.algorithm` 无 `@Frozen` 分派改动使 `c4-algorithm` 快照过期，当前 **95/103 `pass`、`1/103` `partial`（`COLL-C5-PERF`）、`7/103` `stale`（`COLL-ALG-*`）**；`-O2` 较标准基线慢 `1.85×–12.26×`，未设前置成本阈值且待独立复核），API 说明见 [api.md](api.md#集合容器与算法增量d-061)；`C6` 维持暂缓。
 
-本专项归入[工具基础工作包](../../IMPLEMENTATION_PLAN.md)的 [TOOLS-VALUE](../../TRACEABILITY.md)。[COLLECTION-OPTIONAL](non-network-completeness.md) 仍按具体收益选型；旧验收没有包含新容器。C0–C6 是本页的工作分组，不改变[路线图](../../ROADMAP.md)或重开已签收的工具链。
+本专项归入[工具基础工作包](../../IMPLEMENTATION_PLAN.md)的 [TOOLS-VALUE](../../TRACEABILITY.md)。[COLLECTION-OPTIONAL](non-network-completeness.md) 初审结论已由 [D-060](../../DECISIONS.md#d-060c2-插入保序映射-linkedhashmap)（`LinkedHashMap`）与 [D-061](../../DECISIONS.md#d-061强制立项-collection-专项-c1-c5)（`C1–C5` 强制立项）覆盖；旧验收没有包含新容器。C0–C6 是本页的工作分组，不改变[路线图](../../ROADMAP.md)或重开已签收的工具链。
 
 ## 1. 哪些需求值得独立建设
 
@@ -10,26 +10,35 @@
 | --- | --- | --- |
 | 保留首次插入顺序，覆盖不移位，按位置取键 | [serialization.Map](../../core/src/serialization/value.cj#L153) 与 [JsonObject](../../core/src/json/lib_json_value.cj#L2577) 均重复维护名称数组和键值表；前者先插数组再写表，在 `1.3.0-alpha.20261126001016` 的 `8MB` 堆实测 `OutOfMemoryError` 分裂为 `6928/6927`。仅用链表会使[配置展开](../../core/src/config/config.cj#L128)按位遍历退化为平方级 | C2 主场景，优先冻结设计。保留常数时间 `keyAt`、OOM 提交一致与无后缀重散列删除，接受线性删除；不自动迁移旧包或改变序列化规则 |
 | 首次出现去重，截取前 N 个不同值 | [CLI 补全](../../core/src/cli/completion.cj#L75) 同时维护 `HashSet` 和 `ArrayList`；[外部断言](../../examples/tools/src/cli_extension.cj#L55) 要求两个 `json` 不挤掉 `json-lines`。C0 实测 `HashSet.add` 加 `ArrayList` 2,000 项占 `685,680 B`，带条目的集合方案占 `886,976 B`（多 `29.4%`） | 只增不删点位优先用 `HashSet.add` 布尔返回简化；仅当确实需要删除和顺序失效语义共享时才公开 `LinkedHashSet` |
-| 稳定删除一批元素，谓词失败后可以继续用同一个列表 | 全仓生产源码无 `removeIf` 调用；[CookieJar.purgeExpired](../../core/src/http/cookie.cj#L483) 采用无异常的倒序逐项删除。C0 证实新基线仍会在抛错时损毁标准列表，但 `20261221` 已修复自插入，且泛型 `Array<Option<T>>` 令整数槽占用翻倍 | C1 暂不立项。缺乏保留同一对象身份的抛错删批消费方；若后续仅需安全批删，先比对基于 `ArrayList` 的纯算法助手或 `filter` 替换 |
+| 稳定删除一批元素，谓词失败后可以继续用同一个列表 | 全仓生产源码无 `removeIf` 调用；[CookieJar.purgeExpired](../../core/src/http/cookie.cj#L483) 采用无异常的倒序逐项删除。C0 证实新基线仍会在抛错时损毁标准列表，但 `20261221` 已修复自插入，且泛型 `Array<Option<T>>` 令整数槽占用翻倍 | 2026-12-23 原建议暂不立项；已由 [D-061](../../DECISIONS.md#d-061强制立项-collection-专项-c1-c5) 强制立项，冻结设计见 [C1 §1](collection-c1-c5-design.md#1-p2-01-collection-c1oroscollectionvectort)（`APPROVED_FOR_DESIGN_FREEZE`） |
 | 排序、缓存、资源交接 | [配置键快照](../../examples/tools/src/config_graph.cj#L32) 按字典序；[缓存](../../core/src/cache/lru_cache.cj#L7) 区分访问序和写入序；[资源池](../../core/src/pool/admission.cj#L52) 持有可撤销的等待节点 | 排除。插入序不满足这些契约。保留 [D-050](../../DECISIONS.md#d-050第三批资源复用与指标采集) 的淘汰和交接职责 |
 
 **贯穿场景。** 独立工具按输入顺序编辑字段，再从多组字段名生成有限额的补全候选。写入 `b:1, a:2, b:3` 后输出 `b:3, a:2`；删除 `b` 再写 `b:4` 后输出 `a:2, b:4`。将其键与 `a, c` 合并，限三个不同候选，得到 `a, b, c`。这是拟议的外部消费，不是现有包已经迁移的声明。
 
+### C1 / C2 Set 立项评审结论（2026-12-23 历史证据与 2026-12-24 覆盖）
+
+2026-12-23 证据复核结论如下（事实保留，不删除风险记录）；**2026-12-24 维护者通过 [D-061](../../DECISIONS.md#d-061强制立项-collection-专项-c1-c5) 显式覆盖准入门槛，强制立项并完成 C1–C5 实现、验收与 NUMA `pyperf` 采样（`T002–T003`、`T008–T012` 已 `pass`，`T013` 因 2026-12-25 分派改动记 `stale`，`T014` `6/7 pass` + `COLL-C5-PERF` `partial` 观测已测，`-O2` 较标准基线慢 `1.85×–12.26×`）**：
+
+| 候选 | 原立项门槛 | 2026-12-23 事实证据 | 2026-12-24 裁决 |
+| --- | --- | --- | --- |
+| C1 `Vector` | 需要保留同一列表身份、且谓词抛错后仍要求原内容与迭代资格不变的批量删除消费方，且标准组合不能同时满足语义与成本 | 全仓生产源码无 `removeIf` 调用；[`CookieJar.purgeExpired`](../../core/src/http/cookie.cj#L483) 为无异常倒序逐项删除；C0 实测标准 `ArrayList` 抛错批删仍损毁，但现有消费可用 `filter` 替换或纯算法助手；无保留对象身份的消费方 | D-061 已验收（[acceptance.tsv](../../evidence/p2-01-collection-c1/acceptance.tsv)，`12/12 pass`，`T002–T003` `pass`） |
+| C2 `LinkedHashSet` | 需要删除/清空与插入顺序失效语义共享的消费方，且不能由 `HashSet.add` 布尔返回加列表满足 | 唯一保序去重消费 [`CLI CompletionList`](../../core/src/cli/completion.cj#L75) 只追加/包含，`HashSet.add` 布尔返回足够；C0 2,000 项 `HashSet+ArrayList` 为 `685,680 B`，带条目集合为 `886,976 B`（多 `29.4%`） | D-061 已验收（[acceptance.tsv](../../evidence/p2-01-collection-c2-set/acceptance.tsv)，`12/12 pass`，`T008` `pass`） |
+
 ### 工作分组与退出条件
 
-| 分组 | 范围 | 进入或停止条件 |
+| 分组 | 范围 | 状态与退出条件 |
 | --- | --- | --- |
-| C0 | 指定 SDK 行为、标准组合对照、公开泛型存储试验 | 先记录第 2 节的分版结果。按候选比较契约和代价；标准组合已满足需求且更简单时停止该候选 |
-| C1 | `Vector`：同一对象上的有界修改、批量失败保证 | 必须有需要保留对象身份的消费方，且标准组合不能同时满足第 4 节的语义和成本。单有上游缺陷报告不够 |
-| C2 | `LinkedHashMap`、`LinkedHashSet`：插入保序、去重和独立快照 | 用两个工具场景证明同一顺序规则可复用，保住按位读取和限额，分别判断 Map 与 Set 是否值得公开 |
-| C3 | `BitSet`、`PriorityQueue`、固定容量双端队列 | 分开立项。先分别对照 [DNS 偏移标志](../../core/src/net/dns_wire.cj#L639) 的 14 位寻址上界、排序取前 k 项、标准 `ArrayDeque` 加限长。未有大规模集合运算、在线 Top-K 或严格禁扩容需求前不实现 |
-| C4 | 多值映射、多重集合、双向映射及集合算法 | 需要动态维护关系才建容器。一次分组、计数归 `oros.algorithm`；[HTTP 头](../../core/src/http/model.cj#L150) 的同名查询还要保留跨键交错顺序和协议比较规则，不据此批准通用多值映射 |
-| C5 | 外部消费、差分、成本对照和独立验收 | 每个入选项单独执行第 6 节，不等其他候选完成。某项不通过不由其他项抵消 |
-| C6 | 普通哈希表、排序树及各自的集合 | 仅当公开标准能力仍阻碍已确认契约或对照证明成本不可接受时重审。链表、并发与持久化集合不在本轮 |
+| C0 | 指定 SDK 行为、标准组合对照、公开泛型存储试验 | 已完成（`1.3.0-alpha.20261221001010`）。按候选比较契约和代价 |
+| C1 | `Vector`：同一对象上的有界修改、批量失败保证 | 已实现并通过独立验收（[c1/acceptance.tsv](../../evidence/p2-01-collection-c1/acceptance.tsv)，`12/12 pass`，`T002–T003` `pass`） |
+| C2 | `LinkedHashMap`、`LinkedHashSet`：插入保序、去重和独立快照 | `LinkedHashMap` 按 D-060 签收（`12/12 pass`）；`LinkedHashSet` 按 D-061 验收（[c2-set/acceptance.tsv](../../evidence/p2-01-collection-c2-set/acceptance.tsv)，`12/12 pass`，`T008` `pass`） |
+| C3 | `BitSet`、`PriorityQueue`、固定容量双端队列 | 三项独立切片已实现并验收（[bitset](../../evidence/p2-01-collection-c3-bitset/acceptance.tsv) `9/9`、[pq](../../evidence/p2-01-collection-c3-priority-queue/acceptance.tsv) `10/10`、[deque](../../evidence/p2-01-collection-c3-bounded-deque/acceptance.tsv) `9/9`，`T009–T011` `pass`）。保留 [DNS 偏移标志](../../core/src/net/dns_wire.cj#L639) 仅需 14 位上界等现状说明 |
+| C4 | `MultiMap`、`MultiSet`、`BiMap` 及 `oros.algorithm` 集合算法 | 四项独立切片已实现并验收（[multimap](../../evidence/p2-01-collection-c4-multimap/acceptance.tsv) `12/12`、[multiset](../../evidence/p2-01-collection-c4-multiset/acceptance.tsv) `12/12`、[bimap](../../evidence/p2-01-collection-c4-bimap/acceptance.tsv) `13/13`、[algorithm](../../evidence/p2-01-collection-c4-algorithm/acceptance.tsv) 2026-12-24 快照 `7/7`（2026-12-25 分派改动后 `T013` `stale`，`T012` `pass`））；[HTTP 头](../../core/src/http/model.cj#L150) 不自动迁移 |
+| C5 | 外部消费、差分、成本对照和独立验收 | `6/7 pass`、`1/7 partial`（[c5/acceptance.tsv](../../evidence/p2-01-collection-c5/acceptance.tsv)，`T014`）；`COLL-C5-PERF` 已在独立 NUMA 服务器观测采样（[perf-notes.md](../../evidence/p2-01-collection-c5/perf-notes.md)，`-O2` 较标准基线慢 `1.85×–12.26×`） |
+| C6 | 普通哈希表、排序树及各自的集合 | 暂缓（不在 D-061 立项范围）。仅当公开标准能力阻碍已确认契约或对照证明成本不可接受时重审；链表、并发与持久化集合不在本轮 |
 
 ## 2. C0：把上游行为与 Oros 需求分开
 
-C0 已按要求切到 Linux x86_64 GNU、cjnative Daily `1.3.0-alpha.20261221001010`（普通模式）执行 T001 与存储／OOM 对照，并与历史基线 `1.3.0-alpha.20261126001016` 及 `1.2.1` 分开记账；历史全库交付资格仍以 [SUPPORT](../../SUPPORT.md) 为准。C1 候选、候选 `LinkedHashSet` 及 `T002–T003`、`T008` 仍为 `not-run`；D-060 `LinkedHashMap` 对应的 `S007`、`S009–S014` 与 `T004–T007` 已完成实现并由独立验收签收（`12/12 pass`）。
+C0 已按要求切到 Linux x86_64 GNU、cjnative Daily `1.3.0-alpha.20261221001010`（普通模式）执行 T001 与存储／OOM 对照，并与历史基线 `1.3.0-alpha.20261126001016` 及 `1.2.1` 分开记账；历史全库交付资格仍以 [SUPPORT](../../SUPPORT.md) 为准。依 [D-061](../../DECISIONS.md#d-061强制立项-collection-专项-c1-c5) 与 [D-062](../../DECISIONS.md#d-062接受最新-130-cjnative-daily-sdk)，C1–C5 已于 `1.3.0-alpha.15 (cjnative)` 完成实现、独立验收与独立 NUMA 服务器 `pyperf` 采样（`T002–T003`、`T008–T012` `pass`，`T013` `stale`，`T014` `6/7 pass` + `COLL-C5-PERF` `partial`）；D-060 `LinkedHashMap` 对应的 `S007`、`S009–S014` 与 `T004–T007` 保持 `cd01e83` 签收快照（`12/12 pass`）。
 
 | 观察点 | `1.3.0-alpha.20261221001010` 实测 | 历史分版实测（`20261126`／`1.2.1`） |
 | --- | --- | --- |
@@ -65,7 +74,7 @@ C0 已按要求切到 Linux x86_64 GNU、cjnative Daily `1.3.0-alpha.20261221001
 | `remove(at)`、`removeIf(predicate)` | 单删下标与读取同界，返回原元素；批删按原顺序判定，返回删除数，幸存者相对次序不变 | 单删移动后缀；批删 O(n)，标记最多 ⌈n/64⌉ 个 `UInt64` |
 | `clear()`、`toArray()` | 清空保留容量；快照只含有效前缀，返回后可独立修改 | O(n) |
 
-**存储选择。** C0 已验证两条路线：`Array<Option<T>>` 能严格满足 `capacity <= maxSize`、嵌套 `Option` 区分与强引用释放，但对值类型及嵌套 `Option` 存在 `2×`/`3×` 槽膨胀；组合标准 `ArrayList` 单项操作（禁用 `ArrayList.removeIf`，改用标记后压实与 `remove(range)`）能以 `1×` 槽位存储并释放强引用，但 `ArrayList` 内置 `1.5×` 扩容会越过自定义 `maxSize` 容量上界（可按需求选择放松容量上界或重分配）。本类型当前因缺消费依据暂不立项，不借用 `zeroValue` 或私有 ABI。
+**存储选择。** C0 已验证两条路线：`Array<Option<T>>` 能严格满足 `capacity <= maxSize`、嵌套 `Option` 区分与强引用释放，但对值类型及嵌套 `Option` 存在 `2×`/`3×` 槽膨胀；组合标准 `ArrayList` 单项操作（禁用 `ArrayList.removeIf`，改用标记后压实与 `remove(range)`）能以 `1×` 槽位存储并释放强引用，但 `ArrayList` 内置 `1.5×` 扩容会越过自定义 `maxSize` 容量上界（可按需求选择放松容量上界或重分配）。本类型已由 [D-061](../../DECISIONS.md#d-061强制立项-collection-专项-c1-c5) 完成实现与独立验收（[§1](collection-c1-c5-design.md#1-p2-01-collection-c1oroscollectionvectort)，采用 `Array<Option<T>>` 与 `WeakRef<VectorModToken<T>>`，[c1/acceptance.tsv](../../evidence/p2-01-collection-c1/acceptance.tsv) `12/12 pass`）；不借用 `zeroValue` 或私有 ABI。
 
 **增长。** 保证 `0 ≤ size ≤ capacity ≤ maxSize`。非负增量先与 `maxSize - size` 比较，再求目标长度；几何增长增量取当前容量的一半、至少一，先截到剩余上限再相加，至少满足本次目标。分配和复制在切换存储前完成。记录旧数组、新数组与暂存源同时存在时的峰值，空列表不靠超大分配测试整数边界。
 
@@ -75,7 +84,7 @@ C0 已按要求切到 Linux x86_64 GNU、cjnative Daily `1.3.0-alpha.20261221001
 
 ## 5. C2：保序映射和集合
 
-**选首次插入顺序，不选访问顺序或键排序。** 本轮仅冻结 [`LinkedHashMap<K, V>`](../../DECISIONS.md#d-060c2-插入保序映射-linkedhashmap) 的正式设计；`LinkedHashSet<T>` 因只增不删场景不合算而保留为后续独立评审候选，不纳入 [D-060](../../DECISIONS.md#d-060c2-插入保序映射-linkedhashmap)。名称不承诺内部用链表。键复用标准 `Hashable` 和 `Equatable`，相等须为等价关系，相等键散列相同；在表期间保持稳定。键比较和散列须不抛错、不重入。不同键即使散列相同也必须可独立查找。首版不定义容器内容的相等、排序或散列运算。
+**选首次插入顺序，不选访问顺序或键排序。** [`LinkedHashMap<K, V>`](../../DECISIONS.md#d-060c2-插入保序映射-linkedhashmap) 已冻结并签收；`LinkedHashSet<T>` 经 [D-061](../../DECISIONS.md#d-061强制立项-collection-专项-c1-c5) 完成实现与独立验收（保留 2026-12-23 无删消费现状，不纳入 D-060；[§2](collection-c1-c5-design.md#2-p2-01-collection-c2-setoroscollectionlinkedhashsett)，独立文件复用 `nextOrderCapacity`，[c2-set/acceptance.tsv](../../evidence/p2-01-collection-c2-set/acceptance.tsv) `12/12 pass`）。名称不承诺内部用链表。键复用标准 `Hashable` 和 `Equatable`，相等须为等价关系，相等键散列相同；在表期间保持稳定。键比较和散列须不抛错、不重入。不同键即使散列相同也必须可独立查找。首版不定义容器内容的相等、排序或散列运算。
 
 **冻结契约（`LinkedHashMap<K, V> <: Iterable<(K, V)> where K <: Hashable & Equatable<K>`）。** 显式构造 `init(maxSize: Int64)`；不实现 `std.collection.Map<K, V>` 以免引入活动视图或批量删键冲突；完整签名和语义见 [API 手册](api.md#插入保序映射d-060)。
 
@@ -84,7 +93,7 @@ C0 已按要求切到 Linux x86_64 GNU、cjnative Daily `1.3.0-alpha.20261221001
 | `size: Int64`、`maxSize: Int64`、`isEmpty: Bool`、`contains` | 常数时间只读属性（不拦截重入，总读已提交稳定值）与预期常数时间存在性判定；均不重排、不失效迭代器 |
 | `get`、`put`、`remove` | 返回 `Option<V>`，分别为现值、被替换的旧值、被移除的旧值。缺失为 `None`，已存的空选项为 `Some(None)`。相等键覆盖时保留最初键对象及位置，只换值；删除重插用新键对象居末 |
 | `keyAt`、`valueAt`、`keys`、`toArray`、`iterator` | `keyAt`／`valueAt` 先查重入再按零起点常数时间取键／值，越界抛 `IndexOutOfBoundsException`；`keys()` 与 `toArray()` 返回独立数组；`iterator()` 产出 `(K, V)`，已结束永久保持 `None`，失效抛 `std.collection.ConcurrentModificationException` |
-| `clear` 及候选集合 | 每个不同键只计一次；先查重入，空表早退不失效、零分配；非空 `clear()` 先构造 `HashMap(0)` 原子替换索引再清零 `order` 并保留 `order` 容量，失败保持原表完整可用，成功耗时 `O(n)`（不依赖 `HashMap.clear()`）。候选 `LinkedHashSet`（暂未纳入 D-060）提供 `add`／`remove`／`contains` 与 `toArray` |
+| `clear` 及候选集合 | 每个不同键只计一次；先查重入，空表早退不失效、零分配；非空 `clear()` 先构造 `HashMap(0)` 原子替换索引再清零 `order` 并保留 `order` 容量，失败保持原表完整可用，成功耗时 `O(n)`（不依赖 `HashMap.clear()`）。`LinkedHashSet`（D-061 立项，未纳入 D-060）拟提供 `add`／`remove`／`contains` 与 `toArray` |
 
 **冻结内部表示与重入／失效机制。** 用标准 `HashMap<K, Entry>` 查找，紧凑顺序表 `Array<Option<Entry>>` 保存同一批条目的引用（`Entry` 为类，按 `gcDelta=0` 的 `Array<Option<TrackedObj>>` 实测享受空指针压缩，`10,000` 槽含 1 实例仅 `81,968 B`）。每个活键恰有一个条目，表中无空洞，索引与顺序表一一对应。查找预期 O(1)，新增预期摊销 O(1)，`keyAt`／`valueAt` 均为 O(1)，遍历 O(n)。删除直接调用 `HashMap.remove(key)`（单次查找）后按条目身份左移后缀、更新移位条目的 `index`、置尾槽 `None`，O(n)；消除按名线性扫描以及按位置反向索引时对后缀键重算散列与比较的开销。
 
@@ -92,9 +101,30 @@ C0 已按要求切到 Linux x86_64 GNU、cjnative Daily `1.3.0-alpha.20261221001
 
 **提交次序。** 重入校验后，若 `count == 0`，`get`/`contains`/`remove` 直接返回 `None`/`false`/`None` 不调键回调，`maxSize == 0` 的 `put` 直接抛 `IllegalStateException`。否则先查是否命中，再对新键查限额。新增采用**延迟发布**：局部变量 `preparedOrder` 备妥扩容数组（必要时）和条目，`HashMap.addIfAbsent` 成功返回 `None` 后再赋回 `this.order = preparedOrder`、写槽并递增 `count`（若意外返回 `Some(_)` 抛 `IllegalStateException` 且不改动 `order` 与现有索引）。删除直接调用 `HashMap.remove(key)` 后再压实、清尾并置 `None`。覆盖只改已有条目。非空 `clear()` 先在局部变量分配新 `HashMap(0)` 成功后再替换 `this.index` 并清零顺序表（不调用 `HashMap.clear()`，以构造上保证 OOM 失败不损毁原索引或形成半清状态）。失败不能留下只在一侧可见的键。C0 已在 `20261221` 实证 `HashMap` 于 `reserve`、自然扩容及含墓碑扩容 OOM 后保持一致；未审封闭源码，正式验收前仍保留对应断言。
 
+## 5.1 C3：专用紧凑与有序容器（D-061 立项，已冻结）
+
+三项各自设计、评审与验收，共用 §3 的容量／所有权／失败边界（显式上限、不按上限预分配、禁隐式淘汰、非线程安全）：
+
+| 候选 | 现状对照 | 实施前必须冻结的设计要点 |
+| --- | --- | --- |
+| `BitSet` | [DNS 偏移标志](../../core/src/net/dns_wire.cj#L639) 仅需 14 位上界，暂不迁移 | 显式最大位数 `maxBits`、`UInt64` 字数组、`set`/`clear`/`test`/`cardinality`/集合运算（并/交/差/异或）、越界异常与长度不匹配策略、清零高位尾比特不变量 |
+| `PriorityQueue` | 离线排序取前 k 项仍可满足非在线需求 | 显式 `maxSize` 与比较器契约、二叉堆上浮/下沉、比较器重入守卫与抛错原子恢复、等键次序声明（不默认承诺稳定）、弱引用释放与失效令牌 |
+| 固定容量双端队列 | 标准 `ArrayDeque` 无自定义禁扩容上界 | 显式 `maxSize`（严格禁超界扩容）、环形数组头尾游标回绕、`pushFront`/`pushBack`/`popFront`/`popBack`/`peekFront`/`peekBack`、空满边界、失效令牌与弱引用释放 |
+
+## 5.2 C4：关系容器与算法分工（D-061 立项，已冻结）
+
+四项各自独立设计、评审、实现与验收，遵守 [D-061](../../DECISIONS.md#d-061强制立项-collection-专项-c1-c5) 的包职责边界：动态维护关系入 `oros.collection`，一次分组／计数／集合算法归 `oros.algorithm`，不自动迁移 [HTTP 头](../../core/src/http/model.cj#L150)。
+
+| 候选 | 归属包 | 实施前必须冻结的设计要点 |
+| --- | --- | --- |
+| `MultiMap` | `oros.collection` | 显式总条目/键数上限、同键多值顺序与是否允许重复值、键删除/空组回收语义、快照隔离与重入守卫 |
+| `MultiSet` | `oros.collection` | 显式 `maxDistinct` 与 `Int64.Max` 总计数溢出检查（禁止静默回绕）、计数归零自动删键、`add` 返回新计数与 `remove`/`removeAll` 返回实际移除数、迭代语义 |
+| `BiMap` | `oros.collection` | 显式 `maxSize`、严格双端唯一与冲突拒绝、双索引写入/OOM 原子提交与回滚、反向查询与弱引用释放 |
+| 集合与分组算法 | `oros.algorithm` | `distinct` 接收 `Array`/`Cursor`，`groupBy`/`countBy`/并交差接收 `Array`；明确输入键稳定性、无容器所有权、异常透传与边界规模 |
+
 ## 6. 如何判定可以继续
 
-C0 观察（T001 及存储／OOM 对照）已完成；D-060 `LinkedHashMap` 对应的 `T004–T007`（`COLL-LHM-*`）已通过独立代码审查与验收复审（`12/12 pass`）；`T002–T003`（C1 暂缓候选）与 `T008`（`LinkedHashSet` 暂缓候选）仍为 `not-run`。
+C0 观察（T001 及存储／OOM 对照）已完成；D-060 `LinkedHashMap` 对应的 `T004–T007`（`COLL-LHM-*`）已通过独立代码审查与验收复审（`12/12 pass`）；依 [D-061](../../DECISIONS.md#d-061强制立项-collection-专项-c1-c5) 与 [D-062](../../DECISIONS.md#d-062接受最新-130-cjnative-daily-sdk)，C1–C5（Rev 4，[collection-c1-c5-design.md](collection-c1-c5-design.md)）已完成实现、独立验收与独立 NUMA 服务器 `pyperf` 采样（当前 `95/103 pass`、`1/103 partial`、`7/103 stale`，`T002–T003`、`T008–T012` `pass`，`T013` `stale`）。
 
 ### 路径与输入域
 
@@ -112,6 +142,11 @@ C0 观察（T001 及存储／OOM 对照）已完成；D-060 `LinkedHashMap` 对�
 | P010 | `preparedOrder` 分配失败、索引写入 `HashMap.addIfAbsent` OOM、非空 `clear()` `HashMap(0)` OOM | 延迟/预构发布保原映射、容量、旧迭代器完整且后续操作可用 |
 | P011 | 键回调重入与 `Exception`/`Error` 恢复；空表/非空 `clear()` 原子替换与 `order` 容量保留 | 修改拒重入、查找容只读拒写、`finally` 恢复 `accessState`；空清不失效 |
 | P012 | 包依赖隔离、`std.collection.Map` 拒绝消费及静态/`combined` 外部构建 | 无反向依赖、`liboros.so` 纯库消费贯彻场景 |
+| P013 | C3 `BitSet` 位边界、`maxBits`、集合运算与尾位清零 | 非法位/负上限拒绝，越界不改状态，高位掩码恒零 |
+| P014 | C3 `PriorityQueue` 比较器、堆序、容量、重入抛错与释放 | 异常透传后堆序与旧迭代器按设计保持一致 |
+| P015 | C3 固定容量双端队列回绕、禁扩容上界、空满与释放 | 严格 `size <= maxSize`，回绕顺序正确，出队清槽 |
+| P016 | C4 `MultiMap`／`MultiSet`／`BiMap` 冲突／溢出／回滚与 `oros.algorithm` 一次算法 | 动态不变量原子维护；算法无持久状态 |
+| P017 | C5 外部消费、负编译、差分、独立服务器成本对照与独立验收 | 每项独立取证，某项不通过不由其他项抵消 |
 
 ### 场景矩阵
 
@@ -131,20 +166,32 @@ C0 观察（T001 及存储／OOM 对照）已完成；D-060 `LinkedHashMap` 对�
 | S012 | P011，修改回调与查找回调中的各类重入及抛出自定义 `Exception`/`Error` | 断言修改窗口拒重入全部读写/`clear`/既有 `it.next()`（只读属性不拦）且重入优于早退/越界/容量；查找窗口容只读拒写；抛错后 `accessState` 复位可继续（D-060） | 重入 |
 | S013 | P006、P011，共享 `ModToken` 全部边界、快照独立性与空表/非空 `clear()` | 断言修改 `keys()`/`toArray()` 返回数组不影响原映射；部分消费后、空表未 `next()` 后、末项未 `None` 前修改均抛 `CME`（再调仍抛）；同令牌 `it1` 先尽 `None` 与 `it2` 互不干扰；空 `clear` 不失效不丢令牌、非空 `clear` 保留 `order` 容量（D-060） | 迭代与清理 |
 | S014 | P012，包依赖、负编译不可作 `std.collection.Map` 及静态/`combined` 外部消费 | 断言零 Oros 生产依赖、`liboros.so` 无测试/native 符号，外部消费重放贯穿顺序场景（D-060） | 打包消费 |
+| S015 | P013，`BitSet` 0/63/64/65/上限边界、两集长度不同及集合运算 | 断言位读写、计数、掩码清零、越界拒绝与非法输入无副作用（D-061，[§3 已冻结](collection-c1-c5-design.md#3-p2-01-collection-c3-bitsetoroscollectionbitset)） | 位集 |
+| S016 | P014，`PriorityQueue` 空/单/满表、重复优先级、比较器抛错或重入 | 断言出队顺序、满表拒绝、异常透传、堆不变量与释放（D-061，[§4 已冻结](collection-c1-c5-design.md#4-p2-01-collection-c3-priority-queueoroscollectionpriorityqueuet)） | 优先队列 |
+| S017 | P015，固定容量双端队列头尾交替进出触发多次回绕、满/空边界与清空 | 断言严格上限、首尾元素顺序、失效令牌与弱引用释放（D-061，[§5 已冻结](collection-c1-c5-design.md#5-p2-01-collection-c3-bounded-dequeoroscollectionboundeddequet)） | 双端队列 |
+| S018 | P016，`MultiMap` 同键多值删空、`MultiSet` 计数溢出与归零、`BiMap` 值冲突与 OOM | 断言关系原子一致、无孤立键/值、精确返回与弱引用释放（D-061，[§6–§8 已冻结](collection-c1-c5-design.md#6-p2-01-collection-c4-multimaporoscollectionmultimapk-v)） | 关系容器 |
+| S019 | P016，`oros.algorithm` 一次分组、频次计数与集合运算（空/重复/异常） | 断言无容器所有权、保序语义、边界与异常透传（D-061，[§9 已冻结](collection-c1-c5-design.md#9-p2-01-collection-c4-algorithmorosalgorithm-增量)） | 算法 |
+| S020 | P017，各入选项独立静态/`combined` 消费、负编译、差分模型与独立服务器性能对照 | 断言零反向依赖、无测试/native 符号、模型一致及同机绑定采样（D-061） | 验收与成本 |
 
 ### 测试计划
 
 | 测试 ID | 场景与路径 | 输入和判定方法 |
 | --- | --- | --- |
 | T001 | S001；P001 | 同一小程序按 SDK 分开构建。用 `[1,2,3,4,5]` 选中 1 后在 3 抛错、零删除、含 `NaN` 的值、自删三项、19 个升序键、移位后预留和首节点拆分逐项断言，保留各版实际结果（C0 已执行） |
-| T002 | S002、S003、S004；P002、P003、P004、P006 | 使用计数源和指定异常，按操作前快照断言自插入结果，另查取值次数、旧迭代器和失败前后状态（C1 候选，`not-run`） |
-| T003 | S005、S006；P005、P006 | 在每次调用前持有迭代器与快照，断言下一项、结束或确切异常及访问序列；在 63、64、65 项时跨标记字边界复查首尾删除（C1 候选，`not-run`） |
+| T002 | S002、S003、S004；P002、P003、P004、P006 | 使用计数源和指定异常，按操作前快照断言自插入结果，另查取值次数、旧迭代器和失败前后状态（C1，`pass`，[c1/acceptance.tsv](../../evidence/p2-01-collection-c1/acceptance.tsv)） |
+| T003 | S005、S006；P005、P006 | 在每次调用前持有迭代器与快照，断言下一项、结束或确切异常及访问序列；在 63、64、65 项时跨标记字边界复查首尾删除（C1，`pass`，[c1/acceptance.tsv](../../evidence/p2-01-collection-c1/acceptance.tsv)） |
 | T004 | S007、S009、S012、S013；P006、P007、P008、P011 | 断言 D-060 核心契约、包内 `nextOrderCapacity` `Int64.Max` 算术及 `clear` `order` 容量保留、计数键零散列/零空表回调、共享 `ModToken` 全边界与回调重入/`Error` 恢复（`COLL-LHM-CAPACITY/ORDER/OPTION/LOOKUP/REMOVE/CLEAR/ITER/SNAPSHOT/REENTRY`，已通过独立验收 `core-tests.log`） |
 | T005 | S010、S011；P009、P010 | 隔离进程/帧用公开 `WeakRef(..., CleanupPolicy.EAGER)` 与 `ulimit -v 1048576`、`cjHeapSize=8MB` 对照 `128MB` 断言键值/覆盖新键/旧迭代器释放、`preparedOrder`/`HashMap.addIfAbsent`/非空 `clear()` `HashMap(0)` OOM 原子保持及恢复（`COLL-LHM-RELEASE/OOM`，已通过独立验收 `core-tests.log` 及 `oom-*.log`） |
 | T006 | S007、S009；P007、P008 | 固定种子生成 D-060 `LinkedHashMap` 随机操作序列（含 `put`/`remove`/`clear`/`keyAt`/`valueAt`/`keys`/`toArray`），断言每步与独立线性键值对数组模型一致；保留种子与最短失败前缀（`COLL-LHM-SNAPSHOT`，已通过独立验收 `core-tests.log`） |
 | T007 | S014；P012 | 断言依赖闭包与包内导出边界、负编译拒绝 `std.collection.Map` 与容器 `==`；在静态及 `liboros.so` 重定位 `combined` 外部消费运行贯穿场景 `b:1,a:2,b:3 -> b:4`（`COLL-LHM-PACK`，已通过独立验收 `static-*` / `combined-*` / `reloc-*` / `collection-values.log`） |
-| T008 | S008；P007、P008 | 仅当 `LinkedHashSet` 另行立项时启用：断言 CLI 重复候选 `json,json,json-lines` 限 2 与满表重复添加不失效（候选集合，`not-run`） |
+| T008 | S008；P007、P008 | 断言重复去重、满表重复添加不失效与释放（C2 `LinkedHashSet`，`pass`，[c2-set/acceptance.tsv](../../evidence/p2-01-collection-c2-set/acceptance.tsv)） |
+| T009 | S015；P013 | 对 `BitSet` 断言 0/63/64/65 位边界、集合运算与模型对照及尾位掩码清零（C3，`pass`，[bitset/acceptance.tsv](../../evidence/p2-01-collection-c3-bitset/acceptance.tsv)） |
+| T010 | S016；P014 | 固定种子对照线性有序列表校验 `PriorityQueue` 进出队、比较器抛错/重入与释放（C3，`pass`，[pq/acceptance.tsv](../../evidence/p2-01-collection-c3-priority-queue/acceptance.tsv)） |
+| T011 | S017；P015 | 对固定容量双端队列断言头尾回绕模型对照、严格容量、失效令牌与释放（C3，`pass`，[deque/acceptance.tsv](../../evidence/p2-01-collection-c3-bounded-deque/acceptance.tsv)） |
+| T012 | S018；P016 | 固定种子模型对照 `MultiMap`、`MultiSet`、`BiMap` 的冲突、溢出、归零、OOM 原子性与释放（C4，`pass`，[multimap](../../evidence/p2-01-collection-c4-multimap/acceptance.tsv)／[multiset](../../evidence/p2-01-collection-c4-multiset/acceptance.tsv)／[bimap](../../evidence/p2-01-collection-c4-bimap/acceptance.tsv)） |
+| T013 | S019；P016 | 对 `oros.algorithm` 一次分组、计数与集合运算断言空/重复/顺序/异常语义（C4，`stale`，原 2026-12-24 快照见 [algorithm/acceptance.tsv](../../evidence/p2-01-collection-c4-algorithm/acceptance.tsv)；2026-12-25 无 `@Frozen` 分派改动后单测 `4/4` 通过，待独立复审与重采） |
+| T014 | S020；P017 | 按入选项运行静态/`combined` 外部消费、负编译、40/40 OOM、独立验收及独立 NUMA 服务器 `pyperf` 观测采样（C5，`6/7 pass, 1/7 partial`，[c5/acceptance.tsv](../../evidence/p2-01-collection-c5/acceptance.tsv)；`COLL-C5-PERF` `-O2` 整进程较标准基线慢 `1.85×–12.26×`，详见 [perf-notes.md](../../evidence/p2-01-collection-c5/perf-notes.md)） |
 
 **成本对照。** 同一 SDK、构建模式、输入与结果校验下，比较空表、小表、增长边界、大批删除、反复覆写和删除重插。分别记录构建、按位遍历、更新、快照、临时分配及峰值；含引用和整数负载。准入前固定代表负载、可接受成本和停止条件，正式计时按[仓库性能规则](../../AGENTS.md#81-性能测试在独立服务器运行)在独立服务器执行。没有可比样本不宣称提速。
 
-**评审缺口。** C0（T001、公开泛型存储、`WeakRef` 释放与 `8MB` OOM 一致性）已在 `20261221` 完成实证；C2 `LinkedHashMap` 已完成设计冻结与源码实现（[DECISIONS D-060](../../DECISIONS.md#d-060c2-插入保序映射-linkedhashmap)、[TRACEABILITY `COLL-LHM-*`](../../TRACEABILITY.md#p2-01-collectionlinkedhashmap-义务)、[API 手册](api.md#插入保序映射d-060)及 [实施计划增量切片](../../IMPLEMENTATION_PLAN.md#p2-01-collectionc2-插入保序映射设计)）。`LinkedHashSet` 与 `Vector` 仍未纳入实施。`C2-LHM-REV1` 至 `C2-LHM-REV3` 已给出 `APPROVED_FOR_DESIGN_FREEZE`；未参与实现的独立代码审查（`CodeReviewer` Round 2 `APPROVED`）与独立验收复审（`AcceptanceVerifier` Round 3 `APPROVED`，`12/12 pass`）已全部签收（[验收证据索引](../../evidence/p2-01-collection/acceptance.tsv)）。本页不扩展历史 `SUPPORT.md` 全库基线，独立服务器正式性能对比仍为 `not-run`。
+**评审缺口。** C0（T001、公开泛型存储、`WeakRef` 释放与 `8MB` OOM 一致性）已在 `20261221` 完成实证；C2 `LinkedHashMap` 已完成设计冻结与源码实现（[DECISIONS D-060](../../DECISIONS.md#d-060c2-插入保序映射-linkedhashmap)、[TRACEABILITY `COLL-LHM-*`](../../TRACEABILITY.md#p2-01-collectionlinkedhashmap-义务)、[API 手册](api.md#插入保序映射d-060)及 [实施计划增量切片](../../IMPLEMENTATION_PLAN.md#p2-01-collectionc2-插入保序映射设计)）。依 [D-061](../../DECISIONS.md#d-061强制立项-collection-专项-c1-c5) 与 [D-062](../../DECISIONS.md#d-062接受最新-130-cjnative-daily-sdk)，C1–C5 已于 2026-12-24（Daily `1.3.0-alpha.15 (cjnative)`）完成实现、独立验收与独立 NUMA 服务器 `pyperf` 采样（当前 `95/103 pass`、`1/103 partial`、`7/103 stale`，`T002–T003`、`T008–T012` `pass`，`T013` `stale`；`COLL-C5-PERF` `-O2` 整进程较标准基线慢 `1.85×–12.26×`，未设前置成本阈值且待独立复核；外部 C5 探针源码已绑定在 `receipts.sha256`，尚未并入 `examples/`／`validate_packaging.sh`）；`C6` 维持暂缓。`C2-LHM-REV1` 至 `C2-LHM-REV3` 已给出 `APPROVED_FOR_DESIGN_FREEZE`；未参与实现的独立代码审查（`CodeReviewer` Round 2 `APPROVED`）与独立验收复审（`AcceptanceVerifier` Round 3 `APPROVED`，`12/12 pass`）已全部签收（[验收证据索引](../../evidence/p2-01-collection/acceptance.tsv)）。本页不扩展历史 `SUPPORT.md` 全库基线；C1–C5 独立 NUMA 服务器 `pyperf` 采样已完成（见 `T014` 与 [perf-pyperf-summary.tsv](../../evidence/p2-01-collection-c5/perf-pyperf-summary.tsv)）。

@@ -140,3 +140,20 @@
 
 - **范围**：在 `core/src/collection/` 实现纯仓颉 `oros.collection.LinkedHashMap<K, V>`；不新增 `core` 模块的外部 Oros 生产依赖、native 代码或测试依赖；不捆绑 `LinkedHashSet` 与 `Vector`。
 - **可交付出口**：对照线性模型、嵌套 `Option`、共享失效令牌、重入拒绝、`WeakRef` 强引用释放、`8MB` 受限堆 `OutOfMemoryError` 一致性（覆盖[义务矩阵 `COLL-LHM-*`](TRACEABILITY.md#p2-01-collectionlinkedhashmap-义务) 与 `T004–T007`），完成静态外部消费、Daily `collection-values` 隔离 overlay 消费与纯库 `combined` 重定位打包链路校验（对应[API 手册](docs/oros/api.md#插入保序映射d-060)）及未参与实现者的独立代码／验收评审。正式性能对比仍按 [AGENTS §8.1](AGENTS.md#81-性能测试在独立服务器运行) 在独立服务器执行。
+
+### P2-01-collection-c1-c5：D-061 立项切片
+
+依 [D-061](DECISIONS.md#d-061强制立项-collection-专项-c1-c5) 强制立项，归属 `TOOLS-VALUE`，不修改历史 `P2-01` 或 D-060 `LinkedHashMap` 签收，不自动迁移既有业务包，不含 `C6`。冻结设计见 [docs/oros/collection-c1-c5-design.md](docs/oros/collection-c1-c5-design.md)，已于 2026-12-24 通过两轮独立设计评审（`APPROVED_FOR_DESIGN_FREEZE`，19/19 关闭），可按切片顺序进入实现与后续独立代码／验收评审；当前全部 `not-run`。
+
+| 切片 | 前置 | 范围 | 可交付出口 |
+| --- | --- | --- | --- |
+| `P2-01-collection-c1` | `C0`、独立设计评审 | `oros.collection.Vector<T>`（见 [Collection §4](docs/oros/collection.md#4-c1有界动态数组)） | 冻结存储选型、`T002–T003`、`COLL-VEC-*` 与独立代码／验收评审 |
+| `P2-01-collection-c2-set` | `C0`、`D-060` 复审经验、独立设计评审 | `oros.collection.LinkedHashSet<T>`（见 [Collection §5](docs/oros/collection.md#5-c2保序映射和集合)） | 冻结包装或独立表示、`T008`、`COLL-LHS-*` 与独立代码／验收评审 |
+| `P2-01-collection-c3-bitset` | `C0`、独立设计评审 | `oros.collection.BitSet`（见 [Collection §5.1](docs/oros/collection.md#51-c3专用紧凑与有序容器d-061-立项已冻结)） | 冻结位边界与集合运算、`T009`、`COLL-BIT-*` 与独立代码／验收评审 |
+| `P2-01-collection-c3-priority-queue` | `C0`、独立设计评审 | `oros.collection.PriorityQueue`（见 [Collection §5.1](docs/oros/collection.md#51-c3专用紧凑与有序容器d-061-立项已冻结)） | 冻结比较器与堆失败语义、`T010`、`COLL-PQ-*` 与独立代码／验收评审 |
+| `P2-01-collection-c3-bounded-deque` | `C0`、独立设计评审 | `oros.collection` 固定容量双端队列（见 [Collection §5.1](docs/oros/collection.md#51-c3专用紧凑与有序容器d-061-立项已冻结)） | 冻结环形容量与失效语义、`T011`、`COLL-DEQ-*` 与独立代码／验收评审 |
+| `P2-01-collection-c4-multimap` | `C0`、独立设计评审 | `oros.collection.MultiMap`（见 [Collection §5.2](docs/oros/collection.md#52-c4关系容器与算法分工d-061-立项已冻结)） | 冻结多值序与删空语义、`T012`（`MultiMap`）、`COLL-MM-*` 与独立代码／验收评审 |
+| `P2-01-collection-c4-multiset` | `C0`、独立设计评审 | `oros.collection.MultiSet`（见 [Collection §5.2](docs/oros/collection.md#52-c4关系容器与算法分工d-061-立项已冻结)） | 冻结计数溢出与归零语义、`T012`（`MultiSet`）、`COLL-MS-*` 与独立代码／验收评审 |
+| `P2-01-collection-c4-bimap` | `C0`、独立设计评审 | `oros.collection.BiMap`（见 [Collection §5.2](docs/oros/collection.md#52-c4关系容器与算法分工d-061-立项已冻结)） | 冻结双端冲突与 OOM 原子提交、`T012`（`BiMap`）、`COLL-BM-*` 与独立代码／验收评审 |
+| `P2-01-collection-c4-algorithm` | `C0`、独立设计评审 | `oros.algorithm` 一次分组／计数／集合算法（见 [Collection §5.2](docs/oros/collection.md#52-c4关系容器与算法分工d-061-立项已冻结)） | 保持无反向依赖、`T013`、`COLL-ALG-*` 与独立代码／验收评审 |
+| `P2-01-collection-c5` | 对应候选实现完成（含已签收 `D-060`） | 外部消费、负编译、差分、独立服务器成本对照与独立验收（按候选逐项执行） | `T014`、`COLL-C5-*`、同机绑定采样证据（AGENTS §8.1）及打包门同步放开 |

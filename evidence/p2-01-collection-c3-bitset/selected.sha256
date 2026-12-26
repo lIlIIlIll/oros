@@ -1,0 +1,4 @@
+7b3b2e1d13a6767a7f55373cc31a115f7086ca775608bc483d608601e9450fec  core/cjpm.toml
+986590689e9a317cc4bc4b561b34505f4d5e78661aff92f137c38d2e36e921da  core/src/collection/bit_set.cj
+92a1b67da5f567146c7a6ae89daa3ea1302c793daf4870fd72ae07730cc0dec2  core/src/collection/bit_set_test.cj
+6236c7dc9db077618ae9e1147ae6a0ad970321333492b63d5eee09ba7c162193  docs/oros/collection-c1-c5-design.md

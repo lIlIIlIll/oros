@@ -16,10 +16,10 @@ export LIBRARY_PATH="$work/native${LIBRARY_PATH:+:$LIBRARY_PATH}"
 cjc -v > "$work/sdk.txt"
 cjpm -v > "$work/cjpm.txt"
 uname -sm > "$work/platform.txt"
-if ! grep -Fxq 'Cangjie Compiler: 1.3.0-alpha.20261126001016 (cjnative)' "$work/sdk.txt" ||
+if ! grep -Eq '^Cangjie Compiler: 1\.3\.0(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)? \(cjnative\)$' "$work/sdk.txt" ||
     ! grep -Fxq 'Target: x86_64-unknown-linux-gnu' "$work/sdk.txt" ||
     ! grep -Fxq 'Linux x86_64' "$work/platform.txt"; then
-    printf 'Daily evidence requires the pinned Linux x86_64 SDK\n' >&2
+    printf 'Daily evidence requires a Linux x86_64 1.3.0 (cjnative) SDK\n' >&2
     exit 2
 fi
 cc --version | sed -n '1p' > "$work/cc.txt"

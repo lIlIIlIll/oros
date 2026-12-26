@@ -15,6 +15,8 @@
 | 说明 | 安装的 SDK 根目录属于本机环境，不进制品 | — |
 | 制品可复现 | 同一冻结输入在两个不同目录独立打包，81 项制品逐字节一致；包括纯库的 26 个 `.cjo`、`liboros.so` 和两条应用的可执行文件 | `E-P0-015` |
 
+> 注：上表与下文 E 组记录对应各自历史实测版本（`1.3.0-alpha.20261126001016`）；依 [D-062](DECISIONS.md#d-062接受最新-130-cjnative-daily-sdk)，后续验证使用最新 Linux x86_64 GNU `1.3.0`（`cjnative`）Daily（如 `D-060` 实测的 `1.3.0-alpha.20261221001010`），以各证据组 `sdk.txt` 为准，不外推未测版本。
+
 ## 2. 纯库组合
 
 导入纯库不加载原生 provider，也不启动后台任务；使用闹钟或异步管道等能力可以启动托管任务。`validate_packaging.sh` 的纯库消费方最终链接不含 provider 符号；显式选择 `oros_linux` 的 File／Stream 消费独立验证。`E-P0-012` 在常规打包之上覆盖 `combined-bytes` 和 `combined-pure-io`，共 18 个目标。

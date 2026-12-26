@@ -1,0 +1,11 @@
+case	iters	std_median_ms	oros_median_ms	ratio_oros_over_std	std_mean_ms	oros_mean_ms	max_comp_pct	max_comp_comm	compare_summary
+linked-hash-map	24	13.534321	60.505996	4.4706	13.537182	59.113314	2.97	node	Mean +- std dev: [linked-hash-map-std] 13.5 ms +- 0.0 ms -> [linked-hash-map-oros] 59.1 ms +- 4.2 ms: 4.37x slower
+linked-hash-set	24	13.234673	49.947822	3.7740	13.237752	48.862873	3.11	node	Mean +- std dev: [linked-hash-set-std] 13.2 ms +- 0.0 ms -> [linked-hash-set-oros] 48.9 ms +- 4.3 ms: 3.69x slower
+vector	32	11.931574	120.466378	10.0964	11.933606	120.326197	2.70	node	Mean +- std dev: [vector-std] 11.9 ms +- 0.0 ms -> [vector-oros] 120 ms +- 2 ms: 10.08x slower
+bit-set	512	19.774805	47.364304	2.3952	19.779149	47.381785	3.11	node	Mean +- std dev: [bit-set-std] 19.8 ms +- 0.0 ms -> [bit-set-oros] 47.4 ms +- 2.6 ms: 2.40x slower
+priority-queue	16	11.889754	57.173779	4.8087	11.893639	59.442956	3.60	node	Mean +- std dev: [priority-queue-std] 11.9 ms +- 0.0 ms -> [priority-queue-oros] 59.4 ms +- 3.8 ms: 5.00x slower
+bounded-deque	96	44.890068	83.182367	1.8530	44.661808	85.130664	3.53	node	Mean +- std dev: [bounded-deque-std] 44.7 ms +- 2.4 ms -> [bounded-deque-oros] 85.1 ms +- 5.4 ms: 1.91x slower
+multi-map	48	12.416944	78.986286	6.3612	12.418467	79.055134	3.02	node	Mean +- std dev: [multi-map-std] 12.4 ms +- 0.0 ms -> [multi-map-oros] 79.1 ms +- 4.3 ms: 6.37x slower
+multi-set	96	13.663000	102.330919	7.4896	13.664276	102.025648	3.03	node	Mean +- std dev: [multi-set-std] 13.7 ms +- 0.0 ms -> [multi-set-oros] 102 ms +- 4 ms: 7.47x slower
+bi-map	24	12.871376	73.381241	5.7011	12.878375	72.170260	3.17	node	Mean +- std dev: [bi-map-std] 12.9 ms +- 0.0 ms -> [bi-map-oros] 72.2 ms +- 3.9 ms: 5.60x slower
+algorithm	16	13.208391	161.928700	12.2595	13.212040	162.000565	4.02	node	Mean +- std dev: [algorithm-std] 13.2 ms +- 0.0 ms -> [algorithm-oros] 162 ms +- 2 ms: 12.26x slower

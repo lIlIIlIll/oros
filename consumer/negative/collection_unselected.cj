@@ -1,6 +1,6 @@
 package collection_unselected_negative
 
-import oros.collection.{LinkedHashSet, Vector, nextOrderCapacity}
+import oros.collection.nextOrderCapacity
 
 func touchUnselected(): Unit {
     ()

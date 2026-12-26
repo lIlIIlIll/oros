@@ -1,0 +1,299 @@
+package oros.collection
+
+import std.collection.{ArrayList, ConcurrentModificationException}
+import std.ref.{CleanupPolicy, WeakRef}
+
+private class MmModToken<K, V> where K <: Hashable & Equatable<K> {
+    var owner: ?MultiMap<K, V>
+
+    init(owner: MultiMap<K, V>) {
+        this.owner = Some(owner)
+    }
+}
+
+private class MultiMapIterator<K, V> <: Iterator<(K, V)> where K <: Hashable & Equatable<K> {
+    private var token: ?MmModToken<K, V>
+    private var keyIndex: Int64 = 0
+    private var valueIndex: Int64 = 0
+    private var done: Bool = false
+
+    init(token: MmModToken<K, V>) {
+        this.token = Some(token)
+    }
+
+    public func next(): Option<(K, V)> {
+        if (done) {
+            return None
+        }
+        let owner = match (token) {
+            case Some(active) => match (active.owner) {
+                case Some(map) => map
+                case None =>
+                    token = None
+                    throw ConcurrentModificationException("MultiMap was modified during iteration")
+            }
+            case None => throw ConcurrentModificationException("MultiMap was modified during iteration")
+        }
+        owner.checkReadable("Cannot advance iterator during an active modification")
+        if (keyIndex >= owner.keyCount) {
+            done = true
+            token = None
+            return None
+        }
+        let (key, value, nextKey, nextValue) = owner.stepAt(keyIndex, valueIndex)
+        keyIndex = nextKey
+        valueIndex = nextValue
+        Some((key, value))
+    }
+}
+
+/**
+ * Bounded insertion-ordered multi-value map backed by `LinkedHashMap<K, ArrayList<V>>`.
+ * Keys follow first-insertion order; values within each key preserve insertion order and allow
+ * duplicates. Empty key groups are removed immediately and reinsert at the tail.
+ */
+public class MultiMap<K, V> <: Iterable<(K, V)> where K <: Hashable & Equatable<K> {
+    private let limit: Int64
+    private let groups: LinkedHashMap<K, ArrayList<V>>
+    private var totalEntries: Int64 = 0
+    // 0 = idle, > 0 = active read-only lookup depth, -1 = active mutation callback window.
+    private var accessState: Int64 = 0
+    // Weakly reference the shared token so exhausted/dropped iterators leave no owner<->token cycle under cjnative GC.
+    private var activeToken: ?WeakRef<MmModToken<K, V>> = None
+
+    /// Create an empty multi-map bounded to `maxEntries` total `(key, value)` pairs.
+    /// Negative `maxEntries` throws `IllegalArgumentException`.
+    public init(maxEntries: Int64) {
+        if (maxEntries < 0) {
+            throw IllegalArgumentException("MultiMap maxEntries must not be negative")
+        }
+        this.limit = maxEntries
+        this.groups = LinkedHashMap<K, ArrayList<V>>(maxEntries)
+    }
+
+    /// Total number of stored `(key, value)` entries in O(1).
+    public prop size: Int64 {
+        get() { totalEntries }
+    }
+
+    /// Number of distinct keys with at least one value in O(1).
+    public prop keyCount: Int64 {
+        get() { groups.size }
+    }
+
+    /// Configured total-entry upper bound in O(1).
+    public prop maxEntries: Int64 {
+        get() { limit }
+    }
+
+    /// Whether the map holds zero entries in O(1).
+    public prop isEmpty: Bool {
+        get() { totalEntries == 0 }
+    }
+
+    @When[test]
+    internal prop accessStateForTest: Int64 {
+        get() { accessState }
+    }
+
+    /// Return whether `key` currently has at least one value.
+    public func containsKey(key: K): Bool {
+        checkReadable("Cannot read MultiMap during an active modification")
+        if (totalEntries == 0) {
+            return false
+        }
+        accessState++
+        try {
+            return groups.contains(key)
+        } finally {
+            accessState--
+        }
+    }
+
+    /// Return the number of values currently mapped to `key` (0 if absent).
+    public func valueCount(key: K): Int64 {
+        checkReadable("Cannot read MultiMap during an active modification")
+        if (totalEntries == 0) {
+            return 0
+        }
+        accessState++
+        try {
+            return match (groups.get(key)) {
+                case Some(bucket) => bucket.size
+                case None => 0
+            }
+        } finally {
+            accessState--
+        }
+    }
+
+    /// Return an independent snapshot of values mapped to `key` (empty if absent).
+    public func get(key: K): Array<V> {
+        checkReadable("Cannot read MultiMap during an active modification")
+        if (totalEntries == 0) {
+            return Array<V>()
+        }
+        accessState++
+        try {
+            return match (groups.get(key)) {
+                case Some(bucket) => bucket.toArray()
+                case None => Array<V>()
+            }
+        } finally {
+            accessState--
+        }
+    }
+
+    /// Append `value` under `key`, throwing `IllegalStateException` when `size == maxEntries`.
+    public func add(key: K, value: V): Unit {
+        checkIdle("Cannot mutate MultiMap during an active operation")
+        if (totalEntries == limit) {
+            throw IllegalStateException("MultiMap has reached maxEntries (${limit})")
+        }
+        accessState = -1
+        try {
+            if (let Some(bucket) <- groups.get(key)) {
+                bucket.add(value)
+            } else {
+                let bucket = ArrayList<V>(1)
+                bucket.add(value)
+                let _ = groups.put(key, bucket)
+            }
+            totalEntries++
+            invalidateIterators()
+        } finally {
+            accessState = 0
+        }
+    }
+
+    /// Remove and return the first value under `key`, deleting the key group when it empties.
+    public func removeFirst(key: K): Option<V> {
+        checkIdle("Cannot mutate MultiMap during an active operation")
+        if (totalEntries == 0) {
+            return None
+        }
+        accessState = -1
+        try {
+            match (groups.get(key)) {
+                case None => return None
+                case Some(bucket) =>
+                    if (bucket.size == 1) {
+                        // Remove group before emptying bucket so a missing-key failure never leaves an empty group.
+                        if (groups.remove(key).isNone()) {
+                            throw IllegalStateException("MultiMap key disappeared during removeFirst")
+                        }
+                    }
+                    let first = bucket.remove(at: 0)
+                    totalEntries--
+                    invalidateIterators()
+                    return Some(first)
+            }
+        } finally {
+            accessState = 0
+        }
+    }
+
+    /// Remove all values under `key` and return them as an independent array snapshot.
+    public func removeAll(key: K): Array<V> {
+        checkIdle("Cannot mutate MultiMap during an active operation")
+        if (totalEntries == 0) {
+            return Array<V>()
+        }
+        accessState = -1
+        try {
+            match (groups.remove(key)) {
+                case Some(bucket) =>
+                    totalEntries -= bucket.size
+                    invalidateIterators()
+                    return bucket.toArray()
+                case None => return Array<V>()
+            }
+        } finally {
+            accessState = 0
+        }
+    }
+
+    /// Remove all entries. Empty clear does not invalidate iterators.
+    public func clear(): Unit {
+        checkIdle("Cannot clear MultiMap during an active operation")
+        if (totalEntries == 0) {
+            return
+        }
+        groups.clear()
+        totalEntries = 0
+        invalidateIterators()
+    }
+
+    /// Return an independent snapshot of keys in first-insertion order.
+    public func keys(): Array<K> {
+        checkReadable("Cannot read MultiMap during an active modification")
+        groups.keys()
+    }
+
+    /// Return an independent snapshot of `(key, value)` pairs in `(key order, value order)`.
+    public func toArray(): Array<(K, V)> {
+        checkReadable("Cannot snapshot MultiMap during an active modification")
+        if (totalEntries == 0) {
+            return Array<(K, V)>()
+        }
+        let out = ArrayList<(K, V)>(totalEntries)
+        for (kIdx in 0..groups.size) {
+            let key = groups.keyAt(kIdx)
+            let bucket = groups.valueAt(kIdx)
+            for (v in bucket) {
+                out.add((key, v))
+            }
+        }
+        out.toArray()
+    }
+
+    /// Borrow a fast-fail iterator over `(key, value)` pairs in `(key order, value order)`.
+    public func iterator(): Iterator<(K, V)> {
+        checkReadable("Cannot iterate MultiMap during an active modification")
+        let existing: Option<MmModToken<K, V>> = match (activeToken) {
+            case Some(wr) => wr.value
+            case None => None
+        }
+        let token = match (existing) {
+            case Some(live) => live
+            case None =>
+                let created = MmModToken<K, V>(this)
+                activeToken = Some(WeakRef(created, CleanupPolicy.EAGER))
+                created
+        }
+        MultiMapIterator<K, V>(token)
+    }
+
+    internal func checkReadable(message: String): Unit {
+        if (accessState < 0) {
+            throw IllegalStateException(message)
+        }
+    }
+
+    internal func stepAt(keyIndex: Int64, valueIndex: Int64): (K, V, Int64, Int64) {
+        let key = groups.keyAt(keyIndex)
+        let bucket = groups.valueAt(keyIndex)
+        let value = bucket[valueIndex]
+        let nextVal = valueIndex + 1
+        if (nextVal < bucket.size) {
+            (key, value, keyIndex, nextVal)
+        } else {
+            (key, value, keyIndex + 1, 0)
+        }
+    }
+
+    private func checkIdle(message: String): Unit {
+        if (accessState != 0) {
+            throw IllegalStateException(message)
+        }
+    }
+
+    private func invalidateIterators(): Unit {
+        if (let Some(wr) <- activeToken) {
+            if (let Some(token) <- wr.value) {
+                token.owner = None
+            }
+            activeToken = None
+        }
+    }
+}
