@@ -250,7 +250,7 @@ pyperf command --affinity="${BENCH_CPU:?}" --rigorous \
 
 ### Linux 验证入口
 
-以 SUPPORT 中的有效证据基线为准。当前已验证基线是 Cangjie Daily `1.3.0-alpha.20261126001016`（cjnative）、Linux x86_64 GNU；清单中 `cjc-version = "1.1.3"` 不代表支持 STS 1.1.3。需要 Bash、C17 编译器、`ar`、GNU `timeout` 和 Python 3。各模块用兄弟路径依赖，无根工作区；裸 `cjpm build` 不生成 `liboros_linux_native.a`。
+以 SUPPORT 中的有效证据基线为准。历史全库已验证基线是 Cangjie Daily `1.3.0-alpha.20261126001016`（cjnative）、Linux x86_64 GNU；按 [D-062](DECISIONS.md#d-062接受最新-130-cjnative-daily-sdk)，后续验证使用最新 `1.3.0`（`cjnative`）Daily 并以每轮 `sdk.txt` 记录实测版本。清单中 `cjc-version = "1.1.3"` 不代表支持 STS 1.1.3。需要 Bash、C17 编译器、`ar`、GNU `timeout` 和 Python 3。各模块用兄弟路径依赖，无根工作区；裸 `cjpm build` 不生成 `liboros_linux_native.a`。
 
 ```bash
 mkdir -p -m 700 "$HOME/.cache/agent-tmp"

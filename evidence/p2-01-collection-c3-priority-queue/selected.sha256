@@ -1,0 +1,4 @@
+7b3b2e1d13a6767a7f55373cc31a115f7086ca775608bc483d608601e9450fec  core/cjpm.toml
+94c0c1941151360119480f882452c3d74be1141b10f0a448ae2c54f2e4a52b35  core/src/collection/priority_queue.cj
+4e2f10a10d149750ea2e5f67609bb96887aebd489b03eb65cf9abf6c812491d7  core/src/collection/priority_queue_test.cj
+6236c7dc9db077618ae9e1147ae6a0ad970321333492b63d5eee09ba7c162193  docs/oros/collection-c1-c5-design.md

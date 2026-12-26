@@ -1,0 +1,4 @@
+7b3b2e1d13a6767a7f55373cc31a115f7086ca775608bc483d608601e9450fec  core/cjpm.toml
+d6493406a47e979d1ef2ad0eea41c0b027f9334424a03bd7189c115bf9bf2862  core/src/collection/multi_set.cj
+0f911c1aaae90ed3c8ca8c3efdc2dd8e8ec449d77bab3ccae89cf70b3d169d74  core/src/collection/multi_set_test.cj
+6236c7dc9db077618ae9e1147ae6a0ad970321333492b63d5eee09ba7c162193  docs/oros/collection-c1-c5-design.md

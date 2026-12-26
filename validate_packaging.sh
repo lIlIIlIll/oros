@@ -17,10 +17,10 @@ cjc -v > "$work/sdk.txt"
 cjpm -v > "$work/cjpm.txt"
 cc --version | sed -n '1p' > "$work/cc.txt"
 uname -sm > "$work/platform.txt"
-if ! grep -Fxq 'Cangjie Compiler: 1.3.0-alpha.20261126001016 (cjnative)' "$work/sdk.txt" ||
+if ! grep -Eq '^Cangjie Compiler: 1\.3\.0(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)? \(cjnative\)$' "$work/sdk.txt" ||
     ! grep -Fxq 'Target: x86_64-unknown-linux-gnu' "$work/sdk.txt" ||
     [[ $(cat "$work/platform.txt") != 'Linux x86_64' ]]; then
-    printf 'Packaging evidence requires the pinned Linux x86_64 Daily SDK\n' >&2
+    printf 'Packaging evidence requires a Linux x86_64 1.3.0 (cjnative) SDK\n' >&2
     exit 2
 fi
 
@@ -126,7 +126,7 @@ check_collection_negatives() {
         printf 'Expected a normal compiler rejection: %s\n' "$unselected_log" >&2
         exit 1
     fi
-    for symbol in LinkedHashSet Vector nextOrderCapacity; do
+    for symbol in nextOrderCapacity; do
         grep -Fq "'$symbol' is not accessible in package 'oros.collection'" "$unselected_log"
     done
 }

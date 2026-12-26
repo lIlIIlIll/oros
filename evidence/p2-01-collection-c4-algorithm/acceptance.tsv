@@ -1,0 +1,8 @@
+id	work_package	implementation	assertion	evidence	verdict
+COLL-ALG-DISTINCT	P2-01-collection-c4-algorithm	algorithm.cj:distinct	algorithmDistinctArrayAndCursor 验证 Array/Cursor 去重保首次身份、不改输入、首个 None 后不再拉取	core-collection-algorithm-tests.log:1184-1185	pass
+COLL-ALG-GROUPBY	P2-01-collection-c4-algorithm	algorithm.cj:groupBy	algorithmGroupByAndCountBy 验证每项仅调一次 key、首次键序与组内序、不改原 groupRuns	core-collection-algorithm-tests.log:1186-1187	pass
+COLL-ALG-COUNTBY	P2-01-collection-c4-algorithm	algorithm.cj:countBy	algorithmGroupByAndCountBy 验证每项仅调一次 key、首次键序频次统计	core-collection-algorithm-tests.log:1186-1187	pass
+COLL-ALG-SETOPS	P2-01-collection-c4-algorithm	algorithm.cj:union,intersect,difference	algorithmSetOperationsOrderAndEmpty 验证并/交/差顺序、输入不可变、intersect 单次 rightSet.remove（精确 5 次 hash）	core-collection-algorithm-tests.log:1188-1189	pass
+COLL-ALG-EMPTY-ORDER	P2-01-collection-c4-algorithm	algorithm.cj:distinct,groupBy,countBy,union,intersect,difference	全部空输入零回调短路及首次出现键身份保留	core-collection-algorithm-tests.log:1184-1189	pass
+COLL-ALG-REENTRY-ERROR	P2-01-collection-c4-algorithm	algorithm.cj:distinct,groupBy,countBy,union	验证 Cursor.next/groupBy/countBy/hashCode 异常原样透传且无共享状态	core-collection-algorithm-tests.log:1184-1189	pass
+COLL-ALG-PACK	P2-01-collection-c4-algorithm	core/cjpm.toml;algorithm.cj	静态/combined/reloc 消费、仅依赖 oros.iter（零 oros.collection 依赖）	static-main.log;static.symbols;combined-provider.symbols;combined-app.dynamic;reloc-main.log;static-c1-c4-surface.log;combined-c1-c4-surface.log;static-collection-unselected-post.log;combined-collection-unselected-post.log	pass

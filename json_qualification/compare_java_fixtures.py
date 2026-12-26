@@ -126,7 +126,7 @@ def main():
         rb'WARNING: sun\.misc\.Unsafe::arrayBaseOffset has been called by com\.alibaba\.fastjson2\.util\.JDKUtils \(file:[^\n]+/fastjson2-2\.0\.52\.jar\)\n' \
         rb'WARNING: Please consider reporting this to the maintainers of class com\.alibaba\.fastjson2\.util\.JDKUtils\n' \
         rb'WARNING: sun\.misc\.Unsafe::arrayBaseOffset will be removed in a future release\n'
-    cangjie = installed.project('qualification_jvm_parity', {'main.cj': CANGJIE, 'fixtures.cj': migrate(
+    cangjie = installed.project('qualification_jvm_parity', {'main.cj': migrate(CANGJIE), 'fixtures.cj': migrate(
                                 (runtime / 'packages/person_hotpath_probe/src/fixtures.cj').read_text(),
                                 'qualification_jvm_parity')}, ('macros',))
     files = [java / 'person.json', java / 'primitive.json']

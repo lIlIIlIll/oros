@@ -11,7 +11,7 @@ mkdir -m 700 "$work/src" "$work/tmp"
 export TMPDIR="$work/tmp" TMP="$work/tmp" TEMP="$work/tmp" PYTHONDONTWRITEBYTECODE=1
 unset LIBRARY_PATH OROS_NATIVE_DIR OROS_TLS_NATIVE_DIR OROS_HTTP_CRYPTO_DIR PYTHONOPTIMIZE
 cjc -v > "$work/sdk.txt"
-grep -Fxq 'Cangjie Compiler: 1.3.0-alpha.20261126001016 (cjnative)' "$work/sdk.txt"
+grep -Eq '^Cangjie Compiler: 1\.3\.0(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)? \(cjnative\)$' "$work/sdk.txt"
 grep -Fxq 'Target: x86_64-unknown-linux-gnu' "$work/sdk.txt"
 python3 -c 'import h2,ssl; print(h2.__version__); print(ssl.OPENSSL_VERSION)' > "$work/peer-versions.txt"
 mkdir -p "$work/tls-input/lib" "$work/tls-input/include"

@@ -458,7 +458,7 @@ Linux TCP 监听只在原生接口确认 `bind` 本身失败时发布 `NetworkIO
 
 ## D-060：C2 插入保序映射 LinkedHashMap
 
-**采用（已通过独立代码与验收复审，限选定目标与纯库范围；独立服务器正式性能对比仍为 `not-run`）。** 在 `core` 模块的 `oros.collection` 包提供 `LinkedHashMap<K, V> <: Iterable<(K, V)> where K <: Hashable & Equatable<K>`，固定采用首次插入顺序、显式 `maxSize: Int64` 上界（允许 `0`，负数抛 `IllegalArgumentException`，不按上限预分配），以及下列最小完整公开面：只读属性 `size: Int64`、`maxSize: Int64`、`isEmpty: Bool`，方法 `contains(key: K): Bool`、`get(key: K): Option<V>`、`put(key: K, value: V): Option<V>`、`remove(key: K): Option<V>`、`clear(): Unit`、`keyAt(index: Int64): K`、`valueAt(index: Int64): V`、`keys(): Array<K>`、`toArray(): Array<(K, V)>` 与 `iterator(): Iterator<(K, V)>`。仅依赖标准库，不新增 Oros 生产依赖、native 代码、宏或测试依赖；本决定不绑定 `LinkedHashSet` 与 `Vector`，二者仍保留评审候选地位，待各自补充充分收益依据后再单独裁决。不直接修改既有的 `oros.serialization.Map` 或 `oros.json.JsonObject`；未来迁移须另行立项审查依赖边与制品。
+**采用（已通过独立代码与验收复审，限选定目标与纯库范围；独立服务器正式性能对比仍为 `not-run`）。** 在 `core` 模块的 `oros.collection` 包提供 `LinkedHashMap<K, V> <: Iterable<(K, V)> where K <: Hashable & Equatable<K>`，固定采用首次插入顺序、显式 `maxSize: Int64` 上界（允许 `0`，负数抛 `IllegalArgumentException`，不按上限预分配），以及下列最小完整公开面：只读属性 `size: Int64`、`maxSize: Int64`、`isEmpty: Bool`，方法 `contains(key: K): Bool`、`get(key: K): Option<V>`、`put(key: K, value: V): Option<V>`、`remove(key: K): Option<V>`、`clear(): Unit`、`keyAt(index: Int64): K`、`valueAt(index: Int64): V`、`keys(): Array<K>`、`toArray(): Array<(K, V)>` 与 `iterator(): Iterator<(K, V)>`。仅依赖标准库，不新增 Oros 生产依赖、native 代码、宏或测试依赖；本决定不绑定 `LinkedHashSet` 与 `Vector`（二者原「待消费证据裁决」立项前置已由 [D-061](#d-061强制立项-collection-专项-c1-c5) 强制立项取代；本决定关于 `LinkedHashMap` 的契约与签收不变）。不直接修改既有的 `oros.serialization.Map` 或 `oros.json.JsonObject`；未来迁移须另行立项审查依赖边与制品。
 
 **理由与表示。** C0 实测仓库已有 `serialization.Map` 与 `JsonObject` 两处手写 `HashMap + ArrayList<String>` 重复实现，且先改名称列表再写表的方式在 `1.3.0-alpha.20261126001016` 的 `8MB` 堆实测 `OutOfMemoryError` 分裂为 `6928/6927`；不实现 `std.collection.Map<K, V>` 是为了避免暴露可变 `entryView`、活动 `keys()`/`values()` 视图以及会产生自身遍历竞争的批量删键入口。内部用标准 `HashMap<K, Entry>` 维护键索引，用连续 `Array<Option<Entry>>` 保存条目顺序。在 `1.3.0-alpha.20261221001010` 上，类条目数组享空指针压缩，2,000 次写入同进程局部观测仅比双容器多约 `11.3%` 堆分配，并消除 `remove` 时的按名线性扫描以及按位置反向索引时对后缀键重算散列与比较的开销。
 
@@ -469,3 +469,24 @@ Linux TCP 监听只在原生接口确认 `bind` 本身失败时发布 `NetworkIO
 迭代失效采用共享令牌 `ModToken(var owner: ?LinkedHashMap<K, V>)`：写入提交时置 `token.owner = None; activeToken = None` 立即断开所有失效迭代器对整个容器的强引用；迭代器初始 `done = false`（即使为空表），`next()` 严格按序检查：(1) `if (done) { return None }`（已结束永久保持 `None`）；(2) 若 `token?.owner` 为 `None` 抛 `std.collection.ConcurrentModificationException`（再次 `next()` 仍抛该异常）；(3) 若 `owner.accessState < 0` 抛 `IllegalStateException`；(4) 若 `cursor >= owner.count` 则置 `done = true; token = None` 返回 `None`；(5) 读取并推进游标（不得预置 `done`）。非线程安全，由调用方同步；不定义容器内容 `==` 或 `hashCode`。
 
 **代价与交付前提。** `remove` 为 `O(n)` 后缀移动，每个键额外分配一个条目对象；标准 `HashMap` 自身分配失败一致性已通过 `1.3.0-alpha.20261221001010` 黑盒测试但未审封闭源码，已在 `COLL-LHM-*` 单测与 `examples/collection` 三路 OOM 测试中保留断言。详见[设计说明](docs/oros/collection.md)、[API 手册](docs/oros/api.md#插入保序映射d-060)及[义务矩阵](TRACEABILITY.md#p2-01-collectionlinkedhashmap-义务)。
+
+## D-061：强制立项 Collection 专项 C1-C5
+
+**采用（强制立项，不跳过设计与验收门槛）。** 依维护者 2026-12-24 显式指示，强制立项 Collection 专项 `C1–C5`（不含 `C6`），取代 [D-060](#d-060c2-插入保序映射-linkedhashmap) 中 `LinkedHashSet`／`Vector` 的「待消费证据裁决」前置，以及 [Collection 设计](docs/oros/collection.md) 中 `C1`、`C2 LinkedHashSet`、`C3`、`C4` 的「须有明确消费证据方可立项」准入门槛。`D-060` 已签收的 `LinkedHashMap` 契约、实现与 `12/12 pass` 验收账本保持不变。
+
+**保留的既有事实与风险（不虚构消费证据）。** 2026-12-23 复核确认：全仓生产源码无 `removeIf` 调用（[`CookieJar.purgeExpired`](core/src/http/cookie.cj#L483) 为无异常倒序逐项删除）；唯一保序去重消费 [`CLI CompletionList`](core/src/cli/completion.cj#L75) 只增不删，C0 实测 `HashSet+ArrayList` 2,000 项为 `685,680 B`、带条目集合为 `886,976 B`（多 `29.4%`）；[DNS 偏移标志](core/src/net/dns_wire.cj#L639) 仅需 14 位寻址上界；[HTTP 头](core/src/http/model.cj#L150) 需保留跨键交错顺序与协议比较规则，不构成通用多值映射证据。强制立项是维护者对建设范围的显式覆盖，不代表上述模块存在已证实的性能或功能缺口。
+
+**范围、包边界与非目标。** 仍保持 `oros.collection` 零 Oros 生产依赖、仅使用公开标准能力、无 native／后台任务／测试依赖；一次分组、计数及只读集合算法归 `oros.algorithm`，动态维护关系才进入 `oros.collection`。不自动迁移既有的 `oros.serialization`、`oros.json`、`oros.cli`、`oros.http` 或 `oros.net`；`C6`（普通哈希表、排序树及其集合）维持暂缓。`consumer/negative/collection_unselected.cj` 与 `validate_packaging.sh` 暂不修改，待对应候选完成实现与验收后同步放开。
+
+**强制门禁与执行顺序。** 立项不等于设计批准或实现交付。各候选须独立通过「公开 API 与契约设计冻结 → 未参与实现者设计评审 → 最小实现与定向回归 → 独立代码审查 → 外部消费／打包／成本对照与独立验收（C5）」。顺序：`C1 Vector`、`C2 LinkedHashSet`（已有草案）→ `C3` 三项分别设计、实现与验收（`BitSet`、`PriorityQueue`、固定容量双端队列）→ `C4` 四项分别设计、实现与验收（`MultiMap`、`MultiSet`、`BiMap` 及 `oros.algorithm` 算法增量）→ 各入选项独立完成 `C5`（含既有 `D-060 LinkedHashMap` 的独立服务器正式性能对比）。
+
+**影响的义务与计划。** 10 个独立切片冻结设计（Rev 3，`APPROVED_FOR_DESIGN_FREEZE`，三轮独立评审关闭 19/19 发现项并复核 `BiMap` `BiEntry.value: var`）见 [docs/oros/collection-c1-c5-design.md](docs/oros/collection-c1-c5-design.md)，工作包切片见 [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md#p2-01-collection-c1-c5d-061-立项切片)，立项义务（当前全部 `not-run`）见 [TRACEABILITY.md](TRACEABILITY.md#p2-01-collection-c1-c5d-061-立项义务待设计与实现)，测试计划 `T002–T003`、`T008–T014` 见 [docs/oros/collection.md](docs/oros/collection.md#6-如何判定可以继续)。
+
+## D-062：接受最新 1.3.0 cjnative Daily SDK
+
+**采用。** 依维护者 2026-12-24 指示，Linux x86_64 GNU 后续构建、验证与门禁不再锁定单一 Daily 时间戳 `1.3.0-alpha.20261126001016`，改以最新 `1.3.0`（`cjnative`）Daily 为准（当前本机为 `1.3.0-alpha.20261221001010`）。
+
+**门禁与历史证据边界。**
+- 顶层验证入口 [validate.sh](validate.sh)、[validate_packaging.sh](validate_packaging.sh)、[validate_wirestack_protocols.sh](validate_wirestack_protocols.sh) 将编译器版本判定放宽为匹配 `^Cangjie Compiler: 1\.3\.0(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)? \(cjnative\)$`，仍拒绝非 `1.3.0`、非 `cjnative` 及格式异常输出。
+- 每轮验证须原样写入实测 `sdk.txt`；[verify_delivery.py](verify_delivery.py) 仍强制同一轮 `daily`、`packaging-a`、`packaging-b` 的 `sdk.txt`、`platform.txt`、`cjpm.txt`、`cc.txt` 逐字节一致。
+- [SUPPORT.md](SUPPORT.md) 各历史 E 组条目、已留存 `evidence/` 及其校验脚本保持原实测版本（`1.3.0-alpha.20261126001016` 或 `1.3.0-alpha.20261221001010`），不重写历史证据或补签跨版本资格。

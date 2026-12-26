@@ -1,7 +1,7 @@
 package oros.algorithm
 
 import oros.iter.{Cursor, toArray}
-import std.collection.ArrayList
+import std.collection.{ArrayList, HashMap, HashSet}
 
 /*
  * Algorithms operate on cursors or arrays and never own a container of their
@@ -141,4 +141,164 @@ public func splitWhen<T>(items: Array<T>, separator: (T) -> Bool): Array<Array<T
 public func window<T>(source: Cursor<T>, size: Int64): Array<Array<T>> {
     if (size <= 0) { throw IllegalArgumentException("window size must be positive") }
     chunk(toArray(source), size)
+}
+
+/* Deduplicates elements preserving first-seen order without mutating input. */
+public func distinct<T>(items: Array<T>): Array<T> where T <: Hashable & Equatable<T> {
+    if (items.size == 0) {
+        return Array<T>()
+    }
+    if (let Some(res) <- tryDistinctFast(items)) { return res }
+    let seen = HashSet<T>()
+    let out = ArrayList<T>()
+    for (item in items) {
+        if (seen.add(item)) {
+            out.add(item)
+        }
+    }
+    out.toArray()
+}
+
+/* Single-pass deduplication over a cursor, allocating lazily on the first element. */
+public func distinct<T>(source: Cursor<T>): Array<T> where T <: Hashable & Equatable<T> {
+    var seen: ?HashSet<T> = None
+    var out: ?ArrayList<T> = None
+    while (let Some(item) <- source.next()) {
+        let set = match (seen) {
+            case Some(existing) => existing
+            case None =>
+                let created = HashSet<T>()
+                seen = Some(created)
+                created
+        }
+        if (set.add(item)) {
+            let list = match (out) {
+                case Some(existing) => existing
+                case None =>
+                    let created = ArrayList<T>()
+                    out = Some(created)
+                    created
+            }
+            list.add(item)
+        }
+    }
+    match (out) {
+        case Some(list) => list.toArray()
+        case None => Array<T>()
+    }
+}
+
+/* Groups all elements by key in first-seen key and in-group order, calling `key` once per item. */
+public func groupBy<T, K>(items: Array<T>, key: (T) -> K): Array<(K, Array<T>)>
+    where K <: Hashable & Equatable<K> {
+    if (items.size == 0) {
+        return Array<(K, Array<T>)>()
+    }
+    if (let Some(res) <- tryGroupByFast(items, key)) { return res }
+    let index = HashMap<K, Int64>()
+    let keys = ArrayList<K>()
+    let groups = ArrayList<ArrayList<T>>()
+    for (item in items) {
+        let k = key(item)
+        if (let Some(pos) <- index.get(k)) {
+            groups[pos].add(item)
+        } else {
+            let pos = groups.size
+            let _ = index.add(k, pos)
+            keys.add(k)
+            let bucket = ArrayList<T>()
+            bucket.add(item)
+            groups.add(bucket)
+        }
+    }
+    Array<(K, Array<T>)>(keys.size, { i => (keys[i], groups[i].toArray()) })
+}
+
+/* Counts element frequencies by key in first-seen key order, calling `key` once per item. */
+public func countBy<T, K>(items: Array<T>, key: (T) -> K): Array<(K, Int64)>
+    where K <: Hashable & Equatable<K> {
+    if (items.size == 0) {
+        return Array<(K, Int64)>()
+    }
+    if (let Some(res) <- tryCountByFast(items, key)) { return res }
+    let index = HashMap<K, Int64>()
+    let keys = ArrayList<K>()
+    let counts = ArrayList<Int64>()
+    for (item in items) {
+        let k = key(item)
+        if (let Some(pos) <- index.get(k)) {
+            counts[pos] += 1
+        } else {
+            let pos = counts.size
+            let _ = index.add(k, pos)
+            keys.add(k)
+            counts.add(1)
+        }
+    }
+    Array<(K, Int64)>(keys.size, { i => (keys[i], counts[i]) })
+}
+
+/* Set union preserving first-seen order (`left`, then `right`). */
+public func union<T>(left: Array<T>, right: Array<T>): Array<T> where T <: Hashable & Equatable<T> {
+    if (left.size == 0) {
+        return distinct(right)
+    }
+    if (right.size == 0) {
+        return distinct(left)
+    }
+    if (let Some(res) <- tryUnionFast(left, right)) { return res }
+    let seen = HashSet<T>()
+    let out = ArrayList<T>()
+    for (item in left) {
+        if (seen.add(item)) {
+            out.add(item)
+        }
+    }
+    for (item in right) {
+        if (seen.add(item)) {
+            out.add(item)
+        }
+    }
+    out.toArray()
+}
+
+/* Set intersection preserving `left` first-seen order via single-lookup `rightSet.remove`. */
+public func intersect<T>(left: Array<T>, right: Array<T>): Array<T> where T <: Hashable & Equatable<T> {
+    if (left.size == 0 || right.size == 0) {
+        return Array<T>()
+    }
+    if (let Some(res) <- tryIntersectFast(left, right)) { return res }
+    let rightSet = HashSet<T>()
+    for (item in right) {
+        let _ = rightSet.add(item)
+    }
+    let out = ArrayList<T>()
+    for (item in left) {
+        if (rightSet.remove(item)) {
+            out.add(item)
+        }
+    }
+    out.toArray()
+}
+
+/* Set difference (`left \ right`) preserving `left` first-seen order. */
+public func difference<T>(left: Array<T>, right: Array<T>): Array<T> where T <: Hashable & Equatable<T> {
+    if (left.size == 0) {
+        return Array<T>()
+    }
+    if (right.size == 0) {
+        return distinct(left)
+    }
+    if (let Some(res) <- tryDifferenceFast(left, right)) { return res }
+    let seen = HashSet<T>()
+    for (item in right) {
+        let _ = seen.add(item)
+    }
+    let out = ArrayList<T>()
+    for (item in left) {
+        if (seen.add(item)) {
+            out.add(item)
+        }
+    }
+    out.toArray()
 }

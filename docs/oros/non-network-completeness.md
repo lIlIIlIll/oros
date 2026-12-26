@@ -32,7 +32,7 @@
 |---|---|---|
 | B1 | `pass` | [反向搜索](../../examples/bytes/src/storage.cj)验证重叠起点、空针、子视图和非法偏移。两轮 `bytes.log`、`tools.log` 一致。原环境示例未直接检查缺省和删除后的 `nonEmptyVariable`，故以[补强消费者](../../examples/tools/src/main.cj)另验两个变量的缺省、空值、修改、删除、旧快照与非法名称。 |
 | B2 | `pass` | `core-tests.log:36428–36430,36447–36451` 覆盖视图边界、非法短前缀、所有切点、尾段别名、重复结束及重启；`34250–34256` 七项双工清理均通过。两轮 `text.log` 和 `encoding-stream.log` 一致。字符串上限仅验证算术边界，不宣称实际分配超过 4 GiB。 |
-| B3 | `partial` | [JSON 功能补验](#json-功能补验)通过；不继承旧制品的专项资格。 |
+| B3 | `partial` | [功能补验](#json-功能补验)及[新候选交付与回放](#b3-交付复核)通过。历史映射不直接适用，未授权本版正式计时，不重签 Y08。 |
 | B4 | `pass` | [wireFields](../../examples/tools/src/main.cj) 的 ASCII、十进制错误位置、Base64 尾位、CRC32、U24 双端序；另补短读不推进、短目标及超宽值不改写。[取消发布](../../examples/concurrent/src/main.cj)验证发布与投递分离及两种胜序；[管道](../../examples/pipe/src/main.cj)区分可见、消费、丢弃及同域截止，`pipe.log` 记录零待唤醒。Daily 双工、监听及清理见 `core-tests.log:34250–34286`。只认这些行为，不扩大为整套 P4 资格。 |
 | E1 | `pass` | [只读试用](#只读试用)满足现有需求，不新增后端。 |
 
@@ -44,7 +44,29 @@ B1/B4 在隔离的 `examples/tools` 以 `cjpm build -j2` 构建，分别运行�
 - **Y05–Y06：** `examples/json_codec` 156 项、`json_algorithms` 132 项全过。`Json` 正编译，`YJson` 导入被拒。相同 combined 核心与独立程序，旧安装算法错误接受 `$.[0]`；新安装算法对该式和 `$[? @.[0]]` 分别报字节 2、6，对 `[11,[22]]` 的 `$[0]` 和 `$..[0]` 分别返回 `11` 和 `11,22`。
 - **标准语料：** [固定三份归档](yjson-intake.md)校验后运行 [run_standards.py](../../json_qualification/run_standards.py)。Pure 2,737、Formats 337，共 3,074 项有效性通过；另有 Pure 必选词汇表拒绝 2 项、可选忽略 2 项，均符合预期。
 - **Y07：** 复制打包 A 的已验证输入，将 `lib_json_path.cj` 和 `json_path_test.cj` 更新为 `ea48b6a` 版本。按原规则重写构建路径，复用 A 的 combined 库，重跑[选配安装](../../json_qualification/verify_packages.sh)与[六种独立消费](../../json_qualification/replay_consumers.py)。`lib/` 仅算法 `.a`、`.cjo` 与格式 `.so` 不同。普通优化版扫描器、Custom 和 yyjson 用例通过；默认命中 `scan_positive_integers_avx2`，强制标量未命中两个数字 AVX2 断点。两种 yyjson 版本的静、动态共链接通过。
-- **未重签 Y08：** [打包输入](../../release_inputs.py)要求 `third_party/public_suffix/source.json`。该文件在 A 中存在，SHA-256 为 `87fa851a09c1499cb204124308c56b31384a7527ea8bc74d17699f5d97ce381e`，但 `ea48b6a` 未跟踪，不能从干净检出复现整轮。须先恢复受审输入，另核对旧账本摘要错配，再补同源三门、导出回放、原生内存安全与差分、分配及独立服务器性能证据。历史映射不符不等于本轮功能失败。
+- **初审阻塞：** `ea48b6a` 未跟踪 [PSL 来源元数据](../../third_party/public_suffix/source.json)，干净归档在生成输入清单时被拒。`defc8f16d1` 已纳入原件并仅对该路径解除忽略；与打包 A 的 SHA-256 一致，未改变列表、许可或生成数据。
+
+### B3 交付复核
+
+**验证对象。** `defc8f16d1` 的全新 Git 归档通过 `python3 -B third_party/public_suffix/generate.py --check`，977 项输入齐全。首个成功归档的 Java 对照程序将 `Json` 类型当成同名宏。修正[对照调用](../../json_qualification/compare_java_fixtures.py)后，只有这一项打包输入变化；它不进入发行归档。最终候选为该提交加该脚本（SHA-256 `677e100f1962da99097ecd2e6c9d9242b05f9678b63a91998fab88d388f764ca`），不含后续并行改动。两轮 `release_runner.py` 成功候选各自有锚点，`release_export.py` 导出的两份 tar 逐字节相同；修正后 Java 回放所用脚本与最终锚点相符。
+
+[外部证据摘要](../../evidence/non-network-defc8f1/external.sha256)以本次仓外运行目录为根，不是自包含证据包。`final/` 为修正后的三门，`qualified/` 为修正前的完整对照。仅对相同归档、相同入口和断言复用结果。
+
+| 义务 | 独立复核结果 |
+|---|---|
+| 同源交付 | Linux x86_64 GNU、固定 Daily、`cjProcessorNum=8`。核心 2,143 项、199 场景、97 行矩阵全过；两轮各 865 项输入及 146 项制品与锁文件一致。最终锚点 `c012b19676e7053c6e4d6f4e5b17583c875e20db83f07383112fb2d471e65571`。 |
+| Y07、Y08 内存与语义回归 | `verify_native.sh` 的 ASan/UBSan、强制标量、Custom、yyjson、双版本共链接、10,000 次差分和 20,000 次固定种子随机输入通过。四条本地整数数组观察均为每 4 份文档 1,097,728 字节，输入与工作校验和一致；不是正式性能配对。 |
+| 导出消费 | tar `6518d379287a5f52d7961aa73c97bac4b87c8d7d1ea8d182c92c1e823880d3ef`，含清单共 519 个普通成员。归档及其内 518 项严格验摘要通过；静态进程、combined HTTP 核心和 JSON 流通过，装载路径指向解包件。六个安装消费者、静态和动态共链接、七个上游程序通过；有效性 3,074 项及另四项词汇表裁决全部符合预期。 |
+| 示例与跨语言对照 | 固定 R/M、官方 cjdoc 0.7.8 生成的 Doc IR v18 与历史文件摘要不同。333 个示例的标识、配置、声明、片段摘要、模式及预期输出逐项相同，均实际运行通过。八个 Java 依赖逐件验摘要，Fastjson2 与 Jackson 两组各 64 次字段对照通过。 |
+| 夹具正确性 | 七库预检通过。独立授权的 `cjProcessorNum=1`、`cjHeapSize=1024MB` 单轮 13/13，生命周期仍为 200×8，原 35 秒时限不变，Pure 与 Native 七项校验和一致。不作为性能成绩。 |
+
+**失败记录。** 默认调度首轮 `process-wait-fence` 关闭标准输入得到 `Cancelled(0)`；串行轮 `process-observers` 也在关闭时被取消，`stream-exit-standalone` 未观察到 EAGAIN。三场景在默认、4、8 三种配置下各单跑十次均通过，不能据此认定已修复。首次八线程打包 A 因空间不足中止；恢复空间后从头执行。夹具原轮 12/13，单线程小堆一轮中断、另一轮 11/13，包含生命周期超时和标准库 DOM 基准统计异常，均不拼入通过轮。
+
+**历史与现行输入。** 在 `61e1bf6` 用同版 `verify_yjson_intake.py`、固定上游及三份语料复验，2,171 个文件加 gitlink、1,128 条 API、4,055 个断言输入及 58 条义务通过。当前树执行旧映射仍失败：旧 `test_json_yjson.c`、`test_yjson_colink.c` 对应现有 `test_json_yyjson.c`、`test_yyjson_colink.c`；原 JSON 专用内存流已由 `BytesReader`、`MemoryStream` 和 `readToEnd` 等替代。旧断言表按目标文件检查有 947 行字节不符、11 行路径不存在，不能用重命名或重算摘要替代逐项裁决。
+
+**现行候选索引。** `ledger_line` 对应[原断言表](yjson-assertions.tsv)物理行号，含表头。新增五个模块原生与格式测试共 82 项通过。[逐事件表](../../evidence/non-network-defc8f1/case-events.tsv)将 891 条测试、3,074 条标准有效性输入分别定位到不同的通过事件。读取器同名测试依上游所属类区分；第 275、281、289、291 行是 yyjson 不回退后的替代断言，不认定为旧行为等价。第 1792–1795 行的有效性由 Formats 执行。
+
+[另外 90 条](../../evidence/non-network-defc8f1/case-groups.tsv)登记分组证据和限制，包含未单跑的 Fastjson2 启动脚本，不按行数报通过。[关联摘要](../../evidence/non-network-defc8f1/bindings.sha256)相对仓外运行目录；`first-gates.tar.zst` 保留修正前的完整三门。索引证明可定位，不是 4,055 条重新签收。B3 仍需复核现行 API、替代断言与分组证据，并单独审批正式性能复验。
 
 ### 只读试用
 
@@ -184,7 +206,7 @@ TC-12 属下游装配，不增设 Oros 包。默认与 Linux 选配的编辑、�
 
 [D-051](../../DECISIONS.md#d-051第四批归档索引与查询) 已选择本地数据库、文件系统空间和咨询锁、受限正则与精确统计。下表的未选结论仅指原始审查时点。参见[当前接口](api.md#归档索引与查询d-051)。
 
-[D-050](../../DECISIONS.md#d-050第三批资源复用与指标采集) 已选择 `cache`、`pool` 和 `metrics`，Prometheus 为只读快照的编码包，未选择额外容器或传输服务。下表保留选择前的初审结果。
+[D-060](../../DECISIONS.md#d-060c2-插入保序映射-linkedhashmap) 已交付 `oros.collection.LinkedHashMap`，[D-061](../../DECISIONS.md#d-061强制立项-collection-专项-c1-c5) 已强制立项 `C1–C5`（待独立设计评审与实现）。[D-050](../../DECISIONS.md#d-050第三批资源复用与指标采集) 已选择 `cache`、`pool` 和 `metrics`，Prometheus 为只读快照的编码包，未选择额外容器或传输服务。下表保留选择前的初审结果。
 
 以下保留初审时点。[D-049](../../DECISIONS.md#d-049版本化文件包与抽样复核) 后续选择 `glob`、`semver`、`uuid`、`random`、`compress`、`archive` 及已有 `hash` 的增量能力。当前范围与验证另见[接口](api.md#版本化打包与抽样d-049)和[进度](../../PROGRESS.md)，不改写初审判定。
 
