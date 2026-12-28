@@ -56,7 +56,7 @@ raise SystemExit(selftest.gate_main(sys.argv[1:]))
 SDK = ('Cangjie Compiler: 1.3.0-alpha.20261126001016 (cjnative)\n'
        'Target: x86_64-unknown-linux-gnu\n')
 PLATFORM = 'Linux x86_64\n'
-MANIFEST = '[package]\n  name = "fixture"\n  compile-option = ""\n'
+MANIFEST = '[package]\n  name = "fixture"\n  compile-option = "-O2"\n'
 
 
 def write(path, data):
@@ -84,7 +84,9 @@ def build_fixture(base):
     write(root / 'tests/consumer/src/extra.cj', '// fixture\n')
     write(root / 'examples/pipe/cjpm.toml', MANIFEST)
     write(root / 'examples/pipe/src/main.cj', '// fixture\n')
-    for example in inputs.EXAMPLES:
+    for module in inputs.JSON_MODULES:
+        write(root / module / 'cjpm.toml', MANIFEST)
+    for example in inputs.STATIC_EXAMPLES:
         write(root / f'examples/{example}/cjpm.toml', MANIFEST)
         write(root / f'examples/{example}/src/main.cj', f'// {example}\n')
     for source, target in inputs.DAILY_OVERLAYS:
@@ -195,7 +197,7 @@ def build_packaging(root, destination):
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(path, target)
     manifest_text, _ = inputs.trimpath_rewrite(
-        (destination / 'inputs/src/core/cjpm.toml').read_text(), option)
+        (destination / 'inputs/src/core/cjpm.toml').read_text(), option, combine=True)
     write(build / 'src/core/cjpm.toml',
           manifest_text + '\n[profile.build.combined]\n  oros = "dynamic"\n')
     write(build / 'src/core/cjpm.lock', 'lock\n')
@@ -259,7 +261,20 @@ def build_packaging(root, destination):
         # Logs the gate writes itself (trimpath, source/specification checks)
         # already exist; the rest stand in for build and run output.
         if not (destination / name).exists():
-            write(destination / name, f'{name} fixture output\n')
+            text = f'{name} fixture output\n'
+            if name.endswith('-build.log') or name in {f'json-packaging/{Path(m).name}.log' for m in inputs.JSON_MODULES}:
+                packages = ['oros', 'oros.bytes', 'oros_linux', 'fixture']
+                label = Path(name).stem.removesuffix('-build')
+                if label.startswith('combined-'):
+                    packages = [f'oros_{label.removeprefix("combined-")}_example']
+                elif label.startswith('installed-'):
+                    packages = [inputs.JSON_CONSUMERS[label.removeprefix('installed-')]]
+                elif label.startswith('standalone-'):
+                    packages = ['oros_installed_' + label.removeprefix('standalone-')]
+                elif label.startswith('json_'):
+                    packages = ['oros_' + label]
+                text = ''.join(f'Compiling package `{pkg}`: cjc -p src -O2\n' for pkg in packages)
+            write(destination / name, text)
     inputs.write_log_manifest(destination, 'production')
     (destination / 'sdk.txt').write_text(SDK)
     (destination / 'platform.txt').write_text(PLATFORM)
@@ -717,6 +732,18 @@ def selftest(tmp):
                    leak_combined_manifest, 'manifest is not the portable template')
     restore()
 
+    def drop_combined_o2():
+        run = work / 'packaging-a'
+        original = list(inputs.verify_manifest(run, run / 'artifacts.sha256'))
+        target = run / 'source/combined-delivery/bytes/cjpm.toml'
+        target.write_text(target.read_text().replace('  compile-option = "-O2"\n', '', 1))
+        manifest(run, original, run / 'artifacts.sha256')
+        write_receipt(run, 'packaging-pass.sha256', sorted(PACKAGING_RECEIPT))
+        reanchor(work, 'packaging-a')
+    expect_failure(work, 'combined delivery manifest missing -O2',
+                   drop_combined_o2, 'manifest is not the portable template')
+    restore()
+
     for name in ('source/examples/process/cjpm.lock', 'source/combined-delivery/oros/oros.bytes.cjo',
                  'source/combined-delivery/bytes/cjpm.toml', 'source/combined-delivery/bytes/src/main.cj'):
         expect_failure(work, f'one shared omitted artifact: {name}',
@@ -805,6 +832,59 @@ def gate_witness_test(tmp):
             raise AssertionError(f'wrong negative compiler verdict for {action}: {compiled.stderr}')
 
 
+def trimpath_rewrite_test(tmp):
+    root = tmp / 'optimization'
+    for name in inputs.release_modules():
+        write(root / name / 'cjpm.toml', MANIFEST)
+    inputs.check_release_manifests(root)
+    for bad in ('', '-O0', '-O2 -O0'):
+        write(root / 'examples/testing/cjpm.toml', MANIFEST.replace('-O2', bad))
+        log = root / 'build.log'
+        write(log, f'Compiling package `oros`: cjc -p src {bad}\n' if bad else '')
+        for check, path in ((inputs.check_release_manifests, root), (inputs.check_optimized_commands, log)):
+            try:
+                check(path)
+            except ValueError:
+                continue
+            raise AssertionError(f'accepted bad optimization flags: {bad}')
+    write(log, 'Compiling package `oros`: cjc -p src -O2\n')
+    try:
+        inputs.check_optimized_commands(log, ('oros', 'oros_linux'))
+    except ValueError as error:
+        assert 'oros_linux' in str(error)
+    else:
+        raise AssertionError('accepted a build log missing the Linux package')
+    opt = '--trimpath=/x/source'
+    # Empty override-compile-option must never be matched as compile-option.
+    with_o2 = '[package]\n  name = "oros_linux"\n  compile-option = "-O2"\n  override-compile-option = ""\n'
+    out, changed = inputs.trimpath_rewrite(with_o2, opt, combine=False)
+    assert changed and 'compile-option = "-O2 --trimpath=/x/source"' in out
+    assert 'override-compile-option = ""' in out
+    # Absent compile-option with empty override-compile-option must insert compile-option.
+    only_override = '[package]\n  name = "fixture"\n  override-compile-option = ""\n'
+    out, changed = inputs.trimpath_rewrite(only_override, opt)
+    assert changed and f'compile-option = "{opt}"' in out
+    assert 'override-compile-option = ""' in out
+    # Non-empty override-compile-option (oros_linux_http_files) must be preserved.
+    http_files = ('[package]\n  name = "oros_linux_http_files"\n'
+                  '  compile-option = "-O2"\n'
+                  '  override-compile-option = "--cfg=orosProcess=disabled,orosHttpFiles=enabled"\n')
+    out, changed = inputs.trimpath_rewrite(http_files, opt, combine=True)
+    assert changed and 'compile-option = "-O2 --trimpath=/x/source"' in out
+    assert 'override-compile-option = "--cfg=orosProcess=disabled,orosHttpFiles=enabled"' in out
+    # combined_manifest keeps -O2 with and without trimpath.
+    assert '  compile-option = "-O2"\n' in inputs.combined_manifest('bytes')
+    assert '--trimpath=' not in inputs.combined_manifest('bytes')
+    assert f'  compile-option = "-O2 {opt}"\n' in inputs.combined_manifest('bytes', opt)
+    # trimpath_option accepts both "-O2 --trimpath=..." and legacy "--trimpath=...".
+    for value in (opt, f'-O2 {opt}'):
+        run = tmp / ('opt-' + ('o2' if value.startswith('-O2') else 'legacy'))
+        (run / 'source/src/core').mkdir(parents=True)
+        (run / 'source/src/core/cjpm.toml').write_text(f'[package]\n  compile-option = "{value}"\n')
+        (run / inputs.TRIMPATH_LOG).write_text(inputs.trimpath_record(1, opt) + '\n')
+        assert inputs.trimpath_option(run) == (1, opt)
+
+
 def main():
     base = Path.home() / '.cache/agent-tmp'
     if not base.is_dir():
@@ -812,6 +892,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix='oros-release-selftest.', dir=base) as tmp:
         tmp = Path(tmp)
         tmp.chmod(0o700)
+        trimpath_rewrite_test(tmp)
         selftest(tmp)
         gate_witness_test(tmp)
         runner_test(tmp)

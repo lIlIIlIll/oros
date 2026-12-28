@@ -45,7 +45,7 @@ export PATH="$work/tools:$PATH"
 for pkg in json_macros json_algorithms json_backends json_native_primitives json_native_accel json_native json_yyjson json_schema_formats; do
     name=oros_$pkg
     # Keep core dependency scans serial, just as in the parent packaging gate.
-    (cd "$root/src/json/$pkg"; timeout -k 10s 600s cjpm build -j1 --target-dir "$work/optional-target") > "$work/$pkg.log" 2>&1
+    (cd "$root/src/json/$pkg"; timeout -k 10s 600s cjpm build -j1 --verbose --target-dir "$work/optional-target") > "$work/$pkg.log" 2>&1
     dir=$work/optional-target/release/$name
     case "$pkg" in
         json_macros) file="lib-macro_$name.so" ;;
@@ -87,7 +87,7 @@ app_manifest() {
   cjc-version = "1.3.0"
   version = "0.1.0"
   output-type = "executable"
-  compile-option = "--trimpath=$relocated"
+  compile-option = "-O2 --trimpath=$relocated"
 
 [target.x86_64-unknown-linux-gnu.bin-dependencies]
   path-option = [$paths]

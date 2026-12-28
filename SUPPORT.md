@@ -2,6 +2,8 @@
 
 本页各 E 组只记录对应冻结输入**已实测**的组合。限定平台交付的范围与入口见[首版交付](docs/oros/first-delivery.md)。清单里的 `cjc-version` 不是最低 SDK 承诺；未列出的 SDK、平台、架构或构建模式都没有证据，不能据推断为支持。证据组编号见 [docs/engineering/PROGRESS.md](docs/engineering/PROGRESS.md)，验收口径见 [docs/acceptance/ACCEPTANCE.md](docs/acceptance/ACCEPTANCE.md)。
 
+当前仓库的 Daily 和发布验证脚本要求 Python 3.11+（使用标准库 `tomllib`）。下表仅述历史基线。
+
 ## 1. 已验证的基线
 
 | 项 | 值 | 证据 |

@@ -321,7 +321,7 @@ chmod 700 "$work/combined-tools/cjc"
     OROS_REAL_CJC=$(type -P cjc)
     export OROS_REAL_CJC OROS_COMBINED_ROOT="$PWD" OROS_COMBINED_INPUTS="$work/combined-input-paths.log"
     # CJPM's final --whole-archive list follows package completion order.
-    PATH="$work/combined-tools:$PATH" timeout -k 10s 600s cjpm build -j1 --target-dir "$work/combined-target"
+    PATH="$work/combined-tools:$PATH" timeout -k 10s 600s cjpm build -j1 --verbose --target-dir "$work/combined-target"
 ) > "$work/combined-build.log" 2>&1
 grep -Fxq 'src/io' "$work/combined-input-paths.log"
 combined_library="$combined_delivery/oros/liboros.so"
@@ -347,14 +347,14 @@ for example in "${combined_examples[@]}"; do
   version = "0.1.0"
   cjc-version = "1.3.0"
   output-type = "executable"
-  compile-option = "--trimpath=$work/source"
+  compile-option = "-O2 --trimpath=$work/source"
 
 [target.x86_64-unknown-linux-gnu.bin-dependencies]
   path-option = ["../oros"]
 MANIFEST
     target="$work/combined-${example//_/-}-target"
     # Parallel CJO scans can fill both output pipes before CJPM starts draining.
-    (cd "$consumer"; timeout -k 10s 600s cjpm build -j1 --target-dir "$target") > "$work/combined-$example-build.log" 2>&1
+    (cd "$consumer"; timeout -k 10s 600s cjpm build -j1 --verbose --target-dir "$target") > "$work/combined-$example-build.log" 2>&1
     binary="$target/release/bin/main"
     inspect_binary "$binary" "$work/combined-$example"
     grep -Fq 'Shared library: [liboros.so]' "$work/combined-$example.dynamic"
@@ -365,7 +365,10 @@ MANIFEST
     if [[ $example == collection ]]; then grep -Fxq '[collection] d063=ok' "$work/combined-$example.log"; fi
     # The build manifest is private evidence; deliver the portable bin-dependency.
     mv -- "$consumer/cjpm.toml" "$work/combined-compile-manifests/$example.toml"
-    sed '/^  compile-option = /d' "$work/combined-compile-manifests/$example.toml" > "$consumer/cjpm.toml"
+    sed 's|^  compile-option = "-O2 --trimpath=[^"]*"$|  compile-option = "-O2"|' \
+        "$work/combined-compile-manifests/$example.toml" > "$consumer/cjpm.toml"
+    grep -Fxq '  compile-option = "-O2"' "$consumer/cjpm.toml"
+    ! grep -Fq -- '--trimpath=' "$consumer/cjpm.toml"
     printf 'PASS combined-%s\n' "${example//_/-}"
 done
 check_collection_negatives "$combined_delivery/oros" "combined-"
@@ -734,6 +737,7 @@ for example in "${combined_examples[@]}"; do
 done
 sha256sum "${locks[@]}" >> artifacts.sha256
 python3 "$work/inputs/scripts/release_inputs.py" log-manifest production "$work"
+python3 "$work/inputs/scripts/release_inputs.py" production "$work" --require-log-manifest
 python3 inputs/scripts/release_inputs.py replay-inputs packaging > replay-inputs.paths
 mapfile -t replay_inputs < replay-inputs.paths
 sha256sum sources.sha256 artifacts.sha256 sdk.txt platform.txt cjpm.txt cc.txt trimpath.log events.sha256 \

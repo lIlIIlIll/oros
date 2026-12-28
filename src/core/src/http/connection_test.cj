@@ -2159,10 +2159,7 @@ class HttpReviewRegressionTest {
     @TestCase
     func aSecondClockSampleFailureSettlesTheReleasedMessageForEitherOwnership(): Unit {
         let exception = IllegalStateException("clock stopped producing observations")
-        let fatal = try {
-            let size = Array<Byte>(Int64.Max, repeat: 0).size
-            throw IllegalStateException("Expected allocator failure, got ${size}")
-        } catch (error: OutOfMemoryError) { error }
+        let fatal = httpAllocationError()
         for (owned in [false, true]) {
             for (asError in [false, true]) {
                 let clock = ConnThrowingClock({ => if (asError) { throw fatal } else { throw exception } })

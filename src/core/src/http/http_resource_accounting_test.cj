@@ -22,6 +22,15 @@ import std.unittest.*
 import std.unittest.testmacro.*
 
 @When[test]
+func httpAllocationError(): OutOfMemoryError {
+    // Observing only .size lets -O2 replace the allocation with Int64.Max.
+    try {
+        let _ = blackBox(Array<Byte>(Int64.Max, repeat: 0))
+        throw IllegalStateException("Expected allocation refusal")
+    } catch (error: OutOfMemoryError) { error }
+}
+
+@When[test]
 private class AccountingDialer <: TcpDialer {
     let time = ManualClock()
     public prop clock: Clock { get() { time } }
@@ -157,7 +166,7 @@ class HttpResourceAccountingTest {
     func allocationFailureDoesNotLeaveAnOriginOrConsumeTheLastWaiter(): Unit {
         let group = limited(owners: 1)
         let ticket = group.register(options)
-        let fault = allocationError()
+        let fault = httpAllocationError()
         group.failNextResourceInsert = Some(fault)
         let caught = try {
             let _ = group.reserveResource(a, HttpResourceKind.Connection, options, ticket: Some(ticket))
@@ -172,16 +181,9 @@ class HttpResourceAccountingTest {
         next.release()
     }
 
-    private func allocationError(): OutOfMemoryError {
-        try {
-            let _ = Array<Byte>(Int64.Max, repeat: 0)
-            throw IllegalStateException("Expected allocation refusal")
-        } catch (error: OutOfMemoryError) { error }
-    }
-
     @TestCase
     func batchFinishesAllVictimsAndPreservesTheFirstProgramError(): Unit {
-        let error = allocationError()
+        let error = httpAllocationError()
         let order = [0]
         let actions: Array<() -> Unit> = [
             { => order[0] = 1; throw IOException(IOErrorKind.Busy, 0) },

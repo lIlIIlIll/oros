@@ -5,14 +5,16 @@ package oros.json
 import std.unittest.*
 import std.unittest.testmacro.*
 
+// Keep built-in receivers opaque: alpha.15 -O2 --test-only otherwise redirects
+// their reads back to the sole concrete test subclass, causing infinite recursion.
 private class Issue9SemanticFloat32Codec <: JsonCodec<Float32> {
     public func write(value: Float32, writer: JsonWriter): Unit { writer.writeFloat64(Float64(value)) }
-    public func read(reader: JsonReader): Float32 { JsonCodecs.float32.read(reader) }
+    public func read(reader: JsonReader): Float32 { blackBox(JsonCodecs.float32).read(reader) }
 }
 
 private class Issue9SemanticFloat16Codec <: JsonCodec<Float16> {
     public func write(value: Float16, writer: JsonWriter): Unit { writer.writeFloat64(Float64(value)) }
-    public func read(reader: JsonReader): Float16 { JsonCodecs.float16.read(reader) }
+    public func read(reader: JsonReader): Float16 { blackBox(JsonCodecs.float16).read(reader) }
 }
 
 // Expected bits come from exact rational comparisons to IEEE-754 midpoints,
@@ -108,22 +110,23 @@ class JsonIssue9FloatRoundingTest {
             tape[4] = 3u8
             tape[5] = UInt8(raw.size)
             raw.copyTo(tape, 0, 9, raw.size)
-            @Expect(@AssertThrows[JsonException](JsonCodecs.float32.read(
+            @Expect(@AssertThrows[JsonException](blackBox(JsonCodecs.float32).read(
                 BackendTapeReaderV1(tape))).code, "invalid_number")
-            @Expect(@AssertThrows[JsonException](JsonCodecs.float16.read(
+            @Expect(@AssertThrows[JsonException](blackBox(JsonCodecs.float16).read(
                 BackendTapeReaderV1(tape))).code, "invalid_number")
         }
     }
 
     @TestCase
     func float32BuiltinAndHandwrittenCodecsRoundToTargetBits(): Unit {
+        let codecs = [JsonCodecs.float32, Issue9SemanticFloat32Codec()]
         for (options in [JsonReadOptions.defaults, JsonReadOptions(),
             JsonReadOptions(maxInputBytes: 256, maxBufferedValueBytes: 256, maxDepth: 2)]) {
             for ((literal, positiveBits) in issue9Float32Vectors) {
                 for (negative in [false, true]) {
                     let text = if (negative) { "-${literal}" } else { literal }
                     let expected = positiveBits | if (negative) { 0x80000000u32 } else { 0u32 }
-                    for (codec in [JsonCodecs.float32, Issue9SemanticFloat32Codec()]) {
+                    for (codec in codecs) {
                         @Expect(Json.fromJson(text, codec: codec, options: options).toBits(), expected)
                         @Expect(Json.fromJson(unsafe { text.rawData().clone() }, codec: codec,
                             options: options).toBits(), expected)
@@ -137,13 +140,14 @@ class JsonIssue9FloatRoundingTest {
 
     @TestCase
     func float16BuiltinAndHandwrittenCodecsRoundToTargetBits(): Unit {
+        let codecs = [JsonCodecs.float16, Issue9SemanticFloat16Codec()]
         for (options in [JsonReadOptions.defaults, JsonReadOptions(),
             JsonReadOptions(maxInputBytes: 256, maxBufferedValueBytes: 256, maxDepth: 2)]) {
             for ((literal, positiveBits) in issue9Float16Vectors) {
                 for (negative in [false, true]) {
                     let text = if (negative) { "-${literal}" } else { literal }
                     let expected = positiveBits | if (negative) { 0x8000u16 } else { 0u16 }
-                    for (codec in [JsonCodecs.float16, Issue9SemanticFloat16Codec()]) {
+                    for (codec in codecs) {
                         @Expect(Json.fromJson(text, codec: codec, options: options).toBits(), expected)
                         @Expect(Json.fromJson(unsafe { text.rawData().clone() }, codec: codec,
                             options: options).toBits(), expected)

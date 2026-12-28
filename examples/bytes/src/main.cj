@@ -62,6 +62,30 @@ private func aliasesAndSnapshots(): Unit {
     requireBytes(second, [0x62, 0x63], "Separate snapshots alias")
 }
 
+private func nativeCopies(): Unit {
+    let empty = unsafe { CPointer<Byte>() }
+    unsafe { ByteView.empty.copyToNative(empty, 0) }
+    let view = ByteView("x你好y").slice(1, 6).slice(1, 4)
+    let target = Array<Byte>(6, repeat: 0x55)
+    // The destination is pinned for these synchronous calls only.
+    unsafe {
+        let pin = acquireArrayRawData(target)
+        try {
+            for ((address, capacity) in [(pin.pointer, -1i64), (pin.pointer, 3i64), (empty, 4i64)]) {
+                try {
+                    view.copyToNative(address, capacity)
+                    throw IllegalStateException("Invalid native range was accepted")
+                } catch (_: IllegalArgumentException) { () }
+            }
+            requireBytes(target, [85, 85, 85, 85, 85, 85], "Rejected copy modified the destination")
+            view.copyToNative(pin.pointer + 1, 4)
+            requireBytes(target, [85, 0xbd, 0xa0, 0xe5, 0xa5, 85], "Native copy lost UTF-8 slice bounds")
+            ByteView(target).slice(1, 3).copyToNative(pin.pointer + 2, 4)
+            requireBytes(target, [85, 0xbd, 0xbd, 0xa0, 0xe5, 85], "Overlapping native copy lost source bytes")
+        } finally { releaseArrayRawData(pin) }
+    }
+}
+
 private func utf8(): Unit {
     let text = "L你好R".removePrefix("L").removeSuffix("R")
     let view = ByteView(text)
@@ -77,6 +101,7 @@ private func utf8(): Unit {
 
 main(args: Array<String>) {
     overlappingCopies()
+    nativeCopies()
     rangeBoundaries()
     aliasesAndSnapshots()
     let owner = ByteBuffer()

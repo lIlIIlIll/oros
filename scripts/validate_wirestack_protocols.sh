@@ -87,9 +87,38 @@ grep -Fxq 'source=0058686c2ce423c9c416c0597ae84bb30d07ee71271acf58e110f69f802f64
 cmp "$work/tls-input/include/oros_tls_provider.h" "$work/src/src/providers/tls/native/aws_lc/oros_tls_provider.h"
 check_tls_copy
 # Large packages can fill parallel CJPM dependency scan pipes before their readers start.
+check_optimized_build() {
+    python3 -B - "$1" "$2" <<'PY'
+import json
+import shlex
+import sys
+from pathlib import Path
+
+target = Path(sys.argv[1])
+build_log = Path(sys.argv[2]).read_text(errors='replace')
+profiles = json.loads((target / '.cjpm-history').read_bytes())['resolves']
+remaining = {row['fullName'] for row in profiles}
+if 'oros' not in remaining or len(remaining) != len(profiles):
+    raise SystemExit('missing core or duplicate package in build history')
+for row in profiles:
+    if shlex.split(row['compile-option']) != ['-O2']:
+        raise SystemExit(f"unexpected compilation options for {row['fullName']}")
+for line in build_log.splitlines():
+    if not line.startswith('Compiling package `') or ' cjc ' not in line:
+        continue
+    name = line.split('`', 2)[1]
+    args = shlex.split(line.split(' cjc ', 1)[1])
+    if name not in remaining or [arg for arg in args if arg.startswith('-O')] != ['-O2']:
+        raise SystemExit(f'unexpected package or optimization flags for {name}')
+    remaining.remove(name)
+if remaining:
+    raise SystemExit(f'missing compiler commands: {sorted(remaining)}')
+PY
+}
 build_consumer() (
     cd "$work/src/$1"
-    timeout -k 10s 600s cjpm build -j1 --target-dir "$work/$2-target" > "$work/$2-build.log" 2>&1
+    timeout -k 10s 600s cjpm build -j1 --verbose --target-dir "$work/$2-target" > "$work/$2-build.log" 2>&1
+    check_optimized_build "$work/$2-target" "$work/$2-build.log"
 )
 build_consumer examples/sync pure-export
 pure="$work/pure-export-target/release/bin/main"

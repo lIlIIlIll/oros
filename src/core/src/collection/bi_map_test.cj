@@ -2,7 +2,6 @@ package oros.collection
 
 import std.collection.{ConcurrentModificationException, HashMap}
 import std.ref.{CleanupPolicy, WeakRef}
-import std.runtime.gc
 import std.unittest.*
 import std.unittest.testmacro.*
 
@@ -12,33 +11,6 @@ private func bmXorShift(state: UInt64): UInt64 {
     x ^= (x >> 7)
     x ^= (x << 17)
     x
-}
-
-private func bmScrubStack(depth: Int64): Int64 {
-    let a = depth * 3 + 1
-    let b = depth * 5 + 2
-    let c = depth * 7 + 3
-    if (depth <= 0) { return a + b + c }
-    bmScrubStack(depth - 1) ^ a ^ b ^ c
-}
-
-private func bmAllocNoise(): Int64 {
-    var acc: Int64 = 0
-    for (i in 0..512) {
-        let arr = Array<Byte>(4096, repeat: UInt8(i & 0x7f))
-        acc += Int64(arr[0])
-    }
-    acc
-}
-
-private func bmForceGc(): Unit {
-    for (_ in 0..3) {
-        let _ = bmScrubStack(64)
-        gc(heavy: true)
-        let _ = blackBox(bmAllocNoise())
-    }
-    let _ = bmScrubStack(64)
-    gc(heavy: true)
 }
 
 private class BmObj <: Hashable & Equatable<BmObj> {
@@ -252,31 +224,31 @@ func biMapReentryAndWeakRefRelease(): Unit {
 
     // Replacing value releases old value while keeping original key live.
     let (repBm, repK, repOldV) = bmReplacedOnlyWeakRefs()
-    bmForceGc()
+    forceCollectionGc(repBm)
     @Expect(repOldV.value.isNone())
     @Expect(repK.value.isSome())
     @Expect(repBm.size, 1)
 
     let (rkBm, rk, rv) = bmRemovedByKey()
-    bmForceGc()
+    forceCollectionGc(rkBm)
     @Expect(rk.value.isNone())
     @Expect(rv.value.isNone())
     @Expect(rkBm.isEmpty)
 
     let (rvBm, rvk, rvv) = bmRemovedByValue()
-    bmForceGc()
+    forceCollectionGc(rvBm)
     @Expect(rvk.value.isNone())
     @Expect(rvv.value.isNone())
     @Expect(rvBm.isEmpty)
 
     let (clrBm, clrK, clrV) = bmCleared()
-    bmForceGc()
+    forceCollectionGc(clrBm)
     @Expect(clrK.value.isNone())
     @Expect(clrV.value.isNone())
     @Expect(clrBm.isEmpty)
 
     let (doneIt, doneK, doneV) = bmExhaustedIter()
-    bmForceGc()
+    forceCollectionGc(doneIt)
     @Expect(doneK.value.isNone())
     @Expect(doneV.value.isNone())
     @Expect(doneIt.next().isNone())
@@ -285,7 +257,7 @@ func biMapReentryAndWeakRefRelease(): Unit {
     let (staleIt, abK, abV) = bmAbandoned()
     bmExpectCme({ => let _ = staleIt.next() })
     bmExpectCme({ => let _ = staleIt.next() })
-    bmForceGc()
+    forceCollectionGc(staleIt)
     @Expect(abK.value.isNone())
     @Expect(abV.value.isNone())
 }

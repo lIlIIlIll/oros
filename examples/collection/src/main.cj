@@ -6,6 +6,7 @@ import oros.collection.{
     Int64MultiMap, Int64MultiSet, Int64PriorityQueue, Int64Vector, LinkedHashMap
 }
 import std.collection.{ArrayList, ConcurrentModificationException}
+import std.runtime.blackBox
 
 private class IdentityKey <: Hashable & Equatable<IdentityKey> {
     let id: Int64
@@ -146,12 +147,14 @@ private func executePutUnderPressure(
 ): ?Error {
     let chunks = ArrayList<Array<Byte>>()
     if (capped) {
+        // Keep exhaustion and its catch in a separate frame from the mutation at -O2.
+        let drain = blackBox(drainChunk)
         if (step == "order") {
-            drainChunk(chunks, 200 * 1024)
-            drainChunk(chunks, 64 * 1024)
+            drain(chunks, 200 * 1024)
+            drain(chunks, 64 * 1024)
         } else {
-            drainChunk(chunks, 1024 * 1024)
-            drainChunk(chunks, 512 * 1024)
+            drain(chunks, 1024 * 1024)
+            drain(chunks, 512 * 1024)
         }
     } else {
         let count = if (step == "order") { 92 } else { 81 }
@@ -163,7 +166,8 @@ private func executePutUnderPressure(
     } catch (e: Error) {
         Some(e)
     }
-    if (chunks.size < 0) { return None }
+    // Keep pressure live through the mutation even when size checks fold away.
+    let _ = blackBox(chunks)
     result
 }
 
@@ -171,10 +175,11 @@ private func executeClearUnderPressure(map: LinkedHashMap<Int64, Int64>, capped:
     let ballast = Array<Array<Byte>>(5, { _ => Array<Byte>(1024 * 1024, repeat: 1) })
     let chunks = ArrayList<Array<Byte>>()
     if (capped) {
-        drainChunk(chunks, 64 * 1024)
-        drainChunk(chunks, 4096)
-        drainChunk(chunks, 1024)
-        drainChunk(chunks, 256)
+        let drain = blackBox(drainChunk)
+        drain(chunks, 64 * 1024)
+        drain(chunks, 4096)
+        drain(chunks, 1024)
+        drain(chunks, 256)
     } else {
         fillChunkCount(chunks, 32, 64 * 1024)
     }
@@ -184,7 +189,8 @@ private func executeClearUnderPressure(map: LinkedHashMap<Int64, Int64>, capped:
     } catch (e: Error) {
         Some(e)
     }
-    if (ballast.size < 0 || chunks.size < 0) { return None }
+    let _ = blackBox(ballast)
+    let _ = blackBox(chunks)
     result
 }
 

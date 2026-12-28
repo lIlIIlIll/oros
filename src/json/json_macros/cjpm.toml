@@ -4,3 +4,4 @@
   description = "Compile-time JSON literals and Oros JSON codec generation"
   version = "0.1.0"
   output-type = "static"
+  compile-option = "-O2"

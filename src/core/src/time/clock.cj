@@ -1,7 +1,7 @@
 package oros.time
 
-import std.core.Duration
-import std.sync.Monitor
+import std.core.{Duration, Thread}
+import std.sync.{Monitor, Timer}
 import std.time.{DateTime, MonoTime}
 
 /// Calendar time for absolute UTC dates, never for measuring elapsed time.
@@ -90,36 +90,88 @@ public interface Clock {
     func scheduleWake(at: MonotonicInstant, onDue: () -> Unit): WakeToken
 }
 
+// Bound the SDK's relative timer arithmetic. The absolute instant remains authoritative.
+private func timerDelay(remaining: Duration): Duration {
+    if (remaining > Duration.day) { Duration.day } else { remaining }
+}
+
 class ClockAlarm <: WakeToken {
     private let gate = Monitor()
-    private var cancelled = false
-    private var running = false
+    private let deadline: MonoTime
+    private var owner: ?Int64 = None
+    private var callback: Option<() -> Unit>
+    private var timer: Option<Timer> = None
+
+    @When[test]
+    private var joining = false
+
+    @When[test]
+    func awaitJoinForTest(): Bool {
+        let limit = MonoTime.now() + Duration.second
+        synchronized(gate) {
+            while (!joining) {
+                let left = limit - MonoTime.now()
+                if (left <= Duration.Zero) { return false }
+                gate.wait(timeout: left)
+            }
+            joining
+        }
+    }
+
+    @When[test]
+    private func waitForOwner(): Unit {
+        joining = true
+        gate.notifyAll()
+        gate.wait()
+    }
+
+    @When[!test]
+    private func waitForOwner(): Unit { gate.wait() }
 
     init(at: MonoTime, onDue: () -> Unit) {
-        spawn {
-            let deliver = synchronized(gate) {
-                var remaining = at - MonoTime.now()
-                while (!cancelled && remaining > Duration.Zero) {
-                    gate.wait(timeout: remaining)
-                    remaining = at - MonoTime.now()
-                }
-                if (cancelled) { false } else { running = true; true }
-            }
-            if (deliver) {
-                try { onDue() } finally {
-                    synchronized(gate) { running = false; gate.notifyAll() }
-                }
+        this.deadline = at
+        this.callback = Some(onDue)
+        let remaining = at - MonoTime.now()
+        if (remaining <= Duration.Zero) {
+            spawn { let _ = this.onTick() }
+        } else {
+            // The callback can claim delivery before Timer.after returns.
+            let scheduled = Timer.after(timerDelay(remaining), { => this.onTick() })
+            synchronized(gate) {
+                if (callback.isSome()) { timer = Some(scheduled) }
             }
         }
     }
 
-    /* Suppresses an unclaimed callback; waits for a claimed one to exit. */
-    public func cancelWake(): Unit {
-        synchronized(gate) {
-            cancelled = true
-            gate.notifyAll()
-            while (running) { gate.wait() }
+    private func onTick(): Option<Duration> {
+        let action = synchronized(gate) {
+            if (callback.isNone()) { return None }
+            let remaining = deadline - MonoTime.now()
+            if (remaining > Duration.Zero) { return Some(timerDelay(remaining)) }
+            let claimed = callback
+            callback = None
+            timer = None
+            owner = Some(Thread.currentThread.id)
+            claimed
         }
+        try {
+            if (let Some(f) <- action) { f() }
+        } finally {
+            synchronized(gate) { owner = None; gate.notifyAll() }
+        }
+        None
+    }
+
+    /* Suppress unclaimed delivery. Only the callback itself cannot join its own exit. */
+    public func cancelWake(): Unit {
+        let toCancel = synchronized(gate) {
+            callback = None
+            let current = timer
+            timer = None
+            while (let Some(id) <- owner && id != Thread.currentThread.id) { waitForOwner() }
+            current
+        }
+        if (let Some(t) <- toCancel) { t.cancel() }
     }
 }
 

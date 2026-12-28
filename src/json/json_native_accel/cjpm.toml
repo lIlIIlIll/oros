@@ -3,6 +3,7 @@
   name = "oros_json_native_accel"
   version = "0.1.0"
   output-type = "static"
+  compile-option = "-O2"
 
 [dependencies]
   oros_json_native_primitives = { path = "../json_native_primitives" }

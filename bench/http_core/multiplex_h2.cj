@@ -7,7 +7,7 @@
  *
  * Staging: this source is not compiled in place. `bench/http_core/run.py`
  * copies it, `memory_duplex.cj` and `streaming_h1.cj` into a frozen tree as
- * `core/src/http/{multiplex_h2,memory_duplex,streaming_h1}_test.cj` and builds
+ * `src/core/src/http/{multiplex_h2,memory_duplex,streaming_h1}_test.cj` and builds
  * that tree, because `@When[test]` declarations are only emitted for
  * `*_test.cj` inputs. It is not part of the ordinary Daily test inputs, and at
  * run time every case is inert unless `OROS_HTTP_BENCH=1`.

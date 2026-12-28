@@ -88,13 +88,8 @@ class NetworkEndpoint {
 public class LinuxNetworkEngine <: TcpDialer {
     private static let ControlPayload: Int64 = 1
     private static let ControlReservation: Int64 = 65536
-    /*
-     * `bindFD` halves a duplex authority, so one direction must hold the stream
-     * request overhead plus the payload. 4096 bytes of payload inside a
-     * 16384-byte direction keeps that invariant clear of the overhead.
-     */
-    private static let DataPayload: Int64 = 4096
-    private static let DataReservation: Int64 = 16384
+    private static let UnixCapabilities = CapabilitySet(CapabilitySet.StreamDuplexOperations, 4096, 16384)
+    private let tcpCapabilities: CapabilitySet
     private static let DrainBatch: Int64 = 32
     /* Bounded backoff when the completion hint channel is gone. */
     private static let DispatcherFaultBackoff: Duration = Duration.millisecond * 5
@@ -137,26 +132,43 @@ public class LinuxNetworkEngine <: TcpDialer {
     /* Set once hints cannot be relied on; drain records without reading again. */
     private var hintBroken = false
 
+    /** TCP payload cap in bytes (1..65536). By default each direction keeps its 8192-byte
+     * reservation and uses only what fits after the native header. Larger caps require
+     * matching engine credits; they do not enlarge the shared engine budget. */
     public init(streams!: LinuxStreamEngine, requestCapacity!: Int64 = 64,
-        payloadCapacity!: Int64 = 262144) {
+        payloadCapacity!: Int64 = 262144, tcpMaxPayloadBytes!: ?Int64 = None) {
         this(streams.clock, { fd, capabilities, internet =>
             if (internet) { streams.adoptTcp(fd, capabilities) } else { streams.adopt(fd, capabilities) }
-        }, requestCapacity, payloadCapacity)
+        }, requestCapacity, payloadCapacity, tcpMaxPayloadBytes)
     }
 
-    /** Borrows the combined host; shut down acquisition before its provider. */
+    /** Same TCP cap and reservation rules on the shared file/stream host.
+     * Borrows the combined host; shut down acquisition before its provider. */
     public init(combined!: LinuxCombined, requestCapacity!: Int64 = 64,
-        payloadCapacity!: Int64 = 262144) {
+        payloadCapacity!: Int64 = 262144, tcpMaxPayloadBytes!: ?Int64 = None) {
         this(combined.clock, { fd, capabilities, internet =>
             if (internet) { combined.adoptTcp(fd, capabilities) } else { combined.adoptStream(fd, capabilities) }
-        }, requestCapacity, payloadCapacity)
+        }, requestCapacity, payloadCapacity, tcpMaxPayloadBytes)
+    }
+
+    private static func tcpProfile(requested: ?Int64): CapabilitySet {
+        // sizeof the native request, with no allocation or descriptor access.
+        let header = unsafe { ol_stream_request_overhead() }
+        let base = 8192i64
+        let limit = requested ?? (base - header)
+        if (limit < 1 || limit > 65536) {
+            throw IllegalArgumentException("TCP payload cap must be in 1..65536 bytes")
+        }
+        let direction = if (limit + header > base) { limit + header } else { base }
+        CapabilitySet(CapabilitySet.StreamDuplexOperations, limit, direction * 2)
     }
 
     private init(clock: Clock, adopt: (Int32, CapabilitySet, Bool) -> StreamViews,
-        requestCapacity: Int64, payloadCapacity: Int64) {
+        requestCapacity: Int64, payloadCapacity: Int64, tcpMaxPayloadBytes: ?Int64) {
         if (requestCapacity <= 0 || payloadCapacity <= 0) {
             throw IllegalArgumentException("Network capacity must be positive")
         }
+        this.tcpCapabilities = tcpProfile(tcpMaxPayloadBytes)
         /* Everything is built in locals first, so a failure retires the lanes it
          * already started without touching a half-initialized engine. */
         /* The caller's stream engine is the only place the clock is chosen, so
@@ -962,8 +974,7 @@ public class LinuxNetworkEngine <: TcpDialer {
 
     /* The transferred native descriptor still belongs to this call until bind commits. */
     private func adoptConnection(fd: Int32, internet!: Bool): StreamViews {
-        let capabilities = CapabilitySet(CapabilitySet.StreamDuplexOperations, DataPayload, DataReservation)
-        adoptDataStream(fd, capabilities, internet)
+        adoptDataStream(fd, if (internet) { tcpCapabilities } else { UnixCapabilities }, internet)
     }
 
     /*

@@ -7,7 +7,7 @@
   target-dir = ""
   script-dir = ""
   output-type = "executable"
-  compile-option = ""
+  compile-option = "-O2"
   override-compile-option = "--cfg=orosProcess=disabled,orosHttpFiles=enabled"
   link-option = "-loros_http_crypto_native -loros_http_files_native -lcrypto -loros_linux_native -lpthread"
   package-configuration = {}

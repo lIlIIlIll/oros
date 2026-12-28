@@ -20,6 +20,7 @@ import std.net.TcpSocket
 import std.sync.Monitor
 
 foreign {
+    func memcpy(destination: CPointer<Byte>, source: CPointer<Byte>, count: UIntNative): CPointer<Byte>
     func ol_stream_engine_new(dataCapacity: Int64): CPointer<Unit>
     func ol_stream_engine_port(engine: CPointer<Unit>): Int32
     func ol_stream_engine_token(engine: CPointer<Unit>, index: Int32): Int32
@@ -88,12 +89,11 @@ class StreamFailureReason {
 }
 
 /* One admitted stream request, from submission until its record is consumed. */
-class StreamJob {
+class StreamJob <: RequestAuthority {
     let host: ProviderHost
     let admission: Admission
     let request: CPointer<Unit>
-    let key: Int64
-    let probe: Option<Instrumentation>
+    prop key: Int64 { get() { admission.sequence } }
     let opcode: Int32
     let size: Int64
     let destination: Option<Array<Byte>>
@@ -103,20 +103,25 @@ class StreamJob {
         get() { opcode == StreamOp.Read || opcode == StreamOp.Write || opcode == StreamOp.ShutdownRead }
     }
 
-    init(host: ProviderHost, admission: Admission, request: CPointer<Unit>, key: Int64, opcode: Int32,
-        size: Int64, destination: Option<Array<Byte>>, probe: Option<Instrumentation>) {
+    init(host: ProviderHost, admission: Admission, request: CPointer<Unit>, opcode: Int32,
+        size: Int64, destination: Option<Array<Byte>>) {
         this.host = host
         this.admission = admission
         this.request = request
-        this.key = key
         this.opcode = opcode
         this.size = size
         this.destination = destination
-        this.probe = probe
     }
 
+    // The host serializes stop offers with publication. The request remains live until that seal.
+    public func install(initialStop: Option<IOErrorKind>): Unit {
+        if (let Some(kind) <- initialStop) { unsafe { ol_stream_request_stop(request, kind.statusCode); () } }
+    }
+
+    public func offerStop(kind: IOErrorKind): Bool { unsafe { ol_stream_request_stop(request, kind.statusCode) != 0 } }
+
     /* Seal the host's stop route before freeing the delegated authority. */
-    func publish(completion: Completion): Unit {
+    func publish(completion: Completion, probe: Option<Instrumentation>): Unit {
         if (opcode == StreamOp.ShutdownRead) {
             (host as ProviderTcpReadShutdown).getOrThrow().publishReadShutdown(admission, completion, readOutcome.getOrThrow())
         } else {
@@ -164,25 +169,6 @@ class StreamClose {
         admission = None
         host.publish(closing, completion, true)
     }
-}
-
-/*
- * The authority a stream request presents to its provider: a stop offer is the
- * lane's own permit arbitration, so a stop that fails to win says so.
- */
-class StreamAuthority <: RequestAuthority {
-    private let request: CPointer<Unit>
-
-    init(request: CPointer<Unit>) {
-        this.request = request
-    }
-
-    public func install(initialStop: Option<IOErrorKind>): Unit {
-        /* The admission-time stop is latched before submission, not on install. */
-        if (let Some(kind) <- initialStop) { unsafe { ol_stream_request_stop(request, kind.statusCode); () } }
-    }
-
-    public func offerStop(kind: IOErrorKind): Bool { unsafe { ol_stream_request_stop(request, kind.statusCode) != 0 } }
 }
 
 /* One endpoint plus its binding, as the provider lane sees it. */
@@ -623,23 +609,23 @@ public class LinuxStreamEngine {
             if (let Some(p) <- probe) { p.recordStreamEvent(job.key, "record", count, 0) }
         }
         if (let Some(destination) <- job.destination) {
-            var copied: Int64 = 0
             if (count > 0) {
+                // completionFor validated this prefix against the admitted slice. The native
+                // buffer is disjoint and held until ack, including on a late failed read.
                 unsafe {
                     let source = ol_stream_request_buffer(record)
-                    while (copied < count) {
-                        destination[copied] = source.read(copied)
-                        copied++
-                    }
+                    let pin = acquireArrayRawData(destination)
+                    try { let _ = memcpy(pin.pointer, source, UIntNative(count)) }
+                    finally { releaseArrayRawData(pin) }
                 }
             }
-            if (let Some(p) <- probe) { p.recordStreamEvent(job.key, "read-copy", count, copied) }
+            if (let Some(p) <- probe) { p.recordStreamEvent(job.key, "read-copy", count, count) }
         }
         unsafe { ol_stream_ack(native, record) }
         if (job.traced) {
             if (let Some(p) <- probe) { p.recordStreamEvent(job.key, "ack", count, 0) }
         }
-        job.publish(completion)
+        job.publish(completion, probe)
     }
 
     func submit(host: ProviderHost, admitted: AdmittedRequest, stream: CPointer<Unit>): Unit {
@@ -663,11 +649,11 @@ public class LinuxStreamEngine {
                 case ReadSeq(destination, _) => Some(destination)
                 case _ => Option<Array<Byte>>.None
             }
-            let prepared = StreamJob(host, admitted.admission, request, key, opcode, size, destination, probe)
+            let prepared = StreamJob(host, admitted.admission, request, opcode, size, destination)
             if (ObserveLinuxExit) { checkStreamAuthorityPreparation() }
             if (let WriteSeq(source) <- admitted.request) { prepareWrite(request, key, source) }
             synchronized(gate) { pending[key] = prepared }
-            host.delegate(admitted.admission, StreamAuthority(request))
+            host.delegate(admitted.admission, prepared)
             prepared
         } catch (failure: Exception) {
             discardPreparation(request, key)
@@ -695,7 +681,7 @@ public class LinuxStreamEngine {
             if (unsafe { ol_stream_request_decide(request, refusal, 0) } != 0) {
                 throw IllegalStateException("Delegated stream request was already decided")
             }
-            job.publish(Completion(refusal))
+            job.publish(Completion(refusal), probe)
         }
     }
 
@@ -732,10 +718,10 @@ public class LinuxStreamEngine {
             return
         }
         let job = try {
-            let prepared = StreamJob(host, admission, request, key, opcode, 0, None, probe)
+            let prepared = StreamJob(host, admission, request, opcode, 0, None)
             if (ObserveLinuxExit) { checkStreamAuthorityPreparation() }
             synchronized(gate) { pending[key] = prepared }
-            host.delegate(admission, StreamAuthority(request))
+            host.delegate(admission, prepared)
             prepared
         } catch (failure: Exception) {
             discardPreparation(request, key)
@@ -759,11 +745,11 @@ public class LinuxStreamEngine {
                 job.readOutcome = Some(TcpReadShutdownOutcome.NotExecuted)
                 let winner = unsafe { ol_stream_request_status(request) }
                 if (winner != refusal) {
-                    job.publish(Completion.forIOFailure(winner, 0, later1: Some((refusal, 0i32, 0i64))))
+                    job.publish(Completion.forIOFailure(winner, 0, later1: Some((refusal, 0i32, 0i64))), probe)
                     return
                 }
             }
-            job.publish(Completion(refusal))
+            job.publish(Completion(refusal), probe)
         }
     }
 
@@ -773,15 +759,9 @@ public class LinuxStreamEngine {
     }
 
     private func prepareWrite(request: CPointer<Unit>, key: Int64, source: ByteView): Unit {
-        var copied: Int64 = 0
-        unsafe {
-            let buffer = ol_stream_request_buffer(request)
-            while (copied < source.size) {
-                buffer.write(copied, source[copied])
-                copied++
-            }
-        }
-        if (let Some(p) <- probe) { p.recordStreamEvent(key, "write-copy", source.size, copied) }
+        // This private, unsubmitted request owns exactly source.size writable bytes.
+        unsafe { source.copyToNative(ol_stream_request_buffer(request), source.size) }
+        if (let Some(p) <- probe) { p.recordStreamEvent(key, "write-copy", source.size, source.size) }
     }
 
     /* Negative errno from a rejected submission, as an Oros kind. */

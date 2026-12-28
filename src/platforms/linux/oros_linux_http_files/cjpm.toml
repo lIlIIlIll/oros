@@ -7,7 +7,7 @@
   target-dir = ""
   script-dir = ""
   output-type = "static"
-  compile-option = ""
+  compile-option = "-O2"
   override-compile-option = "--cfg=orosProcess=disabled,orosHttpFiles=enabled"
   link-option = ""
   package-configuration = {}

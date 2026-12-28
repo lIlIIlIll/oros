@@ -15,7 +15,7 @@
  * retires them in its own scope, outside any timed section.
  *
  * Staging: this file is only compiled as an opt-in `oros.http` test. Copy it to
- * `core/src/http/memory_duplex_test.cj` in the frozen build copy; it is not
+ * `src/core/src/http/memory_duplex_test.cj` in the frozen build copy; it is not
  * part of the ordinary Daily test inputs. Nothing here widens the public API:
  * the workload-facing declarations are package-internal and only exist in the
  * staged test build.

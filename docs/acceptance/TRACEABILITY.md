@@ -86,6 +86,50 @@
 
 [B3 交付复核](../oros/non-network-completeness.md#b3-交付复核)单列 `defc8f16d1` 加 Java 工具修正的 Y07、Y08 证据。[外部摘要](../../evidence/non-network/non-network-defc8f1/external.sha256)绑定 `final/` 三门及等字节导出消费；不覆盖旧断言映射或正式性能门。
 
+## DR-04：网络第一阶段
+
+`P3-01`、[D-066](../../DECISIONS.md#d-066网络第一阶段优化与原生复制)。下表为待验义务，非发布签收。
+
+|义务|实现|断言|
+|---|---|---|
+|NET-OPT-BUILD|发布清单与重放工具|核验生产链优化、重定位、纯库链接及原 OOM 门槛|
+|NET-OPT-COPY|`ByteView.copyToNative`、`LinuxStreamEngine`|`examples/bytes` 切片、空值、容量、重叠；流双向守卫、失败前缀与 ack|
+|NET-OPT-CHUNK|`LinuxNetworkEngine`|`net-stream-parity` 的上下限、双向读写、并发额度及恢复|
+|NET-OPT-WAKE|`SystemClock`|到期、撤销、重复撤销和已认领回调静默；注入时钟仍走原协议|
+|NET-OPT-JOB|`StreamJob`|流和 TCP 控制共用委托；准备失败、停止、封存和退役窗口|
+
+**NET-OPT-BUILD 后续冻结候选：三门通过。** Linux x86_64 GNU、Daily `1.3.0-alpha.15`、`-O2`。
+[发布入口](../oros/release-ledger.md#4-复现方式)同轮 Daily 2411/2411（含下方历史 41 项）、203 个场景和
+97 项矩阵通过；两轮 `order`、`index`、`clear` 均在 8 MB 捕获真实 OOM、验证原子性和恢复，
+128 MB 对照成功。两次独立打包的 167 项逐件一致，`verify_delivery` 通过。
+仓外 `release-anchor.json` SHA-256 `a3def0c6e0f21397bef3da08f8e3abdb41f3124c5eff14eefe5ff3f2222658fb`，
+`artifacts.sha256` SHA-256 `2aa31a0c6626898e9d7023ad39414be650e41607eeed827ddeabe9afd139b5d5`。
+结论仅绑定此锚点；未覆盖冻结后的变更或独立交付签收。
+
+**历史阻断记录**（`5a2fd64` 加 [D-066 选定输入](../../evidence/wirestack/dr04-d066/selected.sha256)，
+未合入并行集合改动）。`NET-OPT-BUILD` 为 `fail`：[原集合消费程序](../../evidence/wirestack/dr04-d066/oom.tsv)
+在原 8 MB 限制下三项均退出 1，缺少捕获及恢复标记。完整 [Daily 未通过项](../../evidence/wirestack/dr04-d066/daily.tsv)
+共 41 项；其中 19 项在仅将原版 `src/core/cjpm.toml` 改为 `-O2` 时也复现相同失败类别：
+集合 13、HTTP 文件正文 1、HPACK 2、JSON 3。另 22 项未做同样对照，不能据此推断共同根因。
+其余四项有[专项结果](../../evidence/wirestack/dr04-d066/stream.tsv)和
+[仓外证据摘要](../../evidence/wirestack/dr04-d066/witnesses.sha256)，记 `partial`，不替代完整验收。
+
+[协议构建记录](../../evidence/wirestack/dr04-d066/protocol.tsv)覆盖 12 个消费目标。完整脚本在外部密钥
+待决回调检查时达到外层 3600 秒时限；保留原轮，核对输入摘要后在副本上单独通过余下的 TLS 1.2/1.3
+待决回调、负编译及归档复核。分段记录不计为单轮全门通过。发布工具后续收紧了目标包名与收据前置
+校验，已跑自测和实际编译日志复核，未重签失败候选。
+
+## DR-04：W7 网络验证
+
+[范围与判定](../oros/wirestack-matrix.md#dr-04安装版网络对照与长稳)；
+[输入与记录](../../evidence/wirestack/dr04-5a2fd64/SHA256SUMS)。沿用 D-011，未更改历史映射。
+
+|义务|入口|可复核结果|
+|---|---|---|
+|W7 安装消费与对照|`bench/network/build.sh`、`bench/network/run.py`|静态链接隔离；`measured.ndjson` 逐轮收发与校验；H1 未达参考线|
+|W7 有界协议负载|`bench/http_core/run.py`|`http-functional.records` 的字节、终态、复用和并发检查；仅功能|
+|W7 混合长稳|`bench/soak/run.py`、`bench/soak/src/`|`preflight-app.records` 与 `preflight-resources.ndjson` 为短测，不能代替 24 小时|
+
 ## DR-03：现版证据
 
 [输入清单](../../evidence/non-network/dr03-ed10a01/inputs.sha256)绑定 `ed10a01f` 的源账本、三门、

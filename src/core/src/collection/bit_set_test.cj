@@ -2,36 +2,8 @@ package oros.collection
 
 import std.collection.{ArrayList, ConcurrentModificationException}
 import std.ref.{CleanupPolicy, WeakRef}
-import std.runtime.gc
 import std.unittest.*
 import std.unittest.testmacro.*
-
-private func bitScrubStack(depth: Int64): Int64 {
-    let a = depth * 3 + 1
-    let b = depth * 5 + 2
-    let c = depth * 7 + 3
-    if (depth <= 0) { return a + b + c }
-    bitScrubStack(depth - 1) ^ a ^ b ^ c
-}
-
-private func bitAllocNoise(): Int64 {
-    var acc: Int64 = 0
-    for (i in 0..512) {
-        let arr = Array<Byte>(4096, repeat: UInt8(i & 0x7f))
-        acc += Int64(arr[0])
-    }
-    acc
-}
-
-private func bitForceGc(): Unit {
-    for (_ in 0..3) {
-        let _ = bitScrubStack(64)
-        gc(heavy: true)
-        let _ = blackBox(bitAllocNoise())
-    }
-    let _ = bitScrubStack(64)
-    gc(heavy: true)
-}
 
 private func bitXorShift(state: UInt64): UInt64 {
     var x = state
@@ -325,17 +297,9 @@ private func bitExhaustedIter(): (Iterator<Int64>, WeakRef<BitSet>) {
 }
 
 private func bitAssertOwnerReleased(exhausted: Bool, make: () -> (Iterator<Int64>, WeakRef<BitSet>)): Unit {
-    var released = false
-    for (_ in 0..5) {
-        let (it, wr) = spawn { make() }.get()
-        bitForceGc()
-        let collected = wr.value.isNone()
+    let released = observeIteratorOwner(make, { it =>
         if (exhausted) { @Expect(it.next().isNone()) } else { bitExpectCme({ => let _ = it.next() }) }
-        if (collected) {
-            released = true
-            break
-        }
-    }
+    })
     @Expect(released, true)
 }
 

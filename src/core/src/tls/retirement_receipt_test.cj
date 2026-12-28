@@ -595,7 +595,7 @@ private class PanickingReceiptProvider <: TlsProvider {
 @When[test]
 @Test
 func aPanickingEngineReleaseKeepsItsIdentityInTheCombinedProof(): Unit {
-    let panic = cleanupPanicForTest()
+    let panic = tlsAllocationError()
     let provider = PanickingReceiptProvider(PanickingReceiptEngine(panic))
     let resource = FilteringResource()
     let receipt = TlsConnectRetirement()
@@ -618,9 +618,9 @@ func aPanickingEngineReleaseKeepsItsIdentityInTheCombinedProof(): Unit {
 }
 
 @When[test]
-private func cleanupPanicForTest(): OutOfMemoryError {
+func tlsAllocationError(): OutOfMemoryError {
     try {
-        let impossible = Array<Byte>(Int64.Max, repeat: 0).size
+        let impossible = blackBox(Array<Byte>(Int64.Max, repeat: 0)).size
         throw IllegalStateException("expected an allocation Error, allocated ${impossible} bytes")
     } catch (error: OutOfMemoryError) { error }
 }

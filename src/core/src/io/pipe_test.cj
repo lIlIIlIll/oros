@@ -435,7 +435,7 @@ private class PipeTerminalClock <: Clock & WakeToken {
 @When[test]
 private func pipeTerminalOutOfMemory(): OutOfMemoryError {
     try {
-        let bytes = Array<Byte>(Int64.Max, repeat: 0).size
+        let bytes = blackBox(Array<Byte>(Int64.Max, repeat: 0)).size
         throw IllegalStateException("Expected an allocation Error; allocated ${bytes} bytes")
     } catch (error: OutOfMemoryError) { error }
 }

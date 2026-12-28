@@ -5,6 +5,7 @@ import oros.concurrent.{CancellationSource, spawnScoped}
 import oros.testing.{ManualClock, RetirementStage, ScriptedRetirementBinding, ScriptedRetirementException,
     scriptedRetirementCapabilities}
 import std.core.Duration
+import std.runtime.blackBox
 import std.sync.Monitor
 
 /*
@@ -442,7 +443,7 @@ func scriptedRetirementContention(): Unit {
 /* Allocate no storage: impossible array size yields the SDK's concrete Error. */
 private func scriptedProgramError(): OutOfMemoryError {
     try {
-        let count = Array<Byte>(Int64.Max, repeat: 0).size
+        let count = blackBox(Array<Byte>(Int64.Max, repeat: 0)).size
         throw IllegalStateException("Expected an allocation Error, got ${count} bytes")
     } catch (e: OutOfMemoryError) {
         e

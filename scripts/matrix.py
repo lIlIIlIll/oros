@@ -1211,6 +1211,7 @@ stream_cases = {
          ('network-kernel', r'^ok\s+quiesce: the outstanding record was acknowledged$'),
          ('network-kernel', r'^ok\s+quiesce: destroy is refused while an acknowledged handle is still allocated$'),
          ('net-loopback', r'^\[net\] tcp endpoints=reciprocal listener=Closed admitted=live fin=a,EOF reverse=b$'),
+         ('net-stream-parity', r'^\[parity\] tcp-chunk=1,65536 invalid=4 duplex=ok quota=Busy\(0\) recovered=exact$'),
          ('net-stream-parity', r'^\[parity\] backlog=bounded bind=Cancelled,TimedOut,EADDRINUSE connect=Cancelled\(0\) recovered=u$'),
          ('net-stream-parity', r'^\[parity\] accept=Cancelled\(0\),TimedOut\(0\) recovered=r$'),
          ('net-stream-parity', r'^\[parity\] overlap=submitted:2 distinct=2 delivery=a,b$'),

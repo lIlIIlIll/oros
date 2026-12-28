@@ -11,7 +11,7 @@ import std.unittest.testmacro.*
 @Test
 func scriptedAdapterFailureDoesNotCommitAnAttachment(): Unit {
     let expected = try {
-        let size = Array<Byte>(Int64.Max, repeat: 0).size
+        let size = blackBox(Array<Byte>(Int64.Max, repeat: 0)).size
         throw IllegalStateException("Expected allocation rejection, got ${size}")
     } catch (error: OutOfMemoryError) { error }
     let engine = ProviderEngine(EngineLimits(4096, 1, 1), ManualClock())

@@ -4,6 +4,14 @@
 
 全库范围及逐项证据入口见 [TRACEABILITY.md](../acceptance/TRACEABILITY.md)；限定平台首次交付的范围与入口见 [first-delivery.md](../oros/first-delivery.md)。已有 P1 编号保持不变；P0 是工程化前置，不重定义十四篇提案中的 P1–P4，也不阻塞无关纯库实现。
 
+## P3-01 / DR-04：网络第一阶段
+
+沿用已验证的 P1 作用域、流宿主及 P3 TCP 接入，按 [D-066](../../DECISIONS.md#d-066网络第一阶段优化与原生复制)
+核对发布配置、双向复制、TCP 分块、定时与委托对象。[验收入口](../acceptance/TRACEABILITY.md#dr-04网络第一阶段)。
+不使用已取消的长稳或诊断计时替代候选资格。第一阶段通过后才研究已就绪 Socket 非阻塞快速路径、
+Direct 不构造公开 `Operation` 及减少 Native Worker 与 Dispatcher 通知往返。届时逐项复核异步热接纳、
+停止仲裁、精确进度、借用与资源退役，不能绕过超额拒绝或改变回调退出屏障。
+
 ## P0：原型工程化
 
 | 工作包 | 前置 | 要做什么 | 可交付出口 |

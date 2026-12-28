@@ -24,6 +24,7 @@ import oros.net.{NetworkErrorCode, NetworkIOException, NetworkPhase, SocketEndpo
 import std.net.{IPAddress, IPSocketAddress, IPv4Address, IPv6Address}
 
 foreign {
+    func ol_stream_request_overhead(): Int64
     func ol_net_new(requestCapacity: Int64, payloadCapacity: Int64, error: CPointer<Int32>): CPointer<Unit>
     func ol_net_take_wake_fd(engine: CPointer<Unit>): Int32
     func ol_net_listener_result_v2(engine: CPointer<Unit>, octets: CPointer<UInt8>, address: CPointer<Int32>,

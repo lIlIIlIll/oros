@@ -4,6 +4,7 @@
   description = "Qualify joined TCP race ownership on independent loopback sockets"
   version = "1.0.0"
   output-type = "executable"
+  compile-option = "-O2"
   link-option = "-lpthread"
 
 [dependencies]

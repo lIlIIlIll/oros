@@ -511,3 +511,18 @@ Linux TCP 监听只在原生接口确认 `bind` 本身失败时发布 `NetworkIO
   - 独立测试与验证工程统一归入 `tests/`：`tests/consumer/`、`tests/interop/`、`tests/trial/`、`tests/supplemental/`；包内单元测试继续随生产源码放置。
   - 文档按职责分层：设计、API 与专项规范保留在 `docs/oros/` 与 `docs/oros-io/`；`PROGRESS.md`、`IMPLEMENTATION_PLAN.md` 迁至 `docs/engineering/`，`TRACEABILITY.md`、`ACCEPTANCE.md` 迁至 `docs/acceptance/`；新增根目录 `README.md` 作为统一入口，`DECISIONS.md`、`SUPPORT.md`、`ROADMAP.md`、`AGENTS.md`、`LICENSE`、`THIRD_PARTY_NOTICES.md` 留在根目录。
 - **历史证据边界**：`evidence/**` 下的全部历史快照、校验和清单及 `docs/oros/{wirestack-*,yjson-*}.tsv` 保持只读不改写。迁移前的 `selected.sha256`、`sources.sha256` 与 `daily-sources.sha256` 按对应迁移前提交复核；`scripts/verify_wirestack_intake.py` 与 `scripts/verify_yjson_intake.py` 在校验历史收据原路径的同时，通过旧→新路径映射核对当前工作树文件，不降低校验强度。新布局通过全量 Daily、打包及发布自检独立验证。
+
+## D-066：网络第一阶段优化与原生复制
+
+维护者批准 `P3-01 / DR-04` 在不重构 I/O 的前提下优化发布链、流复制及计时。发布生产模块
+全链路采用 `-O2`，保留原有真实 OOM、清理和制品门槛；不通过即阻断，不借用其他配置的结果。
+
+`ByteView.copyToNative` 为显式 `unsafe` 互操作入口，仅接收调用方的可写目标和容量，不导出
+托管地址。通过系统 C `memmove` 同步复制视图，不依赖 Oros 平台后端。调用者必须保证目标范围、
+生命周期与写权限，不得借此修改字符串。读方向仅复制已验证的完成前缀，提交和等待期间均不固定数组。
+
+`LinuxNetworkEngine` 的两个构造入口新增命名参数 `tcpMaxPayloadBytes`，旧调用可重编，制品须同版。
+缺省使用 8192 字节方向预留扣除实际请求头后的空间。显式上限为 1–65536 字节，方向预留取
+8192 与请求头加上限的较大者。只影响自动接管的 Internet TCP，实际单次载荷按调用范围裁剪。
+保留 [固定额度及退役协议](docs/oros/provider.md)，不自动放大引擎总预算；不足仍为 `Busy(0)`。
+不改变 Unix 流、手动接管、UDP、停止仲裁或 `authorityRetired`。第二阶段快速路径另行评审。

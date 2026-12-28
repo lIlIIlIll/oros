@@ -14,8 +14,8 @@
  * evidence. It establishes no comparison against stdx or Wirestack memory
  * transports, no allocation or copy cost, and no performance claim.
  *
- * Staging: copy this file to `core/src/http/streaming_h1_test.cj` and
- * `memory_duplex.cj` to `core/src/http/memory_duplex_test.cj` in a frozen build
+ * Staging: copy this file to `src/core/src/http/streaming_h1_test.cj` and
+ * `memory_duplex.cj` to `src/core/src/http/memory_duplex_test.cj` in a frozen build
  * copy. Being staged is the gate: the file is not part of the ordinary Daily
  * test inputs and nothing here runs unless those inputs are compiled.
  */

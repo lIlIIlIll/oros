@@ -4,6 +4,7 @@
   description = "Independent h2c consumer of the optional gzip adapter over the selected Linux provider"
   version = "1.0.0"
   output-type = "executable"
+  compile-option = "-O2"
   link-option = "-lpthread"
 
 [dependencies]

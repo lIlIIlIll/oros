@@ -40,7 +40,7 @@ oros/
 
 ## 本地验证
 
-加载目标 Cangjie Daily SDK 环境后，可在仓库根目录使用仓外临时目录运行验证门禁（需要 Bash、C17 编译器、`ar`、GNU binutils、GNU `timeout` 与 Python 3）：
+加载目标 Cangjie Daily SDK 环境后，可在仓库根目录使用仓外临时目录运行验证门禁（需要 Bash、C17 编译器、`ar`、GNU binutils、GNU `timeout` 与 Python 3.11+）：
 
 ```bash
 mkdir -p -m 700 "$HOME/.cache/agent-tmp"

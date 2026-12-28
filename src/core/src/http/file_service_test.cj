@@ -339,9 +339,11 @@ class HttpFileHandlerTest {
         let file = HttpFileBody(root, "body", maximumBytes: 13)
         @Expect(root.readers[0].isClosed())
         @Expect(root.readers[0].bytesRead, 0)
-        let first = file.open()
+        // In split -O2 tests alpha.15 devirtualizes these reads to MemoryFileStream,
+        // bypassing the private bounded stream returned by the production package.
+        let first = blackBox(file.open())
         try {
-            let second = file.open()
+            let second = blackBox(file.open())
             try {
                 let prefix = Array<Byte>(3, repeat: 0)
                 @Expect(first.read(prefix, options: IOOptions()), 3)

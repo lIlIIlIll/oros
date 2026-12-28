@@ -37,8 +37,10 @@ def check_archive(path):
         assert required <= set(names), required - set(names)
         assert not {'combined/oros/oros.testing.cjo', 'core/src/not_publish_test.cj', 'unexpected.log'} & set(names)
         assert not any(name.startswith(('consumer/', 'source/', 'qualification/')) for name in names)
-        assert b'path-option = ["../oros"]' in archive.extractfile('combined/bytes/cjpm.toml').read()
-        assert b'--trimpath=' not in archive.extractfile('combined/bytes/cjpm.toml').read()
+        combined_manifest = archive.extractfile('combined/bytes/cjpm.toml').read()
+        assert b'path-option = ["../oros"]' in combined_manifest
+        assert b'compile-option = "-O2"' in combined_manifest
+        assert b'--trimpath=' not in combined_manifest
         checksums = {}
         for line in archive.extractfile('SHA256SUMS').read().decode().splitlines():
             digest, name = line.split('  ', 1)

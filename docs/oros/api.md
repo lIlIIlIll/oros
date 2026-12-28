@@ -1,5 +1,26 @@
 # Oros API 入口与迁移
 
+## 原生目标复制与 TCP 分块（D-066）
+
+`ByteView` 的 `public unsafe func copyToNative(destination: CPointer<Byte>, capacity: Int64): Unit`
+同步复制整个视图，容量以字节计。容量小于视图长度（含负值）或非空视图传入空指针时，在写入前抛
+`IllegalArgumentException`。空视图可传空指针和零容量。重叠按 `memmove` 处理，目标后缀不变。
+调用方必须保证目标可写、容量真实，托管目标全程固定，不得写入字符串存储。视图不是快照，
+复制期间不得通过别名并发修改源或访问正在写入的目标。当前验证范围是 `size_t` 为 64 位的 Linux x86_64。
+不返回源地址，不接管目标，时间 O(n)，额外空间 O(1)。见[字节示例](../../examples/bytes/src/main.cj)。
+
+`LinuxNetworkEngine` 的 `streams:` 和 `combined:` 构造方式都接受 `tcpMaxPayloadBytes!: ?Int64 = None`。
+`Some(n)` 必须满足 `1 <= n <= 65536`，否则构造时抛 `IllegalArgumentException`。只作用于该引擎
+连接或接受的 Internet TCP，不改变 UDP、Unix 流及手动接管。每次非空读写最多传输请求长度和上限
+二者的较小值，允许短传输。旧调用仍可编译，依赖方须与库同版重编，不应依赖原有 4096 字节分块。
+
+缺省每方向仍预留 8192 字节，载荷上限为该预留扣除原生请求头后的空间。显式设置时每方向预留
+`max(8192, n + 请求头字节数)`，即使只读写一字节也要占用整个方向预留。例：
+`LinuxNetworkEngine(streams: streams, tcpMaxPayloadBytes: Some(65536))` 需同步为 `streams`
+规划足够的 `EngineLimits.ordinaryNativeBytes`；默认 65536 字节连一个这样的方向也容纳不下。
+每个同时工作的方向各占一个普通完成额度，组合宿主还需为文件预留空间。超额仍立即 `Busy(0)`，
+不会自动扩容或缩小已配置的预留。需要精确控制小额并发时使用缺省配置。
+
 ## HTTP/2 请求与连接收尾
 
 按 [RFC 9113 §8.3.1](https://www.rfc-editor.org/rfc/rfc9113#section-8.3.1)，`Http2RequestHead.authority` 保留 `:authority` 原值；存在时不能用 Host 覆盖，规范化后冲突的请求会被拒绝。只发 `:authority` 时，`fields.first("host")` 为 `None`。普通请求若只发 Host，`authority` 为空串，Host 仍在原字段中。中间人若需生成 Host 且未改目标，须使用收到的 `:authority` 值。

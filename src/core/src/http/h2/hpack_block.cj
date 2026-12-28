@@ -35,7 +35,11 @@ public class HpackDecoder {
     public func updateAllowedTableCapacity(value: UInt64): Unit { table.updateAllowedCapacity(value) }
 
     public func decode(block: Array<Byte>): Array<HpackHeaderField> {
-        decodeMessage(block).getOrThrow({ => HpackException("HPACK header count exceeds the configured limit") })
+        // Explicit match avoids cjc 1.3.0-alpha.15 -O2 cross-package Option.getOrThrow throwing base Exception.
+        match (decodeMessage(block)) {
+            case Some(fields) => fields
+            case None => throw HpackException("HPACK header count exceeds the configured limit")
+        }
     }
 
     /** None denotes a syntactically complete block exceeding the field count.

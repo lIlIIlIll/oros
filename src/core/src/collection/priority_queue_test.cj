@@ -2,7 +2,6 @@ package oros.collection
 
 import std.collection.{ArrayList, ConcurrentModificationException}
 import std.ref.{CleanupPolicy, WeakRef}
-import std.runtime.gc
 import std.unittest.*
 import std.unittest.testmacro.*
 
@@ -12,33 +11,6 @@ private func pqXorShift(state: UInt64): UInt64 {
     x ^= (x >> 7)
     x ^= (x << 17)
     x
-}
-
-private func pqScrubStack(depth: Int64): Int64 {
-    let a = depth * 3 + 1
-    let b = depth * 5 + 2
-    let c = depth * 7 + 3
-    if (depth <= 0) { return a + b + c }
-    pqScrubStack(depth - 1) ^ a ^ b ^ c
-}
-
-private func pqAllocNoise(): Int64 {
-    var acc: Int64 = 0
-    for (i in 0..512) {
-        let arr = Array<Byte>(4096, repeat: UInt8(i & 0x7f))
-        acc += Int64(arr[0])
-    }
-    acc
-}
-
-private func pqForceGc(): Unit {
-    for (_ in 0..3) {
-        let _ = pqScrubStack(64)
-        gc(heavy: true)
-        let _ = blackBox(pqAllocNoise())
-    }
-    let _ = pqScrubStack(64)
-    gc(heavy: true)
 }
 
 private class PqObj {
@@ -262,30 +234,30 @@ func priorityQueueWeakRefReleases(): Unit {
     let r2 = pqPushTracked(pq, 5)
     let r3 = pqPushTracked(pq, 3)
     let _ = pq.pop()
-    pqForceGc()
+    forceCollectionGc(pq)
     @Expect(r1.value.isNone())
     @Expect(r2.value.isSome())
     @Expect(r3.value.isSome())
     @Expect(pq.size, 2)
 
     let (clearPq, rc1, rc2) = pqClearDropped()
-    pqForceGc()
+    forceCollectionGc(clearPq)
     @Expect(rc1.value.isNone())
     @Expect(rc2.value.isNone())
     @Expect(clearPq.isEmpty)
 
     let (grownPq, rDrop) = pqGrowthAfterPop()
-    pqForceGc()
+    forceCollectionGc(grownPq)
     @Expect(rDrop.value.isNone())
     @Expect(grownPq.heapCapacityForTest > 4)
 
     let (doneIt, doneRef) = pqExhaustedIter()
-    pqForceGc()
+    forceCollectionGc(doneIt)
     @Expect(doneRef.value.isNone())
     @Expect(doneIt.next().isNone())
 
     let (staleIt, abRef) = pqAbandoned()
-    pqForceGc()
+    forceCollectionGc(staleIt)
     @Expect(abRef.value.isNone())
     pqExpectCme({ => let _ = staleIt.next() })
 }

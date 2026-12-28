@@ -4,7 +4,7 @@
   version = "1.0.0"
   description = "Independent HTTP/1.1 framing consumer without a network or TLS provider"
   output-type = "executable"
-  compile-option = ""
+  compile-option = "-O2"
 
 [dependencies]
   oros = { path = "../../src/core" }

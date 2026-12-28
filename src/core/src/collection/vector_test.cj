@@ -2,7 +2,6 @@ package oros.collection
 
 import std.collection.{ArrayList, ConcurrentModificationException}
 import std.ref.{CleanupPolicy, WeakRef}
-import std.runtime.gc
 import std.unittest.*
 import std.unittest.testmacro.*
 
@@ -12,33 +11,6 @@ private func vecXorShift(state: UInt64): UInt64 {
     x ^= (x >> 7)
     x ^= (x << 17)
     x
-}
-
-private func vecScrubStack(depth: Int64): Int64 {
-    let a = depth * 3 + 1
-    let b = depth * 5 + 2
-    let c = depth * 7 + 3
-    if (depth <= 0) { return a + b + c }
-    vecScrubStack(depth - 1) ^ a ^ b ^ c
-}
-
-private func vecAllocNoise(): Int64 {
-    var acc: Int64 = 0
-    for (i in 0..512) {
-        let arr = Array<Byte>(4096, repeat: UInt8(i & 0x7f))
-        acc += Int64(arr[0])
-    }
-    acc
-}
-
-private func vecForceGc(): Unit {
-    for (_ in 0..3) {
-        let _ = vecScrubStack(64)
-        gc(heavy: true)
-        let _ = blackBox(vecAllocNoise())
-    }
-    let _ = vecScrubStack(64)
-    gc(heavy: true)
 }
 
 private class VecObj {
@@ -404,7 +376,7 @@ func vectorWeakRefReleases(): Unit {
     let _ = v.remove(0)
     let r1New = vecReplaceTracked(v, 0, 10)
     let _ = v.removeIf({ o => o.id == 2 })
-    vecForceGc()
+    forceCollectionGc(v)
     @Expect(r0.value.isNone())
     @Expect(r1.value.isNone())
     @Expect(r2.value.isNone())
@@ -414,28 +386,28 @@ func vectorWeakRefReleases(): Unit {
     @Expect(v.size, 2)
 
     let (clearVec, rc1, rc2) = vecClearDropped()
-    vecForceGc()
+    forceCollectionGc(clearVec)
     @Expect(rc1.value.isNone())
     @Expect(rc2.value.isNone())
     @Expect(clearVec.isEmpty)
 
     let (tailVec, rTail) = vecTailRemoved()
-    vecForceGc()
+    forceCollectionGc(tailVec)
     @Expect(rTail.value.isNone())
     @Expect(tailVec.size, 1)
 
     let (grownVec, rDrop) = vecGrowthAfterRemove()
-    vecForceGc()
+    forceCollectionGc(grownVec)
     @Expect(rDrop.value.isNone())
     @Expect(grownVec.capacity > 4)
 
     let (doneIt, doneRef) = vecExhaustedIter()
-    vecForceGc()
+    forceCollectionGc(doneIt)
     @Expect(doneRef.value.isNone())
     @Expect(doneIt.next().isNone())
 
     let (staleIt, abRef) = vecAbandoned()
-    vecForceGc()
+    forceCollectionGc(staleIt)
     @Expect(abRef.value.isNone())
     vecExpectCme({ => let _ = staleIt.next() })
 }

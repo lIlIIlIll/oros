@@ -1037,7 +1037,7 @@ private class AdoptTestWire <: HttpConnectionAssembly {
 @When[test]
 private func cleanupPanic(): OutOfMemoryError {
     try {
-        let impossible = Array<Byte>(Int64.Max, repeat: 0).size
+        let impossible = blackBox(Array<Byte>(Int64.Max, repeat: 0)).size
         throw IllegalStateException("expected an allocation Error, allocated ${impossible} bytes")
     } catch (error: OutOfMemoryError) { error }
 }

@@ -39,9 +39,11 @@ import csv
 import hashlib
 import os
 import re
+import shlex
 import sys
-import tempfile
 import tarfile
+import tempfile
+import tomllib
 from pathlib import Path
 
 SOURCE_SUFFIXES = ('.cj', '.c', '.h')
@@ -60,13 +62,20 @@ JSON_MODULES = ('src/json/json_macros', 'src/json/json_algorithms', 'src/json/js
 JSON_LICENSES = ('third_party/yjson/LICENSE', 'third_party/yjson/THIRD_PARTY_NOTICES.md',
                  'third_party/yjson_macros/LICENSE', 'third_party/yyjson/LICENSE')
 JSON_PACKAGE_ROOTS = (*JSON_MODULES, 'src/json/json_qualification', 'third_party/yyjson')
+EMPTY_COMPILE_OPTION = re.compile(r'^(\s*compile-option\s*=\s*)""(\s*)$', re.M)
+COMPILE_OPTION = re.compile(r'^(\s*compile-option\s*=\s*"[^"\n]+)(")', re.M)
+
 JSON_GATE = 'src/json/json_qualification/verify_packages.sh'
 JSON_HEADERS = ('src/json/json_native_primitives/native/ol_json_compact.h',
                 'src/json/json_native_primitives/native/ol_json_scanner.h',
                 'src/json/json_yyjson/native/ol_json_yyjson.h',
                 'src/json/json_schema_formats/native/ol_schema_formats.h')
 JSON_STANDALONE = ('algorithms', 'yyjson', 'custom', 'accel', 'formats')
-JSON_CONSUMERS = ('smoke', 'macro', 'deriving')
+JSON_CONSUMERS = {
+    'smoke': 'oros_json_installed_native',
+    'macro': 'oros_json_codec_consumer',
+    'deriving': 'oros_value_deriving_consumer',
+}
 JSON_REJECTIONS = ('json_ctor_mismatch', 'json_double_using', 'json_duplicate_alias', 'json_duplicate_name',
                    'json_enum_duplicate_name', 'json_enum_multiple_name', 'json_field_missing_type',
                    'json_immutable_no_ctor', 'json_polymorphic_discriminator_conflict',
@@ -80,6 +89,7 @@ EXAMPLES = ('bytes', 'time', 'path', 'concurrent', 'text', 'sync', 'testing',
             'pure_io', 'pipe', 'tools', 'fs', 'url', 'process_policy', 'http_core',
             'encoding_stream', 'json_stream', 'collection')
 COMBINED_EXAMPLES = ('bytes', 'pure_io', 'url', 'http_core', 'collection', 'json_stream')
+STATIC_EXAMPLES = (*EXAMPLES, 'linux_file', 'process', 'process_tool', 'http_loopback', 'config_http', 'resolver')
 
 PROPOSALS = ('design', 'packages', 'platform', 'foundations', 'native-io', 'provider')
 COMPANIONS = ('fs', 'process', 'provider-resource-kinds', 'wirestack-migration',
@@ -300,17 +310,21 @@ def require_equal(first, second, label):
 def trimpath_rewrite(text, option, *, combine=False):
     """Return the manifest bytes after the one allowed trimpath rewrite.
 
-    Mirrors validate_packaging.sh: an empty `compile-option` is filled, else the
-    key is inserted under `[package]`.  Any other difference stays unchanged and
-    is therefore rejected by the caller.
+    An empty `compile-option` key is filled; if the key is absent (ignoring
+    `override-compile-option`), it is inserted under `[package]`; when
+    `-O2` is present or `combine` is true, append `option` to the existing flags.
+    Any other difference stays unchanged and is rejected by the caller.
     """
-    if 'compile-option = ""' in text:
-        return text.replace('compile-option = ""', 'compile-option = "' + option + '"', 1), True
-    if 'compile-option' not in text:
+    rewritten, count = EMPTY_COMPILE_OPTION.subn(
+        lambda m: f'{m.group(1)}"{option}"{m.group(2)}', text, count=1)
+    if count:
+        return rewritten, True
+    if not re.search(r'^\s*compile-option\s*=', text, re.M):
         return text.replace('[package]', '[package]\n  compile-option = "' + option + '"', 1), True
-    if combine:
-        return re.subn(r'(^\s*compile-option\s*=\s*"[^"\n]+)(")', r'\1 ' + option + r'\2', text,
-                       count=1, flags=re.M)
+    if combine or re.search(r'^\s*compile-option\s*=\s*"-O2"\s*$', text, re.M):
+        rewritten, count = COMPILE_OPTION.subn(
+            lambda m: f'{m.group(1)} {option}{m.group(2)}', text, count=1)
+        return rewritten, bool(count)
     return text, False
 
 
@@ -348,7 +362,7 @@ def trimpath_option(run):
     manifest = run / 'source/src/core' / CONFIG_NAME
     if manifest.is_symlink() or not manifest.is_file():
         raise ValueError('missing compiled core manifest')
-    option = re.search(r'^\s*compile-option\s*=\s*"(--trimpath=[^"\n]+)"\s*$', manifest.read_text(), re.M)
+    option = re.search(r'^\s*compile-option\s*=\s*"(?:-O2\s+)?(--trimpath=[^"\n]+)"\s*$', manifest.read_text(), re.M)
     if not option:
         raise ValueError(f'{TRIMPATH_LOG}: compiled core manifest lacks trimpath')
     value = option.group(1)
@@ -502,13 +516,14 @@ def verify_combined_build(run):
 
 
 def combined_manifest(example, option=None):
+    compile_option = f'-O2 {option}' if option is not None else '-O2'
     return (
         '[package]\n'
         f'  name = "oros_{example}_example"\n'
         '  version = "0.1.0"\n'
         '  cjc-version = "1.3.0"\n'
         '  output-type = "executable"\n'
-        + (f'  compile-option = "{option}"\n' if option is not None else '') +
+        f'  compile-option = "{compile_option}"\n'
         '\n'
         '[target.x86_64-unknown-linux-gnu.bin-dependencies]\n'
         '  path-option = ["../oros"]\n'
@@ -1049,6 +1064,55 @@ def verify_json_delivery(run, inputs):
     return len(expected)
 
 
+def release_modules():
+    return ('src/core', 'src/platforms/linux', *JSON_MODULES, *(f'examples/{name}' for name in STATIC_EXAMPLES))
+
+
+def check_release_manifests(root):
+    for module in release_modules():
+        manifest = root / module / CONFIG_NAME
+        package = tomllib.loads(manifest.read_text())['package']
+        if package.get('compile-option') != '-O2':
+            raise ValueError(f'{module}: release requires -O2')
+
+
+def check_optimized_commands(log, required=()):
+    """Require actual compiler invocations, rejecting missing and conflicting flags."""
+    compiled = set()
+    for line in log.read_text(errors='replace').splitlines():
+        if not line.startswith('Compiling package `') or ' cjc ' not in line:
+            continue
+        name = line.split('`', 2)[1]
+        args = shlex.split(line.split(' cjc ', 1)[1])
+        if [arg for arg in args if arg.startswith('-O')] != ['-O2']:
+            raise ValueError(f'{log.name}: expected only -O2 for {name}')
+        compiled.add(name)
+    missing = set(required) - compiled
+    if not compiled or missing:
+        raise ValueError(f'{log.name}: missing compiler commands {sorted(missing)}')
+
+
+def check_release_commands(run):
+    for example in STATIC_EXAMPLES:
+        label = {'linux_file': 'linux', 'process': 'linux-process'}.get(example, example.replace('_', '-'))
+        package = tomllib.loads((run / 'inputs/examples' / example / CONFIG_NAME).read_text())['package']
+        required = {'oros', package['name']}
+        if example not in EXAMPLES:
+            required.add('oros_linux')
+        check_optimized_commands(run / f'{label}-build.log', required)
+    check_optimized_commands(run / 'combined-build.log', ('oros', 'oros.bytes'))
+    for name in COMBINED_EXAMPLES:
+        check_optimized_commands(run / f'combined-{name}-build.log', (f'oros_{name}_example',))
+    check_optimized_commands(run / 'numeric-minimal-build.log', ('oros', 'oros_linux'))
+    for module in JSON_MODULES:
+        name = Path(module).name
+        check_optimized_commands(run / 'json-packaging' / f'{name}.log', (f'oros_{name}',))
+    for name, package in JSON_CONSUMERS.items():
+        check_optimized_commands(run / 'json-packaging' / f'installed-{name}-build.log', (package,))
+    for name in JSON_STANDALONE:
+        check_optimized_commands(run / 'json-packaging' / f'standalone-{name}-build.log', (f'oros_installed_{name}',))
+
+
 def verify_production(run, extra_logs=(), require_log_manifest=False,
                       log_manifest=None):
     """Verify one packaging run's retained inputs, generated trees and logs."""
@@ -1066,6 +1130,8 @@ def verify_production(run, extra_logs=(), require_log_manifest=False,
     json_delivery = verify_json_delivery(run, inputs) if JSON_GATE in inputs else 0
     manifest = _log_manifest_path(run, log_manifest, require_log_manifest)
     logs = verify_logs(run, required_logs('production', run, extra=extra_logs), manifest)
+    check_release_manifests(run / 'inputs')
+    check_release_commands(run)
     return {'inputs': len(inputs), 'rewritten': rewritten,
             'combined': combined, 'delivery': delivery, 'json_delivery': json_delivery, 'logs': logs}
 
@@ -1201,6 +1267,7 @@ def main(argv=None):
                 print(f'{source}:{target}')
             return 0
         if args.command == 'trimpath':
+            check_release_manifests(args.root)
             apply_trimpath(args.root)
             return 0
         if args.command == 'logs':

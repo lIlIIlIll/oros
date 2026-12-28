@@ -2,7 +2,6 @@ package oros.collection
 
 import std.collection.{ArrayList, ConcurrentModificationException}
 import std.ref.{CleanupPolicy, WeakRef}
-import std.runtime.gc
 import std.unittest.*
 import std.unittest.testmacro.*
 
@@ -12,33 +11,6 @@ private func dqXorShift(state: UInt64): UInt64 {
     x ^= (x >> 7)
     x ^= (x << 17)
     x
-}
-
-private func dqScrubStack(depth: Int64): Int64 {
-    let a = depth * 3 + 1
-    let b = depth * 5 + 2
-    let c = depth * 7 + 3
-    if (depth <= 0) { return a + b + c }
-    dqScrubStack(depth - 1) ^ a ^ b ^ c
-}
-
-private func dqAllocNoise(): Int64 {
-    var acc: Int64 = 0
-    for (i in 0..512) {
-        let arr = Array<Byte>(4096, repeat: UInt8(i & 0x7f))
-        acc += Int64(arr[0])
-    }
-    acc
-}
-
-private func dqForceGc(): Unit {
-    for (_ in 0..3) {
-        let _ = dqScrubStack(64)
-        gc(heavy: true)
-        let _ = blackBox(dqAllocNoise())
-    }
-    let _ = dqScrubStack(64)
-    gc(heavy: true)
 }
 
 private class DqObj {
@@ -200,29 +172,29 @@ func boundedDequeWeakRefReleases(): Unit {
     let r3 = dqPushTracked(dq, 3, true)
     let _ = dq.popFront()
     let _ = dq.popBack()
-    dqForceGc()
+    forceCollectionGc(dq)
     @Expect(r3.value.isNone())
     @Expect(r2.value.isNone())
     @Expect(r1.value.isSome())
     @Expect(dq.size, 1)
 
     let (clearDq, rc1) = dqClearDropped()
-    dqForceGc()
+    forceCollectionGc(clearDq)
     @Expect(rc1.value.isNone())
     @Expect(clearDq.isEmpty)
 
     let (grownDq, rDrop) = dqGrowthAfterPop()
-    dqForceGc()
+    forceCollectionGc(grownDq)
     @Expect(rDrop.value.isNone())
     @Expect(grownDq.capacity > 4)
 
     let (doneIt, doneRef) = dqExhaustedIter()
-    dqForceGc()
+    forceCollectionGc(doneIt)
     @Expect(doneRef.value.isNone())
     @Expect(doneIt.next().isNone())
 
     let (staleIt, abRef) = dqAbandoned()
-    dqForceGc()
+    forceCollectionGc(staleIt)
     @Expect(abRef.value.isNone())
     dqExpectCme({ => let _ = staleIt.next() })
 }

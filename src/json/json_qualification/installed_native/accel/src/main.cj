@@ -2,6 +2,7 @@ package oros_installed_accel
 
 import oros.json.*
 import oros_json_native_accel.JsonNativeAccel
+import std.runtime.blackBox
 
 private class FailingPrimitivesProvider <: JsonNativePrimitivesProviderV1 {
     FailingPrimitivesProvider(private let failure: OutOfMemoryError) {}
@@ -15,9 +16,9 @@ private class FailingPrimitivesProvider <: JsonNativePrimitivesProviderV1 {
 }
 
 main(): Unit {
-    // This size is rejected by the runtime before any allocation.
+    // Keep the allocation observable: -O2 can fold a size-only read to Int64.Max.
     let failure = try {
-        let size = Array<Byte>(Int64.Max, repeat: 0).size
+        let size = blackBox(Array<Byte>(Int64.Max, repeat: 0)).size
         throw IllegalStateException("expected an allocation Error, got ${size} bytes")
     } catch (error: OutOfMemoryError) { error }
     var sawFailure = false

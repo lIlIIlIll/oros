@@ -1,0 +1,7 @@
+step	heap	exit	observed	log_sha256
+order	128MB	0	PASS collection-oom-control-order	32c42d0f33bb7a6f213266d63204689b2ea5086a7d55371a5a93e71608efcb28
+order	8MB	1	Out of memory	a926e68aa607b3e999d0e8f2c97df9e108d04bf8fdfef2e9b15a9ca196f0b59d
+index	128MB	0	PASS collection-oom-control-index	19fb4d4461cc38a8fcf600f19f16c23ab792fcb6632fd1356847693fa16ff8b2
+index	8MB	1	Out of memory	b59a956ed48103b48c0b79f045f5931560db3086b7ad1f985e6bfa88690c8a80
+clear	128MB	0	PASS collection-oom-control-clear	c3998a479ca750f186c02dc5b9988305be9a09b47532ad3f54721366d9c3aeb6
+clear	8MB	1	Out of memory	483ca71cd171a177b0a012d3f46500051d2191cbda2f959d11d38a1858965f55

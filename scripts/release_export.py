@@ -15,7 +15,7 @@ from pathlib import Path
 import release_inputs as inputs
 import verify_delivery
 
-STATIC_EXAMPLES = (*inputs.EXAMPLES, 'linux_file', 'process', 'process_tool', 'http_loopback', 'config_http', 'resolver')
+STATIC_EXAMPLES = inputs.STATIC_EXAMPLES
 FIXED_SOURCES = {*inputs.SPECIFICATION_MEMBERS,
                  *inputs.PSL_INPUTS,
                  'docs/oros/api.md', 'docs/oros/encoding-streams.md',

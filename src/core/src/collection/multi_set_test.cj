@@ -2,7 +2,6 @@ package oros.collection
 
 import std.collection.{ConcurrentModificationException, HashMap}
 import std.ref.{CleanupPolicy, WeakRef}
-import std.runtime.gc
 import std.unittest.*
 import std.unittest.testmacro.*
 
@@ -12,33 +11,6 @@ private func msXorShift(state: UInt64): UInt64 {
     x ^= (x >> 7)
     x ^= (x << 17)
     x
-}
-
-private func msScrubStack(depth: Int64): Int64 {
-    let a = depth * 3 + 1
-    let b = depth * 5 + 2
-    let c = depth * 7 + 3
-    if (depth <= 0) { return a + b + c }
-    msScrubStack(depth - 1) ^ a ^ b ^ c
-}
-
-private func msAllocNoise(): Int64 {
-    var acc: Int64 = 0
-    for (i in 0..512) {
-        let arr = Array<Byte>(4096, repeat: UInt8(i & 0x7f))
-        acc += Int64(arr[0])
-    }
-    acc
-}
-
-private func msForceGc(): Unit {
-    for (_ in 0..3) {
-        let _ = msScrubStack(64)
-        gc(heavy: true)
-        let _ = blackBox(msAllocNoise())
-    }
-    let _ = msScrubStack(64)
-    gc(heavy: true)
 }
 
 private class MsObj <: Hashable & Equatable<MsObj> {
@@ -213,22 +185,22 @@ func multiSetReentryAndWeakRefRelease(): Unit {
     @Expect(ms.accessStateForTest, 0)
 
     let (prunedMs, prRef) = msPrunedByRemove()
-    msForceGc()
+    forceCollectionGc(prunedMs)
     @Expect(prRef.value.isNone())
     @Expect(prunedMs.isEmpty)
 
     let (raMs, raRef) = msRemovedAll()
-    msForceGc()
+    forceCollectionGc(raMs)
     @Expect(raRef.value.isNone())
     @Expect(raMs.isEmpty)
 
     let (clearMs, clrRef) = msCleared()
-    msForceGc()
+    forceCollectionGc(clearMs)
     @Expect(clrRef.value.isNone())
     @Expect(clearMs.isEmpty)
 
     let (doneIt, doneRef) = msExhaustedIter()
-    msForceGc()
+    forceCollectionGc(doneIt)
     @Expect(doneRef.value.isNone())
     @Expect(doneIt.next().isNone())
 
@@ -236,7 +208,7 @@ func multiSetReentryAndWeakRefRelease(): Unit {
     let (staleIt, abRef) = msAbandoned()
     msExpectCme({ => let _ = staleIt.next() })
     msExpectCme({ => let _ = staleIt.next() })
-    msForceGc()
+    forceCollectionGc(staleIt)
     @Expect(abRef.value.isNone())
 }
 

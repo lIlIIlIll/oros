@@ -2,7 +2,6 @@ package oros.collection
 
 import std.collection.{ArrayList, ConcurrentModificationException}
 import std.ref.{CleanupPolicy, WeakRef}
-import std.runtime.gc
 import std.unittest.*
 import std.unittest.testmacro.*
 
@@ -12,33 +11,6 @@ private func lhsXorShift(state: UInt64): UInt64 {
     x ^= (x >> 7)
     x ^= (x << 17)
     x
-}
-
-private func lhsScrubStack(depth: Int64): Int64 {
-    let a = depth * 3 + 1
-    let b = depth * 5 + 2
-    let c = depth * 7 + 3
-    if (depth <= 0) { return a + b + c }
-    lhsScrubStack(depth - 1) ^ a ^ b ^ c
-}
-
-private func lhsAllocNoise(): Int64 {
-    var acc: Int64 = 0
-    for (i in 0..512) {
-        let arr = Array<Byte>(4096, repeat: UInt8(i & 0x7f))
-        acc += Int64(arr[0])
-    }
-    acc
-}
-
-private func lhsForceGc(): Unit {
-    for (_ in 0..3) {
-        let _ = lhsScrubStack(64)
-        gc(heavy: true)
-        let _ = blackBox(lhsAllocNoise())
-    }
-    let _ = lhsScrubStack(64)
-    gc(heavy: true)
 }
 
 private class SetKey <: Hashable & Equatable<SetKey> {
@@ -302,25 +274,25 @@ func linkedHashSetWeakRefReleases(): Unit {
     for (i in 3..8) {
         let _ = lhsAddTracked(set, i, "g")
     }
-    lhsForceGc()
+    forceCollectionGc(set)
     @Expect(r1.value.isSome())
     @Expect(rDup.value.isNone())
     @Expect(r2.value.isNone())
     @Expect(set.size, 6)
 
     let (clearSet, rc1, rc2) = lhsClearDropped()
-    lhsForceGc()
+    forceCollectionGc(clearSet)
     @Expect(rc1.value.isNone())
     @Expect(rc2.value.isNone())
     @Expect(clearSet.isEmpty)
 
     let (doneIt, doneRef) = lhsExhaustedIter()
-    lhsForceGc()
+    forceCollectionGc(doneIt)
     @Expect(doneRef.value.isNone())
     @Expect(doneIt.next().isNone())
 
     let (staleIt, abRef) = lhsAbandoned()
-    lhsForceGc()
+    forceCollectionGc(staleIt)
     @Expect(abRef.value.isNone())
     lhsExpectCme({ => let _ = staleIt.next() })
 }

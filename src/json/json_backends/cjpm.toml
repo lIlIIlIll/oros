@@ -3,6 +3,7 @@
   name = "oros_json_backends"
   version = "0.1.0"
   output-type = "static"
+  compile-option = "-O2"
 
 [dependencies]
   oros = { path = "../../core" }

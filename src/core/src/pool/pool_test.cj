@@ -193,7 +193,7 @@ func failedIdleReplacementReleasesCapacityAndPreservesTheCause(): Unit {
 @Test
 func destructionErrorTakesPriorityWithoutSkippingLaterItems(): Unit {
     let fatal = try {
-        let _ = Array<Byte>(Int64.Max, repeat: 0)
+        let _ = blackBox(Array<Byte>(Int64.Max, repeat: 0))
         throw IllegalStateException("Expected allocation refusal")
     } catch (failure: OutOfMemoryError) { failure }
     let calls = AtomicInt64(0)

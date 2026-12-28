@@ -1,0 +1,6 @@
+policy: bind
+preferred node: 0
+physcpubind: 12 13 14 15
+cpubind: 0
+nodebind: 0
+membind: 0

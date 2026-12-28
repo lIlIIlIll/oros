@@ -5,16 +5,17 @@ package oros_consumer
 
 import oros.bytes.ByteView
 import oros.concurrent.{CancellationSource, spawnScoped}
-import oros.io.{IOErrorKind, IOException, IOOptions, readExactDirect, writeAllDirect}
+import oros.io.{EngineLimits, IOErrorKind, IOException, IOOptions, readExactDirect, writeAllDirect}
 import oros.net.{NetworkEventBuffer, NetworkEventKind, NetworkEventOutcome, NetworkObserver, NetworkTraceContext,
     Resolver, TcpConnection, TcpConnector, TcpListenOptions, TcpListener, TcpListenerOptionName, TcpRacePolicy}
 import oros.time.Clock
-import oros_linux.LinuxStreamEngine
+import oros_linux.{LinuxCombined, LinuxProbe, LinuxStreamEngine, linuxCombinedWithProbe}
 import oros_linux.net.{LinuxNetworkEngine, armSubmittedReturnParkForQualification,
     awaitSubmittedReturnParkForQualification, releaseSubmittedReturnParkForQualification}
 import std.net.IPSocketAddress
 
 func linuxStreamParity(): Unit {
+    spawnScoped { verifyTcpChunks() }.await()
     let manual = ManualClock()
     let streams = LinuxStreamEngine(clock: manual)
     try {
@@ -40,6 +41,75 @@ func linuxStreamParity(): Unit {
             }.await()
         } finally { net.shutdown() }
     } finally { streams.shutdown() }
+}
+
+private func verifyTcpChunks(): Unit {
+    // Enough for one 64 KiB payload plus its request, but not two request headers.
+    let streams = LinuxStreamEngine(limits: EngineLimits(131072, 4, 2))
+    try {
+        for (bad in [Int64.Min, 0i64, 65537i64, Int64.Max]) {
+            try {
+                LinuxNetworkEngine(streams: streams, tcpMaxPayloadBytes: Some(bad)).shutdown()
+                throw IllegalStateException("Invalid TCP payload size accepted")
+            } catch (_: IllegalArgumentException) { () }
+        }
+        checkChunkPair(LinuxNetworkEngine(streams: streams, tcpMaxPayloadBytes: Some(1)), checkTinyChunk)
+    } finally { streams.shutdown() }
+    let probe = LinuxProbe()
+    let combined = linuxCombinedWithProbe(EngineLimits(131072, 4, 2), 2048, 8192, probe: Some(probe))
+    try {
+        let net = LinuxNetworkEngine(combined: combined, tcpMaxPayloadBytes: Some(65536))
+        checkChunkPair(net, { client, server => checkLargeChunk(client, server, probe) })
+    } finally { combined.shutdown() }
+    println("[parity] tcp-chunk=1,65536 invalid=4 duplex=ok quota=Busy(0) recovered=exact")
+}
+
+private func checkChunkPair(net: LinuxNetworkEngine, run: (TcpConnection, TcpConnection) -> Unit): Unit {
+    try {
+        let listener = net.listen(IPSocketAddress("127.0.0.1", 0))
+        try { withTcpPair(net, listener, run) } finally { listener.close() }
+    } finally { net.shutdown() }
+}
+
+private func checkLargeChunk(client: TcpConnection, server: TcpConnection, probe: LinuxProbe): Unit {
+    let tx = client.views.direct.writer.getOrThrow()
+    let dst = Array<Byte>(65537, repeat: 99)
+    let pending = client.views.async.reader.getOrThrow().read(dst, options: IOOptions())
+    try {
+        require(probe.submittedStreamBytes == 65536, "wrong TCP read submission size")
+        expectIO(IOErrorKind.Busy, 0, { => tx.write(ByteView("x"), options: IOOptions()); () })
+    } finally { pending.requestCancel() }
+    expectIO(IOErrorKind.Cancelled, 0, { => pending.await(); () })
+    require(dst[0] == 99, "cancelled read overwrote its destination")
+    let source = Array<Byte>(65537, { i => UInt8(i % 251) })
+    let sent = tx.write(ByteView(source), options: IOOptions())
+    require(probe.submittedStreamBytes == 65536, "wrong TCP write submission size")
+    require(sent > 0 && sent <= 65536, "write crossed the configured TCP limit")
+    let target = Array<Byte>(sent + 2, repeat: 0xff)
+    readExactDirect(server.views.direct.reader.getOrThrow(), target.slice(1, sent))
+    require(target[0] == 255 && target[sent + 1] == 255 && target.slice(1, sent) == source.slice(0, sent),
+        "large TCP prefix lost data or changed a guard")
+}
+
+private func checkTinyChunk(client: TcpConnection, server: TcpConnection): Unit {
+    let dst = [0u8, 99u8]
+    let read = client.views.async.reader.getOrThrow().read(dst, options: IOOptions())
+    try {
+        let sent = client.views.async.writer.getOrThrow().write(ByteView("ab"), options: IOOptions())
+        require(sent.await() == 1, "async write did not respect the configured cap")
+        let byte = [0u8]
+        readExactDirect(server.views.direct.reader.getOrThrow(), byte)
+        require(byte[0] == b'a', "wrong concurrent write prefix")
+        require(server.views.direct.writer.getOrThrow().write(ByteView("xy"), options: IOOptions()) == 1,
+            "accepted socket did not respect the configured cap")
+        require(read.await() == 1 && dst == [b'x', 99u8], "reverse read lost its prefix or guard")
+        writeAllDirect(server.views.direct.writer.getOrThrow(), ByteView("bc"))
+        let input = client.views.direct.reader.getOrThrow()
+        for (expected in [b'b', b'c']) {
+            require(input.read(dst, options: IOOptions()) == 1 && dst == [expected, 99u8],
+                "read consumed the next chunk or modified the guard")
+        }
+    } finally { read.requestCancel() }
 }
 
 private func withTcpPair(net: LinuxNetworkEngine, listener: TcpListener,

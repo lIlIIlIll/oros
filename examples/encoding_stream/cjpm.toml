@@ -4,6 +4,7 @@
   description = "Independent public consumer of synchronous Oros encoding streams"
   version = "0.1.0"
   output-type = "executable"
+  compile-option = "-O2"
 
 [dependencies]
   oros = { path = "../../src/core" }

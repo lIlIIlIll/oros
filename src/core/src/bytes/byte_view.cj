@@ -1,5 +1,9 @@
 package oros.bytes
 
+foreign {
+    func memmove(destination: CPointer<Byte>, source: CPointer<Byte>, count: UIntNative): CPointer<Byte>
+}
+
 /// A read-only, zero-copy view of a byte range. Other array aliases can mutate it.
 public struct ByteView {
     private let bytes: Array<Byte>
@@ -68,6 +72,23 @@ public struct ByteView {
             throw IndexOutOfBoundsException("ByteView slice out of bounds")
         }
         ByteView(bytes, this.start + start, length)
+    }
+
+    /**
+     * Copies this entire view synchronously, including overlapping ranges. The caller must keep
+     * destination writable for capacity bytes, pin managed destinations, and exclude concurrent
+     * mutation. Never use string storage as a destination. No address is retained.
+     * Throws IllegalArgumentException for insufficient capacity or a null nonempty destination.
+     */
+    public unsafe func copyToNative(destination: CPointer<Byte>, capacity: Int64): Unit {
+        if (capacity < length || (length != 0 && destination.isNull())) {
+            throw IllegalArgumentException("Invalid native destination for byte view")
+        }
+        if (length == 0) { return }
+        // The view bounds were checked at construction. memmove only reads the pinned source.
+        let pin = acquireArrayRawData(bytes)
+        try { let _ = memmove(destination, pin.pointer + start, UIntNative(length)) }
+        finally { releaseArrayRawData(pin) }
     }
 
     public func copyTo(destination: Array<Byte>, destinationOffset!: Int64 = 0): Unit {

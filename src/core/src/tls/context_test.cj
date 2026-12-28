@@ -903,10 +903,7 @@ func handshakeFailureAbortsTheTransportExactlyOnce(): Unit {
 @When[test]
 @Test
 func providerCreationErrorConsumesBothRolesAndRethrowsTheOriginal(): Unit {
-    let fatal = try {
-        let bytes = Array<Byte>(Int64.Max, repeat: 0).size
-        throw IllegalStateException("unexpected allocation ${bytes}")
-    } catch (error: OutOfMemoryError) { error }
+    let fatal = tlsAllocationError()
     let refusing = RefusingProvider(fatal: Some(fatal))
     for (client in [true, false]) {
         let duplex = ScriptedDuplex(Array<Byte>())
@@ -1883,10 +1880,7 @@ func callbackFailureRetainsItsCauseWhenNativeRefusalAlsoFails(): Unit {
 @When[test]
 @Test
 func fatalSignerErrorKeepsItsIdentityAndRetiresThePendingOperation(): Unit {
-    let expected = try {
-        let bytes = Array<Byte>(Int64.Max, repeat: 0).size
-        throw IllegalStateException("Expected allocation refusal instead of ${bytes} bytes")
-    } catch (error: OutOfMemoryError) { error }
+    let expected = tlsAllocationError()
     let engine = DelegatingEngine([TlsHandshakeStep.NeedSignature])
     engine.onRefuse = { => throw IllegalStateException("provider refused cleanup") }
     let duplex = ScriptedDuplex([])

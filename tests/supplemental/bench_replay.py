@@ -84,7 +84,7 @@ def materialize(archive, root, candidate):
             p.write_bytes(b)
         return chosen
 
-def build_variants(repo, archive_copy, roots, harness, capture, logged):
+def build_variants(repo, archive_copy, roots, harness, capture, logged, current=False):
     inputs, artifacts, executables = {}, {}, {}
     for v,root in roots.items():
         candidate=(v=='candidate'); root.mkdir()
@@ -114,13 +114,22 @@ def build_variants(repo, archive_copy, roots, harness, capture, logged):
         static=len(static_profiles)
         expected_libs={'lib'+row['fullName']+'.a' for row in static_profiles}
         produced_libs={p.name for p in (target/'release').rglob('*.a')}
+        explicit_opts=sorted({f"{row['rootPackageName']}:{row['compile-option']}"
+                              for row in profiles if row['compile-option'] or row['native-compile-option']})
+        if current and candidate:
+            ok_opts=(all(row['native-compile-option']=='' for row in profiles) and
+                     all(row['compile-option']=='-O2' for row in static_profiles) and
+                     all(not row['compile-option'] for row in profiles if row['output-type']!='static') and
+                     explicit_opts==['oros:-O2','oros_linux:-O2'])
+        else:
+            ok_opts=all(not row['compile-option'] and not row['native-compile-option'] for row in profiles)
         require(static>0 and static+1==len(profiles) and produced_libs==expected_libs and
-                all(not row['compile-option'] and not row['native-compile-option'] for row in profiles) and
+                ok_opts and
                 not any(re.fullmatch(r'-O\S*|-g',arg) for arg in links[0]),'unexpected resolved compiler profile or produced static library set')
         artifacts[v]={'native_sha256':hashfile(archive),'executable_sha256':hashfile(exe),'defined_native_symbols':required,
                       'native_source':'supplied archive member' if candidate else 'pinned baseline production build_native.sh',
                       'dynamic_oros_libraries':[], 'release_target':True, 'cjc_static_packages':static,'cjc_executables':1,
-                      'explicit_package_compile_options':[], 'explicit_entry_cjc_optimization_and_debug_flags':[], 'native_link_flags':['-L','<variant-native-dir>','-loros_linux_native']}
+                      'explicit_package_compile_options':explicit_opts, 'explicit_entry_cjc_optimization_and_debug_flags':[], 'native_link_flags':['-L','<variant-native-dir>','-loros_linux_native']}
         executables[v]=exe
     return inputs, artifacts, executables
 
@@ -171,7 +180,7 @@ def main():
         with tarfile.open(archive_copy, 'r:') as package:
             expected = f'Oros for the pinned Linux x86_64 Cangjie Daily {version[1]}\n'
             require(package.extractfile('README.txt').readline() == expected.encode(), 'archive SDK differs from compiler')
-    inputs, artifacts, executables = build_variants(repo, archive_copy, roots, harness, capture, logged)
+    inputs, artifacts, executables = build_variants(repo, archive_copy, roots, harness, capture, logged, current=a.current)
     fixture=private/'input'; fixture.write_bytes(b'a'*4096)
     raw=['round\tvariant\tbatch\t'+HEADER.rstrip()]; per_run=['round\tvariant\toperation\tmedian_ns_op\tq1_ns_op\tq3_ns_op\tiqr_ns_op']; medians={v:{op:[] for op in OPS} for v in roots}
     for rnd,letter in enumerate('ABBABAAB',1):
@@ -193,7 +202,9 @@ def main():
     for v,inp in inputs.items(): table(v+'-inputs.sha256',[h+'  '+n for n,h in sorted(inp.items())])
     (public/'historical-baseline.tsv').write_bytes(hist)
     record={'scope':'Local replay only; no general speedup, regression, causality or qualification claim.', 'compiler':cjc.splitlines(), 'cjpm':cjpm,
-            'build':'cjpm build -V --target-dir <fresh-target>; default release; no -g, -i or added optimization flags; both dependency manifests static',
+            'build':('cjpm build -V --target-dir <fresh-target>; default release; no -g, -i or added optimization flags; HEAD unoptimized baseline, candidate static dependency manifests set compile-option = "-O2"'
+                     if a.current else
+                     'cjpm build -V --target-dir <fresh-target>; default release; no -g, -i or added optimization flags; both dependency manifests static'),
             'target':'Linux x86_64', 'baseline_commit':BASE, 'candidate_tar_sha256':a.archive_sha256,
             'harness_external_sha256':HARNESS,'historical_baseline_tsv_sha256':HIST,'historical_headerless_sha256':digest(hist_body),
             'fixture_sha256':hashfile(fixture),'protocol':'ABBA BAAB; A=fresh baseline; B=fresh candidate. Same fixture and harness. Each process: per op 1 excluded warmup then 7 checksummed batches. Not cold filesystem cache or timed startup.',

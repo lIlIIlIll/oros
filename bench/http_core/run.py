@@ -13,7 +13,8 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
-DAILY = "1.3.0-alpha.20261126001016"
+sys.path.insert(0, str(ROOT / "scripts"))
+from release_export import sdk_version
 FIXTURE = "HttpMemoryDuplexTest.eachDirectionCarriesItsPatternWithinBothBoundsAndRetiresToEof"
 OVER_CAP = "HttpMemoryDuplexTest.aViewLongerThanTheCapPublishesOnlyItsPrefixAndPreservesTheSuffix"
 H1 = "Http1StreamingMemoryTest"
@@ -48,14 +49,13 @@ def digest(path):
 
 
 def build(output, jobs):
-    version = subprocess.check_output(["cjc", "--version"], text=True, timeout=15)
-    if not re.search(rf"(?<![\w.]){re.escape(DAILY)}(?![\w.])", version):
-        raise ValueError(f"the loaded compiler must be Daily {DAILY}")
-    output.joinpath("toolchain.txt").write_text(version, encoding="utf-8")
+    version = subprocess.check_output(["cjc", "-v"], timeout=15)
+    sdk_version(version)
+    output.joinpath("sdk.txt").write_bytes(version)
     frozen = output / "source"
-    core = frozen / "core"
-    shutil.copytree(ROOT / "core" / "src", core / "src")
-    shutil.copy2(ROOT / "core" / "cjpm.toml", core)
+    core = frozen / "src/core"
+    shutil.copytree(ROOT / "src/core/src", core / "src")
+    shutil.copy2(ROOT / "src/core/cjpm.toml", core)
     benchmarks = frozen / "bench" / "http_core"
     benchmarks.mkdir(parents=True)
     for name in ("memory_duplex", "streaming_h1", "multiplex_h2", "multiplex_h2_control"):
@@ -63,6 +63,9 @@ def build(output, jobs):
         shutil.copy2(HERE / original.name, original)
         shutil.copy2(original, core / "src" / "http" / f"{name}_test.cj")
     shutil.copy2(Path(__file__), benchmarks)
+    (frozen / "scripts").mkdir()
+    for module in ("release_export.py", "release_inputs.py", "verify_delivery.py"):
+        shutil.copy2(ROOT / "scripts" / module, frozen / "scripts")
     output.joinpath("sources.sha256").write_text(
         "".join(f"{digest(path)}  {path.relative_to(frozen)}\n"
                 for path in sorted(frozen.rglob("*")) if path.is_file()), encoding="utf-8")

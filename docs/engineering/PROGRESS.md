@@ -489,6 +489,16 @@ P4 的 D-049／050／051 共 82 项均有当前观测。复核不更改历史签
 
 **历史恢复点（不继承）：** R1 归档 `2b14dc1d…` 的 188 项核心测试和迁移消费保留在[独立交付审查](../oros/delivery-audit.md)；更早 `E-P0-015` 指定 Daily 与两次生产构建的 81 项制品见[发布账本](../oros/release-ledger.md)。两者都不签收当前源码。
 
+## DR-04：网络第一阶段重验
+
+[D-066](../../DECISIONS.md#d-066网络第一阶段优化与原生复制) 的 Linux x86_64 GNU、Daily
+`1.3.0-alpha.15` 冻结快照通过三门：核心 2413/2413（含历史 41 项）、场景 203/203、
+矩阵 97/97，双轮各 167 项制品一致，集合 8/128 MB 各三项和 JSON 加速器安装消费均通过。
+仓外 `release-anchor.json` SHA-256 `67a3021df5b8b70f41bba1681748a2bb51e8695c5606ce7a7450bcfcd89c868a`。
+该快照含并行集合及协议改动，不为拆分提交或后续源码背书。下一步按
+[实施计划](IMPLEMENTATION_PLAN.md#p3-01--dr-04网络第一阶段)评审已就绪 TCP、Direct 和通知路径；
+不改变接纳、停止、精确进度与退役协议。W7 长稳仍未签收。
+
 ## 非网络验收收尾
 
 **B3：打包输入已恢复，交付和本地资格回放通过，Y08 未重签。** `defc8f16d1` 加 `compare_java_fixtures.py` 的宏名修正，固定 Daily、`cjProcessorNum=8`，2,143 项核心、199 场景、97 行矩阵通过，146 项制品与锁文件两轮一致。[独立裁决与失败轮次](../oros/non-network-completeness.md#b3-交付复核)及[外部摘要索引](../../evidence/non-network/non-network-defc8f1/external.sha256)。4,055 个旧键已建立候选索引，下一步复核现行 API、替代断言及分组证据，另审新候选正式性能方案。未覆盖后续 D-048/D-049，不扩大 SUPPORT。

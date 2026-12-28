@@ -59,6 +59,7 @@ cat > "$work/app/cjpm.toml" <<'MANIFEST'
   version = "1.0.0"
   cjc-version = "1.3.0"
   output-type = "executable"
+  compile-option = "-O2"
   link-option = "-lstdc++ -lpthread -ldl -lm"
 [target.x86_64-unknown-linux-gnu.bin-dependencies]
   path-option = ["../lib/oros", "../lib/oros_linux", "../lib/oros_awslc"]
@@ -68,6 +69,18 @@ cat > "$work/app/cjpm.toml" <<'MANIFEST'
 MANIFEST
 cd "$work"
 (cd app && timeout -k 5s 180s cjpm build -j1 --verbose --target-dir "$work/out") > build.log 2>&1
+python3 -B - "$work/out" "$work/build.log" <<'PY'
+import json, shlex, sys
+from pathlib import Path
+profiles = json.loads((Path(sys.argv[1]) / '.cjpm-history').read_bytes())['resolves']
+app = [row for row in profiles if row['fullName'] == 'oros_tls_alpn_loopback']
+if len(app) != 1 or '-O2' not in shlex.split(app[0].get('compile-option', '')):
+    raise SystemExit('relocated TLS consumer missing -O2 in .cjpm-history')
+lines = [l for l in Path(sys.argv[2]).read_text(errors='replace').splitlines()
+         if l.startswith('Compiling package `oros_tls_alpn_loopback`:') and ' cjc ' in l]
+if len(lines) != 1 or '-O2' not in shlex.split(lines[0].split(' cjc ', 1)[1]):
+    raise SystemExit('relocated TLS consumer missing -O2 in cjc command')
+PY
 exe="$work/out/release/bin/main"
 readelf -d "$exe" > dynamic.txt
 nm "$exe" > symbols.txt

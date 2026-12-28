@@ -2,7 +2,6 @@ package oros.collection
 
 import std.collection.{ArrayList, ConcurrentModificationException}
 import std.ref.{CleanupPolicy, WeakRef}
-import std.runtime.gc
 import std.unittest.*
 import std.unittest.testmacro.*
 
@@ -12,33 +11,6 @@ private func nextXorShift(state: UInt64): UInt64 {
     x ^= (x >> 7)
     x ^= (x << 17)
     x
-}
-
-private func scrubStack(depth: Int64): Int64 {
-    let a = depth * 3 + 1
-    let b = depth * 5 + 2
-    let c = depth * 7 + 3
-    if (depth <= 0) { return a + b + c }
-    scrubStack(depth - 1) ^ a ^ b ^ c
-}
-
-private func allocGcNoise(): Int64 {
-    var acc: Int64 = 0
-    for (i in 0..512) {
-        let arr = Array<Byte>(4096, repeat: UInt8(i & 0x7f))
-        acc += Int64(arr[0])
-    }
-    acc
-}
-
-private func forceFullGc(): Unit {
-    for (_ in 0..3) {
-        let _ = scrubStack(64)
-        gc(heavy: true)
-        let _ = blackBox(allocGcNoise())
-    }
-    let _ = scrubStack(64)
-    gc(heavy: true)
 }
 
 private class KeyBox <: Hashable & Equatable<KeyBox> {
@@ -69,7 +41,7 @@ private class CollideKey <: Hashable & Equatable<CollideKey> {
 
 private func captureRealOomError(): OutOfMemoryError {
     try {
-        let bytes = Array<Byte>(Int64.Max, repeat: 0).size
+        let bytes = blackBox(Array<Byte>(Int64.Max, repeat: 0)).size
         throw IllegalStateException("Expected OutOfMemoryError; allocated ${bytes}")
     } catch (error: OutOfMemoryError) {
         error
@@ -859,7 +831,7 @@ func weakRefReleasesRemovedAndReplacedEntries(): Unit {
 
     removeTracked(map, 1)
     let (dupK, keptV) = putTracked(map, 2, 202)
-    forceFullGc()
+    forceCollectionGc((map, doneIt, staleIt))
 
     @Expect(rk.value.isNone())
     @Expect(rv.value.isNone())
@@ -875,7 +847,7 @@ func weakRefReleasesRemovedAndReplacedEntries(): Unit {
     expectConcurrentModification({ => let _ = staleIt.next() })
 
     let (snapK, snapV, snap) = snapshotWithControl(map, 40, 400)
-    forceFullGc()
+    forceCollectionGc(snap)
     @Expect(snapK.value.isSome())
     @Expect(snapV.value.isSome())
     @Expect(snap[snap.size - 1][0].id, 40)
@@ -889,7 +861,7 @@ func weakRefReleasesClearedAndGrownEntriesAndIterators(): Unit {
     let doneIt = makeDoneIterator(clearMap)
     let staleIt = makeStaleIterator(clearMap)
     clearMap.clear()
-    forceFullGc()
+    forceCollectionGc((clearMap, doneIt, staleIt))
 
     @Expect(ck.value.isNone())
     @Expect(cv.value.isNone())
@@ -905,7 +877,7 @@ func weakRefReleasesClearedAndGrownEntriesAndIterators(): Unit {
     for (i in 5..8) {
         let _ = putTracked(growthMap, i, 10 + i)
     }
-    forceFullGc()
+    forceCollectionGc(growthMap)
     @Expect(gk.value.isNone())
     @Expect(gv.value.isNone())
     @Expect(growthMap.size, 6)
@@ -928,7 +900,7 @@ private func setupAbandonedMap(): (
 @Test
 func weakRefReleasesAbandonedMapBehindLiveIterators(): Unit {
     let (staleIt, finishedIt, mapKeyRef, mapValRef) = setupAbandonedMap()
-    forceFullGc()
+    forceCollectionGc((staleIt, finishedIt))
     @Expect(mapKeyRef.value.isNone())
     @Expect(mapValRef.value.isNone())
     @Expect(finishedIt.next().isNone())

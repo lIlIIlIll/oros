@@ -93,6 +93,11 @@ public class LinuxProbe <: Instrumentation {
     private var fileNativeFreed = false
     private var streamTraceLevel: Int32 = 0
     private let streamEvents = ArrayList<String>()
+    private var lastSubmittedBytes: Int64 = 0
+
+    public prop submittedStreamBytes: Int64 {
+        get() { synchronized(gate) { lastSubmittedBytes } }
+    }
 
     public init(invalidAuthentication!: Bool = false, initialPosition!: Int64 = 0, escapeInvoke!: Bool = false,
         workers!: Int32 = 1) {
@@ -142,6 +147,7 @@ public class LinuxProbe <: Instrumentation {
     public func submitStream(key: Int64, size: Int64, native: CPointer<Unit>, request: CPointer<Unit>): Int32 {
         synchronized(gate) {
             let submitted = unsafe { ol_stream_submit(native, request) }
+            if (submitted == 0) { lastSubmittedBytes = size }
             if (submitted == 0 && streamTraceLevel > 0) {
                 streamEvents.add("${key}:enqueue:bytes=${size}:iterations=0")
             }

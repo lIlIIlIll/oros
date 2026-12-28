@@ -153,9 +153,11 @@ def bench_evidence(args, s, payloads, archive_digest, attach, compiler):
             'benchmark candidate inputs differ from archived source/native member')
     for variant in ('HEAD', 'candidate'):
         row = record['artifacts'][variant]
+        expected_opts = ['oros:-O2', 'oros_linux:-O2'] if (args.current and variant == 'candidate') else []
         require(row['release_target'] is True and row['cjc_executables'] == 1 and row['cjc_static_packages'] > 0 and
                 row['defined_native_symbols'] == ['ol_engine_new', 'ol_file_dispose'] and
-                not row['dynamic_oros_libraries'] and not row['explicit_package_compile_options'] and
+                not row['dynamic_oros_libraries'] and
+                row['explicit_package_compile_options'] == expected_opts and
                 not row['explicit_entry_cjc_optimization_and_debug_flags'], 'benchmark build/link profile differs')
         s.pin(row['executable_sha256']); s.pin(row['native_sha256'])
     require(record['artifacts']['candidate']['native_sha256'] == payloads[NATIVE],

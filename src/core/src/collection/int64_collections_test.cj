@@ -2,7 +2,6 @@ package oros.collection
 
 import std.collection.{ArrayList, ConcurrentModificationException, HashMap, HashSet}
 import std.ref.{CleanupPolicy, WeakRef}
-import std.runtime.gc
 import std.unittest.*
 import std.unittest.testmacro.*
 
@@ -330,33 +329,6 @@ func int64MultiSetAndBiMapDifferential(): Unit {
         }
         @Expect(bm.size, rf.size)
     }
-}
-
-private func i64ScrubStack(depth: Int64): Int64 {
-    let a = depth * 3 + 1
-    let b = depth * 5 + 2
-    let c = depth * 7 + 3
-    if (depth <= 0) { return a + b + c }
-    i64ScrubStack(depth - 1) ^ a ^ b ^ c
-}
-
-private func i64AllocNoise(): Int64 {
-    var acc: Int64 = 0
-    for (i in 0..512) {
-        let arr = Array<Byte>(4096, repeat: UInt8(i & 0x7f))
-        acc += Int64(arr[0])
-    }
-    acc
-}
-
-private func i64ForceGc(): Unit {
-    for (_ in 0..3) {
-        let _ = i64ScrubStack(64)
-        gc(heavy: true)
-        let _ = blackBox(i64AllocNoise())
-    }
-    let _ = i64ScrubStack(64)
-    gc(heavy: true)
 }
 
 private func i64ExpectInvalidArg(body: () -> Unit): Unit {
@@ -805,17 +777,9 @@ private func i64AssertOwnerReleased<T, O>(
     exhausted: Bool,
     make: (Bool) -> (Iterator<T>, WeakRef<O>)
 ): Unit where O <: Object {
-    var released = false
-    for (_ in 0..5) {
-        let (it, wr) = spawn { make(exhausted) }.get()
-        i64ForceGc()
-        let collected = wr.value.isNone()
+    let released = observeIteratorOwner({ => make(exhausted) }, { it =>
         if (exhausted) { @Expect(it.next().isNone()) } else { i64ExpectCme({ => let _ = it.next() }) }
-        if (collected) {
-            released = true
-            break
-        }
-    }
+    })
     @Expect(released, true)
     if (!released) {
         @Fail("WeakRef owner not released for ${label} (exhausted=${exhausted})")

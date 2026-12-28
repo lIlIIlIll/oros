@@ -10,7 +10,7 @@ import std.sync.{AtomicBool, AtomicInt64, Monitor}
 @When[test]
 private func scopeRegistrationErrorForTest(): OutOfMemoryError {
     try {
-        let bytes = Array<Byte>(Int64.Max, repeat: 0).size
+        let bytes = blackBox(Array<Byte>(Int64.Max, repeat: 0)).size
         throw IllegalStateException("Expected registration Error; allocated ${bytes} bytes")
     } catch (error: OutOfMemoryError) {
         error

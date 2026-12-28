@@ -311,7 +311,7 @@ func refusedRequestKeepsTrustedPrefixAndIdentity(): Unit {
 @When[test]
 private func refusedProgramErrorForTest(): OutOfMemoryError {
     try {
-        let bytes = Array<Byte>(Int64.Max, repeat: 0).size
+        let bytes = blackBox(Array<Byte>(Int64.Max, repeat: 0)).size
         throw IllegalStateException("Expected a program Error; allocated ${bytes} bytes")
     } catch (error: OutOfMemoryError) {
         error

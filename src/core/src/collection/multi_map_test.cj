@@ -2,7 +2,6 @@ package oros.collection
 
 import std.collection.{ArrayList, ConcurrentModificationException}
 import std.ref.{CleanupPolicy, WeakRef}
-import std.runtime.gc
 import std.unittest.*
 import std.unittest.testmacro.*
 
@@ -12,33 +11,6 @@ private func mmXorShift(state: UInt64): UInt64 {
     x ^= (x >> 7)
     x ^= (x << 17)
     x
-}
-
-private func mmScrubStack(depth: Int64): Int64 {
-    let a = depth * 3 + 1
-    let b = depth * 5 + 2
-    let c = depth * 7 + 3
-    if (depth <= 0) { return a + b + c }
-    mmScrubStack(depth - 1) ^ a ^ b ^ c
-}
-
-private func mmAllocNoise(): Int64 {
-    var acc: Int64 = 0
-    for (i in 0..512) {
-        let arr = Array<Byte>(4096, repeat: UInt8(i & 0x7f))
-        acc += Int64(arr[0])
-    }
-    acc
-}
-
-private func mmForceGc(): Unit {
-    for (_ in 0..3) {
-        let _ = mmScrubStack(64)
-        gc(heavy: true)
-        let _ = blackBox(mmAllocNoise())
-    }
-    let _ = mmScrubStack(64)
-    gc(heavy: true)
 }
 
 private class MmObj <: Hashable & Equatable<MmObj> {
@@ -274,37 +246,37 @@ func multiMapWeakRefReleasesIncludingMultiValueRemoveFirst(): Unit {
     let r3 = mmAddTracked(mm, "k", 3)
     // Multi-value removeFirst (m >= 2) must release popped head object.
     let _ = mm.removeFirst("k")
-    mmForceGc()
+    forceCollectionGc(mm)
     @Expect(r1.value.isNone())
     @Expect(r2.value.isSome())
     @Expect(r3.value.isSome())
     @Expect(mm.size, 2)
 
     let (raMm, ra1, ra2) = mmRemoveAllDropped()
-    mmForceGc()
+    forceCollectionGc(raMm)
     @Expect(ra1.value.isNone())
     @Expect(ra2.value.isNone())
     @Expect(raMm.isEmpty)
 
     let (clearMm, rc1, rc2) = mmClearDropped()
-    mmForceGc()
+    forceCollectionGc(clearMm)
     @Expect(rc1.value.isNone())
     @Expect(rc2.value.isNone())
     @Expect(clearMm.isEmpty)
 
     let (singleMm, kr, vr) = mmSingleRemoveFirstDropped()
-    mmForceGc()
+    forceCollectionGc(singleMm)
     @Expect(kr.value.isNone())
     @Expect(vr.value.isNone())
     @Expect(singleMm.isEmpty)
 
     let (doneIt, doneRef) = mmExhaustedIter()
-    mmForceGc()
+    forceCollectionGc(doneIt)
     @Expect(doneRef.value.isNone())
     @Expect(doneIt.next().isNone())
 
     let (staleIt, abRef) = mmAbandoned()
-    mmForceGc()
+    forceCollectionGc(staleIt)
     @Expect(abRef.value.isNone())
     mmExpectCme({ => let _ = staleIt.next() })
 }

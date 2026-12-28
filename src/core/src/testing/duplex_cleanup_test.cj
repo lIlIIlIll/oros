@@ -208,7 +208,7 @@ class DuplexCleanupTest {
     @TestCase
     func cleanupErrorTakesPriorityWithoutSkippingTheWinner(): Unit {
         let fault = try {
-            let _ = Array<Byte>(Int64.Max, repeat: 0)
+            let _ = blackBox(Array<Byte>(Int64.Max, repeat: 0))
             throw IllegalStateException("Expected allocation refusal")
         } catch (error: OutOfMemoryError) { error }
         let completion = OperationCompletion()

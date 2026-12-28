@@ -1,5 +1,71 @@
 # Wirestack 全能力迁移矩阵
 
+## DR-04：安装版网络对照与长稳
+
+**W7 未签收。** `5a2fd64` 基线，Linux x86_64 GNU、Daily `1.3.0-alpha.15`。
+[清单](../../evidence/wirestack/dr04-5a2fd64/SHA256SUMS)分别绑定探针、实测程序、运行库与记录。
+使用 DR-01/02 重定位安装目录（`installation.sha256` 摘要 `bddfb115…`），包含单独验证的 AWS-LC，
+不代表基础 tar 随附 TLS。新负载不是上游旧程序；不改写冻结映射，不将预检或差异观测计作等价通过。
+
+### 复跑与口径
+
+加载同版 Daily，`INSTALL` 指向 `wirestack-relocated.sh` 的输出，`PIN` 取自独立受信记录，
+`OUT` 为新建的仓外私有目录，`CANGJIE_STDX_PATH` 指向同版静态 stdx。编译与计时分开：
+
+```bash
+bash bench/network/build.sh "$INSTALL" "$PIN" network "$OUT/net"
+bash bench/network/build.sh "$INSTALL" "$PIN" soak "$OUT/mix"
+python3 -B bench/http_core/run.py "$OUT/http" --jobs 2
+```
+
+在独立服务器复核 CPU 与内存节点许可、程序和运行库摘要后执行。`SOAK_SHA` 为构建端传递的
+`soak` 摘要。使用配套动态加载器时，两条命令均追加 `--runtime "$LIB"`；本轮因磁盘配额受限，
+程序经摘要核验后从封写的 memfd 加载，运行库单独落盘。CPU 12–15、节点 0 仅为本轮实测配置。
+
+```bash
+export cjProcessorNum=4
+numactl --physcpubind=12-15 --membind=0 -- python3 -B bench/network/run.py \
+    "$OUT/net/network" "$OUT/net/reference" > "$OUT/measured.ndjson"
+numactl --physcpubind=12-15 --membind=0 -- python3 -B bench/soak/run.py \
+    "$OUT/mix/soak" "$SOAK_SHA" "$OUT/preflight" --seconds 60
+```
+
+[逐轮记录](../../evidence/wirestack/dr04-5a2fd64/measured.ndjson)、
+[范围与中位数](../../evidence/wirestack/dr04-5a2fd64/summary.tsv)：每项剔除第 0 轮，
+对照交替先后；进程内计时，不含启动。`-O2` 用于两个消费程序，安装库沿用原制品，不等于全栈同优化等级。
+采样前曾观测到服务器 CPU PSI `some avg10=13.84`，未留存完整采样窗口的独占证明。
+下列数值仅作诊断，不作正式性能裁决。重测须另开无竞争窗口，不与长稳重叠。
+
+- HTTP/1.1 回环：各预热 200、计时 2,000 个空响应，7 轮校验和均为 400,000。
+  Oros 吞吐为同版 stdx 的 0.130 倍，未达上游 M5-030 的 0.90 参考线；不是原 STS 对照复现。
+- TCP：同一回环发送端，64 KiB 目标数组，计入逐字节检查。五档各 11 对，Direct 均慢于原生。
+  100 MiB 读取次数中位数分别为 25,600、1,600；Linux TCP 的 `DataPayload` 是 4,096 字节。
+  次数不能证明全部差距来自分块，也不是复制量。另有 7 轮短传输和 10 阶段上下文记录。
+- [内存 HTTP 功能记录](../../evidence/wirestack/dr04-5a2fd64/http-functional.records)仅验证
+  H1 16/64 MiB、H2 1/10/100 流正反序及百连接对照等行为；不是安装版吞吐或分档峰值 RSS。
+  DNS、TLS 单项性能和逐档复制/分配仍未取证。
+
+### 长稳判定
+
+[60 秒预检](../../evidence/wirestack/dr04-5a2fd64/preflight.ndjson)完成 142 轮，含 H1 复用、
+H2 TLS 并发、双路编号 SSE、取消、流复位及连接替换。4 个稳态 TCP 端点之外为退役和重连各预留一对，
+测试引擎使用 8 个绑定槽；默认 4 槽下观察到 `Busy`。此前第 4–6 版探针终态弱引用未清零，
+保留失败记录。现将读取弱引用的临时强引用隔离在独立作用域，终态仍要求清零。
+弱引用观察的是 H1 取消源与被替换的 H2 客户端，不是所有底层传输或缓冲区。
+
+正式运行以同一程序和摘要改用新输出目录及 `--seconds 86400`。每轮空闲 250 ms，应用每 5 分钟、
+进程每分钟采样。核对连续运行、序号、任务回收、取消上限 50 ms、重 GC 堆与进程资源趋势。
+必须核对退出码、`application.log`、`resources.ndjson` 和 `result.json`；无终态不得通过。
+本组未收录正式长稳结论。首轮于服务器 UTC 2026-12-26 20:16:54 启动，另一组已作废的集合基准在
+20:17:05.690–20:17:26.918、20:18:05.442–20:18:26.138 共用 CPU 12 和节点 0（按对方报告的文件时间，
+尾部子进程退出时间未知）。该轮因负载重叠主动终止，监督程序退出 1，无 `FINAL`，不得拼接样本。
+协调暂停其他采样后，20:24:59 在独立新目录用相同程序、监督脚本及绑定从零开始。
+20:47:38 按维护者要求取消第二轮，负载收到 SIGTERM，监督程序退出 1。
+[中断记录](../../evidence/wirestack/dr04-5a2fd64/cancelled.sha256)含 1 条 READY、4 条 SAMPLE 和
+22 个进程样本，没有 FINAL 或 `result.json`。该轮为取消，不作为产品失败或长稳通过证据。
+
+## 既有分批验证
+
 **D-011 W4–W6 全量收口与整合验证。** [W4（74 项：58 定向、16 独立替代）](../../evidence/wirestack/wirestack-d011-w4-terminal/changes.tsv)、[W5（37 项：32 定向、5 独立替代）](../../evidence/wirestack/wirestack-d011-w5-terminal/changes.tsv)与 [W6（32 项：23 定向、9 独立替代）](../../evidence/wirestack/wirestack-d011-w6-terminal/changes.tsv)将全部 1,084 项上游断言中的候选行清零（99 原文、736 定向、219 独立替代、0 候选、30 未映射）。W4 同时修复 HTTP/1 请求行/状态行非法 UTF-8 抛出未归类 `IllegalArgumentException` 及定长请求体超出 `maxBodyBytes` 未在预检拒绝两处缺陷。整合候选树在指定 Daily 下通过完整 `scripts/validate.sh`（2,346 核心单测、203 场景、97/97 矩阵、207 日志）、完整 `scripts/validate_wirestack_protocols.sh`（含 AWS-LC TLS 1.2/1.3、mTLS、h2 推送、gzip/SSE、WebSocket 及文件服务）、完整 `scripts/validate_packaging.sh`（纯库/合并/JSON/Linux/HTTP/解析器重定位与符号门、224 日志）、`tests/supplemental/wirestack-w4-http.sh`（9/9）与 `bench` 功能冒烟（`operation-context`、`tcp-partial`、`h1-keep-alive`）。余下 30 项 `unmapped` 为非 Linux 平台（14 项 Apple/Windows 解析器）、未启用能力（`RawSocket`、`systemHandle`/硬件密钥、`TlsKeyLogLine`）及 13 项性能/长稳基准入口（正式性能对比与 24 小时长稳须按 AGENTS §8.1 在独立服务器执行）。
 
 **D-011 W3 TLS 与身份收口。** [十七项独立裁决](../../evidence/wirestack/wirestack-d011-w3-terminal/changes.tsv)、[实测源码](../../evidence/wirestack/wirestack-d011-w3-terminal/sources.sha256)与[运行索引](../../evidence/wirestack/wirestack-d011-w3-terminal/runs.sha256)闭合全部 W3 候选：一项定向、十六项独立替代。指定 Daily 下 `oros.tls` 117 项单测及 `bash tests/supplemental/wirestack-tls-cleanup.sh <AWS-LC目录> <新目录>` 驱动的九项原生资格测试与五项自适应互操作全部通过。真实 Linux TCP 与 AWS-LC 下分别核对 `provider.close()` 后已创建引擎独立完成首次握手与双向收尾、对端不发 `close_notify` 时零长度 `Connection: close` 立即交付并可取消退役，以及 `TlsSession.close` 短截止唤醒退役阻塞的原生 TCP 读（`LocalReadRetired`）。W3 仅余未实现的 `systemHandle`/`HardwareKeys`、`TlsKeyLogLine` 明文密钥导出及一项 W7 基准保留 `unmapped`。独立检视复审通过，§2.5 人工审查全部函数满足软阈值，统一度量与基线差异 `not-run`。
