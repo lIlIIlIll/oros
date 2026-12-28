@@ -227,7 +227,20 @@ public class BoundedDeque<T> <: Iterable<T> {
 
     /// Return an independent front-to-back array snapshot.
     public func toArray(): Array<T> {
-        Array<T>(count, { i => readLogical(i) })
+        if (count < 4) { return Array<T>(count, { i => readLogical(i) }) }
+        // Match the declared slot type, never the dynamic type of an element.
+        let result = match (ring) {
+            case slots: Array<Option<Int64>> => snapshotInt64(slots, head, count) as Array<T>
+            case slots: Array<Option<UInt64>> => snapshotUInt64(slots, head, count) as Array<T>
+            case slots: Array<Option<Int32>> => snapshotInt32(slots, head, count) as Array<T>
+            case slots: Array<Option<Float64>> => snapshotFloat64(slots, head, count) as Array<T>
+            case slots: Array<Option<String>> => snapshotString(slots, head, count) as Array<T>
+            case _ => return Array<T>(count, { i => readLogical(i) })
+        }
+        match (result) {
+            case Some(items) => items
+            case None => throw IllegalStateException("Inconsistent snapshot type")
+        }
     }
 
     /// Borrow a fast-fail front-to-back iterator sharing a lazy modification token.
@@ -252,36 +265,62 @@ public class BoundedDeque<T> <: Iterable<T> {
     }
 
     internal func growPushFront(value: T): Unit {
-        let next = Array<Option<T>>(nextOrderCapacity(ring.size, limit), repeat: None)
-        copyRingTo(next, 1)
-        next[0] = Some(value)
-        ring = next
-        head = 0
-        count++
-        invalidateIterators()
+        grow(value, 1)
     }
 
     internal func growPushBack(value: T): Unit {
-        let next = Array<Option<T>>(nextOrderCapacity(ring.size, limit), repeat: None)
-        copyRingTo(next, 0)
-        next[count] = Some(value)
-        ring = next
-        head = 0
+        grow(value, 0)
+    }
+
+    // Called only on a full ring. offset is the number of new slots before the old sequence.
+    private func grow(value: T, offset: Int64): Unit {
+        if (count > 0 && count <= 8 && let Some(q) <- (this as BoundedDeque<String>) &&
+            let Some(item) <- (value as String)) {
+            growStrings(q, item, offset)
+            return
+        }
+        let target = nextOrderCapacity(count, limit)
+        if (count == 0) {
+            let next = Array<Option<T>>(target, repeat: None)
+            next[0] = Some(value)
+            ring = next
+        } else {
+            // Growth adds at most count slots. Overlap the slices so only [head, head + gap)
+            // needs replacing, leaving the old ring untouched until the new one is complete.
+            let gap = target - count
+            let split = min(head, count - gap)
+            let next = ring.slice(0, split + gap).concat(ring.slice(split, count - split))
+            clearGap(next, head + 1 - offset, gap - 1)
+            next[if (offset == 1) { head + gap - 1 } else { head }] = Some(value)
+            ring = next
+            head = head + gap - offset
+        }
         count++
         invalidateIterators()
     }
 
-    private func copyRingTo(next: Array<Option<T>>, destOffset: Int64): Unit {
-        if (count == 0) {
-            return
+    // Discard all duplicated references before publication, doubling the cleared prefix.
+    private func clearGap(next: Array<Option<T>>, start: Int64, length: Int64): Unit {
+        if (length == 0) { return }
+        next[start] = None
+        var cleared = 1
+        while (cleared < length) {
+            let chunk = min(cleared, length - cleared)
+            next.copyTo(next, start, start + cleared, chunk)
+            cleared += chunk
         }
-        let first = ring.size - head
-        if (count <= first) {
-            ring.copyTo(next, head, destOffset, count)
-        } else {
-            ring.copyTo(next, head, destOffset, first)
-            ring.copyTo(next, 0, destOffset + first, count - first)
-        }
+    }
+
+    private func growStrings(q: BoundedDeque<String>, value: String, offset: Int64): Unit {
+        let next = Array<Option<String>>(nextOrderCapacity(q.count, q.limit), repeat: None)
+        let right = q.count - q.head
+        q.ring.copyTo(next, q.head, offset, right)
+        if (q.head > 0) { q.ring.copyTo(next, 0, offset + right, q.head) }
+        next[if (offset == 1) { 0 } else { q.count }] = Some(value)
+        q.ring = next
+        q.head = 0
+        q.count++
+        q.invalidateIterators()
     }
 
     internal func readLogical(offset: Int64): T {
@@ -305,4 +344,60 @@ public class BoundedDeque<T> <: Iterable<T> {
         }
         hasIter = false
     }
+}
+
+// Concrete loops keep slot access and Option unwrapping out of the shared generic loop.
+private func snapshotInt64(slots: Array<Option<Int64>>, head: Int64, count: Int64): Array<Int64> {
+    let right = slots.size - head
+    Array<Int64>(count, { i =>
+        let index = if (i < right) { head + i } else { i - right }
+        match (slots[index]) {
+            case Some(item) => item
+            case None => throw IllegalStateException("BoundedDeque ring slot unexpectedly empty")
+        }
+    })
+}
+
+private func snapshotUInt64(slots: Array<Option<UInt64>>, head: Int64, count: Int64): Array<UInt64> {
+    let right = slots.size - head
+    Array<UInt64>(count, { i =>
+        let index = if (i < right) { head + i } else { i - right }
+        match (slots[index]) {
+            case Some(item) => item
+            case None => throw IllegalStateException("BoundedDeque ring slot unexpectedly empty")
+        }
+    })
+}
+
+private func snapshotInt32(slots: Array<Option<Int32>>, head: Int64, count: Int64): Array<Int32> {
+    let right = slots.size - head
+    Array<Int32>(count, { i =>
+        let index = if (i < right) { head + i } else { i - right }
+        match (slots[index]) {
+            case Some(item) => item
+            case None => throw IllegalStateException("BoundedDeque ring slot unexpectedly empty")
+        }
+    })
+}
+
+private func snapshotFloat64(slots: Array<Option<Float64>>, head: Int64, count: Int64): Array<Float64> {
+    let right = slots.size - head
+    Array<Float64>(count, { i =>
+        let index = if (i < right) { head + i } else { i - right }
+        match (slots[index]) {
+            case Some(item) => item
+            case None => throw IllegalStateException("BoundedDeque ring slot unexpectedly empty")
+        }
+    })
+}
+
+private func snapshotString(slots: Array<Option<String>>, head: Int64, count: Int64): Array<String> {
+    let right = slots.size - head
+    Array<String>(count, { i =>
+        let index = if (i < right) { head + i } else { i - right }
+        match (slots[index]) {
+            case Some(item) => item
+            case None => throw IllegalStateException("BoundedDeque ring slot unexpectedly empty")
+        }
+    })
 }

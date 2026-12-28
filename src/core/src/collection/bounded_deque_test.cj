@@ -257,6 +257,62 @@ func boundedDequeDifferentialMatchesListModel(): Unit {
     }
 }
 
+private func dqCheckSnapshot<T>(values: Array<T>): Unit where T <: Equatable<T> {
+    let dq = BoundedDeque<T>(values.size)
+    for (value in values) { dq.pushBack(value) }
+    for (i in 0..3) {
+        @Expect(dq.popFront(), Some(values[i]))
+        dq.pushBack(values[i])
+    }
+    let snapshot = dq.toArray()
+    @Expect(snapshot.size, values.size)
+    for (i in 0..values.size) {
+        @Expect(snapshot[i], values[(i + 3) % values.size])
+    }
+    snapshot[0] = values[0]
+    @Expect(dq.peekFront(), Some(values[3]))
+}
+
+@Test
+func boundedDequeSnapshotAfterRepeatedGrowth(): Unit {
+    dqCheckSnapshot(Array<Int64>(64, { i => i }))
+    dqCheckSnapshot(Array<UInt64>(64, { i => UInt64(i) }))
+    dqCheckSnapshot(Array<Int32>(64, { i => Int32(i) }))
+    dqCheckSnapshot(Array<Float64>(64, { i => Float64(i) }))
+    dqCheckSnapshot(Array<String>(64, { i => "item-${i}" }))
+    dqCheckSnapshot(Array<Option<Int64>>(64, { i => if (i % 2 == 0) { None<Int64> } else { Some(i) } }))
+}
+
+@Test
+func boundedDequeGrowthAtEveryRotation(): Unit {
+    for (limit in [14, 15, 19]) {
+        for (shift in 0..13) {
+            for (front in [true, false]) {
+                let dq = BoundedDeque<Int64>(limit)
+                for (i in 0..13) { dq.pushBack(i) }
+                for (i in 0..shift) {
+                    @Expect(dq.popFront(), Some(i))
+                    dq.pushBack(i)
+                }
+                let it = dq.iterator()
+                @Expect(it.next(), Some(shift))
+                if (front) { dq.pushFront(-1) } else { dq.pushBack(-1) }
+                dqExpectCme({ => let _ = it.next() })
+                @Expect(dq.capacity, limit)
+                for (i in 14..limit) { dq.pushBack(i) }
+                let expected = Array<Int64>(limit, { i =>
+                    if (i >= 14) { i }
+                    else if (i == (if (front) { 0 } else { 13 })) { -1 }
+                    else { (shift + i - (if (front) { 1 } else { 0 })) % 13 }
+                })
+                @Expect(dq.toArray(), expected)
+                for (item in expected) { @Expect(dq.popFront(), Some(item)) }
+                @Expect(dq.isEmpty)
+            }
+        }
+    }
+}
+
 @Test
 func boundedDequeWrappedGrowAndIterator(): Unit {
     let dq = BoundedDeque<Int64>(16)
