@@ -183,3 +183,8 @@ Direct 不构造公开 `Operation` 及减少 Native Worker 与 Dispatcher 通知
 | `P2-01-collection-c4-algorithm` | `C0`、独立设计评审 | `oros.algorithm` 一次分组／计数／集合算法（见 [Collection §5.2](../oros/collection.md#52-c4关系容器与算法分工d-061-立项已冻结)） | 保持无反向依赖、`T013`、`COLL-ALG-*` 与独立代码／验收评审 |
 | `P2-01-collection-c5` | 对应候选实现完成（含已签收 `D-060`） | 外部消费、负编译、差分、独立服务器成本对照与独立验收（按候选逐项执行） | `T014`、`COLL-C5-*`、同机绑定采样证据（AGENTS §8.1）及打包门同步放开 |
 | `P2-01-collection-d063` | `C1–C5` 实现、[D-063](../../DECISIONS.md#d-063collection-专项受控-frozen-与具体类型增量追平标准库) | `BitSet`/`BoundedDeque<T>` 受控 `@Frozen`、`oros.algorithm` 具体 `String` 重载及 7 个零 `@Frozen` `Int64*` 具体容器（见 [API 手册](../oros/api.md#集合容器与算法增量d-061)） | `COLL-D063-*`、`BitSet`/`BoundedDeque`/`oros.algorithm` 复采、静态/`combined`/负编译/OOM/`WeakRef`/`.cjo` 证据与独立代码／验收复审 |
+| `P2-01-collection-d065` | `D-063`、[D-065](../../DECISIONS.md#d-065集合与算法逐项对照标准库) | 具体容器热路径、向量增长、位运算与数组算法；不增加公开重载 | `COLL-D065-*`：契约回归、静态与 `combined` 对外边界、同机逐项双口径复测、独立复审 |
+| `P2-01-collection-d067` | `D-065`、[D-067](../../DECISIONS.md#d-067以泛型容器原入口为性能对照主体) | 泛型调用的常见类型分派、跨包内联与 `PriorityQueue<T>.natural` | `COLL-D067-*`：原泛型臂与自然序臂分列，混合优化级别、回调、内存压力与同机双口径验证 |
+| `P2-01-collection-d069` | [D-068](../../DECISIONS.md#d-068按维护成本选择-frozen)、[D-069](../../DECISIONS.md#d-069收窄集合的-frozen-范围) | 按入口收窄集合冻结范围，不改变公开签名与对象布局 | `COLL-D069-*`：对照通用与整数路径，核对旧消费方、动态导出、兼容性判词与重编要求 |
+| `P2-01-collection-d071` | [D-069](../../DECISIONS.md#d-069收窄集合的-frozen-范围)、[D-071](../../DECISIONS.md#d-071收窄-vector-通用写路径的冻结范围) | `Vector` 通用写路径的四个私有辅助取消冻结，保留逐元素读取检查 | `COLL-D071-*`：回调失败与迭代器、同版去注解对照、独立消费与跨库验证 |
+| `P2-01-collection-d072` | [D-068](../../DECISIONS.md#d-068按维护成本选择-frozen)、[D-072](../../DECISIONS.md#d-072分离集合清空提交与迭代终态) | 分离有序容器清空提交和双向映射迭代终态，保留多重集反例 | `COLL-D072-*`：异常与释放、旧程序加载新库、新程序对旧库的限制、分路径实测与独立复核 |

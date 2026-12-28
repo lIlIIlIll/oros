@@ -161,16 +161,17 @@ func biMapBijectionConflictOptionAndRollback(): Unit {
     @Expect(opt.removeValue(None).getOrThrow().isNone())
     @Expect(opt.isEmpty)
 
-    // insertNew rollback: fail on the 2nd hash of v2 (inside reverse.addIfAbsent, after forward.addIfAbsent).
+    // Both indexes must stay unchanged if checking the new value fails.
     let rbState = BmSpyState()
     let rb = BiMap<String, BmSpyVal>(4)
     let rv1 = BmSpyVal(1, rbState)
     let rv2 = BmSpyVal(2, rbState)
     @Expect(rb.put("a", rv1).isNone())
-    rbState.failOnHash = rbState.hashes + 2
+    let live = rb.iterator()
+    rbState.failOnHash = rbState.hashes + 1
     try {
         let _ = rb.put("b", rv2)
-        @Fail("Expected BmProbeException in insertNew reverse.addIfAbsent")
+        @Fail("Expected value hash failure before insertion")
     } catch (_: BmProbeException) {}
     rbState.failOnHash = -1
     @Expect(rb.accessStateForTest, 0)
@@ -180,12 +181,12 @@ func biMapBijectionConflictOptionAndRollback(): Unit {
     @Expect(rb.get("a").getOrThrow().id, 1)
     @Expect(rb.getKey(rv1), Some("a"))
 
-    // replaceExisting rollback: fail on oldV's hash inside reverse.remove(oldV) after reverse.addIfAbsent(v2).
+    // Replacement likewise validates the proposed value before touching the old row.
     let rv3 = BmSpyVal(3, rbState)
-    rbState.failOnHash = rbState.hashes + 3
+    rbState.failOnHash = rbState.hashes + 1
     try {
         let _ = rb.put("a", rv3)
-        @Fail("Expected BmProbeException in replaceExisting reverse.remove(oldV)")
+        @Fail("Expected value hash failure before replacement")
     } catch (_: BmProbeException) {}
     rbState.failOnHash = -1
     @Expect(rb.accessStateForTest, 0)
@@ -193,6 +194,11 @@ func biMapBijectionConflictOptionAndRollback(): Unit {
     @Expect(rb.get("a").getOrThrow().id, 1)
     @Expect(rb.getKey(rv1), Some("a"))
     @Expect(rb.getKey(rv3).isNone())
+    @Expect(live.next().getOrThrow()[0], "a")
+    @Expect(rb.put("a", rv3).getOrThrow().id, 1)
+    bmExpectCme({ => let _ = live.next() })
+    @Expect(rb.getKey(rv1).isNone())
+    @Expect(rb.getKey(rv3), Some("a"))
 }
 
 @Test
@@ -221,6 +227,16 @@ func biMapReentryAndWeakRefRelease(): Unit {
     let _ = bm.removeValue(BmSpyVal(99, state))
     state.onHash = None
     @Expect(bm.accessStateForTest, 0)
+
+    // Only observing None ends iteration; yielding the last pair still leaves a live iterator.
+    let pending = bm.iterator()
+    @Expect(refEq(it.next().getOrThrow()[1], v1))
+    @Expect(refEq(pending.next().getOrThrow()[1], v1))
+    @Expect(it.next().isNone())
+    bm.clear()
+    @Expect(it.next().isNone())
+    bmExpectCme({ => let _ = pending.next() })
+    bmExpectCme({ => let _ = pending.next() })
 
     // Replacing value releases old value while keeping original key live.
     let (repBm, repK, repOldV) = bmReplacedOnlyWeakRefs()
@@ -314,6 +330,40 @@ private func bmAbandoned(): (Iterator<(BmObj, BmObj)>, WeakRef<BmObj>, WeakRef<B
     let staleIt = bm.iterator()
     let _ = bmPutTracked(bm, 2, 20)
     (staleIt, kr, vr)
+}
+
+@Test
+func biMapStringRowsStayPairedAcrossGrowthAndRemoval(): Unit {
+    let map = BiMap<String, String>(301)
+    let _ = map.put("", "零")
+    for (i in 0..300) { let _ = map.put("键${i}", "v${i}") }
+    let it = map.iterator()
+    bmExpectState({ => let _ = map.put("键3", "v4") })
+    bmExpectState({ => let _ = map.put("overflow", "new") })
+    @Expect(map.put("", "零"), Some("零"))
+    @Expect(it.next().isSome())
+    @Expect(map.put("", ""), Some("零"))
+    bmExpectCme({ => let _ = it.next() })
+    @Expect(map.getKey("零"), None<String>)
+    @Expect(map.getKey(""), Some(""))
+    for (i in 0..300:3) {
+        @Expect(map.removeKey("键${i}"), Some("v${i}"))
+        @Expect(map.removeValue("v${i + 1}"), Some("键${i + 1}"))
+    }
+    @Expect(map.size, 101)
+    let snapshot = map.toArray()
+    for ((k, v) in map) {
+        @Expect(map.getKey(v), Some(k))
+        @Expect(map.get(k), Some(v))
+    }
+    for (i in 2..300:3) {
+        @Expect(map.containsKey("键${i}"))
+        @Expect(map.containsValue("v${i}"))
+    }
+    map.clear()
+    @Expect(map.isEmpty)
+    @Expect(snapshot.size, 101)
+    @Expect(map.put("键1", "v1").isNone())
 }
 
 @Test

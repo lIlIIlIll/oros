@@ -3,27 +3,28 @@ package oros.collection
 import std.collection.ConcurrentModificationException
 import std.ref.{CleanupPolicy, WeakRef}
 
+// Row: key, length, inline values, previous and next IDs. A live zero length denotes a promoted ring.
+internal const InlineValues: Int64 = 8
+// cjc 1.3.0-alpha.15 --test-only cannot load a frozen constant derived from a private one.
+internal const GroupStride: Int64 = InlineValues + 4
+private const PreviousKey: Int64 = GroupStride - 2
+private const NextKey: Int64 = GroupStride - 1
+
 private class Int64RingBucket {
     var data: Array<Int64>
     var head: Int64 = 0
-    var count: Int64 = 0
+    var count: Int64 = InlineValues + 1
 
-    init(first: Int64) {
-        this.data = Array<Int64>(8, repeat: 0)
-        this.data[0] = first
-        this.count = 1
+    init(rows: Array<Int64>, offset: Int64, value: Int64) {
+        data = Array<Int64>(2 * InlineValues, repeat: 0)
+        rows.copyTo(data, offset + 1, 0, InlineValues)
+        data[InlineValues] = value
     }
 
     func add(value: Int64): Unit {
         if (count == data.size) {
-            let next = Array<Int64>(data.size << 1, repeat: 0)
-            let right = data.size - head
-            if (count <= right) {
-                data.copyTo(next, head, 0, count)
-            } else {
-                data.copyTo(next, head, 0, right)
-                data.copyTo(next, 0, right, count - right)
-            }
+            let next = Array<Int64>(data.size * 2, repeat: 0)
+            copyRing(next)
             data = next
             head = 0
         }
@@ -48,6 +49,11 @@ private class Int64RingBucket {
 
     func toArray(): Array<Int64> {
         let out = Array<Int64>(count, repeat: 0)
+        copyRing(out)
+        out
+    }
+
+    private func copyRing(out: Array<Int64>): Unit {
         let right = data.size - head
         if (count <= right) {
             data.copyTo(out, head, 0, count)
@@ -55,26 +61,41 @@ private class Int64RingBucket {
             data.copyTo(out, head, 0, right)
             data.copyTo(out, 0, right, count - right)
         }
-        out
     }
 }
 
-private class Int64MmModToken {
-    var owner: ?Int64MultiMap
-
-    init(owner: Int64MultiMap) {
-        this.owner = Some(owner)
+// Keep the common append to an existing, non-full bucket inline. All growth,
+// collisions and iterator invalidation stay in the checked path.
+@Frozen
+@OverflowWrapping
+internal func appendBucket<T>(map: Int64MultiMap, key: Int64, value: Int64, _: T): Unit {
+    let slots = map.slots
+    if (slots.size != 0 && map.totalEntries < map.limit && !map.hasIter) {
+        let id = slots[mixInt64(key) & (slots.size - 1)] - 1
+        let rows = map.rows
+        let offset = id * GroupStride
+        if (id >= 0 && rows[offset] == key) {
+            let n = rows[offset + 1]
+            if (n > 0 && n < InlineValues) {
+                rows[offset + 2 + n] = value
+                rows[offset + 1] = n + 1
+                map.totalEntries++
+                return
+            }
+        }
     }
+    map.appendChecked(key, value)
 }
 
 private class Int64MultiMapIterator <: Iterator<(Int64, Int64)> {
-    private var token: ?Int64MmModToken
-    private var keyIndex: Int64 = 0
+    private var token: ?PackedIteratorToken<Int64MultiMap>
+    private var keyIndex: Int64
     private var valueIndex: Int64 = 0
     private var done: Bool = false
 
-    init(token: Int64MmModToken) {
+    init(token: PackedIteratorToken<Int64MultiMap>, first: Int64) {
         this.token = Some(token)
+        keyIndex = first
     }
 
     public func next(): Option<(Int64, Int64)> {
@@ -90,7 +111,7 @@ private class Int64MultiMapIterator <: Iterator<(Int64, Int64)> {
             }
             case None => throw ConcurrentModificationException("Int64MultiMap was modified during iteration")
         }
-        if (keyIndex >= owner.keyCount) {
+        if (keyIndex < 0) {
             done = true
             token = None
             return None
@@ -104,23 +125,24 @@ private class Int64MultiMapIterator <: Iterator<(Int64, Int64)> {
 
 /**
  * Bounded insertion-ordered `Int64 -> Int64` multi-value map using flat open-addressing key
- * slots and primitive ring buckets for O(1) `add` / `removeFirst` (no `@Frozen`; D-063).
+ * slots and primitive ring buckets. Appending to an existing bucket is frozen (D-065).
  */
 public class Int64MultiMap <: Iterable<(Int64, Int64)> {
-    private let limit: Int64
-    private var keysArr = Array<Int64>()
+    internal let limit: Int64
+    internal var rows = Array<Int64>()
     private var buckets = Array<Option<Int64RingBucket>>()
     // Maps live entryId -> slot index; freed entryIds chain through slotOfPos via freeHead.
     private var slotOfPos = Array<Int64>()
-    private var order = Array<Int64>()
-    private var slots = Array<Int64>()
+    private var firstKey: Int64 = -1
+    private var lastKey: Int64 = -1
+    internal var slots = Array<Int64>()
     private var threshold: Int64 = 0
     private var entryHigh: Int64 = 0
     private var freeHead: Int64 = -1
     private var keyTotal: Int64 = 0
-    private var totalEntries: Int64 = 0
-    private var activeToken: ?WeakRef<Int64MmModToken> = None
-    private var hasIter: Bool = false
+    internal var totalEntries: Int64 = 0
+    private var activeToken: ?WeakRef<PackedIteratorToken<Int64MultiMap>> = None
+    internal var hasIter: Bool = false
 
     /// Create an empty multi-map bounded to `maxEntries` total `(key, value)` pairs.
     public init(maxEntries: Int64) {
@@ -161,79 +183,88 @@ public class Int64MultiMap <: Iterable<(Int64, Int64)> {
         if (slot < 0) {
             return 0
         }
-        bucketAt(slots[slot] - 1).count
+        groupSize(slots[slot] - 1)
     }
 
     /// Return an independent snapshot of values mapped to `key` (empty if absent).
     public func get(key: Int64): Array<Int64> {
         let slot = findSlot(key)
-        if (slot < 0) {
-            return Array<Int64>()
+        if (slot < 0) { return Array<Int64>() }
+        snapshot(slots[slot] - 1)
+    }
+
+    private func snapshot(id: Int64): Array<Int64> {
+        let start = id * GroupStride + 2
+        let n = rows[start - 1]
+        if (n == 0) { return bucketAt(id).toArray() }
+        let values = rows
+        // A fixed extent lets cjc unroll the copy without borrowing the row.
+        if (n == InlineValues) {
+            return Array<Int64>(InlineValues, { i => values[start + i] })
         }
-        bucketAt(slots[slot] - 1).toArray()
+        Array<Int64>(n, { i => values[start + i] })
+    }
+
+    private func appendValue(id: Int64, value: Int64): Unit {
+        let base = id * GroupStride + 1
+        let n = rows[base]
+        if (n == 0) {
+            bucketAt(id).add(value)
+        } else if (n == InlineValues) {
+            let ring = Int64RingBucket(rows, base, value)
+            if (id >= buckets.size) {
+                let next = Array<Option<Int64RingBucket>>(slotOfPos.size, repeat: None)
+                if (buckets.size > 0) { buckets.copyTo(next, 0, 0, buckets.size) }
+                buckets = next
+            }
+            buckets[id] = Some(ring)
+            rows[base] = 0
+        } else {
+            rows[base + n + 1] = value
+            rows[base] = n + 1
+        }
     }
 
     /// Append `value` under `key`, throwing `IllegalStateException` when `size == maxEntries`.
+    @Frozen
     public func add(key: Int64, value: Int64): Unit {
+        appendBucket<Unit>(this, key, value, ())
+    }
+
+    internal func appendChecked(key: Int64, value: Int64): Unit {
         if (totalEntries == limit) {
             throw IllegalStateException("Int64MultiMap has reached maxEntries (${limit})")
         }
-        let hash = mixInt64(key)
-        var emptyIdx: Int64 = -1
-        if (keyTotal > 0) {
-            let mask = slots.size - 1
-            var idx = hash & mask
-            while (true) {
-                let entry = slots[idx]
-                if (entry == 0) {
-                    emptyIdx = idx
-                    break
-                }
-                if (keysArr[entry - 1] == key) {
-                    bucketAt(entry - 1).add(value)
-                    totalEntries++
-                    if (hasIter) {
-                        invalidateIterators()
-                    }
-                    return
-                }
-                idx = (idx + 1) & mask
-            }
-        }
-        let rehashed = ensureSlotCapacity()
-        let preparedOrder: ?Array<Int64> = if (keyTotal == order.size) {
-            let newCap = int64ArrayGrowCap(order.size, limit)
-            let nextOrder = Array<Int64>(newCap, repeat: 0)
-            if (keyTotal > 0) {
-                order.copyTo(nextOrder, 0, 0, keyTotal)
-            }
-            Some(nextOrder)
+        let slot = probe(key)
+        if (slot >= 0 && slots[slot] != 0) {
+            appendValue(slots[slot] - 1, value)
         } else {
-            None
+            let rehashed = ensureSlotCapacity()
+            let idx = if (rehashed) { int64FindEmptySlot(slots, key) } else { slot }
+            insertGroup(key, value, idx)
         }
-        let bucket = Int64RingBucket(value)
+        totalEntries++
+        if (hasIter) { invalidateIterators() }
+    }
+
+    private func insertGroup(key: Int64, value: Int64, idx: Int64): Unit {
         let id = allocKeyId()
-        if (let Some(nextOrder) <- preparedOrder) {
-            order = nextOrder
-        }
-        let idx = if (rehashed || emptyIdx < 0) {
-            let mask = slots.size - 1
-            var probe = hash & mask
-            while (slots[probe] != 0) { probe = (probe + 1) & mask }
-            probe
-        } else {
-            emptyIdx
-        }
-        keysArr[id] = key
-        buckets[id] = Some(bucket)
+        let offset = id * GroupStride
+        let rows = this.rows
+        rows[offset] = key
+        rows[offset + 1] = 1
+        rows[offset + 2] = value
         slotOfPos[id] = idx
         slots[idx] = id + 1
-        order[keyTotal] = id
-        keyTotal++
-        totalEntries++
-        if (hasIter) {
-            invalidateIterators()
+        rows[offset + PreviousKey] = lastKey
+        rows[offset + NextKey] = -1
+        if (lastKey >= 0) {
+            rows[lastKey * GroupStride + NextKey] = id
+        } else {
+            firstKey = id
         }
+        lastKey = id
+        keyTotal++
     }
 
     /// Remove and return the first value under `key`, deleting the key group when it empties.
@@ -243,12 +274,25 @@ public class Int64MultiMap <: Iterable<(Int64, Int64)> {
             return None
         }
         let id = slots[slot] - 1
-        let bucket = bucketAt(id)
-        let first = bucket.removeFirst()
-        totalEntries--
-        if (bucket.count == 0) {
-            removeKeyAtSlot(slot, id)
+        let base = id * GroupStride + 1
+        let n = rows[base]
+        let first = if (n == 0) {
+            let bucket = bucketAt(id)
+            let value = bucket.removeFirst()
+            if (bucket.count == 0) { removeKeyAtSlot(slot, id) }
+            value
+        } else {
+            let value = rows[base + 1]
+            if (n == 1) {
+                removeKeyAtSlot(slot, id)
+            } else {
+                let values = rows
+                for (i in 1..n) { values[base + i] = values[base + i + 1] }
+                rows[base] = n - 1
+            }
+            value
         }
+        totalEntries--
         if (hasIter) {
             invalidateIterators()
         }
@@ -262,14 +306,13 @@ public class Int64MultiMap <: Iterable<(Int64, Int64)> {
             return Array<Int64>()
         }
         let id = slots[slot] - 1
-        let bucket = bucketAt(id)
-        let snapshot = bucket.toArray()
-        totalEntries -= bucket.count
+        let removed = snapshot(id)
+        totalEntries -= removed.size
         removeKeyAtSlot(slot, id)
         if (hasIter) {
             invalidateIterators()
         }
-        snapshot
+        removed
     }
 
     /// Remove all entries while retaining key-table capacity. Empty clear does not invalidate iterators.
@@ -277,11 +320,17 @@ public class Int64MultiMap <: Iterable<(Int64, Int64)> {
         if (totalEntries == 0) {
             return
         }
-        for (i in 0..keyTotal) {
-            let id = order[i]
-            slots[slotOfPos[id]] = 0
-            buckets[id] = None
+        let rows = this.rows
+        let slots = this.slots
+        let positions = slotOfPos
+        var id = firstKey
+        while (id >= 0) {
+            slots[positions[id]] = 0
+            if (rows[id * GroupStride + 1] == 0) { buckets[id] = None }
+            id = rows[id * GroupStride + NextKey]
         }
+        firstKey = -1
+        lastKey = -1
         keyTotal = 0
         totalEntries = 0
         entryHigh = 0
@@ -296,9 +345,13 @@ public class Int64MultiMap <: Iterable<(Int64, Int64)> {
         if (keyTotal == 0) {
             return Array<Int64>()
         }
-        let ks = keysArr
-        let ord = order
-        Array<Int64>(keyTotal, { i => ks[ord[i]] })
+        let out = Array<Int64>(keyTotal, repeat: 0)
+        var id = firstKey
+        for (i in 0..keyTotal) {
+            out[i] = rows[id * GroupStride]
+            id = rows[id * GroupStride + NextKey]
+        }
+        out
     }
 
     /// Return an independent snapshot of `(key, value)` pairs in `(key order, value order)`.
@@ -308,46 +361,58 @@ public class Int64MultiMap <: Iterable<(Int64, Int64)> {
         }
         let out = Array<(Int64, Int64)>(totalEntries, repeat: (0, 0))
         var write: Int64 = 0
-        for (kIdx in 0..keyTotal) {
-            let id = order[kIdx]
-            let key = keysArr[id]
-            let bucket = bucketAt(id)
-            for (vIdx in 0..bucket.count) {
-                out[write] = (key, bucket.valueAt(vIdx))
+        var id = firstKey
+        while (id >= 0) {
+            let key = rows[id * GroupStride]
+            for (vIdx in 0..groupSize(id)) {
+                out[write] = (key, groupValue(id, vIdx))
                 write++
             }
+            id = rows[id * GroupStride + NextKey]
         }
         out
     }
 
     /// Borrow a fast-fail iterator over `(key, value)` pairs in `(key order, value order)`.
     public func iterator(): Iterator<(Int64, Int64)> {
-        let existing: Option<Int64MmModToken> = match (activeToken) {
+        iteratorFor(None)
+    }
+
+    internal func iteratorFor(container: ?Object): Iterator<(Int64, Int64)> {
+        let existing: Option<PackedIteratorToken<Int64MultiMap>> = match (activeToken) {
             case Some(wr) => wr.value
             case None => None
         }
         let token = match (existing) {
             case Some(live) => live
             case None =>
-                let created = Int64MmModToken(this)
+                let created = PackedIteratorToken<Int64MultiMap>(this, container)
                 activeToken = Some(WeakRef(created, CleanupPolicy.EAGER))
                 hasIter = true
                 created
         }
-        Int64MultiMapIterator(token)
+        Int64MultiMapIterator(token, firstKey)
     }
 
-    internal func stepAt(keyIndex: Int64, valueIndex: Int64): (Int64, Int64, Int64, Int64) {
-        let id = order[keyIndex]
-        let key = keysArr[id]
-        let bucket = bucketAt(id)
-        let value = bucket.valueAt(valueIndex)
+    internal func stepAt(id: Int64, valueIndex: Int64): (Int64, Int64, Int64, Int64) {
+        let key = rows[id * GroupStride]
+        let value = groupValue(id, valueIndex)
         let nextVal = valueIndex + 1
-        if (nextVal < bucket.count) {
-            (key, value, keyIndex, nextVal)
+        if (nextVal < groupSize(id)) {
+            (key, value, id, nextVal)
         } else {
-            (key, value, keyIndex + 1, 0)
+            (key, value, rows[id * GroupStride + NextKey], 0)
         }
+    }
+
+    private func groupSize(id: Int64): Int64 {
+        let n = rows[id * GroupStride + 1]
+        if (n > 0) { n } else { bucketAt(id).count }
+    }
+
+    private func groupValue(id: Int64, index: Int64): Int64 {
+        let base = id * GroupStride + 1
+        if (rows[base] > 0) { rows[base + 1 + index] } else { bucketAt(id).valueAt(index) }
     }
 
     private func bucketAt(pos: Int64): Int64RingBucket {
@@ -358,35 +423,33 @@ public class Int64MultiMap <: Iterable<(Int64, Int64)> {
     }
 
     private func findSlot(key: Int64): Int64 {
-        if (keyTotal == 0) {
-            return -1
-        }
-        let mask = slots.size - 1
+        let slot = probe(key)
+        if (slot >= 0 && slots[slot] != 0) { slot } else { -1 }
+    }
+
+    // First matching or empty slot; -1 only before the initial table allocation.
+    private func probe(key: Int64): Int64 {
+        let table = slots
+        if (table.size == 0) { return -1 }
+        let mask = table.size - 1
+        let groups = rows
         var idx = mixInt64(key) & mask
-        while (true) {
-            let entry = slots[idx]
-            if (entry == 0) {
-                return -1
-            }
-            if (keysArr[entry - 1] == key) {
-                return idx
-            }
+        while (table[idx] != 0 && groups[(table[idx] - 1) * GroupStride] != key) {
             idx = (idx + 1) & mask
         }
-        -1
+        idx
     }
 
     private func removeKeyAtSlot(slot: Int64, id: Int64): Unit {
-        int64BackwardShiftDelete(slots, keysArr, slotOfPos, slot)
-        buckets[id] = None
+        int64BackwardShiftDelete(slots, rows, slotOfPos, slot, keyStride: GroupStride)
+        if (rows[id * GroupStride + 1] == 0) { buckets[id] = None }
         slotOfPos[id] = freeHead
         freeHead = id
-        let pos = int64FindInOrder(order, keyTotal, id)
-        let newKeyTotal = keyTotal - 1
-        if (newKeyTotal > pos) {
-            order.copyTo(order, pos + 1, pos, newKeyTotal - pos)
-        }
-        keyTotal = newKeyTotal
+        let prev = rows[id * GroupStride + PreviousKey]
+        let next = rows[id * GroupStride + NextKey]
+        if (prev < 0) { firstKey = next } else { rows[prev * GroupStride + NextKey] = next }
+        if (next < 0) { lastKey = prev } else { rows[next * GroupStride + PreviousKey] = prev }
+        keyTotal--
     }
 
     private func allocKeyId(): Int64 {
@@ -395,18 +458,18 @@ public class Int64MultiMap <: Iterable<(Int64, Int64)> {
             freeHead = slotOfPos[reuse]
             return reuse
         }
-        if (entryHigh == keysArr.size) {
-            let newCap = int64ArrayGrowCap(keysArr.size, limit)
-            let nextKeys = Array<Int64>(newCap, repeat: 0)
-            let nextBuckets = Array<Option<Int64RingBucket>>(newCap, repeat: None)
+        if (entryHigh == slotOfPos.size) {
+            let newCap = int64EntryCapacity(slotOfPos.size, limit)
+            if (newCap > Int64.Max / GroupStride) {
+                throw IllegalStateException("Int64MultiMap storage size overflow")
+            }
+            let nextRows = Array<Int64>(newCap * GroupStride, repeat: 0)
             let nextSlotOfPos = Array<Int64>(newCap, repeat: 0)
             if (entryHigh > 0) {
-                keysArr.copyTo(nextKeys, 0, 0, entryHigh)
-                buckets.copyTo(nextBuckets, 0, 0, entryHigh)
+                rows.copyTo(nextRows, 0, 0, rows.size)
                 slotOfPos.copyTo(nextSlotOfPos, 0, 0, entryHigh)
             }
-            keysArr = nextKeys
-            buckets = nextBuckets
+            rows = nextRows
             slotOfPos = nextSlotOfPos
         }
         let fresh = entryHigh
@@ -422,8 +485,22 @@ public class Int64MultiMap <: Iterable<(Int64, Int64)> {
             return true
         }
         if (keyTotal >= threshold) {
-            let newSlotsCap = int64NextSlotsCap(slots.size)
-            slots = int64RehashOrdered(keysArr, order, keyTotal, slotOfPos, newSlotsCap)
+            // Size the replacement for the rows already allocated, not just the next key.
+            var newSlotsCap = int64NextSlotsCap(slots.size)
+            while (int64GrowThreshold(newSlotsCap) < slotOfPos.size) {
+                newSlotsCap = int64NextSlotsCap(newSlotsCap)
+            }
+            let next = Array<Int64>(newSlotsCap, repeat: 0)
+            let rows = this.rows
+            let positions = slotOfPos
+            var id = firstKey
+            while (id >= 0) {
+                let slot = int64FindEmptySlot(next, rows[id * GroupStride])
+                next[slot] = id + 1
+                positions[id] = slot
+                id = rows[id * GroupStride + NextKey]
+            }
+            slots = next
             threshold = int64GrowThreshold(newSlotsCap)
             return true
         }
@@ -433,7 +510,7 @@ public class Int64MultiMap <: Iterable<(Int64, Int64)> {
     private func invalidateIterators(): Unit {
         if (let Some(wr) <- activeToken) {
             if (let Some(token) <- wr.value) {
-                token.owner = None
+                token.invalidate()
             }
             activeToken = None
         }

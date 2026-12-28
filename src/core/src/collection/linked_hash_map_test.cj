@@ -153,6 +153,43 @@ private func expectIndexOutOfBounds(body: () -> Unit): Unit {
     } catch (_: IndexOutOfBoundsException) {}
 }
 
+@Test
+func linkedHashMapStringOrderAndReplacement(): Unit {
+    let map = LinkedHashMap<String, String>(300)
+    for (i in 0..300) { let _ = map.put("键${i}", "值${i}") }
+    let it = map.iterator()
+    expectIllegalState({ => let _ = map.put("", "full") })
+    @Expect(map.remove("").isNone())
+    @Expect(it.next().getOrThrow()[0], "键0")
+    @Expect(map.put("键0", "值0"), Some("值0"))
+    expectConcurrentModification({ => let _ = it.next() })
+    for (i in 0..300:2) { @Expect(map.remove("键${i}"), Some("值${i}")) }
+    let _ = map.put("键0", "")
+    let pairs = map.toArray()
+    let keys = map.keys()
+    var cursor = 0
+    for ((key, value) in map) {
+        @Expect(key, keys[cursor])
+        @Expect(key, pairs[cursor][0])
+        @Expect(value, pairs[cursor][1])
+        @Expect(map.get(key), Some(value))
+        if (cursor < 150) { @Expect(key, "键${cursor * 2 + 1}") }
+        cursor++
+    }
+    @Expect(cursor, 151)
+    @Expect(map.keyAt(150), "键0")
+    @Expect(map.valueAt(150), "")
+    expectIndexOutOfBounds({ => let _ = map.keyAt(-1) })
+    expectIndexOutOfBounds({ => let _ = map.valueAt(151) })
+    let capacity = map.orderCapacityForTest
+    map.clear()
+    @Expect(map.isEmpty)
+    @Expect(map.orderCapacityForTest, capacity)
+    for (i in 0..300) { let _ = map.put("键${i}", "again") }
+    @Expect(map.contains("键298"))
+    @Expect(map.valueAt(299), "again")
+}
+
 private func expectConcurrentModification(body: () -> Unit): Unit {
     try {
         body()
@@ -708,7 +745,7 @@ func reentryPriorityLookupNestingAndErrorRecovery(): Unit {
         @Expect(emptySelf.remove(SpyKey(8, CallbackState())), Some(80))
     }
 
-    // Order growth boundary: preparedOrder allocates before HashMap.add throws; order capacity must remain unchanged.
+    // A key failure on the growth boundary must not publish a larger order array.
     let growthMap = LinkedHashMap<SpyKey, Int64>(8)
     for (i in 0..4) {
         growthMap.put(SpyKey(i, CallbackState()), i)

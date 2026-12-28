@@ -45,14 +45,18 @@ private class BitSetIterator <: Iterator<Int64> {
     }
 }
 
-private func popcountU64(word: UInt64): Int64 {
+// SWAR reduction: each byte holds its own count before the wrapping horizontal sum.
+@Frozen
+@OverflowWrapping
+internal func bitPopulation<T>(word: UInt64, _: T): Int64 {
     var x = word - ((word >> 1) & 0x5555555555555555u64)
     x = (x & 0x3333333333333333u64) + ((x >> 2) & 0x3333333333333333u64)
     x = (x + (x >> 4)) & 0x0f0f0f0f0f0f0f0fu64
-    x = x + (x >> 8)
-    x = x + (x >> 16)
-    x = x + (x >> 32)
-    Int64(x & 0x7fu64)
+    Int64((x * 0x0101010101010101u64) >> 56)
+}
+
+private func popcountU64(word: UInt64): Int64 {
+    bitPopulation<Unit>(word, ())
 }
 
 // Generic @Frozen helpers bypass cjc 1.3.0-alpha.15's refusal to inline non-generic @Frozen
@@ -66,28 +70,28 @@ internal func throwBitFromIndexOob(fromIndex: Int64, limit: Int64): Nothing {
 }
 
 @Frozen
+@OverflowWrapping
 internal func bitTestWord<T>(words: Array<UInt64>, limit: Int64, bit: Int64, _: T): Bool {
-    if (bit < 0 || bit >= limit) {
+    if (UInt64(bit) >= UInt64(limit)) {
         throwBitIndexOob(bit, limit)
     }
-    let wordIdx = bit >> 6
-    if (wordIdx >= words.size) {
+    let wordIdx = Int64(UInt64(bit) >> 6)
+    if (UInt64(wordIdx) >= UInt64(words.size)) {
         return false
     }
     (words[wordIdx] & (1u64 << UInt64(bit & 63))) != 0u64
 }
 
 @Frozen
+@OverflowWrapping
 internal func bitSetFast<T>(bs: BitSet, bit: Int64, _: T): Bool {
-    if (bit < 0 || bit >= bs.limit) {
-        throwBitIndexOob(bit, bs.limit)
-    }
-    let wordIdx = bit >> 6
-    let mask = 1u64 << UInt64(bit & 63)
     let w = bs.words
-    if (wordIdx >= w.size) {
-        return bs.growAndSet(wordIdx, mask)
+    let wordIdx = Int64(UInt64(bit) >> 6)
+    // Fold OOB, lazy growth, and iterator invalidation into one cold call so cjc -O2 inlines the hot path.
+    if (UInt64(bit) >= UInt64(bs.limit) || UInt64(wordIdx) >= UInt64(w.size) || bs.hasIter) {
+        return bs.setSlow(bit)
     }
+    let mask = 1u64 << UInt64(bit & 63)
     let oldWord = w[wordIdx]
     let updated = oldWord | mask
     if (updated == oldWord) {
@@ -95,20 +99,18 @@ internal func bitSetFast<T>(bs: BitSet, bit: Int64, _: T): Bool {
     }
     w[wordIdx] = updated
     bs.setCount++
-    if (bs.hasIter) {
-        bs.invalidateIterators()
-    }
     true
 }
 
 @Frozen
+@OverflowWrapping
 internal func bitClearFast<T>(bs: BitSet, bit: Int64, _: T): Bool {
-    if (bit < 0 || bit >= bs.limit) {
+    let w = bs.words
+    let wordIdx = Int64(UInt64(bit) >> 6)
+    if (UInt64(bit) >= UInt64(bs.limit)) {
         throwBitIndexOob(bit, bs.limit)
     }
-    let wordIdx = bit >> 6
-    let w = bs.words
-    if (wordIdx >= w.size) {
+    if (UInt64(wordIdx) >= UInt64(w.size)) {
         return false
     }
     let mask = 1u64 << UInt64(bit & 63)
@@ -119,27 +121,18 @@ internal func bitClearFast<T>(bs: BitSet, bit: Int64, _: T): Bool {
     }
     w[wordIdx] = updated
     bs.setCount--
-    if (bs.hasIter) {
-        bs.invalidateIterators()
-    }
+    if (bs.hasIter) { bs.invalidateIterators() }
     true
 }
 
+@OverflowWrapping
 internal func bitNextSetScan(words: Array<UInt64>, startWord: Int64): Option<Int64> {
     let size = words.size
     var wordIdx = startWord
     while (wordIdx < size) {
         let word = words[wordIdx]
         if (word != 0u64) {
-            var x = word
-            var tz: Int64 = 0
-            if ((x & 0xffffffffu64) == 0u64) { tz += 32; x >>= 32 }
-            if ((x & 0xffffu64) == 0u64) { tz += 16; x >>= 16 }
-            if ((x & 0xffu64) == 0u64) { tz += 8; x >>= 8 }
-            if ((x & 0xfu64) == 0u64) { tz += 4; x >>= 4 }
-            if ((x & 0x3u64) == 0u64) { tz += 2; x >>= 2 }
-            if ((x & 0x1u64) == 0u64) { tz += 1 }
-            return Some((wordIdx << 6) + tz)
+            return Some((wordIdx << 6) + popcountU64((word - 1u64) & (!word)))
         }
         wordIdx++
     }
@@ -147,28 +140,22 @@ internal func bitNextSetScan(words: Array<UInt64>, startWord: Int64): Option<Int
 }
 
 @Frozen
+@OverflowWrapping
 internal func bitNextSet<T>(words: Array<UInt64>, limit: Int64, setCount: Int64, fromIndex: Int64, _: T): Option<Int64> {
-    if (fromIndex < 0 || fromIndex > limit) {
-        throwBitFromIndexOob(fromIndex, limit)
-    }
-    if (fromIndex == limit || setCount == 0) {
+    if (UInt64(fromIndex) >= UInt64(limit) || setCount == 0) {
+        if (UInt64(fromIndex) > UInt64(limit)) {
+            throwBitFromIndexOob(fromIndex, limit)
+        }
         return None
     }
-    let wordIdx = fromIndex >> 6
-    if (wordIdx >= words.size) {
+    let wordIdx = Int64(UInt64(fromIndex) >> 6)
+    if (UInt64(wordIdx) >= UInt64(words.size)) {
         return None
     }
-    let word = words[wordIdx] & (UInt64.Max << UInt64(fromIndex & 63))
+    let word = words[wordIdx] & (0xffffffffffffffffu64 << UInt64(fromIndex & 63))
     if (word != 0u64) {
-        var x = word
-        var tz: Int64 = 0
-        if ((x & 0xffffffffu64) == 0u64) { tz += 32; x >>= 32 }
-        if ((x & 0xffffu64) == 0u64) { tz += 16; x >>= 16 }
-        if ((x & 0xffu64) == 0u64) { tz += 8; x >>= 8 }
-        if ((x & 0xfu64) == 0u64) { tz += 4; x >>= 4 }
-        if ((x & 0x3u64) == 0u64) { tz += 2; x >>= 2 }
-        if ((x & 0x1u64) == 0u64) { tz += 1 }
-        return Some((wordIdx << 6) + tz)
+        // Subtracting one sets just the trailing zero bits outside the original word.
+        return Some((wordIdx << 6) + bitPopulation<Unit>((word - 1u64) & (!word), ()))
     }
     bitNextSetScan(words, wordIdx + 1)
 }
@@ -252,9 +239,8 @@ public class BitSet <: Iterable<Int64> {
         if (setCount == 0) {
             return
         }
-        for (i in 0..words.size) {
-            words[i] = 0u64
-        }
+        let storage = words
+        for (i in 0..storage.size) { storage[i] = 0u64 }
         setCount = 0
         invalidateIterators()
     }
@@ -285,31 +271,21 @@ public class BitSet <: Iterable<Int64> {
         if (other.setCount == 0) {
             return clearAndReport()
         }
-        let effOther = effectiveWordLength(other.words)
-        let overlap = if (words.size < effOther) { words.size } else { effOther }
-        var changed = false
+        let storage = words
+        let rhs = other.words
+        let overlap = min(storage.size, rhs.size)
         var total: Int64 = 0
         for (i in 0..overlap) {
-            let oldWord = words[i]
-            let updated = oldWord & other.words[i]
-            if (updated != oldWord) {
-                words[i] = updated
-                changed = true
-            }
+            let updated = storage[i] & rhs[i]
+            storage[i] = updated
             total += popcountU64(updated)
         }
-        // High words beyond other's effective length intersect with zero and must be cleared.
-        for (i in overlap..words.size) {
-            if (words[i] != 0u64) {
-                words[i] = 0u64
-                changed = true
-            }
-        }
+        for (i in overlap..storage.size) { storage[i] = 0u64 }
+        // Intersection can only remove bits, so equal cardinality proves equality.
+        if (total == setCount) { return false }
         setCount = total
-        if (changed) {
-            invalidateIterators()
-        }
-        changed
+        invalidateIterators()
+        true
     }
 
     /// Mutate this set to `this \ other`; returns `true` if any bit changed.
@@ -321,24 +297,19 @@ public class BitSet <: Iterable<Int64> {
         if (other.setCount == 0) {
             return false
         }
-        let effOther = effectiveWordLength(other.words)
-        let overlap = if (words.size < effOther) { words.size } else { effOther }
-        var changed = false
-        var total = setCount
+        let storage = words
+        let rhs = other.words
+        let overlap = min(storage.size, effectiveWordLength(rhs))
+        var removed: Int64 = 0
         for (i in 0..overlap) {
-            let oldWord = words[i]
-            let updated = oldWord & (!other.words[i])
-            if (updated != oldWord) {
-                words[i] = updated
-                total += popcountU64(updated) - popcountU64(oldWord)
-                changed = true
-            }
+            let oldWord = storage[i]
+            removed += popcountU64(oldWord & rhs[i])
+            storage[i] = oldWord & (!rhs[i])
         }
-        setCount = total
-        if (changed) {
-            invalidateIterators()
-        }
-        changed
+        if (removed == 0) { return false }
+        setCount -= removed
+        invalidateIterators()
+        true
     }
 
     /// Mutate this set to the symmetric difference with `other`; returns `true` if any bit changed.
@@ -382,6 +353,30 @@ public class BitSet <: Iterable<Int64> {
                 created
         }
         BitSetIterator(token)
+    }
+
+    // Keep growAndSet reachable from frozen code: D-063 clients link it from combined builds.
+    @Frozen
+    internal func setSlow(bit: Int64): Bool {
+        if (bit < 0 || bit >= limit) {
+            throwBitIndexOob(bit, limit)
+        }
+        let wordIdx = Int64(UInt64(bit) >> 6)
+        let mask = 1u64 << UInt64(bit & 63)
+        if (wordIdx >= words.size) {
+            return growAndSet(wordIdx, mask)
+        }
+        let oldWord = words[wordIdx]
+        let updated = oldWord | mask
+        if (updated == oldWord) {
+            return false
+        }
+        words[wordIdx] = updated
+        setCount++
+        if (hasIter) {
+            invalidateIterators()
+        }
+        true
     }
 
     internal func growAndSet(wordIdx: Int64, mask: UInt64): Bool {
@@ -432,14 +427,19 @@ public class BitSet <: Iterable<Int64> {
     }
 
     private func applyInPlace(otherWords: Array<UInt64>, effOther: Int64, isXor: Bool): Bool {
+        let storage = words
         var changed = false
         var total = setCount
         for (i in 0..effOther) {
-            let oldWord = words[i]
+            let oldWord = storage[i]
             let updated = combineWord(oldWord, otherWords[i], isXor)
             if (updated != oldWord) {
-                words[i] = updated
-                total += popcountU64(updated) - popcountU64(oldWord)
+                storage[i] = updated
+                if (isXor) {
+                    total += popcountU64(updated) - popcountU64(oldWord)
+                } else {
+                    total += popcountU64(updated ^ oldWord)
+                }
                 changed = true
             }
         }

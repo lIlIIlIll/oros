@@ -3,10 +3,14 @@ package oros.collection
 // Shared pure helpers for concrete Int64 flat open-addressing tables and bounded arrays (D-063).
 // Kept non-generic with no class wrappers so cjc -O2 avoids per-element field barriers.
 
+@Frozen
 @OverflowWrapping
 internal func mixInt64(value: Int64): Int64 {
-    let h = value * 0x517cc1b727220a95
-    (h ^ (h >> 32)) & 0x7fff_ffff_ffff_ffff
+    // Multiply before folding so repeated 16-bit lanes cannot cancel each other.
+    // The odd multiplier still permutes consecutive small IDs in a power-of-two table.
+    let multiplier = 0x517cc1b727220a95
+    let high = (value >> 16) * multiplier
+    ((value * multiplier) ^ (high >> 32)) & 0x7fff_ffff_ffff_ffff
 }
 
 internal func int64Pow2Cap(minSlots: Int64): Int64 {
@@ -37,6 +41,12 @@ internal func int64ArrayGrowCap(current: Int64, limit: Int64): Int64 {
         return limit
     }
     current << 1
+}
+
+// Avoid repeated parallel array copies for small tables; large tables still double.
+internal func int64EntryCapacity(current: Int64, limit: Int64): Int64 {
+    if (current == 16) { return min(128, limit) }
+    int64ArrayGrowCap(current, limit)
 }
 
 internal func int64InitialHashCap(maxSize: Int64): Int64 {
@@ -79,7 +89,8 @@ internal func int64BackwardShiftDelete(
     slots: Array<Int64>,
     keys: Array<Int64>,
     slotOfPos: Array<Int64>,
-    startHole: Int64
+    startHole: Int64,
+    keyStride!: Int64 = 1
 ): Unit {
     let mask = slots.size - 1
     var hole = startHole
@@ -87,10 +98,11 @@ internal func int64BackwardShiftDelete(
     var scan = (hole + 1) & mask
     while (slots[scan] != 0) {
         let entryIdx = slots[scan] - 1
-        let ideal = mixInt64(keys[entryIdx]) & mask
+        let ideal = mixInt64(keys[entryIdx * keyStride]) & mask
         if (((scan - ideal) & mask) >= ((scan - hole) & mask)) {
             slots[hole] = slots[scan]
-            slotOfPos[entryIdx] = hole
+            // String indexes locate moved rows by their cached hash instead of a reverse array.
+            if (slotOfPos.size != 0) { slotOfPos[entryIdx] = hole }
             slots[scan] = 0
             hole = scan
         }

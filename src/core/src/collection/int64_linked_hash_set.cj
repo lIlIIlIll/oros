@@ -3,20 +3,12 @@ package oros.collection
 import std.collection.ConcurrentModificationException
 import std.ref.{CleanupPolicy, WeakRef}
 
-private class Int64LhsModToken {
-    var owner: ?Int64LinkedHashSet
-
-    init(owner: Int64LinkedHashSet) {
-        this.owner = Some(owner)
-    }
-}
-
 private class Int64LinkedHashSetIterator <: Iterator<Int64> {
-    private var token: ?Int64LhsModToken
+    private var token: ?PackedIteratorToken<Int64LinkedHashSet>
     private var cursor: Int64 = 0
     private var done: Bool = false
 
-    init(token: Int64LhsModToken) {
+    init(token: PackedIteratorToken<Int64LinkedHashSet>) {
         this.token = Some(token)
     }
 
@@ -59,7 +51,7 @@ public class Int64LinkedHashSet <: Iterable<Int64> {
     private var entryHigh: Int64 = 0
     private var freeHead: Int64 = -1
     internal var count: Int64 = 0
-    private var activeToken: ?WeakRef<Int64LhsModToken> = None
+    private var activeToken: ?WeakRef<PackedIteratorToken<Int64LinkedHashSet>> = None
     private var hasIter: Bool = false
 
     /// Create an empty set bounded to at most `maxSize` distinct elements without preallocation.
@@ -73,6 +65,11 @@ public class Int64LinkedHashSet <: Iterable<Int64> {
     /// Number of stored elements in O(1).
     public prop size: Int64 {
         get() { count }
+    }
+
+    @When[test]
+    internal prop orderCapacityForTest: Int64 {
+        get() { order.size }
     }
 
     /// Configured distinct-element limit in O(1).
@@ -102,20 +99,7 @@ public class Int64LinkedHashSet <: Iterable<Int64> {
             throw IllegalStateException("Int64LinkedHashSet has reached maxSize (${limit})")
         }
         ensureSlotCapacity()
-        let preparedOrder: ?Array<Int64> = if (count == order.size) {
-            let newCap = int64ArrayGrowCap(order.size, limit)
-            let nextOrder = Array<Int64>(newCap, repeat: 0)
-            if (count > 0) {
-                order.copyTo(nextOrder, 0, 0, count)
-            }
-            Some(nextOrder)
-        } else {
-            None
-        }
         let id = allocEntryId()
-        if (let Some(nextOrder) <- preparedOrder) {
-            order = nextOrder
-        }
         let idx = int64FindEmptySlot(slots, value)
         values[id] = value
         slotOfPos[id] = idx
@@ -189,14 +173,18 @@ public class Int64LinkedHashSet <: Iterable<Int64> {
 
     /// Borrow a fast-fail insertion-order iterator sharing a lazy modification token.
     public func iterator(): Iterator<Int64> {
-        let existing: Option<Int64LhsModToken> = match (activeToken) {
+        iteratorFor(None)
+    }
+
+    internal func iteratorFor(container: ?Object): Iterator<Int64> {
+        let existing: Option<PackedIteratorToken<Int64LinkedHashSet>> = match (activeToken) {
             case Some(wr) => wr.value
             case None => None
         }
         let token = match (existing) {
             case Some(live) => live
             case None =>
-                let created = Int64LhsModToken(this)
+                let created = PackedIteratorToken<Int64LinkedHashSet>(this, container)
                 activeToken = Some(WeakRef(created, CleanupPolicy.EAGER))
                 hasIter = true
                 created
@@ -231,13 +219,16 @@ public class Int64LinkedHashSet <: Iterable<Int64> {
             return reuse
         }
         if (entryHigh == values.size) {
-            let newCap = int64ArrayGrowCap(values.size, limit)
+            let newCap = int64EntryCapacity(values.size, limit)
+            let nextOrder = Array<Int64>(newCap, repeat: 0)
             let nextValues = Array<Int64>(newCap, repeat: 0)
             let nextSlotOfPos = Array<Int64>(newCap, repeat: 0)
             if (entryHigh > 0) {
+                order.copyTo(nextOrder, 0, 0, count)
                 values.copyTo(nextValues, 0, 0, entryHigh)
                 slotOfPos.copyTo(nextSlotOfPos, 0, 0, entryHigh)
             }
+            order = nextOrder
             values = nextValues
             slotOfPos = nextSlotOfPos
         }
@@ -261,7 +252,7 @@ public class Int64LinkedHashSet <: Iterable<Int64> {
     private func invalidateIterators(): Unit {
         if (let Some(wr) <- activeToken) {
             if (let Some(token) <- wr.value) {
-                token.owner = None
+                token.invalidate()
             }
             activeToken = None
         }

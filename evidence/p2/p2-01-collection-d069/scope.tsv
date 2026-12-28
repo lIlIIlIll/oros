@@ -1,0 +1,53 @@
+id	原分类	处置	变更前位置	符号	签名	API	依据与边界
+1	F0	保留	src/core/src/collection/bi_map.cj:12	BiEntry.init	init(key: K, value: V)	非公开	逐键创建：Int32 插入试验对构造器去冻结敏感，不以容器构造收益代证
+2	F0	取消冻结	src/core/src/collection/bi_map.cj:33	BiMapIterator.init	init(token: BmModToken<K, V>, inner: Iterator<(K, BiEntry<K, V>)>)	非公开	普通构造；下游保留已有调用方式，升级重编
+3	F3	保留	src/core/src/collection/bi_map.cj:39	BiMapIterator.next	public func next(): Option<(K, V)>	非公开	五个 next 同时去除导致迭代器内部成员在 .cjo 收窄，cjcompat --api 报不兼容
+4	F0	取消冻结	src/core/src/collection/bi_map.cj:101	BiMap.init	public init(maxSize: Int64)	公开	普通构造；下游保留已有调用方式，升级重编
+5	F0	保留	src/core/src/collection/bi_map.cj:351	BiMap.checkReadable	internal func checkReadable(message: String): Unit	非公开	Int32 读负载出现跨库检查开销；保留逐项查询的重入守卫
+6	F3	保留	src/core/src/collection/bi_map.cj:358	BiMap.replaceExisting	private func replaceExisting(existing: BiEntry<K, V>, value: V): Option<V>	非公开	成组取消冻结后，部分条目构造与回滚符号不再导出，通用更新负载退化
+7	F3	保留	src/core/src/collection/bi_map.cj:391	BiMap.insertNew	private func insertNew(key: K, value: V): Option<V>	非公开	成组取消冻结后，部分条目构造与回滚符号不再导出，通用更新负载退化
+8	F3	取消冻结	src/core/src/collection/bi_map.cj:423	BiMap.rollbackReverse	private func rollbackReverse(value: V): Unit	非公开	异常回滚移回普通实现；保留原补偿顺序与异常语义
+9	F3	取消冻结	src/core/src/collection/bi_map.cj:430	BiMap.rollbackForward	private func rollbackForward(key: K): Unit	非公开	异常回滚移回普通实现；保留原补偿顺序与异常语义
+10	F0	取消冻结	src/core/src/collection/bi_map.cj:437	BiMap.checkIdle	private func checkIdle(message: String): Unit	非公开	普通前置检查或容量计算，不绑定为独立冻结体
+11	F3	保留	src/core/src/collection/bi_map.cj:444	BiMap.invalidateIterators	private func invalidateIterators(): Unit	非公开	无活动令牌时也逐次检查；成组撤销使通用变更路径变慢，保留失效协议复审
+12	F3	保留	src/core/src/collection/bit_set.cj:360	BitSet.setSlow	internal func setSlow(bit: Int64): Bool	非公开	去除会丢失 growAndSet 动态导出，保留 D-063 链接入口
+13	F0	取消冻结	src/core/src/collection/bounded_deque.cj:64	BoundedDeque.init	public init(maxSize: Int64)	公开	普通构造；下游保留已有调用方式，升级重编
+14	F0	取消冻结	src/core/src/collection/int64_vector.cj:22	Int64VectorIterator.init	init(token: Int64VectorModToken)	非公开	普通构造；下游保留已有调用方式，升级重编
+15	F0	保留	src/core/src/collection/linked_hash_map.cj:23	LinkedMapEntry.init	init(key: K, value: V)	非公开	逐键创建：Int32 插入试验对构造器去冻结敏感，不以容器构造收益代证
+16	F0	取消冻结	src/core/src/collection/linked_hash_map.cj:43	LinkedHashMapIterator.init	init(token: ModToken<K, V>)	非公开	普通构造；下游保留已有调用方式，升级重编
+17	F3	保留	src/core/src/collection/linked_hash_map.cj:48	LinkedHashMapIterator.next	public func next(): Option<(K, V)>	非公开	五个 next 同时去除导致迭代器内部成员在 .cjo 收窄，cjcompat --api 报不兼容
+18	F3	保留	src/core/src/collection/linked_hash_map.cj:137	LinkedHashMap.contains	public func contains(key: K): Bool	公开	补测整数、字符串键 contains，普通共享泛型调用成本高
+19	F3	保留	src/core/src/collection/linked_hash_map.cj:374	LinkedHashMap.insertNew	private func insertNew(key: K, value: V): Unit	非公开	成组取消冻结后，部分条目构造与回滚符号不再导出，通用更新负载退化
+20	F3	保留	src/core/src/collection/linked_hash_map.cj:403	LinkedHashMap.invalidateIterators	private func invalidateIterators(): Unit	非公开	无活动令牌时也逐次检查；成组撤销使通用变更路径变慢，保留失效协议复审
+21	F0	保留	src/core/src/collection/linked_hash_set.cj:10	LinkedSetEntry.init	init(value: T)	非公开	逐键创建：Int32 插入试验对构造器去冻结敏感，不以容器构造收益代证
+22	F0	取消冻结	src/core/src/collection/linked_hash_set.cj:29	LinkedHashSetIterator.init	init(token: LinkedSetModToken<T>)	非公开	普通构造；下游保留已有调用方式，升级重编
+23	F3	保留	src/core/src/collection/linked_hash_set.cj:34	LinkedHashSetIterator.next	public func next(): Option<T>	非公开	五个 next 同时去除导致迭代器内部成员在 .cjo 收窄，cjcompat --api 报不兼容
+24	F3	取消冻结	src/core/src/collection/linked_hash_set.cj:303	LinkedHashSet.insertOnEmpty	private func insertOnEmpty(value: T): Bool	非公开	空集合插入移回普通路径；非空增长为独立受测路径
+25	F3	保留	src/core/src/collection/linked_hash_set.cj:321	LinkedHashSet.insertWithGrowth	private func insertWithGrowth(value: T): Bool	非公开	Int32 按容量增长负载明显退化，和首次插入分开处理
+26	F3	保留	src/core/src/collection/linked_hash_set.cj:344	LinkedHashSet.invalidateIterators	private func invalidateIterators(): Unit	非公开	无活动令牌时也逐次检查；成组撤销使通用变更路径变慢，保留失效协议复审
+27	F0	取消冻结	src/core/src/collection/multi_map.cj:73	MultiMap.init	public init(maxEntries: Int64)	公开	普通构造；下游保留已有调用方式，升级重编
+28	F0	取消冻结	src/core/src/collection/multi_map.cj:326	MultiMap.checkReadable	internal func checkReadable(message: String): Unit	非公开	普通前置检查或容量计算，不绑定为独立冻结体
+29	F0	取消冻结	src/core/src/collection/multi_map.cj:345	MultiMap.checkIdle	private func checkIdle(message: String): Unit	非公开	普通前置检查或容量计算，不绑定为独立冻结体
+30	F3	保留	src/core/src/collection/multi_map.cj:352	MultiMap.invalidateIterators	private func invalidateIterators(): Unit	非公开	无活动令牌时也逐次检查；成组撤销使通用变更路径变慢，保留失效协议复审
+31	F0	取消冻结	src/core/src/collection/multi_set.cj:10	CountEntry.init	init(count: Int64)	非公开	普通构造；下游保留已有调用方式，升级重编
+32	F0	取消冻结	src/core/src/collection/multi_set.cj:29	MultiSetIterator.init	init(token: MsModToken<T>, inner: Iterator<(T, CountEntry)>)	非公开	普通构造；下游保留已有调用方式，升级重编
+33	F3	保留	src/core/src/collection/multi_set.cj:35	MultiSetIterator.next	public func next(): Option<(T, Int64)>	非公开	五个 next 同时去除导致迭代器内部成员在 .cjo 收窄，cjcompat --api 报不兼容
+34	F0	取消冻结	src/core/src/collection/multi_set.cj:93	MultiSet.init	public init(maxDistinct: Int64)	公开	普通构造；下游保留已有调用方式，升级重编
+35	F0	取消冻结	src/core/src/collection/multi_set.cj:347	MultiSet.checkReadable	internal func checkReadable(message: String): Unit	非公开	普通前置检查或容量计算，不绑定为独立冻结体
+36	F0	取消冻结	src/core/src/collection/multi_set.cj:354	MultiSet.checkIdle	private func checkIdle(message: String): Unit	非公开	普通前置检查或容量计算，不绑定为独立冻结体
+37	F3	保留	src/core/src/collection/multi_set.cj:361	MultiSet.invalidateIterators	private func invalidateIterators(): Unit	非公开	无活动令牌时也逐次检查；成组撤销使通用变更路径变慢，保留失效协议复审
+38	F0	保留	src/core/src/collection/priority_queue.cj:70	PriorityQueue.init	public init(maxSize: Int64, compare: (T, T) -> Int64)	公开	对照两个仅显式构造器冻结状态不同的版本，Int32 比较器负载受影响
+39	F0	取消冻结	src/core/src/collection/priority_queue.cj:79	PriorityQueue.init	internal init(natural: Int64PriorityQueue)	非公开	普通构造；下游保留已有调用方式，升级重编
+40	F3	保留	src/core/src/collection/priority_queue.cj:161	PriorityQueue.pushGeneral	private func pushGeneral(value: T): Unit	非公开	通用 Int32 比较器路径成组撤销后退化，不能由自然序整数臂代证
+41	F0	保留	src/core/src/collection/priority_queue.cj:309	PriorityQueue.checkIdle	private func checkIdle(message: String): Unit	非公开	显式比较器队列逐次入出队校验；单独去除时交替负载退化
+42	F0	保留	src/core/src/collection/priority_queue.cj:403	PriorityQueue.natural	public static func natural(maxSize: Int64): PriorityQueue<T>	公开	单独去除时 -O2 跨包自然序 String 比较崩溃，且丢失内部构造导出
+43	F0	取消冻结	src/core/src/collection/vector.cj:20	VectorIterator.init	init(token: VectorModToken<T>)	非公开	普通构造；下游保留已有调用方式，升级重编
+44	F3	保留	src/core/src/collection/vector.cj:25	VectorIterator.next	public func next(): Option<T>	非公开	五个 next 同时去除导致迭代器内部成员在 .cjo 收窄，cjcompat --api 报不兼容
+45	F0	取消冻结	src/core/src/collection/vector.cj:68	Vector.init	public init(maxSize: Int64)	公开	普通构造；下游保留已有调用方式，升级重编
+46	F0	保留	src/core/src/collection/vector.cj:331	Vector.checkReadable	internal func checkReadable(message: String): Unit	非公开	Vector<Int32> 逐元素下标检查路径；三项合并实测，不拆分归因
+47	F0	保留	src/core/src/collection/vector.cj:343	Vector.checkIdle	private func checkIdle(message: String): Unit	非公开	Vector<Int32> 逐元素下标检查路径；三项合并实测，不拆分归因
+48	F0	保留	src/core/src/collection/vector.cj:350	Vector.checkElementIndex	private func checkElementIndex(index: Int64): Unit	非公开	Vector<Int32> 逐元素下标检查路径；三项合并实测，不拆分归因
+49	F0	取消冻结	src/core/src/collection/vector.cj:373	Vector.growTarget	private func growTarget(needed: Int64): Int64	非公开	普通前置检查或容量计算，不绑定为独立冻结体
+50	F0	保留	src/core/src/collection/vector.cj:379	Vector.copyToCapacity	private func copyToCapacity(target: Int64): Array<Option<T>>	非公开	Vector<Int32> 实际增长时复制；单独去除导致增长负载退化
+51	F3	保留	src/core/src/collection/vector.cj:388	Vector.stageSource	private func stageSource(source: Iterable<T>, headroom: Int64): Option<ArrayList<T>>	非公开	外部源与谓词走通用热循环；批量取源与标记的实际调用成本上升
+52	F3	保留	src/core/src/collection/vector.cj:417	Vector.markMatches	private func markMatches(predicate: (T) -> Bool): (Option<Array<UInt64>>, Int64)	非公开	外部源与谓词走通用热循环；批量取源与标记的实际调用成本上升

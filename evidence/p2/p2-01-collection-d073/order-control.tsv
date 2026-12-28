@@ -1,0 +1,7 @@
+version	order	median_ns
+prev	shuffle	4462828
+curr	shuffle	4531540
+curr	std-shuffle	5616534
+prev	repeat	4035385
+curr	repeat	4348475
+curr	std-repeat	4567162

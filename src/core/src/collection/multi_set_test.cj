@@ -184,6 +184,15 @@ func multiSetReentryAndWeakRefRelease(): Unit {
     state.onHash = None
     @Expect(ms.accessStateForTest, 0)
 
+    let pending = ms.iterator()
+    @Expect(refEq(it.next().getOrThrow()[0], k1))
+    @Expect(refEq(pending.next().getOrThrow()[0], k1))
+    @Expect(it.next().isNone())
+    @Expect(ms.add(k1), 2)
+    @Expect(it.next().isNone())
+    msExpectCme({ => let _ = pending.next() })
+    msExpectCme({ => let _ = pending.next() })
+
     let (prunedMs, prRef) = msPrunedByRemove()
     forceCollectionGc(prunedMs)
     @Expect(prRef.value.isNone())
@@ -255,6 +264,26 @@ private func msAbandoned(): (Iterator<(MsObj, Int64)>, WeakRef<MsObj>) {
     let staleIt = ms.iterator()
     let _ = msAddTracked(ms, 2)
     (staleIt, wr)
+}
+
+@Test
+func multiSetStringGrowthOverflowAndPruning(): Unit {
+    let bag = MultiSet<String>(301)
+    for (i in 0..300) { let _ = bag.add("键${i}", delta: i + 1) }
+    let remaining = Int64.Max - bag.totalCount
+    @Expect(bag.add("", delta: remaining), remaining)
+    let it = bag.iterator()
+    msExpectOverflow({ => let _ = bag.add("overflow") })
+    @Expect(bag.add("", delta: 0), remaining)
+    @Expect(it.next().isSome())
+    @Expect(bag.removeAll(""), remaining)
+    msExpectCme({ => let _ = it.next() })
+    for (i in 0..300:2) { @Expect(bag.removeAll("键${i}"), i + 1) }
+    @Expect(bag.distinctSize, 150)
+    for (i in 1..300:2) { @Expect(bag.count("键${i}"), i + 1) }
+    bag.clear()
+    @Expect(bag.totalCount, 0)
+    @Expect(bag.add(""), 1)
 }
 
 @Test

@@ -291,13 +291,50 @@ func tryDifferenceFast<T>(left: Array<T>, right: Array<T>): Option<Array<T>> whe
     }
 }
 
+// Dense nonnegative IDs need one byte of membership state instead of a hash table.
+// Cap the working set and fall back before allocating if any ID is out of range.
+private func denseDomain(left: Array<Int64>, right: Array<Int64>): Int64 {
+    let size = min(max(left.size, right.size), 65536)
+    if (size < 64) { return 0 }
+    var bits: Int64 = 0
+    for (v in left) { bits |= v }
+    for (v in right) { bits |= v }
+    if (bits < 0 || bits >= size) { return 0 }
+    bits + 1
+}
+
+private func collectDense(items: Array<Int64>, seen: Array<UInt8>, out: Array<Int64>, start: Int64): Int64 {
+    var n = start
+    for (item in items) {
+        if (seen[item] == 0u8) {
+            seen[item] = 1u8
+            out[n] = item
+            n++
+        }
+    }
+    n
+}
+
 func distinctInt64(items: Array<Int64>): Array<Int64> {
+    let size = denseDomain(items, Array<Int64>())
+    if (size > 0) {
+        let seen = Array<UInt8>(size, repeat: 0u8)
+        let out = Array<Int64>(size, repeat: 0)
+        return finishInt64(out, collectDense(items, seen, out, 0))
+    }
     let state = Int64SetState(items.size)
     let out = Array<Int64>(items.size, repeat: 0)
     finishInt64(out, addUniqueInt64(items, state, out, 0))
 }
 
 func unionInt64(left: Array<Int64>, right: Array<Int64>): Array<Int64> {
+    let size = denseDomain(left, right)
+    if (size > 0) {
+        let seen = Array<UInt8>(size, repeat: 0u8)
+        let out = Array<Int64>(size, repeat: 0)
+        let n = collectDense(left, seen, out, 0)
+        return finishInt64(out, collectDense(right, seen, out, n))
+    }
     let total = left.size + right.size
     let state = Int64SetState(total)
     let out = Array<Int64>(total, repeat: 0)
@@ -306,6 +343,13 @@ func unionInt64(left: Array<Int64>, right: Array<Int64>): Array<Int64> {
 }
 
 func differenceInt64(left: Array<Int64>, right: Array<Int64>): Array<Int64> {
+    let size = denseDomain(left, right)
+    if (size > 0) {
+        let seen = Array<UInt8>(size, repeat: 0u8)
+        for (v in right) { seen[v] = 1u8 }
+        let out = Array<Int64>(min(size, left.size), repeat: 0)
+        return finishInt64(out, collectDense(left, seen, out, 0))
+    }
     let state = Int64SetState(left.size + right.size)
     markBlockedInt64(right, state)
     let out = Array<Int64>(left.size, repeat: 0)
@@ -343,6 +387,13 @@ private func buildRightStates(right: Array<Int64>): (Array<Int64>, Array<UInt8>,
 }
 
 func intersectInt64(left: Array<Int64>, right: Array<Int64>): Array<Int64> {
+    let size = denseDomain(left, right)
+    if (size > 0) {
+        let seen = Array<UInt8>(size, repeat: 1u8)
+        for (v in right) { seen[v] = 0u8 }
+        let out = Array<Int64>(min(size, min(left.size, right.size)), repeat: 0)
+        return finishInt64(out, collectDense(left, seen, out, 0))
+    }
     let (keys, states, mask) = buildRightStates(right)
     let outCap = if (left.size < right.size) { left.size } else { right.size }
     let out = Array<Int64>(outCap, repeat: 0)

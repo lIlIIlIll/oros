@@ -256,3 +256,22 @@ func boundedDequeDifferentialMatchesListModel(): Unit {
         }
     }
 }
+
+@Test
+func boundedDequeWrappedGrowAndIterator(): Unit {
+    let dq = BoundedDeque<Int64>(16)
+    for (i in 0..4) { dq.pushBack(i) }
+    @Expect(dq.popFront(), Some(0))
+    @Expect(dq.popFront(), Some(1))
+    dq.pushBack(4)
+    dq.pushBack(5)
+    // Ring is now wrapped: head=2, elements [2, 3, 4, 5]. Grow on both ends.
+    dq.pushFront(1)
+    @Expect(dq.toArray(), [1, 2, 3, 4, 5])
+    let it = dq.iterator()
+    dq.pushBack(6)
+    dqExpectCme({ => let _ = it.next() })
+    let out = ArrayList<Int64>()
+    for (v in dq) { out.add(v) }
+    @Expect(out.toArray(), [1, 2, 3, 4, 5, 6])
+}

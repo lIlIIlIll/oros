@@ -282,6 +282,123 @@ func multiMapWeakRefReleasesIncludingMultiValueRemoveFirst(): Unit {
 }
 
 @Test
+func multiMapStringIndexDistinguishesCollidingLongKeys(): Unit {
+    let index = StringIndex(32)
+    // Inject a shared hash directly, including a missing key of the same byte length.
+    let hash: Int64 = 17
+    for (n in 0..20) {
+        index.reserveRow()
+        index.append("common-prefix-${100 + n}", hash)
+    }
+    @Expect(index.find("common-prefix-123", hash), -1)
+    index.remove(index.find("common-prefix-103", hash))
+    @Expect(index.find("common-prefix-103", hash), -1)
+    for (n in 0..20) {
+        if (n == 3) { continue }
+        let key = "common-prefix-${100 + n}"
+        let row = index.find(key, hash)
+        @Expect(row >= 0)
+        @Expect(index.keys[row], key)
+    }
+}
+
+@Test
+func multiMapStringPromotedBucketsAndPaddedKeys(): Unit {
+    let map = MultiMap<String, String>(128)
+    let keys = ["", "\u{0}", "a", "a\u{0}", "12345678", "12345678a", "12345678b", "中文文本"]
+    for (key in keys) { map.add(key, key) }
+    for (i in 0..40) { map.add("a", "v${i}") }
+    @Expect(map.keys(), keys)
+    @Expect(map.valueCount("a"), 41)
+    @Expect(map.removeFirst("a"), Some("a"))
+    let values = map.removeAll("a")
+    @Expect(values, Array<String>(40, { i => "v${i}" }))
+    map.add("a", "replacement")
+    values[0] = "changed"
+    @Expect(map.get("a"), ["replacement"])
+    for (key in keys) {
+        if (key != "a") { @Expect(map.get(key), [key]) }
+    }
+}
+
+@Test
+func multiMapStringHintSurvivesMovedRowsAndSharedPrefixes(): Unit {
+    let map = MultiMap<String, String>(64)
+    let empty = map.iterator()
+    let keys = ["abcdefghX", "abcdefghY", "abcdefg\u{0}", "abcdefg\u{1}", "一二三", "一二四"]
+    for (key in keys) { map.add(key, "0") }
+    mmExpectCme({ => let _ = empty.next() })
+    for (i in [0, 0, 1, 3, 2, 5, 4, 4]) { map.add(keys[i], "${i}") }
+    @Expect(map.get(keys[0]), ["0", "0", "0"])
+    @Expect(map.get(keys[1]), ["0", "1"])
+    @Expect(map.get(keys[4]), ["0", "4", "4"])
+    for (i in [4, 0, 5, 1, 2]) {
+        let before = map.get(keys[i])
+        @Expect(map.removeAll(keys[i]), before)
+        @Expect(!map.containsKey(keys[i]))
+    }
+    @Expect(map.keys(), [keys[3]])
+    @Expect(map.removeFirst(keys[3]), Some("0"))
+    @Expect(map.removeFirst(keys[3]), Some("3"))
+    @Expect(map.isEmpty)
+    map.add("", "last")
+    @Expect(map.keys(), [""])
+    @Expect(map.iterator().next().getOrThrow()[1], "last")
+}
+
+@Test
+func multiMapStringOrderSurvivesSwapRemoval(): Unit {
+    let map = MultiMap<String, String>(302)
+    for (i in 0..300) { map.add("键${i}", "值${i}") }
+    map.add("", "")
+    map.add("", "尾")
+    let it = map.iterator()
+    mmExpectState({ => map.add("", "overflow") })
+    @Expect(map.removeFirst("absent").isNone())
+    let (firstKey, firstValue) = it.next().getOrThrow()
+    @Expect(firstKey, "键0")
+    @Expect(firstValue, "值0")
+    let copy = map.get("")
+    copy[0] = "changed"
+    @Expect(map.removeFirst(""), Some(""))
+    mmExpectCme({ => let _ = it.next() })
+    for (i in 0..300:2) { @Expect(map.removeAll("键${i}"), ["值${i}"]) }
+    map.add("键0", "重插")
+    @Expect(map.valueCount(""), 1)
+    @Expect(map.containsKey("键0"))
+    let keys = map.keys()
+    let pairs = map.toArray()
+    var cursor = 0
+    for ((key, value) in map) {
+        @Expect(key, keys[cursor])
+        @Expect(pairs[cursor][0], key)
+        @Expect(pairs[cursor][1], value)
+        if (cursor < 150) { @Expect(key, "键${cursor * 2 + 1}") }
+        cursor++
+    }
+    @Expect(cursor, 152)
+    @Expect(pairs[150][0], "")
+    @Expect(pairs[150][1], "尾")
+    @Expect(pairs[151][0], "键0")
+    @Expect(pairs[151][1], "重插")
+    map.clear()
+    @Expect(map.isEmpty)
+    @Expect(map.keyCount, 0)
+}
+
+@Test
+func multiMapRehashPreservesReusedRows(): Unit {
+    let map = MultiMap<Int64, Int64>(300)
+    for (key in 0..24) { map.add(key, key) }
+    for (key in 0..12) { @Expect(map.removeFirst(key), Some(key)) }
+    for (key in 24..212) { map.add(key, key) }
+    @Expect(map.keys(), Array<Int64>(200, { i => i + 12 }))
+    for (key in 12..212) { @Expect(map.get(key), [key]) }
+    for (key in 12..212) { @Expect(map.removeAll(key), [key]) }
+    @Expect(map.isEmpty)
+}
+
+@Test
 func multiMapDifferentialMatchesNaiveModel(): Unit {
     let limits: Array<Int64> = [0, 1, 3, 12]
     var rng: UInt64 = 0xC4A1_0001_5EEDu64

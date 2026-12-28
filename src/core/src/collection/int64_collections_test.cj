@@ -82,6 +82,26 @@ func int64VectorContractsAndAtomicOps(): Unit {
 }
 
 @Test
+func int64VectorGrowthAndLatePredicateFailure(): Unit {
+    let vec = Int64Vector(513)
+    for (i in 0..513) { vec.add(i) }
+    @Expect(vec.capacity, 513)
+    let it = vec.iterator()
+    try {
+        let _ = vec.removeIf { value =>
+            if (value == 512) { throw Int64TestBoom("last") }
+            value >= 63
+        }
+        @Fail("Expected predicate failure")
+    } catch (_: Int64TestBoom) {}
+    @Expect(it.next(), Some(0))
+    @Expect(vec.toArray(), Array<Int64>(513, { i => i }))
+    @Expect(vec.removeIf { value => value >= 63 && value < 512 }, 449)
+    @Expect(vec.size, 64)
+    @Expect(vec[63], 512)
+}
+
+@Test
 func int64LinkedHashMapAndSetContractsAndDiff(): Unit {
     let map = Int64LinkedHashMap(0)
     @Expect(map.get(0), None)
@@ -557,6 +577,34 @@ func int64VectorReentryOverlapAndPositionalBounds(): Unit {
 }
 
 @Test
+func int64MultiMapPromotionDeletionAndReuse(): Unit {
+    let map = Int64MultiMap(512)
+    for (i in 0..140) { map.add(i * 1024, i) }
+    for (key in [0, 64 * 1024, 139 * 1024]) {
+        for (i in 1..8) { map.add(key, i) }
+        let snapshot = map.get(key)
+        snapshot[0] = -1
+        let it = map.iterator()
+        map.add(key, 8)
+        try {
+            let _ = it.next()
+            @Fail("Promotion must invalidate live iterators")
+        } catch (_: ConcurrentModificationException) {}
+        @Expect(map.removeAll(key), [key / 1024, 1, 2, 3, 4, 5, 6, 7, 8])
+        map.add(key, -1)
+        @Expect(map.get(key), [-1])
+    }
+    @Expect(map.keys()[137..140], [0, 64 * 1024, 139 * 1024])
+    @Expect(map.get(138 * 1024), [138])
+    map.clear()
+    map.add(0, 123)
+    let remaining = map.toArray()
+    @Assert(remaining.size, 1)
+    @Expect(remaining[0][0], 0)
+    @Expect(remaining[0][1], 123)
+}
+
+@Test
 func int64MultiMapWrappedRingGrowthAndDifferentials(): Unit {
     // Wrap ring buffer so head != 0, then grow past 8 and past 16 preserving FIFO order.
     let mmWrap = Int64MultiMap(64)
@@ -784,6 +832,29 @@ private func i64AssertOwnerReleased<T, O>(
     if (!released) {
         @Fail("WeakRef owner not released for ${label} (exhausted=${exhausted})")
     }
+}
+
+@Test
+func packedIteratorsKeepGenericOwnersAlive(): Unit {
+    let (vector, vectorRef) = spawn {
+        let owner = Vector<Int64>(2)
+        owner.add(41)
+        (owner.iterator(), WeakRef(owner, CleanupPolicy.EAGER))
+    }.get()
+    let (map, mapRef) = spawn {
+        let owner = LinkedHashMap<Int64, Int64>(2)
+        let _ = owner.put(42, 43)
+        (owner.iterator(), WeakRef(owner, CleanupPolicy.EAGER))
+    }.get()
+    forceCollectionGc((vector, map))
+    @Assert(vectorRef.value.isSome())
+    @Assert(mapRef.value.isSome())
+    @Expect(vector.next(), Some(41))
+    if (let Some(owner) <- mapRef.value) {
+        let _ = owner.remove(42)
+    }
+    i64ExpectCme({ => let _ = map.next() })
+    @Expect(vector.next().isNone())
 }
 
 @Test

@@ -9,8 +9,13 @@ import std.collection.{ArrayList, HashMap, HashSet}
  * increased GC overhead under Server pyperf measurements.
  */
 
+// Bound speculative storage when most inputs are duplicates.
+private func stringSet(size: Int64): HashSet<String> {
+    HashSet<String>(if (size > 512) { 512 } else { size })
+}
+
 func distinctString(items: Array<String>): Array<String> {
-    let seen = HashSet<String>()
+    let seen = stringSet(items.size)
     let out = ArrayList<String>()
     for (item in items) {
         if (seen.add(item)) {
@@ -73,7 +78,7 @@ func countByString(items: Array<String>, key: (String) -> String): Array<(String
 }
 
 func unionString(left: Array<String>, right: Array<String>): Array<String> {
-    let seen = HashSet<String>()
+    let seen = stringSet(max(left.size, right.size))
     let out = ArrayList<String>()
     for (item in left) {
         if (seen.add(item)) {
@@ -89,7 +94,7 @@ func unionString(left: Array<String>, right: Array<String>): Array<String> {
 }
 
 func intersectString(left: Array<String>, right: Array<String>): Array<String> {
-    let rightSet = HashSet<String>()
+    let rightSet = stringSet(right.size)
     for (item in right) {
         let _ = rightSet.add(item)
     }
@@ -103,7 +108,7 @@ func intersectString(left: Array<String>, right: Array<String>): Array<String> {
 }
 
 func differenceString(left: Array<String>, right: Array<String>): Array<String> {
-    let seen = HashSet<String>()
+    let seen = stringSet(max(left.size, right.size))
     for (item in right) {
         let _ = seen.add(item)
     }

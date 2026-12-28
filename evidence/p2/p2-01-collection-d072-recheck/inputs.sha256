@@ -1,0 +1,5 @@
+732105a42ab0dc12b5c3751cad70fcb8b6415b1adb480eba3f123e64675f4ecc  evidence/p2/p2-01-collection-d072/receipts.sha256
+9bc2c7b67849f1fda296b3c1f1d07025df601053f6e4e0be0c53ee6082a3b046  evidence/p2/p2-01-collection-d072/selected.sha256
+98868a6bfa344d052809e4a7b8c9db23819cda0c5649f74feb1324920c38827e  tests/supplemental/d072/paired.py
+43e45e7b00f5108c6e69b851421bbf4d5814c931f00ba51d7baa63d13bf7bf55  tests/supplemental/d072/replay.py
+b97f6041b13a3efaefd5c8284736173e35ae20ec19adb6bd282584bc0350105f  tests/supplemental/d072/set_clear.cj

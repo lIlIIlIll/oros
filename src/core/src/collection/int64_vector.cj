@@ -3,15 +3,24 @@ package oros.collection
 import std.collection.{ArrayList, ConcurrentModificationException}
 import std.ref.{CleanupPolicy, WeakRef}
 
-private class Int64VectorModToken {
+internal func packedVectorCapacity(current: Int64, needed: Int64, limit: Int64): Int64 {
+    if (current == 0) { return max(needed, min(4, limit)) }
+    // Bound the number of early copies, then double without exceeding the limit.
+    let grown = if (current < 512) { min(current * 8, limit) } else { int64ArrayGrowCap(current, limit) }
+    max(needed, grown)
+}
+
+internal class Int64VectorModToken {
     var owner: ?Int64Vector
+    var container: ?Object = None
 
     init(owner: Int64Vector) {
         this.owner = Some(owner)
     }
 }
 
-private class Int64VectorIterator <: Iterator<Int64> {
+// A concrete instantiation keeps next() visible to an optimized cross-package for loop.
+internal class Int64VectorIterator<T> <: Iterator<Int64> {
     private var token: ?Int64VectorModToken
     private var cursor: Int64 = 0
     private var done: Bool = false
@@ -20,6 +29,7 @@ private class Int64VectorIterator <: Iterator<Int64> {
         this.token = Some(token)
     }
 
+    @Frozen
     public func next(): Option<Int64> {
         if (done) {
             return None
@@ -44,9 +54,77 @@ private class Int64VectorIterator <: Iterator<Int64> {
     }
 }
 
+// As with BitSet, use generic bodies for cross-package array access on cjc 1.3.
+@Frozen
+internal func vectorFilter<T>(vec: Int64Vector, predicate: (Int64) -> Bool, _: T): Int64 {
+    if (vec.accessState != 0) {
+        throw IllegalStateException("Cannot mutate Int64Vector during an active operation")
+    }
+    vec.accessState++
+    try {
+        vectorMark<T>(vec, vec.items, vec.count, predicate)
+    } finally {
+        vec.accessState--
+    }
+}
+
+@Frozen
+internal func vectorMark<T>(vec: Int64Vector, buf: Array<Int64>, total: Int64, predicate: (Int64) -> Bool): Int64 {
+    var i: Int64 = 0
+    while (i < total && !predicate(buf[i])) { i++ }
+    if (i == total) { return 0 }
+    // Do not touch live storage until every predicate has returned successfully.
+    let marks = Array<UInt64>(((total - 1) >> 6) + 1, repeat: 0u64)
+    marks[i >> 6] = 1u64 << UInt64(i & 63)
+    i++
+    while (i < total) {
+        if (predicate(buf[i])) {
+            marks[i >> 6] |= 1u64 << UInt64(i & 63)
+        }
+        i++
+    }
+    vec.compact(marks)
+}
+
+@Frozen
+@OverflowWrapping
+internal func vectorRead<T>(items: Array<T>, count: Int64, index: Int64): T {
+    if (UInt64(index) >= UInt64(count)) {
+        throwVectorIndex(index, count)
+    }
+    items[index]
+}
+
+internal func throwVectorIndex(index: Int64, count: Int64): Nothing {
+    throw IndexOutOfBoundsException("Index ${index} out of bounds for size ${count}")
+}
+
+@Frozen
+@OverflowWrapping
+internal func vectorWrite<T>(vec: Int64Vector, index: Int64, value: Int64, _: T): Unit {
+    if (vec.accessState != 0 || UInt64(index) >= UInt64(vec.count) || vec.hasIter) {
+        vec.replaceChecked(index, value)
+        return
+    }
+    vec.items[index] = value
+}
+
+@Frozen
+internal func vectorAppend<T>(vec: Int64Vector, value: Int64, _: T): Unit {
+    let index = vec.count
+    let items = vec.items
+    if (vec.accessState != 0 || index == items.size || vec.hasIter) {
+        vec.appendChecked(value)
+        return
+    }
+    items[index] = value
+    vec.count = index + 1
+}
+
 /**
  * Bounded contiguous `Int64` dynamic array backed directly by `Array<Int64>` with no
- * `Option<Int64>` boxing (D-063). Not thread-safe; no `@Frozen` annotations.
+ * `Option<Int64>` boxing (D-063). Not thread-safe. Indexed access, append, filtering and iteration
+ * are frozen (D-065). Small buffers grow eightfold, then double, bounded by `maxSize`.
  */
 public class Int64Vector <: Iterable<Int64> {
     private let limit: Int64
@@ -54,7 +132,7 @@ public class Int64Vector <: Iterable<Int64> {
     internal var count: Int64 = 0
     internal var accessState: Int64 = 0
     private var activeToken: ?WeakRef<Int64VectorModToken> = None
-    private var hasIter: Bool = false
+    internal var hasIter: Bool = false
 
     /// Create an empty vector bounded to `maxSize` elements without preallocation.
     public init(maxSize: Int64) {
@@ -85,25 +163,15 @@ public class Int64Vector <: Iterable<Int64> {
     }
 
     /// Return element at zero-based `index` in O(1).
+    @Frozen
     public operator func [](index: Int64): Int64 {
-        if (index < 0 || index >= count) {
-            throw IndexOutOfBoundsException("Index ${index} out of bounds for size ${count}")
-        }
-        items[index]
+        vectorRead(items, count, index)
     }
 
     /// Replace element at zero-based `index` in O(1), invalidating live iterators even if equal.
+    @Frozen
     public operator func [](index: Int64, value!: Int64): Unit {
-        if (accessState != 0) {
-            throw IllegalStateException("Cannot mutate Int64Vector during an active operation")
-        }
-        if (index < 0 || index >= count) {
-            throw IndexOutOfBoundsException("Index ${index} out of bounds for size ${count}")
-        }
-        items[index] = value
-        if (hasIter) {
-            invalidateIterators()
-        }
+        vectorWrite<Unit>(this, index, value, ())
     }
 
     /// Ensure capacity for `additional` more elements without changing `size` or invalidating iterators.
@@ -122,21 +190,29 @@ public class Int64Vector <: Iterable<Int64> {
     }
 
     /// Append `value` in amortized O(1), throwing `IllegalStateException` when full.
+    @Frozen
     public func add(value: Int64): Unit {
-        if (accessState != 0) {
-            throw IllegalStateException("Cannot mutate Int64Vector during an active operation")
-        }
+        vectorAppend<Unit>(this, value, ())
+    }
+
+    internal func appendChecked(value: Int64): Unit {
+        checkIdle("Cannot mutate Int64Vector during an active operation")
         if (count == limit) {
             throw IllegalStateException("Int64Vector has reached maxSize (${limit})")
         }
         if (count == items.size) {
-            items = copyToCapacity(nextOrderCapacity(items.size, limit))
+            items = copyToCapacity(growTarget(count + 1))
         }
         items[count] = value
         count++
-        if (hasIter) {
-            invalidateIterators()
-        }
+        if (hasIter) { invalidateIterators() }
+    }
+
+    internal func replaceChecked(index: Int64, value: Int64): Unit {
+        checkIdle("Cannot mutate Int64Vector during an active operation")
+        if (index < 0 || index >= count) { throwVectorIndex(index, count) }
+        items[index] = value
+        if (hasIter) { invalidateIterators() }
     }
 
     /// Insert all elements yielded by `source` at `at` atomically. Self-insertion reads a snapshot.
@@ -174,47 +250,15 @@ public class Int64Vector <: Iterable<Int64> {
     }
 
     /// Remove elements matching `predicate` atomically; predicate failure leaves state and iterators intact.
+    @Frozen
     public func removeIf(predicate: (Int64) -> Bool): Int64 {
-        checkIdle("Cannot mutate Int64Vector during an active operation")
-        if (count == 0) {
-            return 0
-        }
-        let wordCount = ((count - 1) >> 6) + 1
-        var marks = Array<UInt64>()
-        var removedCount: Int64 = 0
+        vectorFilter<Unit>(this, predicate, ())
+    }
+
+    internal func compact(marks: Array<UInt64>): Int64 {
         let buf = items
         let total = count
-        accessState++
-        try {
-            var wi: Int64 = 0
-            while (wi < wordCount) {
-                let base = wi << 6
-                let end = if (base + 64 < total) { base + 64 } else { total }
-                var word: UInt64 = 0u64
-                var bit: UInt64 = 1u64
-                var i = base
-                while (i < end) {
-                    if (predicate(buf[i])) {
-                        word |= bit
-                        removedCount++
-                    }
-                    bit <<= 1
-                    i++
-                }
-                if (word != 0u64) {
-                    if (marks.size == 0) {
-                        marks = Array<UInt64>(wordCount, repeat: 0u64)
-                    }
-                    marks[wi] = word
-                }
-                wi++
-            }
-        } finally {
-            accessState--
-        }
-        if (removedCount == 0) {
-            return 0
-        }
+        let wordCount = marks.size
         var write: Int64 = 0
         for (wi in 0..wordCount) {
             var mask = marks[wi]
@@ -226,23 +270,21 @@ public class Int64Vector <: Iterable<Int64> {
                     buf.copyTo(buf, base, write, len)
                 }
                 write += len
-            } else {
-                for (i in base..end) {
-                    if ((mask & 1u64) == 0u64) {
-                        if (write != i) {
-                            buf[write] = buf[i]
-                        }
-                        write++
-                    }
-                    mask >>= 1
+                continue
+            }
+            for (i in base..end) {
+                if ((mask & 1u64) == 0u64) {
+                    if (write != i) { buf[write] = buf[i] }
+                    write++
                 }
+                mask >>= 1
             }
         }
         count = write
         if (hasIter) {
             invalidateIterators()
         }
-        removedCount
+        total - write
     }
 
     /// Remove all elements while retaining backing capacity. Empty clear does not invalidate iterators.
@@ -268,12 +310,17 @@ public class Int64Vector <: Iterable<Int64> {
     }
 
     /// Borrow a fast-fail iterator sharing a lazy modification token.
+    @Frozen
     public func iterator(): Iterator<Int64> {
+        Int64VectorIterator<Unit>(iterationToken())
+    }
+
+    internal func iterationToken(): Int64VectorModToken {
         let existing: Option<Int64VectorModToken> = match (activeToken) {
             case Some(wr) => wr.value
             case None => None
         }
-        let token = match (existing) {
+        match (existing) {
             case Some(live) => live
             case None =>
                 let created = Int64VectorModToken(this)
@@ -281,7 +328,6 @@ public class Int64Vector <: Iterable<Int64> {
                 hasIter = true
                 created
         }
-        Int64VectorIterator(token)
     }
 
     private func insertArray(at: Int64, src: Array<Int64>): Int64 {
@@ -323,8 +369,7 @@ public class Int64Vector <: Iterable<Int64> {
     }
 
     private func growTarget(needed: Int64): Int64 {
-        let grown = nextOrderCapacity(items.size, limit)
-        if (needed > grown) { needed } else { grown }
+        packedVectorCapacity(items.size, needed, limit)
     }
 
     private func copyToCapacity(target: Int64): Array<Int64> {
@@ -366,6 +411,7 @@ public class Int64Vector <: Iterable<Int64> {
         if (let Some(wr) <- activeToken) {
             if (let Some(token) <- wr.value) {
                 token.owner = None
+                token.container = None
             }
             activeToken = None
         }

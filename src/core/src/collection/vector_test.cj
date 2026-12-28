@@ -277,6 +277,39 @@ func vectorRemoveIfAtomicAndMultiWord(): Unit {
 }
 
 @Test
+func vectorGenericCallbacksPreserveStateUntilCommit(): Unit {
+    // Int32 exercises the generic path rather than the Int64 or String stores.
+    let v = Vector<Int32>(8)
+    v.add(1)
+    v.add(2)
+    let it = v.iterator()
+    let source = HookIterable<Int32>([3, 4], { step =>
+        if (step == 1) { throw VecProbeException("source") }
+    })
+    try {
+        let _ = v.insertAll(1, source)
+        @Fail("Expected source failure")
+    } catch (_: VecProbeException) {}
+    @Expect(v.toArray(), [Int32(1), Int32(2)])
+    @Expect(it.next(), Some(Int32(1)))
+
+    try {
+        let _ = v.removeIf({ x =>
+            if (x == 2) { throw VecProbeException("predicate") }
+            vecExpectState({ => v[0] = 3 })
+            true
+        })
+        @Fail("Expected predicate failure")
+    } catch (_: VecProbeException) {}
+    @Expect(v.toArray(), [Int32(1), Int32(2)])
+    @Expect(it.next(), Some(Int32(2)))
+    @Expect(v.insertAll(1, v), 2)
+    vecExpectCme({ => let _ = it.next() })
+    @Expect(v.removeIf({ x => x == 1 }), 2)
+    @Expect(v.toArray(), [Int32(2), Int32(2)])
+}
+
+@Test
 func vectorClearIteratorAndSnapshot(): Unit {
     let v = Vector<Int64>(8)
     v.add(10)
@@ -486,4 +519,292 @@ func vectorDifferentialMatchesReferenceModel(): Unit {
             }
         }
     }
+}
+
+@Test
+func vectorStringCapacityMatchesPackedGrowth(): Unit {
+    let vec = Vector<String>(2050)
+    @Expect(vec.capacity, 0)
+    for (i in 0..2050) {
+        vec.add("v${i}")
+        if (i == 0) { @Expect(vec.capacity, 4) }
+        if (i == 4) { @Expect(vec.capacity, 32) }
+        if (i == 32) { @Expect(vec.capacity, 256) }
+        if (i == 256) { @Expect(vec.capacity, 2048) }
+    }
+    @Expect(vec.capacity, 2050)
+    @Expect(vec[0], "v0")
+    @Expect(vec[2049], "v2049")
+}
+
+@Test
+func vectorStringFastPathAndEdgeCases(): Unit {
+    vecExpectArg({ => let _ = Vector<String>(-1) })
+    let zero = Vector<String>(0)
+    @Expect(zero.size, 0)
+    @Expect(zero.capacity, 0)
+    @Expect(zero.isEmpty)
+    zero.reserve(0)
+    vecExpectState({ => zero.reserve(1) })
+    vecExpectState({ => zero.add("x") })
+    @Expect(zero.insertAll(0, Array<String>()), 0)
+    vecExpectBounds({ => let _ = zero[0] })
+    vecExpectBounds({ => zero[0] = "x" })
+
+    let v = Vector<String>(8)
+    let itEmpty = v.iterator()
+    v.clear()
+    @Expect(v.insertAll(0, Array<String>()), 0)
+    @Expect(itEmpty.next().isNone())
+
+    // Non-ASCII UTF-8, empty string, and embedded NUL must round-trip verbatim.
+    let utf8 = ["", "你好", "a\0b", "\u{1f680}\u{2728}"]
+    for (s in utf8) { v.add(s) }
+    @Expect(v.size, 4)
+    @Expect(v.toArray(), utf8)
+    @Expect(v[1], "你好")
+    @Expect(v[2], "a\0b")
+
+    let snap = v.toArray()
+    snap[0] = "mutated"
+    @Expect(v[0], "")
+
+    let itReserve = v.iterator()
+    v.reserve(4)
+    @Expect(v.capacity, 8)
+    @Expect(itReserve.next(), Some(""))
+    @Expect(itReserve.next(), Some("你好"))
+    @Expect(itReserve.next(), Some("a\0b"))
+    @Expect(itReserve.next(), Some("\u{1f680}\u{2728}"))
+    @Expect(itReserve.next().isNone())
+
+    // Equal-value replacement still invalidates live iterators.
+    let itEq = v.iterator()
+    v[1] = "你好"
+    vecExpectCme({ => let _ = itEq.next() })
+    vecExpectCme({ => let _ = itEq.next() })
+
+    // Exhausted iterator stays None after subsequent mutation.
+    @Expect(v.remove(1), "你好")
+    @Expect(itReserve.next().isNone())
+    @Expect(v.toArray(), ["", "a\0b", "\u{1f680}\u{2728}"])
+
+    // Array fast path: aliasing copy independence, in-place overlapping shift, and overflow atomicity.
+    let patch = ["p0", "p1"]
+    @Expect(v.insertAll(1, patch), 2)
+    patch[0] = "changed"
+    @Expect(v.toArray(), ["", "p0", "p1", "a\0b", "\u{1f680}\u{2728}"])
+    let itOverflow = v.iterator()
+    vecExpectState({ => let _ = v.insertAll(2, ["x", "y", "z", "w"]) })
+    @Expect(v.size, 5)
+    @Expect(itOverflow.next(), Some(""))
+    @Expect(itOverflow.next(), Some("p0"))
+    vecExpectBounds({ => let _ = v.insertAll(-1, patch) })
+    vecExpectBounds({ => let _ = v.insertAll(6, patch) })
+
+    // Self-insertion uses read-only snapshot under reentry protection.
+    let selfVec = Vector<String>(6)
+    selfVec.add("a")
+    selfVec.add("b")
+    selfVec.add("c")
+    @Expect(selfVec.insertAll(1, selfVec), 3)
+    @Expect(selfVec.toArray(), ["a", "a", "b", "c", "b", "c"])
+    @Expect(selfVec.accessStateForTest, 0)
+
+    // Mid-source throw leaves vector, accessState, and live iterators unchanged.
+    let mid = Vector<String>(6)
+    mid.add("h")
+    mid.add("t")
+    let midIt = mid.iterator()
+    let failing = HookIterable<String>(["1", "2", "3"], { step =>
+        if (step == 0) {
+            vecExpectState({ => mid.add("bad") })
+            @Expect(mid[0], "h")
+        }
+        if (step == 2) { throw VecProbeException("string-mid-source") }
+    })
+    try {
+        let _ = mid.insertAll(1, failing)
+        @Fail("Expected VecProbeException")
+    } catch (_: VecProbeException) {}
+    @Expect(mid.accessStateForTest, 0)
+    @Expect(mid.toArray(), ["h", "t"])
+    @Expect(midIt.next(), Some("h"))
+    @Expect(midIt.next(), Some("t"))
+    @Expect(midIt.next().isNone())
+}
+
+@Test
+func vectorStringRemoveIfAndDifferential(): Unit {
+    let v = Vector<String>(140)
+    for (i in 0..135) {
+        v.add("s${i}")
+    }
+    let itValid = v.iterator()
+    let calls = VecCounter()
+    try {
+        let _ = v.removeIf({ s =>
+            calls.value++
+            if (s == "s65") { throw VecProbeException("string-boom") }
+            s.endsWith("0")
+        })
+        @Fail("Expected VecProbeException")
+    } catch (_: VecProbeException) {}
+    @Expect(calls.value, 66)
+    @Expect(v.accessStateForTest, 0)
+    @Expect(v.size, 135)
+    @Expect(itValid.next(), Some("s0"))
+
+    // No-match removeIf preserves live iterators.
+    @Expect(v.removeIf({ s => s == "nope" }), 0)
+    @Expect(itValid.next(), Some("s1"))
+
+    let removed = v.removeIf({ s =>
+        if (s == "s0") {
+            vecExpectState({ => v.add("reentry") })
+        }
+        s == "s0" || s == "s63" || s == "s64" || s == "s134"
+    })
+    @Expect(removed, 4)
+    vecExpectCme({ => let _ = itValid.next() })
+    @Expect(v.size, 131)
+    @Expect(v[0], "s1")
+    @Expect(v[61], "s62")
+    @Expect(v[62], "s65")
+    @Expect(v[130], "s133")
+
+    let capBefore = v.capacity
+    v.clear()
+    @Expect(v.isEmpty)
+    @Expect(v.capacity, capBefore)
+
+    // Differential check against ArrayList<String>.
+    let limits: Array<Int64> = [0, 1, 2, 4, 17, 65]
+    var rng: UInt64 = 0x57_0001_5EEDu64
+    for (limit in limits) {
+        let vec = Vector<String>(limit)
+        let model = ArrayList<String>()
+        for (step in 0..400) {
+            rng = vecXorShift(rng)
+            let op = Int64(rng % 6u64)
+            if (op == 0) {
+                let x = "k${step}"
+                if (model.size == limit) {
+                    vecExpectState({ => vec.add(x) })
+                } else {
+                    vec.add(x)
+                    model.add(x)
+                }
+            } else if (op == 1 && model.size > 0) {
+                let idx = Int64((rng >> 8) % UInt64(model.size))
+                let x = "u${step}"
+                vec[idx] = x
+                model[idx] = x
+            } else if (op == 2 && model.size > 0) {
+                let idx = Int64((rng >> 8) % UInt64(model.size))
+                @Expect(vec.remove(idx), model.remove(at: idx))
+            } else if (op == 3) {
+                let idx = if (model.size == 0) { 0 } else { Int64((rng >> 8) % UInt64(model.size + 1)) }
+                let len = Int64((rng >> 16) % 5u64)
+                let src = Array<String>(len, { i => "p${step}_${i}" })
+                if (model.size + len > limit) {
+                    vecExpectState({ => let _ = vec.insertAll(idx, src) })
+                } else {
+                    @Expect(vec.insertAll(idx, src), len)
+                    for (i in 0..len) {
+                        model.add(src[i], at: idx + i)
+                    }
+                }
+            } else if (op == 4) {
+                let suffix = if ((rng & 1u64) == 0u64) { "0" } else { "5" }
+                var expectedRemoved: Int64 = 0
+                let kept = ArrayList<String>()
+                for (x in model) {
+                    if (x.endsWith(suffix)) {
+                        expectedRemoved++
+                    } else {
+                        kept.add(x)
+                    }
+                }
+                @Expect(vec.removeIf({ x => x.endsWith(suffix) }), expectedRemoved)
+                model.clear()
+                for (x in kept) { model.add(x) }
+            } else if (op == 5) {
+                let add = Int64((rng >> 8) % 6u64)
+                if (add > limit - model.size) {
+                    vecExpectState({ => vec.reserve(add) })
+                } else {
+                    vec.reserve(add)
+                }
+            }
+            if (step % 100 == 99) {
+                vec.clear()
+                model.clear()
+            }
+            if (vec.size != model.size || vec.capacity > limit || vec.capacity < vec.size) {
+                @Fail("vector string diff mismatch limit=${limit} step=${step}")
+            }
+            @Expect(vec.toArray(), model.toArray())
+        }
+    }
+}
+
+@Test
+func vectorGenericCapacityAndFastPaths(): Unit {
+    let vec = Vector<Int32>(2050)
+    @Expect(vec.capacity, 0)
+    for (i in 0..2050) {
+        vec.add(Int32(i))
+        if (i == 0) { @Expect(vec.capacity, 4) }
+        if (i == 4) { @Expect(vec.capacity, 32) }
+        if (i == 32) { @Expect(vec.capacity, 256) }
+        if (i == 256) { @Expect(vec.capacity, 2048) }
+    }
+    @Expect(vec.capacity, 2050)
+
+    // In-place bulk insertAll with Array<T> (overlapping forward shift after reserve).
+    let bulk = Vector<Int32>(20)
+    bulk.reserve(10)
+    bulk.add(1)
+    bulk.add(2)
+    bulk.add(3)
+    bulk.add(4)
+    @Expect(bulk.insertAll(1, [10i32, 11i32, 12i32]), 3)
+    @Expect(bulk.toArray(), [1i32, 10i32, 11i32, 12i32, 2i32, 3i32, 4i32])
+    @Expect(bulk.insertAll(2, Array<Int32>()), 0)
+    vecExpectState({ => let _ = bulk.insertAll(0, Array<Int32>(14, repeat: 9i32)) })
+    @Expect(bulk.size, 7)
+
+    // Reentry-preserving and exception-atomic removeIf on generic Vector.
+    let kept = Vector<Int32>(8)
+    for (i in 0..6) { kept.add(Int32(i)) }
+    let it = kept.iterator()
+    try {
+        let _ = kept.removeIf { v =>
+            @Expect(kept.size, 6)
+            vecExpectState({ => kept.add(99i32) })
+            vecExpectState({ => kept[0] = 99i32 })
+            if (v == 3i32) { throw VecProbeException("boom") }
+            v == 1i32
+        }
+        @Fail("Expected VecProbeException")
+    } catch (_: VecProbeException) {}
+    @Expect(kept.accessStateForTest, 0)
+    @Expect(kept.toArray(), [0i32, 1i32, 2i32, 3i32, 4i32, 5i32])
+    @Expect(it.next(), Some(0i32))
+    @Expect(kept.removeIf { v => (v & 1i32) == 0i32 }, 3)
+    @Expect(kept.toArray(), [1i32, 3i32, 5i32])
+    vecExpectCme({ => let _ = it.next() })
+
+    // Invalidating iterator via hot set and clear on object vector.
+    let objs = Vector<VecObj>(4)
+    objs.add(VecObj(1))
+    objs.add(VecObj(2))
+    let objIt = objs.iterator()
+    objs[0] = VecObj(3)
+    vecExpectCme({ => let _ = objIt.next() })
+    let objIt2 = objs.iterator()
+    objs.clear()
+    @Expect(objs.isEmpty)
+    vecExpectCme({ => let _ = objIt2.next() })
 }

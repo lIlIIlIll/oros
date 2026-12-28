@@ -3,20 +3,12 @@ package oros.collection
 import std.collection.ConcurrentModificationException
 import std.ref.{CleanupPolicy, WeakRef}
 
-private class Int64MsModToken {
-    var owner: ?Int64MultiSet
-
-    init(owner: Int64MultiSet) {
-        this.owner = Some(owner)
-    }
-}
-
 private class Int64MultiSetIterator <: Iterator<(Int64, Int64)> {
-    private var token: ?Int64MsModToken
+    private var token: ?PackedIteratorToken<Int64MultiSet>
     private var slot: Int64 = 0
     private var done: Bool = false
 
-    init(token: Int64MsModToken) {
+    init(token: PackedIteratorToken<Int64MultiSet>) {
         this.token = Some(token)
     }
 
@@ -61,7 +53,7 @@ public class Int64MultiSet <: Iterable<(Int64, Int64)> {
     private var threshold: Int64 = 0
     private var distinct: Int64 = 0
     private var total: Int64 = 0
-    private var activeToken: ?WeakRef<Int64MsModToken> = None
+    private var activeToken: ?WeakRef<PackedIteratorToken<Int64MultiSet>> = None
     private var hasIter: Bool = false
 
     /// Create an empty multiset bounded to `maxDistinct` unique `Int64` items without preallocation.
@@ -112,11 +104,13 @@ public class Int64MultiSet <: Iterable<(Int64, Int64)> {
         if (delta == 0) {
             return count(item)
         }
-        if (delta > Int64.Max - total) {
+        if (delta > 0x7fff_ffff_ffff_ffff - total) {
             throw OverflowException("Int64MultiSet totalCount overflow")
         }
         let hash = mixInt64(item)
-        if (counts.size > 0 && distinct < threshold) {
+        if (distinct < threshold) {
+            let counts = this.counts
+            let keys = this.keys
             let mask = counts.size - 1
             var idx = hash & mask
             while (true) {
@@ -256,14 +250,18 @@ public class Int64MultiSet <: Iterable<(Int64, Int64)> {
 
     /// Borrow a fast-fail iterator over `(item, count)` pairs in unspecified order.
     public func iterator(): Iterator<(Int64, Int64)> {
-        let existing: Option<Int64MsModToken> = match (activeToken) {
+        iteratorFor(None)
+    }
+
+    internal func iteratorFor(container: ?Object): Iterator<(Int64, Int64)> {
+        let existing: Option<PackedIteratorToken<Int64MultiSet>> = match (activeToken) {
             case Some(wr) => wr.value
             case None => None
         }
         let token = match (existing) {
             case Some(live) => live
             case None =>
-                let created = Int64MsModToken(this)
+                let created = PackedIteratorToken<Int64MultiSet>(this, container)
                 activeToken = Some(WeakRef(created, CleanupPolicy.EAGER))
                 hasIter = true
                 created
@@ -347,7 +345,7 @@ public class Int64MultiSet <: Iterable<(Int64, Int64)> {
     private func invalidateIterators(): Unit {
         if (let Some(wr) <- activeToken) {
             if (let Some(token) <- wr.value) {
-                token.owner = None
+                token.invalidate()
             }
             activeToken = None
         }

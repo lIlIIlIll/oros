@@ -1,0 +1,4 @@
+entry	source	control_line	current_line	frozen_sloc_before	frozen_sloc_after	ordinary_method	ordinary_line
+BiMapIterator.next	src/core/src/collection/bi_map.cj	38	38	33	15	finish	54
+LinkedHashMap.clear	src/core/src/collection/linked_hash_map.cj	303	303	28	22	commitClear	327
+LinkedHashSet.clear	src/core/src/collection/linked_hash_set.cj	216	216	21	15	commitClear	232

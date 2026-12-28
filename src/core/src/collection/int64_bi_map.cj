@@ -3,20 +3,12 @@ package oros.collection
 import std.collection.ConcurrentModificationException
 import std.ref.{CleanupPolicy, WeakRef}
 
-private class Int64BmModToken {
-    var owner: ?Int64BiMap
-
-    init(owner: Int64BiMap) {
-        this.owner = Some(owner)
-    }
-}
-
 private class Int64BiMapIterator <: Iterator<(Int64, Int64)> {
-    private var token: ?Int64BmModToken
+    private var token: ?PackedIteratorToken<Int64BiMap>
     private var cursor: Int64 = 0
     private var done: Bool = false
 
-    init(token: Int64BmModToken) {
+    init(token: PackedIteratorToken<Int64BiMap>) {
         this.token = Some(token)
     }
 
@@ -58,7 +50,7 @@ public class Int64BiMap <: Iterable<(Int64, Int64)> {
     private var revSlots = Array<Int64>()
     private var threshold: Int64 = 0
     internal var count: Int64 = 0
-    private var activeToken: ?WeakRef<Int64BmModToken> = None
+    private var activeToken: ?WeakRef<PackedIteratorToken<Int64BiMap>> = None
     private var hasIter: Bool = false
 
     /// Create an empty bijection bounded to `maxSize` pairs without preallocation.
@@ -200,14 +192,18 @@ public class Int64BiMap <: Iterable<(Int64, Int64)> {
 
     /// Borrow a fast-fail iterator over `(key, value)` pairs in unspecified order.
     public func iterator(): Iterator<(Int64, Int64)> {
-        let existing: Option<Int64BmModToken> = match (activeToken) {
+        iteratorFor(None)
+    }
+
+    internal func iteratorFor(container: ?Object): Iterator<(Int64, Int64)> {
+        let existing: Option<PackedIteratorToken<Int64BiMap>> = match (activeToken) {
             case Some(wr) => wr.value
             case None => None
         }
         let token = match (existing) {
             case Some(live) => live
             case None =>
-                let created = Int64BmModToken(this)
+                let created = PackedIteratorToken<Int64BiMap>(this, container)
                 activeToken = Some(WeakRef(created, CleanupPolicy.EAGER))
                 hasIter = true
                 created
@@ -321,7 +317,7 @@ public class Int64BiMap <: Iterable<(Int64, Int64)> {
 
     private func ensureCapacityForInsert(): Bool {
         if (count == keys.size) {
-            let newCap = int64ArrayGrowCap(keys.size, limit)
+            let newCap = int64EntryCapacity(keys.size, limit)
             let nextKeys = Array<Int64>(newCap, repeat: 0)
             let nextValues = Array<Int64>(newCap, repeat: 0)
             let nextFwdOf = Array<Int64>(newCap, repeat: 0)
@@ -363,7 +359,7 @@ public class Int64BiMap <: Iterable<(Int64, Int64)> {
     private func invalidateIterators(): Unit {
         if (let Some(wr) <- activeToken) {
             if (let Some(token) <- wr.value) {
-                token.owner = None
+                token.invalidate()
             }
             activeToken = None
         }

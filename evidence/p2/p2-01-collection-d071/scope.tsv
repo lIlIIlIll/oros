@@ -1,0 +1,82 @@
+来源	原分类	处置	符号	集成位置	对照行	审查场景	取舍依据
+D-069	F0	保留	BiEntry.init	src/core/src/collection/bi_map.cj:12	12	初始化或辅助逻辑	changeb 条目构造成组撤销后通用插入变慢；不作单项归因
+D-069	F3	保留	BiMapIterator.next	src/core/src/collection/bi_map.cj:38	38	迭代生命周期	保留逐项读取与耗尽协议；D-069 迭代器成组试验有可见性与导出变化
+D-069	F3	保留	BiMap.get	src/core/src/collection/bi_map.cj:205	205	只读回调窗口	reads 成组撤销丢失 4 个动态定义
+D-069	F3	保留	BiMap.getKey	src/core/src/collection/bi_map.cj:230	230	只读回调窗口	reads 成组撤销丢失 4 个动态定义
+D-069	F3	保留	BiMap.put	src/core/src/collection/bi_map.cj:256	256	双索引与回滚	double 成组撤销丢失 8 个动态定义
+D-069	F3	保留	BiMap.removeKey	src/core/src/collection/bi_map.cj:285	285	双索引与回滚	double 成组撤销丢失 8 个动态定义
+D-069	F3	保留	BiMap.removeValue	src/core/src/collection/bi_map.cj:320	320	双索引与回滚	double 成组撤销丢失 8 个动态定义
+D-069	F3	保留	BiMap.clear	src/core/src/collection/bi_map.cj:355	355	双索引与回滚	changea 六入口成组撤销使空清理和单项清理退化；不单独归因
+D-069	F3	保留	BiMap.iterator	src/core/src/collection/bi_map.cj:402	402	迭代生命周期	iter 成组撤销丢失 31 个动态定义；不作单项归因
+D-069	F0	保留	BiMap.checkReadable	src/core/src/collection/bi_map.cj:434	434	初始化或辅助逻辑	D-069 finalcontrol：通用 BiMap 读取有单项退化
+D-069	F3	保留	BiMap.replaceExisting	src/core/src/collection/bi_map.cj:441	441	双索引与回滚	D-069 moves 通用路径成组撤销有退化；不单独归因
+D-069	F3	保留	BiMap.insertNew	src/core/src/collection/bi_map.cj:474	474	双索引与回滚	D-069 moves 通用路径成组撤销有退化；不单独归因
+D-069	F3	保留	BiMap.invalidateIterators	src/core/src/collection/bi_map.cj:524	524	迭代生命周期	separate：共享泛型读取弱引用时出现分配路径；活跃失效退化
+D-069	F3	保留	BitSet.setSlow	src/core/src/collection/bit_set.cj:360	360	状态提交	D-069：撤销后丢失 growAndSet 动态定义
+D-069	F3	保留	BoundedDeque.pushFront	src/core/src/collection/bounded_deque.cj:102	102	F2 热点与状态提交重叠	双端队列跨包操作有成组对照；不单独归因
+D-069	F3	保留	BoundedDeque.pushBack	src/core/src/collection/bounded_deque.cj:120	120	F2 热点与状态提交重叠	双端队列跨包操作有成组对照；不单独归因
+D-069	F3	保留	BoundedDeque.popFront	src/core/src/collection/bounded_deque.cj:139	139	F2 热点与引用释放重叠	双端队列跨包操作有成组对照；不单独归因
+D-069	F3	保留	BoundedDeque.popBack	src/core/src/collection/bounded_deque.cj:158	158	F2 热点与引用释放重叠	双端队列跨包操作有成组对照；不单独归因
+D-069	F3	保留	BoundedDeque.clear	src/core/src/collection/bounded_deque.cj:203	203	引用释放	双端队列跨包操作有成组对照；不单独归因
+D-069	F3	保留	Int64VectorIterator.next	src/core/src/collection/int64_vector.cj:33	33	迭代生命周期	保留逐项读取与耗尽协议；D-069 迭代器成组试验有可见性与导出变化
+D-069	F3	保留	vectorFilter	src/core/src/collection/int64_vector.cj:59	59	回调与提交	谓词逐元素特化；patha 直接入口试验不证明各辅助独立获益
+D-069	F3	保留	vectorMark	src/core/src/collection/int64_vector.cj:72	72	回调与提交	谓词逐元素特化；patha 直接入口试验不证明各辅助独立获益
+D-069	F3	保留	Int64Vector.removeIf	src/core/src/collection/int64_vector.cj:254	254	回调与提交	patha：无命中过滤与 vector-opt 均退化
+D-069	F3	保留	Int64Vector.iterator	src/core/src/collection/int64_vector.cj:314	314	迭代生命周期	patha：直接迭代与 vector-opt 均退化
+D-069	F0	保留	LinkedMapEntry.init	src/core/src/collection/linked_hash_map.cj:23	23	初始化或辅助逻辑	changeb 条目构造成组撤销后通用插入变慢；不作单项归因
+D-069	F3	保留	LinkedHashMapIterator.next	src/core/src/collection/linked_hash_map.cj:47	47	迭代生命周期	保留逐项读取与耗尽协议；D-069 迭代器成组试验有可见性与导出变化
+D-069	F3	保留	LinkedHashMap.contains	src/core/src/collection/linked_hash_map.cj:174	174	只读回调窗口	D-069 moves 通用路径成组撤销有退化；不单独归因
+D-069	F3	保留	LinkedHashMap.get	src/core/src/collection/linked_hash_map.cj:196	196	只读回调窗口	reads 成组撤销丢失 4 个动态定义
+D-069	F3	保留	LinkedHashMap.put	src/core/src/collection/linked_hash_map.cj:224	224	索引与顺序提交	ordered 成组撤销丢失 5 个动态定义
+D-069	F3	保留	LinkedHashMap.remove	src/core/src/collection/linked_hash_map.cj:263	263	索引与顺序提交	ordered 成组撤销丢失 5 个动态定义
+D-069	F3	保留	LinkedHashMap.clear	src/core/src/collection/linked_hash_map.cj:303	303	索引与顺序提交	changea 六入口成组撤销使空清理和单项清理退化；不单独归因
+D-069	F3	保留	LinkedHashMap.iterator	src/core/src/collection/linked_hash_map.cj:402	402	迭代生命周期	iter 成组撤销丢失 31 个动态定义；不作单项归因
+D-069	F3	保留	LinkedHashMap.insertNew	src/core/src/collection/linked_hash_map.cj:449	449	索引与顺序提交	D-069 moves 通用路径成组撤销有退化；不单独归因
+D-069	F3	保留	LinkedHashMap.invalidateIterators	src/core/src/collection/linked_hash_map.cj:478	478	迭代生命周期	separate：强令牌失效即使加保护，活跃时仍有额外调用成本
+D-069	F0	保留	LinkedSetEntry.init	src/core/src/collection/linked_hash_set.cj:10	10	初始化或辅助逻辑	changeb 条目构造成组撤销后通用插入变慢；不作单项归因
+D-069	F3	保留	LinkedHashSetIterator.next	src/core/src/collection/linked_hash_set.cj:33	33	迭代生命周期	保留逐项读取与耗尽协议；D-069 迭代器成组试验有可见性与导出变化
+D-069	F3	保留	LinkedHashSet.contains	src/core/src/collection/linked_hash_set.cj:119	119	只读回调窗口	reads 成组撤销丢失 4 个动态定义
+D-069	F3	保留	LinkedHashSet.add	src/core/src/collection/linked_hash_set.cj:141	141	索引与顺序提交	ordered 成组撤销丢失 5 个动态定义
+D-069	F3	保留	LinkedHashSet.remove	src/core/src/collection/linked_hash_set.cj:182	182	索引与顺序提交	ordered 成组撤销丢失 5 个动态定义
+D-069	F3	保留	LinkedHashSet.clear	src/core/src/collection/linked_hash_set.cj:216	216	索引与顺序提交	changea 六入口成组撤销使空清理和单项清理退化；不单独归因
+D-069	F3	保留	LinkedHashSet.iterator	src/core/src/collection/linked_hash_set.cj:268	268	迭代生命周期	iter 成组撤销丢失 31 个动态定义；不作单项归因
+D-069	F3	保留	LinkedHashSet.insertWithGrowth	src/core/src/collection/linked_hash_set.cj:319	319	索引与顺序提交	D-069 focus2：增长路径单撤有退化
+D-069	F3	保留	LinkedHashSet.invalidateIterators	src/core/src/collection/linked_hash_set.cj:342	342	迭代生命周期	separate：共享泛型读取弱引用时出现分配路径；活跃失效退化
+D-069	F3	保留	MultiMap.get	src/core/src/collection/multi_map.cj:162	162	只读回调窗口	reads 成组撤销丢失 4 个动态定义
+D-069	F3	保留	MultiMap.add	src/core/src/collection/multi_map.cj:187	187	分组与计数	assoc 成组撤销丢失 5 个动态定义
+D-069	F3	保留	MultiMap.removeFirst	src/core/src/collection/multi_map.cj:227	227	分组与计数	assoc 成组撤销丢失 5 个动态定义
+D-069	F3	保留	MultiMap.removeAll	src/core/src/collection/multi_map.cj:267	267	分组与计数	mmall 单撤丢失 StringGroups.removeAll 动态定义
+D-069	F3	保留	MultiMap.clear	src/core/src/collection/multi_map.cj:300	300	分组与计数	changea 六入口成组撤销使空清理和单项清理退化；不单独归因
+D-069	F3	保留	MultiMap.invalidateIterators	src/core/src/collection/multi_map.cj:407	407	迭代生命周期	separate：共享泛型读取弱引用时出现分配路径；活跃失效退化
+D-069	F3	保留	MultiSetIterator.next	src/core/src/collection/multi_set.cj:77	77	迭代生命周期	保留逐项读取与耗尽协议；D-069 迭代器成组试验有可见性与导出变化
+D-069	F3	保留	MultiSet.count	src/core/src/collection/multi_set.cj:227	227	只读回调窗口	reads 成组撤销丢失 4 个动态定义
+D-069	F3	保留	MultiSet.add	src/core/src/collection/multi_set.cj:251	251	分组与计数	assoc 成组撤销丢失 5 个动态定义
+D-069	F3	保留	MultiSet.remove	src/core/src/collection/multi_set.cj:312	312	分组与计数	assoc 成组撤销丢失 5 个动态定义
+D-069	F3	保留	MultiSet.clear	src/core/src/collection/multi_set.cj:384	384	分组与计数	changea 六入口成组撤销使空清理和单项清理退化；不单独归因
+D-069	F3	保留	MultiSet.iterator	src/core/src/collection/multi_set.cj:432	432	迭代生命周期	iter 成组撤销丢失 31 个动态定义；不作单项归因
+D-069	F3	保留	MultiSet.invalidateIterators	src/core/src/collection/multi_set.cj:476	476	迭代生命周期	separate：共享泛型读取弱引用时出现分配路径；活跃失效退化
+D-069	F0	保留	PriorityQueue.init	src/core/src/collection/priority_queue.cj:71	71	初始化或辅助逻辑	D-069 finalcontrol：显式比较器的通用实例有单项退化
+D-069	F3	保留	PriorityQueue.push	src/core/src/collection/priority_queue.cj:150	150	F2 热点与堆提交重叠	heapio 成组撤销丢失 14 个动态定义
+D-069	F3	保留	PriorityQueue.pushInt64Custom	src/core/src/collection/priority_queue.cj:197	197	F2 热点与堆提交重叠	pushint 单项撤销丢失 1 个动态定义
+D-069	F3	保留	PriorityQueue.pushGeneral	src/core/src/collection/priority_queue.cj:208	208	F2 热点与堆提交重叠	D-069 moves 通用路径成组撤销有退化；不单独归因
+D-069	F3	保留	PriorityQueue.commitPush	src/core/src/collection/priority_queue.cj:226	226	F2 热点与堆提交重叠	heapwrite 两项同撤，显式比较器队列退化且 ABI 不兼容
+D-069	F3	保留	PriorityQueue.pop	src/core/src/collection/priority_queue.cj:239	239	F2 热点与堆提交重叠	heapio 成组撤销丢失 14 个动态定义
+D-069	F3	保留	PriorityQueue.commitPop	src/core/src/collection/priority_queue.cj:283	283	F2 热点与堆提交重叠	heapwrite 两项同撤，显式比较器队列退化且 ABI 不兼容
+D-069	F0	保留	PriorityQueue.checkIdle	src/core/src/collection/priority_queue.cj:388	388	初始化或辅助逻辑	D-069 focus1：显式比较器交替入出队有单项退化
+D-069	F3	保留	PriorityQueue.findSiftUpHole	src/core/src/collection/priority_queue.cj:396	396	回调与提交	sift 两项同撤，显式比较器队列退化且 ABI 不兼容
+D-069	F3	保留	PriorityQueue.findSiftDownPath	src/core/src/collection/priority_queue.cj:420	420	回调与提交	sift 两项同撤，显式比较器队列退化且 ABI 不兼容
+D-069	F0	保留	PriorityQueue.natural	src/core/src/collection/priority_queue.cj:495	495	初始化或辅助逻辑	D-069 取消注解曾导致旧通用自然序比较崩溃；不外推至新专化
+D-069	F3	保留	VectorIterator.next	src/core/src/collection/vector.cj:24	24	迭代生命周期	保留逐项读取与耗尽协议；D-069 迭代器成组试验有可见性与导出变化
+D-069	F3	保留	Vector.add	src/core/src/collection/vector.cj:186	186	F2 热点与状态提交重叠	vecadd 单项撤销丢失 3 个动态定义
+D-069	F3	保留	Vector.insertAll	src/core/src/collection/vector.cj:201	201	回调与提交	bulk 成组撤销丢失动态定义；通用暂存已改为普通实现
+D-069	F3	保留	Vector.removeIf	src/core/src/collection/vector.cj:241	241	回调与提交	保留特化谓词入口；通用标记已改为普通实现
+D-069	F3	保留	Vector.clear	src/core/src/collection/vector.cj:258	258	引用释放	changea 六入口成组撤销使空清理和单项清理退化；不单独归因
+D-069	F3	保留	Vector.iterator	src/core/src/collection/vector.cj:286	286	迭代生命周期	iter 成组撤销丢失 31 个动态定义；不作单项归因
+D-069	F0	保留	Vector.checkReadable	src/core/src/collection/vector.cj:326	326	初始化或辅助逻辑	通用下标读直接调用；finalchecks 单撤增加动态调用且 ABI 不兼容
+D-069	F0	取消冻结	Vector.checkIdle	src/core/src/collection/vector.cj:337	338	初始化或辅助逻辑	只经普通写入口与通用写实现调用
+D-069	F0	保留	Vector.checkElementIndex	src/core/src/collection/vector.cj:344	345	初始化或辅助逻辑	通用下标读直接调用；finalchecks 单撤增加动态调用且 ABI 不兼容
+D-069	F0	取消冻结	Vector.copyToCapacity	src/core/src/collection/vector.cj:477	479	初始化或辅助逻辑	预留、通用追加均不冻结；复测 focus-copy
+D-069	F3	取消冻结	Vector.stageSource	src/core/src/collection/vector.cj:485	488	回调与提交	普通 genericInsertAll 内暂存，回调与重入保护不需冻结
+D-069	F3	取消冻结	Vector.markMatches	src/core/src/collection/vector.cj:513	517	回调与提交	普通 genericRemoveIf 内标记，抛错前不提交修改
+D-070	F3	保留	Vector.nonStringIterator	src/core/src/collection/vector.cj:300	300	迭代生命周期	nonstr 单撤丢失 readUnchecked 等 5 个动态定义
+D-070	F3	保留	StringVectorIterator.next	src/core/src/collection/string_vector.cj:27	27	迭代生命周期	stringstep 单撤使可见性收缩，API 和 ABI 均不兼容

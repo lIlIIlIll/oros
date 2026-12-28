@@ -20,6 +20,7 @@ private class BoundedDequeIterator<T> <: Iterator<T> {
         this.token = Some(token)
     }
 
+    @Frozen
     public func next(): Option<T> {
         if (done) {
             return None
@@ -33,13 +34,21 @@ private class BoundedDequeIterator<T> <: Iterator<T> {
             }
             case None => throw ConcurrentModificationException("BoundedDeque was modified during iteration")
         }
-        if (cursor >= owner.size) {
+        let idx = cursor
+        if (idx >= owner.count) {
             done = true
             token = None
             return None
         }
-        let value = owner.readLogical(cursor)
-        cursor++
+        let ring = owner.ring
+        let head = owner.head
+        let right = ring.size - head
+        let slot = if (idx < right) { head + idx } else { idx - right }
+        let value = match (ring[slot]) {
+            case Some(v) => v
+            case None => throw IllegalStateException("BoundedDeque ring slot unexpectedly empty")
+        }
+        cursor = idx + 1
         Some(value)
     }
 }
@@ -50,9 +59,9 @@ private class BoundedDequeIterator<T> <: Iterator<T> {
  */
 public class BoundedDeque<T> <: Iterable<T> {
     private let limit: Int64
-    private var ring = Array<Option<T>>()
-    private var head: Int64 = 0
-    private var count: Int64 = 0
+    internal var ring = Array<Option<T>>()
+    internal var head: Int64 = 0
+    internal var count: Int64 = 0
     // Weakly reference the shared token so exhausted/dropped iterators leave no owner<->token cycle under cjnative GC.
     private var activeToken: ?WeakRef<DequeModToken<T>> = None
     // Tracks live weak token without exposing DequeModToken/WeakRef inside @Frozen mutator bodies (D-063).
@@ -60,7 +69,6 @@ public class BoundedDeque<T> <: Iterable<T> {
 
     /// Create an empty deque bounded to `maxSize` elements without preallocation.
     /// Negative `maxSize` throws `IllegalArgumentException`.
-    @Frozen
     public init(maxSize: Int64) {
         if (maxSize < 0) {
             throw IllegalArgumentException("BoundedDeque maxSize must not be negative")
@@ -223,12 +231,17 @@ public class BoundedDeque<T> <: Iterable<T> {
     }
 
     /// Borrow a fast-fail front-to-back iterator sharing a lazy modification token.
+    @Frozen
     public func iterator(): Iterator<T> {
+        BoundedDequeIterator<T>(borrowToken())
+    }
+
+    private func borrowToken(): DequeModToken<T> {
         let existing: Option<DequeModToken<T>> = match (activeToken) {
             case Some(wr) => wr.value
             case None => None
         }
-        let token = match (existing) {
+        match (existing) {
             case Some(live) => live
             case None =>
                 let created = DequeModToken<T>(this)
@@ -236,14 +249,11 @@ public class BoundedDeque<T> <: Iterable<T> {
                 hasIter = true
                 created
         }
-        BoundedDequeIterator<T>(token)
     }
 
     internal func growPushFront(value: T): Unit {
         let next = Array<Option<T>>(nextOrderCapacity(ring.size, limit), repeat: None)
-        for (i in 0..count) {
-            next[i + 1] = ring[slotAt(i)]
-        }
+        copyRingTo(next, 1)
         next[0] = Some(value)
         ring = next
         head = 0
@@ -253,14 +263,25 @@ public class BoundedDeque<T> <: Iterable<T> {
 
     internal func growPushBack(value: T): Unit {
         let next = Array<Option<T>>(nextOrderCapacity(ring.size, limit), repeat: None)
-        for (i in 0..count) {
-            next[i] = ring[slotAt(i)]
-        }
+        copyRingTo(next, 0)
         next[count] = Some(value)
         ring = next
         head = 0
         count++
         invalidateIterators()
+    }
+
+    private func copyRingTo(next: Array<Option<T>>, destOffset: Int64): Unit {
+        if (count == 0) {
+            return
+        }
+        let first = ring.size - head
+        if (count <= first) {
+            ring.copyTo(next, head, destOffset, count)
+        } else {
+            ring.copyTo(next, head, destOffset, first)
+            ring.copyTo(next, 0, destOffset + first, count - first)
+        }
     }
 
     internal func readLogical(offset: Int64): T {

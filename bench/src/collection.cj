@@ -41,6 +41,9 @@ private func runCase(name: String, variant: String, iters: Int64): Int64 {
     if (variant == "std-heap" && name == "priority-queue") {
         return benchPqHeapStd(iters)
     }
+    if (variant == "natural" && name == "priority-queue") {
+        return benchPqOros(iters, natural: true)
+    }
     if (variant == "opt") {
         return match (name) {
             case "linked-hash-map" => benchLhmOpt(iters)
@@ -59,7 +62,7 @@ private func runCase(name: String, variant: String, iters: Int64): Int64 {
     let isOros = match (variant) {
         case "oros" => true
         case "std" => false
-        case _ => throw IllegalArgumentException("Variant must be oros, opt, std, or std-heap (priority-queue), got: ${variant}")
+        case _ => throw IllegalArgumentException("Expected oros, opt, std, or priority-queue natural/std-heap, got: ${variant}")
     }
     match (name) {
         case "linked-hash-map" => if (isOros) { benchLhmOros(iters) } else { benchLhmStd(iters) }
@@ -80,7 +83,7 @@ func collectionMode(args: Array<String>): Unit {
     let inProc = args.size >= 2 && args[1] == "inproc"
     let base = if (inProc) { 2 } else { 1 }
     if (args.size < base + 2 || args.size > base + 3) {
-        throw IllegalArgumentException("Usage: collection [inproc] <case> <oros|opt|std|std-heap> [iters]")
+        throw IllegalArgumentException("Usage: collection [inproc] <case> <oros|opt|natural|std|std-heap> [iters]")
     }
     let name = args[base]
     let variant = args[base + 1]
@@ -581,12 +584,16 @@ private func benchBitSetStd(iters: Int64): Int64 {
     total
 }
 
-private func benchPqOros(iters: Int64): Int64 {
+private func benchPqOros(iters: Int64, natural!: Bool = false): Int64 {
     let n: Int64 = 512
     var total: Int64 = 0
     var seed: Int64 = 1234567
     for (_ in 0..iters) {
-        let pq = PriorityQueue<Int64>(n, { a, b => if (a < b) { -1 } else if (a > b) { 1 } else { 0 } })
+        let pq = if (natural) {
+            PriorityQueue<Int64>.natural(n)
+        } else {
+            PriorityQueue<Int64>(n, { a, b => if (a < b) { -1 } else if (a > b) { 1 } else { 0 } })
+        }
         for (_ in 0..n) {
             seed = nextRng(seed)
             pq.push(seed & 0x3ff)

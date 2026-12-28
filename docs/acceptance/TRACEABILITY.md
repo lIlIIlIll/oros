@@ -543,6 +543,212 @@ flowchart LR
 | `COLL-ALG-`: `DISTINCT`/`GROUPBY`/`COUNTBY`/`SETOPS`/`EMPTY-ORDER`/`REENTRY-ERROR`/`PACK`（7） | `oros.algorithm` / `P2-01-collection-c4-algorithm` | [§9](../oros/collection-c1-c5-design.md#9-p2-01-collection-c4-algorithmorosalgorithm-增量) | [d063/acceptance.tsv](../../evidence/p2/p2-01-collection-d063/acceptance.tsv)（保留 2026-12-24 快照） | pass (7/7) |
 | `COLL-C5-`: `DIFF`/`RELEASE`/`OOM`/`CONSUMER`/`PACK`/`PERF`/`INDEPENDENT`（7） | 各自对应包 / `P2-01-collection-c5` | [§10](../oros/collection-c1-c5-design.md#10-p2-01-collection-c5验证成本对照与独立验收协议) | [acceptance.tsv](../../evidence/p2/p2-01-collection-c5/acceptance.tsv) | pass (7/7; `COLL-C5-PERF` D-063 R3 严格同版本闭合) |
 
+## P2-01-collection-d073：字符串分组与小型自定义优先队列
+
+[D-073](../../DECISIONS.md#d-073字符串分组与小型自定义优先队列)、
+[测量输入](../../evidence/p2/p2-01-collection-d073/benchmark-inputs.sha256)、
+[测试输入](../../evidence/p2/p2-01-collection-d073/inputs.sha256)、
+[收据](../../evidence/p2/p2-01-collection-d073/receipts.sha256)。
+两份输入仅队列测试不同：计时构建后强化反序比较器和变长字符串快照断言，生产源码相同。
+收据相对证据目录，[原始摘要](../../evidence/p2/p2-01-collection-d073/raw.sha256)相对本轮仓外任务目录。
+
+| 义务 | 验证范围 | 结论 |
+|---|---|---|
+| `COLL-D073-ORDER` | [定向测试](../../evidence/p2/p2-01-collection-d073/tests.tsv)：移动行、同前缀异键、重插、空迭代器失效、快照独立；队列 1024／1025 分界、反序、变长键、回退比较抛错、重入与原堆路径 | 四种静态库／调用方组合各 23 项通过；两档库配默认测试各补 2 项弱引用检查。优化动态库配两档调用方各 9 路校验和通过 |
+| `COLL-D073-RESOURCE` | [压力对照](../../evidence/p2/p2-01-collection-d073/pressure.txt)：默认编译，8 MB 填堆失败后验证内容与旧迭代器，再释放压力重试，128 MB 对照 | 两路各两档通过。分组观察到 131088 字节分配失败；小队列观察到小对象分配失败，不据此宣称前缀数组分配点已命中 |
+| `COLL-D073-PERF` | [实测表](../../evidence/p2/p2-01-collection-d073/paired.tsv)、[比值](../../evidence/p2/p2-01-collection-d073/verdict.txt)：6 臂各 120 个整进程样本，进程内正反交替 9 轮、每轮预热 1 批记录 7 批 | 所有校验和匹配，竞争峰值整进程 3.36%、进程内 1.68%。两项共 5 对双中位数通过，待独立复核 |
+
+分组冻结热路径只作候选键验证及已有空槽写入，未命中、扩容和修复链接用普通方法。
+小队列的回调窗口和插入提交留在普通方法，前缀不能代替比较器。自动复杂度度量 `not-run`，
+未验证跨布局换库兼容性或重跑全仓发布门。
+
+[键序敏感性补测](../../evidence/p2/p2-01-collection-d073/order-control.tsv)：在原 `MultiMap` 负载中仅改变追加顺序，
+每轮值分别打乱 128 个键（固定种子），或每个键连续写入 8 个值。校验和不变。相同 CPU 和 NUMA 绑定，
+9 轮交替、每臂预热 1 批取 7 批。D-073 进程内中位数分别比对应 std 低 19.3%、4.8%，但比 D-070
+旧版高 1.5%、7.8%。顺序提示并非所有分布均有收益。此项仅测进程内，不替代原性能判据。
+
+## P2-01-collection-d072：分离清空提交与迭代终态
+
+依据 [D-072](../../DECISIONS.md#d-072分离集合清空提交与迭代终态)、
+[本轮变更文件](../../evidence/p2/p2-01-collection-d072/selected.sha256)、[各组完整输入](../../evidence/p2/p2-01-collection-d072/inputs.tsv)
+和[收据](../../evidence/p2/p2-01-collection-d072/receipts.sha256)。
+`fixed` 是带同一组测试的拆分前对照。`joined` 同时拆分四处，`retained` 撤回其中的 `MultiSet` 拆分后交付。
+早期筛选组 `before` 使用 D-071 的集成输入，不与本轮集成结果混算。
+
+| 义务 ID | 判据与证据 | 本轮结论 |
+|---|---|---|
+| `COLL-D072-SCOPE` | [冻结体及普通方法](../../evidence/p2/p2-01-collection-d072/scope.tsv)、[构建组](../../evidence/p2/p2-01-collection-d072/variants.tsv) | 冻结声明仍为 145，最终三个入口合计有效代码行 82 → 52。`LinkedHashMap` 文件 418 → 422 行，为避免索引替换与槽位释放之间再跨库调用，保留独立提交函数 |
+| `COLL-D072-STATE` | `biMapReentryAndWeakRefRelease`、`multiSetReentryAndWeakRefRelease`，`clearRetainsOrderCapacityAndEmptyClearPreservesTokens`、`linkedHashSetReentryClearAndFlakyGuard`；[受限堆与恢复](../../evidence/p2/p2-01-collection-d072/pressure.tsv) | 两版库 `-O0`、`-O2` 配 `-O0` 测试各 73/73。重入拒绝不推进，最后一项与已耗尽分开验证。保序映射扩容、索引与清空在 8/128 MB 下共 18/18 |
+| `COLL-D072-ABI` | [逐程序加载结果与导入](../../evidence/p2/p2-01-collection-d072/cross.tsv)、[新增符号的指令调用点](../../evidence/p2/p2-01-collection-d072/codegen.tsv) | API 兼容、冻结体 ABI 不兼容。532 个旧动态定义全部保留，新增三个。旧程序配新库 12/12；新程序配旧库 8/12，四个 `-O2` 程序因缺少 `commitClear` 退出 127。静态消费 16/16，三项负编译符合预期 |
+| `COLL-D072-PERF` | [拆分候选](../../evidence/p2/p2-01-collection-d072/ablation.tsv)、[分轮结果](../../evidence/p2/p2-01-collection-d072/inproc.tsv)、[配对汇总](../../evidence/p2/p2-01-collection-d072/pooled.tsv)、[采样窗口](../../evidence/p2/p2-01-collection-d072/windows.tsv)、[遍历与 GC](../../evidence/p2/p2-01-collection-d072/gc.tsv) | 首轮窗口隔离缺口已由下方 D072-R1 重采关闭。不替代 D-070 双口径对照或完整发布门 |
+
+**独立重新验收：`SCOPE`、`STATE`、`ABI`、`PERF` 均为 `pass`。** 两名未参与实现的审阅者分别复核补证代码与结果。
+原 `SCOPE`、`ABI` 的源码和配套升级边界不变；以下补证关闭两项缺口，仅限 D-072 的 `fixed → retained`。
+[补证输入](../../evidence/p2/p2-01-collection-d072-recheck/inputs.sha256)、
+[收据](../../evidence/p2/p2-01-collection-d072-recheck/receipts.sha256)。
+
+- **D072-R1 已关闭**：[采样器](../../tests/supplemental/d072/paired.py) 在独立服务器 CPU 12、NUMA 0 使用
+  cgroup v2 根累计 CPU 增量与一级分组增量之和的较大者，仅扣受测子进程 CPU。其他工作合计达到单核 10% 即拒收。
+  [窗口与短命进程负控](../../evidence/p2/p2-01-collection-d072-recheck/windows.tsv)：负控在结束快照前已退出，三次均拒收；
+  `fresh` 收 81、拒 27；`busy` 连续拒 12 后停止；空闲预检后 `extra` 收 512、拒 24。使用原二进制和库。
+  [首轮](../../evidence/p2/p2-01-collection-d072-recheck/initial.tsv) 仅 `bi-empty` 和 `bi-one` 区间跨线，
+  各保留 81 对并追加 512 对；按阶段分层、整轮配对重采 2,000 次。
+  [回放](../../tests/supplemental/d072/replay.py) 与独立复算的 [15 项结果](../../evidence/p2/p2-01-collection-d072-recheck/pooled.tsv)
+  一致，95% 区间上界最大为 1.045682。
+- **D072-R2 已关闭**：[清空探针](../../tests/supplemental/d072/set_clear.cj) 用 `cjc -O2` 分别链接两版 `liboros.so`，
+  `LD_BIND_NOW=1`、地址空间上限 1 GiB、`cjHeapSize` 分别为 128 MB 和 8 MB。
+  [三组配套组合](../../evidence/p2/p2-01-collection-d072-recheck/pressure.tsv) 共 6/6。
+  仅捕获 `LinkedHashSet<Int32>.clear()` 自身的 OOM；逐一核对 4,999 个元素的索引、顺序及旧迭代器剩余位置，
+  释放压力后再清空，检查失效、耗尽和重新插入。
+
+**首轮独立复核（历史）：代码通过，工作包暂不签收。** 两名未参与实现的审阅者分别检查代码和验收。
+受审 `receipts.sha256` 摘要为 `732105a42ab0dc12b5c3751cad70fcb8b6415b1adb480eba3f123e64675f4ecc`；
+仓外 `raw.sha256` 摘要为 `e10fda325efb9219adf1fd2c88bac2a212488df122893bd3fbd43ec5dbc8b94d`。
+`SCOPE`、`ABI` 为 `pass`，仅适用于上述同布局输入与配套升级策略。代码复核未发现提交顺序、重入或终态释放回归。
+
+- **D072-R1（P1，`PERF`：`partial`）**：仓外 `finalready` 和 `eligible72` 的 `driver.py:230–236`
+  只遍历窗口结束时的进程。竞争进程即使占用单核超过 10%，提前退出后也不会进入最大值计算。
+  两轮分别拒收 1、22 个窗口；已接收样本复算的 15 项区间上界最高 1.04565。未发现实际干扰的直接证据。
+  需补充能覆盖退出进程的同期记账，或先验证短命竞争进程能触发拒收，再重采受影响负载。
+- **D072-R2（P2，`STATE`：`partial`）**：[压力夹具](../../examples/collection/src/main.cj) 的 `executeClearUnderPressure`
+  只使用 `LinkedHashMap<Int64, UInt64>`。需对非 `Int64` 的 `LinkedHashSet` 分别验证宽裕堆清空成功、
+  受限堆新索引分配失败后元素与顺序不变、旧迭代器可继续，以及解除压力后清空和复用成功。
+  现有集合重入、成功清空和弱引用断言不能替代这一失败窗口。
+
+`split` 将扩容改为共享泛型分配和复制，`PriorityQueue<Int32>` 首次入队耗时变为 3.23 倍；`reset` 把索引创建也移入普通方法，
+单项映射清空耗时变为 2.43 倍。两者均不采用。`retained` 先在具体类型路径准备存储，再由普通方法提交，迭代器失效仍在调用方执行。
+三个新方法的独立符号中未见类型查询或对象分配调用点；这是静态指令检查，不是整个调用链的分配计数。
+实测 `BiMapIterator.next` 在库内可合并 `finish` 的代码，不能把源级拆分等同于每次推进都跨库。
+
+`joined` 的 `ms-scan` 先做 9 轮，再用原程序分别追加 36、108、256 和 1,280 轮。1,689 对样本的批中位数比
+为 1.045（95% 区间 1.001–1.087），无法排除超过 5% 的退化。每进程五批耗时之和的比值为 1.005，
+但不替换原判据。`MultiSet` 保留原冻结体和新增回归断言。
+
+另按 [D-073](../../DECISIONS.md#d-073字符串分组与小型自定义优先队列) 的队列布局对齐 `livebase → current`，
+两档库各 76/76，静态消费、同布局换库和三项负编译的结论与上表一致，不沿用前一布局的性能结果。
+[跨布局反例](../../evidence/p2/p2-01-collection-d072/layout.tsv)：只用 `PriorityQueue<Option<Int32>>`，连续压入四项后读 `size`。
+`fixed` 与 `retained` 编出的探针逐字节一致，配套运行均为 4，跨到 `current` 库均为 0；用 `current` 重编后为 4。
+这两代布局不能混装，不能把同布局下旧程序运行成功推广到 D-073。
+
+## P2-01-collection-d070：String 泛型容器
+
+依据 [D-070](../../DECISIONS.md#d-070string-泛型容器性能对照)，
+[输入](../../evidence/p2/p2-01-collection-d070/inputs.sha256) 对应末轮完整快照，含测试源码。
+同一仓外基准 `src/collection.cj` 的 SHA-256 为 `23cded237ba6871545bacace863c11805286fcb96f5c639aba6eee54530d18d1`。
+将 D-067 原编号编码为有固定前缀的 8 字节串，键值同步转换，按末三字节还原编号校验。
+[基线](../../evidence/p2/p2-01-collection-d070/baseline.tsv)、
+[首轮](../../evidence/p2/p2-01-collection-d070/first.tsv)、
+[保序映射集成](../../evidence/p2/p2-01-collection-d070/integrated.tsv)、
+[最终轮](../../evidence/p2/p2-01-collection-d070/final.tsv) 各自绑定独立制品，不挑选单项最优值。
+[收据](../../evidence/p2/p2-01-collection-d070/receipts.sha256) 相对证据目录，`*-raw.sha256` 相对各轮仓外目录；
+`checks-raw.sha256` 对应末轮。后续 `bi_map_test.cj`、`multi_set_test.cj` 另行补充的断言不计入本轮。
+
+| 义务 | 断言与证据 | 结论 |
+|---|---|---|
+| `COLL-D070-STORE` | [定向用例](../../evidence/p2/p2-01-collection-d070/tests.tsv)：空串、零填充与长前缀、UTF-8、扩容、双向冲突、删后重插、快照、迭代失效、比较器和谓词抛错及重入 | 四种库／测试优化组合各 42 项通过，两档库配默认调用方各补 22 项，重叠 1 项，不作全包通过 |
+| `COLL-D070-RESOURCE` | [压力对照](../../evidence/p2/p2-01-collection-d070/pressure.log)：默认编译，七路增长，8 MB 填堆捕获失败后重试并检查结果，128 MB 对照；[原始摘要](../../evidence/p2/p2-01-collection-d070/checks-raw.sha256) | 14/14；不代表所有分配点或优化级别 |
+| `COLL-D070-CONSUMER` | 优化动态库配两档独立调用方各 9 路，原 `Int64` 9 路校验和与集合示例 | 通过；不宣称旧布局二进制兼容 |
+| `COLL-D070-PERF` | [校验和](../../evidence/p2/p2-01-collection-d070/verified.tsv)、[原始摘要](../../evidence/p2/p2-01-collection-d070/final-raw.sha256)，两项中位数分别不高于对应 std 模型 | 9/11，`partial`；MultiMap 整进程和显式队列对有序列表未达标 |
+
+短键按长度和至多八字节的可逆编码比较，长键散列命中复核完整内容。自然序堆缓存 UTF-8 前缀，
+相等时比较原串。显式堆先只读下沉再回溯，比较器退出后才提交。集成版[比较序列重放](../../evidence/p2/p2-01-collection-d070/compare-trace.tsv)
+列为调用次数、纳秒、结果累加值；含取参开销，只作诊断，不是耗时下界。
+冻结取舍：向量遍历拆分让外部调用方能识别具体迭代器，代价是迭代器状态进入消费方；
+分组只冻结查找和已有空槽写入，扩容、发布与向量谓词仲裁留在普通方法。复杂度自动度量 `not-run`；
+独立复核、全仓发布门未执行。
+
+## P2-01-collection-d071：Vector 通用写路径收窄
+
+依据：[D-071](../../DECISIONS.md#d-071收窄-vector-通用写路径的冻结范围)、[集成输入](../../evidence/p2/p2-01-collection-d071/selected.sha256)、
+[证据摘要](../../evidence/p2/p2-01-collection-d071/receipts.sha256)。`base → four` 用于筛选，`fixed → joined` 为含 `StringOrder` 的集成复验。
+每对只差四处注解，测试源码一致。不同对之间有 String 专化差异，不跨对换库、计算收益或继承签收。
+
+| 义务 ID | 判据与证据 | 本轮结论 |
+|---|---|---|
+| `COLL-D071-SCOPE` | [逐项处置](../../evidence/p2/p2-01-collection-d071/scope.tsv)、[构建组与导出](../../evidence/p2/p2-01-collection-d071/variants.tsv) | 上轮 79 项中各撤 2 项 F0、F3；另列 2 项新增迭代生命周期。成组撤销丢失导出不代表组内每项都必须冻结 |
+| `COLL-D071-BEHAVIOR` | [vectorGenericCallbacksPreserveStateUntilCommit](../../src/core/src/collection/vector_test.cj)：`Int32` 源和谓词中途抛错、重入写拒绝、原迭代器继续可用、成功提交后失效 | 两档库配 `-O0` 测试；筛选对各 69/69，集成对各 72/72 |
+| `COLL-D071-ABI` | [制品与消费](../../evidence/p2/p2-01-collection-d071/artifacts.tsv)：`units` 为两档通过数之和；每版四次静态、两档四个动态程序交叉运行两库，另有 11 个负载交叉校验 | 两对各自 `cjcompat --api`、`--abi` 均兼容，动态定义名、库 `.text` 及六个性能消费方分别相同；每对候选均通过三项负编译。不是 D-069 以前旧版的换库结论 |
+| `COLL-D071-PERF` | [进程内对照](../../evidence/p2/p2-01-collection-d071/inproc.tsv)、[其他取舍](../../evidence/p2/p2-01-collection-d071/ablation.tsv)、[原始采样摘要](../../evidence/p2/p2-01-collection-d071/windows.tsv) | `finalchecks` 中两项读检查均须保留；`finaljoin` 中 `Vector<Int64>` 组合耗时比 0.994。仅作范围取舍，不是与标准库的整进程追平验收 |
+
+`variants.tsv` 的参照组在 `reference` 列；`lost`、`added` 比较动态定义名。`d069`、`pilot1`、`pilot2` 是不同的探索输入。
+四类弱引用令牌失效路径转为普通调用后，库内 `WeakRef.value` 前出现对象分配；`separate` 的活跃迭代器修改耗时增加 34%–49%。
+`LinkedHashMap` 使用强令牌；独立试验中即使跳过无令牌调用，活跃修改仍慢 7.5%。五处均保留原实现。
+`groups` 中显式比较器队列成组移除路径规划或堆提交的冻结，耗时分别为对照的 39.80 倍和 3.35 倍。
+
+## P2-01-collection-d069：集合冻结范围收窄
+
+依据：[D-069](../../DECISIONS.md#d-069收窄集合的-frozen-范围)、[候选输入](../../evidence/p2/p2-01-collection-d069/selected.sha256)、
+[变更前输入](../../evidence/p2/p2-01-collection-d065/current-inputs.sha256)。下方 D-067 及此前数据限各自快照。
+
+| 义务 ID | 判据与证据 | 本轮结论 |
+|---|---|---|
+| `COLL-D069-SCOPE` | [52 项原分类与处置](../../evidence/p2/p2-01-collection-d069/scope.tsv)，[试验组](../../evidence/p2/p2-01-collection-d069/variants.tsv) 的 `removed_scope_ids` 对应该表 `id` | 取消 19 项 F0、3 项 F3；保留项不是扩大冻结的授权 |
+| `COLL-D069-BEHAVIOR` | `biMapBijectionConflictOptionAndRollback`、`linkedHashSetCapacityOrderAndIdentity`、`priorityQueueNaturalAndExplicitOrder` 及[跨包字符串自然序](../../examples/collection/src/main.cj) | 集合测试两档库各 61/61；仅取消 `natural` 冻结的反例在优化动态消费方触发 SIGSEGV |
+| `COLL-D069-ABI` | 三包 `combined`，新旧库分别运行两档新旧消费方；比对动态定义和 `cjcompat` 判词 | 导出名称相同，旧例通过，API 兼容、ABI 不兼容；须重编，不作直接换库承诺 |
+| `COLL-D069-PERF` | [分组及单项对照](../../evidence/p2/p2-01-collection-d069/ablation.tsv)、[进程内样本汇总](../../evidence/p2/p2-01-collection-d069/inproc.tsv)、[收据](../../evidence/p2/p2-01-collection-d069/receipts.sha256) | 仅作收窄取舍，含反向结果；未重跑整进程与 std 追平门，待独立复核 |
+
+## P2-01-collection-d067：泛型容器与自然序队列
+
+依据：[D-067](../../DECISIONS.md#d-067以泛型容器原入口为性能对照主体)、
+[API 手册](../oros/api.md#集合容器与算法增量d-061)、
+[源码输入](../../evidence/p2/p2-01-collection-d067/selected.sha256)。
+D-065 的 `opt` 数字不作为泛型结果。库和调用方的优化级别分列。
+
+`COLL-D067-PERF` 最新[完整矩阵](../../evidence/p2/p2-01-collection-d067/aligned.tsv)、
+[收据](../../evidence/p2/p2-01-collection-d067/aligned-receipts.sha256)：
+8 个泛型原入口和额外自然序入口共 11 对，整进程和进程内中位数均达标，待独立复核。
+`multiMapRehashPreservesReusedRows` 验证重排行复用后的检索、顺序和删除；
+`priorityQueueObjectComparatorRollback` 补充对象槽回滚。发布门另判。
+
+`COLL-D067-PQ`、`COLL-D067-PERF` 前轮[五臂结果](../../evidence/p2/p2-01-collection-d067/heap-paired.tsv)
+与[输入绑定](../../evidence/p2/p2-01-collection-d067/heap-paired.sha256)：两层提交、整数堆缓存子值。
+泛型两入口对 `std-heap` 双口径通过，对 `std` 进程内仍未追平。`opt` 两组通过。`partial`。
+
+`COLL-D067-PQ`、`COLL-D067-PERF` 后续[紧凑堆复测](../../evidence/p2/p2-01-collection-d067/heap.tsv)
+及[输入绑定](../../evidence/p2/p2-01-collection-d067/heap.sha256)：
+`priorityQueueGrowthFailureKeepsCustomOrder` 和 `priorityQueueComparatorFailureAfterDescent`
+覆盖扩容及下沉时比较器抛错后的快照、迭代与重试。两入口对二叉堆均通过；
+对有序列表进程内显式入口慢 5.8%、自然序慢 8.0%，
+额外预热不替代原判据。下表为首轮结果。
+
+| 义务 ID | 判据与断言 | 候选结果 |
+|---|---|---|
+| `COLL-D067-DISPATCH` | 仅完整 `Int64` 实参进入紧凑表；保留自定义键回调、混合参数、嵌套 `Option` 与快照 | [`-O2` 库、`-O0` 测试 57/57](../../evidence/p2/p2-01-collection-d067/release-library-tests.log) |
+| `COLL-D067-OWNER` | `packedIteratorsKeepGenericOwnersAlive`：有效时保留公开容器，删键后拒绝推进；各容器既有失效与释放测试 | 默认测试模式通过；全优化 GC 检查见下 |
+| `COLL-D067-PQ` | `priorityQueueNaturalAndExplicitOrder`、外部 `verifyGenericSurface`：自然序、降序、字符串、容量、失效与清空 | 静态、重定位三包 `combined` 示例与负编译通过 |
+| `COLL-D067-MODES` | 比对 `BiMap`、两种队列、`Vector`、`LinkedHashMap` 返回值；避免 `-O2` 库向 `-O0` 调用方传递零值 | 四种静态组合、两种 `combined` 调用方一致 |
+| `COLL-D067-PRESSURE` | 通用表、紧凑扩容、原地换值与恢复；8/128 MB 对照 | [40 路默认优化探针和 6 路优化库配默认调用方](../../evidence/p2/p2-01-collection-d067/pressure.log)通过。全优化示例的 3 路 8 MB 仍未捕获 OOM |
+| `COLL-D067-RELEASE` | `cjpm test src/collection src/algorithm -j1`；对比 D-065 原始集合输入同级别构建 | 51/64，12 项 GC 失败、1 项 OOM 构造错误；[13 项名称](../../evidence/p2/p2-01-collection-d067/optimized-failures.txt)与基线一致。发布阻断 |
+| `COLL-D067-PERF` | `oros` 与 `std`；`priority-queue` 加测 `natural`、`std-heap`，不得替代显式比较器 | [工作量校验和](../../evidence/p2/p2-01-collection-d067/workload-checksums.tsv)、[实测](../../evidence/p2/p2-01-collection-d067/perf.tsv)、[收据](../../evidence/p2/p2-01-collection-d067/receipts.sha256)。原泛型入口 7/8 达标；显式比较器两组未达标，自然序两组达标。`partial` |
+
+## P2-01-collection-d065：具体集合与算法性能对照
+
+最新[完整对照](../../evidence/p2/p2-01-collection-d065/current-matrix.tsv)中 12/13 对双口径达标。
+仅位扫描修改后以[独立补测](../../evidence/p2/p2-01-collection-d065/current-bit.tsv)覆盖 `bit-set` 一对，
+`bitSetBoundsWordEdgesAndMaxInt64`、`bitSetDifferentialMatchesBoolArrayModel` 等通过。
+[当前输入](../../evidence/p2/p2-01-collection-d065/current-inputs.sha256)、
+[收据](../../evidence/p2/p2-01-collection-d065/current-receipts.sha256)；
+跨轮按受影响路径判定，非一次整包重测。下列历史签收范围不变。
+
+依据：[D-065](../../DECISIONS.md#d-065集合与算法逐项对照标准库)、[实施切片](../engineering/IMPLEMENTATION_PLAN.md#p2-01-collection-c1-c5d-061-立项切片)。
+以下为候选验证，D-063 及此前的 `pass` 仅适用于原快照。
+[输入](../../evidence/p2/p2-01-collection-d065/selected.sha256)、
+[串行回归](../../evidence/p2/p2-01-collection-d065/serial-tests.log)、
+[OOM](../../evidence/p2/p2-01-collection-d065/oom-results.log)、
+[首轮 WeakRef 失败与复跑说明](../engineering/PROGRESS.md)。
+
+| 义务 ID | 实现与判据 | 断言／证据 | 状态 |
+|---|---|---|---|
+| `COLL-D065-VEC` | `int64_vector.cj` 有界增长、谓词失败不提交、按序压缩 | `int64VectorGrowthAndLatePredicateFailure`、`int64VectorContractsAndAtomicOps` | 实测通过 |
+| `COLL-D065-MM` | `int64_multi_map.cj` 内联组转环、删组、复用、快照与迭代器 | `int64MultiMapPromotionDeletionAndReuse`、`int64MultiMapWrappedRingGrowthAndDifferentials` | 实测通过 |
+| `COLL-D065-HASH` | `int64_hash.cj`、保序表、多重集、双射表的碰撞、扩容与回移 | `int64LinkedHashMapAndSetContractsAndDiff`、`int64MultiSetAndBiMapDifferential` | 实测通过 |
+| `COLL-D065-BITS` | `bit_set.cj` 边界、有效字、位计数与扫描 | `bitSetBoundsWordEdgesAndMaxInt64`、`bitSetDifferentialMatchesBoolArrayModel` | 实测通过 |
+| `COLL-D065-ALG` | `algorithm_fast_path*.cj` 密集与稀疏集合语义、字符串首次出现序 | `algorithmDenseMembershipAndSparseFallback`、`algorithmFlatTableEdgesAndResize` | 实测通过 |
+| `COLL-D065-OOM` | 失败后数据、容量上限与重试 | `d063_oom.cj`、`d063_oom_targeted.cj`：8/128 MB 共 36 路；分组行分配已改变，旧 canary 不证明命中相同分配点 | 行为实测通过 |
+| `COLL-D065-ABI` | `@Frozen` 可达入口、负编译与旧消费者 | 静态与三包 `combined` 示例、`collection_d063.cj`、D-063 `.cjo` 消费者加载新库；不代替全库发布门 | 定向实测通过 |
+| `COLL-D065-PERF` | 逐对核对校验和及整进程、进程内中位数 | [校验和](../../evidence/p2/p2-01-collection-d065/workload-checksums.tsv)、[实测](../../evidence/p2/p2-01-collection-d065/perf.tsv)、[计时收据](../../evidence/p2/p2-01-collection-d065/perf-receipts.sha256)；11 场景含两种优先队列对照与两档整数迭代数 | 13/13 双口径达标，待独立签收 |
+| `COLL-D065-REVIEW` | 独立代码及验收复审 | 绑定当前源码与本轮证据，不继承历史签收 | 待签收 |
+
 ## P2-01-collection-d063：D-063 受控 `@Frozen` 与具体入口义务
 
 依据：[D-063](../../DECISIONS.md#d-063collection-专项受控-frozen-与具体类型增量追平标准库)、[实施切片](../engineering/IMPLEMENTATION_PLAN.md#p2-01-collection-c1-c5d-061-立项切片)、[API 手册](../oros/api.md#集合容器与算法增量d-061) 与 [证据目录](../../evidence/p2/p2-01-collection-d063/acceptance.tsv)。经 `CodeRevD063R2`（`PASS`）、`AcceptRevD063R2`（`ACCEPTED_WITH_NOTES`）与定向 OOM 探针（[oom-targeted.log](../../evidence/p2/p2-01-collection-d063/oom-targeted.log)，`14/14` `-O0` `8MB`/`128MB`）及 `AcceptRevD063R3`（`ACCEPTED_WITH_NOTES`）独立复核，当前 **`10/10 pass`**（`d063_oom_targeted.cj` 已隔离 `allocEntryId`/`allocKeyId`、`preparedOrder` @ `limit=n+1` 与 `24576` 双表 rehash `nextRev` OOM）。

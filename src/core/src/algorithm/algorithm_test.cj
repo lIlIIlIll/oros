@@ -326,6 +326,37 @@ func algorithmConcreteDispatchAndFallback(): Unit {
 }
 
 @Test
+func algorithmDenseMembershipAndSparseFallback(): Unit {
+    let dense = Array<Int64>(128, { i => if (i % 2 == 0) { 127 } else { 0 } })
+    @Expect(distinct(dense), [127, 0])
+    @Expect(union(dense, [0, 8, 8]), [127, 0, 8])
+    @Expect(intersect(dense, [0, 0, 127]), [127, 0])
+    @Expect(difference(dense, [127]), [0])
+    dense[127] = Int64.Min
+    @Expect(distinct(dense), [127, 0, Int64.Min])
+    @Expect(difference(dense, [0, Int64.Max]), [127, Int64.Min])
+
+    let edge = Array<Int64>(65536, repeat: 65535)
+    @Expect(distinct(edge), [65535])
+    @Expect(union(edge, [65536, 65535]), [65535, 65536])
+    @Expect(difference(edge, [Int64.Min]), [65535])
+    @Expect(intersect(edge, [Int64.Max, 65535]), [65535])
+}
+
+@Test
+func algorithmStringSetGrowthPreservesFirstSeenOrder(): Unit {
+    let keys = Array<String>(600, { i => "k${i}" })
+    let extra = ["k599", "k4", "k599", "new"]
+    @Expect(distinct(keys), keys)
+    @Expect(intersect(keys, extra), ["k4", "k599"])
+    @Expect(difference(extra, keys), ["new"])
+    let merged = union(keys, extra)
+    @Assert(merged.size, 601)
+    @Expect(merged[0..600], keys)
+    @Expect(merged[600], "new")
+}
+
+@Test
 func algorithmFlatTableEdgesAndResize(): Unit {
     // Int64 sentinel values (0, Int64.Min, Int64.Max) across all 6 entry points.
     let iLeft: Array<Int64> = [0, Int64.Min, 0, Int64.Max, 7, Int64.Min, Int64.Max]

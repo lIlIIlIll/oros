@@ -3,7 +3,7 @@ package oros_collection_example
 import oros.algorithm.{countBy, difference, distinct, groupBy, intersect, union}
 import oros.collection.{
     BiMap, BitSet, BoundedDeque, Int64BiMap, Int64LinkedHashMap, Int64LinkedHashSet,
-    Int64MultiMap, Int64MultiSet, Int64PriorityQueue, Int64Vector, LinkedHashMap
+    Int64MultiMap, Int64MultiSet, Int64PriorityQueue, Int64Vector, LinkedHashMap, PriorityQueue, Vector
 }
 import std.collection.{ArrayList, ConcurrentModificationException}
 import std.runtime.blackBox
@@ -139,8 +139,9 @@ private func verifyIdentityOptionsAndReentry(): Unit {
     } catch (_: ConcurrentModificationException) {}
 }
 
+// A mixed pair keeps the general hash index and its original allocation boundaries.
 private func executePutUnderPressure(
-    map: LinkedHashMap<Int64, Int64>,
+    map: LinkedHashMap<Int64, UInt64>,
     key: Int64,
     capped: Bool,
     step: String
@@ -161,7 +162,7 @@ private func executePutUnderPressure(
         fillChunkCount(chunks, count, 64 * 1024)
     }
     let result: ?Error = try {
-        let _ = map.put(key, key * 10)
+        let _ = map.put(key, UInt64(key * 10))
         None
     } catch (e: Error) {
         Some(e)
@@ -171,7 +172,7 @@ private func executePutUnderPressure(
     result
 }
 
-private func executeClearUnderPressure(map: LinkedHashMap<Int64, Int64>, capped: Bool): ?Error {
+private func executeClearUnderPressure(map: LinkedHashMap<Int64, UInt64>, capped: Bool): ?Error {
     let ballast = Array<Array<Byte>>(5, { _ => Array<Byte>(1024 * 1024, repeat: 1) })
     let chunks = ArrayList<Array<Byte>>()
     if (capped) {
@@ -197,10 +198,10 @@ private func executeClearUnderPressure(map: LinkedHashMap<Int64, Int64>, capped:
 private func verifyOomOutcome(mode: String, step: String): Unit {
     let capped = mode == "capped"
     let targetCount = if (step == "clear") { 4999 } else { 18207 }
-    let map = LinkedHashMap<Int64, Int64>(100000)
+    let map = LinkedHashMap<Int64, UInt64>(100000)
     var i: Int64 = 0
     while (i < targetCount) {
-        let _ = map.put(i, i * 10)
+        let _ = map.put(i, UInt64(i * 10))
         i++
     }
 
@@ -242,7 +243,7 @@ private func verifyOomOutcome(mode: String, step: String): Unit {
     require(map.size == targetCount, "OOM mutated map.size")
     require(map.keyAt(0) == 0 && map.valueAt(0) == 0, "OOM lost slot 0")
     require(map.keyAt(targetCount - 1) == targetCount - 1 &&
-        map.valueAt(targetCount - 1) == (targetCount - 1) * 10, "OOM lost tail slot")
+        map.valueAt(targetCount - 1) == UInt64((targetCount - 1) * 10), "OOM lost tail slot")
     if (step != "clear") {
         require(!map.contains(targetCount) && map.get(targetCount).isNone(), "OOM leaked failed key")
     }
@@ -264,6 +265,50 @@ private func verifyOomOutcome(mode: String, step: String): Unit {
     require(map.isEmpty && map.size == 0, "recovery clear failed")
     require(map.put(1, 2).isNone() && map.keyAt(0) == 1 && map.valueAt(0) == 2, "reuse after clear failed")
     println("[collection] oom mode=${mode} step=${step} result=OutOfMemoryError")
+}
+
+private func verifyPackedPressure(capped: Bool): Unit {
+    let map = LinkedHashMap<Int64, Int64>(16385)
+    for (i in 0..16384) { let _ = map.put(i, i) }
+    let it = map.iterator()
+    let pairs = BiMap<Int64, Int64>(2)
+    let _ = pairs.put(1, 2)
+    let chunks = ArrayList<Array<Byte>>()
+    if (capped) { drainChunk(chunks, 64 * 1024) }
+    let refused = try {
+        let _ = map.put(16384, 16384)
+        false
+    } catch (_: OutOfMemoryError) {
+        true
+    }
+    // Replacing an existing packed binding must not grow either index.
+    let replaced = pairs.put(1, 3)
+    chunks.clear()
+    require(replaced == Some(2) && pairs.getKey(3) == Some(1) && pairs.getKey(2).isNone(), "packed replacement")
+    require(refused == capped, "packed growth pressure outcome")
+    if (refused) {
+        require(map.size == 16384 && !map.contains(16384) && it.next().isSome(), "packed growth atomicity")
+        let _ = map.put(16384, 16384)
+    }
+    require(map.size == 16385 && map.keyAt(16384) == 16384, "packed growth recovery")
+}
+
+private func verifyGenericSurface(): Unit {
+    let queue = PriorityQueue<Int64>.natural(3)
+    let reverse = PriorityQueue<Int64>(3, { a, b => if (a > b) { -1 } else { 0 } })
+    let vector = Vector<Int64>(3)
+    for (x in [2, 1, 3]) {
+        queue.push(x)
+        reverse.push(x)
+        vector.add(x)
+    }
+    require(queue.pop() == Some(1) && reverse.pop() == Some(3), "generic queue ordering")
+    let words = PriorityQueue<String>.natural(4)
+    for (word in ["z", "b", "a", "c"]) { words.push(word) }
+    for (expected in ["a", "b", "c", "z"]) {
+        require(words.pop() == Some(expected), "cross-package natural String ordering")
+    }
+    require(vector.removeIf { x => x == 1 } == 1 && vector.toArray() == [2, 3], "generic vector")
 }
 
 private func verifyD063Surface(): Unit {
@@ -335,11 +380,13 @@ main(args: Array<String>): Int64 {
         verifyBaselineFlow()
         verifyIdentityOptionsAndReentry()
         verifyD063Surface()
+        verifyGenericSurface()
         println("PASS collection")
         return 0
     }
     if (args.size == 3 && args[0] == "oom") {
         verifyOomOutcome(args[1], args[2])
+        if (args[2] == "order") { verifyPackedPressure(args[1] == "capped") }
         println("PASS collection-oom-${args[1]}-${args[2]}")
         return 0
     }

@@ -1,5 +1,11 @@
 # Collection 基础设施专项：需求评审与设计
 
+> [D-067](../../DECISIONS.md#d-067以泛型容器原入口为性能对照主体) 增补：以下 C0–C5
+> 设计与原签收仍对应当时的实现。现版泛型容器按完整类型实参选择单一存储；
+> `Int64` 路径与自然序队列见 [API 手册](api.md#集合容器与算法增量d-061)。
+> 通用保序表删除后按条目身份定位并整体移动引用，不再逐项重写后缀下标，不触发键比较。
+> 通用索引压力探针使用 `LinkedHashMap<Int64, UInt64>`；整数键值对的紧凑表另验扩容与恢复。
+
 **C0 与 C2 `LinkedHashMap`（[D-060](../../DECISIONS.md#d-060c2-插入保序映射-linkedhashmap)）已通过独立代码与验收复审签收（`12/12 pass`，[验收账本](../../evidence/p2/p2-01-collection/acceptance.tsv)，限 Linux x86_64 GNU、Daily `1.3.0-alpha.20261221001010`、纯库静态及重定位 `combined` 消费，独立服务器正式性能对比仍为 `not-run`）。** 公开签名与语义见 [API 手册](api.md#插入保序映射d-060)。**2026-12-24 依 [D-061](../../DECISIONS.md#d-061强制立项-collection-专项-c1-c5) 与 [D-062](../../DECISIONS.md#d-062接受最新-130-cjnative-daily-sdk) 完成 C1–C5 实现、独立验收与独立 NUMA `pyperf` 观测采样（不含 C6）**：Rev 4 冻结设计（[collection-c1-c5-design.md](collection-c1-c5-design.md)）及 10 个独立切片已在 Daily `1.3.0-alpha.15 (cjnative)` 通过三轮独立代码审查、验收审计及独立 NUMA 服务器 `pyperf 2.9.0 --rigorous` 观测采样（2026-12-24 快照 `102/103 pass`）。2026-12-25/26 依 [D-063](../../DECISIONS.md#d-063collection-专项受控-frozen-与具体类型增量追平标准库) 补充受控 `@Frozen`（仅 `BitSet`/`BoundedDeque<T>`）、`oros.algorithm` `String` 重载及 7 个零 `@Frozen` 具体 `Int64*` 容器并完成复测（`0.556×–1.570×`，见 [perf-notes.md](../../evidence/p2/p2-01-collection-c5/perf-notes.md)），经 `CodeRevD063R2`（`PASS`）与 `AcceptRevD063R2`（`ACCEPTED_WITH_NOTES`，[D-063 快照](../../evidence/p2/p2-01-collection-d063/acceptance.tsv)）复审后，当前 C1–C5 **103/103 `pass`、`0 partial`、`0 stale`**（另 `COLL-D063-*` `10/10 pass`）；API 说明见 [api.md](api.md#集合容器与算法增量d-061)；`C6` 维持暂缓。
 
 本专项归入[工具基础工作包](../engineering/IMPLEMENTATION_PLAN.md)的 [TOOLS-VALUE](../acceptance/TRACEABILITY.md)。[COLLECTION-OPTIONAL](non-network-completeness.md) 初审结论已由 [D-060](../../DECISIONS.md#d-060c2-插入保序映射-linkedhashmap)（`LinkedHashMap`）与 [D-061](../../DECISIONS.md#d-061强制立项-collection-专项-c1-c5)（`C1–C5` 强制立项）覆盖；旧验收没有包含新容器。C0–C6 是本页的工作分组，不改变[路线图](../../ROADMAP.md)或重开已签收的工具链。

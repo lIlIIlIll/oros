@@ -214,8 +214,7 @@ func linkedHashSetReentryClearAndFlakyGuard(): Unit {
     @Expect(set.remove(freshKey))
     @Expect(s2.hashes - hashesBefore, 1)
 
-    // Boundary growth path (count == order.size < limit) runs contains then addIfAbsent,
-    // so a flaky key hash that flips between calls triggers the duplicate guard without corruption.
+    // Reject an unstable hash at the growth boundary without changing the order or live iterator.
     let flakySet = LinkedHashSet<SetFlakyKey>(8)
     for (id in 1..5) {
         @Expect(flakySet.add(SetFlakyKey(id, SetFlakyProbe(false))))

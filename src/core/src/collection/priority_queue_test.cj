@@ -57,6 +57,38 @@ private func intCmp(a: Int64, b: Int64): Int64 {
 }
 
 @Test
+func priorityQueueNaturalAndExplicitOrder(): Unit {
+    pqExpectArg({ => let _ = PriorityQueue<Int64>.natural(-1) })
+    let words = PriorityQueue<String>.natural(4)
+    for (word in ["z", "b", "b", "a"]) {
+        words.push(word)
+    }
+    for (word in ["a", "b", "b", "z"]) {
+        @Expect(words.pop(), Some(word))
+    }
+    @Expect(words.pop().isNone())
+    let queue = PriorityQueue<Int64>.natural(3)
+    let descending = PriorityQueue<Int64>(3, { a, b => intCmp(b, a) })
+    for (value in [Int64.Max, 0, Int64.Min]) {
+        queue.push(value)
+        descending.push(value)
+    }
+    let it = queue.iterator()
+    pqExpectState({ => queue.push(1) })
+    @Expect(it.next(), Some(Int64.Min))
+    @Expect(queue.peek(), Some(Int64.Min))
+    @Expect(queue.pop(), Some(Int64.Min))
+    pqExpectCme({ => let _ = it.next() })
+    @Expect(descending.pop(), Some(Int64.Max))
+    @Expect(queue.pop(), Some(0))
+    @Expect(queue.pop(), Some(Int64.Max))
+    @Expect(queue.pop().isNone())
+    queue.push(1)
+    queue.clear()
+    @Expect(queue.isEmpty)
+}
+
+@Test
 func priorityQueueCapacityOrderAndOption(): Unit {
     pqExpectArg({ => let _ = PriorityQueue<Int64>(-1, intCmp) })
     pqExpectArg({ => let _ = PriorityQueue<Int64>(Int64.Min, intCmp) })
@@ -101,6 +133,95 @@ func priorityQueueCapacityOrderAndOption(): Unit {
     @Expect(two.pop(), Some(10))
     @Expect(cmpState.calls, beforeSnap)
     @Expect(two.pop().isNone())
+}
+
+@Test
+func priorityQueueGrowthFailureKeepsCustomOrder(): Unit {
+    let state = PqCmpState()
+    let pq = PriorityQueue<Int64>(9, { a, b =>
+        state.calls++
+        if (state.calls == state.failOnCall) { throw PqProbeException("growth") }
+        intCmp(b, a)
+    })
+    for (v in [3, 8, 7, 2]) { pq.push(v) }
+    let before = pq.toArray()
+    let it = pq.iterator()
+    state.failOnCall = state.calls + 1
+    try {
+        pq.push(10)
+        @Fail("Expected comparison failure during growth")
+    } catch (_: PqProbeException) {}
+    @Expect(pq.heapCapacityForTest, 4)
+    @Expect(pq.toArray(), before)
+    @Expect(it.next(), Some(8))
+    before[0] = -1
+    @Expect(pq.peek(), Some(8))
+    pq.push(10)
+    for (v in [10, 8, 7, 3, 2]) { @Expect(pq.pop(), Some(v)) }
+    @Expect(pq.pop().isNone())
+}
+
+@Test
+func priorityQueueObjectComparatorRollback(): Unit {
+    let state = PqCmpState()
+    let pq = PriorityQueue<PqObj>(1025, { a, b =>
+        state.calls++
+        if (let Some(hook) <- state.hook) { hook() }
+        if (state.calls == state.failOnCall) { throw PqProbeException("object comparison") }
+        intCmp(a.prio, b.prio)
+    })
+    for (v in 1..=4) { pq.push(PqObj(v)) }
+    let before = pq.toArray()
+    let it = pq.iterator()
+    state.hook = Some({ =>
+        pqExpectState({ => pq.clear() })
+        pqExpectState({ => let _ = pq.peek() })
+        pqExpectState({ => let _ = it.next() })
+    })
+    state.failOnCall = state.calls + 2
+    try {
+        pq.push(PqObj(0))
+        @Fail("Expected comparison failure after preparing growth")
+    } catch (_: PqProbeException) {}
+    @Expect(pq.heapCapacityForTest, 4)
+    @Expect(pq.size, 4)
+    @Expect(refEq(it.next().getOrThrow(), before[0]))
+    state.failOnCall = state.calls + 2
+    try {
+        let _ = pq.pop()
+        @Fail("Expected comparison failure before committing descent")
+    } catch (_: PqProbeException) {}
+    state.hook = None
+    let after = pq.toArray()
+    @Expect(after.size, before.size)
+    for (i in 0..before.size) { @Expect(refEq(after[i], before[i])) }
+    @Expect(refEq(it.next().getOrThrow(), before[1]))
+    @Expect(refEq(pq.pop().getOrThrow(), before[0]))
+    pqExpectCme({ => let _ = it.next() })
+}
+
+@Test
+func priorityQueueComparatorFailureAfterDescent(): Unit {
+    let calls = ArrayList<Int64>()
+    let pq = PriorityQueue<Int64>(7, { a, b =>
+        calls.add(a)
+        calls.add(b)
+        if (calls.size == 8 && a == 4 && b == 7) { throw PqProbeException("second level") }
+        intCmp(a, b)
+    })
+    for (v in 1..=7) { pq.push(v) }
+    calls.clear()
+    let it = pq.iterator()
+    try {
+        let _ = pq.pop()
+        @Fail("Expected second-level comparison failure")
+    } catch (_: PqProbeException) {}
+    @Expect(calls.toArray(), [3, 2, 2, 7, 5, 4, 4, 7])
+    @Expect(pq.toArray(), [1, 2, 3, 4, 5, 6, 7])
+    @Expect(it.next(), Some(1))
+    @Expect(pq.pop(), Some(1))
+    @Expect(pq.toArray(), [2, 4, 3, 7, 5, 6])
+    pqExpectCme({ => let _ = it.next() })
 }
 
 @Test
@@ -316,4 +437,374 @@ func priorityQueueDifferentialMatchesSortedModel(): Unit {
             }
         }
     }
+}
+
+private func strNaturalCmp(a: String, b: String): Int64 {
+    if (a < b) { -1 } else if (b < a) { 1 } else { 0 }
+}
+
+@Test
+func priorityQueueStringNaturalUtf8AndHeapOrderParity(): Unit {
+    pqExpectArg({ => let _ = PriorityQueue<String>.natural(-1) })
+    let zero = PriorityQueue<String>.natural(0)
+    @Expect(zero.maxSize, 0)
+    @Expect(zero.isEmpty)
+    @Expect(zero.peek().isNone())
+    @Expect(zero.pop().isNone())
+    pqExpectState({ => zero.push("a") })
+    zero.clear()
+
+    let longPrefix = String(Array<Rune>(32, repeat: r'p'))
+    let corpus: Array<String> = [
+        "", "\u{0}", "a", "a", "aa", "ab", "b", "z",
+        "α", "β", "中", "文", "\u{1f600}", "\u{1f601}", "\u{1f600}a", "\u{7f}", "\u{80}", "\u{7ff}", "\u{800}", "\u{ffff}", "\u{10000}", "\u{10ffff}",
+        longPrefix + "a", longPrefix + "a", longPrefix + "b", longPrefix + "c"
+    ]
+    let nat = PriorityQueue<String>.natural(32)
+    let exp = PriorityQueue<String>(1025, strNaturalCmp)
+    var rng: UInt64 = 0x57B1_0002_CAFEu64
+    for (step in 0..400) {
+        rng = pqXorShift(rng)
+        let op = Int64(rng % 3u64)
+        if (op <= 1 && nat.size < 32) {
+            let s = corpus[Int64((rng >> 8) % UInt64(corpus.size))]
+            nat.push(s)
+            exp.push(s)
+        } else {
+            @Expect(nat.pop(), exp.pop())
+        }
+        if (step % 25 == 0) {
+            @Expect(nat.peek(), exp.peek())
+            @Expect(nat.toArray(), exp.toArray())
+            let iterOut = ArrayList<String>()
+            for (item in nat) { iterOut.add(item) }
+            @Expect(iterOut.toArray(), nat.toArray())
+        }
+        if (step % 120 == 119) {
+            let wasNonEmpty = !nat.isEmpty
+            let it = nat.iterator()
+            nat.clear()
+            exp.clear()
+            if (wasNonEmpty) {
+                pqExpectCme({ => let _ = it.next() })
+            } else {
+                @Expect(it.next().isNone())
+            }
+        }
+    }
+    while (let Some(v) <- nat.pop()) {
+        @Expect(Some(v), exp.pop())
+    }
+    @Expect(exp.pop().isNone())
+    @Expect(nat.isEmpty)
+
+    // Non-empty clear invalidates iterator; empty clear does not.
+    nat.push("x")
+    let liveIt = nat.iterator()
+    nat.clear()
+    pqExpectCme({ => let _ = liveIt.next() })
+    let emptyIt = nat.iterator()
+    nat.clear()
+    @Expect(emptyIt.next().isNone())
+    @Expect(nat.heapCapacityForTest <= 32)
+}
+
+@Test
+func priorityQueueStringRankedCustomOrderAndLimit(): Unit {
+    let state = PqCmpState()
+    let pq = PriorityQueue<String>(1024, { a, b =>
+        state.calls++
+        if (a > b) { -1 } else if (a < b) { 1 } else { 0 }
+    })
+    for (i in 0..1024) { pq.push("common-prefix-${1000 + (i * 37) % 1024}") }
+    let calls = state.calls
+    pqExpectState({ => pq.push("overflow") })
+    let snapshot = pq.toArray()
+    var pos: Int64 = 0
+    for (value in pq) {
+        @Expect(value, "common-prefix-${2023 - pos}")
+        @Expect(snapshot[pos], value)
+        pos++
+    }
+    @Expect(pos, 1024)
+    snapshot[0] = "independent"
+    @Expect(pq.peek(), Some("common-prefix-2023"))
+    for (i in 0..1024) { @Expect(pq.pop(), Some("common-prefix-${2023 - i}")) }
+    @Expect(pq.pop().isNone())
+    @Expect(state.calls, calls)
+    for (v in ["\u{0}", "", "z", "z", "a\u{0}", "a"]) { pq.push(v) }
+    @Expect(pq.toArray(), ["z", "z", "a\u{0}", "a", "\u{0}", ""])
+    let it = pq.iterator()
+    pq.clear()
+    pqExpectCme({ => let _ = it.next() })
+    pq.push("reuse")
+    @Expect(pq.pop(), Some("reuse"))
+}
+
+@Test
+func priorityQueueStringRankedFallbackFailure(): Unit {
+    let state = PqCmpState()
+    let pq = PriorityQueue<String>(16, { a, b =>
+        state.calls++
+        if (state.calls == state.failOnCall) { throw PqProbeException("fallback") }
+        strNaturalCmp(a, b)
+    })
+    for (v in ["d", "c", "b", "a"]) { pq.push("abcdefgh${v}") }
+    let it = pq.iterator()
+    state.failOnCall = state.calls + 2
+    try {
+        pq.push("abcdefgh0")
+        @Fail("Expected comparator failure inside fallback search")
+    } catch (_: PqProbeException) {}
+    @Expect(pq.heapCapacityForTest, 4)
+    @Expect(pq.toArray(), ["abcdefgha", "abcdefghb", "abcdefghc", "abcdefghd"])
+    @Expect(it.next(), Some("abcdefgha"))
+    pq.push("abcdefgh0")
+    pqExpectCme({ => let _ = it.next() })
+    @Expect(pq.pop(), Some("abcdefgh0"))
+}
+
+@Test
+func priorityQueueStringExplicitOrderAtomicityAndReentry(): Unit {
+    // Non-natural comparator: longest first, then reverse lexicographical.
+    let byLenDesc = PriorityQueue<String>(6, { a, b =>
+        if (a.size != b.size) {
+            if (a.size > b.size) { -1 } else { 1 }
+        } else if (a > b) {
+            -1
+        } else if (a < b) {
+            1
+        } else {
+            0
+        }
+    })
+    for (s in ["a", "bb", "ab", "ccc", "z", "cc"]) {
+        byLenDesc.push(s)
+    }
+    @Expect(byLenDesc.toArray(), ["ccc", "cc", "bb", "ab", "z", "a"])
+    for (expected in ["ccc", "cc", "bb", "ab", "z", "a"]) {
+        @Expect(byLenDesc.pop(), Some(expected))
+    }
+    @Expect(byLenDesc.pop().isNone())
+
+    // Fail during the read-only rebound after choosing both children.
+    let calls = ArrayList<String>()
+    let tracePq = PriorityQueue<String>(1025, { a, b =>
+        calls.add(a)
+        calls.add(b)
+        if (calls.size == 6 && a == "g" && b == "d") {
+            throw PqProbeException("string second level")
+        }
+        strNaturalCmp(a, b)
+    })
+    for (s in ["a", "b", "c", "d", "e", "f", "g"]) { tracePq.push(s) }
+    calls.clear()
+    let traceIt = tracePq.iterator()
+    try {
+        let _ = tracePq.pop()
+        @Fail("Expected second-level string comparison failure")
+    } catch (_: PqProbeException) {}
+    @Expect(calls.toArray(), ["c", "b", "e", "d", "g", "d"])
+    @Expect(tracePq.toArray(), ["a", "b", "c", "d", "e", "f", "g"])
+    @Expect(traceIt.next(), Some("a"))
+    @Expect(tracePq.pop(), Some("a"))
+    @Expect(tracePq.toArray(), ["b", "d", "c", "g", "e", "f"])
+    pqExpectCme({ => let _ = traceIt.next() })
+
+    // Growth failure atomicity and reentry checks.
+    let state = PqCmpState()
+    let pq = PriorityQueue<String>(9, { a, b =>
+        state.calls++
+        if (let Some(hook) <- state.hook) { hook() }
+        if (state.calls == state.failOnCall) { throw PqProbeException("string cmp") }
+        strNaturalCmp(a, b)
+    })
+    for (s in ["d", "b", "c", "e"]) { pq.push(s) }
+    let before = pq.toArray()
+    let it = pq.iterator()
+    state.failOnCall = state.calls + 1
+    try {
+        pq.push("a")
+        @Fail("Expected string growth failure")
+    } catch (_: PqProbeException) {}
+    @Expect(pq.accessStateForTest, 0)
+    @Expect(pq.heapCapacityForTest, 4)
+    @Expect(pq.toArray(), before)
+    @Expect(it.next(), Some("b"))
+
+    state.failOnCall = -1
+    state.hook = Some({ =>
+        @Expect(pq.size, 4)
+        @Expect(pq.maxSize, 9)
+        @Expect(!pq.isEmpty)
+        pqExpectState({ => let _ = pq.peek() })
+        pqExpectState({ => pq.push("z") })
+        pqExpectState({ => let _ = pq.pop() })
+        pqExpectState({ => pq.clear() })
+        pqExpectState({ => let _ = pq.toArray() })
+        pqExpectState({ => let _ = pq.iterator() })
+        pqExpectState({ => let _ = it.next() })
+    })
+    pq.push("a")
+    state.hook = None
+    @Expect(pq.accessStateForTest, 0)
+    pqExpectCme({ => let _ = it.next() })
+    @Expect(pq.pop(), Some("a"))
+    @Expect(pq.pop(), Some("b"))
+    pq.clear()
+    @Expect(pq.isEmpty)
+}
+
+private struct PqPairValue <: Comparable<PqPairValue> & Equatable<PqPairValue> {
+    let major: Int64
+    let minor: Int64
+
+    init(major: Int64, minor: Int64) {
+        this.major = major
+        this.minor = minor
+    }
+
+    public func compare(other: PqPairValue): Ordering {
+        if (major == other.major) {
+            minor.compare(other.minor)
+        } else {
+            major.compare(other.major)
+        }
+    }
+
+    public operator func ==(other: PqPairValue): Bool {
+        major == other.major && minor == other.minor
+    }
+
+    public operator func !=(other: PqPairValue): Bool {
+        !(this == other)
+    }
+}
+
+@Test
+func priorityQueueSmallGenericExplicitOrderAndNoPopCompare(): Unit {
+    // Non-natural comparator on value struct: sort by minor ascending, then major descending.
+    let state = PqCmpState()
+    let pq = PriorityQueue<PqPairValue>(16, { a, b =>
+        state.calls++
+        if (a.minor != b.minor) {
+            intCmp(a.minor, b.minor)
+        } else {
+            intCmp(b.major, a.major)
+        }
+    })
+    let inputs = [
+        PqPairValue(1, 3), PqPairValue(5, 1), PqPairValue(2, 2),
+        PqPairValue(9, 1), PqPairValue(4, 3), PqPairValue(7, 2)
+    ]
+    for (v in inputs) { pq.push(v) }
+    let expected: Array<PqPairValue> = [
+        PqPairValue(9, 1), PqPairValue(5, 1),
+        PqPairValue(7, 2), PqPairValue(2, 2),
+        PqPairValue(4, 3), PqPairValue(1, 3)
+    ]
+    let callsAfterPush = state.calls
+    // Small generic queue exposes dequeue order in both toArray() and iterator().
+    @Expect(pq.toArray(), expected)
+    let iterOut = ArrayList<PqPairValue>()
+    for (v in pq) { iterOut.add(v) }
+    @Expect(iterOut.toArray(), expected)
+    @Expect(state.calls, callsAfterPush)
+    // Pop must be O(1) with zero comparator calls.
+    for (v in expected) { @Expect(pq.pop(), Some(v)) }
+    @Expect(pq.pop().isNone())
+    @Expect(state.calls, callsAfterPush)
+}
+
+@Test
+func priorityQueueSmallGenericReentryAndAtomicity(): Unit {
+    let state = PqCmpState()
+    let pq = PriorityQueue<PqObj>(8, { a, b =>
+        state.calls++
+        if (let Some(hook) <- state.hook) { hook() }
+        if (state.calls == state.failOnCall) { throw PqProbeException("small generic") }
+        intCmp(a.prio, b.prio)
+    })
+    for (v in [40, 10, 30, 20]) { pq.push(PqObj(v)) }
+    let before = pq.toArray()
+    @Expect(before.size, 4)
+    @Expect(before[0].prio, 10)
+    @Expect(before[3].prio, 40)
+    let it = pq.iterator()
+
+    // Throw during growth comparison leaves capacity, order, and iterator intact.
+    state.failOnCall = state.calls + 1
+    try {
+        pq.push(PqObj(5))
+        @Fail("Expected comparison failure during small generic growth")
+    } catch (_: PqProbeException) {}
+    @Expect(pq.accessStateForTest, 0)
+    @Expect(pq.heapCapacityForTest, 4)
+    @Expect(pq.size, 4)
+    @Expect(refEq(it.next().getOrThrow(), before[0]))
+
+    // Reentry during push rejects all reads/mutations/iterator advances.
+    state.failOnCall = -1
+    state.hook = Some({ =>
+        @Expect(pq.size, 4)
+        @Expect(pq.maxSize, 8)
+        @Expect(!pq.isEmpty)
+        pqExpectState({ => let _ = pq.peek() })
+        pqExpectState({ => pq.push(PqObj(99)) })
+        pqExpectState({ => let _ = pq.pop() })
+        pqExpectState({ => pq.clear() })
+        pqExpectState({ => let _ = pq.toArray() })
+        pqExpectState({ => let _ = pq.iterator() })
+        pqExpectState({ => let _ = it.next() })
+    })
+    pq.push(PqObj(5))
+    state.hook = None
+    @Expect(pq.accessStateForTest, 0)
+    pqExpectCme({ => let _ = it.next() })
+    @Expect(pq.pop().getOrThrow().prio, 5)
+    @Expect(pq.pop().getOrThrow().prio, 10)
+}
+
+@Test
+func priorityQueueSmallVsLargeNaturalAndExplicitMixedMode(): Unit {
+    let smallNat = PriorityQueue<PqPairValue>.natural(16)
+    let largeNat = PriorityQueue<PqPairValue>.natural(1025)
+    let smallExp = PriorityQueue<Int32>(16, { a, b => if (a < b) { -1 } else if (b < a) { 1 } else { 0 } })
+    let largeExp = PriorityQueue<Int32>(1025, { a, b => if (a < b) { -1 } else if (b < a) { 1 } else { 0 } })
+
+    let vals = [12, 3, 19, 1, 7, 15, 5, 11, 2, 17]
+    for (v in vals) {
+        let pair = PqPairValue(v / 4, v % 4)
+        smallNat.push(pair)
+        largeNat.push(pair)
+        smallExp.push(Int32(v))
+        largeExp.push(Int32(v))
+    }
+
+    // Small queues expose sorted dequeue order in snapshots.
+    let snSnap = smallNat.toArray()
+    let seSnap = smallExp.toArray()
+    for (i in 1..snSnap.size) {
+        @Expect(snSnap[i - 1].compare(snSnap[i]) != Ordering.GT)
+        @Expect(seSnap[i - 1] <= seSnap[i])
+    }
+
+    // Small and large queues yield identical dequeue sequences.
+    while (let Some(v) <- smallNat.pop()) {
+        @Expect(Some(v), largeNat.pop())
+    }
+    @Expect(largeNat.pop().isNone())
+
+    while (let Some(v) <- smallExp.pop()) {
+        @Expect(Some(v), largeExp.pop())
+    }
+    @Expect(largeExp.pop().isNone())
+
+    // Boundary maxSize=1024 uses sorted order without pop comparisons; maxSize=1025 remains a heap.
+    let boundary = PriorityQueue<UInt64>.natural(1024)
+    for (i in 0..1024) { boundary.push(UInt64((i * 37) & 1023)) }
+    let bSnap = boundary.toArray()
+    for (i in 1..bSnap.size) { @Expect(bSnap[i - 1] <= bSnap[i]) }
+    @Expect(boundary.pop(), Some(0u64))
+    @Expect(boundary.size, 1023)
 }
