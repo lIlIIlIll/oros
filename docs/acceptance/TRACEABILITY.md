@@ -119,6 +119,27 @@
 待决回调、负编译及归档复核。分段记录不计为单轮全门通过。发布工具后续收紧了目标包名与收据前置
 校验，已跑自测和实际编译日志复核，未重签失败候选。
 
+## DR-04：网络第二阶段
+
+[候选设计](../engineering/IMPLEMENTATION_PLAN.md#p3-01--dr-04网络第二阶段候选设计)，下列为评审条件，不是签收结论。
+
+|义务|对照|必须区分的结果|
+|---|---|---|
+|NET-OPT-READY|相同调用方和负载，仅改变空闲唤醒后的首次尝试|已就绪时少一次零超时轮询；未就绪不忙等，停止先胜零尝试，已领取许可的实际前缀仍交付；异步热启动、双工、额度拒绝和控制顺序不变。|
+|NET-OPT-NOTIFY|在 READY 上只增加通知首发|正常发送减少可写轮询；注入首次发送背压、中断、断连及撤防竞争，核对首因、记录数、逐条 ack、退役和 join。|
+|NET-OPT-DIRECT|原生实现固定，单独切换 Direct 等待状态|对照 Async 和 Direct 的空操作、Busy、取消、截止、失败身份、自等拒绝及作用域退出；比较每请求分配和端到端耗时，不能以少建句柄代替实测。|
+
+[候选记录](../engineering/PROGRESS.md#dr-04网络第二阶段候选未签收)对应以下断言，非整树发布结论：
+
+- READY：`ol_stream_try_woken_tcp` 只复用首次许可路径；`SR-STOP`、`SR-RETRY`、`SR-UNKNOWN`
+  分别检查许可胜序、无进展重试和不可用进度下的退役屏障。
+- NOTIFY：`notify_probe.c` 的 `tcp_first_hint` 以真实 TCP 读触发首发，在完整队列锁协议下
+  制造背压、注入 `EINTR` 或 `EPIPE`。故障时由生产路径唤醒对端，成功记录仍交付原字节。
+  `SR-COMPLETION-BRIDGE` 要求九条通知事件按序出现；旧日志、缺失、重复和乱序反例均拒绝。
+- DIRECT：`engine_test.cj` 的 `directWriterWaitsForDeliveryAndSharesTheAsyncSlot` 检查同槽拒绝、
+  归还后重用与交付顺序；`directReadPreservesReservationFailureAndRecovers` 核对原异常与空操作预留。
+  `SR-CLOCK`、`SR-AUTHORITY`、`SR-OBSERVERS` 补充截止、作用域与观察者证据。
+
 ## DR-04：W7 网络验证
 
 [范围与判定](../oros/wirestack-matrix.md#dr-04安装版网络对照与长稳)；

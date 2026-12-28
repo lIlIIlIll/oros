@@ -1,6 +1,5 @@
 package oros.io
 
-import oros.bytes.ByteView
 import oros.time.{Clock, ClockDomain, MonotonicInstant, WakeToken}
 import oros.concurrent.*
 import std.collection.ArrayList
@@ -21,6 +20,45 @@ enum ResourceKind {
 private enum BindingFacet { | Basic | TcpOptions | FileOpening }
 
 private enum FileInvocation { | Request(OperationRequest) | Bootstrap | ShutdownRead }
+
+// Classify once, before reservation, so both frontends use the same slot and payload bounds.
+private struct OrdinaryRoute {
+    let slot: Int64
+    let direction: Direction
+    let limit: Int64
+    let halfClose: Bool
+
+    init(s: FileState, invocation: FileInvocation) {
+        let (index, side, bytes, closing) = match (invocation) {
+            case FileInvocation.Request(ReadSeq(_, n)) => (0i64, Direction.Read, n, false)
+            case FileInvocation.Request(ReadAt(_, _, n)) => (0i64, Direction.Read, n, false)
+            case FileInvocation.Request(WriteSeq(source)) => (s.streamWriteSlot(), Direction.Write, source.size, false)
+            case FileInvocation.Request(WriteAt(_, source)) => (0i64, Direction.Write, source.size, false)
+            case FileInvocation.Request(ShutdownWrite) => (s.streamWriteSlot(), Direction.Write, 0i64, true)
+            case FileInvocation.ShutdownRead => (0i64, Direction.Read, 0i64, true)
+            case _ => (0i64, Direction.Control, 0i64, false)
+        }
+        slot = index
+        direction = side
+        limit = bytes
+        halfClose = closing
+    }
+
+    prop writing: Bool {
+        get() {
+            match (direction) {
+                case Direction.Write => true
+                case _ => false
+            }
+        }
+    }
+
+    func admission(sequence: Int64, s: FileState, current: TaskScope, deliver: (Completion) -> Unit): Admission {
+        let a = Admission(sequence, current.identity, s, deliver, payloadLimit: limit, isWrite: writing && !halfClose)
+        a.shuttingRead = halfClose && !writing
+        a
+    }
+}
 
 private const TerminalOnlyFileOperations: UInt64 = 256
 
@@ -132,21 +170,6 @@ class FileState <: CallbackWaitSet {
         }
         this.slots = Array<Option<Admission>>(if (duplex) { 2 } else { 1 }, repeat: None)
         this.terminalCell = Some(Array<Option<Admission>>(1, repeat: None))
-    }
-
-    /* Which ordinary slot a request occupies. File and single-direction ends use 0. */
-    func slotOf(request: OperationRequest): Int64 {
-        let duplex = match (kind) {
-            case StreamDuplex => true
-            case _ => false
-        }
-        if (!duplex) { return 0 }
-        let writing = match (request) {
-            case WriteSeq(_) => true
-            case ShutdownWrite => true
-            case _ => false
-        }
-        if (writing) { 1 } else { 0 }
     }
 
     func streamWriteSlot(): Int64 {
@@ -610,7 +633,7 @@ public class ProviderEngine {
                 if (let Some(control) <- synchronized(gate) { s.controlSlot }) {
                     requestStop(control, IOErrorKind.Closed.statusCode)
                 }
-                synchronized(gate) { while (!idle(s) || s.invoking != 0) { gate.wait() } }
+                synchronized(gate) { while (s.anySlotLive() || s.invoking != 0) { gate.wait() } }
                 dispatch(admission, prepared, FileInvocation.Request(OperationRequest.Close), 0)
                 let release = synchronized(gate) {
                     while (admission.sealed.isNone()) { gate.wait() }
@@ -911,8 +934,6 @@ public class ProviderEngine {
         try { cancelSources(a, prior) } finally { retireScope(a) }
     }
 
-    private func idle(s: FileState): Bool { !s.anySlotLive() }
-
     func isClosed(s: FileState): Bool { synchronized(gate) { s.closed } }
 
     func admitsDependentAcquisitions(s: FileState): Bool {
@@ -946,42 +967,36 @@ public class ProviderEngine {
      * refuse a write, and the two directions draw on the same engine counters
      * but different reservations.
      */
-    private func ordinaryRefusal(s: FileState, slot: Int64, empty: Bool, halfClose: Bool): Int32 {
-        if (ordinaryFenced(s)) { return IOErrorKind.Closed.statusCode }
+    private func immediateStatus(s: FileState, route: OrdinaryRoute, empty: Bool): ?Int32 {
+        let slot = route.slot
+        if (ordinaryFenced(s)) { return Some(IOErrorKind.Closed.statusCode) }
         if (directionFinished(s, slot)) {
-            return if (halfClose) { 0 } else { IOErrorKind.Closed.statusCode }
+            return Some(if (route.halfClose) { 0i32 } else { IOErrorKind.Closed.statusCode })
         }
-        if (!empty) {
-            /*
-             * The opt-in TCP control slot excludes non-empty data in both
-             * directions. Empty observations never reach this check, and a
-             * repeated half-close is short-circuited before admission, so
-             * neither is blocked by, nor blocks, a control request.
-             */
-            if (s.controlSlot.isSome()) { return IOErrorKind.Busy.statusCode }
-            if (let Some(active) <- s.liveSlot(slot)) {
-                if (ObserveQualificationLedger) {
-                    recordQualificationSlotRefusal(active.sequence, limits.ordinaryCompletions - ordinaryCount,
-                        limits.ordinaryNativeBytes - ordinaryBytes)
-                }
-                return IOErrorKind.Busy.statusCode
+        if (empty) { return Some(0i32) }
+        if (s.controlSlot.isSome()) { return Some(IOErrorKind.Busy.statusCode) }
+        if (let Some(active) <- s.liveSlot(slot)) {
+            if (ObserveQualificationLedger) {
+                recordQualificationSlotRefusal(active.sequence, limits.ordinaryCompletions - ordinaryCount,
+                    limits.ordinaryNativeBytes - ordinaryBytes)
             }
-            let freeBytes = limits.ordinaryNativeBytes - ordinaryBytes
-            if (ordinaryCount == limits.ordinaryCompletions) {
-                if (ObserveQualificationLedger) {
-                    recordQualificationBudgetRefusal("credit", 0, freeBytes, s.reservedBytes(slot))
-                }
-                return IOErrorKind.Busy.statusCode
-            }
-            let needed = s.reservedBytes(slot)
-            if (needed > freeBytes) {
-                if (ObserveQualificationLedger) {
-                    recordQualificationBudgetRefusal("bytes", limits.ordinaryCompletions - ordinaryCount, freeBytes, needed)
-                }
-                return IOErrorKind.Busy.statusCode
-            }
+            return Some(IOErrorKind.Busy.statusCode)
         }
-        0
+        let freeBytes = limits.ordinaryNativeBytes - ordinaryBytes
+        if (ordinaryCount == limits.ordinaryCompletions) {
+            if (ObserveQualificationLedger) {
+                recordQualificationBudgetRefusal("credit", 0, freeBytes, s.reservedBytes(slot))
+            }
+            return Some(IOErrorKind.Busy.statusCode)
+        }
+        let needed = s.reservedBytes(slot)
+        if (needed > freeBytes) {
+            if (ObserveQualificationLedger) {
+                recordQualificationBudgetRefusal("bytes", limits.ordinaryCompletions - ordinaryCount, freeBytes, needed)
+            }
+            return Some(IOErrorKind.Busy.statusCode)
+        }
+        None
     }
 
     /*
@@ -1033,65 +1048,58 @@ public class ProviderEngine {
 
     private func startOrdinary<T>(s: FileState, invocation: FileInvocation, options: IOOptions, current: TaskScope,
         empty: Bool, project: (Int64) -> T): Operation<T> {
-        let (slot, shuttingWrite, shuttingRead) = match (invocation) {
-            case FileInvocation.Request(OperationRequest.ShutdownWrite) => (s.streamWriteSlot(), true, false)
-            case FileInvocation.ShutdownRead => (0, false, true)
-            case FileInvocation.Request(request) => (s.slotOf(request), false, false)
-            case FileInvocation.Bootstrap => (0, false, false)
-        }
-        let halfClose = shuttingWrite || shuttingRead
-        let (status, noWork) = synchronized(gate) {
-            let refusal = ordinaryRefusal(s, slot, empty, halfClose)
-            (refusal, empty || (halfClose && directionFinished(s, slot)))
-        }
-        /*
-         * Reserved result storage is the first fallible step, exactly as before:
-         * a refusal still makes this a completed observation and admits nothing.
-         */
+        let route = OrdinaryRoute(s, invocation)
+        let immediate = synchronized(gate) { immediateStatus(s, route, empty) }
         let op = Operation<T>.reserve(project, None, Some({ => storage.prepare() }))
-        if (status != 0 || noWork) {
+        if (let Some(status) <- immediate) {
             op.finish(Completion(status))
             return op
         }
-        /*
-         * Everything the dispatch needs is prepared before the ordinary budget
-         * or the slot is charged. A failure here therefore leaves no counter, no
-         * byte charge and no bound slot behind: the observation is simply not
-         * admitted, and the same slot is immediately reusable.
-         */
         let sequence = synchronized(gate) { newSequence() }
-        let (direction, limit, isWrite) = match (invocation) {
-            case FileInvocation.Request(ReadSeq(_, capacity)) => (Direction.Read, capacity, false)
-            case FileInvocation.Request(ReadAt(_, _, capacity)) => (Direction.Read, capacity, false)
-            case FileInvocation.Request(WriteSeq(source)) => (Direction.Write, source.size, true)
-            case FileInvocation.Request(WriteAt(_, source)) => (Direction.Write, source.size, true)
-            case FileInvocation.Request(request) => (directionOf(request), 0, false)
-            case FileInvocation.Bootstrap => (Direction.Control, 0, false)
-            case FileInvocation.ShutdownRead => (Direction.Read, 0, false)
-        }
-        let a = Admission(sequence, current.identity, s, { completion => op.finish(completion) },
-            payloadLimit: limit, isWrite: isWrite)
-        a.shuttingRead = shuttingRead
+        let a = route.admission(sequence, s, current, { completion => op.finish(completion) })
         op.bindReservedStop({ kind => requestStop(a, kind) })
         op.bindWaitKey(a)
+        dispatchOrdinary(a, route, invocation, options, current)
+        op
+    }
+
+    func transferDirect(s: FileState, request: OperationRequest, options: IOOptions, empty: Bool): Int64 {
+        checkDeadline(options)
+        let current = requireIOScope()
+        let invocation = FileInvocation.Request(request)
+        let route = OrdinaryRoute(s, invocation)
+        let immediate = synchronized(gate) { immediateStatus(s, route, empty) }
+        // As with Async, even an empty or refused call observes storage failure first.
+        storage.prepare()
+        if (let Some(status) <- immediate) { return Completion(status).get() }
+        let result = DirectStreamResult()
+        let sequence = synchronized(gate) { newSequence() }
+        let a = route.admission(sequence, s, current, { completion => result.finish(completion) })
+        dispatchOrdinary(a, route, invocation, options, current)
+        result.await(a)
+    }
+
+    private func dispatchOrdinary(a: Admission, route: OrdinaryRoute, invocation: FileInvocation,
+        options: IOOptions, current: TaskScope): Unit {
+        let s = a.resource
+        let slot = route.slot
         /* The verdict belongs to the calling task, not to whoever dispatches. */
         a.suspendable = suspendsHere()
         /* Fallible, and deliberately before any accounting or binding. */
-        let prepared = prepareCallContext(a, direction)
+        let prepared = prepareCallContext(a, route.direction)
         let (reason, admitted, expiry) = try {
             register(a, current, options)
             refreshParentStop(a)
             synchronized(gate) {
-                let refusal = ordinaryRefusal(s, slot, false, halfClose)
-                let alreadyFinished = halfClose && directionFinished(s, slot)
-                let rejection = if (refusal != 0) { refusal } else if (alreadyFinished) { 0i32 } else { a.stops }
-                let accepted = rejection == 0 && !alreadyFinished
+                let immediate = immediateStatus(s, route, false)
+                let rejection = if (let Some(status) <- immediate) { status } else { a.stops }
+                let accepted = immediate.isNone() && rejection == 0
                 if (accepted) {
                     ordinaryCount++
                     ordinaryBytes += s.reservedBytes(slot)
                     a.admitting = false
                     s.slots[slot] = Some(a)
-                    if (shuttingWrite) { s.streamWrite = StreamWriteState.FinishingWrite }
+                    if (route.halfClose && route.writing) { s.streamWrite = StreamWriteState.FinishingWrite }
                 }
                 (rejection, accepted, a.winningDeadline)
             }
@@ -1103,11 +1111,10 @@ public class ProviderEngine {
             throw e
         }
         if (!admitted) {
-            op.finish(abandon(a, Completion(reason).withDeadlineWitness(expiry)))
-            return op
+            a.deliver(abandon(a, Completion(reason).withDeadlineWitness(expiry)))
+            return
         }
         dispatch(a, prepared, invocation, s.reservedBytes(slot))
-        op
     }
 
     private func directionFinished(s: FileState, slot: Int64): Bool {
@@ -1288,18 +1295,6 @@ public class ProviderEngine {
      * refused before admission, so a dispatched context always says true.
      */
     private func suspendsHere(): Bool { TaskScope.current().isSome() }
-
-    /* Direction is a property of the requested operation, not of the provider. */
-    private func directionOf(request: OperationRequest): Direction {
-        match (request) {
-            case ReadSeq(_, _) => Direction.Read
-            case ReadAt(_, _, _) => Direction.Read
-            case WriteSeq(_) => Direction.Write
-            case WriteAt(_, _) => Direction.Write
-            case ShutdownWrite => Direction.Write
-            case _ => Direction.Control
-        }
-    }
 
     /*
      * Hands one already-prepared request to the provider. `prepared` was built
@@ -1906,77 +1901,5 @@ public class DirectStream <: DirectResource {
      * ordinary binding answers `None`, so nothing widens the public surface. */
     func tcpOptionState(): Option<FileState> {
         if (state.tcpOptionsBound) { Some(state) } else { None<FileState> }
-    }
-}
-
-class AsyncStreamReader <: AsyncReader {
-    private let state: FileState
-
-    public prop clock: Clock { get() { state.engine.clockSource() } }
-
-    init(state: FileState) { this.state = state }
-
-    public func read(destination: Array<Byte>, options!: IOOptions = IOOptions()): Operation<Int64> {
-        let capacity = state.capabilities.maxPayloadBytes
-        let bounded = if (destination.size <= capacity) { destination.size } else { capacity }
-        state.engine.start(state, OperationRequest.ReadSeq(destination, bounded), options,
-            destination.size == 0, { n => n })
-    }
-}
-
-/*
- * `shutdownWrite` is an ordinary operation on the write slot, not a resource
- * termination: the read direction stays live and the handle is not released.
- */
-class AsyncStreamWriterImpl <: AsyncStreamWriter {
-    private let state: FileState
-
-    public prop clock: Clock { get() { state.engine.clockSource() } }
-
-    init(state: FileState) { this.state = state }
-
-    public func write(source: ByteView, options!: IOOptions = IOOptions()): Operation<Int64> {
-        let capacity = state.capabilities.maxPayloadBytes
-        let bounded = if (source.size <= capacity) { source.size } else { capacity }
-        state.engine.start(state, OperationRequest.WriteSeq(source.slice(0, bounded)), options,
-            source.size == 0, { n => n })
-    }
-
-    public func shutdownWrite(options!: IOOptions = IOOptions()): Operation<Unit> {
-        state.engine.start(state, OperationRequest.ShutdownWrite, options, false, { _ => () })
-    }
-}
-
-class DirectStreamReader <: DirectReader {
-    private let state: FileState
-
-    public prop clock: Clock { get() { state.engine.clockSource() } }
-
-    init(state: FileState) { this.state = state }
-
-    public func read(destination: Array<Byte>, options!: IOOptions = IOOptions()): Int64 {
-        let capacity = state.capabilities.maxPayloadBytes
-        let bounded = if (destination.size <= capacity) { destination.size } else { capacity }
-        state.engine.start(state, OperationRequest.ReadSeq(destination, bounded), options,
-            destination.size == 0, { n => n }).await()
-    }
-}
-
-class DirectStreamWriterImpl <: DirectStreamWriter {
-    private let state: FileState
-
-    public prop clock: Clock { get() { state.engine.clockSource() } }
-
-    init(state: FileState) { this.state = state }
-
-    public func write(source: ByteView, options!: IOOptions = IOOptions()): Int64 {
-        let capacity = state.capabilities.maxPayloadBytes
-        let bounded = if (source.size <= capacity) { source.size } else { capacity }
-        state.engine.start(state, OperationRequest.WriteSeq(source.slice(0, bounded)), options,
-            source.size == 0, { n => n }).await()
-    }
-
-    public func shutdownWrite(options!: IOOptions = IOOptions()): Unit {
-        state.engine.start(state, OperationRequest.ShutdownWrite, options, false, { _ => () }).await()
     }
 }

@@ -342,6 +342,18 @@ def stream_unknown_trace_ok(run):
         r'|\[stream\] unknown shutdown=unexpected-exit)', text, re.MULTILINE))
 
 
+def completion_hints_ok():
+    # The original bridge coalesces two records and rearms once. Both TCP
+    # retries must wake once and rearm once; a broken bridge sends no hint.
+    text = (root / runs['notify-lane']['log']).read_text()
+    events = re.findall(r'^\[olstream\] completion wake (.+)$', text, re.MULTILINE)
+    return events == [
+        'deferred errno=11 records=2', 'sent records=2', 'sent records=1',
+        'deferred errno=11 records=1', 'sent records=1', 'sent records=1',
+        'deferred errno=4 records=1', 'sent records=1', 'sent records=1',
+    ]
+
+
 def stream_notify_trace_ok(run):
     return (exact_order(run, [
         r'^\[olstream\] submit key=1 op=1$',
@@ -877,9 +889,7 @@ stream_cases = {
          ('notify-lane', r'^completion startup accepted=stopped post-ack=closed joined=2 listeners=closed$'),
          ('notify-lane', r'^completion startup command-fault=ENOBUFS before-install=1 bridge=eof original=60,k$'),
          ('notify-lane', r'^completion teardown parked=1 send-injected=ENOBUFS joined=1 reused-fd=r$'),
-         ('notify-lane', r'^\[olstream\] completion wake deferred errno=11 records=2$'),
-         ('notify-lane', r'^\[olstream\] completion wake sent records=2$'),
-         ('notify-lane', r'^\[olstream\] completion wake sent records=1$')],
+         ('notify-lane', r'^TCP first hint: backpressure, interruption, disconnect and rearm passed$')],
         'The real loopback bridge refuses a wrong token and closes its listener. Shutdown during auth or just after the ack joins cleanly. Actual completion-socket EAGAIN preserves two records; after retry one hint drains both, and a later enqueue rearms after an empty take.'),
     'SR-NOTIFY': (
         ['stream-notify-disconnect', 'notify-lane'],
@@ -1493,12 +1503,16 @@ rows = []
 with (root / 'matrix.tsv').open('w') as destination:
     out = csv.writer(destination, delimiter='\t', lineterminator='\n')
     out.writerow(('id', 'status', 'runtime_logs', 'evidence_or_gap'))
+
+    def record(case, verdict, logs, detail):
+        out.writerow((case, verdict, logs, detail))
+        rows.append(verdict)
+
     for number, (status, scenarios, detail) in cases.items():
         names = scenarios.split()
         missing = [name for name in names if name not in runs]
         if missing:
-            out.writerow((f'M{number}', 'unexecuted', '', 'Missing scenario(s): ' + ', '.join(missing)))
-            rows.append('unexecuted')
+            record(f'M{number}', 'unexecuted', '', 'Missing scenario(s): ' + ', '.join(missing))
             continue
         if any(runs[name]['status'] != 'pass' for name in names) or not trace_ok(number):
             status = 'fail'
@@ -1509,45 +1523,40 @@ with (root / 'matrix.tsv').open('w') as destination:
             status = 'partial'
             detail = 'Both scope exit paths and B-only cancellation observed; migration was not witnessed on both exit paths.'
         logs = ','.join(runs[name]['log'] for name in names)
-        out.writerow((f'M{number}', status, logs, detail))
-        rows.append(status)
+        record(f'M{number}', status, logs, detail)
     for name, (scenarios, expectations, description) in stream_cases.items():
         missing = [scenario for scenario in scenarios if scenario not in runs]
         if missing:
-            out.writerow((name, 'unexecuted', '', 'Missing scenario(s): ' + ', '.join(missing)))
-            rows.append('unexecuted')
+            record(name, 'unexecuted', '', 'Missing scenario(s): ' + ', '.join(missing))
             continue
+        logs = ','.join(runs[s]['log'] for s in scenarios)
         not_passing = [scenario for scenario in scenarios if runs[scenario]['status'] != 'pass']
         if not_passing:
-            out.writerow((name, 'fail', ','.join(runs[s]['log'] for s in scenarios),
-                          'Scenario(s) did not pass: ' + ', '.join(not_passing)))
-            rows.append('fail')
+            record(name, 'fail', logs, 'Scenario(s) did not pass: ' + ', '.join(not_passing))
             continue
         absent = [scenario for scenario, pattern in expectations if count(scenario, pattern) != 1]
         if absent:
-            out.writerow((name, 'fail', ','.join(runs[s]['log'] for s in scenarios),
-                          'Expected event missing or duplicated in: ' + ', '.join(absent)))
-            rows.append('fail')
+            record(name, 'fail', logs, 'Expected event missing or duplicated in: ' + ', '.join(absent))
+            continue
+        if name == 'SR-COMPLETION-BRIDGE' and not completion_hints_ok():
+            record(name, 'fail', logs, 'Missing, duplicate or misordered completion hints')
             continue
         if ((name in ('PROC-ADMIT', 'PROC-REAP') and not process_native_trace_ok())
                 or (name == 'PROC-ADMIT-IO' and count('process-six-lanes',
                     r'^\[qualification\] host refusal=slot key=\d+ free-credits=0 free-bytes=0$') != 2)
                 or (name == 'PROC-ATTACH' and not process_attach_trace_ok())
                 or (name == 'PROC-CAPTURE-FAULT' and not (process_capture_trace_ok() and process_stdin_trace_ok()))):
-            out.writerow((name, 'fail', ','.join(runs[s]['log'] for s in scenarios), 'Missing original process ownership events'))
-            rows.append('fail')
+            record(name, 'fail', logs, 'Missing original process ownership events')
             continue
         # Native stderr and managed stdout are independently buffered. Verify
         # each channel's sequence without imposing a cross-channel flush order.
         if name == 'PROC-TOOL' and not exact_order(scenarios[0], [
                 rf'^\[tool-control\] event={event} count=1$' for event in range(1, 5)]):
-            out.writerow((name, 'fail', runs[scenarios[0]]['log'], 'Missing or misordered group control events'))
-            rows.append('fail')
+            record(name, 'fail', runs[scenarios[0]]['log'], 'Missing or misordered group control events')
             continue
         if name in ('PROC-EXIT', 'PROC-STOP', 'FS-PUBLISH', 'PROC-TOOL') and not exact_order(scenarios[0], [
                 pattern for scenario, pattern in expectations if scenario == scenarios[0]]):
-            out.writerow((name, 'fail', runs[scenarios[0]]['log'], 'Misordered observation events'))
-            rows.append('fail')
+            record(name, 'fail', runs[scenarios[0]]['log'], 'Misordered observation events')
             continue
         if name == 'PROC-STOP' and not exact_order('process-backpressure', [
             r'^\[clock\] scheduled id=1$',
@@ -1557,8 +1566,7 @@ with (root / 'matrix.tsv').open('w') as destination:
             r'^\[clock\] quiet id=2$',
             r'^\[process\] held-child observations=Cancelled,TimedOut$',
         ]):
-            out.writerow((name, 'fail', runs['process-backpressure']['log'], 'Missing live cancellation/deadline ordering'))
-            rows.append('fail')
+            record(name, 'fail', runs['process-backpressure']['log'], 'Missing live cancellation/deadline ordering')
             continue
         mixed_check = {
             'SR-MIXED-NOTIFY-FILE': mixed_wake_exit_trace_ok,
@@ -1577,22 +1585,18 @@ with (root / 'matrix.tsv').open('w') as destination:
             'SR-NOTIFY': stream_notify_trace_ok,
         }.get(name)
         if mixed_check and not mixed_check(scenarios[0]):
-            out.writerow((name, 'fail', runs[scenarios[0]]['log'], 'Missing or misordered lifecycle events'))
-            rows.append('fail')
+            record(name, 'fail', runs[scenarios[0]]['log'], 'Missing or misordered lifecycle events')
             continue
         if name == 'SR-CLOCK' and not all(stream_clock_trace_ok(scenario) for scenario in scenarios):
-            out.writerow((name, 'fail', ','.join(runs[s]['log'] for s in scenarios), 'Missing or misordered clock registration, firing or quiet'))
-            rows.append('fail')
+            record(name, 'fail', logs, 'Missing or misordered clock registration, firing or quiet')
             continue
         if name == 'SR-EOF' and not all(stream_eof_trace_ok(scenario) for scenario in scenarios):
-            out.writerow((name, 'fail', ','.join(runs[s]['log'] for s in scenarios), 'Missing or misordered EAGAIN, prefix or EOF'))
-            rows.append('fail')
+            record(name, 'fail', logs, 'Missing or misordered EAGAIN, prefix or EOF')
             continue
         if name in ('SR-STOP', 'SR-RETRY') and not all(
                 stream_permit_trace_ok(scenario, name == 'SR-RETRY')
                 for scenario in scenarios if scenario.startswith('stream-permit-')):
-            out.writerow((name, 'fail', ','.join(runs[s]['log'] for s in scenarios), 'Missing or misordered permit, syscall or stop'))
-            rows.append('fail')
+            record(name, 'fail', logs, 'Missing or misordered permit, syscall or stop')
             continue
         if name == 'SR-RETRY' and (
                 count('stream-read-interrupt', r'^\[olstream\] read attempt key=1 ') != 1
@@ -1600,16 +1604,13 @@ with (root / 'matrix.tsv').open('w') as destination:
                 or count('stream-write-retries', r'^\[olstream\] write attempt key=2 ') != 1
                 or count('stream-write-retries', r'^\[olstream\] write attempt key=4 ') != 2
                 or count('stream-write-retries', r'^\[olstream\] write attempt key=5 ') != 2):
-            out.writerow((name, 'fail', ','.join(runs[s]['log'] for s in scenarios), 'Interrupted or deferred attempts did not reclaim the permitted syscall count'))
-            rows.append('fail')
+            record(name, 'fail', logs, 'Interrupted or deferred attempts did not reclaim the permitted syscall count')
             continue
         if name == 'SR-AUTHORITY' and not all(stream_dropped_scope_trace_ok(scenario) for scenario in scenarios):
-            out.writerow((name, 'fail', ','.join(runs[s]['log'] for s in scenarios), 'Missing or misordered scope-drain, native completion, seal or authority return'))
-            rows.append('fail')
+            record(name, 'fail', logs, 'Missing or misordered scope-drain, native completion, seal or authority return')
             continue
         if name == 'SR-HALF-STOP' and not stream_half_race_trace_ok('stream-half-compete'):
-            out.writerow((name, 'fail', ','.join(runs[s]['log'] for s in scenarios), 'Half-close race did not retire its descriptor exactly once'))
-            rows.append('fail')
+            record(name, 'fail', logs, 'Half-close race did not retire its descriptor exactly once')
             continue
         if name == 'SR-OBSERVERS' and (
                 count('stream-observers', r'^\[olstream\] stop offer key=1 ') != 0
@@ -1620,11 +1621,9 @@ with (root / 'matrix.tsv').open('w') as destination:
                     r'^\[stream\] observers sealed pending=4 dst=abX ledger=1,4096 late-stop=2$',
                     r'^\[olstream\] submit key=[2-9]\d* op=1$',
                     r'^\[stream\] observers returns=2,2,2,2 own-checkpoint=Cancelled\(0\) next=d ledger=0,0$'])):
-            out.writerow((name, 'fail', runs['stream-observers']['log'], 'Observer phases, successor or native stop isolation do not match'))
-            rows.append('fail')
+            record(name, 'fail', runs['stream-observers']['log'], 'Observer phases, successor or native stop isolation do not match')
             continue
-        out.writerow((name, 'pass', ','.join(runs[s]['log'] for s in scenarios), description))
-        rows.append('pass')
+        record(name, 'pass', logs, description)
 for status in ('pass', 'partial', 'unexecuted', 'fail'):
     print(f'Matrix {status}: {rows.count(status)}')
 sys.exit(1 if 'fail' in rows else 3 if any(s != 'pass' for s in rows) else 0)

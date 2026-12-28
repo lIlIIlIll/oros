@@ -16,6 +16,7 @@
 
 #include <errno.h>
 #include <poll.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -289,6 +290,116 @@ static int drain_bridge_filler(int fd, int remaining)
     return 0;
 }
 
+/* Arm only while the worker is paused after a real TCP read. The worker is
+ * the sole sender on this descriptor. Queue observation synchronizes results. */
+static atomic_int tracked_fd = -1;
+static int first_fault;
+static int filler_size;
+static int sends;
+static int writable_polls;
+static int polls_before_first;
+
+int __real_poll(struct pollfd *fds, nfds_t count, int timeout);
+ssize_t __real_send(int fd, const void *data, size_t size, int flags);
+
+int __wrap_poll(struct pollfd *fds, nfds_t count, int timeout)
+{
+    int tracked = atomic_load(&tracked_fd);
+    if (tracked >= 0) {
+        for (nfds_t i = 0; i < count; ++i) {
+            if (fds[i].fd == tracked && (fds[i].events & POLLOUT)) {
+                writable_polls++;
+            }
+        }
+    }
+    return __real_poll(fds, count, timeout);
+}
+
+static int fill_completion_socket(int fd)
+{
+    unsigned char filler[4096];
+    memset(filler, 0x7f, sizeof(filler));
+    while (filler_size < 8 * 1024 * 1024) {
+        ssize_t n = __real_send(fd, filler, sizeof(filler), MSG_DONTWAIT | MSG_NOSIGNAL);
+        if (n < 0 && errno == EAGAIN) { return 0; }
+        if (n <= 0) { return -1; }
+        filler_size += (int)n;
+    }
+    return -1;
+}
+
+ssize_t __wrap_send(int fd, const void *data, size_t size, int flags)
+{
+    if (fd == atomic_load(&tracked_fd) && fd >= 0 && ++sends == 1) {
+        polls_before_first = writable_polls;
+        /* Return the actual saturation result without racing an ACK. On
+         * EPIPE leave the socket open: production must wake the peer itself. */
+        errno = first_fault == EAGAIN && fill_completion_socket(fd) != 0 ? EIO : first_fault;
+        return -1;
+    }
+    return __real_send(fd, data, size, flags);
+}
+
+static int take_tcp_byte(void *engine, void *request, unsigned char byte)
+{
+    void *record = ol_stream_take_dispatch(engine);
+    if (record != request || ol_stream_request_status(record) != 0 ||
+        ol_stream_request_count(record) != 1 || ol_stream_request_buffer(record)[0] != byte ||
+        ol_stream_request_later_count(record) != 0) {
+        return 2;
+    }
+    ol_stream_ack(engine, record);
+    ol_stream_request_free(record);
+    return 0;
+}
+
+static int tcp_first_hint(int fault)
+{
+    int pair[2];
+    void *engine = ol_stream_engine_new(2);
+    if (engine == NULL || ol_test_tcp_pair(pair, 4096) != 0) { return 2; }
+    int bridge = bridge_connect(engine, 0);
+    if (bridge < 0 || bridge_read(bridge) != 'A') { return 2; }
+    void *stream = ol_stream_from_fd_tcp(engine, pair[0], NULL);
+    if (stream == NULL || write(pair[1], "abc", 3) != 3) { return 2; }
+    void *first = ol_stream_request_new(stream, OL_SOP_READ, 1, 70);
+    if (first == NULL || ol_test_stream_read_barrier_arm() != 0 || ol_stream_submit(engine, first) != 0 ||
+        ol_test_stream_read_barrier_wait(3000) != 1 || ol_stream_take_dispatch(engine) != NULL) { return 2; }
+
+    first_fault = fault;
+    sends = writable_polls = filler_size = 0;
+    atomic_store(&tracked_fd, ol_test_stream_completion_fd(engine));
+    if (ol_test_stream_read_barrier_resume() != 0 ||
+        ol_test_stream_wait_queue(engine, 1, fault == EPIPE, 3000) != 1) { return 2; }
+    if (fault == EPIPE) {
+        if (bridge_read(bridge) != 0 || ol_stream_take_dispatch(engine) != NULL ||
+            ol_stream_take_notify_fault(engine) != 1 ||
+            ol_stream_notify_error(engine) != EPIPE || ol_stream_take_notify_fault(engine) != 0 ||
+            take_tcp_byte(engine, first, 'a') != 0 || sends != 1) { return 2; }
+    } else {
+        if (fault == EAGAIN && (filler_size <= 0 || drain_bridge_filler(bridge, filler_size) != 0)) { return 2; }
+        if (bridge_read(bridge) != 1 || take_tcp_byte(engine, first, 'a') != 0 ||
+            sends != 2 || writable_polls == 0) { return 2; }
+        /* A second post before empty observation coalesces; the third must rearm. */
+        for (int i = 1; i <= 2; i++) {
+            void *next = ol_stream_request_new(stream, OL_SOP_READ, 1, 70 + i);
+            if (next == NULL || ol_stream_submit(engine, next) != 0 ||
+                ol_test_stream_wait_queue(engine, 1, 0, 3000) != 1 ||
+                (i == 2 && bridge_read(bridge) != 1) || take_tcp_byte(engine, next, 'a' + i) != 0 ||
+                sends != 1 + i || ol_stream_take_dispatch(engine) != NULL) { return 2; }
+        }
+    }
+    atomic_store(&tracked_fd, -1);
+    if (polls_before_first != 0 || ol_stream_take_dispatch(engine) != NULL ||
+        ol_stream_release(stream) != 0) { return 2; }
+    close(pair[0]);
+    close(pair[1]);
+    ol_stream_end_dispatch(engine);
+    if (ol_stream_engine_free(engine) != 0) { return 2; }
+    close(bridge);
+    return 0;
+}
+
 static int completion_bridge(void)
 {
     void *rejected = ol_stream_engine_new(1);
@@ -402,6 +513,11 @@ int main(void)
         fputs("FAIL completion bridge did not preserve authenticated, coalesced and rearmed delivery\n", stderr);
         return 2;
     }
+    if (tcp_first_hint(EAGAIN) || tcp_first_hint(EINTR) || tcp_first_hint(EPIPE)) {
+        fputs("FAIL TCP first completion hint, retry, fault or rearm\n", stderr);
+        return 2;
+    }
+    puts("TCP first hint: backpressure, interruption, disconnect and rearm passed");
     int coalesced = coalesced_wake();
     if (coalesced != 0) {
         return coalesced;

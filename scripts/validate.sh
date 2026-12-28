@@ -467,6 +467,7 @@ printf 'pipe-lane\t%s\tpipe-lane.log\n' "$status" >> "$work/scenarios.tsv"
 # and must not terminate the process (the wake runs on the caller's thread).
 cc -std=c17 -O2 -g -Wall -Wextra -Werror -pthread -DOL_TEST_PROBES -I"$root/src/platforms/linux/native" \
     "$root/tests/consumer/native/notify_probe.c" -L "$work/native" -loros_linux_native -lpthread \
+    -Wl,--wrap=send,--wrap=poll \
     -o "$work/notify-probe" > "$work/notify-probe-build.log" 2>&1 || { cat "$work/notify-probe-build.log" >&2; exit 1; }
 status=pass
 timeout 60s "$work/notify-probe" > "$work/notify-lane.log" 2>&1 || status="fail:$?"

@@ -7,7 +7,7 @@ import oros.concurrent.*
 @When[test]
 import oros.time.{Clock, ClockDomain, MonotonicInstant, SystemClock, WakeToken}
 @When[test]
-import std.sync.Monitor
+import std.sync.{AtomicBool, Monitor}
 @When[test]
 import std.unittest.*
 @When[test]
@@ -276,8 +276,13 @@ class AuthorityBoundaryTestBinding <: ProviderBinding {
     private var shutdowns: Int64 = 0
     private var heldHost: Option<ProviderHost> = None
     private var heldAdmission: Option<Admission> = None
+    private var delegated = false
 
     init(acceptsStop!: Bool = true) { this.acceptsStop = acceptsStop }
+
+    func didDelegate(): Unit { synchronized(gate) { delegated = true; gate.notifyAll() } }
+
+    func waitForDelegation(): Unit { synchronized(gate) { while (!delegated) { gate.wait() } } }
 
     public func attach(host: ProviderHost): AttachedProvider {
         AuthorityBoundaryTestAdapter(host, this)
@@ -335,6 +340,7 @@ class AuthorityBoundaryTestAdapter <: AttachedProvider {
                 let first = owner.beginData(host, admitted.admission)
                 if (first) {
                     host.delegate(admitted.admission, owner.authority())
+                    owner.didDelegate()
                 } else {
                     host.publish(admitted.admission,
                         Completion(0, transferred: source.size, value: source.size), true)
@@ -436,6 +442,48 @@ func authorityRetirementReturnsResourcesBeforePublicCompletion(): Unit {
         throw IllegalStateException("Authority resources were not returned before public completion")
     }
 }
+@When[test]
+@Test
+func directWriterWaitsForDeliveryAndSharesTheAsyncSlot(): Unit {
+    let engine = ProviderEngine(EngineLimits(16384, 4, 4), SystemClock())
+    let binding = AuthorityBoundaryTestBinding()
+    let views = engine.bindStream(binding, terminalSequenceCapabilities())
+    let window = AuthorityBoundaryTestWindow()
+    let returned = AtomicBool(false)
+    let first = spawnScoped {
+        try {
+            views.direct.writer.getOrThrow().write(ByteView("a"), options: IOOptions())
+        } finally {
+            returned.store(true)
+        }
+    }
+    binding.waitForDelegation()
+    engine.pauseAfterAuthorityReturnForTest({ => window.holdAfterAuthorityReturn() })
+    binding.publishFirst()
+    let retirement = spawnScoped {
+        try {
+            let attempt = views.async.writer.getOrThrow().write(ByteView("b"), options: IOOptions())
+            let busy = @AssertThrows[IOException](attempt.await())
+            @Assert(busy.kind == IOErrorKind.Busy && busy.transferred == 0)
+        } finally {
+            binding.retireFirst()
+        }
+    }
+    try {
+        window.waitForAuthorityReturn()
+        let second = spawnScoped {
+            views.async.writer.getOrThrow().write(ByteView("bc"), options: IOOptions()).await()
+        }.await()
+        @Assert(second, 2)
+        @Assert(!returned.load())
+    } finally {
+        window.releaseAuthorityReturn()
+        try { retirement.await() } finally { engine.shutdown() }
+    }
+    @Assert(first.await(), 1)
+    @Assert(binding.dataCallCount, 2)
+}
+
 @When[test]
 class AdmissionDispatchWindow {
     private let gate = Monitor()
@@ -855,6 +903,36 @@ class CompletionRefusalTestAdapter <: AttachedProvider {
     }
 
     public func shutdown(): Unit { owner.noteShutdown() }
+}
+
+@When[test]
+@Test
+func directReadPreservesReservationFailureAndRecovers(): Unit {
+    let failure = IllegalStateException("direct reservation refused")
+    let storage = FailAtCompletionStorage(100, failure)
+    let engine = ProviderEngine(EngineLimits(16384, 4, 4), SystemClock(), storage: storage)
+    let binding = CompletionRefusalTestBinding(storage, failure)
+    let views = engine.bindStream(binding, terminalSequenceCapabilities())
+    try {
+        spawnScoped {
+            let reader = views.direct.reader.getOrThrow()
+            let bytes = [0x58u8]
+            let options = IOOptions()
+            let original = @AssertThrows[IllegalStateException](reader.read(bytes, options: options))
+            @Assert(refEq(original, failure))
+            let empty = @AssertThrows[IllegalStateException](reader.read(Array<Byte>(), options: options))
+            @Assert(refEq(empty, failure))
+            let refused = @AssertThrows[IllegalStateException](reader.read(bytes, options: options))
+            @Assert(refEq(refused, failure))
+            @Assert(binding.dataCallCount, 1)
+            storage.allowFuturePreparations()
+            @Assert(reader.read(bytes, options: options), 0)
+            @Assert(bytes[0], 0x58u8)
+            @Assert(binding.dataCallCount, 2)
+        }.await()
+    } finally {
+        engine.shutdown()
+    }
 }
 
 @When[test]

@@ -1828,6 +1828,8 @@ static int ol_sreq_uses_poll(const struct ol_sreq *r)
     return r->op == OL_SOP_READ || r->op == OL_SOP_WRITE;
 }
 
+#include "ol_stream_notify.h"
+
 /* ------------------------------------------------------------------------- */
 /* Queues                                                                     */
 /* ------------------------------------------------------------------------- */
@@ -1892,10 +1894,7 @@ static void ol_sengine_post(struct ol_stream_engine *e, struct ol_sreq *r)
         e->done_count++;
     }
 #endif
-    if (e->notify_fd >= 0 && !e->exit->notify_error && !e->completion_armed) {
-        e->completion_armed = 1;
-        e->completion_pending = 1;
-    }
+    ol_sengine_arm_completion_locked(e, r);
     pthread_cond_broadcast(&e->cv);
     pthread_mutex_unlock(&e->mu);
 }
@@ -2021,24 +2020,6 @@ int ol_test_stream_inject_record(int fd, int mode)
  * because the wake's failure must be recorded on the request before the poll
  * thread can decide and seal it.
  */
-static void ol_sengine_break_notify_locked(struct ol_stream_engine *e, int error)
-{
-    if (e->exit->notify_error) {
-        return;
-    }
-    e->exit->notify_error = error;
-    ol_strace(3, "notification broken errno=%d", error);
-    /* A hard send need not make the peer readable; wake a parked poll anyway. */
-    if (e->wake_pipe[0] >= 0) {
-        (void)shutdown(e->wake_pipe[0], SHUT_RD);
-    }
-    if (e->notify_fd >= 0) {
-        /* Unblock TcpSocket.read without closing/reusing the poll thread's fd. */
-        (void)shutdown(e->notify_fd, SHUT_RDWR);
-    }
-    pthread_cond_broadcast(&e->cv);
-}
-
 static int ol_sengine_wake_locked(struct ol_stream_engine *e)
 {
     uint8_t byte = 1;
@@ -2932,29 +2913,6 @@ static void ol_stream_close(struct ol_sreq *r)
     ol_sreq_finish(r, status, 0);
 }
 
-/* e->mu protects the pending bit and prevents simultaneous writes. */
-static int ol_sengine_send_completion_locked(struct ol_stream_engine *e)
-{
-    const uint8_t wake = 1;
-    const ssize_t n = send(e->notify_fd, &wake, 1, MSG_DONTWAIT | MSG_NOSIGNAL);
-    if (n == 1) {
-        e->completion_pending = 0;
-#ifdef OL_TEST_PROBES
-        ol_strace(3, "completion wake sent records=%d", e->done_count);
-#endif
-        return 0;
-    }
-    const int error = n == 0 ? EPIPE : errno;
-    if (error == EAGAIN || error == EINTR) {
-#ifdef OL_TEST_PROBES
-        ol_strace(3, "completion wake deferred errno=%d records=%d", error, e->done_count);
-#endif
-    } else {
-        ol_sengine_break_notify_locked(e, error);
-    }
-    return -error;
-}
-
 #ifdef OL_TEST_PROBES
 /* Qualify the real send on a full TCP socket while two records remain queued. */
 int ol_test_stream_saturate_completion(void *engine)
@@ -2986,28 +2944,30 @@ int ol_test_stream_saturate_completion(void *engine)
 }
 #endif
 
-static void ol_sengine_notify_ready(struct ol_stream_engine *e, short events)
+static void ol_stream_attempt(struct ol_sreq *r)
+{
+    r->tried = 1;
+    /* Posting the result may immediately free r. */
+    if (r->op == OL_SOP_READ) {
+        (void)ol_stream_read_once(r);
+    } else {
+        (void)ol_stream_write_once(r);
+    }
+}
+
+/* Only this worker removes pending requests. An idle wake can therefore
+ * spend the first attempt without rebuilding a zero-timeout poll set. */
+static void ol_stream_try_woken_tcp(struct ol_stream_engine *e)
 {
     pthread_mutex_lock(&e->mu);
-    if (e->exit->notify_error || e->dispatch_ending) {
-        pthread_mutex_unlock(&e->mu);
-        return;
-    }
-    if (events & (POLLERR | POLLHUP | POLLNVAL)) {
-        ol_sengine_break_notify_locked(e, EPIPE);
-    } else if (events & POLLIN) {
-        uint8_t unexpected;
-        const ssize_t n = recv(e->notify_fd, &unexpected, 1, MSG_DONTWAIT);
-        if (n >= 0) {
-            ol_sengine_break_notify_locked(e, n == 0 ? EPIPE : EPROTO);
-        } else if (errno != EAGAIN && errno != EINTR) {
-            ol_sengine_break_notify_locked(e, errno);
-        }
-    }
-    if (!e->exit->notify_error && (events & POLLOUT) && e->completion_pending) {
-        (void)ol_sengine_send_completion_locked(e);
-    }
+    struct ol_sreq *r = e->q_head;
+    const int attempt = r != NULL && r == e->q_tail && ol_sreq_uses_poll(r) &&
+        !r->tried && r->stream->tcp_profile && !e->stopping && !e->exit->notify_error &&
+        !e->dispatch_ending && !e->completion_pending;
     pthread_mutex_unlock(&e->mu);
+    if (attempt) {
+        ol_stream_attempt(r);
+    }
 }
 
 /* Readiness only says "try"; each syscall still needs its own permit. */
@@ -3120,6 +3080,9 @@ static void ol_sengine_round(struct ol_stream_engine *e)
     }
 #endif
 
+    if (ndata == 0 && polled > 0 && fds[wake_index].revents == POLLIN) {
+        ol_stream_try_woken_tcp(e);
+    }
     for (int i = 0; i < ndata; i++) {
         struct ol_sreq *r = pending[i];
         r->stream->poll_index = -1;
@@ -3130,13 +3093,7 @@ static void ol_sengine_round(struct ol_stream_engine *e)
         if (r->tried && !poll_failed && (fds[r->poll_index].revents & events) == 0 && ol_sreq_take_stop(r) == 0) {
             continue;
         }
-        r->tried = 1;
-        /* A completed request can be freed by the dispatcher immediately. */
-        if (r->op == OL_SOP_READ) {
-            (void)ol_stream_read_once(r);
-        } else {
-            (void)ol_stream_write_once(r);
-        }
+        ol_stream_attempt(r);
     }
 }
 
