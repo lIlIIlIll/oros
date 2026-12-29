@@ -27,6 +27,21 @@
 |WS-SOCKET-STAGE|`ol_net_req_seal`、端点创建结果、`NetworkIOException.socketFailure`（D-059 取代单一阶段）|同 errno 跨阶段、无阶段对照、停止和晚错、顺序拨号原因顺序。|
 |WS-SOCKET-OPTION|TCP、UDP 与接收配置|逐系统调用失败、准确关闭与后续成功；不兼容目标负编译，已接受策略独立于调用方。|
 
+### TCP 存续期选项参数保真
+
+`WS-SOCKET-OPTION`：Linux x86_64 GNU，固定 Daily `1.3.0-alpha.20261225001009`、`-O2`。
+[批次回归](../../src/core/src/io/tcp_stream_options_test.cj)核对按序读取、生产者异常身份和接纳前拒绝。
+[收发回归](../../src/core/src/net/tcp_stream_options_test.cj)在 GC 压力下核对 Provider 收到的选项和值，
+每组 30,000 次，覆盖 1、65535、65536、65537、131072 和 `Int32.Max`，不以系统回读值替代请求值。
+将同一测试作为独立包编译，静态库、`combined` 各配 `-O0`、`-O2` 调用方：
+旧锚点 `4b78058a…` 四组均检出错误；新候选两轮共八组均通过。`cjcompat` 对 `oros.io` 判定
+API、ABI 兼容，对 `oros.collection` 判定 API 兼容、ABI 不兼容。
+
+同轮核心 2452/2452、场景 203/203、矩阵 97/97、双轮制品及锁文件 167 项一致，独立重放通过。
+仓外 `release-anchor.json` SHA-256 `f983493127cb1071090352922e4dc4d1233dfd90b71b9e8ce5784ccfb1db4be1`，
+`artifacts.sha256` SHA-256 `2549de012cc2744b1432f749dfdf5d0ba11d540c006035db348f3cb152fff736`，
+补充跨包验证清单 `external.sha256` SHA-256 `0e27ae3bf209fe390b93a683ec402329676acaf1a6b3959344426a6844917910`。
+
 ## D-056：请求正文和解码预算
 
 `P3-01 / WS-04`，依据 [D-056](../../DECISIONS.md#d-056双协议流式正文限额与-gzip-请求总期限)。
@@ -97,6 +112,14 @@
 |NET-OPT-CHUNK|`LinuxNetworkEngine`|`net-stream-parity` 的上下限、双向读写、并发额度及恢复|
 |NET-OPT-WAKE|`SystemClock`|到期、撤销、重复撤销和已认领回调静默；注入时钟仍走原协议|
 |NET-OPT-JOB|`StreamJob`|流和 TCP 控制共用委托；准备失败、停止、封存和退役窗口|
+
+**NET-OPT-BUILD：纳入 D-073 八项增量的冻结候选通过。** 相对 `93cf0a1e…`，发布输入仅变化
+七个集合文件及 API 手册。首次跨 SDK 的双轮结果被拒绝；固定 Linux x86_64 GNU、Daily
+`1.3.0-alpha.20261225001009`、`-O2` 后同源码重跑，核心 2430/2430、消费场景 203/203、
+矩阵 97/97，两轮集合 OOM 对照及 167 项制品一致性通过，独立重放 `verify_delivery.py` 通过。
+仓外 `release-anchor.json` SHA-256 `2f9c0b2e71d8c2388386165c7e1b4a6f50009ffe2d3e56610c214ad86d103d3d`，
+`artifacts.sha256` SHA-256 `eeb7a12909132e096c4ef277462a963f3a37a0df38dc5813e475eeda044c5773`。
+只覆盖该锚点，不续签冻结后修改。
 
 **NET-OPT-BUILD 后续冻结候选：三门通过。** Linux x86_64 GNU、Daily `1.3.0-alpha.15`、`-O2`。
 [发布入口](../oros/release-ledger.md#4-复现方式)同轮 Daily 2411/2411（含下方历史 41 项）、203 个场景和
@@ -542,6 +565,229 @@ flowchart LR
 | `COLL-BM-`: `CAPACITY`/`BIJECTION`/`CONFLICT`/`OPTION`/`LOOKUP`/`REMOVE`/`CLEAR`/`ITER`/`SNAPSHOT`/`REENTRY`/`OOM`/`RELEASE`/`PACK`（13） | `oros.collection` / `P2-01-collection-c4-bimap` | [§8](../oros/collection-c1-c5-design.md#8-p2-01-collection-c4-bimaporoscollectionbimapk-v) | [acceptance.tsv](../../evidence/p2/p2-01-collection-c4-bimap/acceptance.tsv) | pass (13/13) |
 | `COLL-ALG-`: `DISTINCT`/`GROUPBY`/`COUNTBY`/`SETOPS`/`EMPTY-ORDER`/`REENTRY-ERROR`/`PACK`（7） | `oros.algorithm` / `P2-01-collection-c4-algorithm` | [§9](../oros/collection-c1-c5-design.md#9-p2-01-collection-c4-algorithmorosalgorithm-增量) | [d063/acceptance.tsv](../../evidence/p2/p2-01-collection-d063/acceptance.tsv)（保留 2026-12-24 快照） | pass (7/7) |
 | `COLL-C5-`: `DIFF`/`RELEASE`/`OOM`/`CONSUMER`/`PACK`/`PERF`/`INDEPENDENT`（7） | 各自对应包 / `P2-01-collection-c5` | [§10](../oros/collection-c1-c5-design.md#10-p2-01-collection-c5验证成本对照与独立验收协议) | [acceptance.tsv](../../evidence/p2/p2-01-collection-c5/acceptance.tsv) | pass (7/7; `COLL-C5-PERF` D-063 R3 严格同版本闭合) |
+
+## P2-01-collection-d076：优先队列进程内同频起跑
+
+`COLL-D076-PQ`：按 [D-076](../../DECISIONS.md#d-076优先队列进程内同频起跑) 检查四类 D-075 调用方、
+每臂同一二进制的 120 个整进程样本和 84 个进程内样本。保留全部尝试的轮序、频率、占用与校验和，
+验收复核须拒绝频率越界、顺序错误、缺批、输入摘要不符或误收拒绝轮。原 D-075 记录不变。
+
+[同版测量及输入摘要](../engineering/PROGRESS.md#oros-进度与恢复点)：显式与自然序各 4 组观测中位数满足双上限，
+独立复核 `partial`，未签收。此结论只针对下列冻结候选。
+历史 `queue_frequency.py` 复用 D-072 的 cgroup 计账。以下仅适用于原轮脚本，现版改用 [R1 入口](#d076-r1-隔离复测)。
+在原轮已绑定 `bin/generic`、`measure.py` 和 `verified.tsv` 的严格测量包下，持有独立服务器 NUMA 锁时使用
+`python3 -B queue_frequency.py collect NEW_OUTPUT --strict PROCESS_RUN`，复核使用
+`python3 -B queue_frequency.py check NEW_OUTPUT --strict PROCESS_RUN`。脚本旁保留 `d072/paired.py`；
+`strict.sha256` 与原始过程收据须先独立核对。`start-v2` 只按起跑频率筛选，退出读数缺失仍拒绝。
+同一候选 `COLL-D075-PERF` 的 MultiMap 四组数值达标，采样资格 `partial`。其他旧结论不变。
+
+### D-076 独立验收裁决
+
+受审输入 `a35d93750ad1e5c410a31c91e41931cd6f40fc0d2b6e5b0345a8b354a9ea22f1`，
+原收据 `99cedd90146c9e677a1b0b7801ea54bc2870e7b5e00e70b82455fd52aa7ebd68`。
+[复核索引](../../evidence/p2/p2-01-collection-d076-review/receipts.sha256)
+`521882729f9666560c33720e3488839bb0a11de3916f9bf52712d0dbeaa1a2a7`。
+同目录 `sha256sum -c receipts.sha256` 和 `sha256sum -c probe.sha256` 只依赖随仓材料。
+四份类型 JSON 保留逐样本秒数、原批次和 `start-v2` 全部尝试；`window_us` 和 `monitor` 的时间
+均相对所在负载首个监视点，非相关进程名归为 `other`。已在干净目录复算比值及逐臂重叠表。
+`origins.tsv` 是仓外原件的相对路径与摘要，含复核时补记的逐例日志、压力输出、监视记录和拒绝轮，
+不是原采集时的封存证明。脱敏投影不能代替主机隔离证据或用于发布签收。
+
+- **输入和数值 `pass`（限定本轮）**：独立计时审阅者逐文件核验 45 项输入、104 项收据和四类调用方。
+  从原始 JSON、JSONL、TSV 重算 24 臂，队列 8 组主对照、8 组堆对照和 MultiMap 4 组比值与进度表一致。
+  队列进程内 `pass`：53 轮中接收 48 轮，5 轮竞争拒绝，轮序、频率和每臂 84 批完整。
+  低退出频率对照放行，起跑越界、频差超限、错误顺序、缺批、错误摘要及误收拒绝轮均拒绝。
+- **D076-R1（P1，计时资格 `partial`）**：仓外 `tierShip/<类型>/measure.py:17–43,86–100,146–179`
+  以首尾同时存活进程的窗口平均占用判定，短命进程可漏计，半秒监视记录未参加判定。
+  [逐臂时间交叉表](../../evidence/p2/p2-01-collection-d076-review/overlap.tsv) 显示
+  24 臂 pyperf 首末运行时间之间共 119 条监视读数达到单核 10%，如 `check76/PairValue/newMap76PairValue/load.tsv:88–90`
+  连续三条超过 42%。这不能证明中位数失真，也不能据整臂均值确认隔离。MultiMap 进程内 63 批计数正确，
+  但沿用相同首尾计账。先补同期完整计账；无法补证时用已退出竞争进程验证拒收，再在独占窗口重采。
+- **D076-R2（P2，`COLL-MM-RELEASE`：`fail`）**：独立行为审阅者确认
+  `src/core/src/collection/value_groups.cj:44–45,94,144–155` 将未满引用桶的前缀切片交付给调用方。
+  `MultiMap<String, Item>(64)` 将同一对象加入一组，`removeAll` 后清空容器并替换所有可见位置；
+  隔离创建帧、保留结果数组并观察至少五次 GC。长度 1、7、9 的原对象仍存活，8、16 及 `get` 对照均回收。
+  [探针源码](../../evidence/p2/p2-01-collection-d076-review/main.cj) 和[两档结果](../../evidence/p2/p2-01-collection-d076-review/lifetime.tsv)
+  均由 `probe.sha256` 绑定的源码与原始输出支持。原 `tierShip/lib` 及从受审源码重新编译的 `-O2` 静态库，
+  分别搭配 `-O0`、`-O2` 消费方，结果一致。隐藏尾槽仍持有强引用，不是容器仍持有键组或可写别名。
+  部分引用桶应在删除前复制有效前缀，完整桶仍可移交。复测须覆盖返回数组存活及分配失败不提交。
+- **实现覆盖 `partial`**：两档各 93 个不同用例均通过，已测范围内未发现队列排序、比较失败回滚、
+  借用边界或行复用错误。8 路压力针对有序映射和集合，不覆盖本版队列与多值映射的真实分配失败（`not-run`）。
+  完整交付仍缺通用路径差分、回调抛错和原键身份断言，以及 D-068 冻结入口的逐项收益和状态提交保留依据。
+  不以本轮记录重签历史 C5、整个 36 组或发布资格。
+
+### D076-R1 隔离复测
+
+`COLL-D076-PQ` 与 `COLL-D075-PERF` 的 MultiMap 窗口按 [完整 worker 隔离复测](../../DECISIONS.md#d076-r1完整-worker-隔离复测)
+重新绑定。须用已退出的竞争任务验证拒收，逐段复核计账、拒绝重试、原始 worker 与最终样本的对应关系；
+重放须拒绝缺段、摘要或判据不符。不改上方历史判定。
+
+**已修复并重采，实测限定签收，详见[独立复核](#d076-r1-独立复核)。** [43 项输入](../../evidence/p2/p2-01-collection-d076-r1/inputs.sha256)
+绑定含 R2 的集合源码、测试、派生工具和采样脚本。四类调用方由原 D-074 输入重新派生，与原 D-075 源码逐字节一致。
+[收据](../../evidence/p2/p2-01-collection-d076-r1/receipts.sha256)
+`21bde279b1d856270572882d79f5d4cf8992655abe8781310be43ba0c8a7e1e1`。
+仓库根核验 `inputs.sha256`，证据目录核验 `receipts.sha256`。
+`sources.sha256`、`binaries.sha256` 相对仓外 `build/`；`original.sha256` 相对该轮根目录，
+`origins.sha256` 中各类型的输入来自 `host/`、输出来自 `sliding/`。原始 pyperf 元数据仅留仓外。
+
+- [采集与重放](../../tests/supplemental/collection_measure.py) 在每类独立运行包中执行。先核对 `strict.sha256`、
+  运行库与 `pyperf 2.10.0` 的 `runtime.sha256`。持有独立服务器 NUMA 锁，在 `systemd-run --user --scope -p Delegate=yes`
+  的新作用域内运行 `python3 -B collection_measure.py collect CASE OUTPUT`；`CASE` 为 `multi-map` 或
+  `priority-queue`，输出目录须不存在。离线复算按[现版重放要求](#d076-r1-check-修复验证)核验清单，超出主对照上限返回非零。
+  队列自动调用 [同频脚本](../../tests/supplemental/queue_frequency.py)，不以 63 批旧口径代替同频结果。
+- [工作进程启动器](../../tests/supplemental/collection_worker.py) 在执行前将 Python worker 移入独占子组，
+  校准、预热及派生进程全部计入。`pidfd` 通知退出，控制器不扣除。首轮试验对约 20 ms 尾段单独判定，
+  连续 6 次拒收而停止，未出成绩。改为重叠滑窗后从新目录重采，未混用试验数据。
+  [真实对照](../../evidence/p2/p2-01-collection-d076-r1/control.json) 由
+  [测试入口](../../tests/supplemental/test_collection_worker.py) `--host` 产生：已退出竞争进程所在窗口峰值 37.704%，
+  空闲对照峰值 3.227%。[11 个反例](../../evidence/p2/p2-01-collection-d076-r1/negative.log) 全部拒绝。
+- [逐次记录](../../evidence/p2/p2-01-collection-d076-r1/windows.jsonl) 各行为类型、负载、入口、worker 序号、
+  尝试序号、是否接收、采样点、秒数。采样点依次为相对起点的纳秒、根和顶层总 CPU 增量（微秒）、子组 CPU 微秒。
+  逐组连续性由原件核验。`control.json` 各项为是否接收、峰值百分比、采样点。
+  例：`UInt64` 自然序 worker 17 首次全程 9.649%，窗口 33.627%，拒收。
+  [逐臂结果](../../evidence/p2/p2-01-collection-d076-r1/arms.tsv) 含全部主、堆对照。24 臂共 2,880 个有效整进程样本，
+  逐 worker 对应最终 JSON 的校准、预热及样本。
+- [进程内原始轮次](../../evidence/p2/p2-01-collection-d076-r1/inproc.jsonl) 各行为类型、负载、原轮次和同频轮次。
+  MultiMap 41 次尝试接收 36 轮，每臂 63 批。队列 `start-v2` 56 次尝试接收 48 轮，每臂 84 批，
+  192 次起跑 3,599,999–3,600,000 kHz，退出频率各臂中位数 3,404,205–3,580,996 kHz，不据此筛选。
+  另存原 63 批队列结果。新候选比值见[进度表](../engineering/PROGRESS.md#oros-进度与恢复点)。
+
+#### D076-R1 独立复核
+
+两名未参与实现的审阅者分别检视计账链路、从原始记录独立复算。
+[复核收据](../../evidence/p2/p2-01-collection-d076-r1-review/receipts.sha256)
+`4c9b9f947e836e14781cc489d59519a83e7af84d319c083ff1d343f4262afcfd`，在所在目录核验。
+`audit.sha256` 绑定仓外独立复算脚本与原报告。限定输入为
+`98d8558a23bc263b63a778f121f634ddba80e6e2c7c46e543a5519239924e0cb` 和上方收据。
+复核结束时工作树的 `bounded_deque.cj` 和 `bounded_deque_test.cj` 已变；集合源码取冻结 `build/pkg/`
+对应文件后 43 项均匹配，不外推到变化后的工作树。
+
+- **采样隔离及数值 `pass`**：2,186 项原件摘要均匹配。独立核对退出进程对照、全部 worker、
+  校准、预热、逐轮频率及进程内校验和，[数值与投影](../../evidence/p2/p2-01-collection-d076-r1-review/numbers.json)
+  一致。130 次 worker 拒绝、5 轮 MultiMap 拒绝和 8 轮同频队列拒绝均未混入中位数。
+  12 组主对照和 8 组堆对照满足双上限；整进程校验和来自同命令另跑，非逐次计时输出。
+  [8 路离线重放](../../evidence/p2/p2-01-collection-d076-r1-review/status.tsv) 原件均退出 0。
+- **D076-R1-CHECK（P2，`partial`）**：[真实副本反例](../../evidence/p2/p2-01-collection-d076-r1-review/missing.log)：
+  仅删除 `Int32/sliding-multi-map/oros/1.jsonl` 首行 `cpu` 的倒数第二点。
+  `collection_worker.py:50–57` 将 251.888 ms 与 21.056 ms 合并后的 272.944 ms 视为合法尾段。
+  `collection_measure.py:115–120` 核验首尾跨度和 worker 输出摘要，未校验计账文件摘要，`check` 仍退出 0。
+  [受信清单比对](../../evidence/p2/p2-01-collection-d076-r1-review/binding.log) 能拦截，未发现本批原件缺段。
+  正式重放应强制核对受信计账摘要或等效的独立完整性记录，并用此反例及完整原件复核。修复前不得仅凭 `check` 签收。
+
+#### D076-R1-CHECK 修复验证
+
+**定向验证及[独立复核](#d076-r1-check-独立裁决)通过。** [现版工具输入](../../evidence/p2/p2-01-collection-d076-r1-check/inputs.sha256)
+从仓库根核验，[修复收据](../../evidence/p2/p2-01-collection-d076-r1-check/receipts.sha256)
+`d35269ead79c6629fdfdc04fd8348367540e8660b57526b2e5150d5892c03223` 从所在目录核验。
+`runner.sha256` 绑定仓外差分验证脚本。原轮 `partial` 保留，不改采样、尾段容差或历史原件。
+
+`check` 必须传 `--origins 清单 受信摘要 类型/运行目录`。受信摘要取自已核验的原轮收据，
+不得用待查文件现算的摘要代替。清单按原轮格式绑定每类 `strict.sha256` 和所选运行目录的全部文件，
+包含拒绝尝试和队列 `start-v2`。在只读的原始单类型包中调用仓库现版脚本，不覆盖原脚本。
+例：`REPO` 指向仓库，`RUN` 指向本轮仓外原件根目录，均用绝对路径。
+
+```bash
+cd "$RUN/host/Int32" &&
+python3 -B "$REPO/tests/supplemental/collection_measure.py" check multi-map \
+    "$RUN/sliding/Int32/sliding-multi-map" \
+    --origins "$REPO/evidence/p2/p2-01-collection-d076-r1/origins.sha256" \
+    ce96d77ac28d04d4619c70cfa1886c4a8fb6f59cc5d7c004c0b54fd8d120c160 Int32/sliding-multi-map
+```
+
+队列将三处 `multi-map` 换为 `priority-queue`。单独运行 `queue_frequency.py check` 时也传同一组
+`--origins`，`--strict` 指向已绑定的队列运行目录，位置参数必须是其 `start-v2` 子目录。
+[验证结果](../../evidence/p2/p2-01-collection-d076-r1-check/status.tsv)：8 路原件退出 0，输出与原轮逐字节一致；
+原删点副本因 `oros/1.jsonl` 摘要不符退出 1。共 11 个反例均未输出成绩。
+
+#### D076-R1-CHECK 独立裁决
+
+**`pass`，限定签收并关闭 D076-R1-CHECK。** 两名未参与修复的审阅者分别核对新旧代码与独立执行 CLI。
+签收绑定输入 `1876785223e595d1dff07acf0dc8c02df6f99c0f2d64a24dee2d1cdce143134e` 和上方修复收据。
+[复核收据](../../evidence/p2/p2-01-collection-d076-r1-check-review/receipts.sha256)
+`b93aee9366a07c581282187d60d5172f4c1b3487a93d6fb31735330288f821c6` 在所在目录核验，
+`inputs.sha256` 从仓库根核验，`independent.sha256` 对应仓外独立验证程序、状态表和报告。
+
+- [41 项复验](../../evidence/p2/p2-01-collection-d076-r1-check-review/status.tsv)均通过：5 个受信摘要、4 份清单、
+  8 路主入口、4 路队列直接入口、原反例新旧对照 2 项及其他 18 个拒收用例。
+  表中 `score_leaked` 表示检测到成绩输出，完整原件和旧版漏判行预期为 `YES`。
+- [原件与反例比对](../../evidence/p2/p2-01-collection-d076-r1-check-review/identity.log)：
+  2,186 项原件摘要匹配。副本仅缺 `oros/1.jsonl` 倒数第二个监测点，另 182 个文件逐字节一致。
+  旧入口退出 0 并给出成绩，现版退出 1，指出该文件摘要不符。现版全部拒收用例均未输出成绩。
+- 限于只读原始包、由已核验收据提供受信摘要、使用现版两个入口。未改变尾段容差，不重判历史性能或发布资格。
+
+### D076-R2 修复验证
+
+**独立裁决：`pass`，D076-R2 已关闭。** 仅签收 `COLL-MM-RELEASE` 的隐藏尾槽引用反例及本次新增复制的失败原子性。
+保留上方原候选的 `fail`，不重判 D076-R1、其他 OOM 窗口、性能或整包资格。
+[输入清单](../../evidence/p2/p2-01-collection-d076-r2/inputs.sha256)
+`44276085b3b9d7f85986f5602b4fe4c922955661902651f47516233ddb9897a7`，
+[收据](../../evidence/p2/p2-01-collection-d076-r2/receipts.sha256)
+`6c9efdba4d6c52fdaed474f635dd294868042a7557d8987ec191f5f4bca96442`。
+从仓库根校验输入，在证据目录校验收据。Linux x86_64 GNU、Daily `1.3.0-alpha.20261225001009`。
+
+- `ValueGroups.detach` 在移除键组前复制未满引用桶的有效前缀；完整独占桶仍移交，整数行内区仍复制。
+  不改公开签名；调用方应重编，不能假定只替换库即可更新已内联的 `removeAll`。
+- `multiMapDetachedArrayReleasesOverwrittenReferences` 在旧版两档均失败，新版 `-O0`、`-O2`
+  各 16 个 MultiMap 相关用例通过，新增用例各重复 5 次通过。原独立探针和扩展对照均在覆盖返回数组后保留该数组：
+  旧版 1、7、9 项及 17 项移除前 9 项后仍保留对象，新版均释放；8、16 项满桶与 `get` 对照正常。
+- [分配压力探针](../../tests/supplemental/d076/multi_map_detach.cj) 以 `-O0`、`-O2` 分别消费 `-O2` 静态库，
+  限制虚拟内存 1 GiB，`control` 用 128 MB 堆、`capped` 用 8 MB 堆。`full` 65,536 项均能移交；
+  `partial` 65,537 项仅受限堆拒绝复制。核对失败后的计数、顺序、迭代位置和重试结果，成功后旧迭代器失效。
+  [8 路结果](../../evidence/p2/p2-01-collection-d076-r2/pressure.tsv)。四类 D-075 调用方仅复核校验和，不作性能结论。
+
+两名未参与修复的审阅者分别检视代码与独立复编验收。39 项修复输入、15 项收据均匹配。
+与原 `check76/pkg` 比较，仅 `value_groups.cj` 和 `multi_map_test.cj` 有差异。
+[独立复核收据](../../evidence/p2/p2-01-collection-d076-r2-review/receipts.sha256)
+`d4c64223778d27d78061cad475585d628bdcb12331157ffaa7a233b67b434679`，输入从仓库根核验，收据从所在目录核验。
+
+- **引用回收**：分别从旧、新源码编译 `-O2` 静态库，`-O0` 和 `-O2` 消费方均复现旧版反例，修复版原探针 5 组均释放。
+  [扩展探针](../../evidence/p2/p2-01-collection-d076-r2-review/extended.cj) 另测 9 组重复引用与 6 组不同对象，
+  覆盖移除前缀、缩容、重插和改写返回数组。两档修复版直接存储的原对象均无残留；旧版部分桶各保留一个。
+  二级 `Child` 弱引用在两版均有延迟清除的观测，不对其回收时点作保证。
+- **复制失败**：[复编压力输出](../../evidence/p2/p2-01-collection-d076-r2-review/pressure.log) 的 8 路结果均与原对照一致。
+  仅两档受限堆部分桶记录 524,312 字节分配失败；满桶在同等压力下仍能移交。
+  失败后仍能从原迭代位置读取，重试返回全部原对象，提交后旧迭代器失效且重插无别名。
+
+## P2-01-collection-d075：通用集合等语义对照
+
+独立于 [D-074](#p2-01-collection-d074通用泛型容器)。按 [D-075](../../DECISIONS.md#d-075通用集合等语义对照)
+绑定库、四类调用方和原校验和；未独立签收。
+
+| 义务 | 实现与断言 | 证据要求 |
+| --- | --- | --- |
+| `COLL-D075-INPUT` | 显式队列及两种标准库模型使用同一三路比较函数，分组读取与整组删除交付独立数组 | 原、派生调用方清单与 72 臂校验和；其他负载不变 |
+| `COLL-D075-PERF` | 四类各九组主对照，队列自然序和显式分开，堆另列 | 同一 SDK 与绑定，每组整进程和进程内耗时中位数均不高于 std；筛查不替代严格采样 |
+
+[当前候选与证据摘要](../engineering/PROGRESS.md#oros-进度与恢复点)：`INPUT` 已比对 72 臂，复核待办。
+`PERF` 为 `fail`。5 组严格对照中，`Vector<Int32>`、两种整数 `MultiMap` 和引用类型显式队列均超出至少一项上限；
+引用类型自然序队列满足双项上限。其余 31 组只作筛查。
+派生入口为 `python3 tests/supplemental/collection_equivalent.py D074_ROOT NEW_ROOT`；
+`D074_ROOT` 含 `Int32`、`UInt64`、`PairValue`、`PairRef` 各自的 `src/collection.cj`，
+输入摘要不符或输出已存在均拒绝。
+
+## P2-01-collection-d074：通用泛型容器
+
+依据 [D-074](../../DECISIONS.md#d-074通用泛型容器性能与可观察行为)，实现和同名包内测试均在
+`src/core/src/collection/`。以下为候选义务，未独立签收。
+
+| 义务 | 实现与断言 | 证据要求 |
+| --- | --- | --- |
+| `COLL-D074-SEQ` | `vector`：增长上限、谓词失败原子性；`bounded_deque`：沿用 D-067 的容量与环绕回归。两者均核对快照与迭代失效 | 两档优化级别的包内测试与引用释放对照 |
+| `COLL-D074-KEY` | `linked_hash_map`、`linked_hash_set`、`multi_map`、`multi_set`、`bi_map`：碰撞删插、扩容、键身份、双射、嵌套只读、回调抛错与释放 | 差分、失败原子性和容量边界测试 |
+| `COLL-D074-PQ` | `priority_queue`：1024/1025、自然序和显式比较器、比较失败不发布 | 比较轨迹、快照与出队序列 |
+| `COLL-D074-PERF` | `bench/src/collection.cj` 原入口，Int32、UInt64、双字段值与引用四种实例 | 同版库和调用方，独立服务器逐臂校验和、整进程和进程内中位数均不高于 std，队列另列 std-heap |
+| `COLL-D074-ABI` | 公开签名、冻结体依赖和配套重编 | 新库与重编消费者实测，不支持跨布局混装；独立复核 |
+
+**复核修订候选**（Linux x86_64 GNU，Daily `1.3.0-alpha.20261225001009`，`-O2`）。
+`BiMap.init`、`MultiMap.init`、`Vector.copyToCapacity` 取消冻结，相对撤销前同源码对照，
+`cjcompat --api` 兼容、`--abi` 不兼容。重编静态与 `combined` 消费方各以 `-O0`、`-O2` 验证通过。
+集合 91/91；`vectorInt32InsertShiftsOverlappingSuffixInPlace` 核对 `[1,4)` 右移至 `[2,5)`，
+仓外正向逐项复制反例在末两项断言失败。隔离环境重跑核心 2447/2447、场景 203/203、矩阵 97/97，
+独立双轮 167 项制品与锁文件一致，`verify_delivery.py` 复核通过。此锚点不含后续
+[TCP 选项修复](#tcp-存续期选项参数保真)。
+仓外 `release-anchor.json` SHA-256 `4b78058a50e3f2032cd70b74afdecca0104d34c5229d9bccef8865453cf7e9fd`；
+`artifacts.sha256` SHA-256 `c3d1cc0f37e210531ba57545f0777ad2aa4a918d14d63e4e526dec5e235d0047`。
+只绑定该候选，不覆盖后续输入，不改变性能判定。
 
 ## P2-01-collection-d073：字符串分组与小型自定义优先队列
 
