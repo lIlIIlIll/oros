@@ -1,0 +1,12 @@
+PASS original worker with retry
+REJECT missing tick
+REJECT missing exit
+REJECT accepted busy worker
+REJECT missing first attempt
+REJECT digest
+REJECT counter reversed
+REJECT different final run
+REJECT missing rejected worker payload
+REJECT incomplete MultiMap
+REJECT false round verdict
+REJECT queue rotation

@@ -1,0 +1,38 @@
+--------------------------------------------------------------------------------------------------
+TP: oros.collection, time elapsed: 896998346 ns, RESULT:
+    TCS: TestCase_int64MultiMapMultiSetBiMapContracts, time elapsed: 964445 ns, RESULT:
+    [ PASSED ] CASE: int64MultiMapMultiSetBiMapContracts (640515 ns)
+    TCS: TestCase_int64MultiMapPromotionDeletionAndReuse, time elapsed: 1423159 ns, RESULT:
+    [ PASSED ] CASE: int64MultiMapPromotionDeletionAndReuse (1332548 ns)
+    TCS: TestCase_int64MultiMapWrappedRingGrowthAndDifferentials, time elapsed: 37657607 ns, RESULT:
+    [ PASSED ] CASE: int64MultiMapWrappedRingGrowthAndDifferentials (37554942 ns)
+    TCS: TestCase_multiMapCollisionsSurviveReuseGrowthAndBucketShrink, time elapsed: 8031354 ns, RESULT:
+    [ PASSED ] CASE: multiMapCollisionsSurviveReuseGrowthAndBucketShrink (7912450 ns)
+    TCS: TestCase_multiMapIntegerSnapshotsSurvivePromotionAndRowReuse, time elapsed: 1165845 ns, RESULT:
+    [ PASSED ] CASE: multiMapIntegerSnapshotsSurvivePromotionAndRowReuse (978850 ns)
+    TCS: TestCase_multiMapPartialIntegerGroupDetachesBeforeReuse, time elapsed: 405794 ns, RESULT:
+    [ PASSED ] CASE: multiMapPartialIntegerGroupDetachesBeforeReuse (315711 ns)
+    TCS: TestCase_multiMapOrderDuplicatesOptionAndPrune, time elapsed: 827325 ns, RESULT:
+    [ PASSED ] CASE: multiMapOrderDuplicatesOptionAndPrune (753677 ns)
+    TCS: TestCase_multiMapReentryClearAndIterator, time elapsed: 493036 ns, RESULT:
+    [ PASSED ] CASE: multiMapReentryClearAndIterator (422827 ns)
+    TCS: TestCase_multiMapDetachedArrayReleasesOverwrittenReferences, time elapsed: 469320116 ns, RESULT:
+    [ PASSED ] CASE: multiMapDetachedArrayReleasesOverwrittenReferences (469235968 ns)
+    TCS: TestCase_multiMapWeakRefReleasesIncludingMultiValueRemoveFirst, time elapsed: 306827516 ns, RESULT:
+    [ PASSED ] CASE: multiMapWeakRefReleasesIncludingMultiValueRemoveFirst (306715346 ns)
+    TCS: TestCase_multiMapStringIndexDistinguishesCollidingLongKeys, time elapsed: 260113 ns, RESULT:
+    [ PASSED ] CASE: multiMapStringIndexDistinguishesCollidingLongKeys (171175 ns)
+    TCS: TestCase_multiMapStringPromotedBucketsAndPaddedKeys, time elapsed: 629675 ns, RESULT:
+    [ PASSED ] CASE: multiMapStringPromotedBucketsAndPaddedKeys (561831 ns)
+    TCS: TestCase_multiMapStringHintSurvivesMovedRowsAndSharedPrefixes, time elapsed: 399091 ns, RESULT:
+    [ PASSED ] CASE: multiMapStringHintSurvivesMovedRowsAndSharedPrefixes (316816 ns)
+    TCS: TestCase_multiMapStringOrderSurvivesSwapRemoval, time elapsed: 5174655 ns, RESULT:
+    [ PASSED ] CASE: multiMapStringOrderSurvivesSwapRemoval (5089368 ns)
+    TCS: TestCase_multiMapRehashPreservesReusedRows, time elapsed: 2722930 ns, RESULT:
+    [ PASSED ] CASE: multiMapRehashPreservesReusedRows (2608612 ns)
+    TCS: TestCase_multiMapDifferentialMatchesNaiveModel, time elapsed: 55729561 ns, RESULT:
+    [ PASSED ] CASE: multiMapDifferentialMatchesNaiveModel (55615039 ns)
+Summary: TOTAL: 94
+    PASSED: 16, SKIPPED: 78, ERROR: 0
+    FAILED: 0
+--------------------------------------------------------------------------------------------------

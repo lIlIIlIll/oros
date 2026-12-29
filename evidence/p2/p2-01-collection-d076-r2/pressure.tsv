@@ -1,0 +1,9 @@
+caller	heap	group	size	refused	recovered
+-O0	128MB	full	65536	false	pass
+-O0	128MB	partial	65537	false	pass
+-O0	8MB	full	65536	false	pass
+-O0	8MB	partial	65537	true	pass
+-O2	128MB	full	65536	false	pass
+-O2	128MB	partial	65537	false	pass
+-O2	8MB	full	65536	false	pass
+-O2	8MB	partial	65537	true	pass

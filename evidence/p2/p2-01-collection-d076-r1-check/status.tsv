@@ -1,0 +1,19 @@
+PairRef-priority-queue	PASS	0	identical stdout
+PairRef-multi-map	PASS	0	identical stdout
+PairValue-priority-queue	PASS	0	identical stdout
+PairValue-multi-map	PASS	0	identical stdout
+UInt64-priority-queue	PASS	0	identical stdout
+UInt64-multi-map	PASS	0	identical stdout
+Int32-priority-queue	PASS	0	identical stdout
+Int32-multi-map	PASS	0	identical stdout
+deleted-penultimate	REJECT	1	origin mismatch: oros/1.jsonl
+missing-manifest	REJECT	1	check requires --origins
+wrong-pin	REJECT	1	untrusted origins manifest
+wrong-type	REJECT	1	wrong bundle origin
+wrong-case	REJECT	1	origin mismatch
+missing-file	REJECT	1	missing run files
+extra-file	REJECT	1	origin mismatch: extra
+direct-missing-manifest	REJECT	1	check requires --origins
+direct-unbound-output	REJECT	1	unbound queue output
+direct-queue-changed	REJECT	1	origin mismatch: start-v2/attempts.jsonl
+queue-changed	REJECT	1	origin mismatch: start-v2/attempts.jsonl

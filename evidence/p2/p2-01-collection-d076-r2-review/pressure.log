@@ -1,0 +1,26 @@
+oom-O0-capped-full.log
+Cannot allocate memory of 262160(B), throw an OutOfMemory exception
+Cannot allocate memory of 65552(B), throw an OutOfMemory exception
+PASS multi-map-detach capped full refused=false size=65536
+oom-O0-capped-partial.log
+Cannot allocate memory of 262160(B), throw an OutOfMemory exception
+Cannot allocate memory of 65552(B), throw an OutOfMemory exception
+Cannot allocate memory of 524312(B), throw an OutOfMemory exception
+PASS multi-map-detach capped partial refused=true size=65537
+oom-O0-control-full.log
+PASS multi-map-detach control full refused=false size=65536
+oom-O0-control-partial.log
+PASS multi-map-detach control partial refused=false size=65537
+oom-O2-capped-full.log
+Cannot allocate memory of 262160(B), throw an OutOfMemory exception
+Cannot allocate memory of 65552(B), throw an OutOfMemory exception
+PASS multi-map-detach capped full refused=false size=65536
+oom-O2-capped-partial.log
+Cannot allocate memory of 262160(B), throw an OutOfMemory exception
+Cannot allocate memory of 65552(B), throw an OutOfMemory exception
+Cannot allocate memory of 524312(B), throw an OutOfMemory exception
+PASS multi-map-detach capped partial refused=true size=65537
+oom-O2-control-full.log
+PASS multi-map-detach control full refused=false size=65536
+oom-O2-control-partial.log
+PASS multi-map-detach control partial refused=false size=65537

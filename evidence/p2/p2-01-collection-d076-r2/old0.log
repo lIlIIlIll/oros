@@ -1,0 +1,25 @@
+--------------------------------------------------------------------------------------------------
+TP: oros.collection, time elapsed: 723646267 ns, RESULT:
+    TCS: TestCase_multiMapDetachedArrayReleasesOverwrittenReferences, time elapsed: 721644817 ns, RESULT:
+    [ FAILED ] CASE: multiMapDetachedArrayReleasesOverwrittenReferences (720878473 ns)
+    Expect Failed: `(released == true)`
+       left: false
+      right: true
+
+    Expect Failed: `(released == true)`
+       left: false
+      right: true
+
+    Expect Failed: `(released == true)`
+       left: false
+      right: true
+
+    Expect Failed: `(released == true)`
+       left: false
+      right: true
+
+Summary: TOTAL: 94
+    PASSED: 0, SKIPPED: 93, ERROR: 0
+    FAILED: 1, listed below:
+            TCS: TestCase_multiMapDetachedArrayReleasesOverwrittenReferences, CASE: multiMapDetachedArrayReleasesOverwrittenReferences
+--------------------------------------------------------------------------------------------------

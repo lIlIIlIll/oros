@@ -1,0 +1,292 @@
+{
+  "arms_findings": [],
+  "arms_stats": {
+    "affinity_meta": [
+      "12"
+    ],
+    "calibrate_loops_range": [
+      16,
+      32
+    ],
+    "floor_diff_crossings": [],
+    "logical_workers": 984,
+    "max_elapsed_diff_ns": 0,
+    "max_non_exit_gap_ms": 253.034,
+    "max_tick_gap_ms": 253.034,
+    "total_accepted_workers": 984,
+    "total_neg_windows": 0,
+    "total_rejected_workers": 130,
+    "total_samples": 2880,
+    "total_window_only": 6
+  },
+  "projections": {
+    "findings": [],
+    "inproc_rows": 8,
+    "privacy_hits": [],
+    "win_bad_diffs": 0,
+    "win_norm_diffs": 0,
+    "windows_count": 1114
+  },
+  "ratios": [
+    [
+      "Int32",
+      "multi-map",
+      "oros/std",
+      0.962249279766233,
+      0.8619162061572513
+    ],
+    [
+      "Int32",
+      "pq",
+      "oros/std",
+      0.9670082448671419,
+      0.9046114521407409
+    ],
+    [
+      "Int32",
+      "pq",
+      "natural/std",
+      0.9099591636149633,
+      0.7307377213196233
+    ],
+    [
+      "Int32",
+      "pq",
+      "oros/std-heap",
+      0.7854459823324814,
+      0.529586133769462
+    ],
+    [
+      "UInt64",
+      "multi-map",
+      "oros/std",
+      0.9751672567634218,
+      0.7300492252232315
+    ],
+    [
+      "UInt64",
+      "pq",
+      "oros/std",
+      0.9833714921161226,
+      0.9554439378239947
+    ],
+    [
+      "UInt64",
+      "pq",
+      "natural/std",
+      0.9243277273586625,
+      0.7743033007732367
+    ],
+    [
+      "UInt64",
+      "pq",
+      "oros/std-heap",
+      0.8018638382228194,
+      0.5627428386502791
+    ],
+    [
+      "PairValue",
+      "multi-map",
+      "oros/std",
+      0.945852845056987,
+      0.6942191270998953
+    ],
+    [
+      "PairValue",
+      "pq",
+      "oros/std",
+      0.9845606390800957,
+      0.9491643077628522
+    ],
+    [
+      "PairValue",
+      "pq",
+      "natural/std",
+      0.971541954012526,
+      0.9163828908098703
+    ],
+    [
+      "PairValue",
+      "pq",
+      "oros/std-heap",
+      0.784245452518963,
+      0.5784612626132766
+    ],
+    [
+      "PairRef",
+      "multi-map",
+      "oros/std",
+      0.9656566310201885,
+      0.9147334573391236
+    ],
+    [
+      "PairRef",
+      "pq",
+      "oros/std",
+      0.9983642318755189,
+      0.982502216933834
+    ],
+    [
+      "PairRef",
+      "pq",
+      "natural/std",
+      0.9957837350856134,
+      0.9743856406871491
+    ],
+    [
+      "PairRef",
+      "pq",
+      "oros/std-heap",
+      0.77424480813297,
+      0.544841502662002
+    ]
+  ],
+  "start_v2": {
+    "accepted_after_med_by_arm": {
+      "natural": 3534213.0,
+      "oros": 3552006.0,
+      "std": 3564435.5,
+      "std-heap": 3474681.0
+    },
+    "accepted_before_min_max": [
+      3599999,
+      3600000
+    ],
+    "rejected": [
+      [
+        "Int32",
+        5,
+        5,
+        42.095,
+        true,
+        3599999,
+        3600000
+      ],
+      [
+        "UInt64",
+        11,
+        11,
+        23.635,
+        true,
+        3599999,
+        3600000
+      ],
+      [
+        "UInt64",
+        12,
+        11,
+        17.822,
+        true,
+        3599999,
+        3600000
+      ],
+      [
+        "PairValue",
+        0,
+        0,
+        18.136,
+        true,
+        3599999,
+        3600000
+      ],
+      [
+        "PairValue",
+        12,
+        11,
+        15.787,
+        true,
+        3599999,
+        3600000
+      ],
+      [
+        "PairValue",
+        13,
+        11,
+        23.413,
+        true,
+        3599999,
+        3599999
+      ],
+      [
+        "PairRef",
+        8,
+        8,
+        14.604,
+        true,
+        3599999,
+        3600000
+      ],
+      [
+        "PairRef",
+        9,
+        8,
+        24.602,
+        true,
+        3599999,
+        3600000
+      ]
+    ],
+    "total_accepted": 48,
+    "total_attempts": 56,
+    "warm_ns_range": [
+      150020351,
+      150322226
+    ]
+  },
+  "window_only_cases": [
+    [
+      "Int32",
+      "multi-map",
+      "oros",
+      15,
+      1,
+      8.435,
+      15.813
+    ],
+    [
+      "Int32",
+      "priority-queue",
+      "oros",
+      30,
+      0,
+      9.109,
+      27.787
+    ],
+    [
+      "Int32",
+      "priority-queue",
+      "std",
+      3,
+      1,
+      7.591,
+      12.502
+    ],
+    [
+      "UInt64",
+      "multi-map",
+      "oros",
+      31,
+      0,
+      6.909,
+      20.4
+    ],
+    [
+      "UInt64",
+      "priority-queue",
+      "natural",
+      17,
+      0,
+      9.649,
+      33.627
+    ],
+    [
+      "UInt64",
+      "priority-queue",
+      "natural",
+      26,
+      0,
+      9.042,
+      17.098
+    ]
+  ]
+}

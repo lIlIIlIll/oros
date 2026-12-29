@@ -1,0 +1,8 @@
+Int32	multi-map	0
+Int32	priority-queue	0
+UInt64	multi-map	0
+UInt64	priority-queue	0
+PairValue	multi-map	0
+PairValue	priority-queue	0
+PairRef	multi-map	0
+PairRef	priority-queue	0

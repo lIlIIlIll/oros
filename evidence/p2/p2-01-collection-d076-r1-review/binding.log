@@ -1,0 +1,2 @@
+line 9 Int32/sliding-multi-map/oros/1.jsonl original f31028e84bc72c8b6c6cc8f2d9ac9f27164f911a48b1b97bee4fc26e19179552 mutated 3e9d0328f691af23aec2dce3c2a1375e782ed53cc9c1b2905ac8301c80cc8728
+PASS 2186 original files; REJECT single missing point via trusted manifest

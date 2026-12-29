@@ -1,0 +1,15 @@
+shrink initial=1 drop=0 parent_live=true child_live=true
+shrink initial=7 drop=0 parent_live=true child_live=true
+shrink initial=8 drop=0 parent_live=false child_live=false
+shrink initial=9 drop=0 parent_live=true child_live=true
+shrink initial=16 drop=0 parent_live=false child_live=false
+shrink initial=9 drop=1 parent_live=true child_live=true
+shrink initial=17 drop=1 parent_live=true child_live=true
+shrink initial=17 drop=9 parent_live=true child_live=true
+shrink initial=33 drop=25 parent_live=true child_live=true
+distinct_nested initial=1 drop=0 parents_live=1/1 children_live=1/1
+distinct_nested initial=7 drop=0 parents_live=1/7 children_live=1/7
+distinct_nested initial=8 drop=0 parents_live=0/8 children_live=8/8
+distinct_nested initial=9 drop=0 parents_live=1/9 children_live=1/9
+distinct_nested initial=16 drop=0 parents_live=0/16 children_live=16/16
+distinct_nested initial=17 drop=9 parents_live=1/17 children_live=1/17

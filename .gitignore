@@ -174,3 +174,29 @@ __pycache__/
 # D-063 collection evidence receipts bound by receipts.sha256.
 !/evidence/p2/p2-01-collection-d063/*.log
 !/evidence/p2/p2-01-collection-d063/*.txt
+
+# D-076 collection evidence bound by the per-directory receipts.sha256 files.
+!/evidence/p2/p2-01-collection-d076-review/Int32.json
+!/evidence/p2/p2-01-collection-d076-review/UInt64.json
+!/evidence/p2/p2-01-collection-d076-review/PairRef.json
+!/evidence/p2/p2-01-collection-d076-review/PairValue.json
+!/evidence/p2/p2-01-collection-d076-review/probe[02].log
+!/evidence/p2/p2-01-collection-d076-r1/control.json
+!/evidence/p2/p2-01-collection-d076-r1/negative.log
+!/evidence/p2/p2-01-collection-d076-r1/sdk.txt
+!/evidence/p2/p2-01-collection-d076-r1-review/binding.log
+!/evidence/p2/p2-01-collection-d076-r1-review/missing.log
+!/evidence/p2/p2-01-collection-d076-r1-review/numbers.json
+!/evidence/p2/p2-01-collection-d076-r2/consumers.log
+!/evidence/p2/p2-01-collection-d076-r2/gc[02].log
+!/evidence/p2/p2-01-collection-d076-r2/new[02].log
+!/evidence/p2/p2-01-collection-d076-r2/old[02].log
+!/evidence/p2/p2-01-collection-d076-r2/new[02]-detail.log
+!/evidence/p2/p2-01-collection-d076-r2/old[02]-detail.log
+!/evidence/p2/p2-01-collection-d076-r2/sdk.txt
+!/evidence/p2/p2-01-collection-d076-r2/weak-repeat.log
+!/evidence/p2/p2-01-collection-d076-r2-review/ext-new-O[02].log
+!/evidence/p2/p2-01-collection-d076-r2-review/ext-old-O[02].log
+!/evidence/p2/p2-01-collection-d076-r2-review/main-new-O[02].log
+!/evidence/p2/p2-01-collection-d076-r2-review/main-old-O[02].log
+!/evidence/p2/p2-01-collection-d076-r2-review/pressure.log
