@@ -13,11 +13,14 @@
  *   - `HttpProxyConfig` no longer carries a resolver: resolution is the
  *     network assembly's decision, and this file makes none;
  *   - `authorization` drops Wirestack's unused `OperationContext`, which this
- *     local policy never observed, and isolates a failing provider as
- *     "no credentials" so a hook failure cannot fail the request.
+ *     local policy never observed, and propagates provider failures and
+ *     invalid fields before any connection is acquired (only `None` means
+ *     "no credentials").
  *
- * Scope: policy only. No environment variable, PAC or WPAD lookup occurs, and
- * no CONNECT tunnel is opened here — the client assembly owns acquisition.
+ * Scope: no environment variable, PAC or WPAD lookup occurs. In addition to
+ * proxy policy, this file hosts the CONNECT tunnel handshake helper and
+ * securing/retirement interfaces over an already-acquired `HttpDuplex`;
+ * connection dialing remains owned by the client assembly.
  */
 
 package oros.http

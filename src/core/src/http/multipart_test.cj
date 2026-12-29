@@ -21,7 +21,11 @@ package oros.http
 @When[test]
 import oros.bytes.ByteView
 @When[test]
+import oros.concurrent.CancellationSource
+@When[test]
 import oros.io.{DirectReader, DirectResource, IOOptions}
+@When[test]
+import oros.testing.ManualClock
 @When[test]
 import oros.time.{Clock, SystemClock}
 @When[test]
@@ -145,6 +149,34 @@ class MultipartTest {
         @Expect(readMultipartStream(kept.body, 1), "kept".toArray())
         kept.close()
         @Expect(reader.next().isNone())
+    }
+
+    @TestCase
+    func closingPartPreservesNextOptionsBudget(): Unit {
+        let encoded = MultipartWriter("budget-boundary")
+            .add(MultipartPart("discard", Array<Byte>(128, { index => UInt8(index % 251) })))
+            .add(MultipartPart("keep", "kept".toArray()))
+            .body(maximumBytes: 4096)
+        let wire = readMultipartStream(encoded.open(), 64)
+
+        for (expire in [true, false]) {
+            let clock = ManualClock()
+            let stop = CancellationSource()
+            let deadline = clock.now() + Duration.second
+            let source = SplitMultipartStream(wire, 4, clock: clock)
+            let reader = MultipartReader(source, "budget-boundary", limits: MultipartLimits(readBufferBytes: 4))
+            let part = reader.next(options: IOOptions(token: stop.token, deadline: Some(deadline))).getOrThrow()
+            let before = source.readCalls
+            source.onRead = Some({ options =>
+                @Expect(options.deadline == Some(deadline))
+                if (expire) { clock.advance(Duration.second) }
+                else { stop.cancel(); @Expect(options.token.isCancellationRequested) }
+            })
+            let error = @AssertThrows[MultipartException](part.close())
+            @Expect(error.code, MultipartErrorCode.ContextStopped)
+            @Expect(source.readCalls, before + 1)
+            @Expect(source.isClosed())
+        }
     }
 
     @TestCase
@@ -343,12 +375,14 @@ private class SplitMultipartStream <: DirectReader & DirectResource {
     private let bytes: Array<Byte>
     private let maximumRead: Int64
     private let maximumReads: Int64
-    private let clockValue = SystemClock()
+    private let clockValue: Clock
+    var onRead: ?(IOOptions) -> Unit = None
     private var offset: Int64 = 0
     private var reads: Int64 = 0
     private var closed = false
 
-    init(bytes: Array<Byte>, maximumRead: Int64, maximumReads!: Int64 = 4096) {
+    init(bytes: Array<Byte>, maximumRead: Int64, maximumReads!: Int64 = 4096, clock!: Clock = SystemClock()) {
+        clockValue = clock
         if (maximumRead <= 0 || maximumReads <= 0) {
             throw IllegalArgumentException("multipart test read bounds must be positive")
         }
@@ -367,6 +401,7 @@ private class SplitMultipartStream <: DirectReader & DirectResource {
         }
         if (destination.isEmpty()) { return 0 }
         reads++
+        if (let Some(observe) <- onRead) { observe(options) }
         if (reads > maximumReads) {
             throw IllegalStateException("multipart test source exceeded its finite read budget")
         }

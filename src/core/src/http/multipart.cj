@@ -271,7 +271,7 @@ public class MultipartReadPart {
         this.body = body
     }
 
-    /* Discards any unread payload through the next boundary and releases this part. */
+    /* Discards any unread payload through the next boundary using next()'s options and releases this part. */
     public func close(): Unit { body.close() }
 
     /* Reports whether the payload stream was explicitly closed or failed. EOF alone does not close it. */
@@ -367,7 +367,7 @@ private class MultipartEncodingStream <: DirectReader {
         }
     }
 
-    /* Clock of the first part's opener when one exists; the system clock otherwise. */
+    /* Always the system clock; part bodies are not opened to probe a clock. */
     public prop clock: Clock { get() { clockValue } }
 
     /* Encoded byte length when every captured part declared a length; otherwise None. */
@@ -545,7 +545,7 @@ public class MultipartPartStream <: DirectReader {
         }
     }
 
-    /* Discards unread payload through this part's boundary so the reader can advance. */
+    /* Discards unread payload through this part's boundary using next()'s options so the reader can advance. */
     public func close(): Unit {
         if (!closed) {
             closed = true
@@ -569,7 +569,7 @@ class MultipartDecoder {
     private var sourceEof = false
     private var started = false
     private var finalBoundary = false
-    private var activePart = false
+    private var activePartOptions: ?IOOptions = None
     private var generation: Int64 = 0
     private var partCount: Int64 = 0
     private var partBytes: Int64 = 0
@@ -597,7 +597,7 @@ class MultipartDecoder {
     func nextPart(options: IOOptions): ?MultipartReadPart {
         ensureDecoderOpen()
         checkOptions(options)
-        if (activePart) {
+        if (activePartOptions.isSome()) {
             throw MultipartException(MultipartErrorCode.ActivePart,
                 "current multipart part must reach EOF or be closed before next")
         }
@@ -632,7 +632,7 @@ class MultipartDecoder {
             partCount += 1
             partBytes = 0
             generation += 1
-            activePart = true
+            activePartOptions = Some(options)
             Some(MultipartReadPart(name, filename, contentType, headers,
                 MultipartPartStream(this, generation)))
         } catch (error: MultipartException) {
@@ -673,7 +673,7 @@ class MultipartDecoder {
                         } else {
                             consume(2)
                         }
-                        activePart = false
+                        activePartOptions = None
                         partBytes = 0
                         return 0
                     }
@@ -698,16 +698,17 @@ class MultipartDecoder {
     }
 
     func discardPart(expectedGeneration: Int64): Unit {
-        if (!activePart || expectedGeneration != generation || closed) { return }
-        let buffer = Array<Byte>(limits.readBufferBytes, repeat: 0u8)
-        while (readPart(expectedGeneration, buffer, IOOptions()) != 0) {}
+        if (expectedGeneration == generation && let Some(options) <- activePartOptions) {
+            let buffer = Array<Byte>(limits.readBufferBytes, repeat: 0u8)
+            while (readPart(expectedGeneration, buffer, options) != 0) {}
+        }
     }
 
     /* Closes the owned source and invalidates any active part stream without draining it. */
     func close(): Unit {
         if (!closed) {
             closed = true
-            activePart = false
+            activePartOptions = None
             closeOwnedReader(source)
             pending = ArrayList<Byte>()
             pendingOffset = 0
@@ -948,7 +949,7 @@ class MultipartDecoder {
 
     private func ensureActive(expectedGeneration: Int64): Unit {
         ensureDecoderOpen()
-        if (!activePart || generation != expectedGeneration) {
+        if (activePartOptions.isNone() || generation != expectedGeneration) {
             throw MultipartException(MultipartErrorCode.Closed,
                 "multipart part stream is no longer active")
         }

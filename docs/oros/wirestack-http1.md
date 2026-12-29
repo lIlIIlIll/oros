@@ -9,7 +9,7 @@
 | 能力 | 目标文件 | 关键决定 |
 | --- | --- | --- |
 | Cookie jar + PSL | `src/core/src/http/cookie.cj`、`public_suffix.cj`、`public_suffix_data.cj` | 以既有 `HttpOrigin` 为 origin 类型；jar 不做 I/O，故删除 Wirestack 中从未读取的 `OperationContext` 参数；PSL 独立成 MPL 文件对，与 Apache-2.0 自有文件分离 |
-| 代理纯策略 | `src/core/src/http/proxy.cj` | endpoint 用 host 拼写或 `std.net.IPAddress`；配置不再持有 resolver（解析归网络装配层）；`authorization` 去除未使用的 context，并把钩子失败隔离为「无凭据」 |
+| 代理策略与 CONNECT 装配 | `src/core/src/http/proxy.cj` | endpoint 用 host 拼写或 `std.net.IPAddress`；解析归网络装配层。`authorization` 仅以 `None` 表示无凭据；钩子异常或非法头在获取连接前终止请求 |
 | multipart | `src/core/src/http/multipart.cj` | 部体是既有 `Http1MessageBody`，源是 `oros.io.DirectReader`；增量编码器实现 `DirectReader`，解码器把调用方 `IOOptions` 逐次下传 |
 | WebSocket | `src/core/src/http/websocket.cj` | 传输是既有 `HttpDuplex`；随机与 SHA-1 来自注入的 `WebSocketCrypto`，包内不含任何密码算法；无 HTTP/2 extended CONNECT；upgrade 时把预读前缀交给会话且只交付一次 |
 | ws/wss URL | `src/core/src/http/websocket_url.cj` | 只做 `ws→http`/`wss→https` 投影，其余交既有 `HttpOrigin` 校验；保留原始 authority 拼写，不做折叠 |
@@ -40,9 +40,9 @@ PSL 许可：数据与生成表保持 MPL-2.0 单文件归属，不与 Apache-2.
 | Wirestack 源 | Oros 目标 | 保留的断言 | 改动 |
 | --- | --- | --- | --- |
 | `src/http/proxy.cj` | `src/core/src/http/proxy.cj` | NO_PROXY 的 DNS 边界与可选端口；类型化 IP 精确匹配；`*` 显式通配；endpoint 身份串；`routeFor` 不调用授权钩子；非法模式与零端口拒绝 | `HttpUrl`→`HttpOrigin`；`IpAddress`/`HostName`→`std.net.IPAddress`/`String`；移除 `resolver` 成员；`authorization` 不再接收 context |
-| `src/http/proxy_test.cj` | `src/core/src/http/proxy_test.cj` | 5 个用例全部保留 | 去掉 `StaticResolver` 夹具；新增 1 个用例覆盖「字面量端点名拒绝 + 钩子失败/非法头隔离」 |
+| `src/http/proxy_test.cj` | `src/core/src/http/proxy_test.cj` | 5 个用例全部保留 | 去掉 `StaticResolver` 夹具；新增 1 个用例覆盖字面量端点名拒绝、钩子异常传播和非法头拒绝 |
 
-范围声明：不读环境变量、PAC、WPAD；不开 CONNECT 隧道——获取归客户端装配层。
+范围声明：不读环境变量、PAC、WPAD。客户端装配层负责拨号，`assembleHttpProxyTunnel` 在已取得的连接上完成 CONNECT 握手。
 
 ### 2.3 multipart
 

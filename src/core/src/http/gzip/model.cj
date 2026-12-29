@@ -260,19 +260,3 @@ public class GzipLimits {
         this.ratio = ratio
     }
 }
-
-/*
- * One member's own accounting. `encoded` counts only compressed bytes this
- * member's DEFLATE consumed, so a read-ahead that already holds the next member
- * or trailing garbage cannot dilute the ratio. `decoded` counts produced
- * plaintext for the same member.
- */
-struct GzipMemberAccounting {
-    let encoded: Int64
-    let decoded: Int64
-
-    init(encoded: Int64, decoded: Int64) {
-        this.encoded = encoded
-        this.decoded = decoded
-    }
-}

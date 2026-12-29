@@ -8,8 +8,8 @@
  * Changed for Oros: origins are `HttpOrigin`, endpoints use `std.net.IPAddress`
  * literals, and the resolver member of `HttpProxyConfig` is gone, so the
  * upstream `StaticResolver` fixture is not needed. Every assertion of the
- * upstream cases is retained, plus one case for the credential-hook isolation
- * that this adaptation adds.
+ * upstream cases is retained, plus one case for endpoint literal rejection
+ * and credential-hook error/value validation.
  */
 
 package oros.http
@@ -96,7 +96,8 @@ class HttpProxyPolicyTest {
 
     /*
      * Oros addition: an endpoint name is never an address literal, and a
-     * credential hook failure or unsafe value cannot fail the request.
+     * credential hook failure or unsafe value aborts authorization rather than
+     * falling back to anonymous access.
      */
     @TestCase
     func credentialHookFailureAndLiteralEndpointNamesStayIsolated(): Unit {
