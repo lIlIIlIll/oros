@@ -1169,7 +1169,19 @@ public class ProviderEngine {
     func tcpOptionBatchFrom(s: FileState, count: Int64, at: (Int64) -> ProviderTcpSetting,
         options: IOOptions): Unit {
         if (count < 0) { throw IllegalArgumentException("Negative TCP setting count") }
-        let materialized = Array<ProviderTcpSetting>(count, { index => at(index) })
+        // Daily 1.3.0-alpha.20261225001009 -O2 can emit a reference barrier for
+        // indexed enum stores during GC, losing the upper 16 buffer bits. Use
+        // literal stores for every admissible packet until that lowering is fixed.
+        let materialized: Array<ProviderTcpSetting> = match (count) {
+            case 0 => []
+            case 1 => [at(0)]
+            case 2 => [at(0), at(1)]
+            case 3 => [at(0), at(1), at(2)]
+            case 4 => [at(0), at(1), at(2), at(3)]
+            // Oversized packets still evaluate the producer before the size
+            // rejection below. Their elements are never read or dispatched.
+            case _ => Array<ProviderTcpSetting>(count, at)
+        }
         validateTcpSettings(materialized)
         controlAdmit(s, TcpControlCall.Batch(materialized), options, { _ => () })
     }

@@ -11,6 +11,8 @@ import oros.time.{Clock, SystemClock}
 @When[test]
 import std.net.IPSocketAddress
 @When[test]
+import std.runtime.{gc, getGCCount}
+@When[test]
 import std.sync.Monitor
 @When[test]
 import std.unittest.*
@@ -132,6 +134,59 @@ func connectionSocketOptionsAreComputedFromTheBinding(): Unit {
     } finally {
         spawnScopedClose(connection)
         engine.shutdown()
+    }
+}
+
+@When[test]
+@Test
+func tcpBufferRequestsKeepAllInt32BitsDuringCollection(): Unit {
+    let engine = ProviderEngine(EngineLimits(8192, 4, 4), SystemClock())
+    let binding = FacetBinding()
+    let views = engine.bindTcpStream(binding, netDuplex())
+    try {
+        spawnScoped {
+            let options = tcpStreamOptions(views).getOrThrow()
+            let adapter = binding.created.getOrThrow()
+            let sizes: Array<Int32> = [1, 65535, 65536, 65537, 131072, Int32.Max]
+            // Exercise the optimized array store across GC cycles. A truncated
+            // positive request can pass validation, so inspect the delivered packet.
+            let before = getGCCount()
+            for (i in 0..30000) {
+                if (i % 2048 == 0) { gc(heavy: true) }
+                let n = sizes[(i / 4) % sizes.size]
+                let receive = TcpStreamSetting.ReceiveBuffer(n)
+                let send = TcpStreamSetting.SendBuffer(n)
+                let batch = match (i % 4) {
+                    case 0 => [receive]
+                    case 1 => [TcpStreamSetting.NoDelay(false), send]
+                    case 2 => [receive, TcpStreamSetting.KeepAlive(true), send]
+                    case _ => [TcpStreamSetting.NoDelay(false), receive, TcpStreamSetting.KeepAlive(true), send]
+                }
+                options.configure(batch)
+                let seen = adapter.batch
+                if (seen.size != batch.size) { throw IllegalStateException("TCP batch size changed") }
+                for (j in 0..batch.size) {
+                    if (!sameTcpSetting(batch[j], seen[j])) {
+                        throw IllegalStateException("TCP setting changed at index ${j} for ${n} bytes")
+                    }
+                }
+            }
+            @Expect(adapter.batchCount, 30000)
+            @Expect(getGCCount() > before)
+        }.await()
+    } finally {
+        try { spawnScoped { views.direct.close() }.await() } finally { engine.shutdown() }
+    }
+}
+
+@When[test]
+private func sameTcpSetting(request: TcpStreamSetting, actual: ProviderTcpSetting): Bool {
+    match ((request, actual)) {
+        case (TcpStreamSetting.NoDelay(a), ProviderTcpSetting.NoDelay(b)) => a == b
+        case (TcpStreamSetting.KeepAlive(a), ProviderTcpSetting.KeepAlive(b)) => a == b
+        case (TcpStreamSetting.ReceiveBuffer(a), ProviderTcpSetting.ReceiveBuffer(b)) => a == b
+        case (TcpStreamSetting.SendBuffer(a), ProviderTcpSetting.SendBuffer(b)) => a == b
+        case _ => false
     }
 }
 

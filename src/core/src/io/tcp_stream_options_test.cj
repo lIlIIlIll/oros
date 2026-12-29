@@ -533,6 +533,46 @@ func tcpOptionBatchDispatchesTheValidatedSnapshotNotTheCallerArray(): Unit {
 
 @When[test]
 @Test
+func tcpBatchReadsEachSettingInOrderBeforeValidation(): Unit {
+    let engine = ProviderEngine(EngineLimits(8192, 4, 4), SystemClock())
+    let binding = TcpOptionProbeBinding()
+    let views = engine.bindTcpStream(binding, tcpOptionCapabilities())
+    try {
+        spawnScoped {
+            let options = tcpStreamSocketOptions(views).getOrThrow()
+            let settings = [ProviderTcpSetting.NoDelay(false), ProviderTcpSetting.ReceiveBuffer(65536),
+                ProviderTcpSetting.KeepAlive(true), ProviderTcpSetting.SendBuffer(Int32.Max)]
+            let calls = [0]
+            for (count in 0..=4) {
+                calls[0] = 0
+                options.configureFrom(count, { i =>
+                    @Assert(i, calls[0])
+                    calls[0]++
+                    settings[i]
+                })
+                @Assert(calls[0], count)
+                @Assert(binding.lastBatch.size, count)
+            }
+            let original = IllegalStateException("setting source failed")
+            calls[0] = 0
+            let failure = @AssertThrows[IllegalStateException](options.configureFrom(5, { i =>
+                @Assert(i, calls[0])
+                calls[0]++
+                if (i == 4) { throw original }
+                ProviderTcpSetting.ReceiveBuffer(0)
+            }))
+            @Expect(refEq(failure, original))
+            @Expect(calls[0], 5)
+            let _ = @AssertThrows[IllegalArgumentException](options.configureFrom(-1, { _ => throw original }))
+            @Expect(binding.batchCount, 5)
+        }.await()
+    } finally {
+        try { spawnScoped { views.direct.close() }.await() } finally { engine.shutdown() }
+    }
+}
+
+@When[test]
+@Test
 func tcpOptionBatchRejectsDuplicatesAndNonPositiveBuffersBeforeAdmission(): Unit {
     let engine = ProviderEngine(EngineLimits(8192, 4, 4), SystemClock())
     let binding = TcpOptionProbeBinding()
