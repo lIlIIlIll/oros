@@ -27,6 +27,20 @@
 |WS-SOCKET-STAGE|`ol_net_req_seal`、端点创建结果、`NetworkIOException.socketFailure`（D-059 取代单一阶段）|同 errno 跨阶段、无阶段对照、停止和晚错、顺序拨号原因顺序。|
 |WS-SOCKET-OPTION|TCP、UDP 与接收配置|逐系统调用失败、准确关闭与后续成功；不兼容目标负编译，已接受策略独立于调用方。|
 
+### BoundedDeque 增量三门复核
+
+相对上一轮锚点 `f9834931…`，发布输入仅变化 [bounded_deque.cj](../../src/core/src/collection/bounded_deque.cj)
+与 [bounded_deque_test.cj](../../src/core/src/collection/bounded_deque_test.cj)。
+Linux x86_64 GNU，固定 Daily `1.3.0-alpha.20261225001009`、`-O2`。
+仓内 6 项队列回归及 1 项仓外 21,228 组合环绕/空槽释放检查在 `-O0`、`-O2` 均通过；
+`cjcompat` 判定静态及 `combined` `oros.collection.cjo` API、ABI 均兼容，
+新旧 `liboros.so` 双向跨版外部消费在 `-O0`、`-O2` 下 6/6 全通过。
+同轮核心 2454/2454、场景 203/203、矩阵 97/97、双轮制品及锁文件 167 项一致，独立重放通过。
+仓外 `release-anchor.json` SHA-256 `117ae2f044b3eb01878ddc8705379b0c3a5def35fc234f59f87230dcd02ba992`，
+`artifacts.sha256` SHA-256 `8a92e58901727466a9f03961bf04cd1385a0318e49715d60b01ae600d9b7bf4f`，
+补充跨包验证清单 `external.sha256` SHA-256 `8e0847186c45ff0455b7dd240b734f43a5eeba0fc9ac83904a29cc927e374946`。
+冻结后 `vector.cj`、`vector_test.cj` 与 `docs/oros/api.md` 另有变更，不在本轮范围内。
+
 ### TCP 存续期选项参数保真
 
 `WS-SOCKET-OPTION`：Linux x86_64 GNU，固定 Daily `1.3.0-alpha.20261225001009`、`-O2`。

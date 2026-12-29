@@ -54,6 +54,14 @@ Linux x86_64 GNU、Daily `1.3.0-alpha.20261225001009`，库和调用方 `-O2`，
 本次不对 36 组整体签收，不重判 Vector。其余项目不从旧版本拼接为本版成绩。
 原窗口无法补齐退出进程计账。R2 修复签收和 R1 新候选重采分别见上方记录。
 
+**BoundedDeque 快照与扩容复核：相对 `f9834931…` 仅含双端队列两文件增量的冻结候选三门通过。**
+相对 `f9834931…` 发布输入仅变 `bounded_deque.cj` 与 `bounded_deque_test.cj`。
+仓内 6 项测试及 1 项 21,228 组合环绕/空槽释放检查在 `-O0`、`-O2` 下均通过；
+`cjcompat` 判定静态与组合 `oros.collection.cjo` API、ABI 均兼容，外部双向跨版动态消费均通过。
+同轮核心 2454/2454、场景 203/203、矩阵 97/97、双轮制品 167 项一致，独立重放通过
+（[证据与锚点](../acceptance/TRACEABILITY.md#boundeddeque-增量三门复核)）。
+冻结后工作树 `vector.cj`、`vector_test.cj` 与 `docs/oros/api.md` 另有变动，不继承本轮资格。
+
 **TCP 选项截断修复：含五项集合及手册增量的冻结候选三门通过。**
 `-O2` 下的枚举数组逐项写入在 GC 窗口会丢失缓冲区参数高 16 位，既可能误拒绝 65536，
 也可能把 65537 当作 1 交付。`ProviderEngine.tcpOptionBatchFrom` 对合法长度使用数组字面量，
