@@ -1,0 +1,42 @@
+id	group	verdict	rc	score_leaked	detail
+digest:evidence/p2/p2-01-collection-d076-r1-check/receipts.sha256	trusted-digest	PASS	0	NO	sha256=d35269ead79c6629... match=True
+digest:evidence/p2/p2-01-collection-d076-r1-check/inputs.sha256	trusted-digest	PASS	0	NO	sha256=1876785223e595d1... match=True
+digest:evidence/p2/p2-01-collection-d076-r1/receipts.sha256	trusted-digest	PASS	0	NO	sha256=21bde279b1d85627... match=True
+digest:evidence/p2/p2-01-collection-d076-r1/origins.sha256	trusted-digest	PASS	0	NO	sha256=ce96d77ac28d04d4... match=True
+digest:evidence/p2/p2-01-collection-d076-r1-review/receipts.sha256	trusted-digest	PASS	0	NO	sha256=4c9b9f947e836e14... match=True
+manifest:evidence/p2/p2-01-collection-d076-r1-check/inputs.sha256	trusted-manifest	PASS	0	NO	8 entries OK
+manifest:evidence/p2/p2-01-collection-d076-r1-check/receipts.sha256	trusted-manifest	PASS	0	NO	3 entries OK
+manifest:evidence/p2/p2-01-collection-d076-r1/receipts.sha256	trusted-manifest	PASS	0	NO	11 entries OK
+manifest:evidence/p2/p2-01-collection-d076-r1-review/receipts.sha256	trusted-manifest	PASS	0	NO	5 entries OK
+cm-replay:Int32-multi-map	replay-8way	PASS	0	YES	byte-exact (165B)
+cm-replay:Int32-priority-queue	replay-8way	PASS	0	YES	byte-exact (682B)
+cm-replay:PairRef-multi-map	replay-8way	PASS	0	YES	byte-exact (165B)
+cm-replay:PairRef-priority-queue	replay-8way	PASS	0	YES	byte-exact (680B)
+cm-replay:PairValue-multi-map	replay-8way	PASS	0	YES	byte-exact (165B)
+cm-replay:PairValue-priority-queue	replay-8way	PASS	0	YES	byte-exact (680B)
+cm-replay:UInt64-multi-map	replay-8way	PASS	0	YES	byte-exact (166B)
+cm-replay:UInt64-priority-queue	replay-8way	PASS	0	YES	byte-exact (685B)
+qf-direct:Int32-priority-queue	direct-4way	PASS	0	YES	tail-byte-exact (462B)
+qf-direct:PairRef-priority-queue	direct-4way	PASS	0	YES	tail-byte-exact (459B)
+qf-direct:PairValue-priority-queue	direct-4way	PASS	0	YES	tail-byte-exact (460B)
+qf-direct:UInt64-priority-queue	direct-4way	PASS	0	YES	tail-byte-exact (464B)
+deleted-penultimate:old	old-vs-new	PASS	0	YES	old accepted deleted-penultimate (expected); stdout_len=165
+deleted-penultimate:new	old-vs-new	PASS	1	NO	ValueError: origin mismatch: oros/1.jsonl
+cm-missing-origins	cm-negative	PASS	1	NO	ValueError: check requires --origins MANIFEST TRUSTED_SHA256 TYPE/RUN
+cm-wrong-pin	cm-negative	PASS	1	NO	ValueError: untrusted origins manifest
+cm-tampered-manifest	cm-negative	PASS	1	NO	ValueError: untrusted origins manifest
+cm-wrong-type	cm-negative	PASS	1	NO	ValueError: wrong bundle origin
+cm-wrong-case	cm-negative	PASS	1	NO	ValueError: origin mismatch: rounds.jsonl
+cm-invalid-prefix	cm-negative	PASS	1	NO	ValueError: invalid run prefix
+cm-duplicate-origin	cm-negative	PASS	1	NO	ValueError: duplicate origin
+cm-missing-run-origin	cm-negative	PASS	1	NO	ValueError: missing run origin
+cm-missing-file	cm-negative	PASS	1	NO	ValueError: missing run files
+cm-extra-file	cm-negative	PASS	1	NO	ValueError: origin mismatch: extra
+cm-symlink-in-run	cm-negative	PASS	1	NO	ValueError: unexpected link in run
+cm-queue-changed	cm-negative	PASS	1	NO	ValueError: origin mismatch: start-v2/attempts.jsonl
+qf-missing-origins	qf-negative	PASS	1	NO	ValueError: check requires --origins MANIFEST TRUSTED_SHA256 TYPE/RUN
+qf-wrong-pin	qf-negative	PASS	1	NO	ValueError: untrusted origins manifest
+qf-unbound-output	qf-negative	PASS	1	NO	ValueError: unbound queue output
+qf-wrong-type	qf-negative	PASS	1	NO	ValueError: wrong bundle origin
+qf-queue-changed	qf-negative	PASS	1	NO	ValueError: origin mismatch: start-v2/attempts.jsonl
+qf-extra-file	qf-negative	PASS	1	NO	ValueError: origin mismatch: start-v2/extra
