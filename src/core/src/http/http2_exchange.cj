@@ -199,13 +199,7 @@ public class Http2Stream <: DirectResource {
         }
     }
 
-    /* Internal, non-blocking: the observed final-head state, independent of
-     * delivery. Never guard this behind a wait. The caller must already hold
-     * this stream's gate. */
-    func existingResponseLocked(): ?Http2ResponseHead { responseHead }
-
-    /* The same state for a cross-object caller that does not hold this gate
-     * (connection intake, push mailbox). Also never a delivery path. */
+    /* Non-blocking observation for connection intake and push mailboxes, not delivery. */
     internal func retainedResponse(): ?Http2ResponseHead { synchronized(gate) { responseHead } }
 
     public prop request: ?Http2RequestHead { get() { synchronized(gate) { requestHead } } }

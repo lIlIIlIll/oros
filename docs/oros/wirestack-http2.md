@@ -36,6 +36,8 @@
 
 消费后的流信用从一开始就按通告窗口的一半（至少一字节）合并，避免小窗口耗尽后双方互等。仅流超窗时，按完整 DATA 负载（含填充）结算连接信用，向违规流发送 `RST_STREAM(FLOW_CONTROL_ERROR)`，其他流可继续。连接也超窗时以连接错误为先，发送 `GOAWAY(FLOW_CONTROL_ERROR)`。参见 [RFC 9113 §6.9](https://www.rfc-editor.org/rfc/rfc9113#section-6.9)。
 
+收到 `WINDOW_UPDATE` 后，发送窗口溢出按流或连接分别发送 `RST_STREAM` 或 `GOAWAY`，错误码为 `FLOW_CONTROL_ERROR`；增量为零则按相同范围报告 `PROTOCOL_ERROR`。非零流的 `PRIORITY` 在帧大小上限内但长度不是 5 时，读完该帧后仅重置对应流（`FRAME_SIZE_ERROR`）。写者排空期间仍回复对端 PING 和 SETTINGS，直到写者在队列为空时关闭；不重新开放普通写入。SETTINGS ACK 独占一个 9 字节保留槽。PING ACK 优先用普通控制额度，额度不足时仅有一个 17 字节应答槽，不供主动探测使用。同类保留槽未退役时，读者在连接锁外等待；中止会唤醒等待。
+
 ## 3. 逐文件映射
 
 来源均为 Wirestack `d496a242fec98cc3271f8f71b5a79a3aba60feea`。生产文件首部注明源路径、Apache-2.0 与本次修改点；测试文件同样注明，并保留 `@Expect` 与既有断言。
@@ -132,7 +134,7 @@ oros.http  (父包，连接层)  → import internal oros.http.h2
 
 1. `oros.http.h2` 保持零 I/O、零等待；阻塞只允许出现在父包的 `http2_*.cj`。
 2. 连接层不导入 `oros.net`、`std.net`、`oros.tls`，只接 `DirectReader`／`DirectWriter`／`DirectResource`（`oros.io` 公开能力）。不新增 transport SPI：直接使用这三个既有公开能力。
-3. 父包的两个 `http2*.cj` 只做装配与路由，协议状态不回流父包。
+3. 父包的 `http2_*.cj` 负责连接装配、调度与路由，帧解析和协议状态机留在 `oros.http.h2`。
 
 ### 6.2 写调度／接纳／退役 state machine
 

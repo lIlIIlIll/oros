@@ -911,34 +911,6 @@ public class Http2Client <: DirectResource {
         if (retiring) { throw IOException(IOErrorKind.Closed, 0) }
     }
 
-    private func awaitResolverRetirement(epoch: HttpResolverEpoch, options: IOOptions): Unit {
-        let thread = Thread.currentThread.id
-        let owned = synchronized(gate) {
-            if (epoch.hasParticipant(thread)) {
-                throw IllegalStateException("HTTP route participant cannot wait for its own retirement")
-            }
-            let affected = ArrayList<PooledHttpTransport>()
-            for (entry in entries) {
-                if (!refEq(entry.resolverEpoch, epoch)) { continue }
-                if (let Some(owner) <- entry.claimant && owner.id == thread) {
-                    throw IllegalStateException("HTTP route claimant cannot wait for its own retirement")
-                }
-                affected.add(entry.transport)
-            }
-            affected
-        }
-        options.checkClock(clock)
-        if (synchronized(gate) { epoch.retired() }) { return }
-        for (transport in owned) {
-            match (transport) {
-                case PooledHttpTransport.Http1(connection) => connection.checkPoolCloseReentry()
-                case PooledHttpTransport.Http2(connection) => connection.checkRetirementWaitAllowed()
-                case _ => ()
-            }
-        }
-        waitForPoolRetirement(options, { => epoch.retired() })
-    }
-
     /** Stops new claims without resetting streams or rejecting an already
      * reserved opening. `close` is the separate physical retirement path. */
     public func retire(options!: IOOptions = IOOptions()): Unit {
@@ -1267,15 +1239,6 @@ public class Http2Client <: DirectResource {
 
     private func requireResolverStartLocked(epoch: HttpResolverEpoch): Unit {
         if (epoch.sealed) { throw HttpResolverLegSealed() }
-    }
-
-    /* Final delivery authority for pooled CONNECT/WebSocket handoffs. Called
-     * outside the stream gate so the pool latch is never nested under it. */
-    private func checkGenerationDelivery(): Unit {
-        synchronized(gate) {
-            if (closed) { throw IOException(IOErrorKind.Closed, 0) }
-            if (generation == Http2Generation.Revoking) { throw IOException(IOErrorKind.Closed, 0) }
-        }
     }
 
     /** Drives the configured idle checks; does not open a connection or start

@@ -376,7 +376,15 @@ public class Http2Connection {
     }
 
     private func receiveWireFrame(frame: Http2Frame): Http2ConnectionReceiveResult {
-        if (http2FrameTypeCode(frame.header.frameType) == 4u8) {
+        if (http2FrameTypeCode(frame.header.frameType) != 4u8) { return machine.receive(frame) }
+        if (frame.header.flags.isAck()) {
+            synchronized(gate) {
+                let result = machine.receive(frame)
+                flow.updateLocalInitialWindowSize(machine.localSettings.initialWindowSize)
+                return result
+            }
+        }
+        writer.withPeerAckSlot(Http2AckSlot.Settings, { =>
             synchronized(gate) {
                 let result = if (outgoingPushes.isSome()) {
                     writer.arbitratePeerPushSettings({ => machine.receive(frame) })
@@ -385,20 +393,15 @@ public class Http2Connection {
                     flow.applyPeerSettings(update)
                     registry.updatePeerMaxConcurrentStreams(update.peer.maxConcurrentStreams)
                     encoder.updatePeerTableCapacity(UInt64(update.peer.headerTableSize))
-                    let _ = writer.enqueueSettingsAck(activation: openingCharge)
+                    if (writer.enqueuePeerAck(update.ack, activation: openingCharge).isNone()) { return result }
                     openingCharge = None
                     peerReady = true
                     peerExtendedConnect = update.peer.enableConnectProtocol
                     gate.notifyAll()
-                } else {
-                    // The machine validated the sole local SETTINGS ACK. Apply
-                    // its receive delta before dispatching the next wire frame.
-                    flow.updateLocalInitialWindowSize(machine.localSettings.initialWindowSize)
                 }
-                return result
+                result
             }
-        }
-        machine.receive(frame)
+        })
     }
 
     // ---- outbound streams ------------------------------------------------
@@ -932,7 +935,8 @@ public class Http2Connection {
     private func freeWireSlots(): Int64 {
         let resets = writer.pendingStreamResets()
         let fenced = if (let Some(ledger) <- incomingPushes) { ledger.retiredParents.count() } else { 0 }
-        max(0, wireSlots - streams.size - max(resets, fenced))
+        // Fenced parents remain charged through PING ACK, not just until RST claim.
+        max(0, wireSlots - streams.size - resets - fenced)
     }
 
     // A caller may have stopped observing an empty END while the scheduler
@@ -962,7 +966,11 @@ public class Http2Connection {
 
     private func dispatchFrame(frame: Http2Frame, result: Http2ConnectionReceiveResult): Unit {
         if (result.appliedSettings.isNone()) {
-            for (reply in result.outbound) { let _ = writer.enqueue(reply) }
+            for (reply in result.outbound) {
+                if (reply.header.streamId.isConnection()) {
+                    writer.withPeerAckSlot(Http2AckSlot.Ping, { => let _ = writer.enqueuePeerAck(reply) })
+                } else { sendStreamError(reply) }
+            }
         }
         if (let Some(goAway) <- result.peerGoAway) { onGoAway(goAway) }
         if (let Some(block) <- result.headerBlock) { onHeaderBlock(block) }
@@ -982,19 +990,46 @@ public class Http2Connection {
                 }
             }
         } else if (kind == 8u8) {
-            synchronized(gate) {
-                let id = frame.header.streamId
-                if (id.isConnection()) { flow.receiveWindowUpdate(frame) }
-                else if (let Some(stream) <- findStreamLocked(id)) {
-                    if (isHttp2ClientRole(role) && stream.isReservedPush()) { throw idleFrame() }
-                    flow.receiveWindowUpdate(frame)
-                } else if (!previouslyOpenedLocked(id) && !machine.excludesPeerStreamAfterLocalGoAway(id)) { throw idleFrame() }
-            }
+            onWindowUpdate(frame)
         }
         let failedHealth = if (let Some(watch) <- health) { watch.inbound(frame) } else { false }
         if (failedHealth || fenceReturned || result.appliedSettings.isSome() || result.peerGoAway.isSome() ||
             result.headerBlock.isSome() ||
             kind == 3u8 || (kind == 0u8 && frame.header.flags.isEndStream())) { signalPool() }
+    }
+
+    private func sendStreamError(reset: Http2Frame): Unit {
+        let id = reset.header.streamId
+        let tracked = synchronized(gate) {
+            if (findStreamLocked(id).isSome()) {
+                resetLocked(id, decodeHttp2RstStream(reset))
+                true
+            } else { false }
+        }
+        // PRIORITY can refer to an idle stream. Do not open it or advance the peer boundary.
+        if (!tracked) { writer.enqueuePeerRefusal(reset) }
+        else { signalPool() }
+    }
+
+    private func onWindowUpdate(frame: Http2Frame): Unit {
+        let id = frame.header.streamId
+        synchronized(gate) {
+            if (id.isConnection()) { flow.receiveWindowUpdate(frame); return }
+            if (let Some(stream) <- findStreamLocked(id)) {
+                if (isHttp2ClientRole(role) && stream.isReservedPush()) { throw idleFrame() }
+                try { flow.receiveWindowUpdate(frame); return }
+                catch (failure: Http2ProtocolException) {
+                    match (failure.scope) {
+                        case Http2ErrorScope.Stream(_) => resetLocked(id, failure.code)
+                        case _ => throw failure
+                    }
+                }
+            } else {
+                if (!previouslyOpenedLocked(id) && !machine.excludesPeerStreamAfterLocalGoAway(id)) { throw idleFrame() }
+                return
+            }
+        }
+        signalPool()
     }
 
     private func onHeaderBlock(block: Http2HeaderBlock): Unit {
@@ -1442,7 +1477,10 @@ public class Http2Connection {
                 let _ = registry.reset(streamId, code, "HTTP/2 stream reset")
                 let _ = writer.cancelStream(streamId)
                 let updates = flow.closeStream(streamId)
-                if (origin.sendsReset()) { let _ = writer.enqueueStreamControl(encodeHttp2RstStream(streamId, code)) }
+                if (origin.sendsReset()) {
+                    let _ = writer.enqueueStreamControl(encodeHttp2RstStream(streamId, code),
+                        fenced: mayHavePromise && incomingPushes.isSome())
+                }
                 if (mayHavePromise) { recordPushParentReset(streamId) }
                 origin.returnCredit(writer, updates)
             } catch (error: Exception) { failStreamReset(stream); throw error }

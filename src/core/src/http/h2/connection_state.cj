@@ -392,6 +392,9 @@ public class Http2ConnectionStateMachine {
             connectionProtocolError("HTTP/2 PUSH_PROMISE is not permitted")
         }
         let headerBlock = headerAssembler.accept(frame)
+        if (let Http2FrameType.Priority <- frame.header.frameType && frame.header.length != 5u32) {
+            return Http2ConnectionReceiveResult([encodeHttp2RstStream(frame.header.streamId, Http2ErrorCode.FrameSizeError)])
+        }
         if (isSettingsFrameType(frame.header.frameType)) {
             let result = settingsState.receive(frame)
             return match (result) {

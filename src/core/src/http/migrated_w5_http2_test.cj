@@ -14,7 +14,7 @@ import oros.http.h2.{HpackDecoder, HpackEncoder, HpackFieldEncoding, HpackHeader
     Http2Flags, Http2Frame, Http2FrameHeader, Http2FrameType, Http2StreamId,
     decodeHttp2WindowUpdate, encodeHttp2RstStream, serializeHttp2Frame}
 @When[test]
-import oros.io.{IOException, IOOptions, pipeDirect}
+import oros.io.{IOErrorKind, IOException, IOOptions, pipeDirect}
 @When[test]
 import oros.time.SystemClock
 @When[test]
@@ -90,63 +90,76 @@ func windowUpdateUsesCallerTotalBudgetAndRetainsWriteFailure(): Unit {
         f.close()
     }
 
-    // Part 2: Outbound write failure while flushing WINDOW_UPDATE is retained and
-    // terminates subsequent operations on the connection.
-    let (c2sR, c2sW) = pipeDirect(65536)
-    let (s2cR, s2cW) = pipeDirect(65536)
-    let clientConn = Http2Connection.client(HttpDuplex(s2cR, c2sW, c2sW))
-    let serverConn = Http2Connection.server(HttpDuplex(c2sR, s2cW, s2cW))
-    let dataSent = SyncCounter(1)
-    let serverTask = spawnScoped {
-        serverConn.start()
-        let req = serverConn.acceptRequest()
-        let _ = req.awaitRequest()
-        serverConn.sendResponseHead(req, 200, endStreamOnHeaders: false)
-        let half = Array<Byte>(16384, repeat: b'y')
-        let _ = req.output().write(ByteView(half), options: IOOptions())
-        let _ = req.output().write(ByteView(half), options: IOOptions())
-        dataSent.dec()
-        // Wait until client aborts/closes pipes
-        try { let _ = req.reader().read(Array<Byte>(1, repeat: 0u8), options: IOOptions()) } catch (_: Exception) {}
-        req.close()
-    }
-    let clientTask = spawnScoped {
-        clientConn.start()
-        clientConn.awaitReady()
-        let stream = clientConn.openRequest("GET", "https", "example.test", "/wu-fail", endStreamOnHeaders: true)
-        @Expect(stream.awaitResponse().status, 200)
-        dataSent.waitUntilZero()
-        // Close the outbound reader so WINDOW_UPDATE write fails with BrokenPipe.
-        c2sR.close()
-        let dst = Array<Byte>(32768, repeat: 0u8)
-        var got = 0
-        var sawFailure = false
-        try {
-            while (got < 32768) {
-                let n = stream.reader().read(dst[got..], options: IOOptions().withTimeout(2 * Duration.second, SystemClock()))
-                if (n == 0) { break }
-                got += n
-            }
-        } catch (_: Exception) { sawFailure = true }
-        // Either the read/window-update path or a subsequent request observes the retained write failure.
-        if (!sawFailure) {
-            try {
-                let _ = clientConn.openRequest("GET", "https", "example.test", "/after", endStreamOnHeaders: true)
-            } catch (_: Exception) { sawFailure = true }
-        }
-        @Expect(sawFailure)
-        stream.close()
-    }
+    verifyWindowUpdateFailure()
+}
+
+@When[test]
+private func verifyWindowUpdateFailure(): Unit {
+    let peer = ConnectionFixture(true)
+    let injected = IOException(IOErrorKind.BrokenPipe, 0, nativeStatus: 32)
+    let failedCredits = ArrayList<Http2WriteTicket>()
     try {
-        clientTask.await()
-        spawnScoped { s2cW.close(); c2sW.close() }.await()
-        serverTask.await()
-    } finally {
-        spawnScoped {
-            clientConn.abort()
-            serverConn.abort()
-            c2sR.close(); c2sW.close(); s2cR.close(); s2cW.close()
-        }.await()
+        peer.start()
+        peer.handshake()
+        let stream = peer.inScope({ =>
+            peer.connection.openRequest("GET", "https", "example.test", "/wu-fail", endStreamOnHeaders: true)
+        })
+        @Expect(peer.nextFrame(1u8).header.streamId.value, stream.id.value)
+        peer.respondScoped(stream.id, 200, [], endStream: false)
+        @Expect(peer.inScope({ => stream.awaitResponse().status }), 200)
+        peer.transport.writerBarrier.intercept({ wire, bytes, options =>
+            if (bytes.size >= 9 && bytes[3] == 8u8) {
+                failedCredits.add(stream.writer.activeTicketForTest())
+                throw injected
+            }
+            wire.write(bytes, options: options)
+        })
+        // Leave the response open: only the failed credit write can terminate the next read.
+        let header = Http2FrameHeader(16384u32, Http2FrameType.Data, Http2Flags(raw: 0u8), stream.id)
+        let frame = serializeHttp2Frame(Http2Frame(header, Array<Byte>(16384, repeat: b'y')))
+        peer.push(frame)
+        peer.push(frame)
+        peer.inScope({ =>
+            let total = IOOptions().withTimeout(2 * Duration.second, SystemClock())
+            let dst = Array<Byte>(32768, repeat: 0u8)
+            let reader = stream.reader()
+            var got = 0
+            while (got < dst.size) {
+                let count = reader.read(dst[got..], options: total)
+                if (count == 0) { break }
+                got += count
+            }
+            @Assert(got, dst.size)
+            let failure = @AssertThrows[IOException](reader.read(dst, options: total))
+            @Expect(failure.kind == IOErrorKind.Closed && failure.transferred == 0)
+            let _ = @AssertThrows[IllegalStateException](
+                peer.connection.openRequest("GET", "https", "example.test", "/after", endStreamOnHeaders: true))
+            stream.close()
+        })
+        peer.transport.terminal.awaitPhysicalAbort()
+        // Join the sole writer before inspecting the ticket captured at the transport.
+        peer.inScope({ => peer.connection.finish() })
+        @Expect(peer.transport.terminal.abortCalls.load(), 1)
+        @Assert(failedCredits.size, 1)
+        verifyRetainedCreditFailure(failedCredits[0], injected)
+    } finally { peer.close() }
+}
+
+@When[test]
+private func verifyRetainedCreditFailure(ticket: Http2WriteTicket, injected: IOException): Unit {
+    for (_ in 0..2) {
+        if (let Http2WriteState.Failed <- ticket.wait()) {
+            let failure = @AssertThrows[IOException](ticket.failWithoutData("WINDOW_UPDATE"))
+            @Expect(failure.kind == IOErrorKind.BrokenPipe)
+            @Expect(failure.nativeStatus, 32)
+            @Expect(failure.transferred, 0)
+            @Assert(failure.causes.size, 1)
+            let wire = (failure.causes[0] as IOException).getOrThrow()
+            @Assert(wire.causes.size, 1)
+            @Expect(refEq(wire.causes[0], injected))
+        } else {
+            @Fail("Expected a failed WINDOW_UPDATE ticket")
+        }
     }
 }
 

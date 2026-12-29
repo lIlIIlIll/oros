@@ -11,7 +11,7 @@ import oros.bytes.ByteView
 @When[test]
 import oros.concurrent.spawnScoped
 @When[test]
-import oros.http.h2.{Http2FrameParser, Http2Limits, encodeHttp2Ping, http2FrameTypeCode}
+import oros.http.h2.{Http2FrameParser, Http2Limits, encodeHttp2Ping, http2FrameTypeCode, http2SettingsAck}
 @When[test]
 import oros.io.{DirectMemoryStream, DirectWriter, IOOptions}
 @When[test]
@@ -24,7 +24,7 @@ func queuedSettingsAckLeavesTheOnlyOrdinarySlotForTheFirstBatch(): Unit {
     let writer = Http2WriteScheduler(wire, limits: Http2ConnectionLimits(maxPendingWrites: 1u32))
     let ping = encodeHttp2Ping(Array<Byte>(8, repeat: b'p'))
     // No writer task yet: the ACK cannot leave the queue before admission.
-    let _ = writer.enqueueSettingsAck()
+    let _ = writer.enqueuePeerAck(http2SettingsAck()).getOrThrow()
     let _ = writer.enqueueControlBatch([ping])
     let _ = @AssertThrows[Http2WriteQueueFullException](writer.enqueue(ping))
     writer.close()
@@ -43,15 +43,15 @@ func oneSettingsAckReserveRemainsChargedUntilItsPartialWriteSettles(): Unit {
     let writer = Http2WriteScheduler(wire, Http2Limits(), Http2ConnectionLimits(maxPendingWrites: 1u32),
         None, wire.clock, Some(budget))
     let draft = writer.prepareHeaderBatch([encodeHttp2Ping(Array<Byte>(8, repeat: b'p'))])
-    let first = writer.enqueueSettingsAck()
+    let first = writer.enqueuePeerAck(http2SettingsAck()).getOrThrow()
     let task = spawnScoped { writer.run() }
     try {
         wire.awaitSuffix()
-        let _ = @AssertThrows[Http2WriteQueueFullException](writer.enqueueSettingsAck())
+        let _ = @AssertThrows[Http2WriteQueueFullException](writer.enqueuePeerAck(http2SettingsAck()).getOrThrow())
         wire.resume()
         if (let Http2WriteState.Written <- first.wait()) { () }
         else { throw IllegalStateException("original SETTINGS ACK did not retire successfully") }
-        let second = writer.enqueueSettingsAck()
+        let second = writer.enqueuePeerAck(http2SettingsAck()).getOrThrow()
         if (let Http2WriteState.Written <- second.wait()) { () }
         else { throw IllegalStateException("reserved SETTINGS ACK slot was not reusable") }
     } finally {

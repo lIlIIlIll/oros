@@ -556,6 +556,83 @@ class Http2ConnectionTest {
     }
 
     @TestCase
+    func malformedPriorityAndBadWindowUpdatesResetOnlyTheirStreams(): Unit {
+        let fixture = ConnectionFixture(true)
+        try {
+            fixture.start()
+            fixture.handshake()
+            let connection = fixture.connection
+            let sibling = connection.openRequest("GET", "http", "example.test", "/", endStreamOnHeaders: true)
+            let _ = fixture.nextFrame(1u8)
+            for ((kind, value, code) in [(2u8, 1u8, 6u32), (8u8, 0u8, 1u32), (8u8, 127u8, 3u32)]) {
+                let bad = connection.openRequest("GET", "http", "example.test", "/bad", endStreamOnHeaders: true)
+                let _ = fixture.nextFrame(1u8)
+                // Split a four-byte payload across reads; the following frame must stay aligned.
+                fixture.push([0u8, 0, 4, kind, 0, 0, 0, 0, UInt8(bad.id.value), value])
+                let suffix = if (value == 127u8) { 255u8 } else { 0u8 }
+                fixture.push([suffix, suffix, suffix])
+                let reset = fixture.inScope({ => fixture.transport.nextFrame() })
+                @Assert(reset.header.streamId.value, bad.id.value)
+                @Expect(http2ErrorCodeToWire(decodeHttp2RstStream(reset)), code)
+                let _ = @AssertThrows[IOException](bad.awaitResponse())
+            }
+            fixture.respondScoped(sibling.id, 204, [])
+            @Expect(sibling.awaitResponse().status, 204)
+            sibling.close()
+            fixture.push(serializeHttp2Frame(encodeHttp2WindowUpdate(Http2StreamId(0u32), 0x7fffffffu32)))
+            let terminal = decodeHttp2GoAway(fixture.inScope({ => fixture.transport.nextFrame() }))
+            @Expect(http2ErrorCodeToWire(terminal.errorCode), 3u32)
+        } finally { fixture.close() }
+    }
+
+    @TestCase
+    func priorityLengthOnIdleStreamDoesNotAdvancePeerBoundaryButStreamZeroIsFatal(): Unit {
+        let fixture = ConnectionFixture(false)
+        try {
+            fixture.start()
+            fixture.handshake()
+            fixture.push([0u8, 0, 0, 2, 0, 0, 0, 0, 9])
+            let reset = fixture.inScope({ => fixture.transport.nextFrame() })
+            @Assert(reset.header.streamId.value, 9u32)
+            @Expect(http2ErrorCodeToWire(decodeHttp2RstStream(reset)), 6u32)
+            let fields = encodeHttp2RequestFields("GET", "http", "example.test", "/", [])
+            fixture.push(testH2Frame(Http2FrameType.Headers, Http2StreamId(1u32), 5u8, HpackEncoder().encode(fields)))
+            @Expect(fixture.connection.acceptRequest().id.value, 1u32)
+            fixture.push([0u8, 0, 0, 2, 0, 0, 0, 0, 0])
+            let terminal = decodeHttp2GoAway(fixture.inScope({ => fixture.transport.nextFrame() }))
+            @Expect(http2ErrorCodeToWire(terminal.errorCode), 1u32)
+        } finally { fixture.close() }
+    }
+
+    @TestCase
+    func drainingWriterStillAnswersPeerPingAndSettings(): Unit {
+        let fixture = ConnectionFixture(true, connectionLimits: Http2ConnectionLimits(maxPendingWrites: 1u32))
+        try {
+            fixture.start()
+            fixture.handshake()
+            fixture.pauseWriter()
+            let stream = fixture.connection.openRequest("POST", "http", "example.test", "/")
+            fixture.awaitWriter()
+            // The active write has left the queue; fill its only ordinary slot.
+            let _ = fixture.connection.openRequest("GET", "http", "example.test", "/queued")
+            let expired = IOOptions(deadline: Some(fixture.connection.clock.now()))
+            let stopped = @AssertThrows[IOException](fixture.inScope({ => fixture.connection.finish(options: expired) }))
+            @Expect(stopped.kind.statusCode, IOErrorKind.TimedOut.statusCode)
+            let token = Array<Byte>(8, repeat: 42u8)
+            fixture.push(serializeHttp2Frame(encodeHttp2Ping(token)))
+            fixture.push(serializeHttp2Frame(encodeHttp2Settings([])))
+            stream.writer.awaitQueuedForTest(minimum: 3)
+            fixture.resumeWriter()
+            let ack = decodeHttp2Ping(fixture.nextFrame(6u8))
+            @Expect(ack.ack && ack.opaqueData == token)
+            fixture.waitForPeerSettings()
+            fixture.inScope({ => fixture.connection.finish() })
+            @Expect(fixture.transport.terminal.closeCalls, 1)
+            @Expect(fixture.transport.terminal.abortCalls.load(), 0)
+        } finally { fixture.resumeWriter(); fixture.close() }
+    }
+
+    @TestCase
     func twoStreamsShareOneConnectionAndOneResetDoesNotDisturbItsSibling(): Unit {
         let fixture = ConnectionFixture(true)
         try {
@@ -3238,6 +3315,39 @@ class Http2RetirementReserveTest {
             @Expect(finished.header.streamId.value, sibling.id.value)
             @Expect(finished.header.flags.isEndStream())
         } finally { fixture.close() }
+    }
+
+    @TestCase
+    func fencedParentAndUnrelatedQueuedResetHoldDistinctWireSlots(): Unit {
+        let limits = Http2ConnectionLimits(maxConcurrentStreams: 1u32, maxConcurrentPushes: 1u32,
+            maxPushesPerRequest: 1u32)
+        let reception = Http2PushReception({ _, _ => true }, maxPendingPerRequest: 1u32)
+        let fixture = ConnectionFixture(true, connectionLimits: limits, receivePush: Some(reception))
+        let connection = fixture.connection
+        try {
+            fixture.start()
+            fixture.handshake()
+            let parent = connection.openRequest("GET", "http", "example.test", "/", endStreamOnHeaders: true)
+            let _ = fixture.nextFrame(1u8)
+            parent.close()
+            let _ = fixture.nextFrame(3u8)
+            let fence = decodeHttp2Ping(fixture.nextFrame(6u8))
+            let other = connection.openRequest("POST", "http", "example.test", "/other")
+            let _ = fixture.nextFrame(1u8)
+            fixture.respondScoped(other.id, 204, [])
+            @Assert(other.awaitResponse().status, 204)
+            fixture.pauseWriter()
+            fixture.push(serializeHttp2Frame(encodeHttp2Ping(Array<Byte>(8, repeat: 1u8))))
+            fixture.awaitWriter()
+            connection.resetStream(other)
+            let _ = @AssertThrows[Http2StreamLimitException](
+                connection.openRequest("GET", "http", "example.test", "/early"))
+            fixture.resumeWriter()
+            @Expect(fixture.nextFrame(3u8).header.streamId.value, other.id.value)
+            fixture.push(serializeHttp2Frame(encodeHttp2Ping(fence.opaqueData, ack: true)))
+            let next = connection.openRequest("GET", "http", "example.test", "/next")
+            @Expect(next.id.value, 5u32)
+        } finally { fixture.resumeWriter(); fixture.close() }
     }
 
     @TestCase

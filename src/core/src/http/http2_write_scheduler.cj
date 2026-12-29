@@ -37,11 +37,12 @@ import oros.http.h2.{
     allocateHttp2Frame,
     decodeHttp2WindowUpdate,
     http2FrameTypeCode,
-    http2SettingsAck,
     serializeHttp2Frame
 }
 import oros.io.{DirectResource, DirectWriter, IOErrorKind, IOException, IOOptions}
 import oros.time.{Clock, SystemClock}
+
+enum Http2AckSlot { Settings | Ping }
 
 public enum Http2WriteState {
     | Queued
@@ -317,6 +318,8 @@ public class Http2WriteScheduler {
     private var streamRetirementCount: Int64 = 0
     private var refusalQueued = false
     private var settingsAckReserved = false
+    private var pingAckReserved = false
+    private var readerAnswering = false
     private var localDrainTicket: ?Http2WriteTicket = None<Http2WriteTicket>
     private var fatalDrainTicket: ?Http2WriteTicket = None
     private var queuedResets: Int64 = 0
@@ -340,6 +343,11 @@ public class Http2WriteScheduler {
 
     @When[test]
     internal func reservedSlotsForTest(): Int64 { synchronized(gate) { reservedQueueCount } }
+
+    @When[test]
+    internal func activeTicketForTest(): Http2WriteTicket {
+        synchronized(gate) { active.getOrThrow().ticket }
+    }
 
     @When[test]
     internal var beforeDataPermitForTest: ?() -> Unit = None
@@ -408,15 +416,17 @@ public class Http2WriteScheduler {
 
     // A saturated ordinary queue must not stall stream retirement. Small
     // cleanup frames use bounded extra admission in the same scheduler.
-    func enqueueStreamControl(frame: Http2Frame, check!: ?() -> Unit = None, after!: ?Http2WriteTicket = None):
-        Http2WriteTicket {
-        if (let Some(ticket) <- tryEnqueueStreamControl(frame, check: check, after: after)) { return ticket }
+    func enqueueStreamControl(frame: Http2Frame, check!: ?() -> Unit = None, after!: ?Http2WriteTicket = None,
+        fenced!: Bool = false): Http2WriteTicket {
+        if (let Some(ticket) <- tryEnqueueStreamControl(frame, check: check, after: after, fenced: fenced)) {
+            return ticket
+        }
         throw IllegalStateException("HTTP/2 write scheduler is not accepting frames")
     }
 
     // None means admission has stopped, never saturation or a failed write.
-    func tryEnqueueStreamControl(frame: Http2Frame, check!: ?() -> Unit = None, after!: ?Http2WriteTicket = None):
-        ?Http2WriteTicket {
+    func tryEnqueueStreamControl(frame: Http2Frame, check!: ?() -> Unit = None, after!: ?Http2WriteTicket = None,
+        fenced!: Bool = false): ?Http2WriteTicket {
         let kind = http2FrameTypeCode(frame.header.frameType)
         let creditOrReset = (kind == 3u8 || kind == 8u8) && frame.header.length == 4u32
         let end = kind == 0u8 && frame.header.length == 0u32 && frame.header.flags.isEndStream()
@@ -435,31 +445,58 @@ public class Http2WriteScheduler {
             var published = false
             try {
                 if (!ordinary) { requireRetirementSlot(limits, streamRetirementCount) }
-                let ticket = publishStreamControlLocked(frame, serializeHttp2Frame(frame), !ordinary, after: after)
+                let ticket = publishStreamControlLocked(frame, serializeHttp2Frame(frame), !ordinary,
+                    after: after, fenced: fenced)
                 published = true
                 Some(ticket)
             } finally { if (ordinary && !published) { returnOutbound(size, None) } }
         }
     }
 
-    // Readiness is published with the ACK still queued. Use its dedicated
-    // slot first so the first HEADERS can claim even a one-slot queue.
-    func enqueueSettingsAck(activation!: ?Http2StreamActivation = None): Http2WriteTicket {
-        let frame = http2SettingsAck()
+    // One reader, one bounded reply per kind. Backpressure precedes the
+    // connection lock; the writer cannot retire between wakeup and publication.
+    func withPeerAckSlot<T>(slot: Http2AckSlot, publish: () -> T): T {
+        try {
+            synchronized(gate) {
+                readerAnswering = true
+                while (!isSchedulerTerminal(schedulerState) && ackBusyLocked(slot)) { gate.wait() }
+            }
+            publish()
+        } finally {
+            synchronized(gate) { readerAnswering = false; gate.notifyAll() }
+        }
+    }
+
+    private func ackBusyLocked(slot: Http2AckSlot): Bool {
+        match (slot) {
+            case Http2AckSlot.Settings => settingsAckReserved
+            case Http2AckSlot.Ping => pingAckReserved
+        }
+    }
+
+    // Mandatory replies race the writer's final empty-queue check under the same gate.
+    // SETTINGS uses its reserve first so readiness leaves even a one-slot queue usable.
+    func enqueuePeerAck(frame: Http2Frame, activation!: ?Http2StreamActivation = None): ?Http2WriteTicket {
+        let kind = http2FrameTypeCode(frame.header.frameType)
+        if (!frame.header.flags.isAck() || (kind != 4u8 && kind != 6u8)) {
+            throw IllegalArgumentException("expected HTTP/2 SETTINGS or PING acknowledgement")
+        }
+        let size = UInt64(frame.header.length) + Http2WriteEnvelopeBytes
         synchronized(gate) {
-            requireSchedulerOpen(schedulerState)
-            let ordinary = settingsAckReserved && queueCapacityAvailableLocked(1, Http2WriteEnvelopeBytes, true) &&
-                chargeOutbound(Http2WriteEnvelopeBytes, None)
-            if (!ordinary && settingsAckReserved) {
-                throw Http2WriteQueueFullException("HTTP/2 SETTINGS ACK reserve exhausted")
+            if (isSchedulerClosed(schedulerState)) { return None }
+            if (isSchedulerFailed(schedulerState)) { throw IllegalStateException("HTTP/2 writer failed") }
+            let ordinary = (kind == 6u8 || settingsAckReserved) && queueCapacityAvailableLocked(1, size, true) &&
+                chargeOutbound(size, None)
+            if (!ordinary && ackBusyLocked(if (kind == 4u8) { Http2AckSlot.Settings } else { Http2AckSlot.Ping })) {
+                throw Http2WriteQueueFullException("HTTP/2 acknowledgement queue exhausted")
             }
             var published = false
             try {
                 let ticket = publishStreamControlLocked(frame, serializeHttp2Frame(frame), !ordinary)
                 published = true
                 if (let Some(charge) <- activation) { charge.activate() }
-                ticket
-            } finally { if (ordinary && !published) { returnOutbound(Http2WriteEnvelopeBytes, None) } }
+                Some(ticket)
+            } finally { if (ordinary && !published) { returnOutbound(size, None) } }
         }
     }
 
@@ -530,7 +567,7 @@ public class Http2WriteScheduler {
     }
 
     private func publishStreamControlLocked(frame: Http2Frame, bytes: Array<Byte>, emergency: Bool,
-        after!: ?Http2WriteTicket = None, refusal!: Bool = false): Http2WriteTicket {
+        after!: ?Http2WriteTicket = None, refusal!: Bool = false, fenced!: Bool = false): Http2WriteTicket {
         let size = UInt64(bytes.size)
         let successor = nextId + 1
         let ticket = Http2WriteTicket(nextId, frame.header.streamId, this)
@@ -539,13 +576,15 @@ public class Http2WriteScheduler {
         item.predecessor = after
         item.refusesPeer = refusal
         let kind = http2FrameTypeCode(frame.header.frameType)
-        item.usesSettingsReserve = emergency && kind == 4u8
-        item.usesStreamReserve = emergency && !refusal && kind != 7u8 && !item.usesSettingsReserve
+        if (emergency && frame.header.flags.isAck() && (kind == 4u8 || kind == 6u8)) {
+            item.ackSlot = Some(if (kind == 4u8) { Http2AckSlot.Settings } else { Http2AckSlot.Ping })
+        }
+        item.usesStreamReserve = emergency && !refusal && kind != 7u8 && item.ackSlot.isNone()
         if (!refusal && kind == 8u8) { item.credit = decodeHttp2WindowUpdate(frame) }
-        item.admittedReset = !refusal && kind == 3u8
+        item.admittedReset = !refusal && !fenced && kind == 3u8
         if (isDataFrame(frame.header.frameType)) { enqueueDataLocked(item) } else { controls.add(item) }
         if (item.refusesPeer) { refusalQueued = true }
-        if (item.usesSettingsReserve) { settingsAckReserved = true }
+        if (let Some(slot) <- item.ackSlot) { setAckBusyLocked(slot, true) }
         if (item.admittedReset) { queuedResets++ }
         nextId = successor
         if (emergency) { terminalCount++; terminalBytes += size }
@@ -1193,12 +1232,20 @@ public class Http2WriteScheduler {
     private func retireBufferLocked(item: Http2QueuedWrite): Unit {
         releaseRetainedLocked(Int64(item.streamId.value), item.retainedBytes)
         if (!item.terminalReserve) { returnOutbound(UInt64(item.bytes.size), item.outboundOwner) }
-        if (item.usesSettingsReserve) { settingsAckReserved = false }
+        if (let Some(slot) <- item.ackSlot) { setAckBusyLocked(slot, false) }
+    }
+
+    private func setAckBusyLocked(slot: Http2AckSlot, busy: Bool): Unit {
+        match (slot) {
+            case Http2AckSlot.Settings => settingsAckReserved = busy
+            case Http2AckSlot.Ping => pingAckReserved = busy
+        }
     }
 
     private func takeNext(options: IOOptions, generation: ?HttpServerGeneration): ?Http2QueuedWrite {
         synchronized(gate) {
-            while (queuedCount == 0 && isSchedulerOpen(schedulerState)) {
+            while (queuedCount == 0 && (isSchedulerOpen(schedulerState) ||
+                (isSchedulerClosing(schedulerState) && readerAnswering))) {
                 options.checkActive(clockSource)
                 gate.wait()
             }
@@ -1493,7 +1540,7 @@ private class Http2QueuedWrite {
     var outboundOwner: ?Http2OutboundOwner = None
     var terminalReserve = false
     var usesStreamReserve = false
-    var usesSettingsReserve = false
+    var ackSlot: ?Http2AckSlot = None
     var startsPush = false
     var predecessor: ?Http2WriteTicket = None
     var refusesPeer = false

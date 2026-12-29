@@ -332,9 +332,9 @@ private func validateHttp2FrameShape(
             if (length != 4u32) { frameSizeError("RST_STREAM payload must contain four bytes") }
         case Http2FrameType.WindowUpdate =>
             if (length != 4u32) { frameSizeError("WINDOW_UPDATE payload must contain four bytes") }
-        case Http2FrameType.Priority =>
-            requireStreamFrame(streamId, "PRIORITY")
-            if (length != 5u32) { frameSizeError("PRIORITY payload must contain five bytes") }
+        // A bad PRIORITY length is stream-local. Consume its bounded payload
+        // before reporting it so the parser can continue at the next envelope.
+        case Http2FrameType.Priority => requireStreamFrame(streamId, "PRIORITY")
         case Http2FrameType.Data => requireStreamFrame(streamId, "DATA")
         case Http2FrameType.Headers => requireStreamFrame(streamId, "HEADERS")
         case Http2FrameType.PushPromise =>
