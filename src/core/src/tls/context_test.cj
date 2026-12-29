@@ -100,6 +100,11 @@ private func scriptedCapabilities(): TlsCapabilities {
 }
 
 @When[test]
+private func scriptedTrust(): TlsTrustPolicy {
+    TlsTrustPolicy.customRoots(TlsCertificateChain([testCertificate()]))
+}
+
+@When[test]
 private func expectContextCode(code: TlsContextErrorCode, action: () -> Unit): Unit {
     try {
         action()
@@ -288,7 +293,7 @@ private class ScriptedDuplex {
 private func sessionFor(engine: TlsEngine, incoming: Array<Byte>): (TlsSession, ScriptedDuplex) {
     let duplex = ScriptedDuplex(incoming)
     let provider = DeclaredProvider(AllProviderBits, engine: engine)
-    let context = TlsClientContext.builder(scriptedCapabilities()).build()
+    let context = TlsClientContext.builder(scriptedCapabilities()).trust(scriptedTrust()).build()
     (TlsSession.connect(provider, context, TlsReferenceIdentity.dns("example.test"),
         duplex.reader, duplex.writer, duplex.resource, ciphertextChunk: 64), duplex)
 }
@@ -310,6 +315,7 @@ func reversedVersionRangeFailsBeforeAnyEngineIsCreated(): Unit {
 func strictTls13RejectsAnyTls12Override(): Unit {
     let capabilities = scriptedCapabilities()
     let strict = TlsClientContext.builder(capabilities)
+        .trust(scriptedTrust())
         .securityProfile(TlsSecurityProfile.StrictTls13).build()
     if (strict.minimumVersion != TlsVersion.Tls13 || strict.maximumVersion != TlsVersion.Tls13) {
         throw IllegalStateException("StrictTls13 must fix both endpoints")
@@ -353,11 +359,11 @@ func alpnRejectsEmptyDuplicatesAndUndeclaredHttp2(): Unit {
     })
     /* A 4096-byte wire budget, not a name-count budget. */
     let long = Array<String>(17, {index => "p${index}"})
-    let _ = TlsClientContext.builder(capabilities).alpn(long).build()
+    let _ = TlsClientContext.builder(capabilities).trust(scriptedTrust()).alpn(long).build()
     let maximum = Array<String>(17, { index =>
         String.fromUtf8(Array<Byte>(255, { offset => if (offset == 254) { UInt8(index + 65) } else { b'a' } }))
     })
-    let exact = TlsClientContext.builder(capabilities).alpn(maximum[..16]).build()
+    let exact = TlsClientContext.builder(capabilities).trust(scriptedTrust()).alpn(maximum[..16]).build()
     @Expect(exact.alpnProtocols(), maximum[..16])
     expectContextCode(TlsContextErrorCode.InvalidAlpn, { =>
         let _ = TlsClientContext.builder(capabilities).alpn(maximum).build()
@@ -368,7 +374,7 @@ func alpnRejectsEmptyDuplicatesAndUndeclaredHttp2(): Unit {
 @Test
 func clientBuilderCopiesAlpnAndPublishesCapabilities(): Unit {
     let protocols = ["http/1.1", "spdy/3"]
-    let context = TlsClientContext.builder(scriptedCapabilities()).alpn(protocols).build()
+    let context = TlsClientContext.builder(scriptedCapabilities()).trust(scriptedTrust()).alpn(protocols).build()
     protocols[0] = "mutated"
     if (context.alpnProtocols()[0] != "http/1.1") {
         throw IllegalStateException("ALPN list was not copied")
@@ -474,7 +480,7 @@ func externalRsaIdentityRequiresAnExplicitDecryptorCapability(): Unit {
 @Test
 func modernContextRemainsIndependentOfAllConcurrentAlpnCopies(): Unit {
     let protocols = ["h2", "http/1.1"]
-    let context = TlsClientContext.builder(scriptedCapabilities()).alpn(protocols).build()
+    let context = TlsClientContext.builder(scriptedCapabilities()).trust(scriptedTrust()).alpn(protocols).build()
     protocols[0] = "mutated"
     let first = context.alpnProtocols()
     first[0] = "also-mutated"
@@ -595,7 +601,7 @@ func externalKeyMetadataIsOwnedAndRawDecryptionIsServerOnly(): Unit {
     let ctx = TlsServerContext.builder(provider.capabilities()).identity(identity).build()
     @Expect(provider.identityChecks, 1)
     let failure = @AssertThrows[TlsContextException](
-        TlsClientContext.builder(provider.capabilities()).identity(identity).build())
+        TlsClientContext.builder(provider.capabilities()).trust(scriptedTrust()).identity(identity).build())
     @Expect(failure.code == TlsContextErrorCode.InvalidHook)
     let _ = @AssertThrows[TlsContextException](TlsPrivateKey.external(provider, spki, [algorithms[0], algorithms[0]], signer))
     spki[0] = 7
@@ -651,7 +657,7 @@ func externalIdentityCannotBeUsedByAnotherProviderOrOverriddenPerHandshake(): Un
         TlsSession.accept(substitute, context, different.reader, different.writer, different.resource,
             retirement: Some(serverReceipt)))
     @Expect(mismatch.tlsCode == TlsErrorCode.ProviderMismatch && different.resource.aborted == 1)
-    let clientContext = TlsClientContext.builder(provider.capabilities()).identity(identity).build()
+    let clientContext = TlsClientContext.builder(provider.capabilities()).trust(scriptedTrust()).identity(identity).build()
     let refused = @AssertThrows[TlsException](TlsSession.connect(substitute, clientContext,
         TlsReferenceIdentity.dns("example.test"), client.reader, client.writer, client.resource,
         retirement: Some(clientReceipt)))
@@ -710,7 +716,7 @@ func cryptoOnlyProgressWithoutTransportBytesFailsInsteadOfSpinning(): Unit {
     /* An engine that asks for a write but produces nothing is a fault. */
     let engine = SilentEngine()
     let provider = DeclaredProvider(AllProviderBits, engine: engine)
-    let context = TlsClientContext.builder(scriptedCapabilities()).build()
+    let context = TlsClientContext.builder(scriptedCapabilities()).trust(scriptedTrust()).build()
     expectTlsCode(TlsErrorCode.NoProgress, { =>
         let duplex = ScriptedDuplex(Array<Byte>())
         let _ = TlsSession.connect(provider, context, TlsReferenceIdentity.dns("example.test"),
@@ -888,7 +894,7 @@ func plaintextWriteReportsTheExactAcceptedPrefix(): Unit {
 func handshakeFailureAbortsTheTransportExactlyOnce(): Unit {
     let duplex = ScriptedDuplex(Array<Byte>())
     let provider = DeclaredProvider(AllProviderBits)
-    let context = TlsClientContext.builder(scriptedCapabilities()).build()
+    let context = TlsClientContext.builder(scriptedCapabilities()).trust(scriptedTrust()).build()
     /* A provider that fails engine creation must still consume the duplex. */
     let failing = RefusingProvider()
     expectTlsCode(TlsErrorCode.ProviderFailure, { =>
@@ -909,7 +915,7 @@ func providerCreationErrorConsumesBothRolesAndRethrowsTheOriginal(): Unit {
         let duplex = ScriptedDuplex(Array<Byte>())
         let preserved = try {
             if (client) {
-                let context = TlsClientContext.builder(scriptedCapabilities()).build()
+                let context = TlsClientContext.builder(scriptedCapabilities()).trust(scriptedTrust()).build()
                 let _ = TlsSession.connect(refusing, context, TlsReferenceIdentity.dns("example.test"),
                     duplex.reader, duplex.writer, duplex.resource)
             } else {
@@ -929,7 +935,7 @@ func invalidRecordChunkRetiresBothOwnersEvenWhenProviderCloseThrows(): Unit {
     let engine = ScriptedEngine([], onClose: { => closed[0]++; throw Exception("provider close failed") })
     let duplex = ScriptedDuplex(Array<Byte>())
     let provider = DeclaredProvider(AllProviderBits, engine: Some(engine))
-    let context = TlsClientContext.builder(scriptedCapabilities()).build()
+    let context = TlsClientContext.builder(scriptedCapabilities()).trust(scriptedTrust()).build()
     let _ = @AssertThrows[IllegalArgumentException](TlsSession.connect(provider, context,
         TlsReferenceIdentity.dns("example.test"), duplex.reader, duplex.writer, duplex.resource, ciphertextChunk: 0))
     @Expect(closed[0] == 1 && duplex.resource.aborted == 1 && duplex.writer.written.size == 0)
@@ -993,7 +999,7 @@ private func testIdentity(): TlsLocalIdentity {
 func plaintextAccountNeverAbsorbsACiphertextOrTransportFailure(): Unit {
     let duplex = ScriptedDuplex(Array<Byte>())
     let provider = DeclaredProvider(AllProviderBits, engine: ScriptedEngine([]))
-    let context = TlsClientContext.builder(scriptedCapabilities()).build()
+    let context = TlsClientContext.builder(scriptedCapabilities()).trust(scriptedTrust()).build()
     let session = TlsSession.connect(provider, context, TlsReferenceIdentity.dns("example.test"),
         duplex.reader, duplex.writer, duplex.resource, ciphertextChunk: 32, options: IOOptions())
     /* After the handshake, refuse every further ciphertext write. */
@@ -1047,7 +1053,7 @@ func transportBytesAreCountedBeforeAnyStopCheck(): Unit {
     duplex.reader.failAfter = 4
     duplex.reader.failure = Some(IOException(IOErrorKind.Other, "read failed after a real prefix"))
     let provider = DeclaredProvider(AllProviderBits, engine: ScriptedEngine([]))
-    let context = TlsClientContext.builder(scriptedCapabilities()).build()
+    let context = TlsClientContext.builder(scriptedCapabilities()).trust(scriptedTrust()).build()
     let session = TlsSession.connect(provider, context, TlsReferenceIdentity.dns("example.test"),
         duplex.reader, duplex.writer, duplex.resource, ciphertextChunk: 32)
     /* The handshake consumes the scripted bytes, then the read fails. */
@@ -1063,7 +1069,7 @@ func onlyThePrimaryTransportReasonSurvivesProjectionOntoPlaintext(): Unit {
     for (primaryIsReset in [true, false]) {
         let duplex = ScriptedDuplex([7, 8, 9, 10])
         let provider = DeclaredProvider(AllProviderBits, engine: ScriptedEngine([]))
-        let context = TlsClientContext.builder(scriptedCapabilities()).build()
+        let context = TlsClientContext.builder(scriptedCapabilities()).trust(scriptedTrust()).build()
         let session = TlsSession.connect(provider, context, TlsReferenceIdentity.dns("example.test"),
             duplex.reader, duplex.writer, duplex.resource, ciphertextChunk: 32)
         let late = IOException(IOErrorKind.Other, 0, IOFailureReason.SocketBrokenPipe, nativeStatus: 32)
@@ -1107,7 +1113,7 @@ private func expectFailure(action: () -> Unit): IOException {
 func concurrentReadAndWriteDoNotShareASlotOrAScratch(): Unit {
     let duplex = ScriptedDuplex(Array<Byte>(64, repeat: 3))
     let provider = DeclaredProvider(AllProviderBits, engine: ScriptedEngine([]))
-    let context = TlsClientContext.builder(scriptedCapabilities()).build()
+    let context = TlsClientContext.builder(scriptedCapabilities()).trust(scriptedTrust()).build()
     let session = TlsSession.connect(provider, context, TlsReferenceIdentity.dns("example.test"),
         duplex.reader, duplex.writer, duplex.resource, ciphertextChunk: 32)
     /* Both directions are entered through their own slots. */
@@ -1150,7 +1156,7 @@ func refusedTransportStopIsReportedAndRetriedOnRealRelease(): Unit {
     let writer = ScriptedWriter()
     let resource = RefusingResource()
     let provider = DeclaredProvider(AllProviderBits, engine: engine)
-    let context = TlsClientContext.builder(scriptedCapabilities()).build()
+    let context = TlsClientContext.builder(scriptedCapabilities()).trust(scriptedTrust()).build()
     let session = TlsSession.connect(provider, context, TlsReferenceIdentity.dns("example.test"),
         reader, writer, resource, ciphertextChunk: 32)
     /* The stop fails: abort must surface it, not report a clean retirement. */
@@ -1190,7 +1196,7 @@ func failedTrackedHandshakeKeepsCancellationAndRecordsOnlyNativeCloseFailure(): 
     let closeCalls = AtomicInt64(0)
     let engine = ScriptedEngine([], onClose: { => closeCalls.fetchAdd(1); throw nativeFailure })
     let provider = DeclaredProvider(AllProviderBits, engine: engine)
-    let context = TlsClientContext.builder(scriptedCapabilities()).build()
+    let context = TlsClientContext.builder(scriptedCapabilities()).trust(scriptedTrust()).build()
     let stop = CancellationSource()
     stop.cancel()
     let duplex = ScriptedDuplex([])
@@ -1214,7 +1220,7 @@ func failedTrackedHandshakeKeepsCancellationAndRecordsOnlyNativeCloseFailure(): 
 func tlsRetirementReceiptDoesNotReportAnOpenEngineAndCannotBeReused(): Unit {
     let engine = ScriptedEngine([])
     let provider = DeclaredProvider(AllProviderBits, engine: engine)
-    let context = TlsClientContext.builder(scriptedCapabilities()).build()
+    let context = TlsClientContext.builder(scriptedCapabilities()).trust(scriptedTrust()).build()
     let active = ScriptedDuplex([])
     let second = ScriptedDuplex([])
     let receipt = TlsConnectRetirement()
@@ -1308,7 +1314,7 @@ func oneReadAndOneWriteMayOverlapButSecondReadFailsImmediately(): Unit {
     reader.record = Some(42u8)
     let resource = ParkingResource(reader)
     let provider = DeclaredProvider(AllProviderBits, engine: engine)
-    let context = TlsClientContext.builder(scriptedCapabilities()).build()
+    let context = TlsClientContext.builder(scriptedCapabilities()).trust(scriptedTrust()).build()
     let session = TlsSession.connect(provider, context, TlsReferenceIdentity.dns("example.test"),
         reader, ScriptedWriter(), resource, ciphertextChunk: 32)
     let output = [0u8]
@@ -1336,7 +1342,7 @@ func cancelledCloseReleasesEngineWhenImmediateAbortCallbackThrows(): Unit {
     let engine = ScriptedEngine([], onClose: { => let _ = releases.fetchAdd(1) })
     let resource = RefusingOnceResource(ParkingReader())
     let provider = DeclaredProvider(AllProviderBits, engine: engine)
-    let context = TlsClientContext.builder(scriptedCapabilities()).build()
+    let context = TlsClientContext.builder(scriptedCapabilities()).trust(scriptedTrust()).build()
     let session = TlsSession.connect(provider, context, TlsReferenceIdentity.dns("example.test"),
         ScriptedReader([]), ScriptedWriter(), resource, ciphertextChunk: 32)
     let stop = CancellationSource()
@@ -1358,7 +1364,7 @@ func terminalTransitionWakesABlockedReaderAndDefersReleaseToIt(): Unit {
     let reader = ParkingReader()
     let resource = ParkingResource(reader)
     let provider = DeclaredProvider(AllProviderBits, engine: engine)
-    let context = TlsClientContext.builder(scriptedCapabilities()).build()
+    let context = TlsClientContext.builder(scriptedCapabilities()).trust(scriptedTrust()).build()
     /* The handshake needs no record, so construction does not park the reader. */
     let session = TlsSession.connect(provider, context, TlsReferenceIdentity.dns("example.test"),
         reader, ScriptedWriter(), resource, ciphertextChunk: 32)
@@ -1405,7 +1411,7 @@ func ownedProtocolDrainConservesRetiringCiphertextBeforeCloseNotify(): Unit {
     let wire = ScriptedWriter()
     let resource = ScriptedResource()
     let provider = DeclaredProvider(AllProviderBits, engine: engine)
-    let context = TlsClientContext.builder(scriptedCapabilities()).build()
+    let context = TlsClientContext.builder(scriptedCapabilities()).trust(scriptedTrust()).build()
     let session = TlsSession.connect(provider, context, TlsReferenceIdentity.dns("example.test"),
         reader, wire, resource, ciphertextChunk: 32)
     let owner = spawn {
@@ -1484,7 +1490,7 @@ func handshakeAndGracefulShutdownEachConsumeAPeerRecord(): Unit {
     let engine = ScriptedEngine([], requireRecords: true)
     let duplex = ScriptedDuplex([1u8, 2u8])
     let provider = DeclaredProvider(AllProviderBits, engine: engine)
-    let context = TlsClientContext.builder(scriptedCapabilities()).build()
+    let context = TlsClientContext.builder(scriptedCapabilities()).trust(scriptedTrust()).build()
     let session = TlsSession.connect(provider, context, TlsReferenceIdentity.dns("example.test"),
         duplex.reader, duplex.writer, duplex.resource, ciphertextChunk: 1)
     @Expect(session.ciphertextBytesFed, 1)
@@ -1644,7 +1650,7 @@ func delegatedSignatureRunsOutsideTheNativeCallbackAndFailuresDoNotEscape(): Uni
     let engine = DelegatingEngine([TlsHandshakeStep.NeedSignature])
     let duplex = ScriptedDuplex(Array<Byte>())
     let provider = DeclaredProvider(AllProviderBits, engine: engine)
-    let context = TlsClientContext.builder(scriptedCapabilities()).build()
+    let context = TlsClientContext.builder(scriptedCapabilities()).trust(scriptedTrust()).build()
     let signer = RecordingSigner([1, 2, 3, 4])
     let session = TlsSession.connect(provider, context, TlsReferenceIdentity.dns("example.test"),
         duplex.reader, duplex.writer, duplex.resource, signer: signer, ciphertextChunk: 32)
@@ -1661,7 +1667,7 @@ func delegatedSignatureRunsOutsideTheNativeCallbackAndFailuresDoNotEscape(): Uni
     let second = DelegatingEngine([TlsHandshakeStep.NeedSignature])
     let duplex2 = ScriptedDuplex(Array<Byte>())
     let failing = DeclaredProvider(AllProviderBits, engine: second)
-    let ctx2 = TlsClientContext.builder(scriptedCapabilities()).build()
+    let ctx2 = TlsClientContext.builder(scriptedCapabilities()).trust(scriptedTrust()).build()
     try {
         let _ = TlsSession.connect(failing, ctx2, TlsReferenceIdentity.dns("example.test"),
             duplex2.reader, duplex2.writer, duplex2.resource, signer: RecordingSigner([]),
@@ -1767,7 +1773,7 @@ func decryptionMustReturnTheExactRawBlockLength(): Unit {
     let engine = DelegatingEngine([TlsHandshakeStep.NeedDecryption])
     let duplex = ScriptedDuplex(Array<Byte>())
     let provider = DeclaredProvider(AllProviderBits, engine: engine)
-    let context = TlsClientContext.builder(scriptedCapabilities()).build()
+    let context = TlsClientContext.builder(scriptedCapabilities()).trust(scriptedTrust()).build()
     let decryptor = FixedDecryptor(Array<Byte>(3, repeat: 1))
     let _ = TlsSession.connect(provider, context, TlsReferenceIdentity.dns("example.test"),
         duplex.reader, duplex.writer, duplex.resource, decryptor: decryptor, ciphertextChunk: 32)
@@ -1780,7 +1786,7 @@ func decryptionMustReturnTheExactRawBlockLength(): Unit {
     let second = DelegatingEngine([TlsHandshakeStep.NeedDecryption])
     let duplex2 = ScriptedDuplex(Array<Byte>())
     let failing = DeclaredProvider(AllProviderBits, engine: second)
-    let ctx2 = TlsClientContext.builder(scriptedCapabilities()).build()
+    let ctx2 = TlsClientContext.builder(scriptedCapabilities()).trust(scriptedTrust()).build()
     let wrong = FixedDecryptor(Array<Byte>(2, repeat: 1))
     try {
         let _ = TlsSession.connect(failing, ctx2, TlsReferenceIdentity.dns("example.test"),
@@ -1823,7 +1829,7 @@ func stopBeforeOrDuringKeyCallbackRefusesThePendingSignatureWithoutSubmitting():
         engine.onRefuse = { => throw cleanup }
         let duplex = ScriptedDuplex([])
         let provider = DeclaredProvider(AllProviderBits, engine: engine)
-        let context = TlsClientContext.builder(scriptedCapabilities()).build()
+        let context = TlsClientContext.builder(scriptedCapabilities()).trust(scriptedTrust()).build()
         let fault = @AssertThrows[IOException](TlsSession.connect(provider, context,
             TlsReferenceIdentity.dns("example.test"), duplex.reader, duplex.writer, duplex.resource,
             signer: signer, options: IOOptions(token: stop.token)))
@@ -1844,7 +1850,7 @@ func pendingPrivateKeyIsRefusedWhenItsCiphertextFlushFails(): Unit {
         let duplex = ScriptedDuplex([])
         duplex.writer.failAfter = 0
         let provider = DeclaredProvider(AllProviderBits, engine: engine)
-        let context = TlsClientContext.builder(scriptedCapabilities()).build()
+        let context = TlsClientContext.builder(scriptedCapabilities()).trust(scriptedTrust()).build()
         let signer = RecordingSigner([1u8])
         let decryptor = FixedDecryptor([1u8, 2u8, 3u8])
         let fault = @AssertThrows[IOException](TlsSession.connect(provider, context,
@@ -1868,7 +1874,7 @@ func callbackFailureRetainsItsCauseWhenNativeRefusalAlsoFails(): Unit {
     engine.onRefuse = { => throw IllegalStateException("native refusal failed") }
     let duplex = ScriptedDuplex([])
     let provider = DeclaredProvider(AllProviderBits, engine: engine)
-    let context = TlsClientContext.builder(scriptedCapabilities()).build()
+    let context = TlsClientContext.builder(scriptedCapabilities()).trust(scriptedTrust()).build()
     let error = @AssertThrows[TlsException](TlsSession.connect(provider, context,
         TlsReferenceIdentity.dns("example.test"), duplex.reader, duplex.writer, duplex.resource,
         signer: RecordingSigner([1u8], beforeSign: { => throw expected })))
@@ -1885,7 +1891,7 @@ func fatalSignerErrorKeepsItsIdentityAndRetiresThePendingOperation(): Unit {
     engine.onRefuse = { => throw IllegalStateException("provider refused cleanup") }
     let duplex = ScriptedDuplex([])
     let provider = DeclaredProvider(AllProviderBits, engine: engine)
-    let context = TlsClientContext.builder(scriptedCapabilities()).build()
+    let context = TlsClientContext.builder(scriptedCapabilities()).trust(scriptedTrust()).build()
     let error = @AssertThrows[Error](TlsSession.connect(provider, context,
         TlsReferenceIdentity.dns("example.test"), duplex.reader, duplex.writer, duplex.resource,
         signer: RecordingSigner([1u8], beforeSign: { => throw expected })))
@@ -1916,7 +1922,7 @@ func stoppedRawDecryptionResultIsClearedAndNeverSubmitted(): Unit {
     let engine = DelegatingEngine([TlsHandshakeStep.NeedDecryption])
     let duplex = ScriptedDuplex([])
     let provider = DeclaredProvider(AllProviderBits, engine: engine)
-    let context = TlsClientContext.builder(scriptedCapabilities()).build()
+    let context = TlsClientContext.builder(scriptedCapabilities()).trust(scriptedTrust()).build()
     let decryptor = FixedDecryptor([1u8, 2u8, 3u8])
     decryptor.beforeDecrypt = stop.cancel
     let error = @AssertThrows[IOException](TlsSession.connect(provider, context,
@@ -1934,7 +1940,7 @@ func missingDelegationServiceIsRefusedNotSilentlySkipped(): Unit {
     let engine = DelegatingEngine([TlsHandshakeStep.NeedSignature])
     let duplex = ScriptedDuplex(Array<Byte>())
     let provider = DeclaredProvider(AllProviderBits, engine: engine)
-    let context = TlsClientContext.builder(scriptedCapabilities()).build()
+    let context = TlsClientContext.builder(scriptedCapabilities()).trust(scriptedTrust()).build()
     try {
         let _ = TlsSession.connect(provider, context, TlsReferenceIdentity.dns("example.test"),
             duplex.reader, duplex.writer, duplex.resource, ciphertextChunk: 32)
@@ -1955,7 +1961,7 @@ func stoppingAKeyServiceDoesNotRetireTheHandshakeUntilTheCallbackActuallyExits()
     let engine = DelegatingEngine([TlsHandshakeStep.NeedSignature])
     let duplex = ScriptedDuplex([])
     let provider = DeclaredProvider(AllProviderBits, engine: engine)
-    let context = TlsClientContext.builder(scriptedCapabilities()).build()
+    let context = TlsClientContext.builder(scriptedCapabilities()).trust(scriptedTrust()).build()
     let signer = RecordingSigner([1u8, 2u8], beforeSign: fence.park)
     let owner = spawnScoped {
         TlsSession.connect(provider, context, TlsReferenceIdentity.dns("example.test"),
@@ -1983,7 +1989,7 @@ func stoppingAfterProviderSubmissionDoesNotPublishOrRefuseTheCompletedKeyRequest
     engine.onSignatureSubmitted = stop.cancel
     let duplex = ScriptedDuplex([])
     let provider = DeclaredProvider(AllProviderBits, engine: engine)
-    let context = TlsClientContext.builder(scriptedCapabilities()).build()
+    let context = TlsClientContext.builder(scriptedCapabilities()).trust(scriptedTrust()).build()
     let error = @AssertThrows[IOException](TlsSession.connect(provider, context,
         TlsReferenceIdentity.dns("example.test"), duplex.reader, duplex.writer, duplex.resource,
         signer: RecordingSigner([0x7au8]), options: IOOptions(token: stop.token)))
@@ -2092,7 +2098,7 @@ func abortReportsRefusedStopWhileTheReaderIsStillBlocked(): Unit {
     let reader = ParkingReader()
     let resource = RefusingOnceResource(reader)
     let provider = DeclaredProvider(AllProviderBits, engine: engine)
-    let context = TlsClientContext.builder(scriptedCapabilities()).build()
+    let context = TlsClientContext.builder(scriptedCapabilities()).trust(scriptedTrust()).build()
     let session = TlsSession.connect(provider, context, TlsReferenceIdentity.dns("example.test"),
         reader, ScriptedWriter(), resource, ciphertextChunk: 32)
     let worker = spawn {
@@ -2144,7 +2150,7 @@ func programErrorDuringStopKeepsItsIdentity(): Unit {
     let engine = ScriptedEngine([])
     let resource = FailingErrorResource()
     let provider = DeclaredProvider(AllProviderBits, engine: engine)
-    let context = TlsClientContext.builder(scriptedCapabilities()).build()
+    let context = TlsClientContext.builder(scriptedCapabilities()).trust(scriptedTrust()).build()
     let session = TlsSession.connect(provider, context, TlsReferenceIdentity.dns("example.test"),
         ScriptedReader(Array<Byte>()), ScriptedWriter(), resource, ciphertextChunk: 32)
     try {
@@ -2218,7 +2224,7 @@ func recordInputGenerationIsRecheckedAfterTheEngineStep(): Unit {
     let engine = TwoStepFeedEngine()
     let reader = CountingReader(Array<Byte>(4, repeat: 2))
     let provider = DeclaredProvider(AllProviderBits, engine: engine)
-    let context = TlsClientContext.builder(scriptedCapabilities()).build()
+    let context = TlsClientContext.builder(scriptedCapabilities()).trust(scriptedTrust()).build()
     let session = TlsSession.connect(provider, context, TlsReferenceIdentity.dns("example.test"),
         reader, ScriptedWriter(), ScriptedResource(), ciphertextChunk: 32)
     let count = session.read(Array<Byte>(4, repeat: 0))

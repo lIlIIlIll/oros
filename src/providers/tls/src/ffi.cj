@@ -9,9 +9,9 @@
  * package inside `oros`; the foreign symbols carry the `oros_tls_` prefix of
  * `native/aws_lc/oros_tls_provider.c`; the module implements only the sealed
  * `oros.tls.TlsProvider`/`TlsEngine` contracts and never exposes a handle,
- * a `CString` or a native status as an Oros type. Pooled pump scratch,
- * admission locks, sessions, SNI selection, external signers and the test
- * key-log hook are not part of this slice and are refused rather than faked.
+ * a `CString` or a native status as an Oros type. Sessions, SNI selection and
+ * external signers are wired through this module; the test key-log hook is
+ * disabled in release builds and refused rather than faked.
  *
  * Importing this module links no archive by itself: the manifest declares no
  * `[target.*.ffi.c]` entry. A consumer that wants the provider links
@@ -76,10 +76,6 @@ foreign func oros_tls_engine_add_identity_chain_certificate_der(engineHandle: UI
     certificate: CPointer<UInt8>, certificateSize: UInt64): Int32
 foreign func oros_tls_engine_import_system_pem(engine: UInt64, pem: CPointer<UInt8>, size: UInt64,
     kind: Int32, hash: UInt32, anchors: CPointer<UInt32>): Int32
-foreign func oros_tls_engine_load_verify_bundle(engineHandle: UInt64,
-    certificateBundle: CString): Int32
-foreign func oros_tls_engine_load_verify_directory(engineHandle: UInt64,
-    hashedCertificateDirectory: CString): Int32
 foreign func oros_tls_engine_set_session_id_context(engine: UInt64, partition: CPointer<UInt8>,
     partitionSize: UInt64): Int32
 foreign func oros_tls_engine_offer_session(engineHandle: UInt64, session: CPointer<UInt8>,

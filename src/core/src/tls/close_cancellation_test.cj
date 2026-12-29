@@ -310,7 +310,8 @@ private func closureSession(engine: TlsEngine, reader: DirectReader, writer: Dir
     terminal: DirectResource): TlsSession {
     let provider = ClosureProvider(engine)
     let capabilities = TlsCapabilities.fromManifest(provider.manifest(), systemTrustAvailable: true)
-    let context = TlsClientContext.builder(capabilities).build()
+    let trust = TlsTrustPolicy.customRoots(TlsCertificateChain([TlsCertificate([0x30u8])]))
+    let context = TlsClientContext.builder(capabilities).trust(trust).build()
     TlsSession.connect(provider, context, TlsReferenceIdentity.dns("closure.example"), reader, writer, terminal,
         ciphertextChunk: 64)
 }
@@ -452,7 +453,8 @@ func expiredHandshakeDeadlineStillConsumesAndAbortsBothInputs(): Unit {
     let terminal = ClosureTerminal(clock)
     let provider = ClosureProvider(engine)
     let capabilities = TlsCapabilities.fromManifest(provider.manifest(), systemTrustAvailable: true)
-    let context = TlsClientContext.builder(capabilities).build()
+    let trust = TlsTrustPolicy.customRoots(TlsCertificateChain([TlsCertificate([0x30u8])]))
+    let context = TlsClientContext.builder(capabilities).trust(trust).build()
     let writer = ClosureParkedWriter(clock)
     let expired = IOOptions(deadline: Some(clock.now()))
     let error = @AssertThrows[IOException](TlsSession.connect(provider, context,

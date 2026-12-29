@@ -503,7 +503,8 @@ public class TlsTrustPolicy {
     /* The selected platform snapshot, when the policy is a system policy. */
     public func systemSource(): ?TlsSystemTrustSource { systemTrust }
 
-    /* The platform trust store; availability is a platform capability. */
+    /* Selects system trust without a source. Builders require an explicit
+     * systemSnapshot instead; this policy never discovers roots implicitly. */
     public static func system(): TlsTrustPolicy {
         TlsTrustPolicy(TlsTrustPolicyKind.System, None, Array<TlsSubjectPublicKeyPin>(),
             trustIdentity("system", Array<TlsCertificate>(), Array<TlsSubjectPublicKeyPin>()))
@@ -857,15 +858,18 @@ public class TlsServerContext {
 }
 
 /*
- * Client context builder. Every rule is checked before the result exists, so a
- * built context is always usable and never fails on a later handshake for a
- * configuration reason.
+ * Client context builder. Validates provider capabilities, version range,
+ * ALPN, trust policy shape, caller-selected system snapshot presence and
+ * external identity rules before building; provider-side checks such as native
+ * certificate/key parsing and loading run when an engine is created.
  */
 public class TlsClientContextBuilder {
     private let capabilities: TlsCapabilities
     private var profile = TlsSecurityProfile.Modern
     private var minimum = TlsVersion.Tls12
     private var maximum = TlsVersion.Tls13
+    // Bare system policy preserves UnsupportedCapability when SystemTrust is
+    // absent and fails MissingTrust when no caller snapshot was supplied.
     private var trustRequirement: ?TlsTrustPolicy = Some(TlsTrustPolicy.system())
     private var identityRequirement: ?TlsLocalIdentity = None
     private var keyLogger = false
@@ -1065,12 +1069,21 @@ private func validateTlsTrust(policy: TlsTrustPolicy, capabilities: TlsCapabilit
     match (policy.kind) {
         case TlsTrustPolicyKind.System =>
             requireTlsCapability(capabilities, TlsCapability.SystemTrust, "system trust")
+            requireSystemTrustSource(policy)
         case TlsTrustPolicyKind.CustomRoots =>
             requireTlsCapability(capabilities, TlsCapability.CustomRoots, "custom roots")
         case TlsTrustPolicyKind.SystemPlusCustomRoots =>
             requireTlsCapability(capabilities, TlsCapability.SystemTrust, "system trust")
             requireTlsCapability(capabilities, TlsCapability.CustomRoots, "custom roots")
+            requireSystemTrustSource(policy)
         /* A pin is not a trust bypass: the chain must still verify. */
         case TlsTrustPolicyKind.PinnedPublicKeys => ()
+    }
+}
+
+private func requireSystemTrustSource(policy: TlsTrustPolicy): Unit {
+    if (policy.systemSource().isNone()) {
+        throw TlsContextException(TlsContextErrorCode.MissingTrust,
+            "system trust requires a caller-selected CA snapshot")
     }
 }

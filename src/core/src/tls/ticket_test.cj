@@ -31,8 +31,9 @@ func recapturingTheSameTicketCannotExtendAbsoluteExpiry(): Unit {
 func producedServiceKeysIsolateAuthoritySniKindAndContextEpoch(): Unit {
     let manifest = TlsProviderManifest("peer", "1", "fp", "provider", "0", 0xffffu64)
     let caps = TlsCapabilities.fromManifest(manifest, systemTrustAvailable: true)
-    let a = TlsClientContext.builder(caps).alpn(["h2"]).build()
-    let b = TlsClientContext.builder(caps).alpn(["h2"]).build()
+    let trust = TlsTrustPolicy.customRoots(TlsCertificateChain([TlsCertificate([0x30u8])]))
+    let a = TlsClientContext.builder(caps).trust(trust).alpn(["h2"]).build()
+    let b = TlsClientContext.builder(caps).trust(trust).alpn(["h2"]).build()
     let ip = TlsReferenceIdentity.ip(IPAddress.tryParse("192.0.2.1").getOrThrow())
     let dns = TlsReferenceIdentity.Dns("192.0.2.1")
     let absent = None<String>

@@ -55,3 +55,39 @@ func providerBitsCannotSupplyPlatformAdapters(): Unit {
         @Expect(!bare.supports(feature) && !installed.supports(feature))
     }
 }
+
+@Test
+func builderRefusesBareSystemTrustWithoutCallerSnapshot(): Unit {
+    let manifest = TlsProviderManifest("linux", "1", "test", "linux", "0", UInt64.Max)
+    let withoutSystem = TlsCapabilities.fromManifest(manifest)
+    let withSystem = TlsCapabilities.fromManifest(manifest, systemTrustAvailable: true)
+
+    let missingCap = @AssertThrows[TlsContextException](TlsClientContext.builder(withoutSystem).build())
+    @Expect(missingCap.code, TlsContextErrorCode.UnsupportedCapability)
+
+    let defaultBare = @AssertThrows[TlsContextException](TlsClientContext.builder(withSystem).build())
+    @Expect(defaultBare.code, TlsContextErrorCode.MissingTrust)
+
+    let explicitBare = @AssertThrows[TlsContextException](
+        TlsClientContext.builder(withSystem).trust(TlsTrustPolicy.system()).build())
+    @Expect(explicitBare.code, TlsContextErrorCode.MissingTrust)
+
+    let identity = TlsLocalIdentity(TlsCertificateChain([TlsCertificate([0x30u8])]), TlsPrivateKey.pkcs8([0x01u8]))
+    try {
+        let serverBare = @AssertThrows[TlsContextException](
+            TlsServerContext.builder(withSystem).identity(identity)
+                .clientAuthentication(ClientAuthentication.Required)
+                .clientTrust(TlsTrustPolicy.system()).build())
+        @Expect(serverBare.code, TlsContextErrorCode.MissingTrust)
+    } finally { identity.privateKey.close() }
+
+    let base = Directory.createTemp(getTempDirectory()).toString()
+    try {
+        let bundle = base + "/ca.pem"
+        File.writeTo(bundle, [0x41u8])
+        let source = TlsSystemTrustSource.caBundle(bundle)
+        let built = TlsClientContext.builder(withSystem)
+            .trust(TlsTrustPolicy.systemSnapshot(source)).build()
+        @Expect(built.trust.systemSource().isSome())
+    } finally { removeIfExists(base, recursive: true) }
+}

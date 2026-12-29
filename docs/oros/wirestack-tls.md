@@ -41,7 +41,7 @@
 | 进度分层 | `Data`／`Consumed` 出现即计入本方向并归属调用方；`IOException.transferred` 只有本次明文；传输异常原样进 `causes`，其 `transferred` 不被改写；`transport.read` 的真实前缀在任何 stop 检查前计入 |
 | 句柄租约 | provider 与 engine 各自 `ProviderLease`／引擎租约：原生调用持租约，`close` 等最后一个租约返回后才 destroy |
 
-定向断言（`src/core/src/tls/context_test.cj`，共 38 项）：`plaintextAccountNeverAbsorbsACiphertextOrTransportFailure`、`transportBytesAreCountedBeforeAnyStopCheck`、`concurrentReadAndWriteDoNotShareASlotOrAScratch`、`refusedTransportStopIsReportedAndRetriedOnRealRelease`、`terminalTransitionWakesABlockedReaderAndDefersReleaseToIt`、`closeSendsCloseNotifyAndAbortNeverDoes`，以及上游 context／pump 规则迁移用例。
+定向断言示例（`src/core/src/tls/context_test.cj`）：`plaintextAccountNeverAbsorbsACiphertextOrTransportFailure`、`transportBytesAreCountedBeforeAnyStopCheck`、`concurrentReadAndWriteDoNotShareASlotOrAScratch`、`refusedTransportStopIsReportedAndRetriedOnRealRelease`、`terminalTransitionWakesABlockedReaderAndDefersReleaseToIt`、`closeSendsCloseNotifyAndAbortNeverDoes`，以及上游 context／pump 规则迁移用例。
 
 仍未授予：`TlsSession` 不实现 `DirectReader`／`DirectWriter`；三层计数的对外资格与 HTTPS 装配另需取证。
 
@@ -87,6 +87,8 @@ mkdir -p "$TMP/cj" && cp -r src/core "$TMP/cj/core" && rm -rf "$TMP/cj/core/src/
 
 `systemSnapshot(source)` 与 `systemPlusCustomRoots(source, chain)` 在每个新 AWS-LC 引擎发布前加载捕获的证书；PEM、DER、哈希或上限错误使整个引擎构造失败。不依赖平台的默认搜索。`fromManifest` 只有显式平台能力才报告系统信任可用。
 
+默认的 `TlsTrustPolicy.system()` 不含快照。上下文构建器先检查系统信任能力（缺失报 `UnsupportedCapability`），再检查调用者是否提供快照（缺失报 `MissingTrust`）。
+
 [独立 Python ssl 对端](../../evidence/wirestack/wirestack-d011-system-trust/https.txt)覆盖同尺寸替换、删除原路径、旧快照保留自己的根、新快照使用新根、错根不进入应用层，以及 mTLS 双向选择。另有[纯 TLS 定向用例](../../evidence/wirestack/wirestack-d011-system-trust/unit-cases.txt)；坏索引与坏 DER 不得发布部分成功的引擎。此证据不证明会话票据可跨进程使用。
 
 ### 7.2 mTLS
@@ -98,6 +100,8 @@ mkdir -p "$TMP/cj" && cp -r src/core "$TMP/cj/core" && rm -rf "$TMP/cj/core/src/
 `openAwsLcProvider(enableClientSessions: true)` 为一个 provider 实例启用一个有界缓存，默认为关。低层 `TlsSession.connect` 必须显式提供非零服务端口才使用缓存；HTTPS 使用 origin 端口，不使用本地临时端口。匹配键区分 DNS/IP、引用身份、服务端口、SNI、ALPN 顺序、信任、客户端身份、provider、安全配置及 context 代次。独立构建相同配置也产生新代次。
 
 客户端在握手前尝试提交票据；只有对端确认的握手结果才算恢复。已验证握手后，泵在后续明文读前和 TLS 关闭步骤中只收集已到达引擎的票据，不为缓存额外阻塞网络。单次使用票据在提交前移除。TTL 按单调时钟计，同一仍在缓存中的票据不能刷新旧到期点。服务端在握手前设置当前 context 的 session ID context。
+
+TLS 1.3 服务端握手后即使没有应用数据，也用 `SSL_write(ssl, NULL, 0)` 刷出待发票据。锁定版本的 [AWS-LC 服务端](https://github.com/aws/aws-lc/blob/991e67ff4cf04df4dd89e407f8b920c6936cb56a/ssl/tls13_server.cc#L1229-L1237)明确要求这一步；[`SSL_write_ex` 的零长度分支](https://github.com/aws/aws-lc/blob/991e67ff4cf04df4dd89e407f8b920c6936cb56a/ssl/ssl_lib.cc#L1051-L1099)直接返回，不能等价替换。
 
 两个协议版本各跑 18 条新 TCP：[真实票据回合](../../evidence/wirestack/wirestack-d011-ticket-peers/https.txt)。其中客户端 12 条验证同代重新连接、同配置不同代、改端口、改 provider、未启用、未给端口以及关闭 provider 后原引擎继续读写；服务端 6 条要求 mTLS，验证换代后确实收到旧票但执行完整握手，原代仍能恢复。仅观察正常库生成的 ClientHello，不保存票据或测试密钥；不将对端行为计作 0-RTT 或全部缓存分区的线上证明。
 
