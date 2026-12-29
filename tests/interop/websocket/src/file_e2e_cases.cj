@@ -95,7 +95,7 @@ func verifyMultipartRejections(engine: LinuxNetworkEngine, listener: TcpListener
         require(!exists("${path}/${name}"), "Rejected multipart created ${name}")
     }
     Directory.walk(path, { entry: FileInfo =>
-        require(!entry.name.startsWith(".wirestack-upload-"), "Rejected multipart kept a staged file")
+        require(!entry.name.startsWith(".oros-upload-"), "Rejected multipart kept a staged file")
         true
     })
     println("PASS file-multipart binary=exact multiple=400 unsafe-name=400 limit=413 staged=0")

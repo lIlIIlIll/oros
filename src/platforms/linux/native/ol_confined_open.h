@@ -45,7 +45,7 @@ static inline int ol_confined_create(int directory, const char *target, char *na
     static uint64_t sequence = 1;
     for (unsigned attempt = 0; attempt < 128; ++attempt) {
         uint64_t next = __atomic_fetch_add(&sequence, 1, __ATOMIC_RELAXED);
-        int length = snprintf(name, OL_TEMP_NAME_BYTES, ".wirestack-upload-%ld-%llu",
+        int length = snprintf(name, OL_TEMP_NAME_BYTES, ".oros-upload-%ld-%llu",
             (long)getpid(), (unsigned long long)next);
         if (length <= 0 || length >= OL_TEMP_NAME_BYTES) { errno = EINVAL; return -1; }
         if (!strcmp(name, target)) { continue; }

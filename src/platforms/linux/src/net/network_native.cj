@@ -42,10 +42,6 @@ foreign {
     func ol_net_endpoint_close_error(endpoint: CPointer<Unit>): Int32
     func ol_net_endpoint_free(endpoint: CPointer<Unit>): Int32
     func ol_net_endpoint_offer_close(endpoint: CPointer<Unit>, stopCode: Int32): Int32
-    func ol_net_unix_listener(engine: CPointer<Unit>, kind: Int32, name: CPointer<UInt8>, length: Int32,
-        backlog: Int32, error: CPointer<Int32>): CPointer<Unit>
-    func ol_net_unix_datagram(engine: CPointer<Unit>, kind: Int32, name: CPointer<UInt8>, length: Int32,
-        error: CPointer<Int32>): CPointer<Unit>
     func ol_net_unix_listener_result(engine: CPointer<Unit>, kind: Int32, name: CPointer<UInt8>, length: Int32,
         backlog: Int32, error: CPointer<Int32>, bindEntered: CPointer<Int32>): CPointer<Unit>
     func ol_net_unix_datagram_result(engine: CPointer<Unit>, kind: Int32, name: CPointer<UInt8>, length: Int32,
@@ -80,7 +76,6 @@ foreign {
     func ol_net_stop(engine: CPointer<Unit>): Unit
     func ol_net_request_shutdown(engine: CPointer<Unit>): CPointer<Unit>
     func ol_net_exit_outcome(exitControl: CPointer<Unit>): Int32
-    func ol_net_exit_stage(engine: CPointer<Unit>): Int32
     func ol_net_ack_exit(engine: CPointer<Unit>): Int32
     func ol_net_destroyable(engine: CPointer<Unit>): Int32
     func ol_net_destroy(engine: CPointer<Unit>): Int32

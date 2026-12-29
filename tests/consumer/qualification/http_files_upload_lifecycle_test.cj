@@ -45,7 +45,7 @@ private func awaitCall(event: Int32): Unit {
 
 private func requireNoStage(work: String): Unit {
     Directory.walk(work, { entry: FileInfo =>
-        @Assert(!entry.name.startsWith(".wirestack-upload-"))
+        @Assert(!entry.name.startsWith(".oros-upload-"))
         true
     })
 }

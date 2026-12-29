@@ -12,7 +12,6 @@ foreign {
     func ol_engine_new_with_file_closes(capacity: Int32, protectedCloses: Int32): CPointer<Unit>
     func ol_engine_port(engine: CPointer<Unit>): Int32
     func ol_engine_token(engine: CPointer<Unit>, index: Int32): Int32
-    func ol_engine_ready(engine: CPointer<Unit>): Int32
     func ol_engine_take(engine: CPointer<Unit>): CPointer<Unit>
     func ol_engine_stop(engine: CPointer<Unit>): CPointer<Unit>
     func ol_engine_note_peer_lost(engine: CPointer<Unit>): Int32
