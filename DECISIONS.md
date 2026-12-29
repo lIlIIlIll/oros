@@ -700,3 +700,13 @@ Linux TCP 监听只在原生接口确认 `bind` 本身失败时发布 `NetworkIO
 每臂仍取 120 样本。MultiMap 沿用正反交替 9 轮、每轮 7 批，总尝试上限 18 轮。
 队列用上文 `start-v2` 的 12 轮、每臂 84 批、最多 36 次尝试；两者均整轮拒收。
 原 D-075 的 63 批队列仅留作对照，不用于 D-076 判定。旧候选不追溯签收。
+
+## D-077：Vector 构造/迭代受控 Frozen 与单遍 removeIf 契约
+
+维护者批准对 `Vector<T>` 放开 `init`/`newIterator` 的 `@Frozen` 边界并调整通用 `removeIf` 失败契约，以消除与 `std.ArrayList` 的跨包热路径差距。不新增公开 API 或 `unsafe`，升级时消费方须重编。
+
+- **按 D-068 / 设计 §5 逐入口分类与依赖**：
+  - **F2（泛型容器核心热路径）**：`Vector.init(maxSize)`、`VectorIterator.init`（3 个重载）、`Vector.removeIfInt64`。依赖 `Vector` 的 `limit`/`integers`/`strings`/`elements`/`packed`/`used`/`accessState`/`hasIter` 及 `VectorIterator` 的 `token`/`intToken`/`strToken`/`slots`/`isPacked`/`cursor`/`done`。
+  - **F3 例外**：`Vector.newIterator` 与 `Vector.removeIfPacked`。`newIterator` 仅构造单一具体类型 `VectorIterator<T>` 以允许调用方去虚化 `next()`，弱引用令牌借用仍留在非 `@Frozen` 的 `borrowToken()` 中，不向 `.cjo` 暴露 `WeakRef`；`removeIfPacked` 须在调用方内联用户 `predicate` 闭合并消除单遍循环边界检查，异常/错误时的尾部压实与迭代器失效全部委派非 `@Frozen` 的 `recoverPackedRemoveIf`/`invalidateIterators`，经 `finally` 覆盖 `Exception` 与 `Error` 并保留原异常身份。
+- **`removeIf` 契约调整**：通用与紧凑整数（`Int32`/`UInt32`/`UInt64`）`Vector<T>.removeIf` 改为单遍原地压实，无命中不失效；回调期间读自身可能观察到原地压实中间态；谓词中途抛出 `Exception` 或 `Error` 时恢复重入保护、压实未测试尾部以保持有效结构并失效活迭代器（已命中前缀可能已移除）。`Int64`/`String` 特化保持两遍原子标记。
+- **跨包独立服务器对照（`b05f845` vs `063a6cd` vs `std.ArrayList`，Daily `1.3.0-alpha.20261225001009` `-O2`，CPU 12 / NUMA 0，每类 12 轮有效窗口，4 类总计剔除 4 轮）**：进程内中位数 `Int32` `0.930×`（较基线 `-34.9%`）、`UInt64` `0.682×`（`-24.8%`）、`PairValue` `0.340×`（`-64.6%`）、`PairRef` `0.985×`（`-14.2%`），4 类均 `12/12` 胜于基线；整进程中位数 `Int32` `0.972×`、`UInt64` `0.958×`、`PairRef` `0.976×`，`PairValue` 整进程仍为 `1.358×`（留待后续布局/启动归因，不替代 D076-R1 `pyperf --rigorous` 正式签收）。
