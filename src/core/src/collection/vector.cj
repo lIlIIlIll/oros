@@ -154,8 +154,8 @@ public class Vector<T> <: Iterable<T> {
     @Frozen
     public prop size: Int64 {
         get() {
-            if (let Some(vec) <- integers) { vec.size }
-            else if (let Some(vec) <- strings) { vec.count }
+            if (Array<T>() is Array<Int64>) { integerStorage().size }
+            else if (Array<T>() is Array<String>) { stringStorage().count }
             else if (isPackedInteger) { used }
             else { elements.size }
         }
@@ -170,8 +170,8 @@ public class Vector<T> <: Iterable<T> {
     @Frozen
     public prop capacity: Int64 {
         get() {
-            if (let Some(vec) <- integers) { vec.capacity }
-            else if (let Some(vec) <- strings) { vec.items.size }
+            if (Array<T>() is Array<Int64>) { integerStorage().capacity }
+            else if (Array<T>() is Array<String>) { stringStorage().items.size }
             else if (isPackedInteger) { packed.size }
             else { elements.capacity }
         }
@@ -180,8 +180,8 @@ public class Vector<T> <: Iterable<T> {
     /// Whether the vector holds zero elements in O(1); safe to read during callbacks.
     public prop isEmpty: Bool {
         get() {
-            if (let Some(vec) <- integers) { vec.isEmpty }
-            else if (let Some(vec) <- strings) { vec.count == 0 }
+            if (Array<T>() is Array<Int64>) { integerStorage().isEmpty }
+            else if (Array<T>() is Array<String>) { stringStorage().count == 0 }
             else if (isPackedInteger) { used == 0 }
             else { elements.size == 0 }
         }
@@ -389,9 +389,10 @@ public class Vector<T> <: Iterable<T> {
         if (total == 0) {
             return 0
         }
+        var first: Int64 = 0
+        var marks = Array<Bool>()
         accessState++
         try {
-            var first: Int64 = 0
             while (first < total) {
                 let item = if (isPackedInteger) { slots[first] } else { buf[first] }
                 if (predicate(item)) { break }
@@ -399,22 +400,21 @@ public class Vector<T> <: Iterable<T> {
             }
             if (first == total) { return 0 }
             // Keep the original sequence observable until the last predicate returns.
-            let marks = Array<Bool>(total, repeat: false)
+            marks = Array<Bool>(total, repeat: false)
             for (i in first + 1..total) {
                 marks[i] = predicate(if (isPackedInteger) { slots[i] } else { buf[i] })
             }
-            return compact(buf, marks, first)
         } finally {
             accessState--
         }
+        compact(buf, slots, marks, first)
     }
 
     // The live prefix cannot change during marking; write never passes the source index.
     @Frozen
     @OverflowWrapping
-    private func compact(buf: ArrayList<T>, marks: Array<Bool>, first: Int64): Int64 {
+    private func compact(buf: ArrayList<T>, slots: Array<T>, marks: Array<Bool>, first: Int64): Int64 {
         let total = marks.size
-        let slots = packed
         var write = first
         for (i in first + 1..total) {
             if (!marks[i]) {
