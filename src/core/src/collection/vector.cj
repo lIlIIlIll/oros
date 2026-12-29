@@ -15,49 +15,62 @@ private class VectorIterator<T> <: Iterator<T> {
     private var token: ?VectorModToken<T>
     private var intToken: ?Int64VectorModToken
     private var strToken: ?StringVectorModToken
+    private let slots: Array<T>
+    private let isPacked: Bool
     private var cursor: Int64 = 0
     private var done: Bool = false
 
-    init(token: VectorModToken<T>) {
+    @Frozen
+    init(token: VectorModToken<T>, slots: Array<T>, isPacked: Bool) {
         this.token = Some(token)
         this.intToken = None
         this.strToken = None
+        this.slots = slots
+        this.isPacked = isPacked
     }
 
+    @Frozen
     init(intToken: Int64VectorModToken) {
         this.token = None
         this.intToken = Some(intToken)
         this.strToken = None
+        this.slots = Array<T>()
+        this.isPacked = false
     }
 
+    @Frozen
     init(strToken: StringVectorModToken) {
         this.token = None
         this.intToken = None
         this.strToken = Some(strToken)
+        this.slots = Array<T>()
+        this.isPacked = false
     }
 
     @Frozen
+    @OverflowWrapping
     public func next(): Option<T> {
-        if (done) {
-            return None
-        }
+        if (done) { return None }
         // Invariant T selects the same token branch as the constructor across package boundaries.
         if (!(Array<T>() is Array<Int64>) && !(Array<T>() is Array<String>) && let Some(active) <- token) {
-            let owner = match (active.owner) {
-                case Some(vec) => vec
-                case None =>
+            if (isPacked) {
+                if (active.owner.isNone()) {
                     token = None
                     throw ConcurrentModificationException("Vector was modified during iteration")
-            }
-            let idx = cursor
-            // Before the first allocation both sizes are zero. Only one store can hold elements.
-            let slots = owner.packed
-            if (slots.size != 0) {
-                if (idx < owner.used) {
+                }
+                let idx = cursor
+                if (UInt64(idx) < UInt64(slots.size)) {
                     cursor = idx + 1
                     return Some(slots[idx])
                 }
             } else {
+                let owner = match (active.owner) {
+                    case Some(vec) => vec
+                    case None =>
+                        token = None
+                        throw ConcurrentModificationException("Vector was modified during iteration")
+                }
+                let idx = cursor
                 let buf = owner.elements
                 if (idx < buf.size) {
                     cursor = idx + 1
@@ -135,6 +148,7 @@ public class Vector<T> <: Iterable<T> {
 
     /// Create an empty vector bounded to `maxSize` elements without preallocation.
     /// Negative `maxSize` throws `IllegalArgumentException`.
+    @Frozen
     public init(maxSize: Int64) {
         if (maxSize < 0) {
             throw IllegalArgumentException("Vector maxSize must not be negative")
@@ -230,23 +244,14 @@ public class Vector<T> <: Iterable<T> {
             return
         }
         if (isPackedInteger) {
-            if (accessState != 0 || UInt64(index) >= UInt64(used) || hasIter) {
-                return replaceChecked(index, value)
-            }
-            packed[index] = value
-            return
-        }
-        if (accessState != 0 || hasIter) { return replaceChecked(index, value) }
-        elements[index] = value
-    }
-
-    @OverflowWrapping
-    private func replaceChecked(index: Int64, value: T): Unit {
-        checkIdle("Cannot mutate Vector during an active operation")
-        if (isPackedInteger) {
+            if (accessState != 0) { throwVectorMutating() }
             if (UInt64(index) >= UInt64(used)) { throwVectorIndex(index, used) }
             packed[index] = value
-        } else { elements[index] = value }
+            if (hasIter) { invalidateIterators() }
+            return
+        }
+        if (accessState != 0) { throwVectorMutating() }
+        elements[index] = value
         if (hasIter) { invalidateIterators() }
     }
 
@@ -280,6 +285,7 @@ public class Vector<T> <: Iterable<T> {
 
     /// Append `value` in amortized O(1), throwing `IllegalStateException` when full.
     @Frozen
+    @OverflowWrapping
     public func add(value: T): Unit {
         if (Array<T>() is Array<Int64>) {
             let vec = integerStorage()
@@ -292,7 +298,7 @@ public class Vector<T> <: Iterable<T> {
         if (isPackedInteger) {
             let index = used
             let slots = packed
-            if (index == slots.size || accessState != 0 || hasIter) { return appendChecked(value) }
+            if (UInt64(index) >= UInt64(slots.size) || accessState != 0 || hasIter) { return appendChecked(value) }
             slots[index] = value
             used = index + 1
             return
@@ -383,64 +389,85 @@ public class Vector<T> <: Iterable<T> {
         removed
     }
 
-    /// Remove elements matching `predicate` atomically. If `predicate` throws, the vector and its
-    /// live iterators remain unchanged.
+    /// Remove elements matching `predicate` in a single pass. If `predicate` throws,
+    /// already-matched elements may have been removed while untouched elements remain valid.
     @Frozen
+    @OverflowWrapping
     public func removeIf(predicate: (T) -> Bool): Int64 {
         if (Array<T>() is Array<Int64>) {
-            let vec = integerStorage()
-            return vectorFilter<Int64>(vec, { v => predicate(storageValue<Int64, T>(v)) }, 0)
+            return removeIfInt64(predicate)
         }
         if (Array<T>() is Array<String>) {
-            let vec = stringStorage()
-            let callbacks = storageValue<Array<(T) -> Bool>, Array<(String) -> Bool>>([predicate])
-            return vec.filter(callbacks[0])
+            return removeIfString(predicate)
         }
         if (accessState != 0) {
             throw IllegalStateException("Cannot mutate Vector during an active operation")
         }
-        let buf = elements
-        let slots = packed
-        let total = if (isPackedInteger) { used } else { buf.size }
-        if (total == 0) {
-            return 0
+        if (isPackedInteger) {
+            return removeIfPacked(predicate)
         }
-        var first: Int64 = 0
-        var marks = Array<Bool>()
+        let buf = elements
+        let before = buf.size
+        if (before == 0) { return 0 }
         accessState++
         try {
-            while (first < total) {
-                let item = if (isPackedInteger) { slots[first] } else { buf[first] }
-                if (predicate(item)) { break }
-                first++
-            }
-            if (first == total) { return 0 }
-            // Keep the original sequence observable until the last predicate returns.
-            marks = Array<Bool>(total, repeat: false)
-            for (i in first + 1..total) {
-                marks[i] = predicate(if (isPackedInteger) { slots[i] } else { buf[i] })
+            buf.removeIf(predicate)
+        } finally {
+            accessState--
+            if (buf.size != before && hasIter) { invalidateIterators() }
+        }
+        before - buf.size
+    }
+
+    @Frozen
+    @OverflowWrapping
+    private func removeIfPacked(predicate: (T) -> Bool): Int64 {
+        let total = used
+        let slots = packed
+        if (total <= 0 || total > slots.size) { return 0 }
+        var write: Int64 = 0
+        var read: Int64 = 0
+        accessState++
+        try {
+            while (read < total) {
+                let item = slots[read]
+                if (!predicate(item)) {
+                    if (write != read) { slots[write] = item }
+                    write++
+                }
+                read++
             }
         } finally {
             accessState--
-        }
-        compact(buf, slots, marks, first)
-    }
-
-    // The live prefix cannot change during marking; write never passes the source index.
-    @Frozen
-    @OverflowWrapping
-    private func compact(buf: ArrayList<T>, slots: Array<T>, marks: Array<Bool>, first: Int64): Int64 {
-        let total = marks.size
-        var write = first
-        for (i in first + 1..total) {
-            if (!marks[i]) {
-                if (isPackedInteger) { slots[write] = slots[i] } else { buf[write] = buf[i] }
-                write++
+            if (read < total) {
+                recoverPackedRemoveIf(slots, total, write, read)
             }
         }
-        if (isPackedInteger) { used = write } else { buf.remove(write..total) }
+        if (write == total) { return 0 }
+        used = write
         if (hasIter) { invalidateIterators() }
         total - write
+    }
+
+    @Frozen
+    private func removeIfInt64(predicate: (T) -> Bool): Int64 {
+        let vec = integerStorage()
+        vectorFilter<Int64>(vec, { v => predicate(storageValue<Int64, T>(v)) }, 0)
+    }
+
+    private func removeIfString(predicate: (T) -> Bool): Int64 {
+        let vec = stringStorage()
+        let callbacks = storageValue<Array<(T) -> Bool>, Array<(String) -> Bool>>([predicate])
+        vec.filter(callbacks[0])
+    }
+
+    private func recoverPackedRemoveIf(slots: Array<T>, total: Int64, write: Int64, read: Int64): Unit {
+        if (read > write) {
+            let tail = total - read
+            if (tail > 0) { slots.copyTo(slots, read, write, tail) }
+            used = write + tail
+            if (hasIter) { invalidateIterators() }
+        }
     }
 
     /// Remove all elements while retaining backing capacity. Empty clear does not invalidate iterators.
@@ -486,19 +513,26 @@ public class Vector<T> <: Iterable<T> {
         newIterator()
     }
 
+    @Frozen
     private func newIterator(): VectorIterator<T> {
-        if (let Some(vec) <- strings) {
-            let token = vec.iterationToken()
+        if (Array<T>() is Array<String>) {
+            let token = stringStorage().iterationToken()
             token.container = Some(this)
             return VectorIterator<T>(token)
         }
-        if (let Some(vec) <- integers) {
-            let token = vec.iterationToken()
+        if (Array<T>() is Array<Int64>) {
+            let token = integerStorage().iterationToken()
             token.container = Some(this)
             return VectorIterator<T>(token)
         }
-        if (accessState < 0) { throwVectorUnreadable() }
-        VectorIterator<T>(borrowToken())
+        if (isPackedInteger) {
+            return VectorIterator<T>(borrowToken(), packed[0..used], true)
+        }
+        VectorIterator<T>(borrowToken(), Array<T>(), false)
+    }
+
+    private static func throwVectorMutating(): Nothing {
+        throw IllegalStateException("Cannot mutate Vector during an active operation")
     }
 
     private func checkIdle(message: String): Unit {

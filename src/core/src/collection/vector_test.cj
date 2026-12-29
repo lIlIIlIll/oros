@@ -22,7 +22,9 @@ private class VecObj {
 }
 
 private class VecProbeException <: Exception {
-    init(message: String) { super(message) }
+    init(message: String) {
+        super(message)
+    }
 }
 
 private class VecCounter {
@@ -297,8 +299,8 @@ func vectorGenericSpareCapacityStillGuardsWrites(): Unit {
 }
 
 @Test
-func vectorGenericCallbacksPreserveStateUntilCommit(): Unit {
-    // Integer storage must keep the original sequence readable through both callback windows.
+func vectorGenericCallbacksGuardReentryAndRecover(): Unit {
+    // insertAll stays atomic on source failure; packed removeIf uses single-pass basic exception safety.
     let v = Vector<Int32>(8)
     v.add(1)
     v.add(2)
@@ -321,11 +323,13 @@ func vectorGenericCallbacksPreserveStateUntilCommit(): Unit {
         })
         @Fail("Expected predicate failure")
     } catch (_: VecProbeException) {}
-    @Expect(v.toArray(), [Int32(1), Int32(2)])
-    @Expect(it.next(), Some(Int32(2)))
-    @Expect(v.insertAll(1, v), 2)
+    // Single-pass packed removeIf commits matched prefix on predicate failure and preserves untouched tail.
+    @Expect(v.toArray(), [Int32(2)])
     vecExpectCme({ => let _ = it.next() })
-    @Expect(v.removeIf({ x => x == 1 }), 2)
+    let it2 = v.iterator()
+    @Expect(v.insertAll(1, v), 1)
+    vecExpectCme({ => let _ = it2.next() })
+    @Expect(v.removeIf({ x => x == 1 }), 0)
     @Expect(v.toArray(), [Int32(2), Int32(2)])
 }
 
@@ -861,7 +865,7 @@ func vectorGenericCapacityAndFastPaths(): Unit {
     vecExpectState({ => let _ = bulk.insertAll(0, Array<Int32>(14, repeat: 9i32)) })
     @Expect(bulk.size, 7)
 
-    // Reentry-preserving and exception-atomic removeIf on generic Vector.
+    // Reentry-preserving single-pass removeIf with basic exception guarantee on packed Vector.
     let kept = Vector<Int32>(8)
     for (i in 0..6) { kept.add(Int32(i)) }
     let it = kept.iterator()
@@ -876,11 +880,34 @@ func vectorGenericCapacityAndFastPaths(): Unit {
         @Fail("Expected VecProbeException")
     } catch (_: VecProbeException) {}
     @Expect(kept.accessStateForTest, 0)
-    @Expect(kept.toArray(), [0i32, 1i32, 2i32, 3i32, 4i32, 5i32])
-    @Expect(it.next(), Some(0i32))
-    @Expect(kept.removeIf { v => (v & 1i32) == 0i32 }, 3)
-    @Expect(kept.toArray(), [1i32, 3i32, 5i32])
+    @Expect(kept.toArray(), [0i32, 2i32, 3i32, 4i32, 5i32])
     vecExpectCme({ => let _ = it.next() })
+    let itAfter = kept.iterator()
+    @Expect(kept.removeIf { v => (v & 1i32) == 0i32 }, 3)
+    @Expect(kept.toArray(), [3i32, 5i32])
+    vecExpectCme({ => let _ = itAfter.next() })
+
+    // Error thrown from packed removeIf predicate must also recover tail and preserve Error identity.
+    let expectedOom: OutOfMemoryError = try {
+        let n = Array<Byte>(Int64.Max, repeat: 0).size
+        throw IllegalStateException("Expected OutOfMemoryError; allocated ${n}")
+    } catch (e: OutOfMemoryError) { e }
+    let errVec = Vector<Int32>(8)
+    for (i in 0..5) { errVec.add(Int32(i)) }
+    let errIt = errVec.iterator()
+    var sawSameError = false
+    try {
+        let _ = errVec.removeIf { v =>
+            if (v == 3i32) { throw expectedOom }
+            v == 1i32
+        }
+    } catch (e: OutOfMemoryError) {
+        sawSameError = refEq(e, expectedOom)
+    }
+    @Expect(sawSameError)
+    @Expect(errVec.accessStateForTest, 0)
+    @Expect(errVec.toArray(), [0i32, 2i32, 3i32, 4i32])
+    vecExpectCme({ => let _ = errIt.next() })
 
     // Invalidating iterator via hot set and clear on object vector.
     let objs = Vector<VecObj>(4)
