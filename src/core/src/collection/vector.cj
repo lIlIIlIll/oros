@@ -49,21 +49,24 @@ private class VectorIterator<T> <: Iterator<T> {
                     token = None
                     throw ConcurrentModificationException("Vector was modified during iteration")
             }
-            if (owner.accessState < 0) {
-                throw IllegalStateException("Cannot advance iterator during an active modification")
-            }
             let idx = cursor
             // Before the first allocation both sizes are zero. Only one store can hold elements.
-            let plain = owner.packed.size != 0
-            let end = if (plain) { owner.used } else { owner.elements.size }
-            if (idx >= end) {
-                done = true
-                token = None
-                return None
+            let slots = owner.packed
+            if (slots.size != 0) {
+                if (idx < owner.used) {
+                    cursor = idx + 1
+                    return Some(slots[idx])
+                }
+            } else {
+                let buf = owner.elements
+                if (idx < buf.size) {
+                    cursor = idx + 1
+                    return Some(buf[idx])
+                }
             }
-            cursor = idx + 1
-            if (plain) { return Some(owner.packed[idx]) }
-            return Some(owner.elements[idx])
+            done = true
+            token = None
+            return None
         }
         if (Array<T>() is Array<Int64> && let Some(active) <- intToken) {
             let owner = match (active.owner) {
@@ -226,7 +229,20 @@ public class Vector<T> <: Iterable<T> {
             stringVectorWrite<Unit>(vec, index, storageValue<T, String>(value), ())
             return
         }
-        if (accessState != 0) { throw IllegalStateException("Cannot mutate Vector during an active operation") }
+        if (isPackedInteger) {
+            if (accessState != 0 || UInt64(index) >= UInt64(used) || hasIter) {
+                return replaceChecked(index, value)
+            }
+            packed[index] = value
+            return
+        }
+        if (accessState != 0 || hasIter) { return replaceChecked(index, value) }
+        elements[index] = value
+    }
+
+    @OverflowWrapping
+    private func replaceChecked(index: Int64, value: T): Unit {
+        checkIdle("Cannot mutate Vector during an active operation")
         if (isPackedInteger) {
             if (UInt64(index) >= UInt64(used)) { throwVectorIndex(index, used) }
             packed[index] = value
