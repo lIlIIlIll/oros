@@ -55,10 +55,10 @@ private class MultiMapIterator<K, V> <: Iterator<(K, V)> where K <: Hashable & E
  */
 public class MultiMap<K, V> <: Iterable<(K, V)> where K <: Hashable & Equatable<K> {
     private let limit: Int64
-    private var storage: KeyStorage<Int64MultiMap, StringGroups, LinkedHashMap<K, ArrayList<V>>>
+    private var storage: KeyStorage<Int64MultiMap, StringGroups, ValueGroups<K, V>>
 
     @Frozen
-    private prop groups: LinkedHashMap<K, ArrayList<V>> {
+    private prop groups: ValueGroups<K, V> {
         get() { storage.general }
     }
 
@@ -67,6 +67,7 @@ public class MultiMap<K, V> <: Iterable<(K, V)> where K <: Hashable & Equatable<
     private var accessState: Int64 = 0
     // Weakly reference the shared token so exhausted/dropped iterators leave no owner<->token cycle under cjnative GC.
     private var activeToken: ?WeakRef<MmModToken<K, V>> = None
+    private var hasIter: Bool = false
 
     /// Create an empty multi-map bounded to `maxEntries` total `(key, value)` pairs.
     /// Negative `maxEntries` throws `IllegalArgumentException`.
@@ -80,7 +81,7 @@ public class MultiMap<K, V> <: Iterable<(K, V)> where K <: Hashable & Equatable<
         } else if (Array<K>() is Array<String> && Array<V>() is Array<String>) {
             StringKeys(StringGroups(maxEntries))
         } else {
-            GenericKeys(LinkedHashMap<K, ArrayList<V>>(maxEntries))
+            GenericKeys(ValueGroups<K, V>(maxEntries))
         }
     }
 
@@ -123,14 +124,17 @@ public class MultiMap<K, V> <: Iterable<(K, V)> where K <: Hashable & Equatable<
             let table = storage.integers
             return table.containsKey(storageValue<K, Int64>(key))
         }
-        if (let StringKeys(table) <- storage) { return table.index.find(storageValue<K, String>(key)) >= 0 }
-        checkReadable("Cannot read MultiMap during an active modification")
+        if (Array<K>() is Array<String> && Array<V>() is Array<String>) {
+            let table = storage.strings
+            return table.index.find(storageValue<K, String>(key)) >= 0
+        }
+        if (accessState < 0) { throw IllegalStateException("Cannot read MultiMap during an active modification") }
         if (totalEntries == 0) {
             return false
         }
         accessState++
         try {
-            return groups.contains(key)
+            return groups.rows.find(key, key.hashCode()) >= 0
         } finally {
             accessState--
         }
@@ -142,17 +146,19 @@ public class MultiMap<K, V> <: Iterable<(K, V)> where K <: Hashable & Equatable<
             let table = storage.integers
             return table.valueCount(storageValue<K, Int64>(key))
         }
-        if (let StringKeys(table) <- storage) { return table.count(storageValue<K, String>(key)) }
-        checkReadable("Cannot read MultiMap during an active modification")
+        if (Array<K>() is Array<String> && Array<V>() is Array<String>) {
+            let table = storage.strings
+            return table.count(storageValue<K, String>(key))
+        }
+        if (accessState < 0) { throw IllegalStateException("Cannot read MultiMap during an active modification") }
         if (totalEntries == 0) {
             return 0
         }
         accessState++
         try {
-            return match (groups.get(key)) {
-                case Some(bucket) => bucket.size
-                case None => 0
-            }
+            let table = groups
+            let row = table.lookup(key)
+            return if (row < 0) { 0 } else { table.lengths[row] }
         } finally {
             accessState--
         }
@@ -165,19 +171,20 @@ public class MultiMap<K, V> <: Iterable<(K, V)> where K <: Hashable & Equatable<
             let table = storage.integers
             return storageValue<Array<Int64>, Array<V>>(table.get(storageValue<K, Int64>(key)))
         }
-        if (let StringKeys(table) <- storage) {
+        if (Array<K>() is Array<String> && Array<V>() is Array<String>) {
+            let table = storage.strings
             return storageValue<Array<String>, Array<V>>(table.get(storageValue<K, String>(key)))
         }
-        checkReadable("Cannot read MultiMap during an active modification")
+        if (accessState < 0) { throw IllegalStateException("Cannot read MultiMap during an active modification") }
         if (totalEntries == 0) {
             return Array<V>()
         }
         accessState++
         try {
-            return match (groups.get(key)) {
-                case Some(bucket) => bucket.toArray()
-                case None => Array<V>()
-            }
+            let table = groups
+            let row = table.lookup(key)
+            if (row < 0) { return Array<V>() }
+            return table.snapshot(row)
         } finally {
             accessState--
         }
@@ -197,32 +204,22 @@ public class MultiMap<K, V> <: Iterable<(K, V)> where K <: Hashable & Equatable<
             let item = storageValue<V, String>(value)
             if (!table.appendNext<Unit>(text, item, ())) { table.appendByKey(text, item) }
             totalEntries++
-            if (activeToken.isSome()) { invalidateIterators() }
+            if (hasIter) { invalidateIterators() }
             return
         }
-        addGeneric(key, value)
+        accessState = -1
+        try {
+            groups.append(key, value)
+            totalEntries++
+            if (hasIter) { invalidateIterators() }
+        } finally {
+            accessState = 0
+        }
     }
 
     private func rejectAdd(): Nothing {
         checkIdle("Cannot mutate MultiMap during an active operation")
         throw IllegalStateException("MultiMap has reached maxEntries (${limit})")
-    }
-
-    private func addGeneric(key: K, value: V): Unit {
-        accessState = -1
-        try {
-            if (let Some(bucket) <- groups.get(key)) {
-                bucket.add(value)
-            } else {
-                let bucket = ArrayList<V>(1)
-                bucket.add(value)
-                let _ = groups.put(key, bucket)
-            }
-            totalEntries++
-            invalidateIterators()
-        } finally {
-            accessState = 0
-        }
     }
 
     /// Remove and return the first value under `key`, deleting the key group when it empties.
@@ -232,7 +229,8 @@ public class MultiMap<K, V> <: Iterable<(K, V)> where K <: Hashable & Equatable<
             let table = storage.integers
             return storageValue<Option<Int64>, Option<V>>(table.removeFirst(storageValue<K, Int64>(key)))
         }
-        if (let StringKeys(table) <- storage) {
+        if (Array<K>() is Array<String> && Array<V>() is Array<String>) {
+            let table = storage.strings
             let first = table.removeFirst(storageValue<K, String>(key))
             if (first.isSome()) {
                 totalEntries--
@@ -240,26 +238,19 @@ public class MultiMap<K, V> <: Iterable<(K, V)> where K <: Hashable & Equatable<
             }
             return storageValue<Option<String>, Option<V>>(first)
         }
-        checkIdle("Cannot mutate MultiMap during an active operation")
+        if (accessState != 0) { throw IllegalStateException("Cannot mutate MultiMap during an active operation") }
         if (totalEntries == 0) {
             return None
         }
         accessState = -1
         try {
-            match (groups.get(key)) {
-                case None => return None
-                case Some(bucket) =>
-                    if (bucket.size == 1) {
-                        // Remove group before emptying bucket so a missing-key failure never leaves an empty group.
-                        if (groups.remove(key).isNone()) {
-                            throw IllegalStateException("MultiMap key disappeared during removeFirst")
-                        }
-                    }
-                    let first = bucket.remove(at: 0)
-                    totalEntries--
-                    invalidateIterators()
-                    return Some(first)
-            }
+            let table = groups
+            let row = table.rows.find(key, key.hashCode())
+            if (row < 0) { return None }
+            let value = table.removeFirst(row)
+            totalEntries--
+            if (hasIter) { invalidateIterators() }
+            return Some(value)
         } finally {
             accessState = 0
         }
@@ -272,7 +263,8 @@ public class MultiMap<K, V> <: Iterable<(K, V)> where K <: Hashable & Equatable<
             let table = storage.integers
             return storageValue<Array<Int64>, Array<V>>(table.removeAll(storageValue<K, Int64>(key)))
         }
-        if (let StringKeys(table) <- storage) {
+        if (Array<K>() is Array<String> && Array<V>() is Array<String>) {
+            let table = storage.strings
             let removed = table.removeAll(storageValue<K, String>(key))
             if (removed.size != 0) {
                 totalEntries -= removed.size
@@ -280,19 +272,19 @@ public class MultiMap<K, V> <: Iterable<(K, V)> where K <: Hashable & Equatable<
             }
             return storageValue<Array<String>, Array<V>>(removed)
         }
-        checkIdle("Cannot mutate MultiMap during an active operation")
+        if (accessState != 0) { throw IllegalStateException("Cannot mutate MultiMap during an active operation") }
         if (totalEntries == 0) {
             return Array<V>()
         }
         accessState = -1
         try {
-            match (groups.remove(key)) {
-                case Some(bucket) =>
-                    totalEntries -= bucket.size
-                    invalidateIterators()
-                    return bucket.toArray()
-                case None => return Array<V>()
-            }
+            let table = groups
+            let row = table.rows.find(key, key.hashCode())
+            if (row < 0) { return Array<V>() }
+            let result = table.detach(row)
+            totalEntries -= result.size
+            if (hasIter) { invalidateIterators() }
+            return result
         } finally {
             accessState = 0
         }
@@ -305,14 +297,14 @@ public class MultiMap<K, V> <: Iterable<(K, V)> where K <: Hashable & Equatable<
             let table = storage.integers
             return table.clear()
         }
-        checkIdle("Cannot clear MultiMap during an active operation")
+        if (accessState != 0) { throw IllegalStateException("Cannot clear MultiMap during an active operation") }
         if (totalEntries == 0) {
             return
         }
-        if (let StringKeys(_) <- storage) {
+        if (Array<K>() is Array<String> && Array<V>() is Array<String>) {
             storage = StringKeys(StringGroups(limit))
         } else {
-            groups.clear()
+            storage = GenericKeys(ValueGroups<K, V>(limit))
         }
         totalEntries = 0
         invalidateIterators()
@@ -324,7 +316,8 @@ public class MultiMap<K, V> <: Iterable<(K, V)> where K <: Hashable & Equatable<
             let table = storage.integers
             return storageValue<Array<Int64>, Array<K>>(table.keys())
         }
-        if (let StringKeys(table) <- storage) {
+        if (Array<K>() is Array<String> && Array<V>() is Array<String>) {
+            let table = storage.strings
             let keys = Array<String>(table.index.size, repeat: "")
             var row = table.head
             for (i in 0..keys.size) {
@@ -333,7 +326,7 @@ public class MultiMap<K, V> <: Iterable<(K, V)> where K <: Hashable & Equatable<
             }
             return storageValue<Array<String>, Array<K>>(keys)
         }
-        checkReadable("Cannot read MultiMap during an active modification")
+        if (accessState < 0) { throw IllegalStateException("Cannot read MultiMap during an active modification") }
         groups.keys()
     }
 
@@ -343,12 +336,13 @@ public class MultiMap<K, V> <: Iterable<(K, V)> where K <: Hashable & Equatable<
             let table = storage.integers
             return storageValue<Array<(Int64, Int64)>, Array<(K, V)>>(table.toArray())
         }
-        checkReadable("Cannot snapshot MultiMap during an active modification")
+        if (accessState < 0) { throw IllegalStateException("Cannot snapshot MultiMap during an active modification") }
         if (totalEntries == 0) {
             return Array<(K, V)>()
         }
         let out = ArrayList<(K, V)>(totalEntries)
-        if (let StringKeys(table) <- storage) {
+        if (Array<K>() is Array<String> && Array<V>() is Array<String>) {
+            let table = storage.strings
             var row = table.head
             while (row >= 0) {
                 let key = storageValue<String, K>(table.keyOfRow(row))
@@ -370,7 +364,7 @@ public class MultiMap<K, V> <: Iterable<(K, V)> where K <: Hashable & Equatable<
             let table = storage.integers
             return storageValue<Iterator<(Int64, Int64)>, Iterator<(K, V)>>(table.iteratorFor(Some(this)))
         }
-        checkReadable("Cannot iterate MultiMap during an active modification")
+        if (accessState < 0) { throw IllegalStateException("Cannot iterate MultiMap during an active modification") }
         let existing: Option<MmModToken<K, V>> = match (activeToken) {
             case Some(wr) => wr.value
             case None => None
@@ -380,9 +374,13 @@ public class MultiMap<K, V> <: Iterable<(K, V)> where K <: Hashable & Equatable<
             case None =>
                 let created = MmModToken<K, V>(this)
                 activeToken = Some(WeakRef(created, CleanupPolicy.EAGER))
+                hasIter = true
                 created
         }
-        let start = if (let StringKeys(table) <- storage) { table.head } else { 0 }
+        let start = if (Array<K>() is Array<String> && Array<V>() is Array<String>) {
+            let table = storage.strings
+            table.head
+        } else { 0 }
         MultiMapIterator<K, V>(token, start)
     }
 
@@ -393,7 +391,8 @@ public class MultiMap<K, V> <: Iterable<(K, V)> where K <: Hashable & Equatable<
     }
 
     internal func stepAt(keyIndex: Int64, valueIndex: Int64): (K, V, Int64, Int64) {
-        if (let StringKeys(table) <- storage) {
+        if (Array<K>() is Array<String> && Array<V>() is Array<String>) {
+            let table = storage.strings
             let key = storageValue<String, K>(table.keyOfRow(keyIndex))
             let bucket = table.bucketOfRow(keyIndex)
             let value = storageValue<String, V>(bucket[valueIndex])
@@ -417,7 +416,6 @@ public class MultiMap<K, V> <: Iterable<(K, V)> where K <: Hashable & Equatable<
         }
     }
 
-    @Frozen
     private func invalidateIterators(): Unit {
         if (let Some(wr) <- activeToken) {
             if (let Some(token) <- wr.value) {
@@ -425,5 +423,6 @@ public class MultiMap<K, V> <: Iterable<(K, V)> where K <: Hashable & Equatable<
             }
             activeToken = None
         }
+        hasIter = false
     }
 }

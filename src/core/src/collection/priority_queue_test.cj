@@ -682,6 +682,81 @@ private struct PqPairValue <: Comparable<PqPairValue> & Equatable<PqPairValue> {
 }
 
 @Test
+func priorityQueuePackedInsertionAtEveryGap(): Unit {
+    for (length in 0..34) {
+        for (gap in 0..=length) {
+            let pq = PriorityQueue<UInt32>(length + 1, { a, b => if (a > b) { -1 } else { 0 } })
+            for (i in 0..length) { pq.push(UInt32(2 * i + 1)) }
+            pq.push(UInt32(2 * gap))
+            let expected = Array<UInt32>(length + 1, { i =>
+                let rank = length - i
+                if (rank == gap) {
+                    UInt32(2 * gap)
+                } else if (rank > gap) {
+                    UInt32(2 * rank - 1)
+                } else {
+                    UInt32(2 * rank + 1)
+                }
+            })
+            @Expect(pq.toArray(), expected)
+            for (v in expected) { @Expect(pq.pop(), Some(v)) }
+            @Expect(pq.pop().isNone())
+        }
+    }
+}
+
+@Test
+func priorityQueuePackedSecondProbeFailureKeepsGrowthPrivate(): Unit {
+    let state = PqCmpState()
+    let pq = PriorityQueue<UInt64>(8, { a, b =>
+        state.calls++
+        if (state.calls == state.failOnCall) { throw PqProbeException("second comparison") }
+        if (a < b) { -1 } else { 0 }
+    })
+    for (v in [0u64, 2u64, 4u64, UInt64.Max]) { pq.push(v) }
+    let it = pq.iterator()
+    state.calls = 0
+    state.failOnCall = 2
+    try {
+        pq.push(3)
+        @Fail("Expected comparator failure")
+    } catch (_: PqProbeException) {}
+    @Expect(pq.heapCapacityForTest, 4)
+    @Expect(pq.toArray(), [0u64, 2u64, 4u64, UInt64.Max])
+    @Expect(it.next(), Some(0u64))
+    state.failOnCall = -1
+    pq.push(3)
+    pqExpectCme({ => let _ = it.next() })
+    @Expect(pq.toArray(), [0u64, 2u64, 3u64, 4u64, UInt64.Max])
+    pq.clear()
+    pq.push(UInt64.Max)
+    @Expect(pq.pop(), Some(UInt64.Max))
+    @Expect(pq.isEmpty)
+}
+
+@Test
+func priorityQueueOrderedListPreservesNoneAndReusesClearedCapacity(): Unit {
+    let pq = PriorityQueue<Option<Int32>>(32, { a, b =>
+        intCmp(Int64(a ?? -1i32), Int64(b ?? -1i32))
+    })
+    for (i in 0..16) { pq.push(Some(Int32(i))) }
+    pq.push(None)
+    @Expect(pq.peek().getOrThrow().isNone())
+    @Expect(pq.pop().getOrThrow().isNone())
+    @Expect(pq.pop().getOrThrow(), Some(0i32))
+    let it = pq.iterator()
+    pq.clear()
+    pqExpectCme({ => let _ = it.next() })
+    pq.push(Some(2))
+    pq.push(None)
+    pq.push(Some(1))
+    @Expect(pq.pop().getOrThrow().isNone())
+    @Expect(pq.pop().getOrThrow(), Some(1i32))
+    @Expect(pq.pop().getOrThrow(), Some(2i32))
+    @Expect(pq.pop().isNone())
+}
+
+@Test
 func priorityQueueSmallGenericExplicitOrderAndNoPopCompare(): Unit {
     // Non-natural comparator on value struct: sort by minor ascending, then major descending.
     let state = PqCmpState()

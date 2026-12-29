@@ -277,8 +277,28 @@ func vectorRemoveIfAtomicAndMultiWord(): Unit {
 }
 
 @Test
+func vectorGenericSpareCapacityStillGuardsWrites(): Unit {
+    let v = Vector<Int32>(64)
+    v.reserve(48)
+    for (i in 0..8) { v.add(Int32(i)) }
+    let it = v.iterator()
+    @Expect(v.removeIf({ _ =>
+        vecExpectState({ => v.add(99) })
+        false
+    }), 0)
+    @Expect(it.next(), Some(0i32))
+    v.add(8)
+    vecExpectCme({ => let _ = it.next() })
+    @Expect(v.removeIf({ x => x >= 1 && x <= 7 }), 7)
+    @Expect(v.toArray(), [0i32, 8i32])
+    @Expect(v.removeIf({ _ => true }), 2)
+    @Expect(v.isEmpty)
+    @Expect(v.capacity, 48)
+}
+
+@Test
 func vectorGenericCallbacksPreserveStateUntilCommit(): Unit {
-    // Int32 exercises the generic path rather than the Int64 or String stores.
+    // Integer storage must keep the original sequence readable through both callback windows.
     let v = Vector<Int32>(8)
     v.add(1)
     v.add(2)
@@ -750,6 +770,72 @@ func vectorStringRemoveIfAndDifferential(): Unit {
 }
 
 @Test
+func vectorUnsignedGrowthAndRemovalPreserveAllBits(): Unit {
+    let small = Vector<UInt32>(5)
+    small.reserve(1)
+    small.add(UInt32.Max)
+    small.add(0)
+    @Expect(small.insertAll(1, small), 2)
+    let iter = small.iterator()
+    small.reserve(1)
+    vecExpectBounds({ => small[-1] = 3 })
+    vecExpectBounds({ => small[small.size] = 3 })
+    vecExpectBounds({ => let _ = small.remove(Int64.Max) })
+    @Expect(small.capacity, 5)
+    @Expect(iter.next(), Some(UInt32.Max))
+    @Expect(small.remove(1), UInt32.Max)
+    vecExpectCme({ => let _ = iter.next() })
+    @Expect(small.removeIf({ x => x == 0 }), 2)
+    @Expect(small.toArray(), [UInt32.Max])
+    small.clear()
+    @Expect(small.capacity, 5)
+    @Expect(small.toArray().size, 0)
+
+    let wide = Vector<UInt64>(6)
+    @Expect(wide.insertAll(0, [UInt64.Max, 0u64, 1u64, 2u64]), 4)
+    @Expect(wide.insertAll(1, [3u64, 4u64]), 2)
+    wide[5] = UInt64.Max
+    @Expect(wide.removeIf({ x => x < 3 }), 2)
+    @Expect(wide.toArray(), [UInt64.Max, 3u64, 4u64, UInt64.Max])
+    let snapshot = wide.toArray()
+    wide.clear()
+    wide.add(11)
+    @Expect(snapshot[0], UInt64.Max)
+    @Expect(wide[0], 11u64)
+}
+
+@Test
+func vectorOptionalFilterRemainsAtomic(): Unit {
+    let v = Vector<Option<Int32>>(8)
+    v.add(None)
+    v.add(Some(2))
+    let it = v.iterator()
+    try {
+        let _ = v.removeIf({ item =>
+            if (item.isSome()) { throw VecProbeException("stop") }
+            true
+        })
+        @Fail("Expected predicate failure")
+    } catch (_: VecProbeException) {}
+    @Expect(it.next().getOrThrow().isNone())
+    @Expect(v.removeIf({ item => item.isNone() }), 1)
+    @Expect(v[0], Some(2i32))
+    vecExpectCme({ => let _ = it.next() })
+}
+
+@Test
+func vectorInt32InsertShiftsOverlappingSuffixInPlace(): Unit {
+    let vec = Vector<Int32>(8)
+    vec.reserve(5)
+    for (i in 1..5) { vec.add(Int32(i)) }
+    let capacity = vec.capacity
+    // Moving [1, 4) to [2, 5) must not overwrite unread elements.
+    @Expect(vec.insertAll(1, [9i32]), 1)
+    @Expect(vec.toArray(), [1i32, 9, 2, 3, 4])
+    @Expect(vec.capacity, capacity)
+}
+
+@Test
 func vectorGenericCapacityAndFastPaths(): Unit {
     let vec = Vector<Int32>(2050)
     @Expect(vec.capacity, 0)
@@ -762,7 +848,7 @@ func vectorGenericCapacityAndFastPaths(): Unit {
     }
     @Expect(vec.capacity, 2050)
 
-    // In-place bulk insertAll with Array<T> (overlapping forward shift after reserve).
+    // The three-element shift moves the suffix to an adjacent range.
     let bulk = Vector<Int32>(20)
     bulk.reserve(10)
     bulk.add(1)

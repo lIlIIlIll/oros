@@ -139,7 +139,7 @@ private func verifyIdentityOptionsAndReentry(): Unit {
     } catch (_: ConcurrentModificationException) {}
 }
 
-// A mixed pair keeps the general hash index and its original allocation boundaries.
+// A mixed pair exercises the generic index rather than the packed Int64 store.
 private func executePutUnderPressure(
     map: LinkedHashMap<Int64, UInt64>,
     key: Int64,
@@ -197,7 +197,12 @@ private func executeClearUnderPressure(map: LinkedHashMap<Int64, UInt64>, capped
 
 private func verifyOomOutcome(mode: String, step: String): Unit {
     let capped = mode == "capped"
-    let targetCount = if (step == "clear") { 4999 } else { 18207 }
+    // Test the row index and order array at separate growth boundaries.
+    let targetCount = match (step) {
+        case "clear" => 4999
+        case "index" => 16384
+        case _ => 19683
+    }
     let map = LinkedHashMap<Int64, UInt64>(100000)
     var i: Int64 = 0
     while (i < targetCount) {

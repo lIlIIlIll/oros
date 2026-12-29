@@ -1,6 +1,6 @@
 package oros.collection
 
-import std.collection.{ArrayList, ConcurrentModificationException}
+import std.collection.ArrayList
 import std.ref.{CleanupPolicy, WeakRef}
 
 internal class StringVectorModToken {
@@ -9,45 +9,6 @@ internal class StringVectorModToken {
 
     init(owner: StringVector) {
         this.owner = Some(owner)
-    }
-}
-
-// Concrete instantiation keeps next() visible to an optimized cross-package for loop.
-internal class StringVectorIterator<T> <: Iterator<String> {
-    private var token: ?StringVectorModToken
-    private var cursor: Int64 = 0
-    private var done: Bool = false
-
-    init(token: StringVectorModToken) {
-        this.token = Some(token)
-    }
-
-    @Frozen
-    @OverflowWrapping
-    public func next(): Option<String> {
-        if (done) {
-            return None
-        }
-        let owner = match (token) {
-            case Some(active) => match (active.owner) {
-                case Some(vec) => vec
-                case None =>
-                    token = None
-                    throw ConcurrentModificationException("Vector was modified during iteration")
-            }
-            case None => throw ConcurrentModificationException("Vector was modified during iteration")
-        }
-        if (owner.accessState < 0) {
-            throwVectorUnreadable()
-        }
-        let idx = cursor
-        if (idx >= owner.count) {
-            done = true
-            token = None
-            return None
-        }
-        cursor = idx + 1
-        Some(owner.items[idx])
     }
 }
 

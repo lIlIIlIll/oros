@@ -297,6 +297,21 @@ func linkedHashSetWeakRefReleases(): Unit {
 }
 
 @Test
+func linkedHashSetRemovesRecycledRowsInInsertionOrder(): Unit {
+    let set = LinkedHashSet<Int32>(32)
+    for (i in 0..16) { @Expect(set.add(Int32(i))) }
+    for (i in [0, 8, 15]) { @Expect(set.remove(Int32(i))) }
+    // The free IDs are reused in reverse order. Grow the index with those IDs still live.
+    for (i in 16..21) { @Expect(set.add(Int32(i))) }
+    @Expect(set.remove(18))
+    @Expect(set.remove(17))
+    @Expect(set.remove(1))
+    @Expect(set.toArray(), [2i32, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 14, 16, 19, 20])
+    @Expect(!set.contains(18))
+    @Expect(set.contains(19))
+}
+
+@Test
 func linkedHashSetDifferentialMatchesReferenceModel(): Unit {
     let limits: Array<Int64> = [0, 1, 2, 4, 17]
     var rng: UInt64 = 0xC2_0002_5EEDu64

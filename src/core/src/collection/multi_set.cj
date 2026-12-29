@@ -1,15 +1,7 @@
 package oros.collection
 
-import std.collection.{ConcurrentModificationException, HashMap}
+import std.collection.ConcurrentModificationException
 import std.ref.{CleanupPolicy, WeakRef}
-
-private class CountEntry {
-    var count: Int64
-
-    init(count: Int64) {
-        this.count = count
-    }
-}
 
 internal class StringCounts {
     let index: StringIndex
@@ -65,47 +57,42 @@ private class MsModToken<T> where T <: Hashable & Equatable<T> {
 
 private class MultiSetIterator<T> <: Iterator<(T, Int64)> where T <: Hashable & Equatable<T> {
     private var token: ?MsModToken<T>
-    private var inner: ?Iterator<(T, CountEntry)>
+    private let specialized: ?Iterator<(T, Int64)>
+    private var cursor: Int64 = 0
     private var done: Bool = false
 
-    init(token: MsModToken<T>, inner: Iterator<(T, CountEntry)>) {
-        this.token = Some(token)
-        this.inner = Some(inner)
+    init(source: (Option<MsModToken<T>>, Option<Iterator<(T, Int64)>>)) {
+        token = source[0]
+        specialized = source[1]
     }
 
     @Frozen
     public func next(): Option<(T, Int64)> {
-        if (done) {
-            return None
-        }
-        let owner = match (token) {
-            case Some(active) => match (active.owner) {
-                case Some(ms) => ms
-                case None =>
-                    token = None
-                    inner = None
-                    throw ConcurrentModificationException("MultiSet was modified during iteration")
+        if (let Some(it) <- specialized) { return it.next() }
+        if (done) { return None }
+        if (let Some(active) <- token && let Some(owner) <- active.owner) {
+            if (owner.accessState < 0) {
+                throw IllegalStateException("Cannot advance iterator during an active modification")
             }
-            case None =>
-                inner = None
-                throw ConcurrentModificationException("MultiSet was modified during iteration")
+            if (let GenericKeys(rows) <- owner.storage && cursor < rows.size) {
+                let i = cursor
+                if (let Some(key) <- rows.keys[i]) {
+                    cursor++
+                    return Some((key, owner.frequencies[i]))
+                }
+                throw IllegalStateException("Missing MultiSet row")
+            }
+            finish(exhausted: true)
+        } else {
+            finish(exhausted: false)
         }
-        owner.checkReadable("Cannot advance iterator during an active modification")
-        let it = match (inner) {
-            case Some(existing) => existing
-            case None =>
-                done = true
-                token = None
-                return None
-        }
-        match (it.next()) {
-            case Some((item, entry)) => Some((item, entry.count))
-            case None =>
-                done = true
-                token = None
-                inner = None
-                None
-        }
+        None
+    }
+
+    private func finish(exhausted!: Bool): Unit {
+        token = None
+        done = exhausted
+        if (!done) { throw ConcurrentModificationException("MultiSet was modified during iteration") }
     }
 }
 
@@ -141,16 +128,18 @@ private class CountRows<T> <: Iterator<(String, Int64)>
  */
 public class MultiSet<T> <: Iterable<(T, Int64)> where T <: Hashable & Equatable<T> {
     private let limit: Int64
-    private var storage: KeyStorage<Int64MultiSet, StringCounts, HashMap<T, CountEntry>>
+    internal var storage: KeyStorage<Int64MultiSet, StringCounts, KeyRows<T>>
 
     @Frozen
-    private prop counts: HashMap<T, CountEntry> {
+    private prop counts: KeyRows<T> {
         get() { storage.general }
     }
 
+    internal var frequencies = Array<Int64>()
+    private var expectedRow: Int64 = 0
     private var total: Int64 = 0
     // 0 = idle, > 0 = active read-only lookup depth, -1 = active mutation callback window.
-    private var accessState: Int64 = 0
+    internal var accessState: Int64 = 0
     // Weakly reference the shared token so exhausted/dropped iterators leave no owner<->token cycle under cjnative GC.
     private var activeToken: ?WeakRef<MsModToken<T>> = None
 
@@ -166,7 +155,7 @@ public class MultiSet<T> <: Iterable<(T, Int64)> where T <: Hashable & Equatable
         } else if (Array<T>() is Array<String>) {
             StringKeys(StringCounts(limit))
         } else {
-            GenericKeys(HashMap<T, CountEntry>(0))
+            GenericKeys(KeyRows<T>(limit))
         }
     }
 
@@ -209,14 +198,17 @@ public class MultiSet<T> <: Iterable<(T, Int64)> where T <: Hashable & Equatable
             let table = storage.integers
             return table.contains(storageValue<T, Int64>(item))
         }
-        if (let StringKeys(table) <- storage) { return table.index.find(storageValue<T, String>(item)) >= 0 }
-        checkReadable("Cannot read MultiSet during an active modification")
+        if (Array<T>() is Array<String>) {
+            let table = storage.strings
+            return table.index.find(storageValue<T, String>(item)) >= 0
+        }
+        if (accessState < 0) { throw IllegalStateException("Cannot read MultiSet during an active modification") }
         if (counts.size == 0) {
             return false
         }
         accessState++
         try {
-            return counts.contains(item)
+            return counts.find(item, item.hashCode()) >= 0
         } finally {
             accessState--
         }
@@ -229,17 +221,22 @@ public class MultiSet<T> <: Iterable<(T, Int64)> where T <: Hashable & Equatable
             let table = storage.integers
             return table.count(storageValue<T, Int64>(item))
         }
-        if (let StringKeys(table) <- storage) { return table.count(storageValue<T, String>(item)) }
-        checkReadable("Cannot read MultiSet during an active modification")
+        if (Array<T>() is Array<String>) {
+            let table = storage.strings
+            return table.count(storageValue<T, String>(item))
+        }
+        if (accessState < 0) { throw IllegalStateException("Cannot read MultiSet during an active modification") }
         if (counts.size == 0) {
             return 0
         }
         accessState++
         try {
-            return match (counts.get(item)) {
-                case Some(entry) => entry.count
-                case None => 0
-            }
+            let table = counts
+            let candidate = expectedRow
+            let row = if (table.matches(candidate, item)) { candidate } else { table.find(item, item.hashCode()) }
+            if (row < 0) { return 0 }
+            expectedRow = if (row + 1 == table.size) { 0 } else { row + 1 }
+            return frequencies[row]
         } finally {
             accessState--
         }
@@ -260,7 +257,8 @@ public class MultiSet<T> <: Iterable<(T, Int64)> where T <: Hashable & Equatable
         if (delta > Int64.Max - total) {
             throw OverflowException("MultiSet totalCount overflow")
         }
-        if (let StringKeys(table) <- storage) {
+        if (Array<T>() is Array<String>) {
+            let table = storage.strings
             let text = storageValue<T, String>(item)
             if (delta == 0) { return table.count(text) }
             let result = table.add(text, delta, limit)
@@ -268,43 +266,47 @@ public class MultiSet<T> <: Iterable<(T, Int64)> where T <: Hashable & Equatable
             invalidateIterators()
             return result
         }
-        if (delta == 0) {
-            if (counts.size == 0) {
-                return 0
-            }
-            accessState = -1
-            try {
-                return match (counts.get(item)) {
-                    case Some(entry) => entry.count
-                    case None => 0
-                }
-            } finally {
-                accessState = 0
-            }
-        }
+        let table = counts
+        if (delta == 0 && table.size == 0) { return 0 }
+        if (limit == 0) { throw IllegalStateException("MultiSet has maxDistinct 0") }
         accessState = -1
         try {
-            if (counts.size > 0) {
-                if (let Some(entry) <- counts.get(item)) {
-                    entry.count += delta
-                    total += delta
-                    invalidateIterators()
-                    return entry.count
-                }
+            let hint = expectedRow
+            if (table.matches(hint, item)) {
+                if (delta == 0) { return frequencies[hint] }
+                frequencies[hint] += delta
+                expectedRow = if (hint + 1 == table.size) { 0 } else { hint + 1 }
+                total += delta
+                invalidateIterators()
+                return frequencies[hint]
             }
-            if (counts.size == limit) {
-                throw IllegalStateException("MultiSet has reached maxDistinct (${limit})")
-            }
-            let entry = CountEntry(delta)
-            if (let Some(_) <- counts.addIfAbsent(item, entry)) {
-                throw IllegalStateException("MultiSet index already contains item")
+            let hash = item.hashCode()
+            let row = table.find(item, hash)
+            if (delta == 0) { return if (row < 0) { 0 } else { frequencies[row] } }
+            var result = delta
+            if (row >= 0) {
+                expectedRow = if (row + 1 == table.size) { 0 } else { row + 1 }
+                result += frequencies[row]
+                frequencies[row] = result
+            } else {
+                if (table.size == limit) { throw IllegalStateException("MultiSet has reached maxDistinct") }
+                let slot = table.insertionSlot(hash, row)
+                if (table.size == frequencies.size) { growCounts(table) }
+                frequencies[table.size] = delta
+                table.append(item, hash, slot)
             }
             total += delta
             invalidateIterators()
-            return delta
+            return result
         } finally {
             accessState = 0
         }
+    }
+
+    private func growCounts(table: KeyRows<T>): Unit {
+        let next = Array<Int64>(table.keys.size, repeat: 0)
+        if (table.size != 0) { frequencies.copyTo(next, 0, 0, table.size) }
+        frequencies = next
     }
 
     /// Decrement `item` by up to `delta`, pruning when it reaches zero, and return the amount removed.
@@ -318,7 +320,8 @@ public class MultiSet<T> <: Iterable<(T, Int64)> where T <: Hashable & Equatable
         if (delta < 0) {
             throw IllegalArgumentException("MultiSet remove delta must not be negative")
         }
-        if (let StringKeys(table) <- storage) {
+        if (Array<T>() is Array<String>) {
+            let table = storage.strings
             if (delta == 0) { return 0 }
             let removed = table.remove(storageValue<T, String>(item), delta)
             if (removed != 0) {
@@ -327,56 +330,27 @@ public class MultiSet<T> <: Iterable<(T, Int64)> where T <: Hashable & Equatable
             }
             return removed
         }
-        if (delta == 0 || counts.size == 0) {
-            return 0
-        }
+        let table = counts
+        if (delta == 0 || table.size == 0) { return 0 }
         accessState = -1
-        try {
-            match (counts.get(item)) {
-                case None => return 0
-                case Some(entry) =>
-                    if (entry.count <= delta) {
-                        if (counts.remove(item).isNone()) {
-                            throw IllegalStateException("MultiSet item disappeared during remove")
-                        }
-                        let removed = entry.count
-                        total -= removed
-                        invalidateIterators()
-                        return removed
-                    }
-                    entry.count -= delta
-                    total -= delta
-                    invalidateIterators()
-                    return delta
-            }
-        } finally {
-            accessState = 0
+        let row = try { table.find(item, item.hashCode()) } finally { accessState = 0 }
+        if (row < 0) { return 0 }
+        let current = frequencies[row]
+        let removed = if (current <= delta) { current } else { delta }
+        if (removed == current) {
+            table.remove(row)
+            frequencies[row] = frequencies[table.size]
+        } else {
+            frequencies[row] -= removed
         }
+        total -= removed
+        invalidateIterators()
+        removed
     }
 
-    /// Remove all occurrences of `item` and return the removed count (0 if absent).
+    /// Remove all occurrences of an item and return its old count.
     public func removeAll(item: T): Int64 {
-        if (Array<T>() is Array<Int64>) {
-            let table = storage.integers
-            return table.removeAll(storageValue<T, Int64>(item))
-        }
-        if (let StringKeys(_) <- storage) { return remove(item, delta: Int64.Max) }
-        if (accessState != 0) { throw IllegalStateException("Cannot mutate MultiSet during an active operation") }
-        if (counts.size == 0) {
-            return 0
-        }
-        accessState = -1
-        try {
-            match (counts.remove(item)) {
-                case Some(entry) =>
-                    total -= entry.count
-                    invalidateIterators()
-                    return entry.count
-                case None => return 0
-            }
-        } finally {
-            accessState = 0
-        }
+        remove(item, delta: Int64.Max)
     }
 
     /// Remove all items by replacing the backing table atomically. Empty clear does not invalidate.
@@ -386,7 +360,7 @@ public class MultiSet<T> <: Iterable<(T, Int64)> where T <: Hashable & Equatable
             let table = storage.integers
             return table.clear()
         }
-        if (let StringKeys(_) <- storage) {
+        if (Array<T>() is Array<String>) {
             if (total != 0) {
                 storage = StringKeys(StringCounts(limit))
                 total = 0
@@ -394,12 +368,15 @@ public class MultiSet<T> <: Iterable<(T, Int64)> where T <: Hashable & Equatable
             }
             return
         }
-        checkIdle("Cannot clear MultiSet during an active operation")
+        if (accessState != 0) { throw IllegalStateException("Cannot clear MultiSet during an active operation") }
         if (counts.size == 0) {
             return
         }
-        let fresh = HashMap<T, CountEntry>(0)
-        storage = GenericKeys(fresh)
+        let fresh = KeyRows<T>(limit)
+        let replacement = KeyStorage<Int64MultiSet, StringCounts, KeyRows<T>>.GenericKeys(fresh)
+        frequencies = Array<Int64>()
+        storage = replacement
+        expectedRow = 0
         total = 0
         invalidateIterators()
     }
@@ -410,31 +387,31 @@ public class MultiSet<T> <: Iterable<(T, Int64)> where T <: Hashable & Equatable
             let table = storage.integers
             return storageValue<Array<(Int64, Int64)>, Array<(T, Int64)>>(table.toArray())
         }
-        if (let StringKeys(table) <- storage) {
+        if (Array<T>() is Array<String>) {
+            let table = storage.strings
             let pairs = Array<(String, Int64)>(table.index.size, { i => (table.index.keys[i], table.values[i]) })
             return storageValue<Array<(String, Int64)>, Array<(T, Int64)>>(pairs)
         }
-        checkReadable("Cannot snapshot MultiSet during an active modification")
+        if (accessState < 0) { throw IllegalStateException("Cannot snapshot MultiSet during an active modification") }
         if (counts.size == 0) {
             return Array<(T, Int64)>()
         }
-        let it = counts.iterator()
-        Array<(T, Int64)>(counts.size, { _ =>
-            match (it.next()) {
-                case Some((item, entry)) => (item, entry.count)
-                case None => throw IllegalStateException("MultiSet iterator ended early")
-            }
-        })
+        let table = counts
+        Array<(T, Int64)>(table.size, { i => (table.at(i), frequencies[i]) })
     }
 
     /// Borrow a fast-fail iterator over `(item, count)` pairs in unspecified order.
     @Frozen
     public func iterator(): Iterator<(T, Int64)> {
+        MultiSetIterator<T>(iterationSource())
+    }
+
+    private func iterationSource(): (Option<MsModToken<T>>, Option<Iterator<(T, Int64)>>) {
         if (Array<T>() is Array<Int64>) {
             let table = storage.integers
-            return storageValue<Iterator<(Int64, Int64)>, Iterator<(T, Int64)>>(table.iteratorFor(Some(this)))
+            return (None, Some(storageValue<Iterator<(Int64, Int64)>, Iterator<(T, Int64)>>(table.iteratorFor(Some(this)))))
         }
-        checkReadable("Cannot iterate MultiSet during an active modification")
+        if (accessState < 0) { throw IllegalStateException("Cannot iterate MultiSet during an active modification") }
         let existing: Option<MsModToken<T>> = match (activeToken) {
             case Some(wr) => wr.value
             case None => None
@@ -446,29 +423,17 @@ public class MultiSet<T> <: Iterable<(T, Int64)> where T <: Hashable & Equatable
                 activeToken = Some(WeakRef(created, CleanupPolicy.EAGER))
                 created
         }
-        if (let StringKeys(_) <- storage) {
+        if (Array<T>() is Array<String>) {
             let rows = CountRows<T>(token)
-            return storageValue<Iterator<(String, Int64)>, Iterator<(T, Int64)>>(rows)
+            return (None, Some(storageValue<Iterator<(String, Int64)>, Iterator<(T, Int64)>>(rows)))
         }
-        MultiSetIterator<T>(token, counts.iterator())
+        (Some(token), None)
     }
 
     internal func stringTable(): StringCounts {
         match (storage) {
             case StringKeys(table) => table
             case _ => throw IllegalStateException("Expected string counts")
-        }
-    }
-
-    internal func checkReadable(message: String): Unit {
-        if (accessState < 0) {
-            throw IllegalStateException(message)
-        }
-    }
-
-    private func checkIdle(message: String): Unit {
-        if (accessState != 0) {
-            throw IllegalStateException(message)
         }
     }
 

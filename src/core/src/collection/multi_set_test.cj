@@ -159,6 +159,24 @@ func multiSetBoundsOverflowDeltaAndPrune(): Unit {
 }
 
 @Test
+func multiSetSequentialReadsFollowMovedAndReusedRows(): Unit {
+    let bag = MultiSet<Int32>(4)
+    for (i in 1..5) { @Expect(bag.add(Int32(i), delta: i), i) }
+    let it = bag.iterator()
+    @Expect(bag.count(1), 1)
+    @Expect(bag.count(2), 2)
+    @Expect(bag.count(3), 3)
+    @Expect(it.next().isSome())
+    @Expect(bag.removeAll(2), 2)
+    @Expect(bag.count(4), 4)
+    @Expect(bag.count(2), 0)
+    @Expect(bag.add(5, delta: 7), 7)
+    @Expect(bag.count(5), 7)
+    @Expect(bag.count(3), 3)
+    @Expect(bag.totalCount, 15)
+}
+
+@Test
 func multiSetReentryAndWeakRefRelease(): Unit {
     let state = MsSpyState()
     let ms = MultiSet<MsSpyKey>(4)

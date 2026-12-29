@@ -25,9 +25,86 @@ private class MmObj <: Hashable & Equatable<MmObj> {
     public operator func ==(other: MmObj): Bool { id == other.id }
 }
 
+private struct MmCollision <: Hashable & Equatable<MmCollision> {
+    let id: Int64
+
+    init(id: Int64) { this.id = id }
+
+    public func hashCode(): Int64 { -1 }
+    public operator func ==(other: MmCollision): Bool { id == other.id }
+}
+
+@Test
+func multiMapCollisionsSurviveReuseGrowthAndBucketShrink(): Unit {
+    let map = MultiMap<MmCollision, Int64>(256)
+    for (i in 0..16) { map.add(MmCollision(i), i) }
+    for (i in [0, 7, 15]) {
+        let removed = map.removeAll(MmCollision(i))
+        @Expect(removed[0], i)
+        removed[0] = -1
+    }
+    for (i in 16..130) { map.add(MmCollision(i), i) }
+    for (i in 1..130) {
+        if (i != 7 && i != 15) { @Expect(map.get(MmCollision(i))[0], i) }
+    }
+    let keys = map.keys()
+    @Expect(keys[0].id, 1)
+    @Expect(keys[13].id, 16)
+    let key = MmCollision(7)
+    for (i in 0..40) { map.add(key, i) }
+    let snapshot = map.get(key)
+    for (i in 0..39) { @Expect(map.removeFirst(key), Some(i)) }
+    @Expect(map.get(key)[0], 39)
+    @Expect(snapshot[0], 0)
+    @Expect(map.keys()[map.keyCount - 1].id, 7)
+}
+
+@Test
+func multiMapIntegerSnapshotsSurvivePromotionAndRowReuse(): Unit {
+    let map = MultiMap<Int32, UInt64>(160)
+    for (i in 0..8) { map.add(1, UInt64(i)) }
+    let full = map.get(1)
+    full[0] = UInt64.Max
+    @Expect(map.get(1)[0], 0u64)
+    map.add(1, UInt64.Max)
+    for (i in 2..40) { map.add(Int32(i), UInt64(i)) }
+    for (i in 1..10) { map.add(39, UInt64(i)) }
+    @Expect(map.removeFirst(1), Some(0u64))
+    @Expect(map.valueCount(1), 8)
+    @Expect(map.get(1)[7], UInt64.Max)
+    let detached = map.removeAll(1)
+    map.add(40, 77)
+    @Expect(detached[0], 1u64)
+    detached[0] = 88
+    @Expect(map.get(40), [77u64])
+    @Expect(map.removeFirst(39), Some(39u64))
+    @Expect(map.removeFirst(39), Some(1u64))
+    map.add(39, 10)
+    @Expect(map.removeAll(39), [2u64, 3, 4, 5, 6, 7, 8, 9, 10])
+    @Expect(map.keys()[map.keyCount - 1], 40i32)
+    @Expect(map.size, 38)
+}
+
+@Test
+func multiMapPartialIntegerGroupDetachesBeforeReuse(): Unit {
+    let map = MultiMap<String, UInt32>(3)
+    map.add("a", UInt32.Max)
+    map.add("a", 0)
+    let partial = map.removeAll("a")
+    map.add("b", 1)
+    map.add("b", 2)
+    @Expect(partial, [UInt32.Max, 0u32])
+    partial[1] = 99
+    @Expect(map.get("b"), [1u32, 2u32])
+    @Expect(map.removeFirst("b"), Some(1u32))
+    @Expect(map.removeFirst("b"), Some(2u32))
+    @Expect(map.isEmpty)
+}
+
 private class MmSpyState {
     var hashes: Int64 = 0
     var onHash: ?() -> Unit = None
+    var onEqual: ?() -> Unit = None
 }
 
 private class MmSpyKey <: Hashable & Equatable<MmSpyKey> {
@@ -45,7 +122,10 @@ private class MmSpyKey <: Hashable & Equatable<MmSpyKey> {
         id.hashCode()
     }
 
-    public operator func ==(other: MmSpyKey): Bool { id == other.id }
+    public operator func ==(other: MmSpyKey): Bool {
+        if (let Some(hook) <- state.onEqual) { hook() }
+        id == other.id
+    }
 }
 
 private func mmExpectArg(body: () -> Unit): Unit {
@@ -172,8 +252,16 @@ func multiMapReentryClearAndIterator(): Unit {
         mmExpectState({ => let _ = mm.removeFirst(k1) })
         mmExpectState({ => mm.add(k1, 30) })
     })
-    @Expect(mm.get(k1), [10])
+    @Expect(mm.get(MmSpyKey(2, state)).isEmpty())
     state.onHash = None
+    let k2 = MmSpyKey(2, state)
+    mm.add(k2, 20)
+    state.onEqual = Some({ =>
+        state.onEqual = None
+        @Expect(mm.get(k1), [10])
+    })
+    @Expect(mm.get(k1), [10])
+    @Expect(state.onEqual.isNone())
     @Expect(mm.accessStateForTest, 0)
 
     let preClearIt = mm.iterator()
@@ -200,6 +288,29 @@ private func mmRemoveAllDropped(): (MultiMap<String, MmObj>, WeakRef<MmObj>, Wea
     let ra2 = mmAddTracked(mm, "k", 12)
     let _ = mm.removeAll("k")
     (mm, ra1, ra2)
+}
+
+private func mmOverwriteDetached(size: Int64, drop: Int64): (Iterator<MmObj>, WeakRef<MmObj>) {
+    let map = MultiMap<String, MmObj>(64)
+    let item = MmObj(42)
+    let weak = WeakRef(item, CleanupPolicy.EAGER)
+    for (_ in 0..size) { map.add("k", item) }
+    for (_ in 0..drop) { let _ = map.removeFirst("k") }
+    let removed = map.removeAll("k")
+    for (i in 0..removed.size) { removed[i] = MmObj(i) }
+    (removed.iterator(), weak)
+}
+
+@Test
+func multiMapDetachedArrayReleasesOverwrittenReferences(): Unit {
+    // Keep the result alive, not the producer frame. Include full buckets and a 32-to-16 shrink.
+    for ((size, drop) in [(1, 0), (7, 0), (8, 0), (9, 0), (16, 0), (17, 9)]) {
+        let released = observeIteratorOwner({ => mmOverwriteDetached(size, drop) }, { it =>
+            for (i in 0..(size - drop)) { @Expect(it.next().getOrThrow().id, i) }
+            @Expect(it.next().isNone())
+        })
+        @Expect(released, true)
+    }
 }
 
 private func mmClearDropped(): (MultiMap<String, MmObj>, WeakRef<MmObj>, WeakRef<MmObj>) {

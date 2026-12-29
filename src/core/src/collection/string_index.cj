@@ -98,19 +98,10 @@ internal class StringIndex {
     // allocation can leave more capacity but never changes a live row or its index.
     func reserveRow(): Unit {
         if (size < keys.size) { return }
-        let capacity = if (size == 128) { min(limit, 512) } else { int64EntryCapacity(size, limit) }
-        var n = int64InitialHashCap(capacity)
-        while (int64GrowThreshold(n) < capacity) { n = int64NextSlotsCap(n) }
-        let nextSlots = Array<Int64>(n, repeat: 0)
-        let nextHashes = Array<Int64>(capacity, repeat: 0)
+        let capacity = rowCapacity(size, limit)
+        let (nextHashes, nextSlots) = resizedRowIndex(hashes, size, capacity)
         let nextKeys = Array<String>(capacity, repeat: "")
-        if (size > 0) {
-            keys.copyTo(nextKeys, 0, 0, size)
-            hashes.copyTo(nextHashes, 0, 0, size)
-            for (row in 0..size) {
-                nextSlots[int64FindEmptySlot(nextSlots, nextHashes[row])] = row + 1
-            }
-        }
+        if (size != 0) { keys.copyTo(nextKeys, 0, 0, size) }
         keys = nextKeys
         hashes = nextHashes
         slots = nextSlots
@@ -122,7 +113,7 @@ internal class StringIndex {
     }
 
     func replace(row: Int64, key: String, hash: Int64): Unit {
-        erase(row)
+        eraseRowHash(slots, hashes, row)
         install(row, key, hash)
     }
 
@@ -133,27 +124,10 @@ internal class StringIndex {
         slots[slot] = row + 1
     }
 
-    private func slotFor(row: Int64): Int64 {
-        let mask = slots.size - 1
-        var slot = mixInt64(hashes[row]) & mask
-        while (slots[slot] != row + 1) { slot = (slot + 1) & mask }
-        slot
-    }
-
-    private func erase(row: Int64): Unit {
-        // A zero-length view omits position tracking without allocating during removal.
-        int64BackwardShiftDelete(slots, hashes, slots[0..0], slotFor(row))
-    }
-
     func remove(row: Int64): Unit {
-        erase(row)
         size--
-        if (row != size) {
-            let lastSlot = slotFor(size)
-            keys[row] = keys[size]
-            hashes[row] = hashes[size]
-            slots[lastSlot] = row + 1
-        }
+        unlinkDenseRow(slots, hashes, row, size)
+        if (row != size) { keys[row] = keys[size] }
         keys[size] = ""
     }
 }

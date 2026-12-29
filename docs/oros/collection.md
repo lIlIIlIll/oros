@@ -3,7 +3,8 @@
 > [D-067](../../DECISIONS.md#d-067以泛型容器原入口为性能对照主体) 增补：以下 C0–C5
 > 设计与原签收仍对应当时的实现。现版泛型容器按完整类型实参选择单一存储；
 > `Int64` 路径与自然序队列见 [API 手册](api.md#集合容器与算法增量d-061)。
-> 通用保序表删除后按条目身份定位并整体移动引用，不再逐项重写后缀下标，不触发键比较。
+> [D-074](../../DECISIONS.md#d-074通用泛型容器性能与可观察行为) 的通用保序表删除时只移动后缀行号，
+> 不重算后缀键的哈希或比较。通用向量按上限主动扩容，小型有序队列按出队序遍历，升级须配套重编。
 > 通用索引压力探针使用 `LinkedHashMap<Int64, UInt64>`；整数键值对的紧凑表另验扩容与恢复。
 
 **C0 与 C2 `LinkedHashMap`（[D-060](../../DECISIONS.md#d-060c2-插入保序映射-linkedhashmap)）已通过独立代码与验收复审签收（`12/12 pass`，[验收账本](../../evidence/p2/p2-01-collection/acceptance.tsv)，限 Linux x86_64 GNU、Daily `1.3.0-alpha.20261221001010`、纯库静态及重定位 `combined` 消费，独立服务器正式性能对比仍为 `not-run`）。** 公开签名与语义见 [API 手册](api.md#插入保序映射d-060)。**2026-12-24 依 [D-061](../../DECISIONS.md#d-061强制立项-collection-专项-c1-c5) 与 [D-062](../../DECISIONS.md#d-062接受最新-130-cjnative-daily-sdk) 完成 C1–C5 实现、独立验收与独立 NUMA `pyperf` 观测采样（不含 C6）**：Rev 4 冻结设计（[collection-c1-c5-design.md](collection-c1-c5-design.md)）及 10 个独立切片已在 Daily `1.3.0-alpha.15 (cjnative)` 通过三轮独立代码审查、验收审计及独立 NUMA 服务器 `pyperf 2.9.0 --rigorous` 观测采样（2026-12-24 快照 `102/103 pass`）。2026-12-25/26 依 [D-063](../../DECISIONS.md#d-063collection-专项受控-frozen-与具体类型增量追平标准库) 补充受控 `@Frozen`（仅 `BitSet`/`BoundedDeque<T>`）、`oros.algorithm` `String` 重载及 7 个零 `@Frozen` 具体 `Int64*` 容器并完成复测（`0.556×–1.570×`，见 [perf-notes.md](../../evidence/p2/p2-01-collection-c5/perf-notes.md)），经 `CodeRevD063R2`（`PASS`）与 `AcceptRevD063R2`（`ACCEPTED_WITH_NOTES`，[D-063 快照](../../evidence/p2/p2-01-collection-d063/acceptance.tsv)）复审后，当前 C1–C5 **103/103 `pass`、`0 partial`、`0 stale`**（另 `COLL-D063-*` `10/10 pass`）；API 说明见 [api.md](api.md#集合容器与算法增量d-061)；`C6` 维持暂缓。
@@ -90,7 +91,7 @@ C0 已按要求切到 Linux x86_64 GNU、cjnative Daily `1.3.0-alpha.20261221001
 
 ## 5. C2：保序映射和集合
 
-**选首次插入顺序，不选访问顺序或键排序。** [`LinkedHashMap<K, V>`](../../DECISIONS.md#d-060c2-插入保序映射-linkedhashmap) 已冻结并签收；`LinkedHashSet<T>` 经 [D-061](../../DECISIONS.md#d-061强制立项-collection-专项-c1-c5) 完成实现与独立验收（保留 2026-12-23 无删消费现状，不纳入 D-060；[§2](collection-c1-c5-design.md#2-p2-01-collection-c2-setoroscollectionlinkedhashsett)，独立文件复用 `nextOrderCapacity`，[c2-set/acceptance.tsv](../../evidence/p2/p2-01-collection-c2-set/acceptance.tsv) `12/12 pass`）。名称不承诺内部用链表。键复用标准 `Hashable` 和 `Equatable`，相等须为等价关系，相等键散列相同；在表期间保持稳定。键比较和散列须不抛错、不重入。不同键即使散列相同也必须可独立查找。首版不定义容器内容的相等、排序或散列运算。
+**选首次插入顺序，不选访问顺序或键排序。** [`LinkedHashMap<K, V>`](../../DECISIONS.md#d-060c2-插入保序映射-linkedhashmap) 已冻结并签收；`LinkedHashSet<T>` 经 [D-061](../../DECISIONS.md#d-061强制立项-collection-专项-c1-c5) 完成实现与独立验收（保留 2026-12-23 无删消费现状，不纳入 D-060；[§2](collection-c1-c5-design.md#2-p2-01-collection-c2-setoroscollectionlinkedhashsett)，独立文件复用 `nextOrderCapacity`，[c2-set/acceptance.tsv](../../evidence/p2/p2-01-collection-c2-set/acceptance.tsv) `12/12 pass`）。名称不承诺内部用链表。键复用标准 `Hashable` 和 `Equatable`，相等须为等价关系，相等键散列相同；在表期间保持稳定。键散列与相等比较仍须遵守 D-060 的不抛错要求。按 D-074，键比较和散列不应依赖调用次序或次数。若回调意外抛错，原失败透传，不提交变更，原迭代器仍有效。查找时允许嵌套只读，修改时拒绝重入读写。不同键即使散列相同也必须可独立查找。首版不定义容器内容的相等、排序或散列运算。
 
 **冻结契约（`LinkedHashMap<K, V> <: Iterable<(K, V)> where K <: Hashable & Equatable<K>`）。** 显式构造 `init(maxSize: Int64)`；不实现 `std.collection.Map<K, V>` 以免引入活动视图或批量删键冲突；完整签名和语义见 [API 手册](api.md#插入保序映射d-060)。
 

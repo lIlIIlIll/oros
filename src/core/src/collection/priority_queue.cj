@@ -1,10 +1,10 @@
 package oros.collection
 
-import std.collection.ConcurrentModificationException
+import std.collection.{ArrayList, ConcurrentModificationException}
 import std.ref.{CleanupPolicy, WeakRef}
 
 // Limit both insertion moves and prefix storage (8 KiB) by the declared capacity.
-internal const RankedStringLimit: Int64 = 1024
+internal const OrderedQueueLimit: Int64 = 1024
 
 private class PqModToken<T> {
     var owner: ?PriorityQueue<T>
@@ -59,6 +59,19 @@ public class PriorityQueue<T> <: Iterable<T> {
     private let limit: Int64
     // A single typed slot avoids per-comparison boxing of generic callbacks on cjc 1.3.0-alpha.15.
     private let ordering: KeyStorage<Int64PriorityQueue, StringPriorityQueue, Array<(T, T) -> Int64>>
+    // Small general queues move plain T slots, not Option<T> payloads.
+    private var ordered: ?ArrayList<T> = None
+    // Only reference-free integer slots may retain stale bits above count.
+    private var plain = Array<T>()
+
+    @Frozen
+    private prop usesPackedOrder: Bool {
+        get() {
+            limit <= OrderedQueueLimit &&
+                (Array<T>() is Array<Int32> || Array<T>() is Array<UInt32> || Array<T>() is Array<UInt64>)
+        }
+    }
+
     private var heap = Array<Option<T>>()
     private var intHeap = Array<Int64>()
     private var strHeap = Array<String>()
@@ -79,6 +92,10 @@ public class PriorityQueue<T> <: Iterable<T> {
         }
         this.limit = maxSize
         this.ordering = GenericKeys([compare])
+        if (maxSize <= OrderedQueueLimit && !(Array<T>() is Array<Int64>) && !(Array<T>() is Array<String>) &&
+            !usesPackedOrder) {
+            ordered = Some(ArrayList<T>(0))
+        }
     }
 
     internal init(natural: Int64PriorityQueue) {
@@ -123,6 +140,10 @@ public class PriorityQueue<T> <: Iterable<T> {
                 intHeap.size
             } else if (Array<T>() is Array<String>) {
                 strHeap.size
+            } else if (usesPackedOrder) {
+                plain.size
+            } else if (let Some(list) <- ordered) {
+                list.capacity
             } else {
                 heap.size
             }
@@ -149,14 +170,14 @@ public class PriorityQueue<T> <: Iterable<T> {
         Some(readUnchecked(0))
     }
 
-    /// Insert with O(log n) comparisons. Small explicit String queues move O(n) slots
+    /// Insert with O(log n) comparisons. Small ordered queues move O(n) slots
     /// in the worst case. Growth and comparisons complete before committing the insertion.
     @Frozen
     public func push(value: T): Unit {
-        if (let IntegerKeys(queue) <- ordering) {
+        if (Array<T>() is Array<Int64> && let IntegerKeys(queue) <- ordering) {
             return queue.push(storageValue<T, Int64>(value))
         }
-        if (let StringKeys(sq) <- ordering) {
+        if (Array<T>() is Array<String> && let StringKeys(sq) <- ordering) {
             sq.push(storageValue<T, String>(value))
             if (hasIter) { invalidateIterators() }
             return
@@ -169,7 +190,7 @@ public class PriorityQueue<T> <: Iterable<T> {
             pushInt64Custom(value)
         } else if (Array<T>() is Array<String>) {
             let text = storageValue<T, String>(value)
-            if (limit <= RankedStringLimit) {
+            if (limit <= OrderedQueueLimit) {
                 let callbacks = storageValue<Array<(T, T) -> Int64>, Array<(String, String) -> Int64>>(ordering.general)
                 pushRanked(text, callbacks[0])
             } else {
@@ -180,11 +201,45 @@ public class PriorityQueue<T> <: Iterable<T> {
                 if (needGrow) { strHeap = prepared }
                 commitPush(prepared, hole, text)
             }
+        } else if (let Some(list) <- ordered) {
+            insertOrdered(list, value)
         } else {
             pushGeneral(value)
         }
         count++
         if (hasIter) { invalidateIterators() }
+    }
+
+    @Frozen
+    private func pushGeneral(value: T): Unit {
+        if (usesPackedOrder) {
+            let old = plain
+            let growing = count == old.size
+            let dest = if (growing) {
+                Array<T>(packedVectorCapacity(count, count + 1, limit), repeat: value)
+            } else { old }
+            let compare = ordering.general[0]
+            accessState = -1
+            let pos = try {
+                sortedGap(old, count, value, compare)
+            } finally {
+                accessState = 0
+            }
+            if (growing && pos > 0) { old.copyTo(dest, 0, 0, pos) }
+            if (pos < count) { old.copyTo(dest, pos, pos + 1, count - pos) }
+            dest[pos] = value
+            if (growing) { plain = dest }
+            return
+        }
+        let slots = heap
+        let growing = count == slots.size
+        let prepared = if (growing) {
+            Array<Option<T>>(packedVectorCapacity(count, count + 1, limit), repeat: None)
+        } else { slots }
+        let hole = findSiftUpHole(value)
+        if (growing && count != 0) { slots.copyTo(prepared, 0, 0, count) }
+        commitPush(prepared, hole, Some(value))
+        if (growing) { heap = prepared }
     }
 
     private func pushRanked(value: String, compare: (String, String) -> Int64): Unit {
@@ -241,28 +296,25 @@ public class PriorityQueue<T> <: Iterable<T> {
     }
 
     @Frozen
-    private func pushGeneral(value: T): Unit {
-        let preparedHeap = if (count == heap.size) {
-            let next = Array<Option<T>>(nextOrderCapacity(heap.size, limit), repeat: None)
-            if (count > 0) {
-                heap.copyTo(next, 0, 0, count)
-            }
+    private func insertOrdered(list: ArrayList<T>, value: T): Unit {
+        let growing = count == list.capacity
+        let dest = if (growing) {
+            let next = ArrayList<T>(packedVectorCapacity(count, count + 1, limit))
+            if (count != 0) { next.add(all: list) }
             next
-        } else {
-            heap
+        } else { list }
+        let comparator = ordering.general[0]
+        accessState = -1
+        let pos = try {
+            // Only [0, count) is initialized. Comparator reentry cannot resize this
+            // private list. The alias dies before dest.add can mutate its storage.
+            let slots = unsafe { list.getRawArray() }
+            sortedGap(slots, count, value, comparator)
+        } finally {
+            accessState = 0
         }
-        if (limit <= RankedStringLimit) {
-            let pos = findDescPos(value)
-            if (count == heap.size) { heap = preparedHeap }
-            if (pos < count) {
-                preparedHeap.copyTo(preparedHeap, pos, pos + 1, count - pos)
-            }
-            preparedHeap[pos] = Some(value)
-        } else {
-            let hole = findSiftUpHole(value)
-            if (count == heap.size) { heap = preparedHeap }
-            commitPush(preparedHeap, hole, Some(value))
-        }
+        dest.add(value, at: pos)
+        if (growing) { ordered = Some(dest) }
     }
 
     // Both upward walks subtract one only from a positive child index.
@@ -278,14 +330,14 @@ public class PriorityQueue<T> <: Iterable<T> {
         preparedHeap[hole] = value
     }
 
-    /// Remove the minimum or return `None`. Small explicit String queues pop in O(1)
+    /// Remove the minimum or return `None`. Small ordered queues pop in O(1)
     /// without comparisons. Binary heaps locate the path before the O(log n) commit.
     @Frozen
     public func pop(): Option<T> {
-        if (let IntegerKeys(queue) <- ordering) {
+        if (Array<T>() is Array<Int64> && let IntegerKeys(queue) <- ordering) {
             return storageValue<Option<Int64>, Option<T>>(queue.pop())
         }
-        if (let StringKeys(sq) <- ordering) {
+        if (Array<T>() is Array<String> && let StringKeys(sq) <- ordering) {
             let result = sq.pop()
             if (hasIter && result.isSome()) { invalidateIterators() }
             return storageValue<Option<String>, Option<T>>(result)
@@ -294,7 +346,7 @@ public class PriorityQueue<T> <: Iterable<T> {
         if (count == 0) {
             return None
         }
-        if (Array<T>() is Array<String> && limit <= RankedStringLimit) {
+        if (Array<T>() is Array<String> && limit <= OrderedQueueLimit) {
             let last = count - 1
             let minimum = storageValue<String, T>(strHeap[last])
             strHeap[last] = ""
@@ -303,18 +355,26 @@ public class PriorityQueue<T> <: Iterable<T> {
             if (hasIter) { invalidateIterators() }
             return Some(minimum)
         }
-        if (!(Array<T>() is Array<Int64>) && !(Array<T>() is Array<String>) && limit <= RankedStringLimit) {
+        if (usesPackedOrder) {
             let last = count - 1
-            let minimum = match (heap[last]) {
-                case Some(v) => v
-                case None => throw IllegalStateException("PriorityQueue heap slot unexpectedly empty")
-            }
-            heap[last] = None
+            let minimum = plain[last]
             count = last
             if (hasIter) { invalidateIterators() }
             return Some(minimum)
         }
-        let top = itemAt(0)
+        if (let Some(list) <- ordered) {
+            let last = count - 1
+            let minimum = list.remove(at: last)
+            count = last
+            if (hasIter) { invalidateIterators() }
+            return Some(minimum)
+        }
+        popHeap()
+    }
+
+    @Frozen
+    private func popHeap(): Option<T> {
+        let top = itemAt(0, intHeap, strHeap)
         if (count == 1) {
             if (Array<T>() is Array<String>) {
                 strHeap[0] = ""
@@ -326,7 +386,7 @@ public class PriorityQueue<T> <: Iterable<T> {
             return Some(top)
         }
         let newCount = count - 1
-        let last = itemAt(newCount)
+        let last = itemAt(newCount, intHeap, strHeap)
         let (path, depth) = findSiftDownPath(last, newCount)
         if (Array<T>() is Array<Int64>) {
             commitPop(intHeap, path, depth, storageValue<T, Int64>(last))
@@ -386,10 +446,12 @@ public class PriorityQueue<T> <: Iterable<T> {
             for (i in 0..count) {
                 strHeap[i] = ""
             }
-            if (limit <= RankedStringLimit) {
+            if (limit <= OrderedQueueLimit) {
                 for (i in 0..count) { prefixes[i] = 0u64 }
             }
-        } else if (!(Array<T>() is Array<Int64>)) {
+        } else if (let Some(list) <- ordered) {
+            list.clear()
+        } else if (!(Array<T>() is Array<Int64>) && !usesPackedOrder) {
             for (i in 0..count) {
                 heap[i] = None
             }
@@ -413,7 +475,7 @@ public class PriorityQueue<T> <: Iterable<T> {
             return storageValue<Array<Int64>, Array<T>>(out)
         }
         if (Array<T>() is Array<String>) {
-            if (limit <= RankedStringLimit) {
+            if (limit <= OrderedQueueLimit) {
                 return Array<T>(count, { i => readUnchecked(i) })
             }
             let out = Array<String>(count, repeat: "")
@@ -423,7 +485,7 @@ public class PriorityQueue<T> <: Iterable<T> {
         Array<T>(count, { i => readUnchecked(i) })
     }
 
-    /// Iterate in dequeue order for small explicit String queues, heap order otherwise.
+    /// Iterate in dequeue order for small ordered queues, heap order otherwise.
     public func iterator(): Iterator<T> {
         if (let IntegerKeys(queue) <- ordering) {
             return storageValue<Iterator<Int64>, Iterator<T>>(queue.iteratorFor(Some(this)))
@@ -452,13 +514,12 @@ public class PriorityQueue<T> <: Iterable<T> {
 
     internal func readUnchecked(index: Int64): T {
         if (let StringKeys(sq) <- ordering) { return storageValue<String, T>(sq.readUnchecked(index)) }
-        if (Array<T>() is Array<String> && limit <= RankedStringLimit) {
+        if (Array<T>() is Array<String> && limit <= OrderedQueueLimit) {
             return storageValue<String, T>(strHeap[count - index - 1])
         }
-        if (!(Array<T>() is Array<Int64>) && !(Array<T>() is Array<String>) && limit <= RankedStringLimit) {
-            return itemAt(count - index - 1)
-        }
-        itemAt(index)
+        if (usesPackedOrder) { return plain[count - index - 1] }
+        if (let Some(list) <- ordered) { return list[count - index - 1] }
+        itemAt(index, intHeap, strHeap)
     }
 
     @Frozen
@@ -489,33 +550,6 @@ public class PriorityQueue<T> <: Iterable<T> {
             accessState = 0
         }
         hole
-    }
-
-    // Keep generic small queues descending in heap[0..count] so pop is O(1) without comparisons.
-    @Frozen
-    @OverflowWrapping
-    private func findDescPos(value: T): Int64 {
-        let comparator = ordering.general[0]
-        var lo: Int64 = 0
-        var hi: Int64 = count
-        accessState = -1
-        try {
-            while (lo < hi) {
-                let mid = lo + ((hi - lo) >> 1)
-                let midVal = match (heap[mid]) {
-                    case Some(v) => v
-                    case None => throw IllegalStateException("PriorityQueue heap slot unexpectedly empty")
-                }
-                if (comparator(midVal, value) > 0) {
-                    lo = mid + 1
-                } else {
-                    hi = mid
-                }
-            }
-        } finally {
-            accessState = 0
-        }
-        lo
     }
 
     // i < newCount / 2 guarantees 2*i + 2 <= newCount even at the Int64 limit.
@@ -562,11 +596,6 @@ public class PriorityQueue<T> <: Iterable<T> {
     }
 
     @Frozen
-    private func itemAt(index: Int64): T {
-        itemAt(index, intHeap, strHeap)
-    }
-
-    @Frozen
     private func itemAt(index: Int64, integers: Array<Int64>, strings: Array<String>): T {
         if (Array<T>() is Array<Int64>) {
             return storageValue<Int64, T>(integers[index])
@@ -593,7 +622,7 @@ public class PriorityQueue<T> <: Iterable<T> {
 
 extend<T> PriorityQueue<T> where T <: Comparable<T> {
     // Without @Frozen here, cjc 1.3.0-alpha.15 -O2 combined clients can call a null String comparator.
-    /// Create a bounded min-heap using the element's natural order, with no preallocation.
+    /// Create a bounded minimum queue using the element's natural order, with no preallocation.
     /// A negative limit throws IllegalArgumentException. Explicit comparators are never bypassed.
     @Frozen
     public static func natural(maxSize: Int64): PriorityQueue<T> {
@@ -603,12 +632,42 @@ extend<T> PriorityQueue<T> where T <: Comparable<T> {
         if (Array<T>() is Array<String>) {
             return PriorityQueue<T>(StringPriorityQueue(maxSize))
         }
+        if (Array<T>() is Array<Int32> || Array<T>() is Array<UInt64> || Array<T>() is Array<UInt32>) {
+            return PriorityQueue<T>(maxSize, { a, b => if (a < b) { -1 } else { 0 } })
+        }
+        // Both heap and sorted storage only ask whether a precedes b.
         PriorityQueue<T>(maxSize, { a, b =>
             match (a.compare(b)) {
                 case Ordering.LT => -1
-                case Ordering.GT => 1
-                case Ordering.EQ => 0
+                case _ => 0
             }
         })
     }
+}
+
+// Both callers restrict count to the initialized prefix of at most OrderedQueueLimit slots.
+@Frozen
+@OverflowWrapping
+private func sortedGap<T>(slots: Array<T>, count: Int64, value: T, compare: (T, T) -> Int64): Int64 {
+    var base: Int64 = 0
+    var span = count
+    // With at least three candidates both outcomes leave another full probe.
+    while (span >= 3) {
+        let half = span >> 1
+        let mid = base + half
+        let right = compare(value, slots[mid]) < 0
+        base = if (right) { mid + 1 } else { base }
+        span = if (right) { span - half - 1 } else { half }
+        let nextHalf = span >> 1
+        let next = base + nextHalf
+        if (compare(value, slots[next]) < 0) {
+            base = next + 1
+            span -= nextHalf + 1
+        } else {
+            span = nextHalf
+        }
+    }
+    if (span == 2 && compare(value, slots[base + 1]) < 0) { return base + 2 }
+    if (span > 0 && compare(value, slots[base]) < 0) { return base + 1 }
+    base
 }
