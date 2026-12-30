@@ -125,7 +125,8 @@ public struct MonotonicInstant <: Comparable<MonotonicInstant> {
  */
 public interface WakeToken {
     /**
-     * 阻止尚未开始的回调；若回调已在另一线程执行，则等待其退出，回调自身取消时不等待自己。
+     * 阻止尚未开始的回调；若回调已在另一线程执行，则等待其退出。
+     * 除非时钟实现明确支持，否则不得在回调中取消自身的令牌，以免等待自身退出。
      */
     func cancelWake(): Unit
 }
@@ -261,6 +262,7 @@ public class SystemClock <: Clock & UtcClock {
 
     /**
      * 按系统单调时钟调度一次异步唤醒，已到期时也异步派发。回调可能在本方法返回前开始。
+     * `SystemClock` 允许回调调用自身令牌的 `cancelWake()`，此时不等待自己退出。
      *
      * @param at 系统时钟域内的绝对截止时刻。
      * @param onDue 到期后至多执行一次的回调。

@@ -132,11 +132,11 @@ public class LinuxNetworkEngine <: TcpDialer {
      * 启动网络获取引擎，使用独立流引擎的时钟和绑定预算。
      *
      * @param streams 借用的流引擎，须在网络引擎关闭后再关闭。
-     * @param requestCapacity 端点与在途请求共享的正数槽位上限，默认 64。
+     * @param requestCapacity 端点与在途请求共享的槽位上限，范围为 1 至 1048576，默认 64。
      * @param payloadCapacity 在途报文共享的有效载荷字节预算，须为正数，默认 262144。
      * @param tcpMaxPayloadBytes 每方向单次 TCP 载荷上限，1 至 65536 字节；默认 `None` 使用 8192 字节预留扣除请求头后的大小。增大上限须同步增加宿主预算。
      * @throws IllegalArgumentException 容量非正或 TCP 载荷上限越界。
-     * @throws IOException 网络驱动或完成通知通道启动失败。
+     * @throws IOException 网络驱动或完成通知通道启动失败；原生层拒绝超过 1048576 的槽位数时为 `Other`，`nativeStatus` 为 22。
      */
     public init(streams!: LinuxStreamEngine, requestCapacity!: Int64 = 64,
         payloadCapacity!: Int64 = 262144, tcpMaxPayloadBytes!: ?Int64 = None) {
@@ -149,11 +149,11 @@ public class LinuxNetworkEngine <: TcpDialer {
      * 启动网络获取引擎，使连接与文件共用宿主资源。
      *
      * @param combined 借用的组合引擎，须在网络引擎关闭后再关闭。
-     * @param requestCapacity 端点与在途请求共享的正数槽位上限，默认 64。
+     * @param requestCapacity 端点与在途请求共享的槽位上限，范围为 1 至 1048576，默认 64。
      * @param payloadCapacity 在途报文共享的有效载荷字节预算，须为正数，默认 262144。
      * @param tcpMaxPayloadBytes 每方向单次 TCP 载荷上限，1 至 65536 字节；默认 `None` 使用 8192 字节预留扣除请求头后的大小。增大上限须同步增加宿主预算。
      * @throws IllegalArgumentException 容量非正或 TCP 载荷上限越界。
-     * @throws IOException 网络驱动或完成通知通道启动失败。
+     * @throws IOException 网络驱动或完成通知通道启动失败；原生层拒绝超过 1048576 的槽位数时为 `Other`，`nativeStatus` 为 22。
      */
     public init(combined!: LinuxCombined, requestCapacity!: Int64 = 64,
         payloadCapacity!: Int64 = 262144, tcpMaxPayloadBytes!: ?Int64 = None) {

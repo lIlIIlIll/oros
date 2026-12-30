@@ -1,7 +1,8 @@
 """Build the external Oros source reference with an installed cjdoc Daily."""
 
 import argparse
-from collections import Counter
+from collections import Counter, defaultdict
+from hashlib import sha256
 from html import escape
 import json
 from pathlib import Path
@@ -14,6 +15,7 @@ from urllib.parse import unquote, urlsplit
 from release_inputs import JSON_MODULES
 
 ROOT = Path(__file__).resolve().parents[1]
+INVENTORY = ROOT / 'scripts/api_docs_inventory.tsv'
 LINUX = 'src/platforms/linux'
 MODULES = ('src/core', *JSON_MODULES, 'src/providers/tls', LINUX,
            *(f'{LINUX}/oros_linux_{name}' for name in ('http_crypto', 'http_files', 'os', 'pcre2', 'sqlite', 'zlib')))
@@ -194,12 +196,40 @@ def read_json(path):
     return json.loads(path.read_text(encoding='utf-8'))
 
 
-def verify_site(output, group, project):
+def declaration_inventory(report, group):
+    """Fingerprint declarations per input, independently of comments and source positions."""
+    signatures = defaultdict(list)
+    for item in report['declarations']:
+        signatures[item['source']['path']].append(
+            (item['id'], item['ownerId'], item['visibility'], item['sourceApiSignature']))
+    for files in group.values():
+        for path in files:
+            rows = signatures.pop(path.as_posix(), [])
+            rows.sort(key=lambda row: row[0])
+            digest = sha256(json.dumps(rows, sort_keys=True).encode()).hexdigest() if rows else '-'
+            yield f'{path.as_posix()}\t{len(rows)}\t{digest}\n'
+    if signatures:
+        raise ValueError(f'unexpected declaration source: {next(iter(signatures))}')
+
+
+def verify_inventory(rows, work, baseline):
+    # The reviewed baseline includes zero-API inputs; never derive it from this run.
+    candidate = work / baseline.name
+    actual = sorted(rows)
+    candidate.write_text(''.join(actual), encoding='utf-8')
+    expected = baseline.read_text(encoding='utf-8').splitlines(keepends=True)
+    if actual != expected:
+        changed = sorted({line.partition('\t')[0] for line in set(actual) ^ set(expected)})
+        raise ValueError(f'public API inventory mismatch: {changed}; compare {candidate} with {baseline.name}')
+
+
+def verify_site(output, group, project, inventory):
     html = output / 'html'
     if not (html / 'index.html').stat().st_size:
         raise ValueError('empty cjdoc homepage')
     report = read_json(html / 'agent/docs.json')
     verify_scope(report, group)
+    inventory.extend(declaration_inventory(report, group))
     quality = read_json(output / 'coverage/quality.json')
     coverage = read_json(output / 'coverage/coverage.json')
     metrics = coverage['metrics']
@@ -225,8 +255,10 @@ def search_links(html, site):
         if url.scheme or url.netloc or not path.is_relative_to(html) or not path.is_file():
             raise ValueError(f'invalid offline search destination: {href}')
         name = entry['qualifiedName'] or entry['name']
-        if url.path == 'concepts/index.html':
+        if url.path == 'concepts/index.html' or url.path.startswith('concepts/modules/'):
             name += f'（第 {html.parent.name} 组）'
+        elif entry['kind'] == 'extend':
+            name += ' · 扩展：' + entry['summary']
         if entry['parameterTypes'] or entry['kind'] in ('function', 'constructor'):
             name += '(' + ', '.join(entry['parameterTypes']) + ')'
         target = f'../{html.relative_to(site)}/{escape(href, quote=True)}'
@@ -273,6 +305,7 @@ def generate(root):
     groups = [packages(root, dict(module_inputs(root)))]
     parts = []
     totals = Counter()
+    inventory = []
     attempt = 0
     while groups:
         group = groups.pop()
@@ -289,8 +322,9 @@ def generate(root):
             left, right = halves(group)
             groups.extend((right, left))
             continue
-        totals.update(verify_site(output, group, project))
+        totals.update(verify_site(output, group, project, inventory))
         parts.append(output)
+    verify_inventory(inventory, root.parent, INVENTORY)
     if not all(totals[key, 'total'] for key in METRICS):
         raise ValueError('empty coverage denominator')
     if len(parts) > 1:

@@ -1107,13 +1107,12 @@ public class BackendTapeReaderV1 <: JsonReader & GeneratedReadStateV1Owner {
     }
 
     /**
-     * 消费一个 tape 值并构造可修改 AST。
-     *
-     * 重名对象字段后值覆盖前值；数字优先表示为 Int64，精确字面量 -0 与其余非整数保留数字文本。此重载不设置节点预算。
+     * 在合法值起点查看 tape 的类型标签，不消费输入。读取对象字段时须先调用 `readName()`。
+     * 本方法不检查容器当前是否期待值，不能用来判断下一项是字段名还是值。
      *
      * @group 20-generated-spi 生成代码 SPI
-     * @return 独立构造的 JsonNode 树。
-     * @throws JsonException 读取状态、类型标签或 tape 数据无效。
+     * @return 当前标签对应的 JSON 值种类。
+     * @throws JsonException 已到 tape 末尾或类型标签未知。
      */
     public func peekKind(): JsonKind {
         if (position >= bytes.size) { fail("Unexpected end of JSON tape") }
@@ -1131,9 +1130,10 @@ public class BackendTapeReaderV1 <: JsonReader & GeneratedReadStateV1Owner {
 
     /**
      * 消费当前 tape 值并构造节点树，不另设物化节点数上限。重名对象字段以后值覆盖前值。
+     * 仅用于可信 tape；须在上游检查输入预算。本方法不按 `maxStringBytes` 重查字符串长度。
      *
      * @return 独立的根节点，数字字面量 `-0` 保留原文。
-     * @throws JsonException tape 截断、标记无效、读取状态不符或超过读取限额。
+     * @throws JsonException tape 截断、标记无效或读取状态不符。
      * @group 20-generated-spi 生成代码 SPI
      */
     public func readNode(): JsonNode {

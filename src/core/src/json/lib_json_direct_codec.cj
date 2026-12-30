@@ -18,9 +18,10 @@ import std.time.*
 public interface JsonReader {
     /**
      * 查看下一个值的种类，不消费值，也不扣减节点额度。可以跳过并计入值前的空白。
+     * 调用前须定位到合法的值起点，在对象中须先读取字段名。并非所有后端都会检查此状态。
      *
      * @return 随后读取的 JSON 值种类；在读取前重复查看结果相同。
-     * @throws JsonException 当前位置没有可识别的值或读取器状态无效。
+     * @throws JsonException 无法识别值的种类。
      * @group 10-application 应用 API
      * @tag parse
      */

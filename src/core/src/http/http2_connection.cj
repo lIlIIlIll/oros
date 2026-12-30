@@ -980,6 +980,7 @@ public class Http2Connection {
      * @param code 重置原因，默认 Cancel。
      * @throws IllegalArgumentException 流不属于本连接。
      * @throws IllegalStateException 当前状态不允许该操作。
+     * @throws IOException 协议会话接管流后，通过旧视图重置时报 `Closed`。
      */
     public func resetStream(
         stream: Http2Stream,

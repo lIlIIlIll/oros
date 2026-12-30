@@ -713,8 +713,8 @@ public class Http2Stream <: DirectResource {
     /**
      * 确认空 END_STREAM 帧已写入；停止等待不会撤销已提交的帧，后续调用等待原票据。
      * @param options 本次 I/O 期限和取消选项，默认 IOOptions()。
-     * @throws IllegalStateException 正文未达到声明长度或视图不可用。
-     * @throws IOException 存在活动写入时报 Busy，流关闭或等待停止也会失败。
+     * @throws IllegalStateException 正文未达到声明长度。
+     * @throws IOException 旧视图已移交协议会话或流已关闭时报 `Closed`，存在活动写入时报 `Busy`，等待停止也会失败。
      */
     public func endLocalStream(options!: IOOptions = IOOptions()): Unit {
         endOutput(options, adopted: false)
@@ -880,9 +880,9 @@ public class Http2Stream <: DirectResource {
     /**
      * 结束当前流并归还所持租约，不关闭共享连接。
      * @param options 本次 I/O 期限和取消选项，默认 IOOptions()。
-     * @throws IllegalStateException 视图已被接管或等待自身。
+     * @throws IllegalStateException 关闭需要等待自身退出。
      * @throws IllegalArgumentException 期限与时钟域不符。
-     * @throws IOException 操作被停止、超时或传输失败。
+     * @throws IOException 协议会话接管后通过旧视图关闭时报 `Closed`；操作被停止、超时或传输失败也会抛出。
      */
     public func close(options!: IOOptions = IOOptions()): Unit {
         closeView(options, adopted: false)

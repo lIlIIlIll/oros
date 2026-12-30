@@ -15,10 +15,10 @@
 
 | 需求 | 现有证据和替代方案 | 评审建议 |
 | --- | --- | --- |
-| 保留首次插入顺序，覆盖不移位，按位置取键 | [serialization.Map](../../src/core/src/serialization/value.cj#L153) 与 [JsonObject](../../src/core/src/json/lib_json_value.cj#L2577) 均重复维护名称数组和键值表；前者先插数组再写表，在 `1.3.0-alpha.20261126001016` 的 `8MB` 堆实测 `OutOfMemoryError` 分裂为 `6928/6927`。仅用链表会使[配置展开](../../src/core/src/config/config.cj#L128)按位遍历退化为平方级 | C2 主场景，优先冻结设计。保留常数时间 `keyAt`、OOM 提交一致与无后缀重散列删除，接受线性删除；不自动迁移旧包或改变序列化规则 |
-| 首次出现去重，截取前 N 个不同值 | [CLI 补全](../../src/core/src/cli/completion.cj#L75) 同时维护 `HashSet` 和 `ArrayList`；[外部断言](../../examples/tools/src/cli_extension.cj#L55) 要求两个 `json` 不挤掉 `json-lines`。C0 实测 `HashSet.add` 加 `ArrayList` 2,000 项占 `685,680 B`，带条目的集合方案占 `886,976 B`（多 `29.4%`） | 只增不删点位优先用 `HashSet.add` 布尔返回简化；仅当确实需要删除和顺序失效语义共享时才公开 `LinkedHashSet` |
-| 稳定删除一批元素，谓词失败后可以继续用同一个列表 | 全仓生产源码无 `removeIf` 调用；[CookieJar.purgeExpired](../../src/core/src/http/cookie.cj#L483) 采用无异常的倒序逐项删除。C0 证实新基线仍会在抛错时损毁标准列表，但 `20261221` 已修复自插入，且泛型 `Array<Option<T>>` 令整数槽占用翻倍 | 2026-12-23 原建议暂不立项；已由 [D-061](../../DECISIONS.md#d-061强制立项-collection-专项-c1-c5) 强制立项，冻结设计见 [C1 §1](collection-c1-c5-design.md#1-p2-01-collection-c1oroscollectionvectort)（`APPROVED_FOR_DESIGN_FREEZE`） |
-| 排序、缓存、资源交接 | [配置键快照](../../examples/tools/src/config_graph.cj#L32) 按字典序；[缓存](../../src/core/src/cache/lru_cache.cj#L7) 区分访问序和写入序；[资源池](../../src/core/src/pool/admission.cj#L52) 持有可撤销的等待节点 | 排除。插入序不满足这些契约。保留 [D-050](../../DECISIONS.md#d-050第三批资源复用与指标采集) 的淘汰和交接职责 |
+| 保留首次插入顺序，覆盖不移位，按位置取键 | [serialization.Map](../../src/core/src/serialization/value.cj#L256) 与 [JsonObject](../../src/core/src/json/lib_json_value.cj#L2577) 均重复维护名称数组和键值表；前者先插数组再写表，在 `1.3.0-alpha.20261126001016` 的 `8MB` 堆实测 `OutOfMemoryError` 分裂为 `6928/6927`。仅用链表会使[配置展开](../../src/core/src/config/config.cj#L206)按位遍历退化为平方级 | C2 主场景，优先冻结设计。保留常数时间 `keyAt`、OOM 提交一致与无后缀重散列删除，接受线性删除；不自动迁移旧包或改变序列化规则 |
+| 首次出现去重，截取前 N 个不同值 | [CLI 补全](../../src/core/src/cli/completion.cj#L79) 同时维护 `HashSet` 和 `ArrayList`；[外部断言](../../examples/tools/src/cli_extension.cj#L55) 要求两个 `json` 不挤掉 `json-lines`。C0 实测 `HashSet.add` 加 `ArrayList` 2,000 项占 `685,680 B`，带条目的集合方案占 `886,976 B`（多 `29.4%`） | 只增不删点位优先用 `HashSet.add` 布尔返回简化；仅当确实需要删除和顺序失效语义共享时才公开 `LinkedHashSet` |
+| 稳定删除一批元素，谓词失败后可以继续用同一个列表 | 全仓生产源码无 `removeIf` 调用；[CookieJar.purgeExpired](../../src/core/src/http/cookie.cj#L545) 采用无异常的倒序逐项删除。C0 证实新基线仍会在抛错时损毁标准列表，但 `20261221` 已修复自插入，且泛型 `Array<Option<T>>` 令整数槽占用翻倍 | 2026-12-23 原建议暂不立项；已由 [D-061](../../DECISIONS.md#d-061强制立项-collection-专项-c1-c5) 强制立项，冻结设计见 [C1 §1](collection-c1-c5-design.md#1-p2-01-collection-c1oroscollectionvectort)（`APPROVED_FOR_DESIGN_FREEZE`） |
+| 排序、缓存、资源交接 | [配置键快照](../../examples/tools/src/config_graph.cj#L32) 按字典序；[缓存](../../src/core/src/cache/lru_cache.cj#L7) 区分访问序和写入序；[资源池](../../src/core/src/pool/admission.cj#L74) 持有可撤销的等待节点 | 排除。插入序不满足这些契约。保留 [D-050](../../DECISIONS.md#d-050第三批资源复用与指标采集) 的淘汰和交接职责 |
 
 **贯穿场景。** 独立工具按输入顺序编辑字段，再从多组字段名生成有限额的补全候选。写入 `b:1, a:2, b:3` 后输出 `b:3, a:2`；删除 `b` 再写 `b:4` 后输出 `a:2, b:4`。将其键与 `a, c` 合并，限三个不同候选，得到 `a, b, c`。这是拟议的外部消费，不是现有包已经迁移的声明。
 
@@ -28,8 +28,8 @@
 
 | 候选 | 原立项门槛 | 2026-12-23 事实证据 | 2026-12-24 裁决 |
 | --- | --- | --- | --- |
-| C1 `Vector` | 需要保留同一列表身份、且谓词抛错后仍要求原内容与迭代资格不变的批量删除消费方，且标准组合不能同时满足语义与成本 | 全仓生产源码无 `removeIf` 调用；[`CookieJar.purgeExpired`](../../src/core/src/http/cookie.cj#L483) 为无异常倒序逐项删除；C0 实测标准 `ArrayList` 抛错批删仍损毁，但现有消费可用 `filter` 替换或纯算法助手；无保留对象身份的消费方 | D-061 已验收（[acceptance.tsv](../../evidence/p2/p2-01-collection-c1/acceptance.tsv)，`12/12 pass`，`T002–T003` `pass`） |
-| C2 `LinkedHashSet` | 需要删除/清空与插入顺序失效语义共享的消费方，且不能由 `HashSet.add` 布尔返回加列表满足 | 唯一保序去重消费 [`CLI CompletionList`](../../src/core/src/cli/completion.cj#L75) 只追加/包含，`HashSet.add` 布尔返回足够；C0 2,000 项 `HashSet+ArrayList` 为 `685,680 B`，带条目集合为 `886,976 B`（多 `29.4%`） | D-061 已验收（[acceptance.tsv](../../evidence/p2/p2-01-collection-c2-set/acceptance.tsv)，`12/12 pass`，`T008` `pass`） |
+| C1 `Vector` | 需要保留同一列表身份、且谓词抛错后仍要求原内容与迭代资格不变的批量删除消费方，且标准组合不能同时满足语义与成本 | 全仓生产源码无 `removeIf` 调用；[`CookieJar.purgeExpired`](../../src/core/src/http/cookie.cj#L545) 为无异常倒序逐项删除；C0 实测标准 `ArrayList` 抛错批删仍损毁，但现有消费可用 `filter` 替换或纯算法助手；无保留对象身份的消费方 | D-061 已验收（[acceptance.tsv](../../evidence/p2/p2-01-collection-c1/acceptance.tsv)，`12/12 pass`，`T002–T003` `pass`） |
+| C2 `LinkedHashSet` | 需要删除/清空与插入顺序失效语义共享的消费方，且不能由 `HashSet.add` 布尔返回加列表满足 | 唯一保序去重消费 [`CLI CompletionList`](../../src/core/src/cli/completion.cj#L79) 只追加/包含，`HashSet.add` 布尔返回足够；C0 2,000 项 `HashSet+ArrayList` 为 `685,680 B`，带条目集合为 `886,976 B`（多 `29.4%`） | D-061 已验收（[acceptance.tsv](../../evidence/p2/p2-01-collection-c2-set/acceptance.tsv)，`12/12 pass`，`T008` `pass`） |
 
 ### 工作分组与退出条件
 
@@ -38,8 +38,8 @@
 | C0 | 指定 SDK 行为、标准组合对照、公开泛型存储试验 | 已完成（`1.3.0-alpha.20261221001010`）。按候选比较契约和代价 |
 | C1 | `Vector`：同一对象上的有界修改、批量失败保证 | 已实现并通过独立验收（[c1/acceptance.tsv](../../evidence/p2/p2-01-collection-c1/acceptance.tsv)，`12/12 pass`，`T002–T003` `pass`） |
 | C2 | `LinkedHashMap`、`LinkedHashSet`：插入保序、去重和独立快照 | `LinkedHashMap` 按 D-060 签收（`12/12 pass`）；`LinkedHashSet` 按 D-061 验收（[c2-set/acceptance.tsv](../../evidence/p2/p2-01-collection-c2-set/acceptance.tsv)，`12/12 pass`，`T008` `pass`） |
-| C3 | `BitSet`、`PriorityQueue`、固定容量双端队列 | 三项均已验收（[pq](../../evidence/p2/p2-01-collection-c3-priority-queue/acceptance.tsv) `10/10`、`T010` `pass`；`BitSet` `9/9`、`BoundedDeque<T>` `9/9` 已在 [D-063 快照](../../evidence/p2/p2-01-collection-d063/acceptance.tsv)复审通过，`T009`/`T011` `pass`）。保留 [DNS 偏移标志](../../src/core/src/net/dns_wire.cj#L639) 仅需 14 位上界等现状说明 |
-| C4 | `MultiMap`、`MultiSet`、`BiMap` 及 `oros.algorithm` 集合算法 | 四项均已验收（`MultiMap` `12/12`、`MultiSet` `12/12`、`BiMap` `13/13`、`T012` `pass`；`oros.algorithm` `7/7` 已在 [D-063 快照](../../evidence/p2/p2-01-collection-d063/acceptance.tsv)复审通过，`T013` `pass`）；[HTTP 头](../../src/core/src/http/model.cj#L150) 不自动迁移 |
+| C3 | `BitSet`、`PriorityQueue`、固定容量双端队列 | 三项均已验收（[pq](../../evidence/p2/p2-01-collection-c3-priority-queue/acceptance.tsv) `10/10`、`T010` `pass`；`BitSet` `9/9`、`BoundedDeque<T>` `9/9` 已在 [D-063 快照](../../evidence/p2/p2-01-collection-d063/acceptance.tsv)复审通过，`T009`/`T011` `pass`）。保留 [DNS 偏移标志](../../src/core/src/net/dns_wire.cj#L833) 仅需 14 位上界等现状说明 |
+| C4 | `MultiMap`、`MultiSet`、`BiMap` 及 `oros.algorithm` 集合算法 | 四项均已验收（`MultiMap` `12/12`、`MultiSet` `12/12`、`BiMap` `13/13`、`T012` `pass`；`oros.algorithm` `7/7` 已在 [D-063 快照](../../evidence/p2/p2-01-collection-d063/acceptance.tsv)复审通过，`T013` `pass`）；[HTTP 头](../../src/core/src/http/model.cj#L279) 不自动迁移 |
 | C5 | 外部消费、差分、成本对照和独立验收 | `7/7 pass`（[c5/acceptance.tsv](../../evidence/p2/p2-01-collection-c5/acceptance.tsv)，`T014`）；`COLL-C5-PERF` 已依 `D-063` Round 3 严格同版本补测与收口门槛转为 `pass`（[perf-notes.md](../../evidence/p2/p2-01-collection-c5/perf-notes.md)，2026-12-24 `-O2` `1.85×–12.26×`，2026-12-26 `D-063` R1/R2 `0.556×–1.570×` + R3 5 对闭合） |
 | C6 | 普通哈希表、排序树及各自的集合 | 暂缓（不在 D-061 立项范围）。仅当公开标准能力阻碍已确认契约或对照证明成本不可接受时重审；链表、并发与持久化集合不在本轮 |
 
@@ -114,13 +114,13 @@ C0 已按要求切到 Linux x86_64 GNU、cjnative Daily `1.3.0-alpha.20261221001
 
 | 候选 | 现状对照 | 实施前必须冻结的设计要点 |
 | --- | --- | --- |
-| `BitSet` | [DNS 偏移标志](../../src/core/src/net/dns_wire.cj#L639) 仅需 14 位上界，暂不迁移 | 显式最大位数 `maxBits`、`UInt64` 字数组、`set`/`clear`/`test`/`cardinality`/集合运算（并/交/差/异或）、越界异常与长度不匹配策略、清零高位尾比特不变量 |
+| `BitSet` | [DNS 偏移标志](../../src/core/src/net/dns_wire.cj#L833) 仅需 14 位上界，暂不迁移 | 显式最大位数 `maxBits`、`UInt64` 字数组、`set`/`clear`/`test`/`cardinality`/集合运算（并/交/差/异或）、越界异常与长度不匹配策略、清零高位尾比特不变量 |
 | `PriorityQueue` | 离线排序取前 k 项仍可满足非在线需求 | 显式 `maxSize` 与比较器契约、二叉堆上浮/下沉、比较器重入守卫与抛错原子恢复、等键次序声明（不默认承诺稳定）、弱引用释放与失效令牌 |
 | 固定容量双端队列 | 标准 `ArrayDeque` 无自定义禁扩容上界 | 显式 `maxSize`（严格禁超界扩容）、环形数组头尾游标回绕、`pushFront`/`pushBack`/`popFront`/`popBack`/`peekFront`/`peekBack`、空满边界、失效令牌与弱引用释放 |
 
 ## 5.2 C4：关系容器与算法分工（D-061 立项，已冻结）
 
-四项各自独立设计、评审、实现与验收，遵守 [D-061](../../DECISIONS.md#d-061强制立项-collection-专项-c1-c5) 的包职责边界：动态维护关系入 `oros.collection`，一次分组／计数／集合算法归 `oros.algorithm`，不自动迁移 [HTTP 头](../../src/core/src/http/model.cj#L150)。
+四项各自独立设计、评审、实现与验收，遵守 [D-061](../../DECISIONS.md#d-061强制立项-collection-专项-c1-c5) 的包职责边界：动态维护关系入 `oros.collection`，一次分组／计数／集合算法归 `oros.algorithm`，不自动迁移 [HTTP 头](../../src/core/src/http/model.cj#L279)。
 
 | 候选 | 归属包 | 实施前必须冻结的设计要点 |
 | --- | --- | --- |

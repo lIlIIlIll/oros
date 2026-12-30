@@ -346,6 +346,7 @@ public class LinuxProcessEngine <: ProcessEngine & ToolRunner {
      * @throws IllegalStateException 未在受管任务作用域内调用。
      * @throws ProcessLaunchError 找不到程序或启动失败。
      * @throws IOException 启动前已停止、引擎关闭或预算不足。
+     * @throws ProcessWaitError 丢失等待权等故障导致无法确认原始子进程的等待状态。
      */
     public func runTool(program: ToolProgram, environment: Environment, input: ByteView, limits: ToolLimits,
         options!: IOOptions): ToolResult {
@@ -716,7 +717,8 @@ public class LinuxProcessEngine <: ProcessEngine & ToolRunner {
     /**
      * 停止接纳，通知工具和捕获任务停止，关闭管道并等待驱动退出；重复调用等待同一次清理。
      *
-     * @throws IOException 管道释放、进程等待或完成通知失败。
+     * @throws IOException 管道释放或完成通知失败。
+     * @throws ProcessWaitError 无法确认原始子进程的等待状态；若与 `runTool` 报告同一等待故障，保留原异常对象。
      * @throws IllegalStateException 原生驱动无法确认退出。
      */
     public func shutdown(): Unit {

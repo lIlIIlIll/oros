@@ -383,7 +383,7 @@ public class UsageError <: Exception {
     /**
      * 辅助定位导致错误的参数。
      *
-     * @return 出错的原始词元，无法定位时为 None。
+     * @return 语法错误时通常为原始参数，类型转换失败时为选项值文本。例如 `--count=abc` 的整数转换失败返回 `Some("abc")`。无法定位时为 `None`。
      */
     public let token: Option<String>
 

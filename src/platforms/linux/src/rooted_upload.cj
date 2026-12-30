@@ -71,7 +71,7 @@ public func stageRootedFile(root: LinuxDirectory, filename: String, maximumBytes
 @When[orosHttpFiles == "enabled"]
 public enum LinuxFileFailure {
     /**
-     * 文件名或相对路径不符合安全约束，如为空、超长、含非法字符或目录越界。
+     * 文件名或相对路径不符合安全约束，如为空、超长、含非法字符、目录越界或遇到被拒绝的符号链接（`ELOOP`）。
      */
     | UnsafeName
     /**
@@ -79,7 +79,7 @@ public enum LinuxFileFailure {
      */
     | NotFound
     /**
-     * 权限不足或路径包含被拒绝的符号链接。
+     * 权限不足（`EACCES` 或 `EPERM`）。
      */
     | Forbidden
     /**

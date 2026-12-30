@@ -147,7 +147,7 @@ public class ManualAlarm <: WakeToken {
     }
 
     /**
-     * 撤销尚未开始的回调，已开始则等到其返回。不要在该回调内部等待自身。
+     * 撤销尚未开始的回调，已开始则等到其返回。不得在该回调中调用自身令牌的 `cancelWake()`，否则会自等待。
      */
     public func cancelWake(): Unit {
         synchronized(gate) {

@@ -230,35 +230,35 @@ public class GzipHttp2Response <: DirectReader & DirectResource {
      */
     public prop contentLength: ?Int64 { get() { if (decoder.isSome()) { None<Int64> } else { wireContentLength } } }
     /**
-     * 判断是否选用 gzip 解码。
-     *
-     * @return 已绑定解码器时为 true。
-     */
-    public prop encodedBytesRead: Int64 { get() { match (decoder) { case Some(d) => d.encodedBytesRead; case None => 0 } } }
-    /**
      * 统计解码器实际拉取的压缩数据。
      *
      * @return 包含预读的字节总数，透传时为零。
      */
-    public prop decodedBytes: Int64 { get() { match (decoder) { case Some(d) => d.decodedBytes; case None => 0 } } }
+    public prop encodedBytesRead: Int64 { get() { match (decoder) { case Some(d) => d.encodedBytesRead; case None => 0 } } }
     /**
      * 统计解码器已产生的明文，后续校验失败不回退。
      *
      * @return 累计明文字节数，透传时为零。
      */
-    public prop memberCount: Int64 { get() { match (decoder) { case Some(d) => d.memberCount; case None => 0 } } }
+    public prop decodedBytes: Int64 { get() { match (decoder) { case Some(d) => d.decodedBytes; case None => 0 } } }
     /**
      * 统计已接受成员头的数量。
      *
      * @return 已识别的 gzip 成员数，透传时为零。
      */
-    public prop integrityVerified: Bool { get() {
-        match (decoder) { case Some(d) => d.integrityVerified; case None => false }
-    } }
+    public prop memberCount: Int64 { get() { match (decoder) { case Some(d) => d.memberCount; case None => 0 } } }
     /**
      * 判断是否已校验所有成员尾部并确认源 EOF。
      *
      * @return 完整验证结束时为 true，透传时为 false。
+     */
+    public prop integrityVerified: Bool { get() {
+        match (decoder) { case Some(d) => d.integrityVerified; case None => false }
+    } }
+    /**
+     * 查看 HTTP/2 尾部字段。解码时须先通过完整性检查。
+     *
+     * @return 底层流提供的尾部；解码尚未验证或没有尾部时为 `None`。
      */
     public prop trailers: ?Http2HeaderList { get() {
         if (let Some(d) <- decoder && !d.integrityVerified) { return None<Http2HeaderList> }
@@ -266,11 +266,11 @@ public class GzipHttp2Response <: DirectReader & DirectResource {
     } }
 
     /**
-     * 在解码通过完整性检查后公开 HTTP 尾部。
+     * 读取下一段正文。透传时，非空读取遇 EOF 会关闭当前流；除 `Busy` 外的读取失败会放弃该流。
      *
      * @param destination 调用方提供的输出缓冲区，不保留引用。
      * @param options 本次操作的截止时间和取消选项，默认使用 IOOptions()。
-     * @return 可用的尾部，尚未验证或没有尾部时为 None。
+     * @return 写入目标的字节数；空目标返回零，非空目标返回零表示 EOF。
      * @throws GzipException 解码并发冲突、格式无效、校验失败或超出解码限额。
      * @throws IOException 已关闭、取消、超时或源读取失败。
      */

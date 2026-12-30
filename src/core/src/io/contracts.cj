@@ -1130,9 +1130,9 @@ public struct Completion {
     private var seekRangeFailure = false
 
     /**
-     * 判定原请求的完成状态。
+     * 记录原请求的状态码。零只表示没有状态码型失败，不能据此单独判定成功。
      *
-     * @return 成功为零，失败为 Oros 负码或原生正码。
+     * @return Oros 负码、原生正码或零。还须考虑 `raised`、`raisedError`、关闭和定位的失败结果。
      */
     public let status: Int32
     /**
@@ -1142,9 +1142,9 @@ public struct Completion {
      */
     public let transferred: Int64
     /**
-     * 承载非字节传输操作的数值结果。
+     * 承载请求成功时的数值结果。成功读写必须与 `transferred` 一致，非空写入还必须有正进度。
      *
-     * @return 例如定位后的字节位置、文件长度或选项有效值。
+     * @return 读写字节数，或定位后的字节位置、文件长度、选项有效值等非传输结果。
      */
     public let value: Int64
     /**
@@ -1192,9 +1192,11 @@ public struct Completion {
     /**
      * 组装完成记录；提供方须确保各字段与请求种类及实际进度一致。
      *
-     * @param status 成功为零，失败为非零状态码。
+     * 成功读写若两个计数不一致，或非空写入报告零进度，宿主在发布时拒绝记录并将引擎置为故障。
+     *
+     * @param status 状态码型失败用 Oros 负码或原生正码；无此类失败时填零，仍可携带异常或错误。
      * @param transferred 当前边界已经完成的非负字节数，默认为零。
-     * @param value 请求的数值结果，默认零。
+     * @param value 请求的数值结果，默认零。成功读写须填入与 `transferred` 相同的字节数。
      * @param raised 在观察时抛出的原异常，默认 None。
      * @param raisedError 在观察时抛出的原错误，默认 None。
      * @param wakeError 唤醒通道错误码，默认零。

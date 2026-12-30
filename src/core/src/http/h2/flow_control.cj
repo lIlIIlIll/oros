@@ -707,10 +707,10 @@ public class Http2FlowController {
      * 按应用实际消费归还接收额度，小额更新合并到半窗口阈值。
      *
      * @param streamId 操作对应的流编号。
-     * @param bytes 本次消费的字节数，不得超过未消费的余额。
+     * @param bytes 本次消费的字节数，必须为正且不得超过未消费的余额。
      * @return 当前须发送的 WINDOW_UPDATE 帧，合并等待时为空。
      * @throws IllegalStateException 目标流不在活动账户中。
-     * @throws IllegalArgumentException 消费量为负或超出已收数据。
+     * @throws IllegalArgumentException 消费量为零、为负或超过未消费的余额。
      */
     public func consumeReceived(streamId: Http2StreamId, bytes: Int64): Array<Http2Frame> {
         consumeReceivedWithPolicy(streamId, bytes, false)
@@ -720,10 +720,10 @@ public class Http2FlowController {
      * 丢弃正文时立即归还已消费额度，避免占用共享窗口。
      *
      * @param streamId 操作对应的流编号。
-     * @param bytes 本次消费的字节数，不得超过未消费的余额。
+     * @param bytes 本次消费的字节数，必须为正且不得超过未消费的余额。
      * @return 应立即发送的窗口更新帧。
      * @throws IllegalStateException 目标流不在活动账户中。
-     * @throws IllegalArgumentException 消费量为负或超出已收数据。
+     * @throws IllegalArgumentException 消费量为零、为负或超过未消费的余额。
      */
     public func consumeReceivedNow(streamId: Http2StreamId, bytes: Int64): Array<Http2Frame> {
         consumeReceivedWithPolicy(streamId, bytes, true)

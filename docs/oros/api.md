@@ -14,6 +14,11 @@ python3 -B scripts/generate_api_docs.py --work "$HOME/oros-api-docs"
 站点包含机器可读的源码信息。覆盖率仅统计源码声明；源码模式不展开 `@Derive` 和测试条件下的 `@Test`，
 有这些诊断的分组保留 `partial` 状态，不代表宏展开后的完整 API。
 
+生成器将每个源码文件的外部声明数量和签名摘要与源码仓库中的 `scripts/api_docs_inventory.tsv` 比对。
+`0` 和 `-` 表示已核对该文件没有外部声明。清单不符时生成失败，工作目录中的 `api_docs_inventory.tsv`
+可用于定位差异。新增、移动或修改 API 时，先逐项核对源码、声明归属、可见性和重载，再更新清单中的对应行。
+不要仅因为覆盖率达到 100% 就接受新的清单。
+
 ## 原生目标复制与 TCP 分块（D-066）
 
 `ByteView` 的 `public unsafe func copyToNative(destination: CPointer<Byte>, capacity: Int64): Unit`
@@ -293,6 +298,7 @@ Linux `beforePublish` 抛出 `Exception` 且撤销也失败时，捕获到的仍
 - 提供者侧 `opts.scheduleProviderDeadline(clock, onDue)` 只登记原期限的闹钟，不在回调中重新读时钟。回调收到的可选见证只是停止提议；确认该提议在原生决定或对象交付中胜出后，才用 `opts.projectDeadlineFailure(proof, result)` 将见证与精确进度、native status 及原因合并。原生 `ETIMEDOUT`、后到唤醒及父停止均不得借用该见证。
 - `spawnScopedAfterDrain(body, notify)` 在本任务的登记全部退役后、任务结果可 join 前调用一次 `notify`。通知必须有界、不抛异常且不等待本任务；它不能代替 `await()` 的汇合或覆盖 `body` 的失败。
 - 仅在对接 provider 状态协议时用 `kind.statusCode` 与 `IOErrorKind.fromStatusCode(status)`；0 表示成功，不能转换成错误，非零未知状态归 `Other`。`RequestAuthority.install` 以 `None` 表示尚无停止，`offerStop` 接收 `IOErrorKind`。外部穷举见 `examples/sync/src/typed_errors.cj`。
+- 提供方发布成功读写记录时填 `Completion(0, transferred: n, value: n)`；非空写入须有正进度。计数不符或非空写入成功却无进度会使引擎进入故障状态。`status == 0` 只排除状态码型失败，不能排除 `raised`、`raisedError`、关闭或定位失败。
 - `Completion.forIOFailure` 要求首因及每个已提供的后因均为非零状态，进度非负，后因不得超过总进度。未知的非零码（包括 `Int32.Min`）是 `Other`；只有 `Completion.seekOutOfRange()` 表达动态 seek 参数越界。普通成功仍用 `Completion(0, ...)`。
 - `Completion.laterCauseCount` 只计实际填写的后因，可用 `0..laterCauseCount` 迭代 `laterCause(i)`。负数、未填写位置和超大下标一律抛 `IndexOutOfBoundsException`，不会返回空槽或重复最后一项。
 
@@ -643,7 +649,7 @@ Linux 选配：先用 `LinuxEngine.openDirectory(path)` 或 `LinuxCombined.openD
 
 用 `Field<T>(name, decode, encode, defaultValue: ...)` 声明文档中的字段名。`read(map)` 仅在该名称缺失时调用 `Some({ => ... })` 中的默认值函数；未提供默认值则抛 `MissingFieldError`，其 `name` 为缺失的字段名。显式 `null` 仍交给 `decode`。`write(map, value)` 总是以该名称写出编码结果，包括与默认值相同的显式值。可运行示例见 [`examples/json_stream`](../../examples/json_stream/src/main.cj)。
 
-`JsonReader.peekKind()` 可以跳过并计入值前空白，但不消费值或预扣节点额度。重复查看再读取仍得到同一值。`ValueCodec` 直接读写 `Value`；`toValue(JsonValueView, limits: ...)` 和 `toJsonNode(Value, limits: ...)` 才构造另一种表示。自定义 reader 需实现 `peekKind()` 并重新编译。默认 `JsonDocument` 由 GC 管理；高级后端的关闭契约和支持范围另列。
+`JsonReader.peekKind()` 须在合法值起点调用，对象中须先读取字段名；不要依赖它校验读取状态。它可以跳过并计入值前空白，但不消费值或预扣节点额度。重复查看再读取仍得到同一值。`ValueCodec` 直接读写 `Value`；`toValue(JsonValueView, limits: ...)` 和 `toJsonNode(Value, limits: ...)` 才构造另一种表示。自定义 reader 需实现 `peekKind()` 并重新编译。默认 `JsonDocument` 由 GC 管理；高级后端的关闭契约和支持范围另列。
 
 ### 移交已有描述符 adopt 与 adoptStream
 
@@ -708,7 +714,7 @@ Linux 选配：先用 `LinuxEngine.openDirectory(path)` 或 `LinuxCombined.openD
 
 | 类型 | 关键签名 | 输入域、异常、复杂度与残余限制 |
 | --- | --- | --- |
-| `Vector<T> <: Iterable<T>` | `init(maxSize: Int64)`；`size`/`maxSize`/`capacity`/`isEmpty`；`[i]`/`[i]=v`；`reserve(additional)`；`add(value)`；`insertAll(at, source): Int64`；`remove(at): T`；`removeIf(predicate): Int64`；`clear()`；`toArray(): Array<T>`；`iterator()` | 所有类型与 `Int64Vector` 共用增长策略（第一次追加最多 4 槽，此后容量小于 512 时按 8 倍、否则按 2 倍增长，受 `maxSize` 限制），可观察到 `capacity` 序列变化。严格 `size <= capacity <= maxSize`，区分 `Some(None)` 与空槽；`reserve` 负增量抛 `IllegalArgumentException`，溢出/超限抛 `IllegalStateException`；越界抛 `IndexOutOfBoundsException`。`insertAll` 仅拉取一次源并懒暂存，自插入读取原快照，源中途抛错不改原状态；`removeIf` 单遍原地压实（回调期间读自身可能观察到原地压实中间态），无命中不失效；谓词中途抛错时恢复重入保护并保留未测试尾部与有效结构（已命中前缀可能已移除且活迭代器失效，`Int64`/`String` 特化保持原子性）。`add` 摊销 `O(1)`，`insertAll`/`remove`/`removeIf` `O(n)`。 |
+| `Vector<T> <: Iterable<T>` | `init(maxSize: Int64)`；`size`/`maxSize`/`capacity`/`isEmpty`；`[i]`/`[i]=v`；`reserve(additional)`；`add(value)`；`insertAll(at, source): Int64`；`remove(at): T`；`removeIf(predicate): Int64`；`clear()`；`toArray(): Array<T>`；`iterator()` | 所有类型与 `Int64Vector` 共用增长策略（从零容量单项 `add` 最多分配 4 槽，批量插入或预留可一次分配更多，此后容量小于 512 时按 8 倍、否则按 2 倍增长，受 `maxSize` 限制），可观察到 `capacity` 序列变化。严格 `size <= capacity <= maxSize`，区分 `Some(None)` 与空槽；`reserve` 负增量抛 `IllegalArgumentException`，溢出/超限抛 `IllegalStateException`；越界抛 `IndexOutOfBoundsException`。`insertAll` 仅拉取一次源并懒暂存，自插入读取原快照，源中途抛错不改原状态；`removeIf` 单遍原地压实（回调期间读自身可能观察到原地压实中间态），无命中不失效；谓词中途抛错时恢复重入保护并保留未测试尾部与有效结构（已命中前缀可能已移除且活迭代器失效，`Int64`/`String` 特化保持原子性）。`add` 摊销 `O(1)`，`insertAll`/`remove`/`removeIf` `O(n)`。 |
 | `LinkedHashSet<T> <: Iterable<T>`（`T <: Hashable & Equatable<T>`） | `init(maxSize: Int64)`；`size`/`maxSize`/`isEmpty`；`contains(v): Bool`；`add(v): Bool`；`remove(v): Bool`；`clear()`；`elementAt(i): T`；`toArray(): Array<T>`；`iterator()` | 首次插入序、保留首次对象身份。空表零回调早退；重复添加不移位、满表不报错、不失效。`remove` `O(n)` 左移后缀不重散列，缺失不失效；通用存储非空 `clear` 先备妥新索引再替换并保留顺序数组容量；越界抛 `IndexOutOfBoundsException`。键须稳定且不重入。 |
 | `BitSet <: Iterable<Int64>` | `init(maxBits: Int64)`；`maxBits`/`cardinality`/`isEmpty`；`test(bit): Bool`；`set(bit): Bool`；`clear(bit): Bool`；`clear()`；`nextSetBit(from): ?Int64`；`unionWith`/`intersectWith`/`subtractWith`/`xorWith(other): Bool`；`toArray(): Array<Int64>`；`iterator()` | `UInt64` 字数组懒分配，无用户回调；`bit < 0 || bit >= maxBits` 或 `from < 0 || from > maxBits` 抛 `IndexOutOfBoundsException`（支持 `maxBits == Int64.Max`）。集合运算 `maxBits` 不匹配抛 `IllegalArgumentException`；支持自别名与空 `other` 短路，按有效字变化判定返回值并仅在变化时失效；`intersectWith` 清零高位字，`unionWith`/`xorWith` 按尾零裁剪防误扩。 |
 | `PriorityQueue<T> <: Iterable<T>` | `init(maxSize: Int64, compare: (T, T) -> Int64)`；`natural(maxSize)`（需 `Comparable<T>`）；`size`/`maxSize`/`isEmpty`；`peek(): ?T`；`push(v)`；`pop(): ?T`；`clear()`；`toArray(): Array<T>`；`iterator()` | `compare(a, b) < 0` 表示 `a` 优先。等优先级相对顺序未指定。默认最小二叉堆，`push`／`pop` 调整路径 `O(log n)`，快照与迭代按内部堆序；大小不超过 2 时弹出不比较。小型有序队列例外见上。扩容在比较前准备，比较全部成功后才提交。快照不调用比较器。 |
@@ -721,7 +727,7 @@ Linux 选配：先用 `LinuxEngine.openDirectory(path)` 或 `LinuxCombined.openD
 
 | 类型 | 公开签名与默认参数 | 输入域、异常、复杂度、重入与扩容策略 |
 | --- | --- | --- |
-| `Int64Vector <: Iterable<Int64>` | `init(maxSize: Int64)`；`size`/`maxSize`/`capacity`/`isEmpty`；`[index: Int64]`/`[index: Int64, value!: Int64]`；`reserve(additional: Int64)`；`add(value: Int64)`；`insertAll(at: Int64, source: Iterable<Int64>): Int64`；`remove(at: Int64): Int64`；`removeIf(predicate: (Int64) -> Bool): Int64`；`clear()`；`toArray(): Array<Int64>`；`iterator()` | 原始 `Array<Int64>` 存储；越界抛 `IndexOutOfBoundsException`，负 `reserve` 抛 `IllegalArgumentException`，满表/超限/溢出抛 `IllegalStateException`。空构造不预分配。`add`/`reserve`/`insertAll` 需要扩容时，首次至少 4 槽，当前容量不足 512 时按 8 倍增长，此后翻倍；至少满足本次需要且不超过 `maxSize`。`capacity` 的增长序列与 D-063 不同。回调期间 `accessState > 0`：允许 `[]`/`toArray`/`iterator` 只读重入，全部写方法抛 `IllegalStateException`；`removeIf` 谓词抛错保持原内容与活迭代器，`insertAll` 单遍懒暂存且支持自插入。`add` 摊销 `O(1)`，其余移位操作 `O(n)`。 |
+| `Int64Vector <: Iterable<Int64>` | `init(maxSize: Int64)`；`size`/`maxSize`/`capacity`/`isEmpty`；`[index: Int64]`/`[index: Int64, value!: Int64]`；`reserve(additional: Int64)`；`add(value: Int64)`；`insertAll(at: Int64, source: Iterable<Int64>): Int64`；`remove(at: Int64): Int64`；`removeIf(predicate: (Int64) -> Bool): Int64`；`clear()`；`toArray(): Array<Int64>`；`iterator()` | 原始 `Array<Int64>` 存储；越界抛 `IndexOutOfBoundsException`，负 `reserve` 抛 `IllegalArgumentException`，满表/超限/溢出抛 `IllegalStateException`。空构造不预分配。`add`/`reserve`/`insertAll` 需要扩容时，零容量时取本次需求与 `min(4, maxSize)` 的较大值，当前容量不足 512 时按 8 倍增长，此后翻倍；至少满足本次需要且不超过 `maxSize`。`capacity` 的增长序列与 D-063 不同。回调期间 `accessState > 0`：允许 `[]`/`toArray`/`iterator` 只读重入，全部写方法抛 `IllegalStateException`；`removeIf` 谓词抛错保持原内容与活迭代器，`insertAll` 单遍懒暂存且支持自插入。`add` 摊销 `O(1)`，其余移位操作 `O(n)`。 |
 | `Int64LinkedHashMap <: Iterable<(Int64, Int64)>` | `init(maxSize: Int64)`；`size`/`maxSize`/`isEmpty`；`contains(key): Bool`；`get(key): ?Int64`；`put(key, value): ?Int64`；`remove(key): ?Int64`；`clear()`；`keyAt(index): Int64`；`valueAt(index): Int64`；`keys(): Array<Int64>`；`toArray(): Array<(Int64, Int64)>`；`iterator()` | 扁平开放寻址 + 稠密 `order` 数组，无用户回调。首次插入保序、覆盖原地更新并失效迭代器；满表新增抛 `IllegalStateException`，`keyAt`/`valueAt` 越界抛 `IndexOutOfBoundsException`。`keys`/`toArray` 返回独立快照；`clear` 保留容量、空 `clear` 不失效。数据/顺序数组按需增长（首 16 槽、下一档 128 槽、此后翻倍，不超过上限）。`get`/`put`/`keyAt`/`valueAt` 期望 `O(1)`，`remove` `O(n)`。 |
 | `Int64LinkedHashSet <: Iterable<Int64>` | `init(maxSize: Int64)`；`size`/`maxSize`/`isEmpty`；`contains(value): Bool`；`add(value): Bool`；`remove(value): Bool`；`clear()`；`elementAt(index): Int64`；`toArray(): Array<Int64>`；`iterator()` | 扁平开放寻址 + 稠密 `order` 数组，无用户回调。重复 `add` 返回 `false` 且满表不抛错、不失效；`elementAt` 越界抛 `IndexOutOfBoundsException`；`clear` 保留容量、空 `clear` 不失效。数据/顺序数组按需增长（首 16 槽、下一档 128 槽、此后翻倍，不超过上限）。`contains`/`add`/`elementAt` 期望 `O(1)`，`remove` `O(n)`。 |
 | `Int64PriorityQueue <: Iterable<Int64>` | `init(maxSize: Int64)`；`size`/`maxSize`/`isEmpty`；`peek(): ?Int64`；`push(value)`；`pop(): ?Int64`；`clear()`；`toArray(): Array<Int64>`；`iterator()` | 原始 `Array<Int64>` 自然升序最小二叉堆（无比较器、无用户回调）；`toArray`/`iterator` 为内部堆序而非排序序。满表 `push` 抛 `IllegalStateException`，空表 `peek`/`pop` 返回 `None` 不失效，非空 `clear` 保留容量并失效。扩容用 `nextOrderCapacity`（首 `4`、后续 `1.5×`）。`push`/`pop` `O(log n)`，`peek` `O(1)`。 |
