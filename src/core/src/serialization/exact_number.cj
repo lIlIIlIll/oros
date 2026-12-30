@@ -3,8 +3,14 @@ package oros.serialization
 import oros.serialization.number_lexing.isNumberLiteral
 import std.math.numeric.{BigInt, Decimal}
 
-/// A complete decimal JSON token. The spelling is never reconstructed from a floating-point value.
+/**
+ * 保存完整 JSON 十进制数字的原始拼写，比较和精确转换不经浮点数。
+ */
 public struct ExactNumber {
+    /**
+     * 保留符号、小数部分和指数的原始写法。
+     * @return 构造时验证通过的数字文本。
+     */
     public let numberText: String
     private let negative: Bool
     private let dot: Int64
@@ -15,6 +21,13 @@ public struct ExactNumber {
     private let exponentStart: Int64
     private let exponentNegative: Bool
 
+    /**
+     * 先检查字节上限，再验证整个文本。构造时不展开指数。
+     * @param text 单个 ASCII JSON 数字，不含空白。
+     * @param limits 默认 Limits()，使用 maxNumberBytes 限制整个字面量。
+     * @throws LimitError 文本超过数字字节上限。
+     * @throws IllegalArgumentException 文本不是完整合法的 JSON 数字。
+     */
     public init(text: String, limits!: Limits = Limits()) {
         if (text.size > limits.maxNumberBytes) {
             throw LimitError("number", "JSON number exceeds ${limits.maxNumberBytes} bytes")
@@ -60,10 +73,19 @@ public struct ExactNumber {
         exponentNegative = expNegative
     }
 
+    /**
+     * 判断数学值是否为整数，不要求字面量采用整数写法。
+     * @return 没有非零小数部分时为真，包括带指数的零。
+     */
     public prop isIntegral: Bool {
         get() { count == 0 || adjustedPower(point - count) >= 0 }
     }
 
+    /**
+     * 按数学值精确比较，无需展开指数，正负零相等。
+     * @param other 比较右侧的数字。
+     * @return 当前值小于、等于或大于右值时分别为 LT、EQ 或 GT。
+     */
     public func compare(other: ExactNumber): Ordering {
         let sign = if (count == 0) { 0 } else if (negative) { -1 } else { 1 }
         let otherSign = if (other.count == 0) { 0 } else if (other.negative) { -1 } else { 1 }
@@ -87,7 +109,14 @@ public struct ExactNumber {
         if (order < 0) { Ordering.LT } else if (order > 0) { Ordering.GT } else { Ordering.EQ }
     }
 
-    /// Test exact divisibility, bounding only the coefficient arithmetic.
+    /**
+     * 精确判断当前值能否被另一十进制数整除。可直接判定时无需展开系数。
+     * @param other 非零除数，允许小数。
+     * @param limits 默认 Limits()，约束系数计算及其补零所需位数。
+     * @return 商为整数时为真，零是任何非零数的倍数。
+     * @throws IllegalArgumentException 除数为零。
+     * @throws LimitError 系数运算超过转换位数预算。
+     */
     public func isMultipleOf(other: ExactNumber, limits!: Limits = Limits()): Bool {
         if (other.count == 0) { throw IllegalArgumentException("divisor must not be zero") }
         if (count == 0) { return true }
@@ -112,6 +141,12 @@ public struct ExactNumber {
         coefficient(lower, limits) % other.coefficient(0, limits) == BigInt(0)
     }
 
+    /**
+     * 精确转换为有符号 64 位整数，不截断小数。
+     * @return 与原数等值的整数，负零转为零。
+     * @throws TypeError 数学值不是整数。
+     * @throws OverflowException 整数超出 Int64 范围。
+     */
     public func toInt64Exact(): Int64 {
         let bound = if (negative) { UInt64(Int64.Max) + 1 } else { UInt64(Int64.Max) }
         let magnitude = integerMagnitude(bound)
@@ -119,12 +154,25 @@ public struct ExactNumber {
         if (magnitude == UInt64(Int64.Max) + 1) { Int64.Min } else { -Int64(magnitude) }
     }
 
+    /**
+     * 精确转换为无符号 64 位整数，接受负零。
+     * @return 与原数等值的非负整数。
+     * @throws TypeError 数学值不是整数。
+     * @throws OverflowException 整数为负或超出 UInt64 上限。
+     */
     public func toUInt64Exact(): UInt64 {
         if (!isIntegral) { throw TypeError("expected an integral number") }
         if (negative && count != 0) { throw OverflowException("negative value does not fit UInt64") }
         integerMagnitude(UInt64.Max)
     }
 
+    /**
+     * 精确展开为任意精度整数，在构造大整数前检查位数。
+     * @param limits 默认 Limits()，预算计入指数展开所需的尾零。
+     * @return 与原数相等的大整数。
+     * @throws TypeError 数学值不是整数。
+     * @throws LimitError 超出转换位数预算。
+     */
     public func toBigIntExact(limits!: Limits = Limits()): BigInt {
         if (count == 0) { return BigInt(0) }
         let pad = adjustedPower(point - count)
@@ -132,6 +180,13 @@ public struct ExactNumber {
         coefficient(pad, limits)
     }
 
+    /**
+     * 精确转换为十进制数，移去系数末尾的零，必要时补零以适应最小标度。
+     * @param limits 默认 Limits()，约束转换时系数的十进制位数。
+     * @return 与原数等值的 Decimal，不保留原拼写。
+     * @throws OverflowException 所需标度超过 Int32.Max。
+     * @throws LimitError 所需系数超过转换位数预算。
+     */
     public func toDecimalExact(limits!: Limits = Limits()): Decimal {
         if (count == 0) { return Decimal(BigInt(0), 0) }
         let power = adjustedPower(point - count)
@@ -144,10 +199,20 @@ public struct ExactNumber {
         Decimal(coefficient(0, limits), Int32(-power))
     }
 
+    /**
+     * 直接舍入到双精度，恰在中点时取偶数。
+     * @return 有限的双精度值，零和下溢至零时保留符号。
+     * @throws OverflowException 结果会溢出为无穷大。
+     */
     public func toFloat64(): Float64 {
         Float64.fromBits(binaryBits(52, 1023, -323, 309, "Float64"))
     }
 
+    /**
+     * 直接舍入到单精度，恰在中点时取偶数，避免先经双精度的二次舍入。
+     * @return 有限的单精度值，零和下溢至零时保留符号。
+     * @throws OverflowException 结果会溢出为无穷大。
+     */
     public func toFloat32(): Float32 {
         Float32.fromBits(UInt32(binaryBits(23, 127, -45, 39, "Float32")))
     }

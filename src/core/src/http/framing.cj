@@ -18,20 +18,36 @@ import oros.text.parse.{ParseError, unsignedExact}
  * how many body bytes follow; nothing here reads them or owns the connection.
  */
 
-/* How the body of one HTTP/1.1 message is delimited. */
+/**
+ * 描述 HTTP/1 消息体结束位置或协议切换。
+ */
 public enum Http1BodyFraming <: Equatable<Http1BodyFraming> {
-    /* No body: absent framing fields on a request, or a bodyless response. */
+    /**
+     * 无正文，不消耗头部之后的字节。
+     */
     | Empty
-    /* Exactly this many body bytes follow. */
+    /**
+     * 按携带的字节数精确读取正文。
+     */
     | ContentLength(Int64)
-    /* Chunked transfer coding delimits the body. */
+    /**
+     * 逐块读取，直至零长度块和尾部结束。
+     */
     | Chunked
-    /* The body ends when the connection closes. */
+    /**
+     * 以对端关闭写方向为正文结束标志，连接不可复用。
+     */
     | CloseDelimited
-    /* Bytes after a successful CONNECT are no longer HTTP/1.1 messages. */
+    /**
+     * 成功的 CONNECT 已切换为双向隧道。
+     */
     | Tunnel
 
-    /* Payloads compare by value, so two ContentLength decisions are equal only for the same count. */
+    /**
+     * 比较结束方式以及定长正文的字节数。
+     * @param other 另一分帧决定。
+     * @return 种类和携带的长度相同时为真。
+     */
     public operator func ==(other: Http1BodyFraming): Bool {
         match ((this, other)) {
             case (Http1BodyFraming.Empty, Http1BodyFraming.Empty) => true
@@ -45,31 +61,59 @@ public enum Http1BodyFraming <: Equatable<Http1BodyFraming> {
     }
 }
 
-/* Why a message's framing fields cannot delimit a body unambiguously. */
+/**
+ * 标识 HTTP/1 正文边界无法安全确定的原因。
+ */
 public enum Http1FramingErrorCode {
-    /* Two Content-Length values disagree. */
+    /**
+     * 多个 Content-Length 数值不一致。
+     */
     | ConflictingContentLength
-    /* A Content-Length value is not one bounded decimal number. */
+    /**
+     * 长度为空、不是十进制数字、溢出或超过允许值。
+     */
     | InvalidContentLength
-    /* Content-Length and Transfer-Encoding both appear. */
+    /**
+     * 同时声明 Content-Length 和 Transfer-Encoding。
+     */
     | ContentLengthWithTransferEncoding
-    /* Transfer-Encoding is not exactly one final `chunked` coding. */
+    /**
+     * 传输编码无法解释为支持的唯一分块编码。
+     */
     | AmbiguousTransferEncoding
-    /* A response that cannot carry a body still declared framing fields. */
+    /**
+     * 该响应禁止携带正文分帧字段。
+     */
     | ForbiddenBodyFraming
 }
 
-/* Raised when framing fields are ambiguous; `code` names the rejected shape. */
+/**
+ * 报告请求或响应的正文分帧错误。
+ */
 public class Http1FramingException <: Exception {
+    /**
+     * 记录导致分帧失败的类别。
+     * @return 导致分帧失败的类别。
+     */
     public let code: Http1FramingErrorCode
 
+    /**
+     * 保留分帧诊断。
+     * @param code 分帧错误类别。
+     * @param message 便于定位错误的说明。
+     */
     public init(code: Http1FramingErrorCode, message: String) {
         super(message)
         this.code = code
     }
 }
 
-/* Shared request framing decision used by both the parser and the serializer. */
+/**
+ * 校验所有长度和传输编码；无声明或长度为零时视为无正文。
+ * @param headers 完整请求字段集合。
+ * @return 空正文、定长或分块方式。
+ * @throws Http1FramingException 长度无效或冲突、传输编码不明确或两种声明并存。
+ */
 public func resolveRequestFraming(headers: HttpHeaders): Http1BodyFraming {
     let contentLength = parseContentLength(headers)
     let chunked = parseTransferEncoding(headers)
@@ -81,7 +125,15 @@ public func resolveRequestFraming(headers: HttpHeaders): Http1BodyFraming {
     }
 }
 
-/* Shared response framing decision, including HEAD, CONNECT and bodyless statuses. */
+/**
+ * 结合方法与状态决定响应边界；成功 CONNECT 转入隧道，HEAD 和 304 无正文。
+ * @param headers 完整响应字段集合。
+ * @param status 100 至 999 的响应状态码。
+ * @param requestMethod 对应请求的方法。
+ * @return 分帧方式，普通响应缺少长度及编码时读至关闭。
+ * @throws IllegalArgumentException 状态码不在三位数范围。
+ * @throws Http1FramingException 分帧声明无效、冲突，或 1xx、204、成功 CONNECT 携带分帧字段。
+ */
 public func resolveResponseFraming(
     headers: HttpHeaders,
     status: UInt16,

@@ -27,7 +27,9 @@ import oros.io.{DirectReader, IOErrorKind, IOException, IOOptions}
 import oros.time.Clock
 import std.sync.Monitor
 
-/** The underlying reader reached EOF before the incoming HTTP/1 message was complete. */
+/**
+ * 底层输入在完整 HTTP 消息到达前结束时报告的 I/O 异常。
+ */
 public class Http1TruncatedMessage <: IOException {
     internal init(message: String, causes!: Array<Exception> = []) {
         super(IOErrorKind.UnexpectedEof, message, causes: causes)
@@ -226,8 +228,14 @@ private func bodyStartsComplete(framing: Http1BodyFraming): Bool {
     }
 }
 
+/**
+ * 按固定边界从预读数据及输入源交付正文，剔除分帧字节。
+ */
 public class Http1BodyReader <: DirectReader {
-    /* The framing this reader was built for; never revisited. */
+    /**
+     * 记录构造时确定的正文边界，不随读取改变。
+     * @return 构造时确定的正文边界，不随读取改变。
+     */
     public let framing: Http1BodyFraming
 
     private let source: DirectReader
@@ -253,8 +261,10 @@ public class Http1BodyReader <: DirectReader {
     private var firstFailure: Option<Exception> = None<Exception>
     private var invalidOrUncheckedFraming = false
 
-    /** False when framing at the failed read was invalid or remained unchecked.
-     * This does not replace the primary error or certify replay on its own. */
+    /**
+     * 失败时已读前缀的分帧是否允许考虑重放。
+     * @return 分帧非法或尚未检查时为假；真不单独授权重试，也不替代原始错误。
+     */
     public prop failurePrefixAllowsReplay: Bool { get() { !invalidOrUncheckedFraming } }
     private var lease: Option<HttpMessageLease> = None
 
@@ -282,18 +292,16 @@ public class Http1BodyReader <: DirectReader {
         source.read(destination, options: options)
     }
 
-    /*
-     * `prefetched` is the head parser's remainder: body bytes already read from
-     * the transport. It is copied once so later mutation of the caller's array
-     * cannot change the body.
-     *
-     * `readSize` bounds the scratch used when this reader must pull from the
-     * source; a chunked body's decoded batch is never larger than one feed.
-     * `streamingResponse` keeps the chunked decoder's per-chunk bounds without
-     * its lifetime byte ceiling, which is what a response stream needs.
-     *
-     * Tunnel framing is rejected here, before any byte is consumed: the bytes
-     * after a successful CONNECT are not an HTTP/1.1 message body.
+    /**
+     * 先复制预读字节，再按需从输入源读取；构造时不消耗源数据。
+     * @param framing 不含隧道的正文边界。
+     * @param source 后续字节的输入源。
+     * @param prefetched 头解析后已收到的字节，默认空。
+     * @param limits 默认使用 HttpLimits 的正文及分块限制。
+     * @param readSize 从源读取的暂存区字节数，默认 8192。
+     * @param streamingResponse 默认关闭；启用则跳过定长声明上限及分块累计上限，仍限制单块。
+     * @throws IllegalArgumentException 读取大小非正、长度为负或传入隧道。
+     * @throws Http1FramingException 非流式定长正文超过上限。
      */
     public init(
         framing: Http1BodyFraming,
@@ -340,37 +348,49 @@ public class Http1BodyReader <: DirectReader {
         this.reusableFlag = this.completeFlag
     }
 
+    /**
+     * 读取输入源用于判断期限的时钟。
+     * @return 输入源用于判断期限的时钟。
+     */
     public prop clock: Clock {
         get() { clockValue }
     }
 
-    /* Payload bytes delivered to callers so far; framing bytes are excluded. */
+    /**
+     * 读取累计交付给调用方的正文净字节数。
+     * @return 累计交付给调用方的正文净字节数。
+     */
     public prop bodyBytesRead: Int64 {
         get() { bodyBytes }
     }
 
-    /* The wire boundary is known and all payload has reached the caller. */
+    /**
+     * 读取是否已确定消息末端并交付全部正文。
+     * @return 是否已确定消息末端并交付全部正文。
+     */
     public prop isComplete: Bool {
         get() { completeFlag && pendingOffset == pending.size }
     }
 
-    /* True only when the message ended at a boundary another message may follow. */
+    /**
+     * 读取是否已读到允许下一条消息开始的边界。
+     * @return 是否已读到允许下一条消息开始的边界。
+     */
     public prop isReusable: Bool {
         get() { reusableFlag && isComplete && !failedFlag }
     }
 
-    /* Chunked trailers, available once the final chunk was decoded. */
+    /**
+     * 读取解出终块后的尾部字段，尚不可用时为 None。
+     * @return 解出终块后的尾部字段，尚不可用时为 None。
+     */
     public prop trailer: Option<HttpTrailer> {
         get() { trailerValue }
     }
 
-    /*
-     * Bytes this reader already holds past the body end; they belong to the
-     * next message. For chunked bodies that is what one decoder feed returned
-     * after the final trailer line; for a fixed-length or bodyless message it
-     * is the unconsumed tail of the prefetched head remainder. It is empty
-     * while the body is incomplete, and always empty for a close-delimited
-     * body, whose end is the end of the stream itself.
+    /**
+     * 读取下一条消息的已预读字节视图，未读完或读至关闭时为空。
+     * @return 下一条消息的已预读字节视图，未读完或读至关闭时为空。
      */
     public prop messageRemainder: ByteView {
         get() {
@@ -387,13 +407,14 @@ public class Http1BodyReader <: DirectReader {
         }
     }
 
-    /*
-     * A non-empty read delivers payload only. A zero-sized read is no-work
-     * success and never consumes body bytes; use `isComplete`, not a zero
-     * return, to learn that the message body ended.
-     * On IOException, `transferred` is exactly the verified payload prefix
-     * this call wrote at destination[0..transferred]; framing bytes and data
-     * read into private scratch but not delivered to the caller are excluded.
+    /**
+     * 只交付正文。零容量不消费数据，应查看 isComplete 判断结束。
+     * @param destination 从下标零开始填充的缓冲区。
+     * @param options 默认使用 IOOptions 的停止及期限策略。
+     * @return 本次交付字节数，空目标或正文结束时为零。
+     * @throws IllegalArgumentException 期限不属于输入源时钟域。
+     * @throws IOException 读取停止、关闭、失败或提前结束；transferred 仅计本次写入目标的有效正文前缀。
+     * @throws Http1ChunkException 分块语法错误或超限。
      */
     public func read(destination: Array<Byte>, options!: IOOptions = IOOptions()): Int64 {
         checkDomain(options)
@@ -435,9 +456,9 @@ public class Http1BodyReader <: DirectReader {
         }
     }
 
-    /*
-     * No I/O: fails when the caller stopped before the framing end, so a
-     * connection is not reused on an incomplete message.
+    /**
+     * 不做 I/O，确认已完整消费正文。
+     * @throws IOException 已失败或正文未读完；后者记录 UnexpectedEof 并使读取失败。
      */
     public func validateComplete(): Unit {
         if (failedFlag) { throw failedState() }

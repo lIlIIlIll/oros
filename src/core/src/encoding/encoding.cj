@@ -10,10 +10,23 @@ import std.collection.ArrayList
  * cancellation decision stays with the caller.
  */
 
-/* Raised for malformed input; `position` is the byte offset of the problem. */
+/**
+ * 表示字节编码不合法，诊断中包含输入字节位置。
+ */
 public class EncodingError <: Exception {
+    /**
+     * 定位错误在输入中的位置。
+     *
+     * @return 从零开始的字节偏移，可能指向输入末尾。
+     */
     public let position: Int64
 
+    /**
+     * 在诊断消息中附加字节位置。
+     *
+     * @param message 描述编码错误的文本。
+     * @param position 相对输入起点的字节偏移。
+     */
     public init(message: String, position: Int64) {
         super("${message} at ${position}")
         this.position = position
@@ -25,7 +38,12 @@ func hexDigit(value: Byte): Byte {
     value - 10 + 0x61
 }
 
-/* Lowercase hex, two digits per byte. */
+/**
+ * 将每个字节转换成两位小写十六进制字符。
+ *
+ * @param source 要编码的全部字节。
+ * @return 不含前缀或分隔符的十六进制文本。
+ */
 public func hexEncode(source: ByteView): String {
     let out = Array<Byte>(source.size * 2, repeat: 0)
     for (i in 0..source.size) {
@@ -36,7 +54,13 @@ public func hexEncode(source: ByteView): String {
     String.fromUtf8(out)
 }
 
-/* Accepts either case. An odd length is an error, not implicit zero padding. */
+/**
+ * 按每两位一个字节解码，接受大小写十六进制数字。
+ *
+ * @param text 不含前缀或空白的十六进制文本。
+ * @return 按原顺序还原的新字节数组。
+ * @throws EncodingError 长度为奇数或含非十六进制字符。
+ */
 public func hexDecode(text: String): Array<Byte> {
     if (text.size % 2 != 0) { throw EncodingError("odd hex length", text.size - 1) }
     let out = Array<Byte>(text.size / 2, repeat: 0)
@@ -79,8 +103,12 @@ func canonicalTail(sextet: Byte, padding: Int64): Bool {
     (sextet & (if (padding == 2) { 0x0Fu8 } else { 0x03u8 })) == 0
 }
 
-/// Strict RFC 4648 standard alphabet and required padding. Empty input is valid.
-/// Scans the original string in place; no decoded array or error object is built.
+/**
+ * 直接校验标准 RFC 4648 Base64，不构造解码数组或错误对象。
+ *
+ * @param text 待检查的完整文本。
+ * @return 字母表、填充和尾部未使用位均规范时为 true，空串也有效。
+ */
 public func isCanonicalBase64(text: String): Bool {
     if (text.isEmpty()) { return true }
     if (text.size % 4 != 0) { return false }
@@ -96,7 +124,12 @@ public func isCanonicalBase64(text: String): Bool {
     last >= 0 && (end == text.size || canonicalTail(UInt8(last), text.size - end))
 }
 
-/* Pads with `=` to a multiple of four, as RFC 4648 requires. */
+/**
+ * 使用 RFC 4648 标准字母表编码，每组三字节，不足时补等号。
+ *
+ * @param source 要编码的原始字节。
+ * @return 长度为四的倍数的 Base64 文本。
+ */
 public func base64Encode(source: ByteView): String {
     let out = ArrayList<Byte>()
     var index: Int64 = 0
@@ -128,10 +161,12 @@ public func base64Encode(source: ByteView): String {
     String.fromUtf8(out.toArray())
 }
 
-/*
- * Strict decoding: length must be a multiple of four, padding may appear only
- * at the end, and non-canonical trailing bits are rejected. Lenient decoding
- * would let two distinct strings decode to the same bytes.
+/**
+ * 严格解码标准 RFC 4648 Base64，要求长度为四的倍数、填充仅在末尾且未使用位为零，不忽略空白。
+ *
+ * @param text 按需补齐等号的规范文本。
+ * @return 解码得到的新字节数组。
+ * @throws EncodingError 长度、字符、填充位置或尾部未使用位不合法。
  */
 public func base64Decode(text: String): Array<Byte> {
     if (text.size % 4 != 0) { throw EncodingError("base64 length not a multiple of four", text.size) }
@@ -177,7 +212,12 @@ func isUnreserved(byte: Byte): Bool {
     byte == 0x2D || byte == 0x2E || byte == 0x5F || byte == 0x7E
 }
 
-/* Percent-encodes everything outside the unreserved set, uppercase hex. */
+/**
+ * 保留 ASCII 字母、数字及 `-._~`，其余字节用大写十六进制转义。
+ *
+ * @param source 要编码的字节序列。
+ * @return 以 `%XX` 形式转义的文本，空格写作 `%20`。
+ */
 public func percentEncode(source: ByteView): String {
     let out = ArrayList<Byte>()
     for (i in 0..source.size) {
@@ -193,7 +233,13 @@ public func percentEncode(source: ByteView): String {
     String.fromUtf8(out.toArray())
 }
 
-/* Accepts `%XX` in either case; a bare or truncated `%` is an error. */
+/**
+ * 解码大小写均可的百分号转义，保留加号。
+ *
+ * @param text 包含 `%XX` 转义的文本。
+ * @return 不检查 UTF-8 合法性的原始字节数组。
+ * @throws EncodingError 转义不完整或含无效十六进制数字。
+ */
 public func percentDecode(text: String): Array<Byte> {
     let out = ArrayList<Byte>()
     var index: Int64 = 0
@@ -215,9 +261,11 @@ public func percentDecode(text: String): Array<Byte> {
     out.toArray()
 }
 
-/*
- * Form encoding: space becomes `+`, everything else follows percent rules.
- * Kept separate from `percentEncode` because the two are not interchangeable.
+/**
+ * 编码单个表单分量，空格变为加号，字面加号变为 `%2B`。
+ *
+ * @param source 要编码的分量字节。
+ * @return 除空格外遵循百分号编码规则的文本。
  */
 public func formEncode(source: ByteView): String {
     let out = ArrayList<Byte>()
@@ -236,6 +284,13 @@ public func formEncode(source: ByteView): String {
     String.fromUtf8(out.toArray())
 }
 
+/**
+ * 先将字面加号还原为空格，再解码百分号转义。
+ *
+ * @param text 一个已编码的表单分量。
+ * @return 不检查 UTF-8 合法性的原始字节数组。
+ * @throws EncodingError 转义不完整或含无效十六进制数字。
+ */
 public func formDecode(text: String): Array<Byte> {
     let replaced = ArrayList<Byte>()
     for (i in 0..text.size) {
@@ -244,7 +299,13 @@ public func formDecode(text: String): Array<Byte> {
     percentDecode(String.fromUtf8(replaced.toArray()))
 }
 
-/* Appends an encoded buffer without an intermediate String copy. */
+/**
+ * 直接追加小写十六进制字节，追加前读完输入，允许输入引用目标缓冲区。
+ *
+ * @param source 待编码的字节视图，空视图不产生输出。
+ * @param buffer 保留已有前缀的目标缓冲区。
+ * @throws IllegalArgumentException 编码长度超过 Int64 可表示范围。
+ */
 public func hexEncodeTo(source: ByteView, buffer: ByteBuffer): Unit {
     if (source.size == 0) { return }
     if (source.size > Int64.Max / 2) { throw IllegalArgumentException("hex output too large") }

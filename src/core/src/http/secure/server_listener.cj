@@ -11,17 +11,48 @@ import std.collection.{ArrayList, HashSet}
 import std.deriving.Derive
 import std.sync.Monitor
 
+/**
+ * 指定发布新 TLS 配置时如何处理旧代请求。
+ */
 @Derive[Equatable]
 public enum HttpServerRotationPolicy {
-    | Graceful | SecurityReplacement
+    /**
+     * 停止旧代新准入，允许已获准交换完成。
+     */
+    | Graceful
+    /**
+     * 撤销旧代准入并停止受影响的交换。
+     */
+    | SecurityReplacement
 }
 
-/** Counts against the original listener. A physically unconfirmed wire
- * stays in connections even after the task stopped handling requests. */
+/**
+ * 按原监听器统计资源，任务退出但物理退役未确认的传输仍计入连接数。
+ */
 public struct HttpServerResourceSnapshot {
+    /**
+     * 统计尚未确认退役的传输。
+     *
+     * @return 含已接受但尚未交给工作任务的连接数。
+     */
     public let connections: Int64
+    /**
+     * 统计正在执行的应用回调。
+     *
+     * @return 活动处理器数量。
+     */
     public let activeHandlers: Int64
+    /**
+     * 统计服务器仍保留的代次。
+     *
+     * @return 含当前代的保留数量。
+     */
     public let retainedGenerations: Int64
+    /**
+     * 记录快照对应的 TLS 版本。
+     *
+     * @return 当前代号，明文服务为零。
+     */
     public let tlsGeneration: UInt64
 
     init(connections: Int64, activeHandlers: Int64, retainedGenerations: Int64, tlsGeneration: UInt64) {
@@ -46,8 +77,9 @@ class ServerCredentialEpoch {
     func release(): Unit { if (let Some((_, context)) <- tls) { context.identity.privateKey.close() } }
 }
 
-/** One explicitly bound listener. On successful construction the server owns
- * the listener and its credential snapshots; it borrows the TLS provider. */
+/**
+ * 绑定单个监听器，成功构造后拥有监听器和凭据副本，借用 TLS 提供方。
+ */
 public class HttpServer {
     private static let RetainedGenerationLimit: Int64 = 64
     private let listener: TcpListener
@@ -76,8 +108,17 @@ public class HttpServer {
     private var stopClaimed = false
     private var acceptEpoch: UInt64 = 0
 
-    /** An optional borrowed observer receives handler start and return, not wire completion.
-     * Its sink may read resourceSnapshot but must not block serving or join the current handler. */
+    /**
+     * 配置并发连接与处理器。观察者同步接收处理器开始和返回事件，不表示线上发送完成；可查询快照，不应阻塞服务或等待自身。
+     *
+     * @param listener 已绑定的 TCP 监听器。
+     * @param handlers 两种 HTTP 协议的处理器。
+     * @param tls 可选提供方和服务端上下文，默认仅接受明文 HTTP/1.1。
+     * @param maximumConnections 并发连接数上限，1 至 4096，默认 128。
+     * @param http2Configuration HTTP/2 服务配置，默认 Http2ServerConfiguration()。
+     * @param observer 借用的网络观察者，默认不启用。
+     * @throws IllegalArgumentException 连接数越界或 TLS 协议配置不合法。
+     */
     public init(listener: TcpListener, handlers: HttpServerHandlers,
         tls!: ?(TlsProvider, TlsServerContext) = None, maximumConnections!: Int64 = 128,
         http2Configuration!: Http2ServerConfiguration = Http2ServerConfiguration(),
@@ -98,11 +139,26 @@ public class HttpServer {
         try { credentials.add(active) } catch (failure: Error) { active.release(); throw failure }
     }
 
+    /**
+     * 沿用监听器的时钟。
+     *
+     * @return 服务端操作使用的时钟。
+     */
     public prop clock: Clock { get() { listener.clock } }
+    /**
+     * 查询当前发布的 TLS 代次。
+     *
+     * @return 启用 TLS 时为当前代号，明文为零。
+     */
     public func tlsGeneration(): UInt64 {
         synchronized(gate) { if (active.tls.isSome()) { active.permit.id } else { 0u64 } }
     }
 
+    /**
+     * 在同一时点统计监听器的连接、回调和代次。
+     *
+     * @return 资源计数的值快照。
+     */
     public func resourceSnapshot(): HttpServerResourceSnapshot {
         synchronized(gate) {
             let version = if (active.tls.isSome()) { active.permit.id } else { 0u64 }
@@ -111,8 +167,13 @@ public class HttpServer {
         }
     }
 
-    /** Runs the only accept loop in a caller's scope. Stopping it also seals
-     * the owned listener and joins every admitted connection. */
+    /**
+     * 在调用方的 Oros 作用域中运行唯一接收循环。停止时关闭监听器并等待已准入连接；并发关闭不覆盖监听器已裁定的失败。
+     *
+     * @param options 本次操作的截止时间和取消选项，默认使用 IOOptions()。
+     * @throws IOException 传输失败、操作取消或超过期限。
+     * @throws IllegalStateException 不在任务作用域内、已启动或已停止接收。
+     */
     public func serve(options!: IOOptions = IOOptions()): Unit {
         options.checkActive(clock)
         if (TaskScope.current().isNone()) { throw IllegalStateException("HTTP serving requires an Oros task scope") }
@@ -312,8 +373,14 @@ public class HttpServer {
         }
     }
 
-    /** Prepares without touching the listener, then publishes and stops old
-     * admission. The returned generation does not imply old scopes joined. */
+    /**
+     * 先准备候选，成功发布后阻止旧代新准入；失败不以候选替代当前代。
+     *
+     * @param candidate 待验证并复制的服务端上下文。
+     * @param policy 旧代处置策略，默认 Graceful。
+     * @return 新代号，不表示旧任务均已退出。
+     * @throws IllegalStateException 无法轮换 TLS、达到保留代数上限或发布前已关闭。
+     */
     public func rotateTls(candidate: TlsServerContext,
         policy!: HttpServerRotationPolicy = HttpServerRotationPolicy.Graceful): UInt64 {
         checkJoinCaller()
@@ -424,8 +491,12 @@ public class HttpServer {
         }
     }
 
-    /** Closes the listener and joins the original serving task and all its
-     * exchanges. A callback may not join itself. */
+    /**
+     * 关闭监听器并等待服务任务与所有交换退出。不得从需被等待的协议或处理器回调调用。
+     *
+     * @throws IOException 传输失败、操作取消或超过期限。
+     * @throws IllegalStateException 调用会等待自身或无法确认物理退役。
+     */
     public func close(): Unit {
         checkJoinCaller()
         if (TaskScope.current().isNone()) { spawnScoped { closeOwned() }.await(); return }

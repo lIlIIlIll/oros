@@ -265,12 +265,23 @@ func bufferedPosition(call: CompositeCall, cache: BufferedReadCache, physical: (
     call.commit { base - cache.buffered }
 }
 
+/**
+ * 异步预读包装器。填充缓存时若下层失败并交付了字节，先提供这批数据，再以零进度报告延迟失败；取消或超时立即报告，已预读的前缀保留给下一次调用。同一包装器只允许一个普通操作在途。
+ */
 public class AsyncBufferedReader<R> <: AsyncBufferedRead & AsyncResource where R <: AsyncReader {
     let input: R
     private let leaveOpen: Bool
     let cache: BufferedReadCache
     let slot: CompositeResource
 
+    /**
+     * 为下层输入分配预读区，逻辑位置扣除尚未消费的预读量。
+     *
+     * @param input 提供后续字节的下层输入，沿用其当前位置。
+     * @param capacity 缓冲区容量，单位为字节，默认为 8192。
+     * @param leaveOpen 是否在本层终结后保留下层，默认为 true；为 false 时向具备对应能力的下层传播终结。
+     * @throws IllegalArgumentException 容量不是正数。
+     */
     public init(input: R, capacity!: Int64 = 8192, leaveOpen!: Bool = true) {
         this.input = input
         this.leaveOpen = leaveOpen
@@ -278,32 +289,82 @@ public class AsyncBufferedReader<R> <: AsyncBufferedRead & AsyncResource where R
         this.slot = CompositeResource(input.clock)
     }
 
+    /**
+     * 为本资源的绝对截止时间选择时钟域。
+     *
+     * @return 下层输入的时钟。
+     */
     public prop clock: Clock {
         get() { input.clock }
     }
 
+    /**
+     * 查看无需再次读取下层即可消费的数据量。
+     *
+     * @return 已预读但尚未消费的字节数。
+     */
     public prop bufferedBytes: Int64 {
         get() { cache.buffered }
     }
 
+    /**
+     * 立即查询本资源的终结状态，不等待清理。
+     *
+     * @return 仅进入已关闭状态后为真；正在终结或仅半关闭时仍为假。
+     */
     public func isClosed(): Bool { slot.isClosed() }
 
+    /**
+     * 先交付现有缓存，不为填满目标而继续等待。缓存为空时，目标达到缓冲容量则直读，否则最多预读一批。
+     *
+     * @param destination 从下标零开始接收数据的可写数组，操作完成前不可复用或修改关联存储。
+     * @param options 本次调用的取消令牌和同域绝对截止时间，默认不额外限制。
+     * @return 已启动的操作，等待成功后得到实际交付的字节数；非空请求返回零表示本次遇到 EOF，空请求的零不能判断 EOF。
+     * @throws IOException 等待操作时报告：已关闭、下层读取失败或先前预读的延迟错误；直读失败保留已交付前缀；方向忙、取消或超时也会失败。
+     * @throws IllegalArgumentException 截止时间与所用时钟不在同一时间域。
+     * @throws IllegalStateException 调用未处于已注册的任务作用域；下层返回无效的传输计数。
+     */
     public func read(destination: Array<Byte>, options!: IOOptions = IOOptions()): Operation<Int64> {
         slot.start(options, if (destination.size == 0) { Option<Int64>.Some(0) } else { Option<Int64>.None },
             { call => cache.read(call, destination, { target => input.read(target, options: call.options).await() }) })
     }
 
+    /**
+     * 不推进逻辑游标；缓存为空时最多预读一批，已有缓存时直接借出。
+     *
+     * @param options 本次调用的取消令牌和同域绝对截止时间，默认不额外限制。
+     * @return 已启动的操作，等待成功后得到临时只读视图，当前 EOF 时为空；须在再次读取、预览、正数消费、定位、存储变更或关闭前使用或复制。
+     * @throws IOException 等待操作时报告：读端已关闭、预读失败或缓存耗尽后遇到延迟错误；方向忙、取消或超时也会失败。
+     * @throws IllegalArgumentException 截止时间与所用时钟不在同一时间域。
+     * @throws IllegalStateException 调用未处于已注册的任务作用域。
+     */
     public func peek(options!: IOOptions = IOOptions()): Operation<ByteView> {
         slot.start(options, Option<ByteView>.None,
             { call => cache.peek(call, { target => input.read(target, options: call.options).await() }) })
     }
 
+    /**
+     * 从缓存取走一个字节，没有缓存时先尝试填充。
+     *
+     * @param options 本次调用的取消令牌和同域绝对截止时间，默认不额外限制。
+     * @return 已启动的操作，等待成功后得到读到的字节，当前 EOF 时为 None。
+     * @throws IOException 等待操作时报告：读端关闭、填充失败或遇到缓存后的延迟错误；方向忙、取消或超时也会失败。
+     * @throws IllegalArgumentException 截止时间与所用时钟不在同一时间域。
+     * @throws IllegalStateException 调用未处于已注册的任务作用域。
+     */
     public func readByte(options!: IOOptions = IOOptions()): Operation<Option<Byte>> {
         slot.start(options, Option<Option<Byte>>.None,
             { call => cache.readByte(call, { target => input.read(target, options: call.options).await() }) })
     }
 
     /* Closed and the parameter check come first; only a positive count takes the slot. */
+    /**
+     * 立即消费当前连续可读区的前缀，不向下层补读。零字节消费不使视图失效。
+     *
+     * @param count 从可读区起点跳过的字节数。
+     * @throws IllegalArgumentException 数量为负或超过当前连续可读字节数。
+     * @throws IOException 输入已关闭或读槽正忙。
+     */
     public func consume(count: Int64): Unit {
         requireNonnegative(count, "consume")
         if (count == 0) {
@@ -313,10 +374,26 @@ public class AsyncBufferedReader<R> <: AsyncBufferedRead & AsyncResource where R
         slot.immediate(Option<Unit>.None, { => cache.consume(count) })
     }
 
+    /**
+     * 结束本层读取并等待在途操作退役，不回退下层已消费的字节。仅在 leaveOpen 为 false 且下层具备对应资源能力时关闭下层。
+     *
+     * @param options 本次调用的取消令牌和同域绝对截止时间，默认不额外限制。
+     * @return 直到资源终结并完成清理才结算的操作。
+     * @throws IOException 等待操作时报告：关闭期间停止或下层释放失败，已完成的释放不会回滚。
+     * @throws IllegalArgumentException 截止时间与所用时钟不在同一时间域。
+     * @throws IllegalStateException 调用未处于已注册的任务作用域。
+     */
     public func close(options!: IOOptions = IOOptions()): Operation<Unit> {
         slot.closeAsync(options, { _ => () }, { call, aborting => release(call, aborting) })
     }
 
+    /**
+     * 停止在途操作并等待其借用退役，不继续排空，丢弃本层缓存。仅在 leaveOpen 为 false 且下层具备对应资源能力时中止下层。
+     *
+     * @return 等待中止清理和借用退役的操作，不能用 requestCancel 放弃释放。
+     * @throws IOException 等待操作时报告：终结清理失败。
+     * @throws IllegalStateException 调用未处于已注册的任务作用域。
+     */
     public func abort(): Operation<Unit> {
         slot.abortAsync({ call, aborting => release(call, aborting) })
     }
@@ -339,13 +416,33 @@ public class AsyncBufferedReader<R> <: AsyncBufferedRead & AsyncResource where R
     }
 }
 
+/** 下层可定位时，允许以扣除未读缓存后的逻辑位置为基准定位。 */
 extend<R> AsyncBufferedReader<R> <: AsyncSeekable where R <: AsyncSeekable {
+    /**
+     * 查询下一字节的逻辑位置，不清空预读缓存。
+     *
+     * @param options 本次调用的取消令牌和同域绝对截止时间，默认不额外限制。
+     * @return 已启动的操作，等待成功后得到下层位置减去未消费的预读字节数。
+     * @throws IOException 等待操作时报告：资源关闭或下层查询失败；方向忙、取消或超时也会失败。
+     * @throws IllegalArgumentException 截止时间与所用时钟不在同一时间域。
+     * @throws IllegalStateException 调用未处于已注册的任务作用域。
+     */
     public func position(options!: IOOptions = IOOptions()): Operation<Int64> {
         slot.start(options, Option<Int64>.None, { call =>
             bufferedPosition(call, cache, { => input.position(options: call.options).await() })
         })
     }
 
+    /**
+     * 按逻辑位置定位，向前移动可直接消费预读区；成功后清除延迟失败，向下层定位成功后清空旧缓存。
+     *
+     * @param from 以起点、当前逻辑游标或末尾为基准的字节偏移。
+     * @param options 本次调用的取消令牌和同域绝对截止时间，默认不额外限制。
+     * @return 已启动的操作，等待成功后得到成功后的绝对字节位置。
+     * @throws IllegalArgumentException 目标为负或不可表示，动态越界在等待时报告；截止时间与时钟不同域时在调用点拒绝。
+     * @throws IOException 等待操作时报告：资源关闭或下层定位失败；方向忙、取消或超时也会失败。
+     * @throws IllegalStateException 调用未处于已注册的任务作用域。
+     */
     public func seek(from: SeekFrom, options!: IOOptions = IOOptions()): Operation<Int64> {
         validateAbsoluteSeek(from)
         slot.start(options, Option<Int64>.None, { call =>
@@ -355,7 +452,17 @@ extend<R> AsyncBufferedReader<R> <: AsyncSeekable where R <: AsyncSeekable {
     }
 }
 
+/** 下层可查询长度时，直接报告来源总长度，不消费预读字节。 */
 extend<R> AsyncBufferedReader<R> <: AsyncSized where R <: AsyncSized {
+    /**
+     * 查询下层总长度，不消费或丢弃预读数据。
+     *
+     * @param options 本次调用的取消令牌和同域绝对截止时间，默认不额外限制。
+     * @return 已启动的操作，等待成功后得到包含已预读部分的下层总字节数。
+     * @throws IOException 等待操作时报告：资源关闭或下层查询失败；方向忙、取消或超时也会失败。
+     * @throws IllegalArgumentException 截止时间与所用时钟不在同一时间域。
+     * @throws IllegalStateException 调用未处于已注册的任务作用域。
+     */
     public func length(options!: IOOptions = IOOptions()): Operation<Int64> {
         slot.start(options, Option<Int64>.None, { call =>
             let value = input.length(options: call.options).await()
@@ -364,12 +471,23 @@ extend<R> AsyncBufferedReader<R> <: AsyncSized where R <: AsyncSized {
     }
 }
 
+/**
+ * 直接调用的预读包装器。填充缓存时若下层失败并交付了字节，先提供这批数据，再以零进度报告延迟失败；取消或超时立即报告，已预读的前缀保留给下一次调用。同一包装器只允许一个普通操作在途。
+ */
 public class DirectBufferedReader<R> <: DirectBufferedRead & DirectResource where R <: DirectReader {
     let input: R
     private let leaveOpen: Bool
     let cache: BufferedReadCache
     let slot: CompositeResource
 
+    /**
+     * 为下层输入分配预读区，逻辑位置扣除尚未消费的预读量。
+     *
+     * @param input 提供后续字节的下层输入，沿用其当前位置。
+     * @param capacity 缓冲区容量，单位为字节，默认为 8192。
+     * @param leaveOpen 是否在本层终结后保留下层，默认为 true；为 false 时向具备对应能力的下层传播终结。
+     * @throws IllegalArgumentException 容量不是正数。
+     */
     public init(input: R, capacity!: Int64 = 8192, leaveOpen!: Bool = true) {
         this.input = input
         this.leaveOpen = leaveOpen
@@ -377,31 +495,81 @@ public class DirectBufferedReader<R> <: DirectBufferedRead & DirectResource wher
         this.slot = CompositeResource(input.clock)
     }
 
+    /**
+     * 为本资源的绝对截止时间选择时钟域。
+     *
+     * @return 下层输入的时钟。
+     */
     public prop clock: Clock {
         get() { input.clock }
     }
 
+    /**
+     * 查看无需再次读取下层即可消费的数据量。
+     *
+     * @return 已预读但尚未消费的字节数。
+     */
     public prop bufferedBytes: Int64 {
         get() { cache.buffered }
     }
 
+    /**
+     * 立即查询本资源的终结状态，不等待清理。
+     *
+     * @return 仅进入已关闭状态后为真；正在终结或仅半关闭时仍为假。
+     */
     public func isClosed(): Bool { slot.isClosed() }
 
+    /**
+     * 先交付现有缓存，不为填满目标而继续等待。缓存为空时，目标达到缓冲容量则直读，否则最多预读一批。
+     *
+     * @param destination 从下标零开始接收数据的可写数组，调用结束前不可并发复用。
+     * @param options 本次调用的取消令牌和同域绝对截止时间，默认不额外限制。
+     * @return 实际交付的字节数；非空请求返回零表示本次遇到 EOF，空请求的零不能判断 EOF。
+     * @throws IOException 已关闭、下层读取失败或先前预读的延迟错误；直读失败保留已交付前缀；方向忙、取消或超时也会失败。
+     * @throws IllegalArgumentException 截止时间与所用时钟不在同一时间域。
+     * @throws IllegalStateException 调用未处于已注册的任务作用域；下层返回无效的传输计数。
+     */
     public func read(destination: Array<Byte>, options!: IOOptions = IOOptions()): Int64 {
         slot.run(options, if (destination.size == 0) { Option<Int64>.Some(0) } else { Option<Int64>.None },
             { call => cache.read(call, destination, { target => input.read(target, options: call.options) }) })
     }
 
+    /**
+     * 不推进逻辑游标；缓存为空时最多预读一批，已有缓存时直接借出。
+     *
+     * @param options 本次调用的取消令牌和同域绝对截止时间，默认不额外限制。
+     * @return 临时只读视图，当前 EOF 时为空；须在再次读取、预览、正数消费、定位、存储变更或关闭前使用或复制。
+     * @throws IOException 读端已关闭、预读失败或缓存耗尽后遇到延迟错误；方向忙、取消或超时也会失败。
+     * @throws IllegalArgumentException 截止时间与所用时钟不在同一时间域。
+     * @throws IllegalStateException 调用未处于已注册的任务作用域。
+     */
     public func peek(options!: IOOptions = IOOptions()): ByteView {
         slot.run(options, Option<ByteView>.None,
             { call => cache.peek(call, { target => input.read(target, options: call.options) }) })
     }
 
+    /**
+     * 从缓存取走一个字节，没有缓存时先尝试填充。
+     *
+     * @param options 本次调用的取消令牌和同域绝对截止时间，默认不额外限制。
+     * @return 读到的字节，当前 EOF 时为 None。
+     * @throws IOException 读端关闭、填充失败或遇到缓存后的延迟错误；方向忙、取消或超时也会失败。
+     * @throws IllegalArgumentException 截止时间与所用时钟不在同一时间域。
+     * @throws IllegalStateException 调用未处于已注册的任务作用域。
+     */
     public func readByte(options!: IOOptions = IOOptions()): Option<Byte> {
         slot.run(options, Option<Option<Byte>>.None,
             { call => cache.readByte(call, { target => input.read(target, options: call.options) }) })
     }
 
+    /**
+     * 立即消费当前连续可读区的前缀，不向下层补读。零字节消费不使视图失效。
+     *
+     * @param count 从可读区起点跳过的字节数。
+     * @throws IllegalArgumentException 数量为负或超过当前连续可读字节数。
+     * @throws IOException 输入已关闭或读槽正忙。
+     */
     public func consume(count: Int64): Unit {
         requireNonnegative(count, "consume")
         if (count == 0) {
@@ -411,10 +579,24 @@ public class DirectBufferedReader<R> <: DirectBufferedRead & DirectResource wher
         slot.immediate(Option<Unit>.None, { => cache.consume(count) })
     }
 
+    /**
+     * 结束本层读取并等待在途操作退役，不回退下层已消费的字节。仅在 leaveOpen 为 false 且下层具备对应资源能力时关闭下层。
+     *
+     * @param options 本次调用的取消令牌和同域绝对截止时间，默认不额外限制。
+     * @throws IOException 关闭期间停止或下层释放失败，已完成的释放不会回滚。
+     * @throws IllegalArgumentException 截止时间与所用时钟不在同一时间域。
+     * @throws IllegalStateException 调用未处于已注册的任务作用域。
+     */
     public func close(options!: IOOptions = IOOptions()): Unit {
         slot.closeDirect(options, { _ => () }, { call, aborting => release(call, aborting) })
     }
 
+    /**
+     * 停止在途操作并等待其借用退役，不继续排空，丢弃本层缓存。仅在 leaveOpen 为 false 且下层具备对应资源能力时中止下层。
+     *
+     * @throws IOException 终结清理失败。
+     * @throws IllegalStateException 调用未处于已注册的任务作用域。
+     */
     public func abort(): Unit {
         slot.abortDirect({ call, aborting => release(call, aborting) })
     }
@@ -436,13 +618,33 @@ public class DirectBufferedReader<R> <: DirectBufferedRead & DirectResource wher
     }
 }
 
+/** 下层可定位时，允许以扣除未读缓存后的逻辑位置为基准定位。 */
 extend<R> DirectBufferedReader<R> <: DirectSeekable where R <: DirectSeekable {
+    /**
+     * 查询下一字节的逻辑位置，不清空预读缓存。
+     *
+     * @param options 本次调用的取消令牌和同域绝对截止时间，默认不额外限制。
+     * @return 下层位置减去未消费的预读字节数。
+     * @throws IOException 资源关闭或下层查询失败；方向忙、取消或超时也会失败。
+     * @throws IllegalArgumentException 截止时间与所用时钟不在同一时间域。
+     * @throws IllegalStateException 调用未处于已注册的任务作用域。
+     */
     public func position(options!: IOOptions = IOOptions()): Int64 {
         slot.run(options, Option<Int64>.None, { call =>
             bufferedPosition(call, cache, { => input.position(options: call.options) })
         })
     }
 
+    /**
+     * 按逻辑位置定位，向前移动可直接消费预读区；成功后清除延迟失败，向下层定位成功后清空旧缓存。
+     *
+     * @param from 以起点、当前逻辑游标或末尾为基准的字节偏移。
+     * @param options 本次调用的取消令牌和同域绝对截止时间，默认不额外限制。
+     * @return 成功后的绝对字节位置。
+     * @throws IllegalArgumentException 目标位置为负或超出可表示范围；截止时间与所用时钟不在同一时间域。
+     * @throws IOException 资源关闭或下层定位失败；方向忙、取消或超时也会失败。
+     * @throws IllegalStateException 调用未处于已注册的任务作用域。
+     */
     public func seek(from: SeekFrom, options!: IOOptions = IOOptions()): Int64 {
         validateAbsoluteSeek(from)
         slot.run(options, Option<Int64>.None, { call =>
@@ -452,7 +654,17 @@ extend<R> DirectBufferedReader<R> <: DirectSeekable where R <: DirectSeekable {
     }
 }
 
+/** 下层可查询长度时，直接报告来源总长度，不消费预读字节。 */
 extend<R> DirectBufferedReader<R> <: DirectSized where R <: DirectSized {
+    /**
+     * 查询下层总长度，不消费或丢弃预读数据。
+     *
+     * @param options 本次调用的取消令牌和同域绝对截止时间，默认不额外限制。
+     * @return 包含已预读部分的下层总字节数。
+     * @throws IOException 资源关闭或下层查询失败；方向忙、取消或超时也会失败。
+     * @throws IllegalArgumentException 截止时间与所用时钟不在同一时间域。
+     * @throws IllegalStateException 调用未处于已注册的任务作用域。
+     */
     public func length(options!: IOOptions = IOOptions()): Int64 {
         slot.run(options, Option<Int64>.None, { call =>
             let value = input.length(options: call.options)

@@ -54,8 +54,9 @@ private class BoundedDequeIterator<T> <: Iterator<T> {
 }
 
 /**
- * Bounded circular double-ended queue backed by `Array<Option<T>>` with strict `capacity <= maxSize`
- * and overflow-free ring indexing. Not thread-safe; does not define content equality/hashCode.
+ * 使用环形数组的有界双端队列。两端插入摊销为常数时间，查看和移除为常数时间。满时拒绝插入，不覆盖另一端。
+ *
+ * 容器不克隆或关闭所存对象。不按内容定义相等性或散列。并发共享时需由调用方同步。
  */
 public class BoundedDeque<T> <: Iterable<T> {
     private let limit: Int64
@@ -67,8 +68,12 @@ public class BoundedDeque<T> <: Iterable<T> {
     // Tracks live weak token without exposing DequeModToken/WeakRef inside @Frozen mutator bodies (D-063).
     private var hasIter: Bool = false
 
-    /// Create an empty deque bounded to `maxSize` elements without preallocation.
-    /// Negative `maxSize` throws `IllegalArgumentException`.
+    /**
+     * 创建空双端队列，不按上限预分配存储。
+     *
+     * @param maxSize 元素数上限，允许为零。
+     * @throws IllegalArgumentException `maxSize` 为负数。
+     */
     public init(maxSize: Int64) {
         if (maxSize < 0) {
             throw IllegalArgumentException("BoundedDeque maxSize must not be negative")
@@ -76,37 +81,62 @@ public class BoundedDeque<T> <: Iterable<T> {
         this.limit = maxSize
     }
 
-    /// Number of stored elements in O(1).
+    /**
+     * 以常数时间统计当前元素数。
+     *
+     * @return 已存元素数，不超过 `maxSize`。
+     */
     @Frozen
     public prop size: Int64 {
         get() { count }
     }
 
-    /// Configured element limit in O(1).
+    /**
+     * 以常数时间读取构造时设定的元素数上限。
+     *
+     * @return 允许同时保存的最大元素数，不随扩容而变化。
+     */
     @Frozen
     public prop maxSize: Int64 {
         get() { limit }
     }
 
-    /// Allocated ring-slot count in O(1); always `size <= capacity <= maxSize`.
+    /**
+     * 以常数时间读取环形数组已分配的槽位数。
+     *
+     * @return 无需扩容可容纳的元素总数，满足 `size <= capacity <= maxSize`。
+     */
     @Frozen
     public prop capacity: Int64 {
         get() { ring.size }
     }
 
-    /// Whether the deque is empty in O(1).
+    /**
+     * 以常数时间判断队列是否为空。
+     *
+     * @return `size == 0`时为 `true`，否则为 `false`。
+     */
     @Frozen
     public prop isEmpty: Bool {
         get() { count == 0 }
     }
 
-    /// Whether `size == maxSize` in O(1).
+    /**
+     * 以常数时间判断是否已达元素数上限，而非仅用尽当前容量。
+     *
+     * @return `size == maxSize` 时为 `true`；上限为零时队列既空又满。
+     */
     @Frozen
     public prop isFull: Bool {
         get() { count == limit }
     }
 
-    /// Push `value` to the front in amortized O(1), throwing `IllegalStateException` when full.
+    /**
+     * 向队首插入一个元素，必要时扩充环形数组。
+     *
+     * @param value 插入后成为新队首的元素。
+     * @throws IllegalStateException 队列已满，原内容保持不变。
+     */
     @Frozen
     public func pushFront(value: T): Unit {
         if (count == limit) {
@@ -124,7 +154,12 @@ public class BoundedDeque<T> <: Iterable<T> {
         }
     }
 
-    /// Push `value` to the back in amortized O(1), throwing `IllegalStateException` when full.
+    /**
+     * 向队尾插入一个元素，必要时扩充环形数组。
+     *
+     * @param value 插入后成为新队尾的元素。
+     * @throws IllegalStateException 队列已满，原内容保持不变。
+     */
     @Frozen
     public func pushBack(value: T): Unit {
         if (count == limit) {
@@ -143,7 +178,11 @@ public class BoundedDeque<T> <: Iterable<T> {
         }
     }
 
-    /// Remove and return the front element, or `None` if empty.
+    /**
+     * 从队首取出并移除一个元素。
+     *
+     * @return 原队首元素；空队列返回 `None` 且不使迭代器失效。
+     */
     @Frozen
     public func popFront(): Option<T> {
         if (count == 0) {
@@ -162,7 +201,11 @@ public class BoundedDeque<T> <: Iterable<T> {
         Some(value)
     }
 
-    /// Remove and return the back element, or `None` if empty.
+    /**
+     * 从队尾取出并移除一个元素。
+     *
+     * @return 原队尾元素；空队列返回 `None` 且不使迭代器失效。
+     */
     @Frozen
     public func popBack(): Option<T> {
         if (count == 0) {
@@ -186,7 +229,11 @@ public class BoundedDeque<T> <: Iterable<T> {
         Some(value)
     }
 
-    /// Return the front element without removing or invalidating iterators, or `None` if empty.
+    /**
+     * 查看队首，不改变队列和迭代资格。
+     *
+     * @return 当前队首元素；空队列返回 `None`。
+     */
     @Frozen
     public func peekFront(): Option<T> {
         if (count == 0) {
@@ -195,7 +242,11 @@ public class BoundedDeque<T> <: Iterable<T> {
         ring[head]
     }
 
-    /// Return the back element without removing or invalidating iterators, or `None` if empty.
+    /**
+     * 查看队尾，不改变队列和迭代资格。
+     *
+     * @return 当前队尾元素；空队列返回 `None`。
+     */
     @Frozen
     public func peekBack(): Option<T> {
         if (count == 0) {
@@ -207,7 +258,9 @@ public class BoundedDeque<T> <: Iterable<T> {
         ring[tail]
     }
 
-    /// Remove all elements while retaining ring capacity. Empty clear does not invalidate iterators.
+    /**
+     * 移除所有元素并释放槽位中的引用，保留环形数组容量。为空时不影响已有迭代器。
+     */
     @Frozen
     public func clear(): Unit {
         if (count == 0) {
@@ -225,7 +278,11 @@ public class BoundedDeque<T> <: Iterable<T> {
         }
     }
 
-    /// Return an independent front-to-back array snapshot.
+    /**
+     * 复制队列元素，从队首到队尾排列。
+     *
+     * @return 独立数组快照，改写数组槽位不影响容器。引用元素仍与容器共享对象。
+     */
     public func toArray(): Array<T> {
         if (count < 4) { return Array<T>(count, { i => readLogical(i) }) }
         // Match the declared slot type, never the dynamic type of an element.
@@ -243,7 +300,13 @@ public class BoundedDeque<T> <: Iterable<T> {
         }
     }
 
-    /// Borrow a fast-fail front-to-back iterator sharing a lazy modification token.
+    /**
+     * 借用当前容器遍历队列元素，从队首到队尾排列。
+     *
+     * 成功插入、移除或清空非空队列会使尚未返回 `None` 的迭代器失效；此后每次 `next()` 都抛出 `ConcurrentModificationException`。已经返回 `None` 的迭代器保持结束。
+     *
+     * @return 直接读取容器的迭代器，不复制元素；结束或失效后不再持有容器。
+     */
     @Frozen
     public func iterator(): Iterator<T> {
         BoundedDequeIterator<T>(borrowToken())

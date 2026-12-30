@@ -27,55 +27,110 @@ import oros.text.{asciiLower, isAsciiAlphanumeric}
 import std.deriving.Derive
 import std.net.IPAddress
 
-/* The maximum number of certificate identities one SAN set may carry. */
+/**
+ * 单张证书可纳入匹配的 DNS 和 IP 身份总数上限。
+ *
+ * @return 最多 256 项。
+ */
 public const TlsMaximumSubjectAltNames: Int64 = 256
 
-/* Why an identity value or a match was refused. */
+/**
+ * 区分参考身份无效、证书 SAN 无效及匹配失败。
+ */
 @Derive[Equatable, ToString]
 public enum TlsIdentityErrorCode {
-    /* No DNS subjectAltName matches the reference DNS name. */
+    /**
+     * 没有 DNS 类型的 SAN 与参考名称匹配。
+     */
     | NoMatchingDnsSan
-    /* No IP subjectAltName matches the reference IP address. */
+    /**
+     * 没有 IP 类型的 SAN 与参考地址匹配。
+     */
     | NoMatchingIpSan
-    /* A DNS subjectAltName is not an ASCII A-label or a whole left wildcard. */
+    /**
+     * DNS 类型的 SAN 不符合 ASCII 主机名或完整最左通配标签规则。
+     */
     | InvalidDnsSan
-    /* The SAN set exceeds `TlsMaximumSubjectAltNames`. */
+    /**
+     * DNS 与 IP 两类 SAN 总数超过上限。
+     */
     | TooManySubjectAlternativeNames
-    /* The reference DNS name is not a canonical ASCII host name. */
+    /**
+     * 参考名称不符合 ASCII 主机名规则。
+     */
     | InvalidReferenceDnsName
 }
 
-/* A refused identity value or match; `code` is stable across releases. */
+/**
+ * 参考身份校验或证书 SAN 匹配失败，使用稳定错误码区分原因。
+ */
 public class TlsIdentityException <: Exception {
+    /**
+     * 标识身份校验失败的具体规则。
+     *
+     * @return 身份错误分类。
+     */
     public let code: TlsIdentityErrorCode
 
+    /**
+     * 记录匹配或校验失败。
+     *
+     * @param code 拒绝原因分类。
+     * @param message 具体诊断文本。
+     */
     public init(code: TlsIdentityErrorCode, message: String) {
         super(message)
         this.code = code
     }
 
+    /**
+     * 标识身份校验异常。
+     *
+     * @return 类名 `TlsIdentityException`。
+     */
     protected override func getClassName(): String { "TlsIdentityException" }
 }
 
-/*
- * What a certificate must contain for a connection to be accepted. The DNS
- * form is canonical ASCII, so two spellings of one name compare equal.
+/**
+ * 证书必须匹配的 DNS 名或 IP 地址。推荐用 `dns` 工厂提前验证名称。
  */
 public enum TlsReferenceIdentity {
+    /**
+     * 按 DNS 类型的 SAN 核验名称，直接构造时延迟到使用时验证。
+     */
     | Dns(String)
+    /**
+     * 按 IP 类型的 SAN 核验地址。
+     */
     | Ip(IPAddress)
 
-    /* Validates and canonicalises a reference DNS name; never resolves it. */
+    /**
+     * 校验 ASCII 主机名，转为小写并去掉一个末尾根点，不进行解析或 IDNA 转换。
+     *
+     * @param name 去掉根点后为 1 至 253 字节，各标签为 1 至 63 字节，仅含字母、数字和内部连字符。
+     * @return 规范化后的 DNS 参考身份。
+     * @throws TlsIdentityException 主机名不符合规则，包括含通配符时。
+     */
     public static func dns(name: String): TlsReferenceIdentity {
         TlsReferenceIdentity.Dns(canonicalDnsName(name, invalidReference))
     }
 
-    /* An unambiguous IP reference; no resolution and no zone. */
+    /**
+     * 将地址直接用作参考身份，无需名称解析。
+     *
+     * @param address 不含区域标识的 IP 地址。
+     * @return 只与 IP 类型 SAN 比较的参考身份。
+     */
     public static func ip(address: IPAddress): TlsReferenceIdentity {
         TlsReferenceIdentity.Ip(address)
     }
 
-    /* Validates even a directly constructed enum case before use as a peer identity. */
+    /**
+     * 生成用于比较的身份文本，直接构造的 DNS 项也会校验。
+     *
+     * @return 规范化 DNS 名或带 `ip:` 前缀的地址。
+     * @throws TlsIdentityException DNS 名无效。
+     */
     public prop text: String {
         get() {
             match (this) {
@@ -86,15 +141,36 @@ public enum TlsReferenceIdentity {
     }
 }
 
-/* The concrete SAN entry that accepted the reference. */
+/**
+ * 记录参考身份及首个匹配的 SAN，不代表证书链已获信任。
+ */
 public struct TlsIdentityEvidence {
-    /* The canonicalised reference name, as compared. */
+    /**
+     * 实际用于匹配的身份。
+     *
+     * @return 规范化名称或带 `ip:` 前缀的地址。
+     */
     public let referenceIdentity: String
-    /* The SAN spelling that matched, already canonicalised. */
+    /**
+     * 命中参考身份的证书项。
+     *
+     * @return 规范化的 SAN 文本，保留匹配时使用的通配符。
+     */
     public let matchedSubjectAlternativeName: String
-    /* True only when the matched DNS SAN was a whole-leftmost-label wildcard. */
+    /**
+     * 标识匹配是否依赖 DNS 通配符。
+     *
+     * @return 仅命中完整最左通配标签时为 `true`。
+     */
     public let wildcard: Bool
 
+    /**
+     * 保存匹配结果，不重新校验身份。
+     *
+     * @param referenceIdentity 参与比较的参考身份。
+     * @param matchedSubjectAlternativeName 命中的 SAN 文本。
+     * @param wildcard 是否使用通配符匹配。
+     */
     public init(referenceIdentity: String, matchedSubjectAlternativeName: String, wildcard: Bool) {
         this.referenceIdentity = referenceIdentity
         this.matchedSubjectAlternativeName = matchedSubjectAlternativeName
@@ -102,15 +178,20 @@ public struct TlsIdentityEvidence {
     }
 }
 
-/*
- * The SAN-only identity set of one certificate. Construction canonicalises and
- * validates everything, so a malformed entry fails here and never at match
- * time. Instances are immutable: both accessors return copies.
+/**
+ * 单张证书的不可变 SAN 集合。构造时校验全部 DNS 项，匹配时不回退到证书通用名。
  */
 public class TlsSubjectAltNames {
     private let dnsNames: Array<String>
     private let ipAddresses: Array<IPAddress>
 
+    /**
+     * 规范化 DNS 名并复制 IP 列表。两类合计最多 256 项。
+     *
+     * @param dnsNames 证书中的 ASCII 名称，可用 `*.` 匹配一个最左标签，后缀至少两个标签。
+     * @param ipAddresses 证书中的 IP 地址。
+     * @throws TlsIdentityException 条目总数超限或任一 DNS 项无效。
+     */
     public init(dnsNames: Array<String>, ipAddresses: Array<IPAddress>) {
         if (dnsNames.size + ipAddresses.size > TlsMaximumSubjectAltNames) {
             throw TlsIdentityException(
@@ -122,14 +203,26 @@ public class TlsSubjectAltNames {
         this.ipAddresses = ipAddresses.clone()
     }
 
+    /**
+     * 按输入顺序列出 DNS 身份。
+     *
+     * @return 规范化名称数组的独立副本。
+     */
     public func dnsSubjectAlternativeNames(): Array<String> { dnsNames.clone() }
 
+    /**
+     * 按输入顺序列出 IP 身份。
+     *
+     * @return IP 地址数组的独立副本。
+     */
     public func ipSubjectAlternativeNames(): Array<IPAddress> { ipAddresses.clone() }
 
-    /*
-     * Matches one reference against this set. DNS references never consult IP
-     * entries and IP references never consult DNS entries; a common name is not
-     * part of this value at all.
+    /**
+     * 在同类 SAN 中依次匹配。`*.example.test` 只覆盖一层子域，不匹配根域或多层子域。
+     *
+     * @param reference 待核验的 DNS 名或 IP 地址。
+     * @return 首个匹配项及其通配符使用情况。
+     * @throws TlsIdentityException 参考名称无效或同类 SAN 均不匹配。
      */
     public func verify(reference: TlsReferenceIdentity): TlsIdentityEvidence {
         match (reference) {

@@ -11,6 +11,11 @@ import oros_linux.{LinuxDirectory, LinuxFileFailure, LinuxStageException, LinuxS
 
 foreign { func oros_http_files_abi_version(): UInt32 }
 
+/**
+ * 查询随模块链接的 `liboros_http_files_native.a` 原生归档 ABI 版本号。
+ *
+ * @return 原生归档声明的无符号 32 位 ABI 版本号。
+ */
 public func httpFilesAbiVersion(): UInt32 { unsafe { oros_http_files_abi_version() } }
 
 private class RootedHttpStream <: HttpFileStream {
@@ -66,13 +71,31 @@ private class RootedHttpUpload <: HttpFileUpload {
     public func abort(): Unit { staged.abort() }
 }
 
-/** Owns an already configured Linux directory. Closing the directory does
- * not close handed-out readers or terminate independently staged uploads. */
+/**
+ * 基于已配置 `LinuxDirectory` 的 `oros.http.HttpFileRoot` 实现。须显式选配 `orosHttpFiles=enabled` 并链接 ABI 2 原生归档；关闭根目录不会终止已交付的读流或独立暂存的上传。
+ */
 public class LinuxHttpFileRoot <: HttpFileRoot {
     private let directory: LinuxDirectory
 
+    /**
+     * 封装已打开的可信目录根，接管其关闭委托。
+     *
+     * @param directory 通过 `LinuxEngine.openDirectory` 或 `LinuxCombined.openDirectory` 配置的目录根。
+     */
     public init(directory: LinuxDirectory) { this.directory = directory }
 
+    /**
+     * 在当前任务作用域内打开根下指定普通文件用于 HTTP 下载，不跟随符号链接；将文件获取阶段的系统错误映射为 `HttpFileException`。
+     *
+     * @param relativePath 安全相对路径，长度为 1 至 4096 字节。
+     * @param maximumBytes 允许打开的最大文件字节数，须非负。
+     * @param options 取消与截止时间；默认不指定，期限须与引擎时钟同域。
+     * @return 包含调用方须关闭的顺序读流及打开时字节长度的读取器。
+     * @throws IllegalArgumentException 路径长度越界、上限为负或期限时钟域不匹配。
+     * @throws IllegalStateException 不在任务作用域内或调用来自文件完成分发线程。
+     * @throws HttpFileException 文件名不安全、不存在、无权限、非普通文件、超出大小上限或目录已关闭。
+     * @throws IOException 操作被取消、超时或非获取阶段 I/O 失败。
+     */
     public func openRead(relativePath: String, maximumBytes: Int64,
         options!: IOOptions = IOOptions()): HttpFileReader {
         let (file, length) = try { directory.openRead(relativePath, maximumBytes, options: options) }
@@ -93,6 +116,17 @@ public class LinuxHttpFileRoot <: HttpFileRoot {
         }
     }
 
+    /**
+     * 在根目录下同步创建独立的 HTTP 上传暂存句柄，提交前不发布目标文件；创建失败时将暂存错误映射为 `HttpFileException`。
+     *
+     * @param filename 单个文件名，1 至 1024 字节，不能为 `.`、`..`，不能含路径分隔符或 ASCII 控制字符。
+     * @param maximumBytes 累计写入上限，单位为字节，须非负。
+     * @param options 取消与截止时间；默认不指定，期限须与引擎时钟同域。
+     * @return 由调用方写入、提交或中止的上传句柄。
+     * @throws IllegalArgumentException 期限时钟域不匹配。
+     * @throws HttpFileException 文件名不安全、上限为负、根已关闭或底层暂存失败。
+     * @throws IOException 创建前已取消或超时。
+     */
     public func beginUpload(filename: String, maximumBytes: Int64,
         options!: IOOptions = IOOptions()): HttpFileUpload {
         let staged = try { stageRootedFile(directory, filename, maximumBytes, options: options) }
@@ -107,7 +141,18 @@ public class LinuxHttpFileRoot <: HttpFileRoot {
         }
     }
 
+    /**
+     * 关闭底层 `LinuxDirectory`，拒绝后续读取与上传获取，不影响已交付的读流或已暂存的上传。
+     *
+     * @throws IllegalStateException 文件完成分发线程试图等待自身退役。
+     * @throws IOException 关闭过程被取消、超时或失败。
+     */
     public func close(): Unit { directory.close() }
 
+    /**
+     * 检查底层目录根是否已关闭。
+     *
+     * @return 底层目录根已标记关闭时为 `true`。
+     */
     public func isClosed(): Bool { directory.isClosed() }
 }

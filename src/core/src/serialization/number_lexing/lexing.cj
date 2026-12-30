@@ -2,14 +2,27 @@
  * 419990fa8978f45ae2537c06b598bccb61e960e0 (Apache-2.0). */
 protected package oros.serialization.number_lexing
 
+/**
+ * 逐字节扫描十进制数字时，对当前字节的处理决定。
+ */
 public enum NumberStep {
+    /**
+     * 接受当前字节，调用方可移到下一字节。
+     */
     | Accepted
+    /**
+     * 数字已经完整，当前字节留给外层语法判断是否为合法分隔符。
+     */
     | End
+    /**
+     * 字节不符合当前位置的数字语法，例如整数部分的前导零后又出现数字。
+     */
     | Invalid
 }
 
-/* Shared lexical state. Only Accepted consumes a byte; End leaves a possible
- * document separator to the caller. A second digit after zero is invalid. */
+/**
+ * 按 JSON 语法识别整数、小数和指数。只在接受字节时推进状态。
+ */
 public struct NumberSyntax {
     private static const Start: Int64 = 0
     private static const Signed: Int64 = 1
@@ -23,12 +36,24 @@ public struct NumberSyntax {
 
     private var state: Int64 = Start
 
+    /**
+     * 从尚未读取符号或首位数字的状态开始。
+     */
     public init() {}
 
+    /**
+     * 判断输入能否恰好在此结束。
+     * @return 已读到完整数字时为真；空输入、孤立负号、小数点或指数后缺数字时为假。
+     */
     public prop isComplete: Bool {
         get() { state == Zero || state == Integer || state == Fraction || state == ExponentDigits }
     }
 
+    /**
+     * 试读一个字节，不跳过空白。遇到 End 或 Invalid 时不消费该字节。
+     * @param byte 待判定的 ASCII 字节。
+     * @return 接受并推进、数字结束或语法错误的判定。
+     */
     public mut func accept(byte: Byte): NumberStep {
         let digit = byte >= b'0' && byte <= b'9'
         match {
@@ -59,6 +84,11 @@ public struct NumberSyntax {
     }
 }
 
+/**
+ * 检查整个字符串是否只含一个完整的 JSON 数字。
+ * @param text 不带前后分隔符的候选文本。
+ * @return 全部字节被接受且最终状态完整时为真。
+ */
 public func isNumberLiteral(text: String): Bool {
     var syntax = NumberSyntax()
     for (offset in 0..text.size) {
@@ -70,6 +100,11 @@ public func isNumberLiteral(text: String): Bool {
     syntax.isComplete
 }
 
+/**
+ * 计算整数按十进制直接写出所需的字节数。
+ * @param value 待写出的有符号整数。
+ * @return 数字位数加可选负号的长度，零占一字节。
+ */
 public func int64LiteralBytes(value: Int64): Int64 {
     var remaining = value
     var width: Int64 = if (value < 0) { 2 } else { 1 }

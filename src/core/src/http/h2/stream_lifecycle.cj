@@ -18,54 +18,139 @@ import std.collection.ArrayList
 import std.collection.HashMap
 import std.sync.{AtomicBool, Monitor}
 
+/**
+ * HTTP/2 流相对本端的协议状态。
+ */
 public enum Http2StreamState {
+    /**
+     * 尚未开放或预留。
+     */
     | Idle
+    /**
+     * 本端已承诺推送，尚未发出响应首部。
+     */
     | ReservedLocal
+    /**
+     * 对端已承诺推送，尚未收到响应首部。
+     */
     | ReservedRemote
+    /**
+     * 两个方向均可传输。
+     */
     | Open
+    /**
+     * 本端发送方向已结束，仍可接收。
+     */
     | HalfClosedLocal
+    /**
+     * 对端发送方向已结束，仍可发送。
+     */
     | HalfClosedRemote
+    /**
+     * 流已终结，不再接收新数据。
+     */
     | Closed
 }
 
+/**
+ * 标识最初创建逻辑流的端点。
+ */
 public enum Http2StreamInitiator {
+    /**
+     * 流由本端发起。
+     */
     | Local
+    /**
+     * 流由对端发起。
+     */
     | Peer
 }
 
-/** Immutable terminal evidence retained by a stream after registry cleanup. */
+/**
+ * 流从登记表移除后仍可读取的终结凭据。
+ */
 public class Http2StreamCompletion {
+    /**
+     * 区分正常结束、重置和连接故障。
+     *
+     * @return 流终结时记录的协议错误码。
+     */
     public let code: Http2ErrorCode
+    /**
+     * 补充流终结的诊断信息。
+     *
+     * @return 终结时记录的原因文本。
+     */
     public let reason: String
 
+    /**
+     * 按错误码和原因保存流终结记录。
+     *
+     * @param code 操作对应的 HTTP/2 错误码。
+     * @param reason 供终结诊断使用的原因。
+     */
     public init(code: Http2ErrorCode, reason: String) {
         this.code = code
         this.reason = reason
     }
 }
 
+/**
+ * 本地开流、推送预留、监听或流控账户达到容量限制时的准入异常。
+ */
 public class Http2StreamLimitException <: Exception {
+    /**
+     * 创建说明准入受限原因的异常。
+     *
+     * @param message 供诊断使用的错误说明。
+     */
     public init(message: String) { super(message) }
+    /**
+     * 标识异常的诊断类型。
+     *
+     * @return 类名 Http2StreamLimitException。
+     */
     protected override func getClassName(): String { "Http2StreamLimitException" }
 }
 
 /**
- * One RFC 9113 stream state machine.
- *
- * State is independently synchronized so a connection terminal event may race
- * either END_STREAM direction without double completion. Registry mutation is
- * deliberately separate and never occurs while this lock is held.
+ * 单流状态机，独立同步两个方向的 END_STREAM 与连接终结，终结记录至多写入一次。
  */
 public class Http2StreamStateMachine {
+    /**
+     * 定位此流在连接中的身份。
+     *
+     * @return 非零流编号。
+     */
     public let id: Http2StreamId
+    /**
+     * 标明创建流的一方。
+     *
+     * @return 本端或对端发起标识。
+     */
     public let initiator: Http2StreamInitiator
     private let gate = Monitor()
     private var current = Http2StreamState.Idle
     private var terminal: ?Http2StreamCompletion = None<Http2StreamCompletion>
     private var terminalTransitions: Int64 = 0
 
+    /**
+     * 观察两个方向及推送预留状态。
+     *
+     * @return 读取时刻的流阶段。
+     */
     public prop state: Http2StreamState { get() { synchronized(gate) { current } } }
+    /**
+     * 检查是否已有流终结证据。
+     *
+     * @return 完成记录，未结束时为 None。
+     */
     public prop completion: ?Http2StreamCompletion { get() { synchronized(gate) { terminal } } }
+    /**
+     * 统计实际写入的终结记录。
+     *
+     * @return 未终结时为零，终结后为一。
+     */
     public prop completionCount: Int64 { get() { synchronized(gate) { terminalTransitions } } }
 
     internal init(id: Http2StreamId, initiator: Http2StreamInitiator) {
@@ -196,11 +281,7 @@ public class Http2StreamStateMachine {
 }
 
 /**
- * Bounded active-stream registry for one HTTP/2 connection.
- *
- * Closed streams are removed immediately. Only the greatest peer id and the
- * next local id are retained, so rejecting reused/skipped ids requires O(1)
- * metadata rather than an unbounded closed-stream tombstone set.
+ * 单连接有界登记表。关闭即移除流，依靠递增编号拒绝已消耗的编号，无需保留所有关闭记录。
  */
 public class Http2StreamRegistry {
     private let role: Http2ConnectionRole
@@ -217,12 +298,43 @@ public class Http2StreamRegistry {
     private var readerRegistration: ?Http2StreamTerminationRegistration =
         None<Http2StreamTerminationRegistration>
 
+    /**
+     * 统计当前登记表中的流。
+     *
+     * @return 含预留推送流的条目总数。
+     */
     public prop activeCount: Int64 { get() { synchronized(gate) { streams.size } } }
+    /**
+     * 统计占用本端并发额度的流。
+     *
+     * @return 本端已开放且未关闭的流数，不含预留。
+     */
     public prop activeLocalCount: Int64 { get() { synchronized(gate) { countInitiatorLocked(true) } } }
+    /**
+     * 统计占用对端并发额度的流。
+     *
+     * @return 对端已开放且未关闭的流数，不含预留。
+     */
     public prop activePeerCount: Int64 { get() { synchronized(gate) { countInitiatorLocked(false) } } }
+    /**
+     * 指示对端允许本地发起的并发量。
+     *
+     * @return 经过本地硬上限截断的流数上限。
+     */
     public prop peerMaxConcurrentStreams: UInt32 { get() { synchronized(gate) { peerMaximum } } }
+    /**
+     * 查询整条连接的终结原因。
+     *
+     * @return 登记表未关闭时为 None。
+     */
     public prop completion: ?Http2ConnectionCompletion { get() { synchronized(gate) { terminal } } }
 
+    /**
+     * 按角色设置本地编号起点及双方并发容量。
+     *
+     * @param role 当前端点的客户端或服务端角色。
+     * @param limits HTTP/2 资源限额，默认 Http2Limits()。
+     */
     public init(role: Http2ConnectionRole, limits!: Http2Limits = Http2Limits()) {
         this.role = role
         hardMaximum = limits.maxConcurrentStreams
@@ -232,8 +344,12 @@ public class Http2StreamRegistry {
     }
 
     /**
-     * Binds one connection-level termination registry so the registry itself
-     * closes every active stream exactly once when the connection ends.
+     * 关联连接级终结通知，使连接结束时所有活动流均被关闭。
+     *
+     * @param role 当前端点的客户端或服务端角色。
+     * @param limits HTTP/2 资源限额，默认 Http2Limits()。
+     * @param terminationRegistry 与此连接共享的终结通知表。
+     * @throws IllegalStateException 连接终结通知表容量已满。
      */
     public init(
         role: Http2ConnectionRole,
@@ -254,17 +370,29 @@ public class Http2StreamRegistry {
         if (discard) { registration.unregister() }
     }
 
-    /** Applies the peer's current SETTINGS_MAX_CONCURRENT_STREAMS to new local streams. */
+    /**
+     * 更新新开本地流适用的对端并发上限，不超过本地硬上限。
+     *
+     * @param value 新的并发流数上限，零表示暂停新流。
+     */
     public func updatePeerMaxConcurrentStreams(value: UInt32): Unit {
         synchronized(gate) { peerMaximum = min(value, hardMaximum) }
     }
 
-    /** Applies the locally advertised bound to subsequently opened peer streams. */
+    /**
+     * 更新后续对端开流适用的本地通告上限，不追溯关闭活动流。
+     *
+     * @param value 新的并发流数上限，零表示暂停新流。
+     */
     public func updateLocalMaxConcurrentStreams(value: UInt32): Unit {
         synchronized(gate) { localMaximum = min(value, hardMaximum) }
     }
 
-    /** Candidate only; it cannot reserve an ID or authorize admission. */
+    /**
+     * 查看下一候选编号，不占用编号也不保证准入。
+     *
+     * @return 候选流编号，容量不足、编号耗尽或登记表关闭时为 None。
+     */
     public func nextLocalStreamCandidate(): ?Http2StreamId {
         synchronized(gate) {
             if (localIdsExhausted || terminal.isSome() || countInitiatorLocked(true) >= Int64(peerMaximum)) {
@@ -273,7 +401,14 @@ public class Http2StreamRegistry {
         }
     }
 
-    /** Allocates the next role-correct stream id and admits it under the peer limit. */
+    /**
+     * 在对端并发限制内分配符合端点奇偶规则的新编号。
+     *
+     * @param endStream 首部是否同时结束发起方方向，默认 false。
+     * @return 已开放的本地流状态机。
+     * @throws IllegalStateException 登记表已关闭。
+     * @throws Http2StreamLimitException 并发或预留额度不足，或本地编号已耗尽。
+     */
     public func openLocal(endStream!: Bool = false): Http2StreamStateMachine {
         synchronized(gate) {
             requireRegistryOpenLocked()
@@ -285,7 +420,15 @@ public class Http2StreamRegistry {
         }
     }
 
-    /** Reserves a server-push ID within an explicit, non-RFC application bound. */
+    /**
+     * 服务端按独立的应用限额预留推送编号。
+     *
+     * @param maxReserved 允许同时保留的推送流数量上限。
+     * @return 尚未占用开放并发数的本地预留流。
+     * @throws IllegalStateException 登记表已关闭。
+     * @throws Http2StreamLimitException 并发或预留额度不足，或本地编号已耗尽。
+     * @throws IllegalStateException 客户端不能发起推送承诺。
+     */
     public func reserveLocal(maxReserved: UInt32): Http2StreamStateMachine {
         synchronized(gate) {
             requireRegistryOpenLocked()
@@ -298,7 +441,16 @@ public class Http2StreamRegistry {
         }
     }
 
-    /** Admits a strictly increasing, role-correct peer stream under the local limit. */
+    /**
+     * 消费严格递增的对端编号并检查本地并发上限；因容量被拒仍消耗编号。
+     *
+     * @param streamId 操作对应的流编号。
+     * @param endStream 首部是否同时结束发起方方向，默认 false。
+     * @return 已开放的对端流状态机。
+     * @throws IllegalStateException 登记表已关闭。
+     * @throws Http2ProtocolException 对端编号为零、奇偶方向错误或没有严格递增。
+     * @throws Http2ProtocolException 对端开流或预留推送超过相应限额。
+     */
     public func openPeer(streamId: Http2StreamId, endStream!: Bool = false): Http2StreamStateMachine {
         synchronized(gate) {
             consumePeerIdLocked(streamId)
@@ -312,7 +464,13 @@ public class Http2StreamRegistry {
         }
     }
 
-    /** Consumes a malformed first HEADERS stream ID without allocating a stream. */
+    /**
+     * 对首个 HEADERS 畸形的流只消耗对端编号，不分配流对象。
+     *
+     * @param streamId 操作对应的流编号。
+     * @throws IllegalStateException 登记表已关闭。
+     * @throws Http2ProtocolException 对端编号为零、奇偶方向错误或没有严格递增。
+     */
     public func discardUnadmittedPeer(streamId: Http2StreamId): Unit {
         synchronized(gate) { consumePeerIdLocked(streamId) }
     }
@@ -327,7 +485,17 @@ public class Http2StreamRegistry {
         greatestPeerId = streamId.value
     }
 
-    /** Consumes the wire ID even if the application's reserved-push bound refuses it. */
+    /**
+     * 接收推送承诺，即使因应用预留上限拒绝也消费编号。
+     *
+     * @param streamId 操作对应的流编号。
+     * @param maxReserved 允许同时保留的推送流数量上限。
+     * @return 对端预留的推送流。
+     * @throws IllegalStateException 登记表已关闭。
+     * @throws Http2ProtocolException 对端编号为零、奇偶方向错误或没有严格递增。
+     * @throws Http2ProtocolException 对端开流或预留推送超过相应限额。
+     * @throws Http2ProtocolException 服务端收到推送承诺。
+     */
     public func reservePeer(streamId: Http2StreamId, maxReserved: UInt32): Http2StreamStateMachine {
         synchronized(gate) {
             if (!isStreamClient(role)) { throw streamConnectionFailure("an HTTP/2 server cannot receive PUSH_PROMISE") }
@@ -342,21 +510,48 @@ public class Http2StreamRegistry {
         }
     }
 
-    /** Checks reserved local HEADERS admission without opening the stream. */
+    /**
+     * 检查本地预留流能否发送首部，不改变状态。
+     *
+     * @param streamId 操作对应的流编号。
+     * @throws Http2StreamLimitException 对端允许的并发流数已满。
+     * @throws IllegalStateException 流不在活动表中或状态不允许本地操作。
+     */
     public func checkReservedLocalOpening(streamId: Http2StreamId): Unit {
         synchronized(gate) { let _ = requireReservedOpeningLocked(streamId, true) }
     }
 
-    /** Transitions a locally promised stream when response HEADERS are emitted. */
+    /**
+     * 发送响应 HEADERS 时启用本地承诺的流。
+     *
+     * @param streamId 操作对应的流编号。
+     * @param endStream 响应首部是否同时结束推送正文，默认 false。
+     * @throws Http2StreamLimitException 对端允许的并发流数已满。
+     * @throws IllegalStateException 流不在活动表中或状态不允许本地操作。
+     */
     public func openReservedLocal(streamId: Http2StreamId, endStream!: Bool = false): Unit {
         openReservedStream(streamId, true, endStream)
     }
 
-    /** Transitions a peer-promised stream when response HEADERS are received. */
+    /**
+     * 收到响应 HEADERS 时启用对端承诺的流。
+     *
+     * @param streamId 操作对应的流编号。
+     * @param endStream 响应首部是否同时结束推送正文，默认 false。
+     * @throws Http2ProtocolException 流编号或流状态不允许此次操作。
+     * @throws Http2ProtocolException 已达到本地允许的并发上限。
+     * @throws IllegalStateException 现有流不是对端预留流。
+     */
     public func openReservedPeer(streamId: Http2StreamId, endStream!: Bool = false): Unit {
         openReservedStream(streamId, false, endStream)
     }
 
+    /**
+     * 按编号查询仍在登记表中的流。
+     *
+     * @param streamId 操作对应的流编号。
+     * @return 共享的流状态机，不存在或已移除时为 None。
+     */
     public func stream(streamId: Http2StreamId): ?Http2StreamStateMachine {
         synchronized(gate) {
             match (findStreamLocked(streamId)) {
@@ -366,19 +561,39 @@ public class Http2StreamRegistry {
         }
     }
 
+    /**
+     * 记录本端发送结束，双向均结束则移除流。
+     *
+     * @param streamId 操作对应的流编号。
+     * @throws IllegalStateException 流不在活动表中或状态不允许本地操作。
+     */
     public func localEnd(streamId: Http2StreamId): Unit {
         let managed = requireActiveStream(streamId, false)
         let _ = managed.machine.localEnd()
         cleanupClosed(streamId, managed.machine)
     }
 
+    /**
+     * 记录对端发送结束，双向均结束则移除流。
+     *
+     * @param streamId 操作对应的流编号。
+     * @throws Http2ProtocolException 流编号或流状态不允许此次操作。
+     */
     public func peerEnd(streamId: Http2StreamId): Unit {
         let managed = requireActiveStream(streamId, true)
         let _ = managed.machine.peerEnd()
         cleanupClosed(streamId, managed.machine)
     }
 
-    /** Terminal lifecycle primitive for RST_STREAM; emission belongs to the caller. */
+    /**
+     * 竞争重置流的终结权并移除已关闭流，不负责发送 RST_STREAM。
+     *
+     * @param streamId 操作对应的流编号。
+     * @param code 操作对应的 HTTP/2 错误码。
+     * @param reason 供终结诊断使用的原因。
+     * @return 本次赢得终结时为 true，其他终结先完成时为 false。
+     * @throws Http2ProtocolException 流编号或流状态不允许此次操作。
+     */
     public func reset(streamId: Http2StreamId, code: Http2ErrorCode, reason: String): Bool {
         let managed = requireActiveStream(streamId, true)
         let won = managed.machine.reset(code, reason)
@@ -386,7 +601,12 @@ public class Http2StreamRegistry {
         won
     }
 
-    /** Idempotently closes and removes every active stream; first caller wins. */
+    /**
+     * 封闭登记表并终结移除所有活动流，重复调用不覆盖结果。
+     *
+     * @param completion 连接终结时确定的错误码及原因。
+     * @return 本次首次关闭登记表时为 true。
+     */
     public func closeConnection(completion: Http2ConnectionCompletion): Bool {
         let (won, claimed) = synchronized(gate) {
             if (terminal.isSome()) { (false, Array<Http2ManagedStream>()) }
@@ -538,11 +758,21 @@ public class Http2StreamRegistry {
     }
 }
 
-/** Exactly-once terminal fan-out for one connection; transports never enter here. */
+/**
+ * 用于将一次连接终结通知分发给流所有者的接口，不执行传输。
+ */
 public interface Http2StreamTerminationListener {
+    /**
+     * 接收连接的首次终结结果，每个有效登记至多调用一次。
+     *
+     * @param completion 连接终结时确定的错误码及原因。
+     */
     func streamTerminated(completion: Http2ConnectionCompletion): Unit
 }
 
+/**
+ * 持有可撤销的连接终结通知登记。
+ */
 public class Http2StreamTerminationRegistration {
     private let registry: Http2StreamTerminationRegistry
     private let id: Int64
@@ -553,15 +783,16 @@ public class Http2StreamTerminationRegistration {
         this.id = id
     }
 
+    /**
+     * 幂等移除尚未被终结方领取的监听。
+     */
     public func unregister(): Unit {
         if (!removed.swap(true)) { registry.unregister(id) }
     }
 }
 
 /**
- * Bounded exactly-once terminal fan-out. A registration after termination is
- * invoked synchronously with the retained completion, so a stream that races
- * connection teardown still observes it once.
+ * 有界的连接终结通知表。终结后同步通知新登记者，避免错过连接关闭。
  */
 public class Http2StreamTerminationRegistry {
     private let limit: Int64
@@ -570,8 +801,20 @@ public class Http2StreamTerminationRegistry {
     private var listeners = HashMap<Int64, Http2StreamTerminationListener>()
     private var terminal: ?Http2ConnectionCompletion = None<Http2ConnectionCompletion>
 
+    /**
+     * 统计尚未领取或注销的监听。
+     *
+     * @return 当前等待连接终结的登记数。
+     */
     public prop activeCount: Int64 { get() { synchronized(gate) { listeners.size } } }
 
+    /**
+     * 在常规监听数量之外增加预留容量。
+     *
+     * @param maxListeners 常规监听数量上限，须为正。
+     * @param reservedListeners 额外预留数量，默认零。
+     * @throws IllegalArgumentException 常规监听上限为零。
+     */
     public init(maxListeners: UInt32, reservedListeners!: UInt32 = 0u32) {
         if (maxListeners == 0u32) {
             throw IllegalArgumentException("HTTP/2 stream listener limit must be positive")
@@ -579,6 +822,13 @@ public class Http2StreamTerminationRegistry {
         limit = Int64(maxListeners) + Int64(reservedListeners)
     }
 
+    /**
+     * 登记终结回调；若连接已终结，在返回前用已保存的结果同步通知。
+     *
+     * @param listener 接收连接终结记录的监听者。
+     * @return 可用于撤销未领取监听的登记凭据。
+     * @throws IllegalStateException 活动登记已达到总容量。
+     */
     public func register(
         listener: Http2StreamTerminationListener
     ): Http2StreamTerminationRegistration {
@@ -600,7 +850,12 @@ public class Http2StreamTerminationRegistry {
         Http2StreamTerminationRegistration(this, id)
     }
 
-    /** Claims every current listener and invokes each one at most once. */
+    /**
+     * 领取全部现有监听，在锁外逐个通知。单个回调的 Exception 不影响其余监听。
+     *
+     * @param completion 连接终结时确定的错误码及原因。
+     * @return 首次发布终结结果时为 true。
+     */
     public func terminate(completion: Http2ConnectionCompletion): Bool {
         let claimed = synchronized(gate) {
             if (terminal.isSome()) { return false }

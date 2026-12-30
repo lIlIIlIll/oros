@@ -29,15 +29,26 @@ abstract class Http1PoolLease {
     }
 }
 
-/*
- * One response whose body is still streaming.
+/**
+ * 持有当前消息租约的流式响应；读完后仍须释放。
  */
 public class Http1Response <: DirectReader & DirectResource {
+    /**
+     * 记录最终响应头，不含先前的信息响应。
+     * @return 最终响应头，不含先前的信息响应。
+     */
     public let head: Http1ResponseHead
+    /**
+     * 记录与本响应共享读取位置的正文读取器。
+     * @return 与本响应共享读取位置的正文读取器。
+     */
     public let body: Http1BodyReader
     private let informational: ?Array<Http1ResponseHead>
 
-    /** Ordered informational responses preceding the final head. */
+    /**
+     * 读取最终响应之前按接收顺序保留的信息头数组。
+     * @return 最终响应之前按接收顺序保留的信息头数组。
+     */
     public prop interim: Array<Http1ResponseHead> {
         get() {
             if (let Some(prior) <- informational) { prior.clone() } else { Array<Http1ResponseHead>() }
@@ -68,13 +79,32 @@ public class Http1Response <: DirectReader & DirectResource {
     private var terminalFailure: ?() -> Unit = None
     private var releaseEpoch: Int64 = 0
 
+    /**
+     * 读取正文读取使用的时钟。
+     * @return 正文读取使用的时钟。
+     */
     public prop clock: Clock { get() { body.clock } }
+    /**
+     * 从正文游标读取，不交付分帧字节。
+     * @param destination 从起始位置写入的目标数组。
+     * @param options 本次 I/O 期限和取消选项，默认 IOOptions()。
+     * @return 本次正文净字节数，目标为空或正文结束时为零。
+     * @throws IOException 读取受阻、停止或失败，transferred 只计本次交付前缀。
+     * @throws Http1ChunkException 分块正文非法或超限。
+     */
     public func read(destination: Array<Byte>, options!: IOOptions = IOOptions()): Int64 {
         body.read(destination, options: options)
     }
+    /**
+     * 检查释放是否已经结束。
+     * @return 已释放且无正在执行的收尾时为真。
+     */
     public func isClosed(): Bool { synchronized(gate) { released && releasing.isNone() } }
 
-    /* What a release would decide right now, without consuming anything. */
+    /**
+     * 读取不再消费正文时当前能否复用连接，实际以释放结果为准。
+     * @return 不再消费正文时当前能否复用连接，实际以释放结果为准。
+     */
     public prop isReusable: Bool {
         get() { synchronized(gate) { !released && releasing.isNone() } && keepAlive && body.isReusable &&
             !connection.isUnusable && httpStopKind(IOOptions(), connection.clock) == 0 }
@@ -90,12 +120,26 @@ public class Http1Response <: DirectReader & DirectResource {
     // Only the final, not-yet-published response inherits the request.
     func bindRequest(lease: HttpRequestLease): Unit { requestLease = Some(lease) }
 
+    /**
+     * 结束正文租约并归还连接；正文未完整消费时不复用。
+     * @param options 本次 I/O 期限和取消选项，默认 IOOptions()。
+     * @return 本次归还的实际复用决定。
+     * @throws IllegalStateException 已释放、释放进行中或当前读取不能重入释放。
+     * @throws IOException 等待或终止传输失败。
+     */
     public func release(options!: IOOptions = IOOptions()): Http1Release {
         finish(options, false, false)
     }
 
-    /* Codecs can own the message as a DirectResource, never the shared client. */
+    /**
+     * 关闭本条消息并等待已开始的释放，不关闭共享客户端。
+     * @param options 本次 I/O 期限和取消选项，默认 IOOptions()。
+     * @throws IOException 等待或收尾失败。
+     */
     public func close(options!: IOOptions = IOOptions()): Unit { let _ = finish(options, true, false) }
+    /**
+     * 中止当前消息，主动中止时不保留连接。
+     */
     public func abort(): Unit { let _ = finish(IOOptions(), true, true) }
 
     private func finish(options: IOOptions, join: Bool, discard: Bool): Http1Release {

@@ -27,13 +27,29 @@ foreign {
         output: CPointer<UInt8>, capacity: UInt64, outSize: CPointer<UInt64>): Int32
 }
 
-/* The archive's own ABI constant; a mismatch is visible to the caller. */
+/**
+ * 查询随模块链接的 OpenSSL WebSocket 加密原生归档 ABI 版本号，便于调用方核对制品一致性。
+ *
+ * @return 原生归档声明的无符号 32 位 ABI 版本号。
+ */
 public func httpCryptoAbiVersion(): UInt32 { unsafe { oros_http_crypto_abi_version() } }
 
-/* `WebSocketCrypto` backed by the selected OpenSSL archive. */
+/**
+ * 基于系统 OpenSSL `libcrypto`（`RAND_bytes` 与 `EVP_sha1`）的 `oros.http.WebSocketCrypto` 实现；须由需要 WebSocket 握手的消费方显式选配，不导入 TLS 提供方。
+ */
 public class OpenSslWebSocketCrypto <: WebSocketCrypto {
+    /**
+     * 创建无状态的 OpenSSL WebSocket 加密提供方实例。
+     */
     public init() {}
 
+    /**
+     * 调用 OpenSSL `RAND_bytes` 生成指定长度的随机字节序列，每次调用独立分配结果数组。
+     *
+     * @param size 所需随机字节数，范围为 1 至 1024。
+     * @return 调用方独占的等长随机字节数组。
+     * @throws WebSocketException 长度超出 1 至 1024 范围或底层 `RAND_bytes` 调用失败。
+     */
     public func randomBytes(size: Int64): Array<Byte> {
         if (size <= 0 || size > HTTP_CRYPTO_MAX_INPUT) {
             throw WebSocketException(WebSocketErrorCode.CryptoFailure,
@@ -55,6 +71,13 @@ public class OpenSslWebSocketCrypto <: WebSocketCrypto {
         output
     }
 
+    /**
+     * 计算输入字节的 SHA-1 摘要并返回标准 Base64 编码字符串，专用于 RFC 6455 WebSocket 握手。
+     *
+     * @param input 待计算摘要的非空输入数组，长度范围为 1 至 1024 字节。
+     * @return 固定 28 字节的 Base64 编码 SHA-1 摘要字符串。
+     * @throws WebSocketException 输入为空、超过 1024 字节或底层 OpenSSL 摘要计算失败。
+     */
     public func sha1Base64(input: Array<Byte>): String {
         if (input.size == 0 || Int64(input.size) > HTTP_CRYPTO_MAX_INPUT) {
             throw WebSocketException(WebSocketErrorCode.CryptoFailure,

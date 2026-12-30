@@ -40,6 +40,9 @@ enum SseSourceMode {
  * One SSE body as an event source. It never waits on its own: `nextEvent` reads
  * only when its decoded buffer is empty, so the caller controls pacing.
  */
+/**
+ * 按需从读取器拉取字节，保留未消费后缀，不发 HTTP 请求也不重连。
+ */
 public class SseEventReader {
     private let source: DirectReader
     private let clockValue: Clock
@@ -81,6 +84,17 @@ public class SseEventReader {
      * @param readBufferBytes Maximum unread wire chunk held between events.
      * @param leaveOpen Keep the source open at close (default) or own it.
      */
+    /**
+     * 为单个直接读取器绑定事件解码器和有界预读缓冲。
+     *
+     * @param source 提供事件流字节的读取器。
+     * @param limits 编解码限额，默认使用 SseLimits()。
+     * @param lastEventId 事件游标，默认空串。
+     * @param readBufferBytes 读取缓冲字节数，范围 1 字节至 1 MiB，默认 16 KiB。
+     * @param leaveOpen 默认 true 表示借用；false 时接管可关闭的源。
+     * @throws SseException 游标含禁用字符或超出适用的标识限制。
+     * @throws IllegalArgumentException 缓冲大小越界或接管的源未实现 DirectResource。
+     */
     public init(source: DirectReader, limits!: SseLimits = SseLimits(), lastEventId!: String = "",
         readBufferBytes!: Int64 = 16 * 1024, leaveOpen!: Bool = true) {
         this(source, limits, lastEventId, readBufferBytes,
@@ -108,27 +122,67 @@ public class SseEventReader {
         reservationBytes = limits.maximumRetainedBytes + UInt64(readBufferBytes)
     }
 
+    /**
+     * 沿用读取源的时钟。
+     *
+     * @return 解释读取期限的时钟。
+     */
     public prop clock: Clock { get() { clockValue } }
 
     /* Last cursor the decoder committed, including from an id-only block. */
+    /**
+     * 保留最近提交的游标，只有 id 行也可更新。
+     *
+     * @return 当前事件标识，空串表示没有续传位置。
+     */
     public prop lastEventId: String { get() { synchronized(gate) { decoder.lastEventId } } }
 
     /* Last valid retry hint, clamped by the codec; None if none was seen. */
+    /**
+     * 记录纯数字 retry 行给出的重试提示。
+     *
+     * @return 经上限截断的毫秒数，未收到有效提示时为 None。
+     */
     public prop retryMilliseconds: ?UInt64 { get() { synchronized(gate) { decoder.retryMilliseconds } } }
 
     /* Wire bytes actually pulled from the source so far. */
+    /**
+     * 统计底层读取进度。
+     *
+     * @return 含预读在内的累计字节数。
+     */
     public prop sourceBytesRead: Int64 { get() { synchronized(gate) { pulled } } }
 
     /* Events returned so far. */
+    /**
+     * 统计已交付的完整事件。
+     *
+     * @return 成功返回的事件数量。
+     */
     public prop eventCount: Int64 { get() { synchronized(gate) { events } } }
 
     /* True once the source reported EOF or this reader was closed. */
+    /**
+     * 判断读取器是否已终止。
+     *
+     * @return 关闭标记已设置时为 true。
+     */
     public prop isClosed: Bool { get() { synchronized(gate) { closed } } }
 
     /* True when EOF was observed; an event still in the buffer can follow. */
+    /**
+     * 区分正常读完和主动关闭。
+     *
+     * @return 已观察到源 EOF 时为 true。
+     */
     public prop isAtEof: Bool { get() { synchronized(gate) { atEof } } }
 
     /* The failure that terminated this reader, if any; repeated calls rethrow it. */
+    /**
+     * 记录首次读取失败。
+     *
+     * @return 原始异常，无失败则为 None。
+     */
     public prop lastFailure: ?Exception { get() { synchronized(gate) { firstFailure } } }
 
     internal prop reconnectCount: Int64 { get() { synchronized(gate) { reconnects } } }
@@ -149,6 +203,14 @@ public class SseEventReader {
      * Returns the next dispatched event, or None at EOF. An incomplete trailing
      * event is discarded at EOF and never delivered, but its cursor is kept.
      * @param options Caller budget, forwarded unchanged to the next source read.
+     */
+    /**
+     * 先消费缓冲，再按需读取；EOF 丢弃未完成事件。
+     *
+     * @param options 本次操作的截止时间和取消选项，默认使用 IOOptions()。
+     * @return 下一个完整事件，正常结束为 None。
+     * @throws SseException 并发拉取或事件解析超限。
+     * @throws IOException 底层操作失败、被取消或超过期限。
      */
     public func nextEvent(options!: IOOptions = IOOptions()): ?SseEvent {
         options.checkActive(clockValue)
@@ -309,6 +371,11 @@ public class SseEventReader {
      * Stops this reader. A borrowed source is not touched; a transferred source
      * is released exactly once, and its close failure is reported after the
      * reader is already sealed.
+     */
+    /**
+     * 中断并等待活动读取，释放解码器和已接管的源。
+     *
+     * @throws IOException 底层操作失败、被取消或超过期限。
      */
     public func close(): Unit {
         synchronized(gate) {

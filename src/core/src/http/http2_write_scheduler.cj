@@ -44,50 +44,123 @@ import oros.time.{Clock, SystemClock}
 
 enum Http2AckSlot { Settings | Ping }
 
+/**
+ * 单个帧写入票据的生命周期。
+ */
 public enum Http2WriteState {
+    /**
+     * 已接纳，等待调度。
+     */
     | Queued
+    /**
+     * 写入器已取得该帧。
+     */
     | Writing
+    /**
+     * 该帧已经写完。
+     */
     | Written
+    /**
+     * 帧在可取消阶段被撤销。
+     */
     | Cancelled
+    /**
+     * 写入失败或被中止。
+     */
     | Failed
 }
 
+/**
+ * 单写入器调度队列的接纳及终止状态。
+ */
 public enum Http2WriteSchedulerState {
+    /**
+     * 可接纳新写入。
+     */
     | Open
+    /**
+     * 停止接纳，等待排空已接纳帧。
+     */
     | Closing
+    /**
+     * 队列已正常排空。
+     */
     | Closed
+    /**
+     * 写入器已失败或中止。
+     */
     | Failed
 }
 
 private let Http2MaxControlBurst: Int64 = 8
 private let Http2WriteEnvelopeBytes = UInt64(Http2FrameEnvelopeBytes)
 
+/**
+ * 队列无法在配置的条数或字节边界内接纳写入。
+ */
 public class Http2WriteQueueFullException <: Exception {
+    /**
+     * 说明本次帧接纳失败的原因。
+     * @param message 容量诊断信息。
+     */
     public init(message: String) { super(message) }
+    /**
+     * 提供异常显示名称。
+     * @return 写入队列已满的异常类名。
+     */
     protected override func getClassName(): String { "Http2WriteQueueFullException" }
 }
 
 /**
- * Connection-layer limits. Deliberately separate from the pure frame
- * `Http2Limits` so wire-format bounds are not mixed with admission policy.
- *
- * `maxPendingWrites` and `maxPendingWriteBytes` bound the queue.
- * `reservedControlBytes` is headroom only DATA may not consume: control and
- * cleanup frames (RST_STREAM, GOAWAY, END_STREAM) may use the whole byte
- * budget, so a full DATA backlog can never prevent the frame that releases it.
- * `maxRetainedDataBytes` bounds bytes retained per stream.
+ * 独立于帧格式的连接接纳限制；DATA 不可用控制预留区，控制及收尾帧可使用全部字节预算。
  */
 public class Http2ConnectionLimits {
+    /**
+     * 记录可同时排队的写入数上限。
+     * @return 可同时排队的写入数上限。
+     */
     public let maxPendingWrites: UInt32
+    /**
+     * 记录待写入队列的总字节上限。
+     * @return 待写入队列的总字节上限。
+     */
     public let maxPendingWriteBytes: UInt64
+    /**
+     * 记录仅限制 DATA 的控制预留字节数，最多为队列总额一半。
+     * @return 仅限制 DATA 的控制预留字节数，最多为队列总额一半。
+     */
     public let reservedControlBytes: UInt64
+    /**
+     * 记录每条流可保留的 DATA 字节上限。
+     * @return 每条流可保留的 DATA 字节上限。
+     */
     public let maxRetainedDataBytes: UInt64
+    /**
+     * 记录单连接并发流上限。
+     * @return 单连接并发流上限。
+     */
     public let maxConcurrentStreams: UInt32
+    /**
+     * 记录单连接并发推送上限。
+     * @return 单连接并发推送上限。
+     */
     public let maxConcurrentPushes: UInt32
+    /**
+     * 记录单个请求允许的推送数上限。
+     * @return 单个请求允许的推送数上限。
+     */
     public let maxPushesPerRequest: UInt32
+    /**
+     * 记录接收响应时的信息头和声明长度策略。
+     * @return 接收响应时的信息头和声明长度策略。
+     */
     public let responsePolicy: Http2ResponsePolicy
 
-    /** Apply a response policy without changing the connection's other bounds. */
+    /**
+     * 只替换客户端响应头策略。
+     * @param policy 新的响应策略。
+     * @param base 保留其余连接限制，默认新建。
+     */
     public init(policy: Http2ResponsePolicy, base!: Http2ConnectionLimits = Http2ConnectionLimits()) {
         responsePolicy = policy
         maxPendingWrites = base.maxPendingWrites
@@ -99,6 +172,17 @@ public class Http2ConnectionLimits {
         maxPushesPerRequest = base.maxPushesPerRequest
     }
 
+    /**
+     * 设置连接的排队和流资源边界。
+     * @param maxPendingWrites 排队数，默认 256。
+     * @param maxPendingWriteBytes 排队字节数，默认 1048576。
+     * @param reservedControlBytes 控制预留字节数，默认 16384，过大时下调至总额一半。
+     * @param maxRetainedDataBytes 单流保留字节数，默认 1048576。
+     * @param maxConcurrentStreams 并发流数，默认 100。
+     * @param maxConcurrentPushes 并发推送数，默认 8。
+     * @param maxPushesPerRequest 单请求推送数，默认 8。
+     * @throws IllegalArgumentException 排队数、队列或保留字节、并发流数为零，或单请求推送超过并发推送上限。
+     */
     public init(
         maxPendingWrites!: UInt32 = 256u32,
         maxPendingWriteBytes!: UInt64 = 1048576u64,
@@ -135,9 +219,19 @@ public class Http2ConnectionLimits {
     }
 }
 
-/** One observable write claim. Cancellation only succeeds while still queued. */
+/**
+ * 跟踪一次已接纳的帧写入，入队不表示已经发送。
+ */
 public class Http2WriteTicket {
+    /**
+     * 记录调度器分配的写入标识。
+     * @return 调度器分配的写入标识。
+     */
     public let id: Int64
+    /**
+     * 记录该帧关联的流标识。
+     * @return 该帧关联的流标识。
+     */
     public let streamId: Http2StreamId
     private let scheduler: Http2WriteScheduler
     private let gate = Monitor()
@@ -147,7 +241,15 @@ public class Http2WriteTicket {
     private var retryCredit = false
     private var completion: Option<(Http2WriteState) -> Unit> = None<(Http2WriteState) -> Unit>
 
+    /**
+     * 读取此刻排队、写入或终止的状态。
+     * @return 此刻排队、写入或终止的状态。
+     */
     public prop state: Http2WriteState { get() { synchronized(gate) { current } } }
+    /**
+     * 读取调度器保留的失败原因文本。
+     * @return 调度器保留的失败原因文本。
+     */
     public prop failure: String { get() { synchronized(gate) { failureReason } } }
 
     internal init(id: Int64, streamId: Http2StreamId, scheduler: Http2WriteScheduler) {
@@ -156,12 +258,18 @@ public class Http2WriteTicket {
         this.scheduler = scheduler
     }
 
+    /**
+     * 尝试撤销尚未开始且可撤销的写入。
+     * @return 成功取消时为真，已开始、已终止或不可撤销时为假。
+     */
     public func cancel(): Bool { scheduler.cancel(id) }
 
     /**
-     * Waits for a terminal ticket state. A terminal state is observable from
-     * anywhere; an unsettled one requires a stop source, exactly like any other
-     * Oros wait. The deadline's clock domain is checked before blocking.
+     * 等待票据终态；已终止时可直接查看，否则需要停止来源并在阻塞前检查时钟域。
+     * @param options 本次 I/O 期限和取消选项，默认 IOOptions()。
+     * @return 写完、取消或失败的最终状态。
+     * @throws IllegalArgumentException 期限时钟域不符。
+     * @throws IOException 等待超时或被取消，不表示帧已撤销。
      */
     public func wait(options!: IOOptions = IOOptions()): Http2WriteState {
         synchronized(gate) {
@@ -288,15 +396,7 @@ public class Http2WriteTicket {
 }
 
 /**
- * Bounded multi-producer, single-writer HTTP/2 frame scheduler.
- *
- * Control frames are selected ahead of DATA, but at most eight controls may be
- * emitted while DATA is pending. DATA queues rotate by stream id, preventing a
- * single busy stream from monopolizing the connection writer.
- *
- * Exactly one `run` may be claimed per connection. `abort` fails every queued
- * ticket and interrupts an active transport write; a fatal transport failure
- * fans out to queued and active tickets exactly once.
+ * 多生产者单写入器的有界队列。控制帧优先，但有 DATA 等待时最多连续调度八个控制帧，DATA 按流轮转。致命传输失败只向活动及排队票据报告一次。
  */
 public class Http2WriteScheduler {
     private let transport: DirectWriter
@@ -338,7 +438,15 @@ public class Http2WriteScheduler {
     private var pushPermission = Http2PushPermission.Disabled
     private var unclaimedPushes: Int64 = 0
 
+    /**
+     * 读取调度器当前接纳及排空状态。
+     * @return 调度器当前接纳及排空状态。
+     */
     public prop state: Http2WriteSchedulerState { get() { synchronized(gate) { schedulerState } } }
+    /**
+     * 读取当前排队的写入数量。
+     * @return 当前排队的写入数量。
+     */
     public prop pendingWrites: Int64 { get() { synchronized(gate) { queuedCount } } }
 
     @When[test]
@@ -364,22 +472,58 @@ public class Http2WriteScheduler {
     internal func awaitQueuedForTest(minimum!: Int64 = 1): Unit {
         synchronized(gate) { while (queuedCount < minimum) { gate.wait() } }
     }
+    /**
+     * 读取当前排队帧占用的字节数。
+     * @return 当前排队帧占用的字节数。
+     */
     public prop pendingBytes: UInt64 { get() { synchronized(gate) { queuedBytes } } }
+    /**
+     * 读取曾同时排队的写入数量峰值。
+     * @return 曾同时排队的写入数量峰值。
+     */
     public prop maximumPendingWrites: Int64 { get() { synchronized(gate) { maximumQueuedCount } } }
+    /**
+     * 读取曾同时排队的字节数峰值。
+     * @return 曾同时排队的字节数峰值。
+     */
     public prop maximumPendingBytes: UInt64 { get() { synchronized(gate) { maximumQueuedBytes } } }
     func pendingStreamResets(): Int64 { synchronized(gate) { queuedResets } }
+    /**
+     * 读取唯一的写入任务是否仍在运行。
+     * @return 唯一的写入任务是否仍在运行。
+     */
     public prop isWriterRunning: Bool { get() { synchronized(gate) { runningWriter.isSome() } } }
+    /**
+     * 读取当前实际保留的缓冲区字节数。
+     * @return 当前实际保留的缓冲区字节数。
+     */
     public prop retainedBufferBytes: UInt64 {
         get() { synchronized(gate) { retainedBytes } }
     }
+    /**
+     * 读取调度器用于等待和判断期限的时钟。
+     * @return 调度器用于等待和判断期限的时钟。
+     */
     public prop clock: Clock { get() { clockSource } }
 
-    /** Retained bytes attributed to one stream, for accounting assertions. */
+    /**
+     * 按流查看当前计入的缓冲占用。
+     * @param streamId 待查询的流标识。
+     * @return 该流保留的字节数，无记录时为零。
+     */
     public func retainedBytesFor(streamId: Http2StreamId): UInt64 {
         let key = Int64(streamId.value)
         synchronized(gate) { retainedByStream.get(key).getOrDefault({ => 0u64 }) }
     }
 
+    /**
+     * 绑定写入端，调用方另行驱动唯一的 run 循环。
+     * @param transport 实际发送帧的写入端。
+     * @param frameLimits 帧格式限制，默认 Http2Limits()。
+     * @param limits 连接队列限制，默认 Http2ConnectionLimits()。
+     * @param terminal 可选的自有终止资源，默认无。
+     * @param clock 判断期限的时钟，默认系统时钟。
+     */
     public init(
         transport: DirectWriter,
         frameLimits!: Http2Limits = Http2Limits(),
@@ -403,7 +547,13 @@ public class Http2WriteScheduler {
 
     // ---- admission -------------------------------------------------------
 
-    /** Fails immediately instead of exceeding either configured queue bound. */
+    /**
+     * 立即尝试接纳一帧，不等待可用容量。
+     * @param frame 待发送的帧。
+     * @return 可观察实际写入结果的票据。
+     * @throws Http2WriteQueueFullException 排队数量或字节超限。
+     * @throws IllegalStateException 当前状态不允许该操作。
+     */
     public func enqueue(frame: Http2Frame): Http2WriteTicket {
         enqueueOwned(frame.header, Http2WritePayload.Frame(frame), None)
     }
@@ -597,9 +747,13 @@ public class Http2WriteScheduler {
     }
 
     /**
-     * Couples one DATA frame to its reserved flow permit. The single writer
-     * consumes credit immediately before the first transport byte, closing the
-     * enqueue/beginSend race for concurrent streams.
+     * 将 DATA 与流量许可绑定，写入器在首个传输字节前才消耗额度。
+     * @param frame 与许可对应的 DATA 帧。
+     * @param permit 预留的发送信用。
+     * @return 写入票据，接纳不等于信用已消费。
+     * @throws IllegalArgumentException 类型、流或长度与许可不符。
+     * @throws Http2WriteQueueFullException 队列额度不足。
+     * @throws IllegalStateException 当前状态不允许该操作。
      */
     public func enqueueReservedData(frame: Http2Frame, permit: Http2SendPermit): Http2WriteTicket {
         if (!isDataFrame(frame.header.frameType) ||
@@ -631,9 +785,11 @@ public class Http2WriteScheduler {
     }
 
     /**
-     * Atomically admits one HPACK-bearing control sequence. Admission is
-     * irrevocable because the encoder table has already advanced; the writer
-     * retains the whole batch contiguously through its final CONTINUATION.
+     * 原子接纳已推进 HPACK 表的控制序列；接纳后不可撤销，连续写到最后一个 CONTINUATION。
+     * @param frames 按发送次序排列的头块帧。
+     * @return 与各帧对应的票据数组。
+     * @throws Http2WriteQueueFullException 整批无法入队。
+     * @throws IllegalStateException 当前状态不允许该操作。
      */
     public func enqueueControlBatch(frames: Array<Http2Frame>): Array<Http2WriteTicket> {
         enqueueHeaderBatch(frames, failClosed: true)
@@ -914,7 +1070,9 @@ public class Http2WriteScheduler {
 
     // ---- lifecycle -------------------------------------------------------
 
-    /** Idempotently stops admission; the writer drains every accepted frame. */
+    /**
+     * 停止接纳新帧，已接纳的写入仍由写入循环排空。
+     */
     public func close(): Unit {
         synchronized(gate) {
             if (isSchedulerOpen(schedulerState)) {
@@ -924,7 +1082,9 @@ public class Http2WriteScheduler {
         }
     }
 
-    /** Immediately fails queued work and interrupts an active transport write. */
+    /**
+     * 立即使排队票据失败并中断活动传输写入。
+     */
     public func abort(): Unit {
         let failed = synchronized(gate) {
             if (isSchedulerTerminal(schedulerState)) {
@@ -943,7 +1103,13 @@ public class Http2WriteScheduler {
         abortTransportOnce(retryRefusal: true)
     }
 
-    /** Waits without polling for either graceful drain or terminal failure. */
+    /**
+     * 阻塞等待正常排空或终止失败，不轮询。
+     * @param options 本次 I/O 期限和取消选项，默认 IOOptions()。
+     * @return 关闭或失败的终态。
+     * @throws IllegalArgumentException 期限与时钟域不符。
+     * @throws IOException 操作被停止、超时或传输失败。
+     */
     public func waitUntilTerminal(options!: IOOptions = IOOptions()): Http2WriteSchedulerState {
         let state = synchronized(gate) { schedulerState }
         if (isSchedulerTerminal(state)) { return state }
@@ -959,7 +1125,13 @@ public class Http2WriteScheduler {
         })
     }
 
-    /** Gracefully closes the owned terminal once after every accepted frame drains. */
+    /**
+     * 排空后关闭所拥有的终止资源，其他调用者等待同一次尝试。
+     * @param options 本次 I/O 期限和取消选项，默认 IOOptions()。
+     * @return 本次调用负责发起关闭时为真，加入既有尝试时为假。
+     * @throws IllegalStateException 尚未排空或试图等待自身。
+     * @throws IOException 关闭或等待失败。
+     */
     public func finishTransport(options!: IOOptions = IOOptions()): Bool {
         let (attempt, owner) = synchronized(gate) {
             if (!isSchedulerClosed(schedulerState)) {
@@ -1035,7 +1207,13 @@ public class Http2WriteScheduler {
         }
     }
 
-    /** Runs on exactly one caller task until graceful drain or terminal failure. */
+    /**
+     * 由一个调用任务驱动写入，直到排空或终止失败；每个调度器只允许启动一次。
+     * @param options 本次 I/O 期限和取消选项，默认 IOOptions()。
+     * @return 写入循环退出时的调度器状态。
+     * @throws IllegalStateException 已有任务取得写入循环。
+     * @throws IllegalArgumentException 期限时钟域不匹配。
+     */
     public func run(options!: IOOptions = IOOptions()): Http2WriteSchedulerState {
         runLoop(options, true, None, None, None)
     }
@@ -1096,8 +1274,10 @@ public class Http2WriteScheduler {
     }
 
     /**
-     * Cancels queued stream work except irrevocable admitted HPACK batches and
-     * an optional RST ticket.
+     * 撤销指定流的排队写入，保留不可撤销的 HPACK 批次和可选重置票据。
+     * @param streamId 要取消的流。
+     * @param preservingTicketId 需要保留的 RST 票据编号，默认无。
+     * @return 实际撤销的写入数量。
      */
     public func cancelStream(
         streamId: Http2StreamId,

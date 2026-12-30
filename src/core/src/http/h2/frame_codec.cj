@@ -14,40 +14,74 @@ import oros.bytes.ByteView
 import std.collection.ArrayList
 import std.sync.AtomicBool
 
+/**
+ * 标识每个 HTTP/2 帧的固定首部开销。
+ *
+ * @return 不含载荷的九个字节。
+ */
 public let Http2FrameEnvelopeBytes: Int64 = 9
 
 /**
- * Connection-level DATA admission, implemented by the `oros.http` connection
- * assembly that owns the resource ledger.
- *
- * The frame parser consults it before it retains a DATA payload, one payload
- * at a time. `tryAdmitData` must not block and must not throw for ordinary
- * exhaustion; returning a refused claim is how the parser omits the payload.
- * The claim is released exactly once, either by the body owner after
- * consumption or by the parser when a frame is discarded.
+ * 由连接资源管理方实现的 DATA 存储准入，分配载荷前逐帧调用。
  */
 public interface Http2ReceiveAdmission {
+    /**
+     * 尝试为整个 DATA 载荷预留空间，不阻塞，普通容量不足不应抛错。
+     *
+     * @param streamId 操作对应的流编号。
+     * @param flowControlledBytes 包含填充的完整 DATA 载荷字节数。
+     * @return 成功时返回由正文所有者或丢帧方释放的凭据，None 表示省略载荷。
+     */
     func tryAdmitData(streamId: Http2StreamId, flowControlledBytes: UInt64): Option<Http2DataClaim>
 }
 
-/** One admitted DATA payload reservation. `release` is idempotent and nonthrowing. */
+/**
+ * 单个 DATA 载荷占用的接收预算凭据。
+ */
 public interface Http2DataClaim {
+    /**
+     * 归还接收预留，须幂等且不得抛出异常。
+     */
     func release(): Unit
 }
 
-/** One complete HTTP/2 frame with an owned, immutable payload. */
+/**
+ * 含已验证首部和独立载荷的帧。DATA 可只记录拒收结果，也可将存储移交给正文。
+ */
 public class Http2Frame {
+    /**
+     * 保留帧的线协议元信息。
+     *
+     * @return 已解析的帧首部。
+     */
     public let header: Http2FrameHeader
     private var ownedPayload: ?Array<Byte>
     private let receivedClaim: ?Http2DataClaim
     private let omittedLead: ?Byte
     private let claimTransferred = AtomicBool(false)
 
+    /**
+     * 隔离载荷的外部修改。
+     *
+     * @return 载荷副本，拒收 DATA 时为空数组。
+     * @throws IllegalStateException 载荷已被移交。
+     */
     public prop payload: Array<Byte> { get() { payloadView().clone() } }
 
-    /** True when DATA admission refused this payload, which is therefore empty. */
+    /**
+     * 区分存储拒绝和真实空载荷。
+     *
+     * @return 准入拒绝该 DATA 时为 true。
+     */
     public prop wasReceiveRejected: Bool { get() { omittedLead.isSome() } }
 
+    /**
+     * 校验长度并复制载荷，不持有接收预算凭据。
+     *
+     * @param header 已通过结构校验的帧首部。
+     * @param payload 不含帧首部的载荷字节。
+     * @throws IllegalArgumentException 载荷长度与首部声明不符。
+     */
     public init(header: Http2FrameHeader, payload: Array<Byte>) {
         if (payload.size != Int64(header.length)) {
             throw IllegalArgumentException("HTTP/2 frame header length must equal its payload length")
@@ -85,7 +119,12 @@ public class Http2Frame {
         ownedPayload.getOrThrow({ => IllegalStateException("HTTP/2 frame payload has already retired") })
     }
 
-    /** Validated DATA body offset and length, even when storage was refused. */
+    /**
+     * 验证 DATA 的填充并定位正文，未保留载荷时也可计算。
+     *
+     * @return 去除填充长度字段及填充后的起始偏移和字节数。
+     * @throws Http2ProtocolException 填充长度字段缺失或填充越界。
+     */
     public func dataRange(): (Int64, Int64) {
         let length = Int64(header.length)
         if (!header.flags.isPadded()) { return (0, length) }
@@ -97,8 +136,14 @@ public class Http2Frame {
             "invalid HTTP/2 DATA padding")
     }
 
-    /** Moves the decoded backing array and its claim before body publication.
-     * The dispatch owner cannot read payload bytes after this handoff. */
+    /**
+     * 独占移交 DATA 存储与预算，之后不能再从帧读取载荷。
+     *
+     * @param start 正文相对载荷的起始字节偏移。
+     * @param length 正文长度，单位为字节。
+     * @return 共享原存储的正文视图及需由接收方释放的可选凭据。
+     * @throws IllegalStateException 不是已获准的 DATA 或载荷已移交。
+     */
     public func takeDataBody(start: Int64, length: Int64): (ByteView, ?Http2DataClaim) {
         if (wasReceiveRejected || !isDataFrameType(header.frameType)) {
             throw IllegalStateException("HTTP/2 frame has no admitted DATA body")
@@ -110,8 +155,10 @@ public class Http2Frame {
     }
 
     /**
-     * Transfers the DATA claim and retires the frame's payload. Requires
-     * exclusive frame access. A frame that did not carry a claim is unchanged.
+     * 独占取走接收凭据并使载荷失效；无凭据时不修改帧。
+     *
+     * @return 移交的接收凭据，无则为 None。
+     * @throws IllegalStateException 同一预留已转交。
      */
     public func takeDataClaim(): ?Http2DataClaim {
         match (receivedClaim) {
@@ -125,7 +172,9 @@ public class Http2Frame {
         }
     }
 
-    /** Returns an unclaimed DATA claim; safe after a successful `takeDataClaim`. */
+    /**
+     * 释放尚未移交的接收预留，已成功取走凭据后调用也安全。
+     */
     public func releaseUnclaimedDataClaim(): Unit {
         if (let Some(value) <- receivedClaim) {
             if (claimTransferred.compareAndSwap(false, true)) {
@@ -137,11 +186,7 @@ public class Http2Frame {
 }
 
 /**
- * Incremental frame decoder.
- *
- * Input may end at any header or payload byte. Complete frames are returned in
- * wire order. DATA payload storage is admitted before allocation and the claim
- * is transferred with the frame to its retained body owner.
+ * 增量解析帧，输入可在首部或载荷任意字节中断。分配 DATA 存储前先判定准入。
  */
 public class Http2FrameParser {
     private let limits: Http2Limits
@@ -155,16 +200,35 @@ public class Http2FrameParser {
     private var rejectingDataPayload = false
     private var failed = false
 
+    /**
+     * 以给定限制解析帧，不设置额外接收预算。
+     *
+     * @param limits HTTP/2 资源限额，默认 Http2Limits()。
+     */
     public init(limits!: Http2Limits = Http2Limits()) {
         this.limits = limits
         admission = None<Http2ReceiveAdmission>
     }
 
+    /**
+     * 指定资源限额和可选 DATA 准入接口。
+     *
+     * @param limits 帧解析资源限制。
+     * @param admission 可选 DATA 接收预算管理方，None 不附加准入限制。
+     */
     public init(limits: Http2Limits, admission: ?Http2ReceiveAdmission) {
         this.limits = limits
         this.admission = admission
     }
 
+    /**
+     * 消费整段输入并保留末尾未完成部分；出错时释放本次未交付的预留。
+     *
+     * @param input 待解析的输入字节数组。
+     * @return 按线序排列的完整帧数组，接收方须处理各帧的预留。
+     * @throws IllegalStateException 解析器此前已失败。
+     * @throws Http2ProtocolException 帧长度、作用流或帧结构不符合要求。
+     */
     public func feed(input: Array<Byte>): Array<Http2Frame> {
         let frames = ArrayList<Http2Frame>()
         var delivered = false
@@ -183,11 +247,15 @@ public class Http2FrameParser {
     }
 
     /**
-     * Consumes a half-open range of the supplied input. A complete frame is
-     * offered before inspecting the next envelope, independent of read size.
-     * A returned callback owns the frame; on throw the parser releases only
-     * that frame's unclaimed reservation and stops. The callback must not
-     * feed this parser again or modify the input range.
+     * 消费半开区间，先交付完整帧再检查下一个首部。回调正常返回即接管帧；抛错时释放该帧未移交预留并停止，异常原样传播。
+     *
+     * @param input 待解析的输入字节数组。
+     * @param start 包含的起始字节下标。
+     * @param end 不包含的结束字节下标。
+     * @param accept 按线序接管帧的回调，不得重入解析器或修改输入范围。
+     * @throws IllegalStateException 解析器此前已失败。
+     * @throws Http2ProtocolException 帧长度、作用流或帧结构不符合要求。
+     * @throws IllegalArgumentException 输入范围越界或倒置。
      */
     public func consume(input: Array<Byte>, start: Int64, end: Int64, accept: (Http2Frame) -> Unit): Unit {
         if (start < 0 || end < start || end > input.size) {
@@ -230,11 +298,18 @@ public class Http2FrameParser {
         if (!rejectingDataPayload) { payloadBytes = Array<Byte>(Int64(header.length), repeat: 0u8) }
     }
 
+    /**
+     * 检查是否还有等待后续输入的帧。
+     *
+     * @return 保留部分首部或载荷时为 true。
+     */
     public func hasIncompleteFrame(): Bool {
         !headerBytes.isEmpty() || currentHeader.isSome()
     }
 
-    /** Releases a partial frame if the caller stops before parser reuse. */
+    /**
+     * 丢弃未完成帧并归还其预留；不消除已有解析失败。
+     */
     public func releasePartialFrame(): Unit {
         let release = currentClaim
         currentClaim = None<Http2DataClaim>
@@ -264,7 +339,15 @@ private func isDataFrameType(frameType: Http2FrameType): Bool {
     match (frameType) { case Http2FrameType.Data => true; case _ => false }
 }
 
-/** Decodes exactly the nine-byte frame envelope. */
+/**
+ * 解码固定九字节帧首部并忽略流编号保留位。
+ *
+ * @param bytes 恰好九字节的帧首部。
+ * @param limits HTTP/2 资源限额，默认 Http2Limits()。
+ * @return 已校验帧形状和长度的首部。
+ * @throws Http2ProtocolException 帧长度、作用流或帧结构不符合要求。
+ * @throws IllegalArgumentException 输入不是九字节。
+ */
 public func decodeHttp2FrameHeader(
     bytes: Array<Byte>,
     limits!: Http2Limits = Http2Limits()
@@ -283,7 +366,14 @@ public func decodeHttp2FrameHeader(
     )
 }
 
-/** Serializes one complete frame and always clears the stream reserved bit. */
+/**
+ * 序列化整个帧并将流编号保留位置零。
+ *
+ * @param frame 待解析的完整 HTTP/2 帧。
+ * @return 包含首部与全部载荷的新字节数组。
+ * @throws IllegalArgumentException 未保留与首部长度匹配的完整载荷。
+ * @throws IllegalStateException 载荷已移交。
+ */
 public func serializeHttp2Frame(frame: Http2Frame): Array<Byte> {
     let payload = frame.payloadView()
     if (payload.size != Int64(frame.header.length)) {
@@ -294,8 +384,12 @@ public func serializeHttp2Frame(frame: Http2Frame): Array<Byte> {
     output
 }
 
-/** Allocates one owned wire buffer with a complete header and empty byte slots
- * for the payload. The caller fills the entire payload before publishing it. */
+/**
+ * 分配并写好首部，调用方须在发布前填满载荷区域。
+ *
+ * @param header 已通过结构校验的帧首部。
+ * @return 独立的整帧缓冲区。
+ */
 public func allocateHttp2Frame(header: Http2FrameHeader): Array<Byte> {
     let output = Array<Byte>(Http2FrameEnvelopeBytes + Int64(header.length), repeat: 0u8)
     // The validated envelope owns these nine bytes. Keep fixed-offset stores

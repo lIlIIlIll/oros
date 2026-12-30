@@ -171,9 +171,15 @@ class StreamClose {
     }
 }
 
-/* One endpoint plus its binding, as the provider lane sees it. */
+/**
+ * 独立运行 Linux 流轮询器，接管调用方移交的套接字和管道端。
+ */
 public class LinuxStreamEngine {
-    /* Acquisition and every adopted direction use the same absolute deadlines. */
+    /**
+     * 确定操作截止时间所属的时钟域。
+     *
+     * @return 创建引擎时选定的时钟。
+     */
     public let clock: Clock
     private let gate = Monitor()
     private let pending = HashMap<Int64, StreamJob>()
@@ -201,6 +207,13 @@ public class LinuxStreamEngine {
      */
     private var faultCauseReported = false // dispatcher-owned
 
+    /**
+     * 启动独立流引擎及其完成分发线程。
+     *
+     * @param limits 宿主限额，默认为 65536 个原生字节、8 个普通完成槽和 4 个绑定。
+     * @param clock 所有流共用的时钟，默认为 `SystemClock()`。
+     * @throws IllegalStateException 原生流引擎无法启动。
+     */
     public init(limits!: EngineLimits = EngineLimits(65536, 8, 4), clock!: Clock = SystemClock()) {
         this.clock = clock
         this.probe = None
@@ -276,9 +289,15 @@ public class LinuxStreamEngine {
         }
     }
 
-    /** Transfer an exclusively owned connected TCP socket or OS pipe end. Match capabilities to its direction.
-     * No borrowing or live aliases: O_NONBLOCK is shared by aliases. TCP linger must be off or zero.
-     * On failure the caller retains the fd; on success use the views and never close the raw fd. */
+    /**
+     * 接管流端点，不提供 TCP 专用选项。仅成功时转移所有权，失败时描述符仍由调用方负责。
+     *
+     * @param fd 独占且无别名的已连接 TCP 套接字或系统管道端；TCP 的 linger 须关闭或为零。
+     * @param capabilities 与端点方向相符的能力和字节限额；双工时两个方向平分原生预算。
+     * @return 共享绑定的流视图。接管会设置非阻塞模式，成功后只通过视图操作和关闭。
+     * @throws IllegalArgumentException 描述符不适用或单方向预算不足以容纳请求头及载荷。
+     * @throws IOException 原生端点准备或绑定失败。
+     */
     public func adopt(fd: Int32, capabilities: CapabilitySet): StreamViews {
         bindFD(LinuxStreamBinding(this, fd, probe), capabilities)
     }
@@ -287,10 +306,15 @@ public class LinuxStreamEngine {
         bindFD(LinuxStreamBinding(this, fd, probe, release: Some(release)), capabilities)
     }
 
-    /** Transfer an exclusively owned, already connected Internet TCP socket and expose
-     * options and read shutdown. Same ownership and flag contract as `adopt`; the profile is
-     * verified natively from the socket identity (IPv4/IPv6 stream, protocol TCP), never
-     * from a consumed SO_ERROR. Options are refused on an ordinary `adopt`. */
+    /**
+     * 验证并接管已连接的 IPv4 或 IPv6 TCP 套接字，支持 TCP 选项和关闭读方向。仅成功时转移所有权。
+     *
+     * @param fd 由调用方独占且没有别名的描述符，linger 须关闭或为零。
+     * @param capabilities 与端点方向相符的能力和字节限额；双工时两个方向平分原生预算。
+     * @return 共享绑定的流视图。接管会设置非阻塞模式，成功后只通过视图操作和关闭。
+     * @throws IllegalArgumentException 描述符不适用或单方向预算不足以容纳请求头及载荷。
+     * @throws IOException 原生端点准备或绑定失败。
+     */
     public func adoptTcp(fd: Int32, capabilities: CapabilitySet): StreamViews {
         let binding = LinuxStreamBinding(this, fd, probe, tcp: true)
         bindFD(binding, capabilities)
@@ -780,6 +804,11 @@ public class LinuxStreamEngine {
      * owner calls stopDriver only after its shared host has retired both lanes.
      */
 
+    /**
+     * 停止接纳并退役绑定，再等待流驱动退出；重复调用等待同一次关闭。
+     *
+     * @throws IllegalStateException 原生线程无法完成退出或仍持有请求。
+     */
     public func shutdown(): Unit {
         let owner = teardown.getOrThrow()
         host.stopAdmission()

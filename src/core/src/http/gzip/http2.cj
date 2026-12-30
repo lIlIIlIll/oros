@@ -53,15 +53,20 @@ private let gzipHttp2FieldOverhead: Int64 = 4
  * lifecycle. `limits` bounds the decoder, `passThroughUnsupported` decides
  * whether an unknown or layered coding is returned raw instead of rejected.
  */
+/**
+ * 在调用方管理的 HTTP/2 连接上按流选择 gzip，不自动重放失败请求。
+ */
 public class GzipHttp2Policy {
     private let limits: GzipLimits
     private let passThroughUnsupported: Bool
     private let buffers: ?HttpBufferBudget
 
-    /** Creates one policy; absolute limits always win over the pass-through flag.
-     * @param limits Absolute input/output and fixed-work bounds for the decoder.
-     * @param passThroughUnsupported Return unknown or layered codings raw when true.
-     * @param buffers Borrowed content budget. Only gzip streams reserve storage, after the final head.
+    /**
+     * 配置解码限制和透传策略。只有收到最终首部并选择 gzip 后才预留共享预算。
+     *
+     * @param limits 解码资源上限，默认使用 GzipLimits()。
+     * @param passThroughUnsupported 是否透传未知、重复或多层编码，默认 false，即拒绝。
+     * @param buffers 借用的共享缓冲预算，默认不另行预留。
      */
     public init(limits!: GzipLimits = GzipLimits(), passThroughUnsupported!: Bool = false,
         buffers!: ?HttpBufferBudget = None) {
@@ -71,14 +76,10 @@ public class GzipHttp2Policy {
     }
 
     /**
-     * Returns the regular request fields for `Http2Connection.openRequest`,
-     * adding `accept-encoding: gzip` only when the caller supplied none.
+     * 为 openRequest 补充小写 accept-encoding: gzip，保留调用方字段顺序、拼写和值。
      *
-     * A caller's `Accept-Encoding` wins verbatim, including `identity` and
-     * codings this package cannot decode; caller field names and order are
-     * retained exactly as given, and only the added offer is lowercase, which
-     * is the spelling HTTP/2 requires for a field this package originates.
-     * @param existing Caller regular fields in wire order.
+     * @param existing 已有的普通请求字段，默认空数组。
+     * @return 已有协商字段时返回原数组，否则返回追加后的数组。
      */
     public func requestFields(existing!: Array<(String, String)> = []): Array<(String, String)> {
         let supplied = ArrayList<String>()
@@ -94,16 +95,14 @@ public class GzipHttp2Policy {
     }
 
     /**
-     * Awaits the retained final head and returns the owned response view.
+     * 等待最终响应头。HEAD、1xx、204、205 和 304 跳过编码判断；失败释放此流，不关闭兄弟流。
      *
-     * A bodyless exchange (`HEAD`, 1xx/204/205/304) never applies the coding
-     * policy, so even an invalid coding is retained as sent. A stream whose
-     * coding is rejected or whose head fails is closed before the failure
-     * propagates; that release is stream-scoped and never terminates the
-     * connection or a sibling stream.
-     * @param stream Stream the caller opened on its own connection.
-     * @param method Original request method, used for the `HEAD` body rule.
-     * @param options Caller budget for the head wait and the terminal close.
+     * @param stream 调用方打开的请求流。
+     * @param method 原始请求方法，用于识别 HEAD。
+     * @param options 本次操作的截止时间和取消选项，默认使用 IOOptions()。
+     * @return 接管该流的原始或解码响应。
+     * @throws GzipException 正文编码未知、重复或分层且不允许透传。
+     * @throws IOException 等待响应或预留缓冲失败。
      */
     public func attach(stream: Http2Stream, method: String, options!: IOOptions = IOOptions()): GzipHttp2Response {
         var handedOff = false
@@ -156,10 +155,21 @@ public class GzipHttp2Policy {
  * EOF, and a decoded failure reports the plaintext this call wrote as
  * `IOException.transferred`.
  */
+/**
+ * 拥有单个 HTTP/2 流的响应视图，释放仅作用于该流。
+ */
 public class GzipHttp2Response <: DirectReader & DirectResource {
-    /** The stream this response owns; closing it never closes the connection. */
+    /**
+     * 标识此响应负责释放的流。
+     *
+     * @return 所属的 HTTP/2 流。
+     */
     public let stream: Http2Stream
-    /** The retained wire head, including the coding and compressed length. */
+    /**
+     * 保留线上最终首部。
+     *
+     * @return 含伪字段、原编码与压缩长度的首部列表。
+     */
     public let wireHeaders: Http2HeaderList
     private let head: Http2ResponseHead
     private let body: DirectReader
@@ -179,45 +189,90 @@ public class GzipHttp2Response <: DirectReader & DirectResource {
         this.options = options
     }
 
+    /**
+     * 沿用流的时钟。
+     *
+     * @return 解释读写截止时间的时钟。
+     */
     public prop clock: Clock { get() { stream.clock } }
-    /** Response status, unchanged from the final head. */
+    /**
+     * 保留最终响应状态。
+     *
+     * @return 从最终首部取得的状态码。
+     */
     public prop status: Int64 { get() { head.status } }
-    /** Decoded view: coding, compressed length and validators of encoded bytes are omitted. */
+    /**
+     * 呈现不含伪字段的正文首部。
+     *
+     * @return 解码时另行剔除编码、压缩长度、分帧及原表示校验字段的视图。
+     */
     public prop headers: HttpHeaders { get() { headerView } }
-    /** True only when this optional wrapper selected gzip decoding. */
+    /**
+     * 判断是否选用 gzip 解码。
+     *
+     * @return 已绑定解码器时为 true。
+     */
     public prop isDecoded: Bool { get() { decoder.isSome() } }
-    /** Declared compressed wire length, never asserted as the decoded length.
-     * A repeated or non-decimal field states no single length, so none is claimed. */
+    /**
+     * 解析唯一的 content-length 字段。
+     *
+     * @return 线上字节数；缺失、重复、非十进制或溢出时为 None。
+     */
     public prop wireContentLength: ?Int64 { get() {
         let declared = wireHeaders.all("content-length")
         if (declared.size != 1) { return None<Int64> }
         gzipHttp2Length(declared[0])
     } }
-    /** Decoded length is unknown until verified EOF and never the wire length. */
+    /**
+     * 区分原始长度与未知的明文长度。
+     *
+     * @return 解码时为 None，否则与 wireContentLength 相同。
+     */
     public prop contentLength: ?Int64 { get() { if (decoder.isSome()) { None<Int64> } else { wireContentLength } } }
-    /** Compressed bytes actually read, including bounded read-ahead. */
+    /**
+     * 判断是否选用 gzip 解码。
+     *
+     * @return 已绑定解码器时为 true。
+     */
     public prop encodedBytesRead: Int64 { get() { match (decoder) { case Some(d) => d.encodedBytesRead; case None => 0 } } }
-    /** Cumulative plaintext produced; a later integrity failure does not reduce it. */
+    /**
+     * 统计解码器实际拉取的压缩数据。
+     *
+     * @return 包含预读的字节总数，透传时为零。
+     */
     public prop decodedBytes: Int64 { get() { match (decoder) { case Some(d) => d.decodedBytes; case None => 0 } } }
-    /** Accepted gzip members; zero for a raw view. */
+    /**
+     * 统计解码器已产生的明文，后续校验失败不回退。
+     *
+     * @return 累计明文字节数，透传时为零。
+     */
     public prop memberCount: Int64 { get() { match (decoder) { case Some(d) => d.memberCount; case None => 0 } } }
-    /** True only after the gzip trailer and the stream end are both verified. */
+    /**
+     * 统计已接受成员头的数量。
+     *
+     * @return 已识别的 gzip 成员数，透传时为零。
+     */
     public prop integrityVerified: Bool { get() {
         match (decoder) { case Some(d) => d.integrityVerified; case None => false }
     } }
-    /** Trailers are retained only once the decoded body is verified as final. */
+    /**
+     * 判断是否已校验所有成员尾部并确认源 EOF。
+     *
+     * @return 完整验证结束时为 true，透传时为 false。
+     */
     public prop trailers: ?Http2HeaderList { get() {
         if (let Some(d) <- decoder && !d.integrityVerified) { return None<Http2HeaderList> }
         stream.trailers
     } }
 
     /**
-     * Reads the next body bytes.
+     * 在解码通过完整性检查后公开 HTTP 尾部。
      *
-     * A zero return with a non-empty destination means the stream ended; an
-     * empty destination never consumes input. Raw reads report the stream's own
-     * exceptions, and a non-`Busy` failure releases the stream.
-     * @param destination Caller-owned output buffer, never retained or expanded.
+     * @param destination 调用方提供的输出缓冲区，不保留引用。
+     * @param options 本次操作的截止时间和取消选项，默认使用 IOOptions()。
+     * @return 可用的尾部，尚未验证或没有尾部时为 None。
+     * @throws GzipException 解码并发冲突、格式无效、校验失败或超出解码限额。
+     * @throws IOException 已关闭、取消、超时或源读取失败。
      */
     public func read(destination: Array<Byte>, options!: IOOptions = IOOptions()): Int64 {
         if (let Some(d) <- decoder) { return d.read(destination, options: options) }
@@ -236,12 +291,21 @@ public class GzipHttp2Response <: DirectReader & DirectResource {
           catch (error: Error) { discard(); throw error }
     }
 
-    /** Releases this stream once; a decoded body is stopped and its source joined. */
+    /**
+     * 停止解码并释放当前流，已绑定的解码器自行终结其源。
+     *
+     * @param options 透传流关闭时使用的预算，默认 IOOptions()。
+     * @throws IOException 底层资源终结失败。
+     */
     public func close(options!: IOOptions = IOOptions()): Unit {
         match (decoder) { case Some(d) => d.close(); case None => stream.close(options: options) }
     }
 
-    /** Releases this stream once; a release failure is reported, not hidden. */
+    /**
+     * 终止当前流或关闭已绑定的解码器，释放错误向调用方报告。
+     *
+     * @throws IOException 底层资源终结失败。
+     */
     public func abort(): Unit {
         match (decoder) {
             case Some(d) => d.close()
@@ -249,6 +313,11 @@ public class GzipHttp2Response <: DirectReader & DirectResource {
         }
     }
 
+    /**
+     * 判断响应资源是否已关闭。
+     *
+     * @return 已关闭时为 true。
+     */
     public func isClosed(): Bool { stream.isClosed() }
 
     private func discard(): Unit { try { stream.abort() } catch (_: Exception) {} catch (_: Error) {} }

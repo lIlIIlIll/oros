@@ -3,16 +3,25 @@ package oros.encoding
 import oros.bytes.ByteView
 import oros.text.{Utf8Step, scanUtf8}
 
-/// Serial decoder for one push stream. Invalid input replaces one byte at a
-/// time, unlike a strict text reader. No input storage survives the call.
+/**
+ * 串行增量解码 UTF-8，每个非法字节替换为一个 U+FFFD；仅复制需跨块保留的未完成前缀。
+ */
 public class Utf8ReplacementDecoder {
     private let tail = Array<Byte>(4, repeat: 0)
     private var held: Int64 = 0
 
+    /**
+     * 创建尚无待续字节的解码器。
+     */
     public init() {}
 
-    /// Empty chunks do not end a segment. Output exceeding the SDK string limit
-    /// throws IllegalArgumentException without committing any new tail bytes.
+    /**
+     * 继续解码当前段，空块不会结束该段。
+     *
+     * @param chunk 本次借用的字节块，调用后无需继续保留。
+     * @return 本次可确定的文本，末尾未完成前缀留到下次处理。
+     * @throws IllegalArgumentException 输出超过 SDK 字符串容量，原有待续状态不变。
+     */
     public func feed(chunk: ByteView): String {
         let length = chunk.size
         if (length == 0) { return "" }
@@ -64,7 +73,11 @@ public class Utf8ReplacementDecoder {
         result
     }
 
-    /// Replaces a final incomplete prefix once, then starts a fresh segment.
+    /**
+     * 结束当前段并清空待续状态，下次可开始新段。
+     *
+     * @return 有未完成前缀时仅返回一个 U+FFFD，否则返回空串。
+     */
     public func finish(): String {
         if (held == 0) { return "" }
         held = 0

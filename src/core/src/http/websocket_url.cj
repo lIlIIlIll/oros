@@ -12,19 +12,33 @@
 
 package oros.http
 
-/* An absolute `ws` or `wss` URL reduced to the HTTP origin that will carry it. */
+/**
+ * 绝对 WebSocket URL 及其对应的 HTTP 握手目标。
+ */
 public class WebSocketUrl <: ToString {
-    /* Canonical lowercase `ws` or `wss`. */
+    /**
+     * 记录规范化为小写的 ws 或 wss 方案。
+     * @return 规范化为小写的 ws 或 wss 方案。
+     */
     public let scheme: String
-    /* The origin used for the handshake: `http` for `ws`, `https` for `wss`. */
+    /**
+     * 记录握手源站，ws 映射到 HTTP，wss 映射到 HTTPS。
+     * @return 握手源站，ws 映射到 HTTP，wss 映射到 HTTPS。
+     */
     public let origin: HttpOrigin
 
     private let canonicalHost: String
     private let wireAuthority: String
 
-    /* Lowercase host without IPv6 brackets; never percent-decoded. */
+    /**
+     * 读取去掉 IPv6 方括号的小写主机，不执行百分号解码。
+     * @return 去掉 IPv6 方括号的小写主机，不执行百分号解码。
+     */
     public prop host: String { get() { canonicalHost } }
-    /* Host/`:authority`, including IPv6 brackets and any explicit port. */
+    /**
+     * 读取用于 Host 或 :authority 的主机，保留 IPv6 方括号和显式端口。
+     * @return 用于 Host 或 :authority 的主机，保留 IPv6 方括号和显式端口。
+     */
     public prop authority: String { get() { wireAuthority } }
 
     private init(origin: HttpOrigin) {
@@ -36,41 +50,51 @@ public class WebSocketUrl <: ToString {
         } else if (origin.explicitPort) { "${canonicalHost}:${origin.port}" } else { canonicalHost }
     }
 
-    /* Explicit port or the scheme default: 80 for `ws`, 443 for `wss`. */
+    /**
+     * 读取有效端口，ws 默认 80，wss 默认 443。
+     * @return 有效端口，ws 默认 80，wss 默认 443。
+     */
     public prop port: Int64 {
         get() { origin.port }
     }
 
-    /* Whether the URL supplied a port, including an explicit default port. */
+    /**
+     * 读取是否显式提供了端口，包括显式默认端口。
+     * @return 是否显式提供了端口，包括显式默认端口。
+     */
     public prop explicitPort: Bool {
         get() { origin.explicitPort }
     }
 
-    /* Origin-form path and optional query; an absent path becomes `/`. */
+    /**
+     * 读取源站形式的路径和可选查询，路径缺失时使用根路径。
+     * @return 源站形式的路径和可选查询，路径缺失时使用根路径。
+     */
     public prop requestTarget: String {
         get() { origin.requestTarget }
     }
 
-    /*
-     * Parses one bounded absolute WebSocket URL.
-     *
-     * Bounded to 1..8192 ASCII bytes. Userinfo, fragments, backslashes,
-     * malformed escapes and non-ASCII input are rejected by the shared
-     * validator. An explicit port must use one to five decimal digits.
+    /**
+     * 校验绝对 ws 或 wss URL，拒绝用户信息、片段、反斜杠、非 ASCII 和无效转义。
+     * @param value 1 至 8192 个 ASCII 字节，显式端口由一至五位十进制数字组成。
+     * @return 保留显式端口信息的握手目标。
+     * @throws HttpAssemblyException 地址、方案、主机或端口无效。
      */
     public static func parse(value: String): WebSocketUrl {
         WebSocketUrl(HttpOrigin.parseWebSocket(value))
     }
 
-    /* The origin to hand to the connection assembly or `HttpClient`. */
+    /**
+     * 转换为连接装配可用的 HTTP 目标。
+     * @return 与当前地址对应的明文或安全源站。
+     */
     public func toOrigin(): HttpOrigin { origin }
 
-    /*
-     * The route this URL must take, decided without resolving or dialing.
-     *
-     * `wss` needs a secure assembly; without one the refusal happens here, at
-     * the same point `HttpRoute.selection` makes it, so a numeric or named
-     * `wss` host never reaches the resolver or the dialer. `ws` is cleartext.
+    /**
+     * 在解析或拨号之前判断所需路径，wss 不允许退回明文。
+     * @param route 候选 HTTP 路由。
+     * @return ws 的明文路径或 wss 的安全路径。
+     * @throws HttpAssemblyException 没有可用于 wss 的安全装配。
      */
     public func select(route: HttpRoute): HttpRouteSelection {
         let decided = route.selection(origin)
@@ -82,6 +106,9 @@ public class WebSocketUrl <: ToString {
         }
     }
 
-    /* Returns the canonical `ws`/`wss` URL; it can contain application query data. */
+    /**
+     * 生成规范化地址，输出可能包含应用查询数据。
+     * @return 包含路径及查询的 ws 或 wss URL。
+     */
     public func toString(): String { "${scheme}://${authority}${requestTarget}" }
 }

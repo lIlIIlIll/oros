@@ -70,9 +70,16 @@ private func pack(content: ByteView, codec: DeflateCodec, budget: Int64, written
     ByteView(result.takeBytes())
 }
 
-/// Write ordered ZIP32 files to a borrowed writer. Omit codec for Store; pass one for method 8.
-/// Buffers at most one compressed payload plus directory metadata. No data descriptors or ZIP64.
-/// An IOException counts accepted archive bytes; discard an incomplete archive.
+/**
+ * 按顺序写入 ZIP32，至多缓存一个压缩载荷及目录元数据，不使用数据描述符或 ZIP64。
+ *
+ * @param entries 名称唯一、无绝对路径和点路径段的普通文件。
+ * @param target 由调用方管理的输出流。
+ * @param limits 条目、内容及完整归档预算。
+ * @param codec 默认 None 直接存储；提供时用方法 8 压缩。
+ * @return 输出流接收的归档总字节数。
+ * @throws IOException 名称无效、超限、压缩或写入失败；transferred 记录已接收字节数，应丢弃不完整归档。
+ */
 public func writeZip(entries: Array<ArchiveEntry>, target: Writer, limits: ArchiveLimits,
     codec!: ?DeflateCodec = None): Int64 {
     requireBudget(entries.size <= ZipCountMax)

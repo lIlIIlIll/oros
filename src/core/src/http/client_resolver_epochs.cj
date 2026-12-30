@@ -4,9 +4,19 @@ import oros.concurrent.{CancellationPublication, CancellationSource, Cancellatio
 import oros.io.{IOErrorKind, IOException}
 import std.collection.ArrayList
 
-/** The committed DNS generation and the receipt for its displaced leg. */
+/**
+ * 一侧 DNS 配置的已提交代际与旧配置退役凭据。
+ */
 public class HttpResolverPublication {
+    /**
+     * 记录已经生效的解析器代号。
+     * @return 已经生效的解析器代号。
+     */
     public let generation: UInt64
+    /**
+     * 记录所替换解析路径的物理退役凭据。
+     * @return 所替换解析路径的物理退役凭据。
+     */
     public let previous: HttpPoolRetirement
     private var cleanupFailure: ?() -> Nothing = None
 
@@ -17,7 +27,10 @@ public class HttpResolverPublication {
 
     func recordCleanup(failure: ?() -> Nothing): Unit { cleanupFailure = failure }
 
-    /** Reports a retirement diagnostic without implying publication failed. */
+    /**
+     * 检查发布后的退役诊断，出现异常不表示新配置发布失败。
+     * @throws Exception 重抛保存的退役异常。
+     */
     public func checkCleanup(): Unit {
         if (let Some(raise) <- cleanupFailure) { raise() }
     }

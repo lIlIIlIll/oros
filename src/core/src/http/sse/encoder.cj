@@ -20,9 +20,17 @@
 package oros.http.sse
 
 /* Encodes representable SSE events without retaining an event queue. */
+/**
+ * 将事件或心跳编码为以空行结束的 UTF-8 记录。
+ */
 public class SseEncoder {
     private let limits: SseLimits
 
+    /**
+     * 为编码器设置各字段与整块的资源限制。
+     *
+     * @param limits 编解码限额，默认使用 SseLimits()。
+     */
     public init(limits!: SseLimits = SseLimits()) { this.limits = limits }
 
     /*
@@ -35,6 +43,14 @@ public class SseEncoder {
      * @param event Event whose data may contain LF-separated lines.
      * @param retryMilliseconds Optional retry delay, clamped to the configured maximum.
      * @return Complete UTF-8 event bytes.
+     */
+    /**
+     * 写出事件名、标识、可选重试提示及逐行 data 字段，按 LF 拆分数据。
+     *
+     * @param event 待发布事件，数据不得含 CR，事件名非空，名称和标识不得含 CR、LF 或 NUL。
+     * @param retryMilliseconds 可选重试间隔，单位为毫秒，超限截断，默认不写。
+     * @return 包含终止空行的新字节数组。
+     * @throws SseException 文本格式不合法或编码超限。
      */
     public func encode(event: SseEvent, retryMilliseconds!: ?UInt64 = None<UInt64>): Array<Byte> {
         requireSize(event.data, limits.maximumEventBytes, SseErrorCode.EventLimit)
@@ -90,6 +106,13 @@ public class SseEncoder {
      * keepalives: they never dispatch an event and never move the cursor.
      * @param value Comment text, without CR or NUL.
      * @return Bounded UTF-8 comment bytes.
+     */
+    /**
+     * 按 LF 拆分注释并附加空行；心跳不派发事件也不移动游标。
+     *
+     * @param value 注释文本，可含 LF，不得含 CR 或 NUL。
+     * @return 编码后的独立字节数组。
+     * @throws SseException 文本格式不合法或编码超限。
      */
     public func comment(value: String): Array<Byte> {
         requireSize(value, limits.maximumEventBytes, SseErrorCode.EventLimit)

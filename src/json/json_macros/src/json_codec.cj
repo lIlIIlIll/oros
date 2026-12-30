@@ -1587,7 +1587,7 @@ private func renderPolymorphicCodec(model: PolymorphicCodecModel): Tokens {
  * 对象字段必须声明类型。字段名、别名、默认值、空值和自定义 codec 由声明上的
  * JSON 标注决定。枚举保留构造项及其关联值；多态 class 通过 `JsonPolymorphic`
  * 和 `JsonSubtype` 选择判别字段及子类型。宏保留输入声明，并在同一作用域追加生成声明。
- * 生成代码的消费方需要导入 `oros.json.*` 和 `oros_json_macros.*`，并使用配套运行时。
+ * 消费方需导入 `oros.json.*` 和 `oros_json_macros.JsonCodec`，按需导入其他标注宏，并使用配套运行时。
  * 生成的读写入口遵守运行时的选项、预算、错误路径和资源释放规则。
  *
  * @param input class、struct 或 enum 声明，可以带 JSON 元数据包装。
@@ -1595,7 +1595,15 @@ private func renderPolymorphicCodec(model: PolymorphicCodecModel): Tokens {
  * @throws Exception 声明类型不支持、字段缺少类型、JSON 名称重复或多态配置无效时，
  * 在宏展开阶段抛出。无效声明也可能由 `std.ast` 的解析异常拒绝。
  * @example 生成对象 codec 并往返转换 {run}
- * 完整前置模型和运行命令见 `tests/doc_examples/README.md`；`DocRecord` 已标注 `@JsonCodec`。
+ * 在包顶层声明模型，以下往返代码放在 `main` 中，输出为预期结果。
+ * ```cangjie
+ * @JsonCodec
+ * class DocRecord {
+ *     public let id: Int64
+ *     public let name: String
+ *     public init(id: Int64, name: String) { this.id = id; this.name = name }
+ * }
+ * ```
  * ```cangjie
  * let text = Json.toJson(DocRecord(7, "Ada"))
  * let value = Json.fromJson(text, codec: DocRecordJson)
@@ -1669,7 +1677,16 @@ public macro JsonCodec(input: Tokens): Tokens {
  * @param input 被标注的字段声明词法单元。
  * @return 带 `JsonUsingMetadata` 的原声明词法单元。
  * @example 为数组字段选择 codec {run}
- * 完整前置模型和运行命令见 `tests/doc_examples/README.md`；`DocCustomCodec.values` 使用 `@JsonUsing`。
+ * 导入 `oros.json.*` 和 `oros_json_macros.{JsonCodec, JsonUsing}`。在包顶层声明模型，
+ * 再在 `main` 中执行往返代码，输出为预期结果。
+ * ```cangjie
+ * @JsonCodec
+ * class DocCustomCodec {
+ *     @JsonUsing[JsonCodecs.array(JsonCodecs.int64)]
+ *     public let values: Array<Int64>
+ *     public init(values: Array<Int64>) { this.values = values }
+ * }
+ * ```
  * ```cangjie
  * let text = Json.toJson(DocCustomCodec([1, 2, 3]))
  * let value = Json.fromJson<DocCustomCodec>(text)
@@ -1703,7 +1720,23 @@ public macro JsonUsing(attrs: Tokens, input: Tokens): Tokens {
  * @param input 被标注的多态基类声明词法单元。
  * @return 带 `JsonSubtypeMetadata` 的原声明词法单元。
  * @example 按判别值还原具体子类型 {run}
- * 完整前置模型和运行命令见 `tests/doc_examples/README.md`；`DocAnimal` 使用 `@JsonSubtype["dog", DocDog]`。
+ * 导入 `oros.json.*` 和 `oros_json_macros.{JsonCodec, JsonSubtype}`。在包顶层声明基类与子类，
+ * 再在 `main` 中按基类类型往返，输出为预期结果。
+ * ```cangjie
+ * @JsonCodec
+ * @JsonSubtype["dog", DocDog]
+ * @JsonPolymorphic[discriminator: "kind"]
+ * open class DocAnimal {
+ *     public let id: Int64
+ *     public init(id: Int64) { this.id = id }
+ * }
+ *
+ * @JsonCodec
+ * class DocDog <: DocAnimal {
+ *     public let bark: String
+ *     public init(id: Int64, bark: String) { super(id); this.bark = bark }
+ * }
+ * ```
  * ```cangjie
  * let animal: DocAnimal = DocDog(5, "woof")
  * let text = Json.toJson(animal)

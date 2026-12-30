@@ -2,12 +2,14 @@ package oros.http
 
 import oros.io.{DirectResource, DirectStream}
 
-/*
- * A terminal that fronts another physical owner proves its retirement through
- * this: a protocol wrapper's own close is not an endpoint receipt, and a TLS
- * engine release alone is not one either.
+/**
+ * 由包装资源提供底层端点的物理退役证据；仅关闭协议包装或释放 TLS 引擎不足以证明端点退役。
  */
 public interface HttpPhysicalRetirementEvidence {
+    /**
+     * 检查底层所有者的退役结论。
+     * @return 能确认物理端点已退役时为真。
+     */
     func physicalRetirementConfirmed(): Bool
 }
 

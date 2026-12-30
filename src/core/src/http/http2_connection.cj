@@ -55,20 +55,13 @@ import oros.time.Clock
 
 
 /**
- * One HTTP/2 connection over prior-knowledge TCP or an authenticated h2 TLS channel.
- *
- * Lifecycle: `start` writes the preface/SETTINGS and spawns exactly one reader
- * and one writer in the caller's `TaskScope`; `finish` stops admission, awaits
- * both tasks, then closes the terminal once. A graceful `shutdown` queues
- * GOAWAY and lets accepted frames drain; an abort path fails every queued frame
- * and aborts the terminal once.
- *
- * Accounting is deliberately split (see `docs/oros/wirestack-http2.md` §6):
- * protocol credit lives in `Http2FlowController`, logical streams in
- * `Http2StreamRegistry`, and pending write bytes in `Http2WriteScheduler`. None
- * of them borrows a TCP host quota.
+ * 在先验 TCP 或已认证 h2 通道上运行单个 HTTP/2 连接。启动时在调用方 TaskScope 中各创建一个读写任务，最终须收尾并等待两者。流控信用、逻辑流、待写字节分别计量，不借用 TCP 主机额度。
  */
 public class Http2Connection {
+    /**
+     * 记录本端担任的客户端或服务端角色。
+     * @return 本端担任的客户端或服务端角色。
+     */
     public let role: Http2ConnectionRole
     private let duplex: HttpDuplex
     private let limits: Http2Limits
@@ -122,10 +115,30 @@ public class Http2Connection {
     private var publishedLocal = 0u32
     private var publishedPeer = 0u32
 
+    /**
+     * 读取本端设置的当前快照。
+     * @return 本端设置的当前快照。
+     */
     public prop localSettings: Http2SettingsSnapshot { get() { machine.localSettings } }
+    /**
+     * 读取已获知的对端设置快照。
+     * @return 已获知的对端设置快照。
+     */
     public prop peerSettings: Http2SettingsSnapshot { get() { machine.peerSettings } }
+    /**
+     * 读取连接协议状态机的当前阶段。
+     * @return 连接协议状态机的当前阶段。
+     */
     public prop phase: Http2ConnectionPhase { get() { machine.phase } }
+    /**
+     * 读取连接处理任务是否在运行。
+     * @return 连接处理任务是否在运行。
+     */
     public prop isRunning: Bool { get() { synchronized(gate) { readerTask.isSome() } } }
+    /**
+     * 读取用于检查连接操作期限的时钟。
+     * @return 用于检查连接操作期限的时钟。
+     */
     public prop clock: Clock { get() { writer.clock } }
 
     internal init(
@@ -178,7 +191,15 @@ public class Http2Connection {
         writer = Http2WriteScheduler(duplex.writer, limits, connectionLimits, Some(duplex.resource), duplex.clock, outbound)
     }
 
-    /** Builds a client connection over an already-assembled duplex. */
+    /**
+     * 创建待启动的 HTTP/2 客户端连接。
+     * @param duplex 交由连接终止的双向传输。
+     * @param limits 帧格式限制，默认 Http2Limits()。
+     * @param connectionLimits 每连接限制，默认 Http2ConnectionLimits()。
+     * @param healthPolicy 健康检查策略，默认关闭。
+     * @param pushReception 客户端推送接收策略，默认不接收。
+     * @return 调用 start 后使用的客户端连接。
+     */
     public static func client(
         duplex: HttpDuplex,
         limits!: Http2Limits = Http2Limits(),
@@ -189,7 +210,14 @@ public class Http2Connection {
             features: Http2ConnectionFeatures.Client(healthPolicy, pushReception, None))
     }
 
-    /** Builds a server connection over an accepted duplex. */
+    /**
+     * 创建待启动的 HTTP/2 服务端连接。
+     * @param duplex 接管的双向传输。
+     * @param limits 帧格式限制，默认 Http2Limits()。
+     * @param configuration 接收和能力配置，默认 Http2ServerConfiguration()。
+     * @param generation 接纳代际，默认不绑定。
+     * @return 服务端连接，尚未启动读取任务。
+     */
     public static func server(
         duplex: HttpDuplex,
         limits!: Http2Limits = Http2Limits(),
@@ -207,10 +235,11 @@ public class Http2Connection {
     func serverGenerationRevoked(): Bool { admissionState() == HttpServerGenerationState.Revoked }
 
     /**
-     * Writes the local preface within the startup budget. After publication
-     * the connection owns its scoped reader and writer tasks; the startup
-     * caller's cancellation and deadline do not become connection lifetime.
-     * A successful caller must finish or abort and join the connection.
+     * 在启动预算内写前言及 SETTINGS 并发布作用域读写任务；启动期限与取消不延续到连接整个生命期。成功后须 finish 或 abort 并等待收尾。
+     * @param options 本次 I/O 期限和取消选项，默认 IOOptions()。
+     * @throws IllegalStateException 当前状态不允许该操作。
+     * @throws IllegalArgumentException 期限与时钟域不符。
+     * @throws IOException 操作被停止、超时或传输失败。
      */
     public func start(options!: IOOptions = IOOptions()): Unit {
         startOwned(options, None)
@@ -290,7 +319,13 @@ public class Http2Connection {
         } catch (_: Exception) {} catch (_: Error) {}
     }
 
-    /** Wait for the initial peer settings to be applied and their ACK queued. */
+    /**
+     * 等待连接达到可用状态或停止接纳。
+     * @param options 本次 I/O 期限和取消选项，默认 IOOptions()。
+     * @throws IllegalStateException 尚未启动。
+     * @throws IllegalArgumentException 期限与时钟域不符。
+     * @throws IOException 操作被停止、超时或传输失败。
+     */
     public func awaitReady(options!: IOOptions = IOOptions()): Unit {
         options.withStopNotifications(clock, { => synchronized(gate) { gate.notifyAll() } }, { =>
             synchronized(gate) {
@@ -407,11 +442,20 @@ public class Http2Connection {
     // ---- outbound streams ------------------------------------------------
 
     /**
-     * Opens one local stream and writes its HEADERS block.
-     *
-     * The returned stream owns both directions. The caller must consume the
-     * response head and body, or `close` the stream, or the connection will
-     * keep buffering for it.
+     * 打开本地流并写入请求头；须消费响应或关闭流，否则连接会继续为其缓冲。
+     * @param method 非 CONNECT 请求方法。
+     * @param scheme 目标方案。
+     * @param authority 目标主机和端口。
+     * @param path 请求路径及查询。
+     * @param regular 普通字段名值对，默认空数组。
+     * @param endStreamOnHeaders 是否随头结束本地发送，默认否。
+     * @param options 本次 I/O 期限和取消选项，默认 IOOptions()。
+     * @return 拥有本次读写方向的流。
+     * @throws IllegalArgumentException 方法为 CONNECT 或请求字段无效。
+     * @throws IllegalStateException 不是已启动的客户端连接。
+     * @throws Http2StreamLimitException 并发流额度耗尽。
+     * @throws Http2WriteQueueFullException 写入队列容量不足。
+     * @throws IOException 打开、等待或写入失败。
      */
     public func openRequest(
         method: String,
@@ -429,8 +473,17 @@ public class Http2Connection {
         openPreparedRequest(Http2OutgoingRequest(method, fields, endStreamOnHeaders), options)
     }
 
-    /** Sends CONNECT without ending the request direction, then waits for
-     * the establishment outcome. The options apply only to that handshake. */
+    /**
+     * 发送 CONNECT 并保留发送方向，等待隧道建立结果。
+     * @param target 普通或扩展隧道目标。
+     * @param regular 普通字段名值对，默认空数组。
+     * @param options 仅适用于握手，默认 IOOptions()。
+     * @return 隧道或拒绝响应，两者均须关闭流。
+     * @throws IllegalStateException 角色不符或连接尚未就绪。
+     * @throws IllegalArgumentException 目标或请求字段不合法。
+     * @throws IllegalArgumentException 期限与时钟域不符。
+     * @throws IOException 操作被停止、超时或传输失败。
+     */
     public func connect(target: Http2ConnectTarget, regular!: Array<(String, String)> = [],
         options!: IOOptions = IOOptions()): Http2ConnectResult {
         options.checkActive(clock)
@@ -444,8 +497,14 @@ public class Http2Connection {
         openPreparedRequest(request, options)
     }
 
-    /** Evaluates the selected health policy once. No timer is started and
-     * the optional ticket belongs to the ordinary connection writer. */
+    /**
+     * 执行一次健康检查，不启动计时器，探测票据交由普通写入器处理。
+     * @param options 本次 I/O 期限和取消选项，默认 IOOptions()。
+     * @return 未配置策略时为 None，否则为本轮状态及可选探测票据。
+     * @throws IllegalStateException 未启动连接。
+     * @throws IllegalArgumentException 期限与时钟域不符。
+     * @throws IOException 操作被停止、超时或传输失败。
+     */
     public func pollHealth(options!: IOOptions = IOOptions()): ?Http2HealthPoll {
         options.checkActive(clock)
         if (let Some(watch) <- health) {
@@ -498,10 +557,16 @@ public class Http2Connection {
         }
     }
 
-    /** True after both original protocol tasks and startup have joined. */
+    /**
+     * 查看是否已确认退役并完成等待。
+     * @return 收尾确认完成时为真。
+     */
     public func retirementConfirmed(): Bool { synchronized(gate) { joinedRetirement } }
 
-    /** Rejects joining this connection from its own protocol or terminal callback. */
+    /**
+     * 检查当前调用是否能安全等待该连接退役。
+     * @throws IllegalStateException 启动、读写任务或终止回调试图等待自身。
+     */
     public func checkRetirementWaitAllowed(): Unit {
         writer.checkTerminalReentry()
         synchronized(gate) {
@@ -700,7 +765,13 @@ public class Http2Connection {
           catch (_: Error) { failResetLocked() }
     }
 
-    /** Claims the next validated inbound request once. Stopping this wait does not reset a stream. */
+    /**
+     * 服务端等待并领取一条请求流。
+     * @param options 本次 I/O 期限和取消选项，默认 IOOptions()。
+     * @return 须处理并关闭的已领取流。
+     * @throws IllegalStateException 角色非服务端或尚未启动。
+     * @throws IOException 已停止接纳、等待到期或被取消。
+     */
     public func acceptRequest(options!: IOOptions = IOOptions()): Http2Stream {
         if (isHttp2ClientRole(role)) { throw IllegalStateException("Only an HTTP/2 server accepts requests") }
         options.withStopNotifications(clock, { => synchronized(gate) { gate.notifyAll() } }, { =>
@@ -728,7 +799,18 @@ public class Http2Connection {
         })
     }
 
-    /** Writes a response head for one stream the server accepted. */
+    /**
+     * 在已领取请求流上发送最终响应头。
+     * @param stream 本连接的请求流。
+     * @param status 最终响应状态码。
+     * @param regular 普通字段名值对，默认空数组。
+     * @param endStreamOnHeaders 默认不随头结束发送。
+     * @param options 本次 I/O 期限和取消选项，默认 IOOptions()。
+     * @throws IllegalArgumentException 流归属、状态或字段不合法。
+     * @throws IllegalStateException 当前状态不允许该操作。
+     * @throws Http2WriteQueueFullException 写入队列容量不足。
+     * @throws IOException 操作停止或连接失败。
+     */
     public func sendResponseHead(
         stream: Http2Stream,
         status: Int64,
@@ -867,7 +949,17 @@ public class Http2Connection {
         if (status >= 200) { finalTicket.whenTerminal({ _ => stream.wake() }) }
     }
 
-    /** Writes an informational response head (1xx) for one stream. */
+    /**
+     * 发送非最终信息头，保持当前流可继续发送最终响应。
+     * @param stream 本连接的请求流。
+     * @param status 1xx 信息状态码，HTTP/2 不使用 101。
+     * @param regular 普通字段名值对，默认空数组。
+     * @param options 本次 I/O 期限和取消选项，默认 IOOptions()。
+     * @throws IllegalArgumentException 状态码或字段无效。
+     * @throws IllegalStateException 当前状态不允许该操作。
+     * @throws Http2WriteQueueFullException 写入队列容量不足。
+     * @throws IOException 操作停止或连接失败。
+     */
     public func sendInformational(
         stream: Http2Stream,
         status: Int64,
@@ -882,7 +974,13 @@ public class Http2Connection {
         )
     }
 
-    /** Sends RST_STREAM for one stream, wakes its reader and frees its credit. */
+    /**
+     * 以指定错误码重置本连接的一条流。
+     * @param stream 待重置流。
+     * @param code 重置原因，默认 Cancel。
+     * @throws IllegalArgumentException 流不属于本连接。
+     * @throws IllegalStateException 当前状态不允许该操作。
+     */
     public func resetStream(
         stream: Http2Stream,
         code!: Http2ErrorCode = Http2ErrorCode.Cancel
@@ -1285,10 +1383,14 @@ public class Http2Connection {
 
     // ---- lifecycle -------------------------------------------------------
 
-    /** Stops admission and queues one GOAWAY without interrupting admitted streams.
-     * Servers may seal before start: SETTINGS is still written first, with a
-     * GOAWAY boundary of zero before any peer stream can be admitted.
-     * Clients require startup and can retry if the ordinary queue is full. */
+    /**
+     * 停止接纳并排入一次 GOAWAY，已接纳的流可继续。服务端可启动前封闭，此时 SETTINGS 在先，GOAWAY 边界为零；客户端须先启动，队满可重试。
+     * @param options 本次 I/O 期限和取消选项，默认 IOOptions()。
+     * @throws IllegalStateException 当前状态不允许该操作。
+     * @throws Http2WriteQueueFullException 写入队列容量不足。
+     * @throws IllegalArgumentException 期限与时钟域不符。
+     * @throws IOException 操作被停止、超时或传输失败。
+     */
     public func shutdown(options!: IOOptions = IOOptions()): Unit {
         options.checkActive(clock)
         queueLocalGoAway()
@@ -1340,11 +1442,11 @@ public class Http2Connection {
     }
 
     /**
-     * Seals admission, drains accepted writes, closes the owned terminal,
-     * and joins both protocol tasks. Use shutdown before finish to send a
-     * GOAWAY without immediately interrupting active streams. A stopped
-     * drain wait leaves teardown to a later finish or explicit abort.
-     * After physical retirement, finish joins startup and both scoped tasks.
+     * 停止接纳、排空已接纳写入、关闭资源并等待启动和读写任务。要先让活动流继续请先 shutdown；排空等待中断后须再次 finish 或明确 abort。
+     * @param options 本次 I/O 期限和取消选项，默认 IOOptions()。
+     * @throws IllegalStateException 试图等待自身。
+     * @throws IllegalArgumentException 期限与时钟域不符。
+     * @throws IOException 操作被停止、超时或传输失败。
      */
     public func finish(options!: IOOptions = IOOptions()): Unit {
         finishForPool(options, { => () })
@@ -1412,7 +1514,9 @@ public class Http2Connection {
         }
     }
 
-    /** Terminal path: aborts the transport once so both tasks retire. */
+    /**
+     * 使排队写入失败并中止底层传输，打断活动流。
+     */
     public func abort(): Unit {
         synchronized(gate) { finishRequested = true; gate.notifyAll() }
         flow.stopSending()
@@ -1451,7 +1555,10 @@ public class Http2Connection {
         created
     }
 
-    /** Snapshot of published streams. CONNECT is private until handoff. */
+    /**
+     * 在连接锁下收集已发布流。
+     * @return 当前可见流的独立数组，元素仍指向原流。
+     */
     public func acceptedStreams(): Array<Http2Stream> {
         synchronized(gate) {
             let published = ArrayList<Http2Stream>()

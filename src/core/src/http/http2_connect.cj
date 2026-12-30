@@ -6,16 +6,31 @@ package oros.http
 import oros.http.h2.HpackFieldEncoding
 import oros.io.IOOptions
 
-/** CONNECT destination (`host:port`) or RFC 8441 service URL and protocol token. */
+/**
+ * 普通 CONNECT 使用主机及端口，RFC 8441 扩展形式使用服务 URL 和协议令牌。
+ */
 public enum Http2ConnectTarget {
+    /**
+     * 指定 host:port 形式的目标。
+     */
     | Authority(String)
+    /**
+     * 依次指定服务 URL 与扩展协议令牌。
+     */
     | Extended(String, String)
 }
 
-/** The stream owns only this exchange. Both outcomes must be closed. A
- * rejection has a readable HTTP response; a success is a duplex tunnel. */
+/**
+ * CONNECT 只拥有本次交换，两种结果均须关闭对应流。
+ */
 public enum Http2ConnectResult {
+    /**
+     * 成功响应后的双向隧道流。
+     */
     | Connected(Http2Stream)
+    /**
+     * 含可读响应正文的拒绝流。
+     */
     | Rejected(Http2Stream)
 }
 

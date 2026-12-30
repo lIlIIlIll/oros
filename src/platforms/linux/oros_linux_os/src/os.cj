@@ -22,14 +22,22 @@ foreign {
 
 private const NativeMemoryFailure: Int32 = 12
 
-/// Linux x86_64 filesystem capacity and advisory lock provider.
-/// Capacity is read through `statvfs` with checked `f_frsize` products.
-/// Locks use an independently opened, regular-only, non-followed lock file;
-/// contention is `None`, not an error. Closing a lock releases it once and
-/// preserves the lock file.
+/**
+ * 基于 Linux `statvfs` 与 `flock` 的 `oros.os.FileSystem` 实现，提供文件系统容量查询和非阻塞建议性文件锁。
+ */
 public class LinuxFileSystem <: FileSystem {
+    /**
+     * 创建无状态的 Linux 文件系统能力提供方实例。
+     */
     public init() {}
 
+    /**
+     * 通过 `statvfs` 读取路径所在文件系统的空间快照，使用防溢出的 `f_frsize` 乘法校验，快照不预留容量。
+     *
+     * @param path 目标文件系统上的路径。
+     * @return 包含总字节数、空闲字节数及非特权用户可用字节数的只读快照。
+     * @throws OsException 内存分配失败、系统调用失败或容量计算溢出。
+     */
     public func space(path: Path): FileSystemSpace {
         let slot = LibC.malloc<SpaceResult>()
         if (unsafe { slot.isNull() }) { throw OsException(NativeMemoryFailure) }
@@ -45,6 +53,14 @@ public class LinuxFileSystem <: FileSystem {
         } finally { unsafe { LibC.free(slot) } }
     }
 
+    /**
+     * 以非阻塞方式尝试获取独立打开的普通文件建议锁，不跟随符号链接；锁竞争返回 `None` 而非抛错。关闭返回的锁只释放一次并保留锁文件。
+     *
+     * @param path 锁文件路径；不存在时以 0600 权限创建，不跟随符号链接。
+     * @param mode 锁模式，可选共享锁或独占锁。
+     * @return 成功获取时返回由调用方关闭的锁句柄，发生锁竞争时返回 `None`。
+     * @throws OsException 内存分配失败、路径非普通文件或系统调用失败。
+     */
     public func tryLock(path: Path, mode: LockMode): ?FileLock {
         // Allocate the owner and its mutex before the syscall can transfer an fd.
         let owner = HeldLock()

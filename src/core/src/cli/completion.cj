@@ -2,11 +2,15 @@ package oros.cli
 
 import std.collection.{ArrayList, HashSet}
 
-/*
- * `args` holds the completed tokens, excluding argv[0]. `prefix` is the current
- * token. Returns at most `maxCandidates` distinct literal replacements in
- * declaration order. Invalid completed syntax leaves no candidates. The caller
- * handles insertion/escaping for its own shell or UI.
+/**
+ * 按声明顺序补全当前词元，调用方负责插入和转义。
+ *
+ * @param command 作为补全入口的命令树。
+ * @param args 已完成的词元，不含程序名和当前词元。
+ * @param prefix 当前词元前缀，默认空串。
+ * @param maxCandidates 最多返回的不同候选数，默认 64。
+ * @return 去重的字面替换候选；已完成语法无效或上限为零时为空。
+ * @throws IllegalArgumentException 候选上限为负。
  */
 public func complete(command: Command, args: Array<String>, prefix!: String = "",
     maxCandidates!: Int64 = 64): Array<String> {

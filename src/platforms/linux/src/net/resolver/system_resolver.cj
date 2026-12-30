@@ -96,9 +96,21 @@ class ResolverFamily {
 
 type SystemResolverAnswer = (Array<IPSocketAddress>, Int64)
 
-/** Result of one Linux system lookup in first-seen system order. */
+/**
+ * 保存一次系统查询的主机名和按首次出现顺序去重的地址结果。
+ */
 public struct SystemResolverResult {
+    /**
+     * 标识本次实际提交的查询名称。
+     *
+     * @return 调用方传入的原始主机字符串。
+     */
     public let queriedHost: String
+    /**
+     * 统计形成返回前缀时跳过的重复项，按地址族、地址、端口和 IPv6 作用域去重。
+     *
+     * @return 达到结果上限前观察到的重复次数。
+     */
     public let duplicatesRemoved: Int64
     private let endpoints: Array<IPSocketAddress>
 
@@ -109,10 +121,18 @@ public struct SystemResolverResult {
         duplicatesRemoved = duplicates
     }
 
-    /** Owned snapshot of the resolved endpoints, including the supplied port. */
+    /**
+     * 按系统首次返回的顺序复制端点。
+     *
+     * @return 包含查询端口的独立数组，修改它不影响后续读取。
+     */
     public prop addresses: Array<IPSocketAddress> { get() { endpoints.clone() } }
 
-    /** The system API supplies no DNS expiration. */
+    /**
+     * 说明系统查询结果没有可用的 DNS 过期时间。
+     *
+     * @return 始终为 `None`，不能据此推断地址永久有效。
+     */
     public prop expiresAt: ?MonotonicInstant { get() { None } }
 }
 
@@ -363,12 +383,8 @@ func resolverHandleIdentity(handle: CPointer<Unit>): UIntNative {
     unsafe { handle.toUIntNative() }
 }
 
-/*
- * Explicitly selected Linux system resolver.
- *
- * One owner per engine, one bounded worker pool, one completion control lane.
- * Construction starts the native workers and a managed dispatcher; nothing is
- * started by importing the package.
+/**
+ * 显式选择 Linux 系统名称解析器。构造时启动有界工作线程池和完成分发任务，导入包不启动线程。
  */
 public class LinuxSystemResolver <: Resolver {
     private static let ControlPayload: Int64 = 1
@@ -402,6 +418,16 @@ public class LinuxSystemResolver <: Resolver {
     private var dispatchFatal: ?Error = None
     private var dispatchErrno: Int32 = 0
 
+    /**
+     * 创建独立的系统解析器并启动工作线程。
+     *
+     * @param requestCapacity 原生在途查询上限，1 至 65536，默认 64。
+     * @param workerCount 工作线程数，1 至 32，默认 2。
+     * @param maxAddresses 单次结果地址上限，1 至 32，默认 16。
+     * @param clock 查询截止时间使用的时钟，默认 `SystemClock()`。
+     * @throws IllegalArgumentException 配置超出支持范围。
+     * @throws IOException 原生解析器或完成通知通道初始化失败。
+     */
     public init(requestCapacity!: Int64 = 64, workerCount!: Int32 = 2,
         maxAddresses!: Int32 = 16, clock!: Clock = SystemClock()) {
         if (requestCapacity <= 0 || requestCapacity > MaxRequests || workerCount <= 0 ||
@@ -507,11 +533,18 @@ public class LinuxSystemResolver <: Resolver {
         }
     }
 
+    /**
+     * 确定操作截止时间所属的时钟域。
+     *
+     * @return 创建引擎时选定的时钟。
+     */
     public prop clock: Clock { get() { clockValue } }
 
-    /** One consistent native work sample, including staged and unacknowledged
-     * records in activeQueries. Replays the same historical sample after drain.
-     * A non-live sample is not a worker join or shutdown success receipt. */
+    /**
+     * 并发读取查询资源快照，不执行查询。活动数包含准备中和待确认的请求，取消不会提前释放名额。
+     *
+     * @return 当前一致快照；排空后重放历史快照，不能据此判断线程已退出。
+     */
     public func resourceSnapshot(): ResolverResourceSnapshot {
         synchronized(gate) {
             if (let Some(last) <- historical) { return last }
@@ -528,17 +561,37 @@ public class LinuxSystemResolver <: Resolver {
             Int64(work >> 34), 0, live: live)
     }
 
-    /*
-     * Resolves `host` through the system resolver. Numeric hosts work too, but
-     * callers that know an address should use `resolveEndpoints`, which never
-     * enters this object at all.
+    /**
+     * 在当前作用域内通过系统解析任意地址族，最多保留构造时配置的地址数。
+     *
+     * @param host 交给系统解析的主机名或数字地址，非空、无 NUL，最多 255 字节。
+     * @param port 附加到每个结果地址的端口。
+     * @param options 调用方的取消与截止时间，期限须与引擎时钟同域。
+     * @return 按系统首见顺序去重的独立端点数组。
+     * @throws IllegalArgumentException 主机名为空、含 NUL 或期限时钟域不匹配。
+     * @throws IllegalStateException 当前没有已注册的 Oros 任务作用域。
+     * @throws NetworkIOException 系统解析失败，保留 DNS 阶段及原始 EAI 状态。
+     * @throws IOException 主机名过长、资源不足、引擎关闭、已取消或超时。
      */
     public func resolve(host: String, port: UInt16, options!: IOOptions): Array<IPSocketAddress> {
         let (addresses, _) = resolveRequest(host, port, ResolverFamily.Any, maxAddresses, options, false)
         addresses
     }
 
-    /** Queries one family and an optional smaller result bound in the active task scope. */
+    /**
+     * 按地址族和结果上限执行系统查询，同时报告去重计数。
+     *
+     * @param host 交给系统解析的主机名或数字地址，非空、无 NUL，最多 255 字节。
+     * @param port 附加到每个结果地址的端口。
+     * @param family 所需地址族，默认 `Any`。
+     * @param maxResults 单次地址上限，1 至 32，默认 `None` 沿用实例配置，不能放宽实例上限。
+     * @param options 取消与截止时间；默认不指定，期限须与引擎时钟同域。
+     * @return 原始主机名、端点及重复计数，不含 DNS 有效期。
+     * @throws IllegalArgumentException 单次上限不在 1 至 32、主机名为空、含 NUL 或期限时钟域不匹配。
+     * @throws IllegalStateException 当前没有已注册的 Oros 任务作用域。
+     * @throws NetworkIOException 系统解析失败，保留 DNS 阶段及原始 EAI 状态。
+     * @throws IOException 单次上限超过实例配置、主机名过长、资源不足、引擎关闭、已取消或超时。
+     */
     public func resolveDetailed(host: String, port: UInt16, family!: DnsAddressFamily = DnsAddressFamily.Any,
         maxResults!: ?Int32 = None, options!: IOOptions = IOOptions()): SystemResolverResult {
         let limit = maxResults.getOrDefault { => maxAddresses }
@@ -804,10 +857,11 @@ public class LinuxSystemResolver <: Resolver {
 
     /* ---- shutdown ---- */
 
-    /*
-     * Ordered teardown: fence admission, drain every decided request, join the
-     * workers, then retire the hint lane. Repeated callers wait for the same
-     * completion and observe the same failure.
+    /**
+     * 停止接纳，排空请求，等待工作线程退出后关闭通知通道；重复调用等待同一次关闭并观察相同的失败。
+     *
+     * @throws IOException 工作线程或通知通道退役失败。
+     * @throws IllegalStateException 缺失原生退出确认。
      */
     public func shutdown(): Unit {
         let run = synchronized(gate) {

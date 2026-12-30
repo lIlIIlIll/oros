@@ -7,10 +7,27 @@ import std.sync.Monitor
 import oros.http.h2.{Http2Frame, encodeHttp2Ping, http2FrameTypeCode}
 import oros.time.{Clock, MonotonicInstant}
 
+/**
+ * 通过空闲后发送 PING 并限时等待应答判断连接健康。
+ */
 public class Http2HealthPolicy {
+    /**
+     * 记录发起探测前的空闲时长。
+     * @return 发起探测前的空闲时长。
+     */
     public let idleTimeout: Duration
+    /**
+     * 记录等待 PING 确认的最长时长。
+     * @return 等待 PING 确认的最长时长。
+     */
     public let pingTimeout: Duration
 
+    /**
+     * 设置空闲探测和应答预算。
+     * @param idleTimeout 空闲时长，默认 30 秒。
+     * @param pingTimeout 探测超时，默认 10 秒。
+     * @throws IllegalArgumentException 任一时长非正。
+     */
     public init(idleTimeout!: Duration = 30 * Duration.second, pingTimeout!: Duration = 10 * Duration.second) {
         if (idleTimeout <= Duration.Zero || pingTimeout <= Duration.Zero) {
             throw IllegalArgumentException("HTTP/2 health budgets must be positive")
@@ -20,17 +37,47 @@ public class Http2HealthPolicy {
     }
 }
 
+/**
+ * HTTP/2 健康探测的当前状态。
+ */
 @Derive[Equatable, ToString]
 public enum Http2HealthState {
+    /**
+     * 连接健康，无未决探测。
+     */
     | Healthy
+    /**
+     * 已发起探测，等待确认。
+     */
     | ProbePending
+    /**
+     * 探测判定连接不可用。
+     */
     | Unhealthy
+    /**
+     * 连接已关闭，不再探测。
+     */
     | Closed
 }
 
+/**
+ * 一次健康轮询的判定、待写探测和下次检查时刻。
+ */
 public struct Http2HealthPoll {
+    /**
+     * 记录本次轮询后的健康状态。
+     * @return 本次轮询后的健康状态。
+     */
     public let state: Http2HealthState
+    /**
+     * 记录本次生成的探测写入票据，无新探测时为 None。
+     * @return 本次生成的探测写入票据，无新探测时为 None。
+     */
     public let probe: ?Http2WriteTicket
+    /**
+     * 记录下次应轮询的单调时刻，无计划时为 None。
+     * @return 下次应轮询的单调时刻，无计划时为 None。
+     */
     public let nextCheck: ?MonotonicInstant
 
     init(state: Http2HealthState, probe: ?Http2WriteTicket, nextCheck: ?MonotonicInstant) {

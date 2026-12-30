@@ -3,16 +3,32 @@ package oros.text
 import oros.bytes.ByteView
 import oros.text.utf8.{utf8LeadShape, Utf8ContinuationLower, Utf8ContinuationUpper}
 
-/// A scalar and byte width, a possible prefix, or the width required by the lead
-/// (one for an invalid lead). Invalid does not prescribe a recovery distance.
+/**
+ * 查看一个 UTF-8 序列时可能得到的完整码点、不完整前缀或非法序列。
+ */
 public enum Utf8Step {
+    /**
+     * 已解码的 Unicode 标量及其占用的字节数。
+     */
     | Scalar(Rune, Int64)
+    /**
+     * 剩余字节为空或仍可能组成合法序列，需要更多输入。
+     */
     | NeedMore
+    /**
+     * 已知序列无效；携带首字节要求的宽度，非法首字节记为 1，该值不是建议跳过的距离。
+     */
     | Invalid(Int64)
 }
 
-/// Inspects at most four borrowed bytes without consuming them. An empty tail
-/// needs more bytes; offsets outside 0..=source.size throw IndexOutOfBoundsException.
+/**
+ * 从指定位置查看至多四个借用字节，不消费输入。
+ *
+ * @param source 提供 UTF-8 字节的视图。
+ * @param from 起始字节偏移，默认 0，允许等于视图长度。
+ * @return 完整标量、需要更多字节或非法序列的分类结果，空尾部返回 NeedMore。
+ * @throws IndexOutOfBoundsException 偏移为负或超过视图长度。
+ */
 public func scanUtf8(source: ByteView, from!: Int64 = 0): Utf8Step {
     let end = source.size
     if (from < 0 || from > end) { throw IndexOutOfBoundsException() }

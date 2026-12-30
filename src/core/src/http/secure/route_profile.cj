@@ -45,24 +45,7 @@ import std.collection.ArrayList
 import std.sync.Monitor
 
 /**
- * One validated, publishable TLS client route profile.
- *
- * `prepareHttp11`, `prepareHttp2` and `prepareAdaptive` require a provider
- * with `TlsClientContextPreflight` before taking an owned credential snapshot.
- * Every preparation validates a new `contextVersion`, so resumable TLS state
- * cannot cross a replaced profile even when the material is identical.
- *
- * The profile owns its context — including its own snapshot of any local
- * credential — and borrows the provider, external signer and decryptor. It never
- * closes them, and closing the caller's source key does not invalidate an
- * already prepared profile; preparing again from that closed source is refused.
- *
- * A published profile must be pinned by the generation owner before its
- * assemblies are built, and retired explicitly. `retire` seals admission and
- * clears the copied credential once the last lease returns; it never waits for
- * the collector and never clears a copy that a live assembly may still use. The
- * seal only covers `oros.http.secure`'s own resources: a dialed duplex is
- * retired by its own owner.
+ * 可发布的客户端路由配置。每次预检产生独立上下文版本及凭据快照；借用提供方、外部签名器和解密器。关闭源密钥不影响已有快照。发布前固定配置，使用结束后退役。
  */
 public class HttpTlsRouteProfile {
     private let provider: TlsProvider
@@ -86,6 +69,11 @@ public class HttpTlsRouteProfile {
 
     /* Checked, process-unique epoch of the profile's context; a replacement
      * always differs. Resumable state is partitioned on this value. */
+    /**
+     * 区分独立预检的上下文，即使材料相同也隔离恢复状态。
+     *
+     * @return 当前上下文版本号。
+     */
     public prop contextVersion: UInt64 {
         get() {
             context.contextVersion
@@ -94,13 +82,22 @@ public class HttpTlsRouteProfile {
 
     /* The policy this profile was prepared with; part of its generation
      * identity, because it changes what may be negotiated. */
+    /**
+     * 标识预检时选定的安全配置。
+     *
+     * @return 客户端 TLS 安全策略。
+     */
     public prop securityProfile: TlsSecurityProfile {
         get() {
             context.securityProfile
         }
     }
 
-    /** True once the copied credential was cleared; no assembly can exist then. */
+    /**
+     * 区分停止准入和实际清除。
+     *
+     * @return 自有凭据已清除时为 true。
+     */
     public prop isRetired: Bool {
         get() {
             synchronized(gate) {
@@ -109,21 +106,46 @@ public class HttpTlsRouteProfile {
         }
     }
 
-    /** Prepares the explicit HTTP/1.1 role: no ALPN offer, so a peer that
-     * selects nothing is still a usable HTTP/1.1 connection. */
+    /**
+     * 预检不发送 ALPN 的 HTTP/1.1 配置，允许对端不选择协议。
+     *
+     * @param provider 借用的 TLS 提供方。
+     * @param trust 用于验证服务端的信任策略。
+     * @param identity 需复制的客户端身份，默认无。
+     * @param policy TLS 安全策略，默认 Modern。
+     * @return 拥有独立凭据快照的 HTTP/1.1 路由配置。
+     * @throws TlsException 提供方不支持 TlsClientContextPreflight，或信任、身份、安全策略预检失败。
+     */
     public static func prepareHttp11(provider: TlsProvider, trust: TlsTrustPolicy, identity!: ?TlsLocalIdentity = None,
         policy!: TlsSecurityProfile = TlsSecurityProfile.Modern): HttpTlsRouteProfile {
         prepared(provider, trust, identity, policy, HttpClientSecurityRole.Http1, Array<String>(), false)
     }
 
-    /** Prepares the explicit HTTP/2 role: `h2` is offered and required. */
+    /**
+     * 预检仅提供并强制协商 h2 的配置。
+     *
+     * @param provider 借用的 TLS 提供方。
+     * @param trust 用于验证服务端的信任策略。
+     * @param identity 需复制的客户端身份，默认无。
+     * @param policy TLS 安全策略，默认 Modern。
+     * @return 拥有独立凭据快照的 HTTP/2 路由配置。
+     * @throws TlsException 提供方不支持 TlsClientContextPreflight，或信任、身份、安全策略预检失败。
+     */
     public static func prepareHttp2(provider: TlsProvider, trust: TlsTrustPolicy, identity!: ?TlsLocalIdentity = None,
         policy!: TlsSecurityProfile = TlsSecurityProfile.Modern): HttpTlsRouteProfile {
         prepared(provider, trust, identity, policy, HttpClientSecurityRole.Http2, ["h2"], false)
     }
 
-    /** Prepares the adaptive role: the h2-first pair is offered and a peer that
-     * selects nothing stays on HTTP/1.1. */
+    /**
+     * 预检优先 h2 的双协议配置，缺失选择时使用 HTTP/1.1。
+     *
+     * @param provider 借用的 TLS 提供方。
+     * @param trust 用于验证服务端的信任策略。
+     * @param identity 需复制的客户端身份，默认无。
+     * @param policy TLS 安全策略，默认 Modern。
+     * @return 拥有独立凭据快照的自适应配置。
+     * @throws TlsException 提供方不支持 TlsClientContextPreflight，或信任、身份、安全策略预检失败。
+     */
     public static func prepareAdaptive(provider: TlsProvider, trust: TlsTrustPolicy,
         identity!: ?TlsLocalIdentity = None,
         policy!: TlsSecurityProfile = TlsSecurityProfile.Modern): HttpTlsRouteProfile {
@@ -191,6 +213,12 @@ public class HttpTlsRouteProfile {
      * preparing the binding. Nothing here waits for the pool: the installed
      * pin is the only durable fact, and an uninstalled candidate cannot open
      * an attempt because its reservation never authorizes one.
+     */
+    /**
+     * 预留池绑定候选，不访问网络。只有池安装步骤能激活；放弃候选应归还预留。
+     *
+     * @param timeouts 网络分阶段超时策略，默认 NetworkTimeoutPolicy()。
+     * @return 沿用预检协议角色的未激活绑定。
      */
     public func prepareBinding(timeouts!: NetworkTimeoutPolicy = NetworkTimeoutPolicy()): HttpClientSecurityBinding {
         let handshaker = preparedHandshaker(timeouts: timeouts)
@@ -294,6 +322,11 @@ public class HttpTlsRouteProfile {
      * for as long as a connection of that generation may still start a
      * handshake, and releases it exactly once when the generation is retired.
      * Pinning is refused after `retire`, so a retired profile cannot publish.
+     */
+    /**
+     * 为一代路由固定配置，退役后不再接受新租约。
+     *
+     * @return 使用结束时必须释放的租约。
      */
     public func pin(): HttpTlsRouteLease {
         let lease = reserveLease()
@@ -415,10 +448,9 @@ public class HttpTlsRouteProfile {
     }
 
     /**
-     * Seals admission and clears the copied credential once the last lease
-     * returns. Returns whether the copy is gone on return; false means the seal
-     * was recorded and the last lease holder will clear it. Calling it twice is
-     * not an error; it can retry an owned ciphertext stop, never a native release.
+     * 封闭新准入并在最后一次占用归还后清除凭据。可重复请求，允许重试密文传输停止，不重复释放原生引擎。
+     *
+     * @return 返回时已清除为 true，仍需等待占用归还则为 false。
      */
     public func retire(): Bool {
         synchronized(gate) {
@@ -476,8 +508,18 @@ public class HttpTlsRouteProfile {
         lease.pin.requireActive()
     }
 
-    /** The HTTP/1.1 route assembly for this profile. The lease must pin it;
-     * building the assembly acquires nothing. */
+    /**
+     * 使用本配置的有效租约创建 HTTP/1.1 组装器，不立即拨号。
+     *
+     * @param lease 固定当前配置的有效租约。
+     * @param dialer 借用的 TCP 拨号器。
+     * @param resolver 可选名称解析器，默认不指定。
+     * @param timeouts 网络分阶段超时策略，默认 NetworkTimeoutPolicy()。
+     * @param observer 借用的网络观察者，默认不启用。
+     * @param race 可选 TCP 竞速拨号策略，默认不指定。
+     * @return 依赖该租约的 HTTPS 组装器。
+     * @throws IllegalStateException 租约不属于本配置或已失效。
+     */
     public func http11Assembly(lease: HttpTlsRouteLease, dialer: TcpDialer, resolver!: ?Resolver = None,
         timeouts!: NetworkTimeoutPolicy = NetworkTimeoutPolicy(), observer!: ?NetworkObserver = None,
         race!: ?TcpRacePolicy = None): HttpsAssembly {
@@ -488,7 +530,18 @@ public class HttpTlsRouteProfile {
         assembly
     }
 
-    /** The strict HTTP/2 route assembly for this profile. */
+    /**
+     * 使用本配置的有效租约创建严格 h2 连接器。
+     *
+     * @param lease 固定当前配置的有效租约。
+     * @param dialer 借用的 TCP 拨号器。
+     * @param resolver 可选名称解析器，默认不指定。
+     * @param timeouts 网络分阶段超时策略，默认 NetworkTimeoutPolicy()。
+     * @param observer 借用的网络观察者，默认不启用。
+     * @param race 可选 TCP 竞速拨号策略，默认不指定。
+     * @return 依赖该租约的 HTTP/2 连接器。
+     * @throws IllegalStateException 租约不属于本配置或已失效。
+     */
     public func http2Assembly(lease: HttpTlsRouteLease, dialer: TcpDialer, resolver!: ?Resolver = None,
         timeouts!: NetworkTimeoutPolicy = NetworkTimeoutPolicy(), observer!: ?NetworkObserver = None,
         race!: ?TcpRacePolicy = None): Http2TlsConnector {
@@ -499,8 +552,14 @@ public class HttpTlsRouteProfile {
         connector
     }
 
-    /** The adaptive route assembly for this profile. It never dials: `HttpRoute`
-     * owns the one raw or CONNECT acquisition. */
+    /**
+     * 将固定的自适应配置交给负责直连或 CONNECT 的路由。
+     *
+     * @param lease 固定当前配置的有效租约。
+     * @param timeouts 网络分阶段超时策略，默认 NetworkTimeoutPolicy()。
+     * @return 不自行拨号的认证组装器。
+     * @throws IllegalStateException 租约不属于本配置或已失效。
+     */
     public func adaptiveAssembly(lease: HttpTlsRouteLease,
         timeouts!: NetworkTimeoutPolicy = NetworkTimeoutPolicy()): HttpAdaptiveTlsAssembly {
         requireLease(lease)
@@ -889,9 +948,7 @@ class HttpTlsAdmittedResource <: DirectResource & HttpPhysicalRetirementRecovery
 }
 
 /**
- * One generation's pin on a prepared profile. Releasing it is idempotent and
- * performs the pending credential clear exactly once; a released lease can no
- * longer publish an assembly, and the profile stops admitting attempts.
+ * 固定某一代已预检配置的租约。释放后不得再用来创建组装器。
  */
 public class HttpTlsRouteLease {
     private let profile: HttpTlsRouteProfile
@@ -912,14 +969,20 @@ public class HttpTlsRouteLease {
         profile.requireLease(this)
     }
 
+    /**
+     * 查询此代的固定权是否已归还。
+     *
+     * @return 租约已释放时为 true。
+     */
     public prop isReleased: Bool {
         get() {
             pin.isReturned
         }
     }
 
-    /** Returns the pin. After the owning profile's `retire`, this is when the
-     * copied credential is cleared. */
+    /**
+     * 幂等归还固定权。配置已退役且没有其他占用时清除凭据快照。
+     */
     public func release(): Unit {
         profile.releasePin(pin)
     }

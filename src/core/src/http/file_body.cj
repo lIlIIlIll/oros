@@ -5,18 +5,29 @@ package oros.http
 import oros.io.{DirectLimitedReader, DirectReader, IOErrorKind, IOException, IOOptions}
 import oros.time.Clock
 
-/** Replayable regular file under a borrowed root. Construction opens and closes
- * the file for its length, without reading its contents. The caller must keep
- * the root open and the file stable: length equality is not content identity.
- * Use inside spawnScoped; acquisition, reads and close may wait for I/O. */
+/**
+ * 以借用根目录下的普通文件构造可重放正文。须保持根目录打开和文件内容稳定，长度相同不代表内容相同。获取、读取及关闭可能等待 I/O，应在 spawnScoped 内使用。
+ */
 public class HttpFileBody {
     private let root: HttpFileRoot
     private let path: String
     private let maximum: Int64
+    /**
+     * 记录构造时确认的文件长度，单位为字节。
+     * @return 构造时确认的文件长度，单位为字节。
+     */
     public let length: Int64
 
-    /** A negative bound is invalid. Unsafe paths and oversized files raise
-     * HttpFileException. Acquisition uses the caller's I/O budget. */
+    /**
+     * 打开并关闭一次文件以确定长度，不读取内容。
+     * @param root 借用的文件根能力。
+     * @param path 安全的根相对路径。
+     * @param maximumBytes 允许的最大文件字节数。
+     * @param options 本次 I/O 期限和取消选项，默认 IOOptions()。
+     * @throws IllegalArgumentException 字节上限为负。
+     * @throws HttpFileException 路径不安全、文件超限或根拒绝访问。
+     * @throws IOException 获取或关闭失败。
+     */
     public init(root: HttpFileRoot, path: String, maximumBytes!: Int64, options!: IOOptions = IOOptions()) {
         if (maximumBytes < 0) { throw IllegalArgumentException("Negative HTTP file body bound") }
         validateRelativePath(path)
@@ -28,8 +39,13 @@ public class HttpFileBody {
         length = file.length
     }
 
-    /** Returns an independent, caller-owned stream capped at the declared
-     * length. A changed length within the bound raises InvalidData(0). */
+    /**
+     * 重新打开并核对长度，读取最多交付声明的字节数。
+     * @param options 本次 I/O 期限和取消选项，默认 IOOptions()。
+     * @return 游标独立、须由调用方关闭的流。
+     * @throws HttpFileException 文件超限或根拒绝访问。
+     * @throws IOException 长度在上限内发生变化时报 InvalidData(0)，打开失败也会抛出。
+     */
     public func open(options!: IOOptions = IOOptions()): HttpFileStream {
         let file = openBoundedFile(root, path, maximum, options)
         var transferred = false
@@ -44,9 +60,13 @@ public class HttpFileBody {
         }
     }
 
-    /** Synchronous, sequential borrowing only. Each attempt opens with the
-     * supplied acquisition budget, after retiring its predecessor. Neither
-     * the descriptor nor its readers may escape the callback. */
+    /**
+     * 同步顺序借用可重放正文，每次尝试先退役前一读取端再按给定预算打开文件；正文和读取端都不得逃逸。
+     * @param use 同步使用正文的回调，异常原样传播。
+     * @param options 每次打开文件的 I/O 预算，默认 IOOptions()。
+     * @throws HttpFileException 打开文件遭拒或文件超限。
+     * @throws IOException 长度变化或文件操作失败。
+     */
     public func withBody(use: (Http1MessageBody) -> Unit, options!: IOOptions = IOOptions()): Unit {
         let attempts = FileBodyAttempts(this, options)
         var completed = false

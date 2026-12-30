@@ -3,6 +3,9 @@ package oros.io
 import oros.bytes.{ByteBuffer, ByteView}
 
 /* Strict UTF-8 over BufferedRead; keep at most one rune in scratch. */
+/**
+ * 同步严格 UTF-8 解码器，按已消费的输入字节报告进度。文本传输发生 I/O 失败后，后续文本操作报 Faulted。
+ */
 public class Utf8Reader <: Resource {
     private let input: BufferedRead
     private let leaveOpen: Bool
@@ -12,14 +15,30 @@ public class Utf8Reader <: Resource {
     private var width: Int64 = 0
     private var taken: Int64 = 0
 
+    /**
+     * 从缓冲输入当前位置开始按码点解码，不复制整段输入。
+     *
+     * @param input 提供后续字节的下层输入，沿用其当前位置。
+     * @param leaveOpen 是否在本层终结后保留下层，默认为 true；为 false 时向具备对应能力的下层传播终结。
+     */
     public init(input: BufferedRead, leaveOpen!: Bool = true) {
         this.input = input
         this.leaveOpen = leaveOpen
     }
 
+    /**
+     * 检查本层是否已关闭，不查询下层状态。
+     *
+     * @return 本层已标记关闭时为真，不能据此判定下层是否也已关闭。
+     */
     public func isClosed(): Bool { closed }
 
     /* Close is valid in every state; it does not reset Faulted. */
+    /**
+     * 关闭本层，不再接受读取。重复关闭无操作。仅在 leaveOpen 为 false 且下层具备对应资源能力时关闭下层。
+     *
+     * @throws IOException 需要关闭的下层资源报告失败。
+     */
     public func close(): Unit {
         if (closed) { return }
         closed = true
@@ -95,9 +114,23 @@ public class Utf8Reader <: Resource {
         }
     }
 
+    /**
+     * 严格解码一个 UTF-8 码点，可跨越多个连续区。
+     *
+     * @return 下一码点；未消费任何字节即到达 EOF 时为 None。
+     * @throws IOException 非法或截断序列报 InvalidData，进度为实际消费字节数；已关闭、已故障或下层读取失败也会报错。
+     */
     public func readRune(): Option<Rune> { readText({ => readUnit() }) }
 
     /* LF, CRLF and a lone CR all end one line; the terminator is removed once. */
+    /**
+     * 按 LF、CR 或 CRLF 读取一行，不保留行尾。遇到 CR 时可能等待后续字节以判定 CRLF。
+     *
+     * @param maxBytes 单行正文的 UTF-8 字节上限，不计换行符。
+     * @return 行内容，包括空行及末尾未换行的非空文本；起始即 EOF 时为 None。
+     * @throws IllegalArgumentException 上限为负或超过 UInt32.Max 字节。
+     * @throws IOException 非法或截断输入报 InvalidData，超限报 LimitExceeded，进度包含触发超限的完整码点；已关闭、已故障或下层失败也会报错。
+     */
     public func readLine(maxBytes!: Int64): Option<String> {
         requireTextLimit(maxBytes)
         readText({ => lineBody(maxBytes) })
@@ -120,6 +153,16 @@ public class Utf8Reader <: Resource {
         None
     }
 
+    /**
+     * 读取至首个指定码点或 EOF，找到分隔符时总会消费它。
+     *
+     * @param delimiter 结束此次读取的单个码点。
+     * @param maxBytes 返回文本的 UTF-8 字节上限，保留分隔符时包含它。
+     * @param includeDelimiter 是否把分隔符纳入结果，默认 true。
+     * @return 分隔文本；未读到任何码点即遇 EOF 时为 None，排除起始分隔符可得到空串。
+     * @throws IllegalArgumentException 上限为负或超过 UInt32.Max 字节。
+     * @throws IOException 非法或截断输入报 InvalidData，超限报 LimitExceeded，进度包含触发超限的完整码点；已关闭、已故障或下层失败也会报错。
+     */
     public func readUntil(delimiter: Rune, maxBytes!: Int64, includeDelimiter!: Bool = true): Option<String> {
         requireTextLimit(maxBytes)
         readText({ => untilBody(delimiter, maxBytes, includeDelimiter) })
@@ -141,6 +184,14 @@ public class Utf8Reader <: Resource {
     }
 
     /* Invalid data is reported before the limit, so corruption is not masked. */
+    /**
+     * 严格解码直到 EOF，逐码点检查输出上限，不返回截断文本。
+     *
+     * @param maxBytes 结果的 UTF-8 字节上限，允许恰好达到。
+     * @return 剩余输入的完整文本，空输入得到空串。
+     * @throws IllegalArgumentException 上限为负或超过 UInt32.Max 字节。
+     * @throws IOException 非法或截断输入报 InvalidData，超限报 LimitExceeded，进度包含触发超限的完整码点；已关闭、已故障或下层失败也会报错。
+     */
     public func readToEnd(maxBytes!: Int64): String {
         requireTextLimit(maxBytes)
         readText({ => endBody(maxBytes) })
@@ -161,8 +212,20 @@ public class Utf8Reader <: Resource {
         out.append(ByteView(scratch).slice(0, width))
     }
 
+    /**
+     * 按需迭代码点，不复制输入，不接管读取器的关闭。
+     *
+     * @return 与读取器共享同一位置的迭代器，解码错误在取下一项时报告。
+     */
     public func runes(): Iterator<Rune> { RuneIterator(this) }
 
+    /**
+     * 按需逐行读取，沿用 readLine 的行尾规则，不接管读取器的关闭。
+     *
+     * @param maxBytes 每行正文的 UTF-8 字节上限，不计行尾。
+     * @return 共享当前位置的行迭代器，单行超限在取下一项时报告。
+     * @throws IllegalArgumentException 上限为负或超过 UInt32.Max 字节。
+     */
     public func lines(maxBytes!: Int64): Iterator<String> {
         requireTextLimit(maxBytes)
         LineIterator(this, maxBytes)

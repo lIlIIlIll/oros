@@ -25,53 +25,106 @@ import std.collection.ArrayList
 private const DnsHeaderBytes: Int64 = 12
 private const DnsClassInternet: Int64 = 1
 
-/* Why a DNS wire value was rejected. */
+/**
+ * 区分 DNS 输入报文损坏与调用方请求无法编码。
+ */
 public enum DnsWireProblem {
-    /* The bytes are not a well-formed message within the declared bounds. */
+    /**
+     * 报文字节不符合格式或超过解析限额。
+     */
     | Malformed
-    /* A caller-supplied name or record type cannot be encoded. */
+    /**
+     * 调用方的名称或查询类型无法编码。
+     */
     | InvalidName
 }
 
-/* Raised by the DNS wire codec; `problem` separates bad bytes from bad input. */
+/**
+ * 携带 DNS 编解码失败分类的异常。
+ */
 public class DnsWireError <: Exception {
+    /**
+     * 区分输入报文问题与名称或类型错误。
+     *
+     * @return 编解码器给出的失败分类。
+     */
     public let problem: DnsWireProblem
 
+    /**
+     * 记录编解码失败的类别和描述。
+     *
+     * @param problem 报文或编码问题的分类。
+     * @param message 用于诊断的错误说明。
+     */
     public init(problem: DnsWireProblem, message: String) {
         super(message)
         this.problem = problem
     }
 }
 
-/* Resource-record types decoded by the bounded wire parser. */
+/**
+ * DNS 编解码器识别的资源记录类型。
+ */
 public enum DnsRecordType {
-    /* IPv4 address record (type 1). */
+    /**
+     * IPv4 地址记录，类型码 1。
+     */
     | A
-    /* IPv6 address record (type 28). */
+    /**
+     * IPv6 地址记录，类型码 28。
+     */
     | AAAA
-    /* Canonical-name record (type 5). */
+    /**
+     * 规范名称别名记录，类型码 5。
+     */
     | CNAME
-    /* Service-location record (type 33). */
+    /**
+     * 服务定位记录，类型码 33。
+     */
     | SRV
-    /* Length-prefixed binary text record (type 16). */
+    /**
+     * 长度前缀的二进制文本记录，类型码 16。
+     */
     | TXT
-    /* Mail-exchange record (type 15). */
+    /**
+     * 邮件交换记录，类型码 15。
+     */
     | MX
-    /* Reverse-pointer record (type 12). */
+    /**
+     * 反向名称指针记录，类型码 12。
+     */
     | PTR
-    /* Start-of-authority record (type 6). */
+    /**
+     * 区域起始授权记录，类型码 6。
+     */
     | SOA
-    /* An otherwise well-formed record whose numeric type is not decoded. */
+    /**
+     * 保留未建模记录的原始数值类型码。
+     */
     | Unknown(Int64)
 }
 
-/* One validated DNS question in canonical lowercase ASCII form. */
+/**
+ * 经校验并规范化名称的单个 DNS 问题。
+ */
 public struct DnsQuestion {
-    /* Canonical name; the root is represented as `.`. */
+    /**
+     * 标明查询目标。
+     *
+     * @return 小写规范名称，根为 `.`。
+     */
     public let name: String
-    /* Requested resource-record type. */
+    /**
+     * 指定问题请求的数据类型。
+     *
+     * @return DNS 记录类型，含未建模的类型码。
+     */
     public let recordType: DnsRecordType
-    /* Numeric DNS class, normally IN (1). */
+    /**
+     * 标明问题所属的 DNS 类。
+     *
+     * @return 数值类号，通常为 IN（1）。
+     */
     public let recordClass: UInt16
 
     internal init(name: String, recordType: DnsRecordType, recordClass: UInt16) {
@@ -81,19 +134,45 @@ public struct DnsQuestion {
     }
 }
 
-/* One validated DNS resource record with owned RDATA. */
+/**
+ * 持有原始 RDATA 的已验证资源记录，已建模的名称和 SOA 字段可单独读取。
+ */
 public struct DnsRecord {
-    /* Canonical owner name; the root is represented as `.`. */
+    /**
+     * 记录所属的域名。
+     *
+     * @return 小写规范名称，根为 `.`。
+     */
     public let name: String
-    /* Resource-record type. */
+    /**
+     * 标明 RDATA 的解释方式。
+     *
+     * @return 资源记录类型或未建模的数值类型。
+     */
     public let recordType: DnsRecordType
-    /* Numeric DNS class, normally IN (1). */
+    /**
+     * 记录所属的 DNS 类。
+     *
+     * @return 数值类号，通常为 IN（1）。
+     */
     public let recordClass: UInt16
-    /* Record time-to-live in seconds. */
+    /**
+     * 报文声明的生存时间。
+     *
+     * @return 未应用客户端上限的 TTL 秒数。
+     */
     public let ttl: UInt32
-    /* Canonical CNAME, PTR, MX, or SRV target when that record has one. */
+    /**
+     * 记录指向的域名。
+     *
+     * @return CNAME、PTR、MX 或 SRV 的规范目标，其他类型为 None。
+     */
     public let targetName: ?String
-    /* RFC 2308 negative-caching minimum from an SOA record, when present. */
+    /**
+     * RFC 2308 负缓存计算所用的 SOA 最小值。
+     *
+     * @return SOA 的 MINIMUM 秒数，其他类型为 None。
+     */
     public let soaMinimum: ?UInt32
     private let ownedData: Array<Byte>
 
@@ -120,42 +199,100 @@ public struct DnsRecord {
         this.soaMinimum = soaMinimum
     }
 
-    /* Returns a defensive copy of the exact wire RDATA. */
+    /**
+     * 复制报文中原始 RDATA 字节，不将二进制内容转换为文本。
+     *
+     * @return 与记录存储相互独立的字节数组。
+     */
     public func data(): Array<Byte> { ownedData.clone() }
 }
 
-/* Header and ordered sections from one validated DNS message. */
+/**
+ * 保存 DNS 首部和按报文顺序排列的问题与记录。只解析响应外层时保留记录计数但不装入记录。
+ */
 public struct DnsMessageSummary {
-    /* Transaction identifier from the DNS header. */
+    /**
+     * 关联请求和响应。
+     *
+     * @return 首部中的 16 位事务号。
+     */
     public let transactionId: UInt16
-    /* Whether the QR response bit is set. */
+    /**
+     * 区分响应与查询。
+     *
+     * @return QR 位置位时为真。
+     */
     public let isResponse: Bool
-    /* Numeric four-bit DNS opcode. */
+    /**
+     * 标明查询操作种类。
+     *
+     * @return 首部中的四位操作码。
+     */
     public let opcode: Int64
-    /* Number of answer records declared by the header. */
+    /**
+     * 首部声明的回答区规模。
+     *
+     * @return 回答记录数，不一定等于已装入的记录数。
+     */
     public let answerCount: Int64
-    /* Whether the TC truncation bit is set. */
+    /**
+     * 标明发送方报告的截断状态。
+     *
+     * @return TC 位置位时为真。
+     */
     public let truncated: Bool
-    /* Numeric four-bit DNS response code. */
+    /**
+     * 标明服务器处理结果。
+     *
+     * @return 首部中的四位响应码。
+     */
     public let responseCode: Int64
-    /* Number of question entries declared by the header. */
+    /**
+     * 首部声明的问题区规模。
+     *
+     * @return 问题条目数。
+     */
     public let questionCount: Int64
-    /* Number of authority records declared by the header. */
+    /**
+     * 首部声明的权威区规模。
+     *
+     * @return 权威记录数。
+     */
     public let authorityCount: Int64
-    /* Number of additional records declared by the header. */
+    /**
+     * 首部声明的附加区规模。
+     *
+     * @return 附加记录数。
+     */
     public let additionalCount: Int64
-    /* Validated question entries owned by this summary. */
+    /**
+     * 按报文顺序保留已校验的问题。
+     *
+     * @return 摘要持有的问题数组。
+     */
     public let questions: Array<DnsQuestion>
-    /*
-     * Validated records owned by this summary, ordered as answers, then
-     * authorities, then additionals.
+    /**
+     * 按回答、权威、附加区的顺序保留记录。
+     *
+     * @return 摘要持有的记录数组，仅解析外层时为空。
      */
     public let records: Array<DnsRecord>
 
-    /*
-     * Creates a complete, internally consistent summary. Each section count and
-     * the combined record count must fit 16 bits, and the owned sections must
-     * match the declared counts; validation precedes copying the arrays.
+    /**
+     * 校验各区计数、记录总数及数组长度后复制数组，构造完整摘要。
+     *
+     * @param transactionId 16 位事务标识。
+     * @param answerCount 回答记录数。
+     * @param truncated 是否设置截断标志。
+     * @param isResponse 是否为响应，默认 true。
+     * @param opcode 四位操作码，默认 0。
+     * @param responseCode 四位响应码，默认 0。
+     * @param questionCount 问题数，默认 0。
+     * @param authorityCount 权威记录数，默认 0。
+     * @param additionalCount 附加记录数，默认 0。
+     * @param questions 按报文顺序排列的问题，默认为空。
+     * @param records 依次为回答、权威和附加记录，默认为空。
+     * @throws IllegalArgumentException 计数或记录总数不在 0 至 65535 之间、数组长度与计数不符或操作码、响应码超出四位。
      */
     public init(
         transactionId: UInt16,
@@ -224,19 +361,51 @@ public struct DnsMessageSummary {
     }
 }
 
-/* Explicit work and allocation limits for hostile DNS messages. */
+/**
+ * 限制 DNS 报文解析的输入长度、名称展开工作量和可分配条目数。
+ */
 public struct DnsParserLimits {
-    /* Maximum accepted DNS message size in bytes. */
+    /**
+     * 限制整条报文长度。
+     *
+     * @return 允许的最大输入字节数。
+     */
     public let maximumMessageBytes: Int64
-    /* Maximum expanded presentation-form name size in ASCII bytes. */
+    /**
+     * 限制单个展开后的名称。
+     *
+     * @return 文本表示的最大 ASCII 字节数。
+     */
     public let maximumNameBytes: Int64
-    /* Maximum compression-pointer hops while expanding one name. */
+    /**
+     * 限制名称解压时的指针追踪。
+     *
+     * @return 每个名称最多跳转次数。
+     */
     public let maximumIndirections: Int64
-    /* Maximum combined answer, authority, and additional record count. */
+    /**
+     * 限制资源记录总量。
+     *
+     * @return 回答、权威和附加区合计记录数上限。
+     */
     public let maximumRecords: Int64
-    /* Maximum question count. */
+    /**
+     * 限制问题区规模。
+     *
+     * @return 最多允许的问题数。
+     */
     public let maximumQuestions: Int64
 
+    /**
+     * 在协议范围内设置解析工作上限。
+     *
+     * @param maximumMessageBytes 整条报文 12 至 65535 字节，默认 65535。
+     * @param maximumNameBytes 展开名称 1 至 253 字节，默认 253。
+     * @param maximumIndirections 单名称压缩指针 1 至 128 跳，默认 32。
+     * @param maximumRecords 合计记录 1 至 65535 条，默认 1024。
+     * @param maximumQuestions 问题 1 至 65535 项，默认 16。
+     * @throws IllegalArgumentException 任一上限超出允许范围。
+     */
     public init(
         maximumMessageBytes!: Int64 = 65535,
         maximumNameBytes!: Int64 = 253,
@@ -259,14 +428,13 @@ public struct DnsParserLimits {
     }
 }
 
-/*
- * Parses all declared sections and rejects truncation or trailing bytes.
+/**
+ * 逐区解析 DNS 报文，拒绝声明区不完整或存在尾随字节的输入。名称按 ASCII 规则规范化，TXT 和未知类型保留二进制数据。
  *
- * DNS names use this codec's canonical ASCII profile: labels contain only
- * letters, digits, hyphen, or underscore; a label may start or end with an
- * underscore but not a hyphen. ASCII letters are lowercased, and the root is
- * represented as `.`. Arbitrary binary content remains available in TXT and
- * unknown-record RDATA rather than being decoded as a name.
+ * @param message 待解析的 DNS 报文字节视图。
+ * @param limits 报文、名称展开和记录数量限制，默认使用 DnsParserLimits()。
+ * @return 包含全部问题和按区排序记录的独立摘要。
+ * @throws DnsWireError 报文格式错误、不完整、有多余字节或超出限额。
  */
 public func dnsParse(message: ByteView, limits!: DnsParserLimits = DnsParserLimits()): DnsMessageSummary {
     let reader = DnsReader(message, limits)
@@ -298,18 +466,25 @@ public func dnsParse(message: ByteView, limits!: DnsParserLimits = DnsParserLimi
     )
 }
 
-/* Standard-array entry point: the array is viewed in place, never copied. */
+/**
+ * 逐区解析 DNS 报文，拒绝声明区不完整或存在尾随字节的输入。名称按 ASCII 规则规范化，TXT 和未知类型保留二进制数据。
+ *
+ * @param message 解析期间就地查看的原始字节数组，不整体复制。
+ * @param limits 报文、名称展开和记录数量限制，默认使用 DnsParserLimits()。
+ * @return 包含全部问题和按区排序记录的独立摘要。
+ * @throws DnsWireError 报文格式错误、不完整、有多余字节或超出限额。
+ */
 public func dnsParse(message: Array<Byte>, limits!: DnsParserLimits = DnsParserLimits()): DnsMessageSummary {
     dnsParse(ByteView(message), limits: limits)
 }
 
-/*
- * Parses a bounded DNS response header and all questions without reading RRs.
+/**
+ * 校验响应首部的 QR 位和所有问题，不读取资源记录，便于对截断响应核对身份后改用 TCP。
  *
- * The envelope parser requires QR and validates every question. It
- * deliberately leaves `records` empty even when record counts are non-zero, so
- * a TC response's identity can be checked before an incomplete RR body is
- * retried over TCP. The complete parser remains strict.
+ * @param message 待解析的 DNS 报文字节视图。
+ * @param limits 报文、名称展开和记录数量限制，默认使用 DnsParserLimits()。
+ * @return 保留首部计数和问题、记录数组为空的响应摘要。
+ * @throws DnsWireError 缺少响应标志、首部或问题无效或超出限额。
  */
 public func dnsParseResponseEnvelope(
     message: ByteView,
@@ -335,7 +510,14 @@ public func dnsParseResponseEnvelope(
     )
 }
 
-/* Standard-array entry point: the array is viewed in place, never copied. */
+/**
+ * 校验响应首部的 QR 位和所有问题，不读取资源记录，便于对截断响应核对身份后改用 TCP。
+ *
+ * @param message 解析期间就地查看的原始字节数组，不整体复制。
+ * @param limits 报文、名称展开和记录数量限制，默认使用 DnsParserLimits()。
+ * @return 保留首部计数和问题、记录数组为空的响应摘要。
+ * @throws DnsWireError 缺少响应标志、首部或问题无效或超出限额。
+ */
 public func dnsParseResponseEnvelope(
     message: Array<Byte>,
     limits!: DnsParserLimits = DnsParserLimits()
@@ -343,13 +525,12 @@ public func dnsParseResponseEnvelope(
     dnsParseResponseEnvelope(ByteView(message), limits: limits)
 }
 
-/*
- * Canonicalizes and validates a name for DNS question identity.
+/**
+ * 将 ASCII 字母转小写并移除一个末尾根点，根名 `.` 保持不变。标签可用字母、数字、连字符和下划线，首尾不能为连字符。
  *
- * The accepted profile is ASCII letters, digits, hyphen, and underscore.
- * Hyphen cannot be the first or last label byte; underscore may be, allowing
- * service labels such as `_https._tcp.example`. One trailing root dot is
- * removed, ASCII letters are lowercased, and the root remains `.`.
+ * @param name 以点分隔的 DNS 名称，标签各 1 至 63 字节。
+ * @return 不超过 253 字节的规范名称。
+ * @throws DnsWireError 名称为空、含无效标签或超长。
  */
 public func dnsCanonicalName(name: String): String {
     if (name == ".") { return "." }
@@ -388,7 +569,15 @@ public func dnsCanonicalName(name: String): String {
     String.fromUtf8(canonical)
 }
 
-/* Encodes one recursion-desired IN-class DNS query with exactly one question. */
+/**
+ * 编码仅含一个 IN 类问题且请求递归的 DNS 查询。
+ *
+ * @param name 按 DNS 名称规则规范化的查询名。
+ * @param recordType 查询类型，类型码须为 1 至 65535。
+ * @param id 写入首部的事务号。
+ * @return 新建的完整查询报文字节数组，不含 TCP 长度前缀。
+ * @throws DnsWireError 名称无效或类型码越界。
+ */
 public func dnsEncodeQuery(name: String, recordType: DnsRecordType, id: UInt16): Array<Byte> {
     let canonical = dnsCanonicalName(name)
     let typeCode = dnsTypeCode(recordType)
@@ -425,7 +614,12 @@ public func dnsEncodeQuery(name: String, recordType: DnsRecordType, id: UInt16):
     output
 }
 
-/* Numeric wire type code for a record type; unknown types keep their value. */
+/**
+ * 将记录类型映射为线上数值，不对 Unknown 的载荷进行范围校验。
+ *
+ * @param recordType 要编码的资源记录类型。
+ * @return 已知类型的协议代码或 Unknown 携带的原值。
+ */
 public func dnsTypeCode(recordType: DnsRecordType): Int64 {
     match (recordType) {
         case DnsRecordType.A => 1

@@ -36,11 +36,23 @@ private func failure(status: Int32, at!: ?Int64 = None): RegexException {
     RegexException(kind, offset: at, nativeStatus: status)
 }
 
-/// Synchronous PCRE2-8 interpreter (UTF and UCP, no JIT). matchLimit is per starting
-/// position, not a wall-clock timeout. Each compiled program serializes use and close.
+/**
+ * 基于同步 PCRE2-8 解释器（启用 UTF 与 UCP，禁用 JIT）的 `oros.regex.RegexEngine` 实现。每个编译后的程序串行执行匹配和关闭。
+ */
 public class Pcre2Engine <: RegexEngine {
+    /**
+     * 创建无状态的 PCRE2 正则引擎实例。
+     */
     public init() {}
 
+    /**
+     * 按给定安全限额编译单个正则表达式。`matchLimit` 按每个起始位置计数而非墙钟超时；`fullMatch` 锚定首尾时 `\K` 仍可重置第 0 组起点。
+     *
+     * @param pattern 待编译的 UTF-8 正则表达式源码，字节数不得超过 `limits.maxPatternBytes`。
+     * @param limits 编译与匹配时的模式长度、匹配步数、递归深度、堆内存和捕获组上限。
+     * @return 由调用方负责关闭的已编译正则程序；重复关闭无副作用，关闭后匹配抛 `IllegalStateException`。
+     * @throws RegexException 模式超出长度限制、语法无效或底层 PCRE2 编译失败。
+     */
     public func compile(pattern: String, limits!: RegexLimits): CompiledRegex {
         if (pattern.size > limits.maxPatternBytes) { throw RegexException(RegexFailure.LimitExceeded) }
         Program(pattern, limits)

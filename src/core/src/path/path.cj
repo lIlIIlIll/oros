@@ -2,18 +2,18 @@ package oros.path
 
 import std.collection.ArrayList
 
-/*
- * A lexical path value. It retains the exact spelling it was constructed with:
- * normalization is explicit, so passing a path to an operating system never
- * silently drops a trailing separator or rewrites ".." components.
- *
- * Linux/POSIX profile: '/' is the only separator, a leading '/' is the only
- * root, and '\', ':', '~' or wildcard characters are ordinary filename bytes.
- * This type performs no filesystem access and does not resolve symlinks.
+/**
+ * 保留原始拼写的 POSIX 词法路径，仅以 `/` 分隔。反斜杠、冒号、波浪号和通配符按普通字符处理，不访问文件系统或解析符号链接。
  */
 public struct Path <: Equatable<Path> & Hashable & ToString {
     private let text: String
 
+    /**
+     * 保存原始路径，包括重复和末尾分隔符。
+     *
+     * @param text 允许为空的路径文本。
+     * @throws IllegalArgumentException 文本含 NUL 字符。
+     */
     public init(text: String) {
         /* A C string boundary would truncate here; refuse instead. */
         if (text.contains("\u{0}")) {
@@ -22,18 +22,40 @@ public struct Path <: Equatable<Path> & Hashable & ToString {
         this.text = text
     }
 
+    /**
+     * 还原未自动规范化的路径。
+     *
+     * @return 构造时保存的完整文本。
+     */
     public func toString(): String { text }
 
+    /**
+     * 逐字比较路径，不折叠分隔符或点分量。
+     *
+     * @param other 另一条词法路径。
+     * @return 原始文本完全一致时为 true。
+     */
     public operator func ==(other: Path): Bool { text == other.text }
 
+    /**
+     * 按原始文本计算哈希。
+     *
+     * @return 与逐字相等规则一致的哈希值。
+     */
     public func hashCode(): Int64 { text.hashCode() }
 
+    /**
+     * 判断路径是否从根开始。
+     *
+     * @return 文本以 `/` 开头时为 true。
+     */
     public func isAbsolute(): Bool { text.startsWith("/") }
 
-    /*
-     * Composition, not containment. An absolute right operand replaces the
-     * base; a relative one is appended with one separator where needed. Neither
-     * operand is normalized, so ".." may escape the base lexically.
+    /**
+     * 拼接路径，不做规范化或目录约束检查，`..` 可能越出基路径。
+     *
+     * @param other 绝对路径直接替换基路径，相对路径按需补一个分隔符后追加。
+     * @return 拼接结果，任一操作数为空时取另一项。
      */
     public func join(other: Path): Path {
         if (other.isAbsolute()) { return other }
@@ -43,10 +65,10 @@ public struct Path <: Equatable<Path> & Hashable & ToString {
         Path(text + "/" + other.text)
     }
 
-    /*
-     * Removes the final component and its immediately preceding separator run.
-     * The empty path and a root-only path have no parent. A single relative
-     * component has the empty path as parent. No "." or ".." resolution.
+    /**
+     * 去掉末尾分隔符、最后一个分量和它前面的分隔符串，保留根前缀且不解析点分量。
+     *
+     * @return 空路径或纯根返回 None，单分量相对路径的父路径为空路径，其余返回词法父路径。
      */
     public prop parent: Option<Path> {
         get() {
@@ -70,7 +92,11 @@ public struct Path <: Equatable<Path> & Hashable & ToString {
         }
     }
 
-    /* Last ordinary component; "." and ".." are not filenames. */
+    /**
+     * 忽略末尾分隔符，读取最后一个普通分量。
+     *
+     * @return 末分量的原文；空路径、纯根或末分量为 `.`、`..` 时为 None。
+     */
     public prop fileName: Option<String> {
         get() {
             if (text.isEmpty() || isAllSeparators(text)) { return None }
@@ -85,11 +111,10 @@ public struct Path <: Equatable<Path> & Hashable & ToString {
         }
     }
 
-    /*
-     * Explicit lexical normalization. It removes "." components, collapses
-     * separators and trailing separators, and cancels ".." against a preceding
-     * ordinary component. Unresolved ".." survives in a relative path and is
-     * discarded above an absolute root. This is not a filesystem guarantee.
+    /**
+     * 合并分隔符、去掉末尾斜杠和 `.`，用 `..` 抵消前一普通分量。相对路径保留无法抵消的 `..`，绝对路径不会越过根。
+     *
+     * @return 规范化路径；空输入仍为空，非空路径消尽后为 `.` 或 `/`。
      */
     public func normalize(): Path {
         if (text.isEmpty()) { return this }

@@ -2,14 +2,30 @@ package oros.numeric
 
 import std.math.numeric.BigInt
 
-/// An immutable rational number kept in lowest terms with a positive denominator.
+/**
+ * 以任意精度整数表示的不可变有理数，始终约分且分母为正。
+ */
 public struct Rational <: Comparable<Rational> & Hashable & ToString {
-    /// Signed reduced numerator.
+    /**
+     * 记录数值的符号和约分后的分子。
+     *
+     * @return 最简形式的有符号分子。
+     */
     public let numerator: BigInt
-    /// Reduced denominator; always positive and 1 for zero.
+    /**
+     * 记录约分后的正分母。
+     *
+     * @return 最简形式的分母，零值时为 1。
+     */
     public let denominator: BigInt
 
-    /// Normalize the value. A zero denominator throws IllegalArgumentException.
+    /**
+     * 约去公因数并把负号移到分子，零统一表示为 0/1。
+     *
+     * @param numerator 原始分子。
+     * @param denominator 非零分母，允许负数。
+     * @throws IllegalArgumentException 分母为零。
+     */
     public init(numerator: BigInt, denominator: BigInt) {
         if (denominator == BigInt(0)) {
             throw IllegalArgumentException("Rational denominator must not be zero")
@@ -31,17 +47,32 @@ public struct Rational <: Comparable<Rational> & Hashable & ToString {
         this.denominator = bottom
     }
 
-    /// Exact structural equality, equivalent to value equality for normalized rationals.
+    /**
+     * 按最简分子和分母判断精确相等。
+     *
+     * @param other 参与比较的另一个有理数。
+     * @return 两者数值相等时为 true。
+     */
     public operator func ==(other: Rational): Bool {
         numerator == other.numerator && denominator == other.denominator
     }
 
-    /// Exact addition over a shared factor of the denominators.
+    /**
+     * 利用分母公因数通分并精确相加。
+     *
+     * @param right 右侧加数。
+     * @return 约分后的和。
+     */
     public operator func +(right: Rational): Rational {
         combine(right.numerator, right.denominator)
     }
 
-    /// Exact subtraction over a shared factor of the denominators.
+    /**
+     * 利用分母公因数通分并精确相减。
+     *
+     * @param right 右侧减数。
+     * @return 当前值减去右侧值的最简结果。
+     */
     public operator func -(right: Rational): Rational {
         combine(-right.numerator, right.denominator)
     }
@@ -53,7 +84,12 @@ public struct Rational <: Comparable<Rational> & Hashable & ToString {
         Rational(numerator * leftScale + top * rightScale, denominator * leftScale)
     }
 
-    /// Exact multiplication with cross-cancellation before multiplying.
+    /**
+     * 交叉约分后精确相乘。
+     *
+     * @param right 右侧因数。
+     * @return 约分后的积。
+     */
     public operator func *(right: Rational): Rational {
         let leftDivisor = gcdBigInt(numerator, right.denominator)
         let rightDivisor = gcdBigInt(right.numerator, denominator)
@@ -63,7 +99,13 @@ public struct Rational <: Comparable<Rational> & Hashable & ToString {
         )
     }
 
-    /// Exact division with cross-cancellation. Division by zero throws ArithmeticException.
+    /**
+     * 交叉约分后精确相除。
+     *
+     * @param right 非零除数。
+     * @return 当前值除以右侧值的最简结果。
+     * @throws ArithmeticException 除数为零。
+     */
     public operator func /(right: Rational): Rational {
         if (right.numerator == BigInt(0)) {
             throw ArithmeticException("Rational division by zero")
@@ -76,12 +118,21 @@ public struct Rational <: Comparable<Rational> & Hashable & ToString {
         )
     }
 
-    /// Exact value ordering by cross multiplication; both denominators are positive.
+    /**
+     * 交叉相乘以比较数值，不经过浮点转换。
+     *
+     * @param other 作为比较基准的有理数。
+     * @return 当前值相对基准的小于、等于或大于关系。
+     */
     public func compare(other: Rational): Ordering {
         (numerator * other.denominator).compare(other.numerator * denominator)
     }
 
-    /// Hash of the canonical numerator and denominator.
+    /**
+     * 组合最简分子与分母的哈希值。
+     *
+     * @return 相等有理数共享的哈希码。
+     */
     public func hashCode(): Int64 {
         var hasher = DefaultHasher()
         hasher.write(numerator.hashCode())
@@ -89,7 +140,11 @@ public struct Rational <: Comparable<Rational> & Hashable & ToString {
         hasher.finish()
     }
 
-    /// Integer spelling when the denominator is 1; otherwise numerator/denominator.
+    /**
+     * 按最简形式输出数值。
+     *
+     * @return 分母为 1 时仅输出整数，否则输出 `分子/分母`。
+     */
     public func toString(): String {
         if (denominator == BigInt(1)) {
             numerator.toString()

@@ -7,12 +7,26 @@ package oros.http
 import oros.io.IOOptions
 import oros.url.{parse as parseReference, render, resolve}
 
+/**
+ * 重定向决策被拒绝的原因。
+ */
 public enum HttpRedirectErrorCode {
-    | TooManyRedirects | InsecureDowngrade | InvalidLocation | BodyNotReplayable
+    /** 已达到允许跟随的跳数。 */ | TooManyRedirects /** 策略禁止从 HTTPS 降级到 HTTP。 */ | InsecureDowngrade /** Location 重复或无法解析为合法目标。 */ | InvalidLocation /** 下一跳需要重新发送一次性正文。 */ | BodyNotReplayable
 }
 
+/**
+ * 报告重定向策略或目标校验失败。
+ */
 public class HttpRedirectException <: Exception {
+    /**
+     * 记录本次重定向失败的分类。
+     * @return 本次重定向失败的分类。
+     */
     public let code: HttpRedirectErrorCode
+    /**
+     * 记录解析等操作的原始异常，没有关联异常时为 None。
+     * @return 解析等操作的原始异常，没有关联异常时为 None。
+     */
     public let cause: ?Exception
     init(code: HttpRedirectErrorCode, message: String, cause!: ?Exception = None) {
         super(message)
@@ -21,12 +35,39 @@ public class HttpRedirectException <: Exception {
     }
 }
 
+/**
+ * 控制显式跟随重定向时的跳数、降级和中间响应排空行为。
+ */
 public struct HttpRedirectPolicy {
+    /**
+     * 记录是否允许构造下一跳请求。
+     * @return 是否允许构造下一跳请求。
+     */
     public let followRedirects: Bool
+    /**
+     * 记录最多跟随的重定向次数，不含初始请求。
+     * @return 最多跟随的重定向次数，不含初始请求。
+     */
     public let maximumRedirects: Int64
+    /**
+     * 记录是否允许 HTTPS 降级到 HTTP。
+     * @return 是否允许 HTTPS 降级到 HTTP。
+     */
     public let allowHttpsDowngrade: Bool
+    /**
+     * 记录每个中间响应最多排空的正文净字节数，不限制传输预读。
+     * @return 每个中间响应最多排空的正文净字节数，不限制传输预读。
+     */
     public let maximumDrainBytes: Int64
 
+    /**
+     * 配置重定向处理，不会使常规 request 自动跟随。
+     * @param followRedirects 默认跟随。
+     * @param maximumRedirects 零至 100，默认 10。
+     * @param allowHttpsDowngrade 默认禁止降级。
+     * @param maximumDrainBytes 排空字节上限，默认 65536，零不排空。
+     * @throws IllegalArgumentException 跳数不在范围内或排空上限为负。
+     */
     public init(followRedirects!: Bool = true, maximumRedirects!: Int64 = 10,
         allowHttpsDowngrade!: Bool = false, maximumDrainBytes!: Int64 = 64 * 1024) {
         if (maximumRedirects < 0 || maximumRedirects > 100 || maximumDrainBytes < 0) {
@@ -38,6 +79,17 @@ public struct HttpRedirectPolicy {
         this.maximumDrainBytes = maximumDrainBytes
     }
 
+    /**
+     * 解析相对位置，跨源去除认证和 Cookie，每跳重建 Host。303 或 POST 遇到 301、302 时去除正文并改用 GET，HEAD 保持方法。
+     * @param origin 当前请求源站。
+     * @param request 当前方法与正文。
+     * @param response 当前响应头。
+     * @param redirectsFollowed 已跟随次数，默认零。
+     * @param limits 消息大小限制，默认 HttpLimits()。
+     * @return 下一目标和请求，未启用、状态不适用或无 Location 时为 None。
+     * @throws IllegalArgumentException 已跟随次数为负或重建字段超限。
+     * @throws HttpRedirectException 地址歧义或非法、降级被拒、正文不能重放或跳数超限。
+     */
     public func nextRequest(origin: HttpOrigin, request: Http1ClientRequest, response: Http1ResponseHead,
         redirectsFollowed!: Int64 = 0, limits!: HttpLimits = HttpLimits()): ?(HttpOrigin, Http1ClientRequest) {
         let status = response.status

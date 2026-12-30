@@ -50,13 +50,13 @@ enum Http2FinalHead {
 private const MaxInformationalResponses: Int64 = 16
 
 /**
- * One HTTP/2 stream as a duplex capability.
- *
- * The reader blocks on the connection's queue; it never reads the transport.
- * The writer reserves credit and hands the frame to the connection writer; it
- * never writes the transport. Neither direction opens a second connection.
+ * 单条 HTTP/2 逻辑流。读取端等候连接队列，写入端预留信用并交给连接写入器，两者都不直接操作传输或另开连接。
  */
 public class Http2Stream <: DirectResource {
+    /**
+     * 记录本连接内的流标识。
+     * @return 本连接内的流标识。
+     */
     public let id: Http2StreamId
     let flow: Http2FlowController
     let writer: Http2WriteScheduler
@@ -96,6 +96,10 @@ public class Http2Stream <: DirectResource {
     var lastChildPromise: ?Http2WriteTicket = None
     var lastPushHeadWritten: ?Http2WriteTicket = None
     private var trailingFields: ?Http2HeaderList = None
+    /**
+     * 读取已通过结束校验的尾部字段，尚不可见时为 None。
+     * @return 已通过结束校验的尾部字段，尚不可见时为 None。
+     */
     public prop trailers: ?Http2HeaderList { get() { synchronized(gate) { trailingFields } } }
 
     internal func acceptTrailers(fields: Http2HeaderList): Unit {
@@ -152,11 +156,21 @@ public class Http2Stream <: DirectResource {
     @When[test]
     internal func streamRegistryCountForTest(): Int64 { connection.getOrThrow().streamRegistryCountForTest() }
 
+    /**
+     * 读取本流操作使用的连接时钟。
+     * @return 本流操作使用的连接时钟。
+     */
     public prop clock: Clock { get() { clockSource } }
+    /**
+     * 读取记录的流结束原因，尚无时为 None。
+     * @return 记录的流结束原因，尚无时为 None。
+     */
     public prop endpoint: ?Http2StreamEnding { get() { synchronized(gate) { ending } } }
 
-    /** What the peer's last-stream ID says about this request, not permission
-     * to replay it. A received response overrides an inconsistent boundary. */
+    /**
+     * 检查对端 GOAWAY 的末流编号对本请求的含义，已收到响应优先于矛盾的边界。
+     * @return 无 GOAWAY 证据时为 None，证据本身不授权重试。
+     */
     public prop goAwayEvidence: ?Http2GoAwayRetryEvidence {
         get() {
             synchronized(gate) {
@@ -174,7 +188,15 @@ public class Http2Stream <: DirectResource {
     internal func observePeerGoAway(value: Http2GoAway): Unit {
         synchronized(gate) { peerGoAway = Some(value) }
     }
+    /**
+     * 读取对端是否已经结束发送。
+     * @return 对端是否已经结束发送。
+     */
     public prop isPeerEnded: Bool { get() { synchronized(gate) { peerEnded } } }
+    /**
+     * 读取本端是否已完成发送方向。
+     * @return 本端是否已完成发送方向。
+     */
     public prop isLocallyEnded: Bool {
         get() { synchronized(gate) { locallyEndedLocked() } }
     }
@@ -185,11 +207,10 @@ public class Http2Stream <: DirectResource {
         }
         localEnded
     }
-    /* The parsed head, unchanged, except that a revoked client configuration
-     * authority hides it. It is not a delivery path: a retained head stays
-     * visible here until that authority is replaced. Intake and trailer
-     * classification read the raw state below, so masking this snapshot can
-     * never desynchronize the HEADERS-versus-trailers decision. */
+    /**
+     * 读取已解析的最终响应头，未到达或客户端代际被撤销时为 None；该快照不代替交付操作。
+     * @return 已解析的最终响应头，未到达或客户端代际被撤销时为 None；该快照不代替交付操作。
+     */
     public prop response: ?Http2ResponseHead {
         get() {
             synchronized(gate) {
@@ -202,8 +223,16 @@ public class Http2Stream <: DirectResource {
     /* Non-blocking observation for connection intake and push mailboxes, not delivery. */
     internal func retainedResponse(): ?Http2ResponseHead { synchronized(gate) { responseHead } }
 
+    /**
+     * 读取已解析的请求头，尚未收到时为 None。
+     * @return 已解析的请求头，尚未收到时为 None。
+     */
     public prop request: ?Http2RequestHead { get() { synchronized(gate) { requestHead } } }
 
+    /**
+     * 读取流中保留供读取的字节数。
+     * @return 流中保留供读取的字节数。
+     */
     public prop bufferedBytes: Int64 {
         get() { synchronized(gate) { inbound.length } }
     }
@@ -225,7 +254,10 @@ public class Http2Stream <: DirectResource {
         this.connection = connection
     }
 
-    /** The reader half; a second simultaneous read is a caller error. */
+    /**
+     * 取得本流读取方向，不直接读传输。
+     * @return 共享同一读取位置的借用读取端。
+     */
     public func reader(): DirectReader {
         synchronized(gate) {
             match (receiver) {
@@ -238,10 +270,16 @@ public class Http2Stream <: DirectResource {
         }
     }
 
-    /** The writer half; a second simultaneous write is a caller error. */
+    /**
+     * 取得本流写入方向，不得同时发起两次写入。
+     * @return 通过连接写入器发送的借用写入端。
+     */
     public func output(): DirectWriter { Http2StreamWriter(this) }
 
-    /** The terminal half. */
+    /**
+     * 将本流作为可关闭资源使用。
+     * @return 同一流的终止能力，不转交连接。
+     */
     public func resource(): DirectResource { this }
 
     // ---- inbound (connection reader only) --------------------------------
@@ -401,8 +439,10 @@ public class Http2Stream <: DirectResource {
         localEnded = true
     }
 
-    /** Mailbox for validated server Push offers. Close it separately from
-     * the original message body to reject remaining unclaimed offers. */
+    /**
+     * 读取接收已验证服务端推送的可选邮箱，须与原正文分开关闭以拒绝未领取项。
+     * @return 接收已验证服务端推送的可选邮箱，须与原正文分开关闭以拒绝未领取项。
+     */
     public prop pushes: ?Http2PushSource { get() { pushInbox } }
 
     func isLocalPushLocked(): Bool { if (let Http2ViewOwner.PushSend <- viewOwner) { true } else { false } }
@@ -597,7 +637,12 @@ public class Http2Stream <: DirectResource {
     }
     // ---- public terminal -------------------------------------------------
 
-    /** Blocks until a final response head is retained, or the stream ends. */
+    /**
+     * 等待最终响应头，信息响应不会提前结束等待。
+     * @param options 本次 I/O 期限和取消选项，默认 IOOptions()。
+     * @return 本次交换的最终响应头。
+     * @throws IOException 流提前终止、被撤销、超时或取消。
+     */
     public func awaitResponse(options!: IOOptions = IOOptions()): Http2ResponseHead {
         match (observeFinalHead(options)) {
             case Http2FinalHead.Received(head) => head
@@ -627,7 +672,12 @@ public class Http2Stream <: DirectResource {
         })
     }
 
-    /** Blocks until the request head is retained (server side). */
+    /**
+     * 等待请求头可用。
+     * @param options 本次 I/O 期限和取消选项，默认 IOOptions()。
+     * @return 本流已解析的请求头。
+     * @throws IOException 流提前终止、等待超时或被取消。
+     */
     public func awaitRequest(options!: IOOptions = IOOptions()): Http2RequestHead {
         options.withStopNotifications(clockSource, { => wake() }, { =>
             synchronized(gate) {
@@ -660,8 +710,12 @@ public class Http2Stream <: DirectResource {
         })
     }
 
-    /** Confirm the empty END_STREAM frame was written. Stopping a waiter does
-     * not unsend the frame: a subsequent call joins the original ticket. */
+    /**
+     * 确认空 END_STREAM 帧已写入；停止等待不会撤销已提交的帧，后续调用等待原票据。
+     * @param options 本次 I/O 期限和取消选项，默认 IOOptions()。
+     * @throws IllegalStateException 正文未达到声明长度或视图不可用。
+     * @throws IOException 存在活动写入时报 Busy，流关闭或等待停止也会失败。
+     */
     public func endLocalStream(options!: IOOptions = IOOptions()): Unit {
         endOutput(options, adopted: false)
     }
@@ -823,6 +877,13 @@ public class Http2Stream <: DirectResource {
         if (updates.size != 0) { publishReadCredit(updates, outsideGate: true) }
     }
 
+    /**
+     * 结束当前流并归还所持租约，不关闭共享连接。
+     * @param options 本次 I/O 期限和取消选项，默认 IOOptions()。
+     * @throws IllegalStateException 视图已被接管或等待自身。
+     * @throws IllegalArgumentException 期限与时钟域不符。
+     * @throws IOException 操作被停止、超时或传输失败。
+     */
     public func close(options!: IOOptions = IOOptions()): Unit {
         closeView(options, adopted: false)
     }
@@ -884,7 +945,14 @@ public class Http2Stream <: DirectResource {
         } finally { gate.notifyAll() }
     }
 
+    /**
+     * 中止本流并归还租约，不接管共享连接。
+     */
     public func abort(): Unit { close() }
+    /**
+     * 检查本流终止状态。
+     * @return 当前流已关闭时为真。
+     */
     public func isClosed(): Bool { synchronized(gate) { closed } }
 
 

@@ -36,12 +36,8 @@ private const DnsClientPacketsPerAttempt: Int64 = 16
 private const DnsClientMaximumHops: Int64 = 8
 
 
-/*
- * Bounded DNS resolver over injected transports.
- *
- * `udp` binds one datagram endpoint per query; `tcp` carries only a truncated
- * answer's retry. `fallback` is consulted only when the configuration holds no
- * nameserver, and only because the caller supplied it.
+/**
+ * 通过注入的 UDP 和 TCP 传输执行有界 DNS 查询。每次逻辑查询共用一个期限，覆盖排队、搜索、两种地址族和重试。仅在配置为空且显式提供后备解析器时由 resolve 转交主机名。
  */
 public class DnsClient <: Resolver {
     private static let MaximumWorkers: Int64 = 32
@@ -57,6 +53,20 @@ public class DnsClient <: Resolver {
     private let clockValue: Clock
     private let fallbackValue: ?Resolver
 
+    /**
+     * 创建客户端并限制同时执行及排队的调用数，不隐式访问平台解析器。
+     *
+     * @param config 名称服务器、搜索、重试和缓存策略。
+     * @param udp 为每次 UDP 尝试按指定通配本地地址绑定套接字的工厂，用后由客户端关闭。
+     * @param tcp 已验证的 UDP 响应截断时用于重试的拨号器。
+     * @param ids 提供不可预测事务号的来源。
+     * @param clock 计算查询期限与缓存过期时间的时钟，默认系统时钟。
+     * @param workerCount 同时运行的查询数上限，1 至 32，默认 4。
+     * @param queueCapacity 排队数上限，1 至 1024，默认 64。
+     * @param fallback 无名称服务器时仅供 resolve 使用的解析器，默认 None。
+     * @throws IllegalArgumentException 工作数或队列容量越界。
+     * @throws IllegalStateException 解析器标识空间耗尽。
+     */
     public init(config!: DnsClientConfig,
         udp!: (IPSocketAddress) -> DatagramSocket,
         tcp!: TcpDialer,
@@ -80,29 +90,49 @@ public class DnsClient <: Resolver {
         admission = DnsAdmission(workerCount, queueCapacity)
     }
 
+    /**
+     * 查询与缓存使用的时间基准。
+     *
+     * @return 创建客户端时选择的时钟。
+     */
     public prop clock: Clock { get() { clockValue } }
 
+    /**
+     * 当前客户端的解析策略。
+     *
+     * @return 构造时指定的不可变配置。
+     */
     public prop config: DnsClientConfig { get() { configValue } }
 
+    /**
+     * 观察是否已停止接纳新查询。
+     *
+     * @return 关闭开始后为真，不表示在途查询已经退役。
+     */
     public func isClosed(): Bool { synchronized(gate) { admission.closed } }
 
-    /** Thread-safe local admission and retained-cache sample. Includes queued
-     * calls in activeQueries. After close, replays the drained historical sample. */
+    /**
+     * 并发采样已接纳查询和保留的缓存，不执行查询或调用应用时钟。关闭排空后重放最后的历史样本。
+     *
+     * @return 包含排队查询在内的活动计数和资源快照。
+     */
     public func resourceSnapshot(): ResolverResourceSnapshot { admission.snapshot() }
 
-    /*
-     * Stops admission, wakes every blocked wait, and returns only after every
-     * registered operation retired. Cancellation runs outside the monitor, and
-     * the final wait uses the same monitor as admission, so a `close` racing an
-     * admission either admits first and then cancels it, or is observed by the
-     * admission loop before any socket exists.
+    /**
+     * 停止接纳，唤醒排队调用并请求取消在途查询。等待全部已登记调用退役后清空缓存，重复关闭也等待排空。
      */
     public func close(): Unit { admission.close() }
 
-    /*
-     * Resolves a name and returns endpoints at `port`, with search expansion.
-     * With no configured nameserver only the caller's fallback may answer; no
-     * platform resolver is reached implicitly.
+    /**
+     * 按搜索策略解析并附加端口。数字地址直接返回；没有名称服务器时仅把非数字主机转交显式后备解析器。
+     *
+     * @param host 目标主机名或数字 IP 地址。
+     * @param port 目标服务端口。
+     * @param options 本次调用的取消和绝对截止选项。
+     * @return 使用指定服务端口的候选端点数组。
+     * @throws IllegalArgumentException 本地检查发现主机名为空或包含 NUL。
+     * @throws DnsError 查询失败、队满、客户端已关闭、操作停止或缺少可用的解析配置。
+     * @throws IOException 后备解析器报告失败。
      */
     public func resolve(host: String, port: UInt16, options!: IOOptions): Array<IPSocketAddress> {
         if (configValue.count == 0 && IPAddress.tryParse(host).isNone()) {
@@ -119,9 +149,14 @@ public class DnsClient <: Resolver {
         endpoints
     }
 
-    /*
-     * One address answer for `host`, including search candidates in policy
-     * order. A literal address bypasses every query and every cache.
+    /**
+     * 按搜索顺序查询 A 和 AAAA，跟随最多 8 跳 CNAME。数字地址绕过查询和缓存；非数字主机必须配置名称服务器，不使用后备解析器。
+     *
+     * @param host 目标主机名或数字 IP 地址。
+     * @param options 调用方的取消和截止选项，默认使用 IOOptions()。
+     * @return 至多 16 个去重地址及规范名称、来源和过期信息。
+     * @throws IllegalArgumentException 本地检查发现主机名为空或包含 NUL。
+     * @throws DnsError 查询失败、队满、客户端已关闭、操作停止或缺少可用的解析配置。
      */
     public func resolveName(host: String, options!: IOOptions = IOOptions()): DnsLookupResult {
         if (host.isEmpty() || host.contains("\u{0}")) {
@@ -163,10 +198,14 @@ public class DnsClient <: Resolver {
         }
     }
 
-    /*
-     * Sends one explicit query for a modeled record type and returns the
-     * strictly parsed answer. Requires at least one configured nameserver: the
-     * injected fallback is a name resolver, not a raw query transport.
+    /**
+     * 向已配置的名称服务器显式查询一种记录，不展开搜索后缀或调用后备解析器。响应码 2 和 5 按临时失败重试。
+     *
+     * @param name 要直接查询的 DNS 名称。
+     * @param recordType 请求的记录类型，数值须为 1 至 65535。
+     * @param options 调用方的取消和截止选项，默认使用 IOOptions()。
+     * @return 经请求与响应匹配校验和完整解析的响应，调用方仍须检查响应码。
+     * @throws DnsError 查询失败、队满、客户端已关闭、操作停止或缺少可用的解析配置。
      */
     public func query(name: String, recordType: DnsRecordType,
         options!: IOOptions = IOOptions()): DnsMessageSummary {

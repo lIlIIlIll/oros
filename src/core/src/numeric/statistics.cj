@@ -3,17 +3,39 @@ package oros.numeric
 import std.math.numeric.BigInt
 import std.sort.sort
 
-/// Exact summary of a nonempty Int64 sample.
+/**
+ * 非空整数样本的精确统计摘要。
+ */
 public struct IntegerSummary {
-    /// Number of samples.
+    /**
+     * 统计样本个数。
+     *
+     * @return 包含重复项的正整数计数。
+     */
     public let count: Int64
-    /// Smallest sample.
+    /**
+     * 标识样本下界。
+     *
+     * @return 样本中的最小整数。
+     */
     public let minimum: Int64
-    /// Largest sample.
+    /**
+     * 标识样本上界。
+     *
+     * @return 样本中的最大整数。
+     */
     public let maximum: Int64
-    /// Exact arithmetic mean.
+    /**
+     * 以有理数表示算术平均值。
+     *
+     * @return 样本总和除以样本数的精确结果。
+     */
     public let mean: Rational
-    /// Exact middle value, or the exact mean of the two middle values.
+    /**
+     * 以有理数表示中位数。
+     *
+     * @return 排序后中间一项的值，偶数项时为中间两项的精确均值。
+     */
     public let median: Rational
 
     init(count: Int64, minimum: Int64, maximum: Int64, mean: Rational, median: Rational) {
@@ -25,7 +47,12 @@ public struct IntegerSummary {
     }
 }
 
-/// Summarize a nonempty sample exactly. Returns None for an empty sample and never reorders the input.
+/**
+ * 在副本上排序并以任意精度整数求和，不改变原数组顺序。
+ *
+ * @param samples 待统计的整数数组，可包含重复值。
+ * @return 精确统计摘要，输入为空时为 None。
+ */
 public func describeIntegers(samples: Array<Int64>): ?IntegerSummary {
     if (samples.isEmpty()) { return None }
     let ordered = samples.clone()

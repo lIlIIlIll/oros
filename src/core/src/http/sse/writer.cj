@@ -14,8 +14,9 @@ import oros.time.{Clock, MonotonicInstant, SystemClock}
 import std.sync.Monitor
 import std.collection.ArrayList
 
-/** A bounded, single-producer SSE body with one Direct reader. Operations run
- * in an Oros task scope; construction never starts a task or captures one. */
+/**
+ * 有界单生产者、单读取者的 SSE 正文。构造不启动任务；读写操作须在 Oros 任务作用域内进行。
+ */
 public class SseWriter <: DirectReader {
     private let input: DirectPipeReader
     private let output: DirectPipeWriter
@@ -34,9 +35,23 @@ public class SseWriter <: DirectReader {
     private var readCleanup: ?SseEndpointFault = None
     private var writeCleanup: ?SseEndpointFault = None
 
-    /** Fixed capacity of the body queue in bytes. */
+    /**
+     * 限定正文队列大小。
+     *
+     * @return 固定容量，单位为字节。
+     */
     public let maximumBufferBytes: Int64
 
+    /**
+     * 创建有界正文队列，并为后续操作设置共同的取消和时间边界。
+     *
+     * @param maximumBufferBytes 队列字节数，1 字节至 1 MiB，默认 64 KiB。
+     * @param limits 编解码限额，默认使用 SseLimits()。
+     * @param clock 队列时钟，默认系统时钟。
+     * @param lifetimeToken 贯穿写入器生命周期的取消令牌，默认无。
+     * @param lifetimeDeadline 生命周期的绝对截止时间，默认无。
+     * @throws IllegalArgumentException 限额或时长不满足上述约束。
+     */
     public init(maximumBufferBytes!: Int64 = 64 * 1024, limits!: SseLimits = SseLimits(),
         clock!: Clock = SystemClock(), lifetimeToken!: ?CancellationToken = None,
         lifetimeDeadline!: ?MonotonicInstant = None) {
@@ -53,24 +68,74 @@ public class SseWriter <: DirectReader {
         this.lifetimeDeadline = lifetimeDeadline
     }
 
+    /**
+     * 提供队列的计时时钟。
+     *
+     * @return 解释队列操作期限的时钟。
+     */
     public prop clock: Clock { get() { output.clock } }
+    /**
+     * 统计已发布而未消费的正文。
+     *
+     * @return 当前排队的字节数。
+     */
     public prop queuedBytes: Int64 { get() { output.queuedBytes } }
+    /**
+     * 判断两端是否已被关闭。
+     *
+     * @return 关闭标志已设置时为 true。
+     */
     public func isClosed(): Bool { synchronized(gate) { closed } }
 
+    /**
+     * 编码并发布一个事件，队列空间不足时等待消费者。
+     *
+     * @param event 待发布事件，数据不得含 CR，事件名非空，名称和标识不得含 CR、LF 或 NUL。
+     * @param options 本次操作的截止时间和取消选项，默认使用 IOOptions()。
+     * @param retryMilliseconds 可选重试间隔，单位为毫秒，超限截断，默认不写。
+     * @throws IllegalStateException 当前没有注册的 Oros 任务作用域。
+     * @throws IOException 操作被取消、超时、端点已关闭或传输失败。
+     * @throws SseException 调用与已占用的端点冲突或发生自等待。
+     * @throws SseException 要编码的内容格式非法或超过限额。
+     */
     public func write(event: SseEvent, options!: IOOptions = IOOptions(), retryMilliseconds!: ?UInt64 = None): Unit {
         produce({ => encoder.encode(event, retryMilliseconds: retryMilliseconds) }, options)
     }
 
+    /**
+     * 按行发布注释心跳，不派发事件。
+     *
+     * @param value 注释文本，可含 LF，不得含 CR 或 NUL。
+     * @param options 本次操作的截止时间和取消选项，默认使用 IOOptions()。
+     * @throws IllegalStateException 当前没有注册的 Oros 任务作用域。
+     * @throws IOException 操作被取消、超时、端点已关闭或传输失败。
+     * @throws SseException 调用与已占用的端点冲突或发生自等待。
+     * @throws SseException 要编码的内容格式非法或超过限额。
+     */
     public func comment(value: String, options!: IOOptions = IOOptions()): Unit {
         produce({ => encoder.comment(value) }, options)
     }
 
-    /** Wait for already-published bytes to be consumed, not merely visible. */
+    /**
+     * 等待消费者取走已发布字节，不保证 TCP 已发送。
+     *
+     * @param options 本次操作的截止时间和取消选项，默认使用 IOOptions()。
+     * @throws IllegalStateException 当前没有注册的 Oros 任务作用域。
+     * @throws IOException 操作被取消、超时、端点已关闭或传输失败。
+     * @throws SseException 调用与已占用的端点冲突或发生自等待。
+     */
     public func flush(options!: IOOptions = IOOptions()): Unit {
         runProducer(options, { child => output.awaitConsumed(options: child) }, drain: true)
     }
 
-    /** Stops publication without waiting for the reader. Queued bytes precede EOF. */
+    /**
+     * 结束生产但不等待消费；读取方先读完队列再收到 EOF。
+     *
+     * @param options 本次操作的截止时间和取消选项，默认使用 IOOptions()。
+     * @throws IllegalStateException 当前没有注册的 Oros 任务作用域。
+     * @throws IOException 操作被取消、超时、端点已关闭或传输失败。
+     * @throws SseException 调用与已占用的端点冲突或发生自等待。
+     */
     public func complete(options!: IOOptions = IOOptions()): Unit {
         if (synchronized(gate) { completed || closed }) { return }
         runProducer(options, finishOutput, completing: true)
@@ -89,6 +154,16 @@ public class SseWriter <: DirectReader {
         synchronized(gate) { if (!closed) { completed = true } }
     }
 
+    /**
+     * 从队列读取编码后的正文，HTTP 接管读取端后不能另行读取。
+     *
+     * @param destination 调用方提供的输出缓冲区，不保留引用。
+     * @param options 本次操作的截止时间和取消选项，默认使用 IOOptions()。
+     * @return 本次写入字节数，空目标或已排空并结束时为零。
+     * @throws IllegalStateException 当前没有注册的 Oros 任务作用域。
+     * @throws IOException 操作被取消、超时、端点已关闭或传输失败。
+     * @throws SseException 调用与已占用的端点冲突或发生自等待。
+     */
     public func read(destination: Array<Byte>, options!: IOOptions = IOOptions()): Int64 {
         readBody(destination, options, fromResponse: false)
     }
@@ -120,9 +195,15 @@ public class SseWriter <: DirectReader {
     }
 
     /**
-     * Serves a final HTTP/1.1 SSE response once, owning the body (not the
-     * connection). After claiming, retires the body even on HEAD or a
-     * preflight refusal. The HTTP layer independently owns connection reuse.
+     * 一次性发送 HTTP/1.1 事件响应。接管后即使 HEAD 或预检拒绝也终结正文，连接复用由 HTTP 层裁定。
+     *
+     * @param connection 承载当前请求的服务端连接，由调用方管理。
+     * @param headers 附加 HTTP 首部，默认为空。
+     * @param options 本次操作的截止时间和取消选项，默认使用 IOOptions()。
+     * @return HTTP/1 响应释放结果。
+     * @throws IllegalStateException 当前没有注册的 Oros 任务作用域。
+     * @throws IOException 操作被取消、超时、端点已关闭或传输失败。
+     * @throws SseException 调用与已占用的端点冲突或发生自等待。
      */
     public func sendHttp1Response(connection: Http1ServerConnection, headers!: HttpHeaders = HttpHeaders(),
         options!: IOOptions = IOOptions()): Http1Release {
@@ -150,9 +231,17 @@ public class SseWriter <: DirectReader {
         } finally { synchronized(gate) { serving = false } }
     }
 
-    /** Serve on a claimed HTTP/2 stream after its request body has drained.
-     * Completion waits for the real END_STREAM. Cancellation or failure
-     * retires only that response stream, never the shared connection. */
+    /**
+     * 在已读完请求正文的流上发送响应并等待实际 END_STREAM。取消或失败只退役该响应流。
+     *
+     * @param connection 承载当前请求的服务端连接，由调用方管理。
+     * @param stream 已读完请求正文的响应流。
+     * @param headers 附加 HTTP 首部，默认为空。
+     * @param options 本次操作的截止时间和取消选项，默认使用 IOOptions()。
+     * @throws IllegalStateException 当前没有注册的 Oros 任务作用域。
+     * @throws IOException 操作被取消、超时、端点已关闭或传输失败。
+     * @throws SseException 调用与已占用的端点冲突或发生自等待。
+     */
     public func sendHttp2Response(connection: Http2Connection, stream: Http2Stream,
         headers!: HttpHeaders = HttpHeaders(), options!: IOOptions = IOOptions()): Unit {
         let bounded = prepare(options)
@@ -226,7 +315,11 @@ public class SseWriter <: DirectReader {
         true
     }
 
-    /** Aborts both endpoints and joins their active producer/reader calls, not TCP writes. */
+    /**
+     * 中止两端并等待活动生产和读取调用退出，不等待 TCP 写入。
+     *
+     * @throws SseException 调用与已占用的端点冲突或发生自等待。
+     */
     public func close(): Unit {
         requireScope()
         let thread = Thread.currentThread

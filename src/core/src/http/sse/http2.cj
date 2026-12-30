@@ -60,6 +60,9 @@ private class SseHttp2Retirement {
  * ended it) and leaves the connection and every sibling stream alone. A failure
  * closes the session with the stream's own typed `IOException`.
  */
+/**
+ * 按需读取一条 HTTP/2 逻辑流上的事件；不自动重提请求，不拥有共享连接。
+ */
 public class SseHttp2Session <: DirectResource {
     private let stream: Http2Stream
     private let reader: SseEventReader
@@ -80,20 +83,17 @@ public class SseHttp2Session <: DirectResource {
     }
 
     /**
-     * Wraps one HTTP/2 stream the caller already opened.
+     * 接管调用方已发送无正文请求的流。应预先协商 text/event-stream；此调用不执行 I/O，参数校验失败不接管流。
      *
-     * The stream must be an SSE-shaped response the caller requested without a
-     * body, so this session can own the inbound direction. `Accept` is offered by
-     * the caller as an ordinary field (`accept: text/event-stream`) and the cursor
-     * is supplied from the previous session's committed `lastEventId`. This
-     * constructor performs no I/O; validation failures do not take the stream.
-     * @param stream The transferred logical stream, never its physical connection.
-     * @param limits Codec storage and per-event work bounds.
-     * @param policy Never-resubmitting lifetime and active-body-read idle bounds.
-     * @param readBufferBytes Maximum retained unread body chunk, 1 byte to 1 MiB.
-     * @param lastEventId Cursor this response resumed from; validated, never sent.
-     * @param options Parent deadline and stop, tightened by `policy.maximumDuration`.
-     * @return A caller-owned pull session holding this one logical lease.
+     * @param stream 要接管的请求流，调用方仍持有物理连接。
+     * @param limits 编解码限额，默认使用 SseLimits()。
+     * @param policy 会话寿命和读取策略，默认 SseSessionPolicy()。
+     * @param readBufferBytes 读取缓冲字节数，范围 1 字节至 1 MiB，默认 16 KiB。
+     * @param lastEventId 事件游标，默认空串。
+     * @param options 会话的父期限和取消选项，默认 IOOptions()。
+     * @return 由调用方关闭的单流会话。
+     * @throws SseException 游标含禁用字符或超出适用的标识限制。
+     * @throws IllegalArgumentException 读取缓冲超限或配置了非零重连次数。
      */
     public static func attach(stream: Http2Stream, limits!: SseLimits = SseLimits(),
         policy!: SseSessionPolicy = SseSessionPolicy(), readBufferBytes!: Int64 = 16 * 1024,
@@ -117,14 +117,11 @@ public class SseHttp2Session <: DirectResource {
     }
 
     /**
-     * Builds the two session-owned request fields for the caller's own
-     * `openRequest` call: the `Accept` offer and, when a cursor exists, the
-     * `Last-Event-ID` resume field.
+     * 构造供 openRequest 使用的 accept 字段及非空游标对应的 last-event-id 字段。
      *
-     * The cursor is only rendered when non-empty and is rejected as
-     * `SseErrorCode.InvalidMetadata` when it is not a legal HTTP field value, so a
-     * poisoned cursor can never reach the wire.
-     * @param lastEventId Cursor to resume from; empty sends no field.
+     * @param lastEventId 事件游标，默认空串。
+     * @return 小写普通请求字段数组。
+     * @throws SseException 游标含禁用字符或超出适用的标识限制。
      */
     public static func resumeFields(lastEventId!: String = ""): Array<(String, String)> {
         sseHttp2CursorField(lastEventId)
@@ -132,7 +129,11 @@ public class SseHttp2Session <: DirectResource {
         else { [("accept", "text/event-stream"), ("last-event-id", lastEventId)] }
     }
 
-    /** Last cursor committed by the decoder, retained after EOF. */
+    /**
+     * 保留最近提交的游标，只有 id 行也可更新。
+     *
+     * @return 当前事件标识，空串表示没有续传位置。
+     */
     public prop lastEventId: String {
         get() {
             synchronized(gate) {
@@ -141,12 +142,30 @@ public class SseHttp2Session <: DirectResource {
             reader.lastEventId
         }
     }
+    /**
+     * 统计底层读取进度。
+     *
+     * @return 含预读在内的累计字节数。
+     */
     public prop sourceBytesRead: Int64 { get() { reader.sourceBytesRead } }
-    /** Events authorized for delivery, not events discarded as close wins. */
+    /**
+     * 统计获准交付的事件，不计关闭抢先时丢弃的事件。
+     *
+     * @return 会话已交付事件数。
+     */
     public prop eventCount: Int64 { get() { synchronized(gate) { delivered } } }
+    /**
+     * 记录纯数字 retry 行给出的重试提示。
+     *
+     * @return 经上限截断的毫秒数，未收到有效提示时为 None。
+     */
     public prop retryMilliseconds: ?UInt64 { get() { reader.retryMilliseconds } }
 
-    /** The retained final response head fields, once the first event was requested. */
+    /**
+     * 保留首次拉取时接收的最终响应首部。
+     *
+     * @return 未收到时为 None，否则为线上字段列表。
+     */
     public prop responseHeaders: ?Http2HeaderList {
         get() {
             match (synchronized(gate) { head }) {
@@ -156,7 +175,11 @@ public class SseHttp2Session <: DirectResource {
         }
     }
 
-    /** Status of the retained final head; 0 before it arrives. */
+    /**
+     * 报告最终响应的状态码。
+     *
+     * @return 未收到首部时为零，否则为 HTTP 状态码。
+     */
     public prop status: Int64 {
         get() {
             match (synchronized(gate) { head }) {
@@ -166,17 +189,39 @@ public class SseHttp2Session <: DirectResource {
         }
     }
 
-    /** The HTTP/2 stream this session owns, which is exactly one logical lease. */
+    /**
+     * 标识会话接管的逻辑流。
+     *
+     * @return HTTP/2 流编号。
+     */
     public prop streamId: UInt32 { get() { stream.id.value } }
 
-    /** Conservative codec-plus-read-buffer reservation for this one stream. */
+    /**
+     * 估算此流需要预留的缓冲。
+     *
+     * @return 解码器上限和读取块大小之和，单位为字节。
+     */
     public prop reservedBufferBytes: UInt64 { get() { retainedLimit } }
 
+    /**
+     * 沿用 HTTP/2 流的时钟。
+     *
+     * @return 判断会话和读取期限的时钟。
+     */
     public prop clock: Clock { get() { stream.clock } }
 
-    /** True until a close or EOF wins; a retiring lease is no longer live. */
+    /**
+     * 判断是否仍能拉取事件。
+     *
+     * @return 已开始退役时即为 false。
+     */
     public prop isLive: Bool { get() { synchronized(gate) { isOpenLocked() } } }
 
+    /**
+     * 区分已结束状态和退役中状态。
+     *
+     * @return EOF 或关闭完成时为 true。
+     */
     public func isClosed(): Bool {
         synchronized(gate) {
             match (end) {
@@ -187,15 +232,13 @@ public class SseHttp2Session <: DirectResource {
     }
 
     /**
-     * Returns the next complete event, or `None` after 204 or peer EOF.
+     * 首次拉取校验响应：除 204 外须为 200 且只有一个 text/event-stream 类型，之后按需读取；EOF 丢弃未完成事件，保留已提交游标。取消或拒绝响应只退役该流。
      *
-     * The response head is checked on the first call only. No body read happens
-     * until the caller asks for another event, and an incomplete trailing event is
-     * discarded at EOF while the cursor committed by its `id` line survives. A
-     * caller stop or the lifetime throws the stream's typed `IOException`; a
-     * rejected head throws `SseException(InvalidResponse)`. Both retire only this
-     * stream.
-     * @param options Caller budget, tightened to the session lifetime.
+     * @param options 本次操作的截止时间和取消选项，默认使用 IOOptions()。
+     * @return 下一条事件，204 或对端 EOF 时为 None。
+     * @throws SseException 并发拉取或事件解析超限。
+     * @throws SseException HTTP 响应不符合事件流要求。
+     * @throws IOException 底层操作失败、被取消或超过期限。
      */
     public func nextEvent(options!: IOOptions = IOOptions()): ?SseEvent {
         options.checkClock(clock)
@@ -250,9 +293,19 @@ public class SseHttp2Session <: DirectResource {
         retained
     }
 
-    /** Seal publication, interrupt and join the active pull, then retire the stream. */
+    /**
+     * 禁止再交付事件，中断并等待当前拉取，最后释放此流。
+     *
+     * @param options 本次操作的截止时间和取消选项，默认使用 IOOptions()。
+     * @throws IOException 底层操作失败、被取消或超过期限。
+     */
     public func close(options!: IOOptions = IOOptions()): Unit { terminate(options, false) }
 
+    /**
+     * 放弃当前事件流并终止该逻辑流，不关闭共享连接。
+     *
+     * @throws IOException 底层操作失败、被取消或超过期限。
+     */
     public func abort(): Unit { terminate(IOOptions(), true) }
 
     private func terminate(options: IOOptions, aborting: Bool): Unit {

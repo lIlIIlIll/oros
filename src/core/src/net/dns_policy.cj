@@ -39,20 +39,48 @@ private const DnsMaximumPathBytes: Int64 = 4096
  */
 let dnsPolicyGeneration = AtomicInt64(0)
 
-/* Requested address family for one hosts lookup; numeric, not symbolic. */
+/**
+ * 限制 hosts 查询可返回的地址族。
+ */
 public enum DnsAddressFamily {
+    /**
+     * 同时接受 IPv4 和 IPv6，保留文件顺序。
+     */
     | Any
+    /**
+     * 仅保留 IPv4 地址。
+     */
     | Ipv4
+    /**
+     * 仅保留 IPv6 地址。
+     */
     | Ipv6
 }
 
-/* Family filter and result bound applied to one hosts answer. */
+/**
+ * 为单次 hosts 查询指定地址族和结果上限。
+ */
 public struct DnsPolicyOptions {
-    /* Address family kept in the answer. */
+    /**
+     * 选择允许返回的 IP 地址族。
+     *
+     * @return 不限、仅 IPv4 或仅 IPv6。
+     */
     public let family: DnsAddressFamily
-    /* Maximum addresses returned; the hosts order is preserved. */
+    /**
+     * 限制按文件顺序保留的候选数。
+     *
+     * @return 1 至 64 个地址。
+     */
     public let maxResults: Int64
 
+    /**
+     * 设置 hosts 结果过滤和截断规则。
+     *
+     * @param family 允许的地址族，默认 Any。
+     * @param maxResults 结果数上限，默认 16。
+     * @throws IllegalArgumentException 结果上限不在 1 至 64 之间。
+     */
     public init(family!: DnsAddressFamily = DnsAddressFamily.Any, maxResults!: Int64 = 16) {
         if (maxResults <= 0 || maxResults > 64) {
             throw IllegalArgumentException("maxResults must be between 1 and 64")
@@ -171,24 +199,33 @@ private func dnsPolicyNdots(field: String): Int64 {
     if (value > 15) { 15 } else { value }
 }
 
-/*
- * Search-suffix policy: canonical suffixes, the absolute-first dot threshold
- * and the ordered candidate list. The last `search`/`domain` directive of a
- * resolv.conf wins; unknown directives and invalid entries are ignored.
+/**
+ * 根据搜索后缀和点号阈值生成候选名称，不发送 DNS 查询。
  */
 public class DnsNamePolicy {
-    /* Upstream bound on configured search suffixes. */
+    /**
+     * 限制搜索后缀和候选列表长度。
+     *
+     * @return 最多 16 项。
+     */
     public static let MaximumSearchDomains: Int64 = 16
 
     private let ownedSearchDomains: Array<String>
-    /* Absolute-first threshold, zero through fifteen. */
+    /**
+     * 判断是否先尝试不带搜索后缀的名称。
+     *
+     * @return 0 至 15 之间的点号阈值。
+     */
     public let ndots: Int64
     /* Immutable snapshot identity used by cache keys and negative scoping. */
     internal let generation: Int64
 
-    /*
-     * Suffixes are canonicalized with the DNS name profile; an invalid suffix
-     * is an argument error. Exact duplicates are removed in order.
+    /**
+     * 规范化搜索后缀，按首次出现顺序去重并建立独立的策略快照。
+     *
+     * @param searchDomains 至多 16 个合法 DNS 后缀，默认为空。
+     * @param ndots 先尝试原名的点号阈值，默认 1。
+     * @throws IllegalArgumentException 后缀过多、名称无效或阈值不在 0 至 15 之间。
      */
     public init(searchDomains!: Array<String> = Array<String>(), ndots!: Int64 = 1) {
         if (ndots < 0 || ndots > 15) {
@@ -211,16 +248,21 @@ public class DnsNamePolicy {
         this.generation = dnsPolicyGeneration.fetchAdd(1) + 1
     }
 
-    /* Defensive copy of the canonical suffixes in configured order. */
+    /**
+     * 按配置顺序复制已规范化的后缀。
+     *
+     * @return 修改后不影响策略的独立数组。
+     */
     public prop searchDomains: Array<String> {
         get() { ownedSearchDomains.clone() }
     }
 
-    /*
-     * Reads bounded search/domain and ndots settings from a resolv.conf file.
-     * Missing, unreadable, nonregular, oversized or non-UTF-8 files (and an
-     * empty path) yield the default policy. Nameservers are not retained by
-     * this policy: no function here sends a query.
+    /**
+     * 读取最后一条 search 或 domain 指令，跳过无效后缀，ndots 最大取 15。缺失、不可读、非常规、读取中变化、超过 1 MiB 或 4096 个换行符、非 UTF-8 的文件使用默认策略。
+     *
+     * @param path 可信配置文件的绝对路径，默认 /etc/resolv.conf。
+     * @return 仅含搜索规则、不保留服务器的名称策略。
+     * @throws IllegalArgumentException 路径不是绝对路径、包含 NUL 或超过 4096 字节。
      */
     public static func fromResolvConf(path!: String = "/etc/resolv.conf"): DnsNamePolicy {
         checkDnsPolicyPath(path, "resolv.conf")
@@ -255,12 +297,13 @@ public class DnsNamePolicy {
         DnsNamePolicy(searchDomains: search, ndots: ndots)
     }
 
-    /*
-     * Ordered candidates for one host: the name itself first when it is
-     * absolute (a trailing root dot or `absolute`) or has at least `ndots`
-     * dots; then each search suffix in configured order; then the original
-     * name if it was not already emitted. The result stays within the
-     * MaximumSearchDomains bound, and the same name appears at most once.
+    /**
+     * 绝对名称或带末尾点号时只返回规范名。否则达到 ndots 先用原名，再按序添加搜索后缀，容量允许时补入尚未出现的原名。
+     *
+     * @param host 待扩展的 DNS 名称。
+     * @param absolute 是否强制按绝对名称处理，默认 false。
+     * @return 按尝试顺序去重的候选名称数组，最多 16 项。
+     * @throws DnsWireError 输入名称不符合 DNS 名称规范。
      */
     public func candidates(host: String, absolute!: Bool = false): Array<String> {
         let canonical = dnsCanonicalName(host)
@@ -284,9 +327,21 @@ public class DnsNamePolicy {
     }
 }
 
-/* One hosts-file line name and its canonical address. */
+/**
+ * 保留 hosts 文件中首次出现的规范名称和地址配对。
+ */
 public struct DnsHostsEntry {
+    /**
+     * 条目所属主机。
+     *
+     * @return 规范化后的 DNS 名称。
+     */
     public let name: String
+    /**
+     * 条目指向的网络地址。
+     *
+     * @return 已规范化的 IPv4 或 IPv6 地址。
+     */
     public let address: IPAddress
 
     internal let duplicates: Int64
@@ -314,12 +369,22 @@ private class HostsCapture {
     }
 }
 
-/** An immutable answer from a captured hosts file, never DNS or NSS.
- * The name is the canonical query, not a reverse lookup or CNAME. */
+/**
+ * 仅由 hosts 快照产生的不可变答案，不经过 DNS 或系统名称服务。
+ */
 public struct HostsLookupResult {
+    /**
+     * 标识本地查询的目标。
+     *
+     * @return 规范化的输入名，不是反查结果或 CNAME。
+     */
     public let canonicalHost: String
     private let owned: Array<IPAddress>
-    /** Repeated occurrences of the returned pairs before the capture cutoff. */
+    /**
+     * 统计本次返回的名称地址对的重复项。
+     *
+     * @return 采集截止前移除的重复次数。
+     */
     public let duplicatesRemoved: Int64
 
     internal init(name: String, addresses: Array<IPAddress>, duplicates: Int64) {
@@ -328,28 +393,45 @@ public struct HostsLookupResult {
         duplicatesRemoved = duplicates
     }
 
-    /** Independent copy in file order; O(candidateCount). */
+    /**
+     * 按文件顺序复制地址，耗时与候选数成正比。
+     *
+     * @return 独立的 IP 地址数组。
+     */
     public prop addresses: Array<IPAddress> { get() { owned.clone() } }
+    /**
+     * 报告过滤和截断后的结果规模。
+     *
+     * @return 实际返回的地址数。
+     */
     public prop candidateCount: Int64 { get() { owned.size } }
-    /** Static entries have no TTL. Replace the snapshot to refresh them. */
+    /**
+     * 静态条目没有 TTL，刷新须替换快照。
+     *
+     * @return 始终为 None。
+     */
     public prop expiresAt: ?MonotonicInstant { get() { None } }
 }
 
-/*
- * Immutable `/etc/hosts` snapshot. Construction reads the file once; later
- * edits require a new snapshot, which is the upstream generation rule. Names
- * are canonical DNS names, addresses are canonical IP values, and the first
- * occurrence of a name/address pair wins within the 4096-entry bound.
+/**
+ * 只读的 hosts 文件快照。按首次出现保留名称地址对，文件变化后须重新加载。
  */
 public class DnsHostsFile {
-    /* Upstream bound on retained hosts entries. */
+    /**
+     * 限制保留的不同名称地址对。
+     *
+     * @return 最多 4096 项。
+     */
     public static let MaximumEntries: Int64 = 4096
 
     private let entries: Array<DnsHostsEntry>
 
-    /*
-     * Captures one hosts file. A missing or unusable file is an empty snapshot;
-     * a relative or NUL-bearing path is an argument error.
+    /**
+     * 一次读取 hosts，跳过无效名称和地址。缺失、不可读、非常规、读取中变化、超过 1 MiB 或 4096 个换行符、非 UTF-8 的文件产生空快照。
+     *
+     * @param path 可信 hosts 文件的绝对路径，默认 /etc/hosts。
+     * @return 按文件顺序去重并截断的不可变快照。
+     * @throws IllegalArgumentException 路径不是绝对路径、包含 NUL 或超过 4096 字节。
      */
     public static func load(path!: String = "/etc/hosts"): DnsHostsFile {
         checkDnsPolicyPath(path, "hosts")
@@ -381,24 +463,37 @@ public class DnsHostsFile {
         this.entries = entries
     }
 
-    /* Number of retained name/address pairs. */
+    /**
+     * 统计当前快照保留的不同名称地址对。
+     *
+     * @return 零至 4096 之间的条目数。
+     */
     public prop entryCount: Int64 {
         get() { entries.size }
     }
 
-    /*
-     * Addresses for one canonical name in file order, filtered by family and
-     * capped by `maxResults`. Exact duplicates keep their first position; an
-     * empty answer means no retained address matches the name and family.
+    /**
+     * 按文件顺序筛选地址，重复配对只保留首次出现的位置。
+     *
+     * @param host 按规范名精确匹配的主机名。
+     * @param options 族筛选和数量上限，默认不限族且最多 16 项。
+     * @return 符合名称、地址族和数量限制的数组，无匹配时为空。
+     * @throws IllegalArgumentException 主机名不符合 DNS 名称规范。
      */
     public func addresses(host: String, options!: DnsPolicyOptions = DnsPolicyOptions()): Array<IPAddress> {
         let (values, _, _) = select(checkedName(host), options)
         values
     }
 
-    /** Local O(entryCount) scan. Invalid names are argument errors. DnsError
-     * distinguishes an absent name from a known name with no matching family.
-     * No I/O, cache or search expansion. Only returned pairs contribute counts. */
+    /**
+     * 线性扫描快照，不进行 I/O、缓存查询或搜索扩展，仅对返回的配对统计重复项。
+     *
+     * @param host 按规范名精确匹配的主机名。
+     * @param options 族筛选和数量上限，默认不限族且最多 16 项。
+     * @return 带有规范查询名和去重计数的非空答案。
+     * @throws IllegalArgumentException 主机名不符合 DNS 名称规范。
+     * @throws DnsError 名称不存在时报 NameNotFound，存在但地址族不匹配时报 NoData。
+     */
     public func lookup(host: String, options!: DnsPolicyOptions = DnsPolicyOptions()): HostsLookupResult {
         let name = checkedName(host)
         let (values, found, duplicates) = select(name, options)
@@ -407,8 +502,12 @@ public class DnsHostsFile {
         HostsLookupResult(name, values, duplicates)
     }
 
-    /** Borrow the client's clock and DNS policy. Only an exact hosts miss
-     * delegates the original query and options. The caller closes the client. */
+    /**
+     * 优先按数字地址或 hosts 精确解析，仅在未命中时转交原始主机名、端口和选项。
+     *
+     * @param client 借用其时钟和策略的 DNS 客户端，由调用方关闭。
+     * @return 先查本地快照再使用 DNS 的解析器。
+     */
     public func withDns(client: DnsClient): Resolver { HostsThenDns(this, client) }
 
     private func checkedName(host: String): String {
@@ -435,23 +534,41 @@ public class DnsHostsFile {
     }
 }
 
-/*
- * Explicit resolver over one captured hosts snapshot. It never performs DNS:
- * a name that the snapshot does not hold fails with the `Other` I/O class and
- * a stated cause, so a caller cannot mistake it for a transport failure. This
- * is the resolver to select when a program must resolve only from a pinned
- * hosts file; it is not the system resolver.
+/**
+ * 仅使用指定 hosts 快照的解析器，未命中时不转向 DNS 或系统解析服务。
  */
 public class HostsFileResolver <: Resolver {
     private let hosts: DnsHostsFile
     private let clockValue: Clock
 
+    /**
+     * 固定解析器使用的快照和时钟。
+     *
+     * @param hosts 已采集的 hosts 快照。
+     * @param clock 检查调用方期限的时钟，默认系统时钟。
+     */
     public init(hosts: DnsHostsFile, clock!: Clock = SystemClock()) {
         this.hosts = hosts
         this.clockValue = clock
     }
 
+    /**
+     * 为 hosts 查询提供期限基准。
+     *
+     * @return 创建解析器时指定的时钟。
+     */
     public prop clock: Clock { get() { clockValue } }
+
+    /**
+     * 检查停止后直接使用数字地址或在固定快照中精确查找。
+     *
+     * @param host 目标主机名或数字 IP 地址。
+     * @param port 目标服务端口。
+     * @param options 本次调用的取消和绝对截止选项。
+     * @return 附带指定端口的数字端点或最多 16 个匹配端点。
+     * @throws IllegalArgumentException 主机名不符合 DNS 名称规范。
+     * @throws IOException 操作停止，或快照未命中时报告 Other 并附原因。
+     */
 
     public func resolve(host: String, port: UInt16, options!: IOOptions): Array<IPSocketAddress> {
         if (let Some(answer) <- exact(host, port, options)) { return answer }

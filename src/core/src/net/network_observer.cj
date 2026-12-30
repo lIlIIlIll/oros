@@ -4,9 +4,9 @@ import oros.io.{IOErrorKind, IOException}
 import oros.time.{Clock, MonotonicInstant}
 import std.sync.Mutex
 
-/* Explicit diagnostics for one caller, not an operation context. The sink must
- * return without blocking network progress. No callback runs under the ID lock;
- * a failed observer can neither change the I/O outcome nor retain a connection. */
+/**
+ * 显式选择的同步诊断通道，不控制操作。接收器在标识锁外调用，不得阻塞网络进度；观察失败不改变 I/O 结果。
+ */
 public class NetworkObserver {
     private let sink: NetworkEventSink
     private let trace: ?NetworkTraceContext
@@ -14,6 +14,14 @@ public class NetworkObserver {
     private let ids: NetworkObservationIds
     private let connection: ?(Int64, Clock)
 
+    /**
+     * 为一组网络观察建立独立的关联标识空间。
+     *
+     * @param sink 接收结构化事件的借用对象。
+     * @param trace 追踪上下文，默认 None。
+     * @param requestId 正的逻辑请求标识，默认 None。
+     * @throws IllegalArgumentException 指定的请求标识不是正数。
+     */
     public init(sink: NetworkEventSink, trace!: ?NetworkTraceContext = None, requestId!: ?Int64 = None) {
         requireNetworkCorrelationId(requestId)
         this.sink = sink
@@ -33,12 +41,38 @@ public class NetworkObserver {
 
     // A shared HTTP client needs a fresh logical identity even when the
     // underlying DNS/TCP observer was constructed for a particular dial.
+    /**
+     * 为新协议请求或尝试预留观察器内的唯一标识。
+     *
+     * @return 递增的正标识，耗尽时返回零以停止相关报告。
+     */
     protected func nextProtocolId(): Int64 { ids.reserve() }
 
+    /**
+     * 关联请求和协议尝试并同步报告，忽略观察异常。
+     *
+     * @param kind 协议事件类型。
+     * @param outcome 该事件的操作结果。
+     * @param request 逻辑请求标识，零表示不报告。
+     * @param attempt 本次尝试的标识，无尝试时为 None，零表示不报告。
+     * @param clock 为发出时间采样的时钟。
+     * @param stream 连接和流标识对，默认 None。
+     */
     protected func reportProtocol(kind: NetworkEventKind, outcome: NetworkEventOutcome,
         request: Int64, attempt: ?Int64, clock: Clock, stream!: ?(Int64, Int64) = None): Unit {
         emitRequest(kind, outcome, request, attempt, clock, (stream.map { pair => pair[0] }, stream.map { pair => pair[1] }))
     }
+
+    /**
+     * 同步报告服务端处理器事件，关联实际连接并忽略观察异常。
+     *
+     * @param kind 协议事件类型。
+     * @param outcome 该事件的操作结果。
+     * @param request 逻辑请求标识，零表示不报告。
+     * @param connection 处理该请求的连接标识，零表示不报告。
+     * @param clock 为发出时间采样的时钟。
+     * @param stream 连接内的 HTTP/2 流标识，默认 None。
+     */
 
     protected func reportHandler(kind: NetworkEventKind, outcome: NetworkEventOutcome,
         request: Int64, connection: Int64, clock: Clock, stream!: ?Int64 = None): Unit {

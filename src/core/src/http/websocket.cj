@@ -52,23 +52,54 @@ private const WEBSOCKET_PROTOCOL_TOKEN = "websocket"
 /* Bound on a distinct subprotocol offer, matching the client-side limit. */
 private const WEBSOCKET_MAX_SUBPROTOCOLS: Int64 = 32
 
-/* The endpoint role, which determines the mandatory masking direction. */
+/**
+ * 决定 WebSocket 帧强制掩码方向的端点角色。
+ */
 public enum WebSocketRole {
-    /* Client endpoint; outbound frames are masked and inbound frames must be unmasked. */
+    /**
+     * 客户端发送帧必须加掩码，接收帧不得带掩码。
+     */
     | Client
-    /* Server endpoint; outbound frames are unmasked and inbound frames must be masked. */
+    /**
+     * 服务端发送帧不加掩码，接收帧必须带掩码。
+     */
     | Server
 }
 
-/* RFC 6455 opcodes supported without extensions. */
+/**
+ * 不使用扩展时支持的 RFC 6455 帧操作码。
+ */
 public enum WebSocketOpcode <: Equatable<WebSocketOpcode> {
+    /**
+     * 继续前一条尚未结束的分片消息。
+     */
     | Continuation
+    /**
+     * 开始 UTF-8 文本消息。
+     */
     | Text
+    /**
+     * 开始二进制消息。
+     */
     | Binary
+    /**
+     * 请求或确认关闭的控制帧。
+     */
     | Close
+    /**
+     * 携带探测载荷的控制帧。
+     */
     | Ping
+    /**
+     * 确认探测的控制帧。
+     */
     | Pong
 
+    /**
+     * 比较帧操作码。
+     * @param other 另一操作码。
+     * @return 两者表示相同帧类型时为真。
+     */
     public operator func ==(other: WebSocketOpcode): Bool {
         match ((this, other)) {
             case (WebSocketOpcode.Continuation, WebSocketOpcode.Continuation) |
@@ -82,29 +113,56 @@ public enum WebSocketOpcode <: Equatable<WebSocketOpcode> {
     }
 }
 
-/* Stable WebSocket framing, ownership and transport failure categories. */
+/**
+ * 区分 WebSocket 帧、会话状态、握手或传输错误。
+ */
 public enum WebSocketErrorCode <: Equatable<WebSocketErrorCode> {
-    /* A locally supplied frame exceeds the configured bound or breaks a role-specific close rule. */
+    /**
+     * 本地帧超限或违反角色对应的关闭规则。
+     */
     | InvalidFrame
-    /* Framing, masking, sequencing or a length encoding is invalid. */
+    /**
+     * 分帧、掩码方向、顺序或长度编码错误。
+     */
     | ProtocolViolation
-    /* A frame or complete message exceeds the configured byte bound. */
+    /**
+     * 单帧或完整消息超过配置的字节上限。
+     */
     | MessageTooLarge
-    /* Text data or a close reason is not valid UTF-8. */
+    /**
+     * 文本消息或关闭原因不是有效 UTF-8。
+     */
     | InvalidPayload
-    /* The connection is terminal or cannot accept the frame after a close was sent. */
+    /**
+     * 会话已经终止或发送关闭帧后不能再接受该帧。
+     */
     | Closed
-    /* The caller's options were cancelled or their absolute deadline expired. */
+    /**
+     * 调用已取消或绝对期限到达。
+     */
     | ContextStopped
-    /* The one pending same-direction admission slot is occupied; the session stays usable. */
+    /**
+     * 同方向唯一的等待位置已占用，会话仍可继续使用。
+     */
     | CapacityExceeded
-    /* Transport I/O failed, ended without a close frame, or reported invalid progress. */
+    /**
+     * 传输失败、未收到关闭帧即结束或读写进度无效。
+     */
     | TransportFailure
-    /* The injected crypto provider failed or is missing. */
+    /**
+     * 缺少所需密码服务或提供方操作失败。
+     */
     | CryptoFailure
-    /* The handshake response was not a valid 101 upgrade for this request. */
+    /**
+     * 握手或协议切换未通过验证。
+     */
     | HandshakeFailed
 
+    /**
+     * 比较 WebSocket 失败类别。
+     * @param other 另一错误码。
+     * @return 两者表示相同错误类别时为真。
+     */
     public operator func ==(other: WebSocketErrorCode): Bool {
         match ((this, other)) {
             case (WebSocketErrorCode.InvalidFrame, WebSocketErrorCode.InvalidFrame) |
@@ -122,12 +180,33 @@ public enum WebSocketErrorCode <: Equatable<WebSocketErrorCode> {
     }
 }
 
-/* A structured WebSocket failure. `closeCode` is the RFC close status when one applies. */
+/**
+ * 带关闭状态和可选原始异常的 WebSocket 失败诊断。
+ */
 public class WebSocketException <: Exception {
+    /**
+     * 记录WebSocket 失败类别。
+     * @return WebSocket 失败类别。
+     */
     public let code: WebSocketErrorCode
+    /**
+     * 记录适用的 RFC 关闭状态码，无对应状态时为 None。
+     * @return 适用的 RFC 关闭状态码，无对应状态时为 None。
+     */
     public let closeCode: ?UInt16
+    /**
+     * 记录关联的底层异常，未保留时为 None。
+     * @return 关联的底层异常，未保留时为 None。
+     */
     public let cause: ?Exception
 
+    /**
+     * 构造结构化会话错误。
+     * @param code 失败类别。
+     * @param message 诊断说明。
+     * @param closeCode 可选的关闭状态码，默认无。
+     * @param cause 可选的原始异常，默认无。
+     */
     public init(code: WebSocketErrorCode, message: String,
         closeCode!: ?UInt16 = None<UInt16>, cause!: ?Exception = None<Exception>) {
         super(message)
@@ -136,23 +215,51 @@ public class WebSocketException <: Exception {
         this.cause = cause
     }
 
+    /**
+     * 提供异常显示名称。
+     * @return WebSocket 异常类名。
+     */
     protected override func getClassName(): String { "WebSocketException" }
 }
 
-/*
- * Secrets and the accept digest for a handshake, supplied by an explicitly
- * selected provider. A provider must return `size` bytes from a
- * cryptographically secure source and the standard base64 of SHA-1.
+/**
+ * 显式提供安全随机字节和握手摘要；随机输出须为指定字节数，摘要使用 SHA-1 的标准 Base64 表示。
  */
 public interface WebSocketCrypto <: SecureRandom & Sha1Base64Digest {}
 
-/* Frame, complete-message, masking-buffer and close bounds for one session. */
+/**
+ * 限制单帧、完整消息、掩码暂存和关闭等待。
+ */
 public class WebSocketLimits {
+    /**
+     * 记录单帧允许的最大载荷字节数。
+     * @return 单帧允许的最大载荷字节数。
+     */
     public let maximumFrameBytes: Int64
+    /**
+     * 记录包括所有分片的消息净字节上限。
+     * @return 包括所有分片的消息净字节上限。
+     */
     public let maximumMessageBytes: Int64
+    /**
+     * 记录处理传输及掩码时的缓冲区字节数。
+     * @return 处理传输及掩码时的缓冲区字节数。
+     */
     public let ioBufferBytes: Int64
+    /**
+     * 记录等待关闭握手的最长时长。
+     * @return 等待关闭握手的最长时长。
+     */
     public let closeTimeout: Duration
 
+    /**
+     * 配置一次会话的资源边界。
+     * @param maximumFrameBytes 单帧净字节数，默认 16 MiB。
+     * @param maximumMessageBytes 完整消息字节数，默认 64 MiB。
+     * @param ioBufferBytes 缓冲区字节数，默认 16 KiB，最多 1 MiB。
+     * @param closeTimeout 关闭时限，默认 5 秒。
+     * @throws IllegalArgumentException 任一限制非正、帧上限超过消息上限或缓冲区超过 1 MiB。
+     */
     public init(maximumFrameBytes!: Int64 = 16 * 1024 * 1024,
         maximumMessageBytes!: Int64 = 64 * 1024 * 1024,
         ioBufferBytes!: Int64 = 16 * 1024, closeTimeout!: Duration = Duration.second * 5) {
@@ -170,13 +277,26 @@ public class WebSocketLimits {
     }
 }
 
-/* One immutable frame. Control frames must be final and at most 125 payload bytes. */
+/**
+ * 不可变的单帧快照；控制帧必须为最终分片且载荷不超过 125 字节。
+ */
 public class WebSocketFrame {
+    /**
+     * 记录该帧的数据或控制类型。
+     * @return 该帧的数据或控制类型。
+     */
     public let opcode: WebSocketOpcode
+    /**
+     * 记录是否为消息的最终分片。
+     * @return 是否为消息的最终分片。
+     */
     public let finalFragment: Bool
     private let ownedPayload: Array<Byte>
 
-    /* Returns a new copy of the payload. */
+    /**
+     * 读取帧载荷的独立数组副本。
+     * @return 帧载荷的独立数组副本。
+     */
     public prop payload: Array<Byte> {
         get() { ownedPayload.clone() }
     }
@@ -185,6 +305,13 @@ public class WebSocketFrame {
         get() { ownedPayload }
     }
 
+    /**
+     * 验证本地控制帧并复制载荷。
+     * @param opcode 帧类型。
+     * @param payload 有效载荷，默认空数组。
+     * @param finalFragment 是否设置 FIN，默认为真。
+     * @throws IllegalArgumentException 控制帧分片、载荷过大或关闭帧状态或原因非法。
+     */
     public init(opcode: WebSocketOpcode, payload!: Array<Byte> = [],
         finalFragment!: Bool = true) {
         validateLocalFrame(opcode, payload, finalFragment)
@@ -220,9 +347,24 @@ private enum WsPeerClose {
     | Finished(Option<() -> Unit>)
 }
 
+/**
+ * 拥有升级传输的 WebSocket 会话，按帧收发并跨分片校验消息；同一方向至多容纳一个等待者。
+ */
 public class WebSocketSession <: DirectResource {
+    /**
+     * 记录决定掩码方向的本端角色。
+     * @return 决定掩码方向的本端角色。
+     */
     public let role: WebSocketRole
+    /**
+     * 记录握手选定的子协议，未协商时为 None。
+     * @return 握手选定的子协议，未协商时为 None。
+     */
     public let subProtocol: ?String
+    /**
+     * 记录本会话的帧、消息和关闭限制。
+     * @return 本会话的帧、消息和关闭限制。
+     */
     public let limits: WebSocketLimits
 
     private let duplex: HttpDuplex
@@ -276,11 +418,20 @@ public class WebSocketSession <: DirectResource {
         this.writer = duplex.writer
     }
 
+    /**
+     * 读取底层传输判断期限的时钟。
+     * @return 底层传输判断期限的时钟。
+     */
     public prop clock: Clock {
         get() { clockValue }
     }
 
-    /* Sends one frame under the caller's absolute budget. */
+    /**
+     * 按调用方绝对预算发送一帧；开始 I/O 前校验失败不提交分片状态，开始后写入失败则终止会话。
+     * @param frame 符合角色和分片顺序的待发送帧。
+     * @param options 本次 I/O 期限和取消选项，默认 IOOptions()。
+     * @throws WebSocketException 帧非法、同向等待已满、会话关闭、停止或传输失败。
+     */
     public func send(frame: WebSocketFrame, options!: IOOptions = IOOptions()): Unit {
         checkStopped(options)
         acquireSlot(options, reader: false)
@@ -311,10 +462,11 @@ public class WebSocketSession <: DirectResource {
         }
     }
 
-    /*
-     * Receives one complete frame while retaining only its bounded payload.
-     * A Ping triggers a matching Pong before it is returned; a Close triggers a
-     * bounded reply and terminates the duplex.
+    /**
+     * 接收一个完整帧，不合并消息分片。返回 Ping 前先回复同载荷 Pong，收到 Close 时限时回复并终止传输。
+     * @param options 本次 I/O 期限和取消选项，默认 IOOptions()。
+     * @return 包含独立载荷的下一帧。
+     * @throws WebSocketException 掩码、顺序、UTF-8 或长度非法，等待已满、操作停止或传输失败。
      */
     public func receive(options!: IOOptions = IOOptions()): WebSocketFrame {
         checkStopped(options)
@@ -358,10 +510,13 @@ public class WebSocketSession <: DirectResource {
         }
     }
 
-    /*
-     * Sends a close frame, waits for the peer's close frame, and terminates the
-     * duplex. The wait uses the shorter of `closeTimeout` and the caller's
-     * absolute deadline. A server may not send status 1010.
+    /**
+     * 发送关闭帧并等待对端关闭，随后终止传输；取配置关闭时长和调用方期限中更早者。
+     * @param code 默认 1000，服务端不得发送 1010。
+     * @param reason 默认空串，最多 123 个 UTF-8 字节。
+     * @param options 本次 I/O 期限和取消选项，默认 IOOptions()。
+     * @throws IllegalArgumentException 状态码非法、角色不允许或原因超长。
+     * @throws WebSocketException 握手被停止或传输失败。
      */
     public func closeHandshake(code!: UInt16 = 1000u16, reason!: String = "",
         options!: IOOptions = IOOptions()): Unit {
@@ -385,14 +540,23 @@ public class WebSocketSession <: DirectResource {
         }
     }
 
-    /* Terminal, idempotent cleanup; starts no protocol exchange. */
+    /**
+     * 直接终止会话，重复调用无效，不进行关闭握手。
+     * @param options 保留资源接口的选项，当前不用于协议等待，默认 IOOptions()。
+     */
     public func close(options!: IOOptions = IOOptions()): Unit { failClosed() }
 
-    /* Stops using the duplex immediately, without a close handshake. */
+    /**
+     * 立即停止使用传输，不发送关闭握手。
+     */
     public func abort(): Unit {
         failClosed()
     }
 
+    /**
+     * 查看会话是否进入终止状态。
+     * @return 已进入终止状态时为真。
+     */
     public func isClosed(): Bool { synchronized(gate) { terminal } }
 
     /* ---- admission ---- */
@@ -836,24 +1000,47 @@ public class WebSocketSession <: DirectResource {
 
 /* ---- handshake ---- */
 
-/* Which parts of a handshake the caller controls. */
+/**
+ * 调用方可指定的握手目标、子协议提议和额外字段。
+ */
 public class WebSocketHandshakeRequest {
+    /**
+     * 记录建立握手的 HTTP 或 HTTPS 源站。
+     * @return 建立握手的 HTTP 或 HTTPS 源站。
+     */
     public let origin: HttpOrigin
     internal let authority: String
     internal let offeredProtocols: Array<String>
+    /**
+     * 读取按提议顺序排列的子协议数组副本。
+     * @return 按提议顺序排列的子协议数组副本。
+     */
     public prop protocols: Array<String> { get() { offeredProtocols.clone() } }
+    /**
+     * 记录不含协议托管项的附加请求字段。
+     * @return 不含协议托管项的附加请求字段。
+     */
     public let headers: HttpHeaders
 
-    /*
-     * `protocols` are offered subprotocols (at most 32, unique tokens).
-     * `headers` must not contain a managed handshake field.
+    /**
+     * 按 HTTP 源站的 authority 构造握手并复制子协议列表。
+     * @param origin 用于握手的目标。
+     * @param protocols 最多 32 个互异的 1 至 256 字节令牌，默认空。
+     * @param headers 不得指定 Host、Connection、Upgrade、长度、传输编码或 Sec-WebSocket 系列字段，默认空。
+     * @throws IllegalArgumentException 子协议重复、超限、无效或字段由握手管理。
      */
     public init(origin: HttpOrigin, protocols!: Array<String> = Array<String>(),
         headers!: HttpHeaders = HttpHeaders()) {
         this(origin, origin.authority, protocols, headers)
     }
 
-    /** Creates a handshake retaining the URL's canonical authority and explicit port. */
+    /**
+     * 保留 WebSocket URL 的规范化 authority 与显式端口，复制子协议列表。
+     * @param url 已解析的 WebSocket 地址。
+     * @param protocols 最多 32 个互异的 1 至 256 字节令牌，默认空。
+     * @param headers 非握手托管的附加字段，默认空。
+     * @throws IllegalArgumentException 子协议重复、超限、无效或提供了托管字段。
+     */
     public init(url: WebSocketUrl, protocols!: Array<String> = Array<String>(),
         headers!: HttpHeaders = HttpHeaders()) {
         this(url.origin, url.authority, protocols, headers)
@@ -885,6 +1072,21 @@ public class WebSocketHandshakeRequest {
     }
 }
 
+/**
+ * 按 URL 和代理规则建立传输并完成客户端握手。
+ * @param route 提供明文或安全装配的 HTTP 路由。
+ * @param url 绝对 WebSocket 地址。
+ * @param crypto 提供握手随机数、摘要及帧掩码的服务。
+ * @param protocols 按优先顺序提议的子协议，默认空。
+ * @param headers 附加请求字段，默认为空。
+ * @param limits 会话限制，默认 WebSocketLimits()。
+ * @param options 本次 I/O 期限和取消选项，默认 IOOptions()。
+ * @return 握手成功后由调用方关闭的会话。
+ * @throws IllegalArgumentException 子协议或附加字段非法。
+ * @throws HttpAssemblyException 路径不可用。
+ * @throws WebSocketException 握手、密码服务或传输失败。
+ * @throws IOException 装配被停止或失败。
+ */
 public func connectWebSocket(route: HttpRoute, url: WebSocketUrl, crypto: WebSocketCrypto,
     protocols!: Array<String> = [], headers!: HttpHeaders = HttpHeaders(),
     limits!: WebSocketLimits = WebSocketLimits(), options!: IOOptions = IOOptions()): WebSocketSession {
@@ -897,14 +1099,15 @@ public func connectWebSocket(route: HttpRoute, url: WebSocketUrl, crypto: WebSoc
         crypto, limits, options, forwarding)
 }
 
-/*
- * Performs the client handshake over a duplex the caller already owns and
- * returns the upgraded session.
- *
- * On success the duplex belongs to the session and its prefetched bytes are
- * delivered exactly once before any transport read. On refusal the method
- * throws `HandshakeFailed` after aborting the duplex: the caller keeps no
- * connection, so a rejected upgrade can never be mistaken for a live one.
+/**
+ * 在提供的传输上握手。成功时会话接管传输并在读取前只交付一次预读字节；拒绝时中止传输，不向调用方保留连接。
+ * @param duplex 交由握手接管的双向传输。
+ * @param request 握手目标、子协议和附加字段。
+ * @param crypto 提供随机掩码和握手摘要的服务。
+ * @param limits 默认 WebSocketLimits()。
+ * @param options 本次 I/O 期限和取消选项，默认 IOOptions()。
+ * @return 升级后的客户端会话，须由调用方关闭。
+ * @throws WebSocketException 升级被拒报 HandshakeFailed，密码服务或传输错误也会失败。
  */
 public func connectWebSocket(duplex: HttpDuplex, request: WebSocketHandshakeRequest,
     crypto: WebSocketCrypto, limits!: WebSocketLimits = WebSocketLimits(),
@@ -989,33 +1192,17 @@ func webSocketProtocolOffer(protocols: Array<String>): String {
     result.toString()
 }
 
-/*
- * Accepts an RFC 6455 handshake on a request this connection already admitted.
- *
- * The whole handshake is one transaction on the connection: the pending request
- * is claimed by identity, and only then is the offer decided. Every check,
- * including the digest and the caller's subprotocol selection, therefore runs
- * under the exact head that will be answered: a foreign or stale request
- * performs no crypto and produces no refusal, and a failure still happens
- * before a single response byte. Only a construction failure after the switch
- * aborts the already-written duplex instead of leaking it.
- *
- * The offer is matched as an `Upgrade` protocol token, case-insensitively, and
- * the switch names the selected `websocket` token rather than echoing the
- * client's field. A malformed or duplicate `Sec-WebSocket-Protocol` offer and a
- * malformed `Sec-WebSocket-Extensions` offer are refused with `400`; a valid
- * extension offer is simply not selected, so no extension response field is
- * written (RFC 6455 §9.1). A wrong version gets `426` with the required
- * `Upgrade`/`Connection` advertisement.
- *
- * The caller owns origin and authentication policy and must decide it before
- * this call. `subProtocol` may name one protocol the client offered; a name
- * that was not offered is a caller error and is reported as
- * `IllegalArgumentException`, not as an HTTP refusal.
+/**
+ * 服务端在一笔 HTTP/1.1 交换中作出的 WebSocket 升级决定。
  */
 public enum Http1WebSocketResult {
+    /**
+     * 已完成 101 交接，由调用方负责关闭会话。
+     */
     | Connected(WebSocketSession)
-    /* The offer was refused with a final HTTP status; the connection is still HTTP. */
+    /**
+     * 已用最终 HTTP 状态拒绝，未切换协议。
+     */
     | Rejected
 }
 
@@ -1039,6 +1226,20 @@ private func observeWebSocketSwitchForTest(): Unit {
 @When[!test]
 private func observeWebSocketSwitchForTest(): Unit { () }
 
+/**
+ * 先按身份领取当前请求，再进行摘要和协议检查；过期或外来请求不触发密码服务或响应。按大小写无关的升级令牌选择 websocket。子协议重复或格式错误、扩展格式错误回 400，版本不符回 426，合法扩展也不启用。写出 101 后构造失败则中止传输。
+ * @param connection 接收请求的服务端连接。
+ * @param request 已由调用方检查来源和认证的当前请求。
+ * @param crypto 握手摘要提供方。
+ * @param subProtocol 须从客户端提议中选择，默认不选择。
+ * @param limits 会话限制，默认 WebSocketLimits()。
+ * @param options 本次 I/O 期限和取消选项，默认 IOOptions()。
+ * @return 持有传输的会话或已作 HTTP 拒绝的结果。
+ * @throws IllegalArgumentException 选择了未提议的子协议。
+ * @throws IllegalStateException 请求不是当前待应答请求。
+ * @throws WebSocketException 握手处理或密码服务失败。
+ * @throws IOException 写入或等待失败。
+ */
 public func acceptWebSocket(connection: Http1ServerConnection, request: Http1ServerRequest,
     crypto: WebSocketCrypto, subProtocol!: ?String = None<String>,
     limits!: WebSocketLimits = WebSocketLimits(),

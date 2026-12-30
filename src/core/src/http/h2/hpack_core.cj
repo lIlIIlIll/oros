@@ -11,21 +11,63 @@ internal package oros.http.h2
 
 import std.collection.ArrayList
 
+/**
+ * 报告 HPACK 表、表示格式或资源上限错误。
+ */
 public class HpackException <: Exception {
+    /**
+     * 创建带压缩诊断信息的异常。
+     *
+     * @param message 供诊断使用的错误说明。
+     */
     public init(message: String) { super(message) }
+    /**
+     * 标识异常的诊断类型。
+     *
+     * @return 类名 HpackException。
+     */
     protected override func getClassName(): String { "HpackException" }
 }
 
-/** One owned HPACK header field. RFC table accounting adds 32 octets. */
+/**
+ * 具有名称、值与敏感标志的不可变 HPACK 字段。
+ */
 public class HpackHeaderField {
+    /**
+     * 保留字段名称。
+     *
+     * @return 用于匹配索引的名称文本。
+     */
     public let name: String
+    /**
+     * 保留字段内容。
+     *
+     * @return 首部字段值文本。
+     */
     public let value: String
+    /**
+     * 指示是否禁止索引。
+     *
+     * @return 字段标记为敏感时为 true。
+     */
     public let sensitive: Bool
 
+    /**
+     * 按 RFC 7541 核算表项占用。
+     *
+     * @return 名称和值的 UTF-8 字节数之和再加 32 字节。
+     */
     public prop tableSize: UInt64 {
         get() { UInt64(name.toArray().size) + UInt64(value.toArray().size) + 32u64 }
     }
 
+    /**
+     * 保存字段及其敏感性，不在此处插入动态表。
+     *
+     * @param name 首部字段名。
+     * @param value 首部字段的值文本。
+     * @param sensitive 是否禁止索引，默认 false。
+     */
     public init(name: String, value: String, sensitive!: Bool = false) {
         this.name = name
         this.value = value
@@ -33,25 +75,71 @@ public class HpackHeaderField {
     }
 }
 
+/**
+ * 一次带前缀整数解码的数值和输入位置。
+ */
 public struct HpackIntegerResult {
+    /**
+     * 表示已解析的非负整数。
+     *
+     * @return 解码后的 64 位无符号值。
+     */
     public let value: UInt64
+    /**
+     * 标识整数终点。
+     *
+     * @return 输入数组中下一未读字节的绝对偏移。
+     */
     public let nextOffset: Int64
+    /**
+     * 保存解码值及继续解析的位置。
+     *
+     * @param value 要表示的无符号整数。
+     * @param nextOffset 输入中下一未读字节的绝对偏移。
+     */
     public init(value: UInt64, nextOffset: Int64) { this.value = value; this.nextOffset = nextOffset }
 }
 
+/**
+ * 拥有独立字节存储的 HPACK 字符串解码结果。
+ */
 public class HpackStringResult {
     private let ownedBytes: Array<Byte>
+    /**
+     * 标识字符串字面量终点。
+     *
+     * @return 输入数组中下一未读字节的绝对偏移。
+     */
     public let nextOffset: Int64
 
+    /**
+     * 隔离解码结果的外部修改。
+     *
+     * @return 解码后字符串字节的副本。
+     */
     public prop bytes: Array<Byte> { get() { ownedBytes.clone() } }
 
+    /**
+     * 复制字节并保存后续解析偏移。
+     *
+     * @param bytes 已解码的字符串字节。
+     * @param nextOffset 输入中下一未读字节的绝对偏移。
+     */
     public init(bytes: Array<Byte>, nextOffset: Int64) {
         ownedBytes = bytes.clone()
         this.nextOffset = nextOffset
     }
 }
 
-/** Encodes an HPACK prefixed integer while retaining caller-supplied high bits. */
+/**
+ * 编码带前缀的无符号整数，保留调用方提供的高位标志。
+ *
+ * @param value 要表示的无符号整数。
+ * @param prefixBits 首字节用于整数的低位宽度，范围 1 至 8。
+ * @param prefix 首字节高位标志，整数位须为零，默认零。
+ * @return 包含首字节和必要续字节的新数组。
+ * @throws IllegalArgumentException 位宽不在 1 至 8 之间或标志占用了整数位。
+ */
 public func encodeHpackInteger(value: UInt64, prefixBits: UInt8, prefix!: Byte = 0u8): Array<Byte> {
     let prefixMaximum = hpackPrefixMaximum(prefixBits)
     let lowMask = UInt8(prefixMaximum)
@@ -73,7 +161,16 @@ public func encodeHpackInteger(value: UInt64, prefixBits: UInt8, prefix!: Byte =
     output.toArray()
 }
 
-/** Decodes an HPACK prefixed integer with truncation and UInt64 overflow checks. */
+/**
+ * 读取带前缀的整数并检查截断和溢出。
+ *
+ * @param input 待解析的输入字节数组。
+ * @param offset 首字节在输入数组中的下标。
+ * @param prefixBits 首字节用于整数的低位宽度，范围 1 至 8。
+ * @return 无符号数值与下一字节的绝对偏移。
+ * @throws IllegalArgumentException 前缀位宽不在 1 至 8 之间。
+ * @throws HpackException 输入截断、续字节过多或数值溢出。
+ */
 public func decodeHpackInteger(input: Array<Byte>, offset: Int64, prefixBits: UInt8): HpackIntegerResult {
     if (offset < 0 || offset >= input.size) {
         throw HpackException("HPACK integer is truncated")
@@ -106,7 +203,15 @@ public func decodeHpackInteger(input: Array<Byte>, offset: Int64, prefixBits: UI
     throw HpackException("HPACK integer continuation is too long")
 }
 
-/** Encodes one bounded HPACK string literal, optionally using RFC Huffman. */
+/**
+ * 编码字符串字面量，可选用 RFC 哈夫曼编码。
+ *
+ * @param value 未编码的字符串字节。
+ * @param huffman 是否使用 HPACK 哈夫曼表，默认 false。
+ * @param maxEncodedBytes 编码载荷字节上限，不含长度前缀，默认 65536。
+ * @return 含长度前缀、哈夫曼标志及载荷的独立数组。
+ * @throws HpackException 编码输出超出指定上限。
+ */
 public func encodeHpackString(
     value: Array<Byte>,
     huffman!: Bool = false,
@@ -127,7 +232,16 @@ public func encodeHpackString(
     output.toArray()
 }
 
-/** Decodes one HPACK string with separate encoded and decoded hard limits. */
+/**
+ * 读取一个字符串字面量，分别限制编码与解码大小。
+ *
+ * @param input 待解析的输入字节数组。
+ * @param offset 首字节在输入数组中的下标。
+ * @param maxBytes 解码后的字节上限。
+ * @param maxEncodedBytes 编码载荷字节上限，不含长度前缀，默认 65536。
+ * @return 拥有解码字节的结果及下一输入偏移。
+ * @throws HpackException 长度或载荷截断、哈夫曼数据无效或超出字节限制。
+ */
 public func decodeHpackString(
     input: Array<Byte>,
     offset: Int64,
@@ -159,6 +273,11 @@ public func decodeHpackString(
     HpackStringResult(output, length.nextOffset + count)
 }
 
+/**
+ * 查询 RFC 7541 附录 A 固定表规模。
+ *
+ * @return 固定条目数 61。
+ */
 public func hpackStaticTableSize(): UInt64 { 61u64 }
 
 /*
@@ -188,7 +307,13 @@ private let HpackStaticValues: Array<String> = [
     ""
 ]
 
-/** Returns RFC 7541 Appendix A's one-based static-table entry. */
+/**
+ * 按从一开始的索引查静态表。
+ *
+ * @param index 从一开始的 HPACK 线索引。
+ * @return 指定的固定首部字段。
+ * @throws HpackException 索引不在 1 至 61 之间。
+ */
 public func hpackStaticTableEntry(index: UInt64): HpackHeaderField {
     if (index < 1u64 || index > hpackStaticTableSize()) {
         throw HpackException("HPACK static-table index is outside [1, 61]")

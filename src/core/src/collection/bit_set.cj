@@ -169,9 +169,9 @@ private func effectiveWordLength(arr: Array<UInt64>): Int64 {
 }
 
 /**
- * Bounded lazily allocated bitset over `0..<maxBits` backed by `UInt64` words.
- * Trailing bits above `maxBits` in the final word are kept zero. Not thread-safe; does not
- * define content equality/hashCode.
+ * 按需分配存储的有界位集。位编号从零开始，不包括 `maxBits`；支持将上限设为 `Int64.Max`。集合运算就地更新接收者。
+ *
+ * 不按内容定义相等性或散列。并发共享时需由调用方同步。
  */
 public class BitSet <: Iterable<Int64> {
     internal let limit: Int64
@@ -183,8 +183,12 @@ public class BitSet <: Iterable<Int64> {
     // Tracks live weak token without exposing BitSetModToken/WeakRef inside @Frozen mutator bodies (D-063).
     internal var hasIter: Bool = false
 
-    /// Create an empty bitset covering bit indices `0..<maxBits` without preallocation.
-    /// Negative `maxBits` throws `IllegalArgumentException`.
+    /**
+     * 创建空位集，不按上限预分配存储。
+     *
+     * @param maxBits 可表示的位数上限，允许为零。
+     * @throws IllegalArgumentException `maxBits` 为负数。
+     */
     public init(maxBits: Int64) {
         if (maxBits < 0) {
             throw IllegalArgumentException("BitSet maxBits must not be negative")
@@ -193,19 +197,31 @@ public class BitSet <: Iterable<Int64> {
         this.maxWords = if (maxBits == 0) { 0 } else { ((maxBits - 1) >> 6) + 1 }
     }
 
-    /// Configured bit upper bound in O(1).
+    /**
+     * 以常数时间读取可表示的位数。
+     *
+     * @return 位编号的排他上界，与已分配空间无关。
+     */
     @Frozen
     public prop maxBits: Int64 {
         get() { limit }
     }
 
-    /// Exact count of set bits in O(1).
+    /**
+     * 以常数时间统计置位数量。
+     *
+     * @return 当前值为 1 的位数。
+     */
     @Frozen
     public prop cardinality: Int64 {
         get() { setCount }
     }
 
-    /// Whether zero bits are set in O(1).
+    /**
+     * 以常数时间判断位集是否为空。
+     *
+     * @return 所有位均为零时为 `true`，否则为 `false`。
+     */
     @Frozen
     public prop isEmpty: Bool {
         get() { setCount == 0 }
@@ -216,25 +232,45 @@ public class BitSet <: Iterable<Int64> {
         get() { words.size }
     }
 
-    /// Return whether `bit` is set. Throws `IndexOutOfBoundsException` outside `0..<maxBits`.
+    /**
+     * 检查指定位，不改变位集。
+     *
+     * @param bit 零基位编号，须满足 `0 <= bit < maxBits`。
+     * @return 该位为 1 时为 `true`。
+     * @throws IndexOutOfBoundsException 位编号为负或不小于 `maxBits`。
+     */
     @Frozen
     public func test(bit: Int64): Bool {
         bitTestWord<Unit>(words, limit, bit, ())
     }
 
-    /// Set `bit` and return `true` only if it transitioned from 0 to 1.
+    /**
+     * 将指定位设为 1，按需扩充存储。
+     *
+     * @param bit 零基位编号，须满足 `0 <= bit < maxBits`。
+     * @return 仅从 0 变为 1 时返回 `true`。
+     * @throws IndexOutOfBoundsException 位编号为负或不小于 `maxBits`。
+     */
     @Frozen
     public func set(bit: Int64): Bool {
         bitSetFast<Unit>(this, bit, ())
     }
 
-    /// Clear `bit` and return `true` only if it transitioned from 1 to 0.
+    /**
+     * 将指定位清零，不影响其他位。
+     *
+     * @param bit 零基位编号，须满足 `0 <= bit < maxBits`。
+     * @return 仅从 1 变为 0 时返回 `true`。
+     * @throws IndexOutOfBoundsException 位编号为负或不小于 `maxBits`。
+     */
     @Frozen
     public func clear(bit: Int64): Bool {
         bitClearFast<Unit>(this, bit, ())
     }
 
-    /// Clear all bits while retaining backing word storage. Empty clear does not invalidate iterators.
+    /**
+     * 将全部位清零，保留已分配的字存储。为空时不影响已有迭代器。
+     */
     public func clear(): Unit {
         if (setCount == 0) {
             return
@@ -245,14 +281,25 @@ public class BitSet <: Iterable<Int64> {
         invalidateIterators()
     }
 
-    /// Return the lowest set bit index `>= fromIndex`, or `None`.
-    /// Throws `IndexOutOfBoundsException` outside `0..=maxBits`.
+    /**
+     * 从给定编号开始向高位查找第一个为 1 的位。
+     *
+     * @param fromIndex 包含在搜索范围内的起点，允许等于 `maxBits`。
+     * @return 不小于起点的最小置位编号；未找到或起点等于上限时返回 `None`。
+     * @throws IndexOutOfBoundsException 起点为负或大于 `maxBits`。
+     */
     @Frozen
     public func nextSetBit(fromIndex: Int64): Option<Int64> {
         bitNextSet<Unit>(words, limit, setCount, fromIndex, ())
     }
 
-    /// Mutate this set to the union with `other`; returns `true` if any bit changed.
+    /**
+     * 将另一位集中所有为 1 的位并入当前位集。与自身求并不变。
+     *
+     * @param other 参与运算的等长位集，可以是当前实例。
+     * @return 至少一位发生变化时为 `true`，否则为 `false`。
+     * @throws IllegalArgumentException 两个位集的 `maxBits` 不同，此时不作修改。
+     */
     public func unionWith(other: BitSet): Bool {
         checkSameMaxBits(other)
         if (refEq(other, this) || other.setCount == 0) {
@@ -262,7 +309,13 @@ public class BitSet <: Iterable<Int64> {
         applyGrowingOp(other.words, effOther, false)
     }
 
-    /// Mutate this set to the intersection with `other`; returns `true` if any bit changed.
+    /**
+     * 仅保留两边同时为 1 的位。与自身求交不变。
+     *
+     * @param other 参与运算的等长位集，可以是当前实例。
+     * @return 至少一位发生变化时为 `true`，否则为 `false`。
+     * @throws IllegalArgumentException 两个位集的 `maxBits` 不同，此时不作修改。
+     */
     public func intersectWith(other: BitSet): Bool {
         checkSameMaxBits(other)
         if (refEq(other, this)) {
@@ -288,7 +341,13 @@ public class BitSet <: Iterable<Int64> {
         true
     }
 
-    /// Mutate this set to `this \ other`; returns `true` if any bit changed.
+    /**
+     * 清除当前位集中也在另一位集置位的位。减去自身会清空位集。
+     *
+     * @param other 参与运算的等长位集，可以是当前实例。
+     * @return 至少一位发生变化时为 `true`，否则为 `false`。
+     * @throws IllegalArgumentException 两个位集的 `maxBits` 不同，此时不作修改。
+     */
     public func subtractWith(other: BitSet): Bool {
         checkSameMaxBits(other)
         if (refEq(other, this)) {
@@ -312,7 +371,13 @@ public class BitSet <: Iterable<Int64> {
         true
     }
 
-    /// Mutate this set to the symmetric difference with `other`; returns `true` if any bit changed.
+    /**
+     * 翻转另一位集中所有为 1 的位在当前位集中的对应位。与自身异或会清空位集。
+     *
+     * @param other 参与运算的等长位集，可以是当前实例。
+     * @return 至少一位发生变化时为 `true`，否则为 `false`。
+     * @throws IllegalArgumentException 两个位集的 `maxBits` 不同，此时不作修改。
+     */
     public func xorWith(other: BitSet): Bool {
         checkSameMaxBits(other)
         if (refEq(other, this)) {
@@ -325,7 +390,11 @@ public class BitSet <: Iterable<Int64> {
         applyGrowingOp(other.words, effOther, true)
     }
 
-    /// Return an independent ascending array of all set bit indices.
+    /**
+     * 复制所有值为 1 的位编号，按编号升序排列。
+     *
+     * @return 独立数组快照，改写数组槽位不影响容器。
+     */
     public func toArray(): Array<Int64> {
         let out = Array<Int64>(setCount, repeat: 0)
         var outIdx: Int64 = 0
@@ -338,7 +407,13 @@ public class BitSet <: Iterable<Int64> {
         out
     }
 
-    /// Borrow a fast-fail ascending iterator over set bit indices.
+    /**
+     * 借用当前容器遍历所有值为 1 的位编号，按编号升序排列。
+     *
+     * 实际改变任意位会使尚未返回 `None` 的迭代器失效；此后每次 `next()` 都抛出 `ConcurrentModificationException`。已经返回 `None` 的迭代器保持结束。
+     *
+     * @return 直接读取容器的迭代器，不复制元素；结束或失效后不再持有容器。
+     */
     public func iterator(): Iterator<Int64> {
         let existing: Option<BitSetModToken> = match (activeToken) {
             case Some(wr) => wr.value

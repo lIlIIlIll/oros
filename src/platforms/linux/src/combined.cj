@@ -45,6 +45,9 @@ class LinuxTeardown {
     func awaitExit(): Unit { end.getOrThrow().get() }
 }
 
+/**
+ * 让文件和流共用一个宿主的绑定数、完成槽和字节预算。文件工作线程与流轮询线程仍独立运行。
+ */
 public class LinuxCombined {
     private let gate = Monitor()
     private let host: ProviderEngine
@@ -53,10 +56,15 @@ public class LinuxCombined {
     private let teardown = LinuxTeardown()
     private var stopped = false
 
-    /*
-     * Both drivers are assembled before either is published. A failure in the
-     * second rolls the first back and waits for its threads, so a caller never
-     * sees a half-built engine.
+    /**
+     * 同时启动文件和流驱动；启动中途失败时回收已经启动的驱动。
+     *
+     * @param limits 资源预算，最多 4 个绑定、8 个普通完成槽。
+     * @param maxPayloadBytes 每次文件数据请求的有效载荷上限，单位为字节，须为正数。
+     * @param nativeBytes 单次文件请求的原生字节预算，至少比载荷上限多 1024 字节。
+     * @param clock 截止时间使用的时钟，默认 `SystemClock()`。
+     * @throws IllegalArgumentException 绑定数、完成数或字节预算超出支持范围。
+     * @throws IllegalStateException 原生引擎无法启动。
      */
     public init(limits: EngineLimits, maxPayloadBytes: Int64, nativeBytes: Int64, clock!: Clock = SystemClock()) {
         this(limits, maxPayloadBytes, nativeBytes, clock, Option<Instrumentation>.None)
@@ -93,10 +101,27 @@ public class LinuxCombined {
         }
     }
 
-    /* The shared host, so a caller can read engine-wide metrics. */
+    /**
+     * 查看两个驱动共用的宿主，便于读取整体资源指标。完整关闭请调用组合引擎的 `shutdown()`。
+     *
+     * @return 由组合引擎持有的宿主。
+     */
     public prop provider: ProviderEngine { get() { host } }
+    /**
+     * 确定操作截止时间所属的时钟域。
+     *
+     * @return 创建引擎时选定的时钟。
+     */
     public prop clock: Clock { get() { streamDriver.getOrThrow().clock } }
 
+    /**
+     * 以读写方式打开已有文件，初始位置为零，不创建也不截断。
+     *
+     * @param path 不含 NUL 的文件路径。
+     * @return 共享同一绑定和文件位置的视图，由调用方负责关闭。
+     * @throws IllegalArgumentException 路径含 NUL。
+     * @throws IOException 打开失败或引擎无法接纳绑定。
+     */
     public func openFile(path: String): FileViews {
         if (let Some(driver) <- synchronized(gate) { fileDriver }) {
             return driver.openExisting(path)
@@ -104,7 +129,14 @@ public class LinuxCombined {
         throw IllegalStateException("The file driver is not available")
     }
 
-    /** Provision a trusted directory on this combined provider's file worker. */
+    /**
+     * 打开可信配置目录，供后续相对目录描述符读取文件；配置阶段会同步访问文件系统。
+     *
+     * @param path 非空、无 NUL 的目录路径，最多 4096 字节；相对路径以调用时的工作目录为基准。
+     * @return 由调用方关闭的目录根，占用一个绑定。
+     * @throws IllegalArgumentException 引擎配置的绑定数少于 3。
+     * @throws IOException 路径无效、打开失败或无法接纳目录绑定。
+     */
     public func openDirectory(path: String): LinuxDirectory {
         if (let Some(driver) <- synchronized(gate) { fileDriver }) {
             return driver.openDirectory(path)
@@ -112,7 +144,15 @@ public class LinuxCombined {
         throw IllegalStateException("The file driver is not available")
     }
 
-    /** As for LinuxStreamEngine.adopt: exclusive connected TCP (linger off or zero) or pipe end, matching capabilities. Only success transfers the fd. */
+    /**
+     * 接管流端点，不提供 TCP 专用选项。仅成功时转移所有权，失败时描述符仍由调用方负责。
+     *
+     * @param fd 独占且无别名的已连接 TCP 套接字或系统管道端；TCP 的 linger 须关闭或为零。
+     * @param capabilities 与端点方向相符的能力和字节限额；双工时两个方向平分原生预算。
+     * @return 共享绑定的流视图。接管会设置非阻塞模式，成功后只通过视图操作和关闭。
+     * @throws IllegalArgumentException 描述符不适用或单方向预算不足以容纳请求头及载荷。
+     * @throws IOException 原生端点准备或绑定失败。
+     */
     public func adoptStream(fd: Int32, capabilities: CapabilitySet): StreamViews {
         if (let Some(driver) <- synchronized(gate) { streamDriver }) {
             return driver.adopt(fd, capabilities)
@@ -120,8 +160,15 @@ public class LinuxCombined {
         throw IllegalStateException("The stream driver is not available")
     }
 
-    /** On success, adopts an exclusive connected Internet TCP descriptor with
-     * the precise TCP option and endpoint guarantees of LinuxStreamEngine. */
+    /**
+     * 验证并接管已连接的 IPv4 或 IPv6 TCP 套接字，支持 TCP 选项和关闭读方向。仅成功时转移所有权。
+     *
+     * @param fd 由调用方独占且没有别名的描述符，linger 须关闭或为零。
+     * @param capabilities 与端点方向相符的能力和字节限额；双工时两个方向平分原生预算。
+     * @return 共享绑定的流视图。接管会设置非阻塞模式，成功后只通过视图操作和关闭。
+     * @throws IllegalArgumentException 描述符不适用或单方向预算不足以容纳请求头及载荷。
+     * @throws IOException 原生端点准备或绑定失败。
+     */
     public func adoptTcp(fd: Int32, capabilities: CapabilitySet): StreamViews {
         if (let Some(driver) <- synchronized(gate) { streamDriver }) {
             return driver.adoptTcp(fd, capabilities)
@@ -129,10 +176,10 @@ public class LinuxCombined {
         throw IllegalStateException("The stream driver is not available")
     }
 
-    /*
-     * Stops both drivers and the shared host, then waits for each native side.
-     * Concurrent calls both return only after the same join confirmations are
-     * consumed, so a second caller cannot observe a half-closed engine.
+    /**
+     * 停止接纳，先退役共享绑定，再等待文件和流驱动退出。并发调用等待同一次关闭。
+     *
+     * @throws IllegalStateException 在文件完成分发线程上等待自身退出，或原生线程未能确认退出。
      */
     public func shutdown(): Unit {
         if (let Some(files) <- synchronized(gate) { fileDriver }) { files.requireOutsideFileDispatcher() }
@@ -164,6 +211,10 @@ public class LinuxCombined {
         if (ObserveLinuxExit) { noteCombinedStopped() }
     }
 
-    /* True only after both native sides confirmed their own exit. */
+    /**
+     * 判断两个原生驱动是否都已确认退出。
+     *
+     * @return 两个驱动都已停止时为 `true`；仅停止接纳时仍为 `false`。
+     */
     public prop isStopped: Bool { get() { synchronized(gate) { stopped } } }
 }

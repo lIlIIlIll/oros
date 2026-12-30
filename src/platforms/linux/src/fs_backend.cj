@@ -11,30 +11,39 @@ import oros.fs.{FileBackend, FileResource, OpenMode}
 import oros.io.FileViews
 import oros.path.Path
 
-/*
- * Adapts one opened file to the `oros.fs` selection surface.
- *
- * The provider opens `O_RDWR | O_CLOEXEC` on an existing path and does not
- * create, truncate or narrow to read-only. Declaring that honestly here is what
- * makes the library's pre-open refusal meaningful: a mode outside
- * `supportedModes` is rejected by `openWith` before this type is reached.
+/**
+ * 将 Linux 文件引擎接入 `oros.fs`，只提供已有文件的读写模式。
  */
 public class LinuxFileBackend <: FileBackend {
     private let engine: LinuxEngine
 
+    /**
+     * 借用现有引擎，不接管其关闭责任。
+     *
+     * @param engine 在使用后端及所开文件期间保持运行的文件引擎。
+     */
     public init(engine: LinuxEngine) {
         this.engine = engine
     }
 
-    /*
-     * `ReadWrite` only. Adding a mode means adding the native flag first; until
-     * then an unsupported mode must be refused, never approximated, because
-     * approximating `CreateNew` as a read-write open would overwrite data.
+    /**
+     * 列出能按原语义执行的打开模式。
+     *
+     * @return 只含 `OpenMode.ReadWrite` 的新数组。
      */
     public prop supportedModes: Array<OpenMode> {
         get() { [OpenMode.ReadWrite] }
     }
 
+    /**
+     * 以读写模式打开已有文件，不创建、不截断。
+     *
+     * @param path 交给 Linux 引擎的文件路径。
+     * @param mode 必须为 `OpenMode.ReadWrite`。
+     * @return 保留给定路径的文件资源，由调用方关闭。
+     * @throws IllegalArgumentException 模式不支持或路径包含 NUL。
+     * @throws IOException 文件打开或绑定失败。
+     */
     public func open(path: Path, mode: OpenMode): FileResource {
         /*
          * `openWith` already filtered the mode. This guard exists because

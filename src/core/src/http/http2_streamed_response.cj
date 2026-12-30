@@ -5,13 +5,19 @@ import oros.concurrent.{CancellationSource, spawnScoped}
 import oros.io.{DirectReader, DirectWriter, IOErrorKind, IOException, IOOptions, copyDirect}
 import oros.time.Clock
 
-/** Publishes a final response for one claimed request with a fully consumed
- * input direction. The caller retains the body reader and its cleanup. On
- * committing HEADERS, this function takes the stream and retires only it;
- * earlier preflight failures leave the original stream with its caller.
- * It does not read a body for HEAD, 204, 205 or 304. On success the ending
- * frame has been written, not merely enqueued. Copy failures report exact
- * payload progress independently of the HTTP/2 frame headers. */
+/**
+ * 为已领取且输入已读完的请求发送流式最终响应。提交 HEADERS 后接管并退役该流，预检失败仍归调用方。HEAD、204、205、304 不读正文；成功表示结束帧已写完。
+ * @param connection 持有请求流的连接。
+ * @param stream 已消费请求正文的流。
+ * @param status 最终响应状态码。
+ * @param body 借用的正文读取端，清理由调用方负责。
+ * @param fields 普通字段名值对，默认空数组。
+ * @param options 本次 I/O 期限和取消选项，默认 IOOptions()。
+ * @throws IllegalArgumentException 状态、字段或时钟不匹配。
+ * @throws IOException 复制或等待失败，复制进度仅计有效载荷不计帧头。
+ * @throws IllegalStateException 当前状态不允许该操作。
+ * @throws Http2WriteQueueFullException 写入队列容量不足。
+ */
 public func sendHttp2StreamingResponse(connection: Http2Connection, stream: Http2Stream, status: Int64,
     body: DirectReader, fields!: Array<(String, String)> = [], options!: IOOptions = IOOptions()): Unit {
     options.checkActive(connection.clock)

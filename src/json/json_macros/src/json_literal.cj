@@ -459,14 +459,13 @@ private func parseJsonLiteral(input: Tokens): JsonLiteralDocument {
  * 对象成员之间必须有逗号，可以有尾逗号。静态重复键在编译时报错。
  * 使用 `$()` 插入运行时值或 `String` 类型的动态键。插值从左到右各求值一次，
  * 动态键冲突时保留最后一个成员。插值值通过当前运行时的 codec 转换。
- * 生成代码的消费方需要导入 `oros.json.*` 和 `oros_json_macros.*`。
+ * 消费方导入 `oros.json.*` 和 `oros_json_macros.Json as JsonLiteral`，以 `@JsonLiteral(...)` 调用。
  *
  * @param input 字面量表达式的词法单元，不含宏调用的外层括号。
  * @return 构造 `JsonNode` 的表达式词法单元。
  * @throws Exception 静态 JSON 语法、数字、键或插值语法无效时，在宏展开阶段抛出。
  * @example 对象和运行时插值 {run}
- * 完整前置模型和运行命令见 `tests/doc_examples/README.md`。
- * 如同时导入 `oros.json.Json`，用 `import oros_json_macros.Json as JsonLiteral` 区分宏和类型。
+ * 通过 `import oros_json_macros.Json as JsonLiteral` 区分宏与 `oros.json.Json` 类型。以下代码放在 `main` 中，输出为预期结果。
  * ```cangjie
  * let key = "score"
  * let value = @JsonLiteral({"name": "Ada", $(key): $(7), "flags": [true, null]})

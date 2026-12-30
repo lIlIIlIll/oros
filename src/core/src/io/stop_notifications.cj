@@ -73,7 +73,7 @@ interface ManagedStopOffers {
     func removeOffer(offer: InheritedStopOffer): Unit
 }
 
-/** The provider's single-owner registration for inherited acquisition stops. */
+/** 供文件等资源获取过程使用的单一所有者继承停止登记。 */
 public class InheritedStopRegistration {
     private let parent: StopContext
     private var fast: ?(ManagedStopOffers, InheritedStopOffer)
@@ -109,8 +109,7 @@ public class InheritedStopRegistration {
         }
     }
 
-    /** Remove both routes and join entered callbacks. Call outside the
-     * provider's locks, never from either callback. Repeated calls are no-ops. */
+    /** 移除两路通知并等已进入的回调退出。须在提供方锁和两个回调之外调用，重复注销无操作。 */
     public func unregister(): Unit {
         try {
             if (let Some(entry) <- ordinary) { ordinary = None; parent.unregister(entry) }

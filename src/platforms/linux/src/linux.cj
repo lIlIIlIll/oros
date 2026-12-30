@@ -44,6 +44,9 @@ foreign {
 // Must match OL_STATUS_SEEK_RANGE in ol_native.h, not a Linux errno.
 private let nativeSeekRangeStatus: Int32 = -5
 
+/**
+ * 独立运行 Linux 文件工作线程，为已有文件和可信目录提供受限的 I/O 绑定。
+ */
 public class LinuxEngine {
     /* Enough slots for the maximum binding count this engine accepts. */
     private static let RegistrySlots: Int64 = 4
@@ -142,6 +145,16 @@ public class LinuxEngine {
         }
     }
 
+    /**
+     * 启动文件引擎和完成通知通道。
+     *
+     * @param limits 资源预算，最多 4 个绑定、8 个普通完成槽。
+     * @param maxPayloadBytes 每次文件数据请求的有效载荷上限，单位为字节，须为正数。
+     * @param nativeBytes 单次文件请求的原生字节预算，至少比载荷上限多 1024 字节。
+     * @param clock 截止时间使用的时钟，默认 `SystemClock()`。
+     * @throws IllegalArgumentException 绑定数、完成数或字节预算超出支持范围。
+     * @throws IllegalStateException 原生引擎无法启动。
+     */
     public init(limits: EngineLimits, maxPayloadBytes: Int64, nativeBytes: Int64, clock!: Clock = SystemClock()) {
         this(limits, maxPayloadBytes, nativeBytes, clock, Option<Instrumentation>.None,
             ProviderEngine(limits, clock), Option<LinuxTeardown>.None)
@@ -205,6 +218,14 @@ public class LinuxEngine {
         native
     }
 
+    /**
+     * 以读写方式打开已有文件，初始位置为零，不创建也不截断。
+     *
+     * @param path 不含 NUL 的文件路径。
+     * @return 共享同一绑定和文件位置的视图，由调用方负责关闭。
+     * @throws IllegalArgumentException 路径含 NUL。
+     * @throws IOException 打开失败或引擎无法接纳绑定。
+     */
     public func openExisting(path: String): FileViews {
         /* Positional argument is the test fixture's import position, not policy. */
         let initial = if (let Some(p) <- probe) { p.initialPosition } else { 0 }
@@ -242,8 +263,14 @@ public class LinuxEngine {
         }
     }
 
-    /** Provision a trusted directory for descriptor-relative read-only files.
-     * Requires three or more explicitly reserved bindings, including the root. */
+    /**
+     * 打开可信配置目录，供后续相对目录描述符读取文件；配置阶段会同步访问文件系统。
+     *
+     * @param path 非空、无 NUL 的目录路径，最多 4096 字节；相对路径以调用时的工作目录为基准。
+     * @return 由调用方关闭的目录根，占用一个绑定。
+     * @throws IllegalArgumentException 引擎配置的绑定数少于 3。
+     * @throws IOException 路径无效、打开失败或无法接纳目录绑定。
+     */
     public func openDirectory(path: String): LinuxDirectory {
         checkRootedCapacity()
         let file = LinuxDirectory.provision(path)
@@ -633,7 +660,12 @@ public class LinuxEngine {
         }
     }
 
-    /* Reads one retained-byte or queue metric of this engine. */
+    /**
+     * 读取单项文件引擎指标，关闭后读取终态快照。
+     *
+     * @param which `LinuxEngineMetric` 中的指标编号。
+     * @return 相应计数、字节数或状态值；编号无效时为 `-22`。
+     */
     public func metric(which: Int32): Int64 {
         synchronized(gate) {
             if (closed) { return finalValue(finalMetrics, which) }
@@ -641,7 +673,12 @@ public class LinuxEngine {
         }
     }
 
-    /* Reads one bounded event counter of this engine. */
+    /**
+     * 读取累计事件次数，关闭后仍可查询最后的记录。
+     *
+     * @param which `LinuxEngineEvent` 中的事件编号。
+     * @return 事件发生次数，编号无效时为 `-22`。
+     */
     public func counter(which: Int32): Int64 {
         synchronized(gate) {
             if (closed) { return finalValue(finalCounters, which) }
@@ -655,6 +692,11 @@ public class LinuxEngine {
         values[index]
     }
 
+    /**
+     * 停止接纳并等待绑定及文件工作线程退役。并发关闭共享一次退出结果。
+     *
+     * @throws IllegalStateException 在文件完成分发线程上等待自身退出，或原生线程未能确认退出。
+     */
     public func shutdown(): Unit {
         requireOutsideFileDispatcher()
         host.stopAdmission()
@@ -804,50 +846,218 @@ class LinuxFile <: AttachedProvider {
     }
 }
 
-/*
- * Retained-byte and queue metrics of a Linux engine. The byte metrics count
- * only what the engine holds for admitted requests: each request's byte buffer
- * and its native arbitration block, from submission until the ack retires it.
- * Engine fixed facilities (engine state, worker array, thread stacks, token,
- * sockets, pipes) and per-file objects are not included.
+/**
+ * 选择 `LinuxEngine.metric` 的查询项。字节统计从提交持续到确认回收，不含固定设施、线程栈或文件对象。
  */
 public class LinuxEngineMetric {
+    /**
+     * 查询累计提交的请求数。
+     *
+     * @return 传给 `metric` 的指标编号 `1`。
+     */
     public static let Submitted: Int32 = 1
+    /**
+     * 查询累计完成的请求数。
+     *
+     * @return 传给 `metric` 的指标编号 `2`。
+     */
     public static let Completed: Int32 = 2
+    /**
+     * 查询累计已确认回收的请求数。
+     *
+     * @return 传给 `metric` 的指标编号 `3`。
+     */
     public static let Acknowledged: Int32 = 3
+    /**
+     * 查询完成通知的唤醒次数。
+     *
+     * @return 传给 `metric` 的指标编号 `4`。
+     */
     public static let Wakes: Int32 = 4
+    /**
+     * 查询排空完成队列时未取到记录的次数。
+     *
+     * @return 传给 `metric` 的指标编号 `5`。
+     */
     public static let EmptyDrains: Int32 = 5
+    /**
+     * 查询完成通知失败次数。
+     *
+     * @return 传给 `metric` 的指标编号 `6`。
+     */
     public static let NotifyErrors: Int32 = 6
+    /**
+     * 查询完成队列中待取的记录数。
+     *
+     * @return 传给 `metric` 的指标编号 `7`。
+     */
     public static let PendingDone: Int32 = 7
+    /**
+     * 查询尚未确认回收的普通请求数。
+     *
+     * @return 传给 `metric` 的指标编号 `8`。
+     */
     public static let Outstanding: Int32 = 8
+    /**
+     * 查询尚未确认回收的控制请求数。
+     *
+     * @return 传给 `metric` 的指标编号 `9`。
+     */
     public static let OutstandingControl: Int32 = 9
+    /**
+     * 查询引擎记录的致命故障状态。
+     *
+     * @return 传给 `metric` 的指标编号 `10`。
+     */
     public static let Fatal: Int32 = 10
+    /**
+     * 查询原生工作线程是否已汇合。
+     *
+     * @return 传给 `metric` 的指标编号 `11`。
+     */
     public static let Joined: Int32 = 11
+    /**
+     * 查询引擎是否正在停止。
+     *
+     * @return 传给 `metric` 的指标编号 `12`。
+     */
     public static let Stopping: Int32 = 12
+    /**
+     * 查询当前请求缓冲区占用的字节数。
+     *
+     * @return 传给 `metric` 的指标编号 `13`。
+     */
     public static let BufferBytes: Int32 = 13
+    /**
+     * 查询请求缓冲区占用字节数的峰值。
+     *
+     * @return 传给 `metric` 的指标编号 `14`。
+     */
     public static let BufferBytesPeak: Int32 = 14
+    /**
+     * 查询当前原生请求块占用的字节数。
+     *
+     * @return 传给 `metric` 的指标编号 `15`。
+     */
     public static let RequestBytes: Int32 = 15
+    /**
+     * 查询原生请求块占用字节数的峰值。
+     *
+     * @return 传给 `metric` 的指标编号 `16`。
+     */
     public static let RequestBytesPeak: Int32 = 16
+    /**
+     * 查询当前存活的数据请求数。
+     *
+     * @return 传给 `metric` 的指标编号 `17`。
+     */
     public static let DataLive: Int32 = 17
+    /**
+     * 查询同时存活的数据请求数峰值。
+     *
+     * @return 传给 `metric` 的指标编号 `18`。
+     */
     public static let DataPeak: Int32 = 18
+    /**
+     * 查询当前存活的控制请求数。
+     *
+     * @return 传给 `metric` 的指标编号 `19`。
+     */
     public static let ControlLive: Int32 = 19
+    /**
+     * 查询当前缓冲区与请求块合计占用的字节数。
+     *
+     * @return 传给 `metric` 的指标编号 `20`。
+     */
     public static let RetainedBytes: Int32 = 20
+    /**
+     * 查询缓冲区与请求块合计占用字节数的峰值。
+     *
+     * @return 传给 `metric` 的指标编号 `21`。
+     */
     public static let RetainedBytesPeak: Int32 = 21
+    /**
+     * 查询文件工作线程容量。
+     *
+     * @return 传给 `metric` 的指标编号 `22`。
+     */
     public static let Capacity: Int32 = 22
+    /**
+     * 查询允许同时在途的普通请求数上限。
+     *
+     * @return 传给 `metric` 的指标编号 `23`。
+     */
     public static let Quota: Int32 = 23
+    /**
+     * 查询单个原生请求块的字节数。
+     *
+     * @return 传给 `metric` 的指标编号 `24`。
+     */
     public static let BlockBytes: Int32 = 24
 }
 
-/* Bounded per-engine event counters. */
+/**
+ * 选择 `LinuxEngine.counter` 要查询的累计事件，常量本身不代表发生次数。
+ */
 public class LinuxEngineEvent {
+    /**
+     * 统计请求执行系统调用的次数。
+     *
+     * @return 传给 `counter` 的事件编号 `1`。
+     */
     public static let Syscalls: Int32 = 1
+    /**
+     * 统计工作线程认领前已停止的请求数。
+     *
+     * @return 传给 `counter` 的事件编号 `2`。
+     */
     public static let StopBeforeClaim: Int32 = 2
+    /**
+     * 统计延迟发送唤醒通知的次数。
+     *
+     * @return 传给 `counter` 的事件编号 `3`。
+     */
     public static let WakeDeferred: Int32 = 3
+    /**
+     * 统计测试同步点被命中的次数。
+     *
+     * @return 传给 `counter` 的事件编号 `4`。
+     */
     public static let GateHits: Int32 = 4
+    /**
+     * 统计提交的数据读写请求数。
+     *
+     * @return 传给 `counter` 的事件编号 `5`。
+     */
     public static let SubmittedData: Int32 = 5
+    /**
+     * 统计提交的定位请求数。
+     *
+     * @return 传给 `counter` 的事件编号 `6`。
+     */
     public static let SubmittedSeek: Int32 = 6
+    /**
+     * 统计提交的位置查询请求数。
+     *
+     * @return 传给 `counter` 的事件编号 `7`。
+     */
     public static let SubmittedPosition: Int32 = 7
+    /**
+     * 统计提交的刷新请求数。
+     *
+     * @return 传给 `counter` 的事件编号 `8`。
+     */
     public static let SubmittedFlush: Int32 = 8
+    /**
+     * 统计提交的关闭请求数。
+     *
+     * @return 传给 `counter` 的事件编号 `9`。
+     */
     public static let SubmittedClose: Int32 = 9
+    /**
+     * 统计遭拒绝的测试完成记录数。
+     *
+     * @return 传给 `counter` 的事件编号 `10`。
+     */
     public static let RejectedTestRecords: Int32 = 10
 }

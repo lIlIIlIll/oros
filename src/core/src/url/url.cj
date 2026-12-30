@@ -20,31 +20,76 @@ import oros.text.{asciiHexValue, asciiLower, asciiUpper, isAsciiDigit, isAsciiLe
 import std.collection.ArrayList
 import std.net.{IPAddress, IPv6Address}
 
-/* Raised for malformed references; `position` is the byte offset. */
+/**
+ * URI 引用不符合语法时报告的带位置异常。
+ */
 public class UrlError <: Exception {
+    /**
+     * 定位原始输入中的错误。
+     *
+     * @return 从零开始的 UTF-8 字节偏移。
+     */
     public let position: Int64
 
+    /**
+     * 记录引用解析失败的原因和位置。
+     *
+     * @param message 描述错误的文本。
+     * @param position 原文中的字节偏移。
+     */
     public init(message: String, position: Int64) {
         super("${message} at ${position}")
         this.position = position
     }
 }
 
-/*
- * A parsed reference. `authority` records whether `//` was written, so an
- * empty authority (`file:///etc`) stays distinguishable from no authority
- * (`file:/etc`); `query` and `fragment` keep their delimiters out of the
- * value, so a caller can tell "no query" from "empty query".
+/**
+ * 按 RFC 3986 拆分的 URI 引用，保留原始拼写。解析不自动解码、合并基地址或规范化，不应用协议专属规则。
  */
 public struct Url {
+    /**
+     * 标识 URI 使用的方案。
+     *
+     * @return 不含冒号的方案名，未指定时为 None。
+     */
     public let scheme: Option<String>
+    /**
+     * 保留授权部分中的用户信息。
+     *
+     * @return 不含分隔符 `@` 的原文，未指定时为 None。
+     */
     public let userInfo: Option<String>
+    /**
+     * 记录主机部分，IP 字面量保留方括号。
+     *
+     * @return 非空主机文本，缺失或为空时为 None。
+     */
     public let host: Option<String>
+    /**
+     * 将显式十进制端口表示为数值。
+     *
+     * @return 0 至 65535 的整数，省略端口或冒号后为空时为 None，不补默认端口。
+     */
     public let port: Option<Int64>
     internal let writtenPort: Option<String>
     private let authority: Bool
+    /**
+     * 记录查询和片段之前的路径。
+     *
+     * @return 保留百分号编码和分隔符的路径文本，可为空。
+     */
     public let path: String
+    /**
+     * 区分缺少查询与显式空查询。
+     *
+     * @return 不含首个问号的查询文本，未写问号时为 None。
+     */
     public let query: Option<String>
+    /**
+     * 区分缺少片段与显式空片段。
+     *
+     * @return 不含井号的片段文本，未写井号时为 None。
+     */
     public let fragment: Option<String>
 
     init(scheme: Option<String>, userInfo: Option<String>, host: Option<String>, port: Option<Int64>,
@@ -60,11 +105,20 @@ public struct Url {
         this.fragment = fragment
     }
 
-    /* True when `//` was written, even when the authority itself is empty. */
+    /**
+     * 检查是否显式写出授权部分的起始符。
+     *
+     * @return 存在引导授权部分的 `//` 时为 true，即使其内容为空。
+     */
     public prop hasAuthority: Bool {
         get() { authority }
     }
 
+    /**
+     * 按是否有方案名判断绝对引用。
+     *
+     * @return 指定了方案时为 true，仅有根路径不算绝对引用。
+     */
     public prop isAbsolute: Bool { get() { scheme.isSome() } }
 }
 
@@ -108,8 +162,12 @@ private func validateComponent(text: String, start: Int64, end: Int64, base: Int
     }
 }
 
-/* Validates a path and optional query without interpreting a scheme, authority,
- * or fragment. In particular, an initial `//` stays part of the path. */
+/**
+ * 只校验路径和可选查询，不解析方案、授权部分或片段。开头的 `//` 仍属于路径。
+ *
+ * @param text 以首个问号分隔路径和查询的原文。
+ * @throws UrlError 含非法字符、片段分隔符或无效百分号编码。
+ */
 public func validatePathAndQuery(text: String): Unit {
     var cut: Int64 = 0
     while (cut < text.size && text[cut] != 0x3F) { cut++ }
@@ -121,10 +179,12 @@ func fail(message: String, position: Int64): Nothing {
     throw UrlError(message, position)
 }
 
-/*
- * Parses a URI reference. The grammar order is significant: scheme, then
- * authority, then path, then query, then fragment, and each step may only
- * consume what the earlier ones left.
+/**
+ * 按通用 URI 引用语法解析绝对或相对引用，不执行规范化，不执行 DNS 查询。
+ *
+ * @param text 保留百分号编码的引用原文，允许空串。
+ * @return 可按原拼写重新渲染的各组成部分。
+ * @throws UrlError 语法、百分号编码、IP 字面量不合法，或非空端口不是 0 至 65535 的十进制数。
  */
 public func parse(text: String): Url {
     var offset: Int64 = 0
@@ -289,9 +349,11 @@ func portOf(text: String, base: Int64): Option<Int64> {
     Some(value)
 }
 
-/*
- * Renders the reference back to text. The components are emitted in grammar
- * order, so `parse(render(u))` reproduces `u`.
+/**
+ * 按语法顺序重组引用，保留空授权部分、空查询、空片段及端口的原始拼写。
+ *
+ * @param url 要渲染的引用。
+ * @return 不额外解码或规范化的引用文本。
  */
 public func render(url: Url): String {
     let out = ArrayList<Byte>()
@@ -324,13 +386,13 @@ public func render(url: Url): String {
     String.fromUtf8(out.toArray())
 }
 
-/*
- * Resolves a reference against an absolute base, RFC 3986 §5.2.2 with the
- * §5.2.3 merge and §5.2.4 dot-segment removal. A reference that carries a
- * scheme is returned with its own scheme and authority, so the strict reading
- * of §5.2.2 applies: `http:g` stays `http:g` rather than borrowing the base
- * authority. Percent-encodings are not touched — resolution keeps the
- * reference's spelling, and `normalize` is the separate call that rewrites it.
+/**
+ * 按 RFC 3986 第 5.2 节严格解析引用。合并路径时消除字面点段，不改写百分号编码；自带方案时不继承基地址的授权部分。
+ *
+ * @param base 必须带方案的基地址。
+ * @param reference 相对引用或已有方案的引用。
+ * @return 解析得到的带方案引用。
+ * @throws IllegalArgumentException 基地址没有方案。
  */
 public func resolve(base: Url, reference: Url): Url {
     if (base.scheme.isNone()) {
@@ -464,14 +526,11 @@ func hasDotSegment(path: String): Bool {
     false
 }
 
-/*
- * Syntax-based normalization, RFC 3986 §6.2.2: scheme and registered-name
- * host lowercase, percent-encoding case and unreserved decoding, and removal
- * of dot segments in absolute URLs and rooted references. Scheme-based normalization (§6.2.3) is
- * deliberately absent: default ports and empty paths are protocol policy.
+/**
+ * 按通用语法规范化方案和注册名大小写、百分号编码及非保留字符。带方案、授权部分或根路径时消除点段，普通相对路径保留点段供合并时处理。
  *
- * For unrooted relative references without a scheme or authority the segments
- * are meaningful only against a base, and `resolve` is where they are consumed.
+ * @param url 待规范化的引用。
+ * @return 规范化的引用，保留端口拼写、空路径和保留字符的百分号编码。
  */
 public func normalize(url: Url): Url {
     let scheme = match (url.scheme) {

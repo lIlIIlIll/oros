@@ -14,52 +14,84 @@ package oros.fs
 import oros.io.{FileViews, IOErrorKind, IOException}
 import oros.path.Path
 
-/*
- * How a resource is opened.
- *
- * These are not `std.fs.OpenMode` values and are not converted to them: the
- * standard enum maps combinations to `open(2)` flags, while these also decide
- * the initial position and when truncation happens. A backend that needs the
- * standard enum converts explicitly, before `attach`.
+/**
+ * 指定文件访问、创建和初始位置策略；各后端只实现其声明支持的模式。
  */
 public enum OpenMode {
+    /**
+     * 请求只读打开，不允许写入。
+     */
     | ReadOnly
+    /**
+     * 请求读写打开已有文件，Linux 文件后端支持此模式。
+     */
     | ReadWrite
+    /**
+     * 请求创建文件，不要求独占新建。
+     */
     | Create
+    /**
+     * 请求独占创建新文件，已有目标不能按普通读写模式打开。
+     */
     | CreateNew
+    /**
+     * 请求从文件末尾追加写入，不提供额外缓冲或排队。
+     */
     | Append
+    /**
+     * 请求打开时截断文件内容。
+     */
     | Truncate
 }
 
-/*
- * The result of one open: the views, plus the spelling the caller asked for.
- *
- * There is no `close()` here on purpose. Closing has exactly one path,
- * `views.async.close()` or `views.direct.close()`, and both reach the same
- * terminal call; a second entry point would give "who releases this" two
- * answers.
+/**
+ * 一次打开得到的文件视图和原路径。通过 views.async.close() 或 views.direct.close() 关闭，两者指向同一个资源。
  */
 public struct FileResource {
+    /**
+     * 提供同一文件的异步和直接访问入口。
+     *
+     * @return 共享资源和关闭状态的两种视图。
+     */
     public let views: FileViews
+    /**
+     * 保留调用方请求打开的路径拼写。
+     *
+     * @return 打开时的原路径，不代表规范化结果。
+     */
     public let path: Path
 
+    /**
+     * 关联已有文件视图和路径，不再次打开文件。
+     *
+     * @param views 共享同一文件资源的视图对。
+     * @param path 调用方请求的文件路径。
+     */
     public init(views: FileViews, path: Path) {
         this.views = views
         this.path = path
     }
 }
 
-/*
- * A qualified backend supplies the open primitive and declares what it can
- * actually do.
- *
- * `supportedModes` is a declaration, not a suggestion: `openWith` checks it
- * before calling `open`, so a backend never receives a mode it cannot honour
- * and never has to implement a refusal itself.
+/**
+ * 显式声明打开能力并创建文件视图的后端，导入包不会自动选择实现。
  */
 public interface FileBackend {
+    /**
+     * 声明可完整履行的打开模式，供 openWith 预先检查。
+     *
+     * @return 此后端支持的模式列表。
+     */
     prop supportedModes: Array<OpenMode>
 
+    /**
+     * 按指定模式打开文件，不得静默降级。
+     *
+     * @param path 要交给后端的文件路径。
+     * @param mode 后端已声明支持的访问策略。
+     * @return 由调用者通过其中一个视图关闭的文件资源。
+     * @throws IOException 后端打开文件失败。
+     */
     func open(path: Path, mode: OpenMode): FileResource
 }
 
@@ -86,12 +118,15 @@ func supports(modes: Array<OpenMode>, mode: OpenMode): Bool {
     false
 }
 
-/*
- * The selection point.
+/**
+ * 先检查后端选择与支持模式，再调用打开操作，不自动寻找替代后端。
  *
- * Importing this package loads no provider and starts no thread: the backend
- * arrives as an argument, and `None` is a first-class, assertable outcome
- * rather than a convention callers must remember.
+ * @param backend 显式选定的后端，None 表示未选择。
+ * @param path 要打开的文件路径。
+ * @param mode 必须由所选后端支持的模式。
+ * @return 由调用者通过其中一个视图关闭的文件资源。
+ * @throws IOException 未选择后端时类别为 Other，或底层打开失败。
+ * @throws IllegalArgumentException 所选后端未声明支持该模式，尚未调用打开操作。
  */
 public func openWith(backend: Option<FileBackend>, path: Path, mode: OpenMode): FileResource {
     let selected = match (backend) {

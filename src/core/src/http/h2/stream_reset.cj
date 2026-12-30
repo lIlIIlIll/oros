@@ -15,13 +15,43 @@ import std.sync.{AtomicBool, Monitor}
 
 private let Http2ResetReasonLimit: Int64 = 256
 
-/** Immutable evidence delivered once to a stream owner after either reset direction wins. */
+/**
+ * 本端与对端重置竞争后交付给流所有者的不可变记录。
+ */
 public class Http2StreamResetEvent {
+    /**
+     * 标明本次重置的对象。
+     *
+     * @return 被终结的逻辑流编号。
+     */
     public let streamId: Http2StreamId
+    /**
+     * 标识重置原因。
+     *
+     * @return RST_STREAM 的协议错误码。
+     */
     public let code: Http2ErrorCode
+    /**
+     * 保留本地诊断，不作为 RST_STREAM 载荷。
+     *
+     * @return 供流所有者查看的原因文本。
+     */
     public let reason: String
+    /**
+     * 区分本地取消和对端重置。
+     *
+     * @return 由对端发起时为 true。
+     */
     public let peerInitiated: Bool
 
+    /**
+     * 保存流编号、原因和发起方向。
+     *
+     * @param streamId 操作对应的流编号。
+     * @param code 操作对应的 HTTP/2 错误码。
+     * @param reason 供终结诊断使用的原因。
+     * @param peerInitiated 是否由对端发起重置。
+     */
     public init(streamId: Http2StreamId, code: Http2ErrorCode, reason: String, peerInitiated: Bool) {
         this.streamId = streamId
         this.code = code
@@ -30,11 +60,21 @@ public class Http2StreamResetEvent {
     }
 }
 
-/** Stream-owned wakeup target. Implementations must not block the connection reader. */
+/**
+ * 单流重置唤醒接口，实现不得阻塞连接读取循环。
+ */
 public interface Http2StreamResetListener {
+    /**
+     * 在重置生效后通知流所有者，不能等待连接读取方。
+     *
+     * @param event 本流已经生效的重置记录。
+     */
     func streamReset(event: Http2StreamResetEvent): Unit
 }
 
+/**
+ * 持有可移除的流重置通知登记。
+ */
 public class Http2StreamResetRegistration {
     private let manager: Http2StreamResetManager
     private let streamId: Http2StreamId
@@ -45,18 +85,39 @@ public class Http2StreamResetRegistration {
         this.streamId = streamId
     }
 
+    /**
+     * 幂等注销尚未领取的重置监听。
+     */
     public func unregister(): Unit {
         if (!removed.swap(true)) { manager.unregister(streamId) }
     }
 }
 
-/** One accepted reset: the frame to emit plus the credit frames it released. */
+/**
+ * 一次生效重置的通知及待发控制帧。
+ */
 public class Http2StreamResetOutcome {
     private let ownedOutbound: Array<Http2Frame>
+    /**
+     * 标识赢得重置竞争的方向与原因。
+     *
+     * @return 可选的重置事件，无则为 None。
+     */
     public let event: ?Http2StreamResetEvent
 
+    /**
+     * 提供重置与归还额度所需的帧。
+     *
+     * @return 待发控制帧数组的副本。
+     */
     public prop outbound: Array<Http2Frame> { get() { ownedOutbound.clone() } }
 
+    /**
+     * 复制待发数组并关联可选通知。
+     *
+     * @param outbound 按发送顺序排列的回写帧。
+     * @param event 本次关联的重置记录，无则为 None。
+     */
     public init(outbound: Array<Http2Frame>, event: ?Http2StreamResetEvent) {
         ownedOutbound = outbound.clone()
         this.event = event
@@ -64,9 +125,7 @@ public class Http2StreamResetOutcome {
 }
 
 /**
- * Coordinates RST_STREAM with lifecycle and flow permits, without terminating
- * the containing connection. Emission is the caller's job; a `None` outcome
- * means the reset lost the race to an already-terminal stream.
+ * 协调 RST_STREAM、流生命周期及流控释放，不终结所属连接。实际发送由调用方负责。
  */
 public class Http2StreamResetManager {
     private let registry: Http2StreamRegistry
@@ -75,8 +134,21 @@ public class Http2StreamResetManager {
     private let gate = Monitor()
     private let listeners = ArrayList<Http2ResetListenerEntry>()
 
+    /**
+     * 统计仍等待重置的流。
+     *
+     * @return 正在生效的监听登记数。
+     */
     public prop activeListenerCount: Int64 { get() { synchronized(gate) { listeners.size } } }
 
+    /**
+     * 关联流登记表与流控器，以并发上限加额外数量限制监听。
+     *
+     * @param registry 当前连接的流登记表。
+     * @param flow 同一连接的流控器。
+     * @param limits HTTP/2 资源限额，默认 Http2Limits()。
+     * @param additionalStreamListeners 并发流数之外增加的监听容量，默认零。
+     */
     public init(
         registry: Http2StreamRegistry,
         flow: Http2FlowController,
@@ -88,7 +160,14 @@ public class Http2StreamResetManager {
         listenerLimit = Int64(limits.maxConcurrentStreams) + Int64(additionalStreamListeners)
     }
 
-    /** Registers at most one removable wakeup target for one currently active stream. */
+    /**
+     * 为一个活动流登记唯一的非阻塞唤醒目标。
+     *
+     * @param streamId 操作对应的流编号。
+     * @param listener 该流的重置唤醒目标。
+     * @return 供注销使用的重置登记。
+     * @throws IllegalStateException 流不在活动表内、已登记或达到容量上限。
+     */
     public func register(
         streamId: Http2StreamId,
         listener: Http2StreamResetListener
@@ -108,7 +187,15 @@ public class Http2StreamResetManager {
         Http2StreamResetRegistration(this, streamId)
     }
 
-    /** Resets a local stream and returns the RST_STREAM and credit frames to emit. */
+    /**
+     * 本地重置时先生成 RST_STREAM，再附加归还窗口的帧并通知监听。
+     *
+     * @param streamId 操作对应的流编号。
+     * @param code 待发送的重置码，默认 Cancel。
+     * @param reason 本地诊断，最多 256 字节，默认说明本地取消。
+     * @return 需发送的帧和事件；流已不在表中或已终结时为 None。
+     * @throws IllegalArgumentException 原因文本超过 256 个 UTF-8 字节。
+     */
     public func cancelLocal(
         streamId: Http2StreamId,
         code!: Http2ErrorCode = Http2ErrorCode.Cancel,
@@ -139,7 +226,13 @@ public class Http2StreamResetManager {
         Some(Http2StreamResetOutcome(frames.toArray(), claimedEvent))
     }
 
-    /** Applies one peer reset and ignores a duplicate reset for an already-closed stream. */
+    /**
+     * 应用对端重置，释放流控并通知监听，不回送 RST_STREAM。
+     *
+     * @param frame 待解析的完整 HTTP/2 帧。
+     * @return 事件与额度归还帧，重复重置已关闭的流时为 None。
+     * @throws Http2ProtocolException 重置帧格式无效或指向空闲流。
+     */
     public func acceptPeer(frame: Http2Frame): ?Http2StreamResetOutcome {
         let code = decodeHttp2RstStream(frame)
         let streamId = frame.header.streamId
@@ -194,6 +287,14 @@ private class Http2ResetListenerEntry {
     }
 }
 
+/**
+ * 将错误码编码为非零流的 RST_STREAM。
+ *
+ * @param streamId 操作对应的流编号。
+ * @param code 操作对应的 HTTP/2 错误码。
+ * @return 带四字节错误码的重置帧。
+ * @throws IllegalArgumentException 流编号为零。
+ */
 public func encodeHttp2RstStream(streamId: Http2StreamId, code: Http2ErrorCode): Http2Frame {
     if (!streamId.isStream()) {
         throw IllegalArgumentException("HTTP/2 RST_STREAM requires a non-zero stream")
@@ -203,6 +304,13 @@ public func encodeHttp2RstStream(streamId: Http2StreamId, code: Http2ErrorCode):
     Http2Frame(Http2FrameHeader(4u32, Http2FrameType.RstStream, Http2Flags(), streamId), payload)
 }
 
+/**
+ * 从 RST_STREAM 的四字节载荷恢复错误类别。
+ *
+ * @param frame 待解析的完整 HTTP/2 帧。
+ * @return 保留未知线码的 HTTP/2 错误值。
+ * @throws Http2ProtocolException 帧类型不是 RST_STREAM 或载荷长度不为四字节。
+ */
 public func decodeHttp2RstStream(frame: Http2Frame): Http2ErrorCode {
     if (http2FrameTypeCode(frame.header.frameType) != 3u8 || frame.payloadView().size != 4) {
         throw Http2ProtocolException(

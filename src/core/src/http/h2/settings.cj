@@ -13,16 +13,65 @@ import oros.binary.{getU16BE, getU32BE, putU16BE, putU32BE}
 import oros.bytes.ByteView
 import std.collection.ArrayList
 
-/** Effective, resource-capped settings used by one side of a connection. */
+/**
+ * 连接一侧的生效设置快照，协商时结合本地资源上限计算。
+ */
 public class Http2SettingsSnapshot {
+    /**
+     * 规定 HPACK 动态表的大小。
+     *
+     * @return 表容量字节数。
+     */
     public let headerTableSize: UInt32
+    /**
+     * 指示是否允许服务器推送。
+     *
+     * @return 允许推送时为 true。
+     */
     public let enablePush: Bool
+    /**
+     * 限制另一端的并发流。
+     *
+     * @return 允许同时打开的流数。
+     */
     public let maxConcurrentStreams: UInt32
+    /**
+     * 指定单流的初始窗口。
+     *
+     * @return 初始流控字节数。
+     */
     public let initialWindowSize: UInt32
+    /**
+     * 约束单帧载荷。
+     *
+     * @return 最大载荷字节数。
+     */
     public let maxFrameSize: UInt32
+    /**
+     * 通告可接受的解压首部列表规模。
+     *
+     * @return 列表的计费字节上限。
+     */
     public let maxHeaderListSize: UInt32
+    /**
+     * 指明扩展 CONNECT 能力。
+     *
+     * @return 已启用时为 true。
+     */
     public let enableConnectProtocol: Bool
 
+    /**
+     * 保存设置快照，检查初始窗口和最大帧大小的协议范围。
+     *
+     * @param headerTableSize 动态表容量字节数。
+     * @param enablePush 是否允许推送。
+     * @param maxConcurrentStreams 允许的并发流数。
+     * @param initialWindowSize 31 位初始流窗口字节数。
+     * @param maxFrameSize 单帧上限，16384 至 16777215 字节。
+     * @param maxHeaderListSize 首部列表字节上限。
+     * @param enableConnectProtocol 是否支持扩展 CONNECT，默认 false。
+     * @throws Http2ProtocolException 初始窗口或最大帧大小越界。
+     */
     public init(
         headerTableSize: UInt32,
         enablePush: Bool,
@@ -44,13 +93,36 @@ public class Http2SettingsSnapshot {
     }
 }
 
-/** Normal SETTINGS application result; the caller must enqueue `ack`. */
+/**
+ * 对端 SETTINGS 一次生效后的变更，调用方须将 ack 入队。
+ */
 public class Http2SettingsUpdate {
+    /**
+     * 反映整批更新后的限制。
+     *
+     * @return 新的对端设置快照。
+     */
     public let peer: Http2SettingsSnapshot
-    /** Signed delta the caller must apply to every live stream's send window. */
+    /**
+     * 指示所有活动流发送窗口应采用的调整量。
+     *
+     * @return 带符号字节差值，缩窗时为负。
+     */
     public let initialWindowDelta: Int64
+    /**
+     * 提供对应的确认帧。
+     *
+     * @return 待发送的 SETTINGS ACK。
+     */
     public let ack: Http2Frame
 
+    /**
+     * 记录更新快照、窗口增量与回写帧。
+     *
+     * @param peer 生效的对端快照。
+     * @param initialWindowDelta 每个活动流发送窗口的字节增量。
+     * @param ack 交由调用方发送的确认帧。
+     */
     public init(peer: Http2SettingsSnapshot, initialWindowDelta: Int64, ack: Http2Frame) {
         this.peer = peer
         this.initialWindowDelta = initialWindowDelta
@@ -58,16 +130,22 @@ public class Http2SettingsUpdate {
     }
 }
 
+/**
+ * 区分应用对端设置和确认本地批次。
+ */
 public enum Http2SettingsReceiveResult {
+    /**
+     * 携带原子生效的对端设置变更，调用方须调整窗口并发送确认。
+     */
     | Applied(Http2SettingsUpdate)
+    /**
+     * 携带最早待确认的本地批次获确认后的设置快照。
+     */
     | Acknowledged(Http2SettingsSnapshot)
 }
 
 /**
- * SETTINGS negotiation state.
- *
- * Peer settings apply atomically when received. ACK confirms the oldest local
- * SETTINGS batch; it never delays enforcement of a received peer batch.
+ * 按连接跟踪双方 SETTINGS。收到对端批次即生效，ACK 按先进先出确认本地批次。
  */
 public class Http2SettingsState {
     private let role: Http2ConnectionRole
@@ -77,11 +155,37 @@ public class Http2SettingsState {
     private var advertisedLocalState: Http2SettingsSnapshot
     private var acknowledgedLocalState: Http2SettingsSnapshot
 
+    /**
+     * 查看收到且已应用的限制。
+     *
+     * @return 当前对端设置快照。
+     */
     public prop peer: Http2SettingsSnapshot { get() { peerState } }
+    /**
+     * 查看最近通告的本地限制。
+     *
+     * @return 包含未确认变更的快照。
+     */
     public prop advertisedLocal: Http2SettingsSnapshot { get() { advertisedLocalState } }
+    /**
+     * 查看已被对端确认的限制。
+     *
+     * @return 最后确认的本地快照。
+     */
     public prop acknowledgedLocal: Http2SettingsSnapshot { get() { acknowledgedLocalState } }
+    /**
+     * 统计尚未收到 ACK 的发送批次。
+     *
+     * @return 当前等待确认的批次数。
+     */
     public prop pendingLocalCount: Int64 { get() { pendingLocal.size } }
 
+    /**
+     * 按角色和本地限额建立协商状态。
+     *
+     * @param role 当前端点的客户端或服务端角色。
+     * @param limits HTTP/2 资源限额，默认 Http2Limits()。
+     */
     public init(role: Http2ConnectionRole, limits!: Http2Limits = Http2Limits()) {
         this.role = role
         this.limits = limits
@@ -90,7 +194,15 @@ public class Http2SettingsState {
         acknowledgedLocalState = rfcHttp2Defaults()
     }
 
-    /** Encodes and tracks one local batch; ACKs resolve these batches FIFO. */
+    /**
+     * 编码并登记一批本地设置，供后续 ACK 按序确认。
+     *
+     * @param settings 按发送或接收顺序排列的设置条目。
+     * @return 应发送的非 ACK 设置帧。
+     * @throws IllegalStateException 等待确认的批次已达上限。
+     * @throws IllegalArgumentException 服务端尝试启用推送。
+     * @throws Http2ProtocolException 撤销扩展 CONNECT 能力或设置帧过大。
+     */
     public func sendLocal(settings: Array<Http2Setting>): Http2Frame {
         if (pendingLocal.size >= Int64(limits.maxPendingSettings)) {
             throw IllegalStateException("HTTP/2 pending SETTINGS batches reached the configured limit")
@@ -114,7 +226,14 @@ public class Http2SettingsState {
         frame
     }
 
-    /** Applies a peer batch or acknowledges exactly one pending local batch. */
+    /**
+     * 原子应用对端设置，或确认最早本地批次。无效批次不部分生效。
+     *
+     * @param frame 待解析的完整 HTTP/2 帧。
+     * @return 带回写 ACK 的更新，或已确认的本地快照。
+     * @throws IllegalArgumentException 输入不是 SETTINGS 帧。
+     * @throws Http2ProtocolException 非法设置、非预期确认或协议角色冲突。
+     */
     public func receive(frame: Http2Frame): Http2SettingsReceiveResult {
         let decoded = decodeHttp2Settings(frame)
         if (decoded.acknowledgement) {
@@ -152,12 +271,32 @@ public class Http2SettingsState {
     }
 }
 
+/**
+ * 已解析的 SETTINGS 内容，ACK 不允许包含设置条目。
+ */
 public class Http2DecodedSettings {
+    /**
+     * 区分设置批次和确认。
+     *
+     * @return 收到 ACK 时为 true。
+     */
     public let acknowledgement: Bool
     private let ownedSettings: Array<Http2Setting>
 
+    /**
+     * 隔离条目序列的外部修改。
+     *
+     * @return 按线序排列的设置数组副本。
+     */
     public prop settings: Array<Http2Setting> { get() { ownedSettings.clone() } }
 
+    /**
+     * 复制设置列表并校验 ACK 不能附带条目。
+     *
+     * @param acknowledgement 是否为不含条目的确认。
+     * @param settings 按发送或接收顺序排列的设置条目。
+     * @throws IllegalArgumentException 确认消息携带了条目。
+     */
     public init(acknowledgement: Bool, settings: Array<Http2Setting>) {
         if (acknowledgement && !settings.isEmpty()) {
             throw IllegalArgumentException("HTTP/2 SETTINGS acknowledgement cannot contain entries")
@@ -167,6 +306,14 @@ public class Http2DecodedSettings {
     }
 }
 
+/**
+ * 解析 SETTINGS 的确认位和六字节条目。
+ *
+ * @param frame 待解析的完整 HTTP/2 帧。
+ * @return 独立保存的解码结果。
+ * @throws IllegalArgumentException 输入帧类型与解码目标不符。
+ * @throws Http2ProtocolException 载荷长度或设置值违反协议。
+ */
 public func decodeHttp2Settings(frame: Http2Frame): Http2DecodedSettings {
     if (!isSettingsFrame(frame.header.frameType)) {
         throw IllegalArgumentException("expected an HTTP/2 SETTINGS frame")
@@ -194,6 +341,13 @@ public func decodeHttp2Settings(frame: Http2Frame): Http2DecodedSettings {
     Http2DecodedSettings(false, settings.toArray())
 }
 
+/**
+ * 按输入顺序编码六字节条目，空批次也不置 ACK。
+ *
+ * @param settings 按发送或接收顺序排列的设置条目。
+ * @return 连接级 SETTINGS 帧。
+ * @throws Http2ProtocolException 批次超过默认帧载荷上限。
+ */
 public func encodeHttp2Settings(settings: Array<Http2Setting>): Http2Frame {
     let payload = Array<Byte>(settings.size * 6, repeat: 0u8)
     for (index in 0..settings.size) {
@@ -211,6 +365,11 @@ public func encodeHttp2Settings(settings: Array<Http2Setting>): Http2Frame {
     )
 }
 
+/**
+ * 构造空载荷的设置确认。
+ *
+ * @return 带 ACK 标志的 SETTINGS 帧。
+ */
 public func http2SettingsAck(): Http2Frame {
     Http2Frame(
         Http2FrameHeader(0u32, Http2FrameType.Settings, Http2Flags(raw: 0x01u8), Http2StreamId(0u32)),
@@ -233,7 +392,16 @@ private func effectivePeerDefaults(limits: Http2Limits): Http2SettingsSnapshot {
     )
 }
 
-/** Every finite local receive limit that differs from an RFC default is advertised. */
+/**
+ * 按端点角色通告本地接收限制，包含有界并发流和列表大小，以及与协议默认值不同的窗口、表和帧限制。
+ *
+ * @param role 当前端点的客户端或服务端角色。
+ * @param limits 本地接收资源上限。
+ * @param enablePush 客户端是否允许推送，默认 false。
+ * @param enableConnectProtocol 服务端是否通告扩展 CONNECT，默认 false。
+ * @param maximumConcurrentStreams 期望通告的并发流上限，默认取本地上限，超出时截断。
+ * @return 用于初始 SETTINGS 的有序条目。
+ */
 public func initialHttp2Settings(
     role: Http2ConnectionRole,
     limits: Http2Limits,

@@ -82,6 +82,9 @@ private enum GzipState {
  * One gzip body. Reads are single-owner. Close interrupts the active pull and
  * joins its retirement before releasing a transferred source.
  */
+/**
+ * 按 RFC 1952 解码有界成员链，同一时刻只允许一次读取。预读的尾随字节无法交还，后续消息须先用限长读取器隔离。
+ */
 public class GzipDecoder <: DirectReader {
     private let source: DirectReader
     private let limits: GzipLimits
@@ -148,6 +151,14 @@ public class GzipDecoder <: DirectReader {
      * @param limits Absolute input/output and fixed-work bounds.
      * @param leaveOpen Keep the source open (default) or accept ownership.
      */
+    /**
+     * 在已打开的压缩源上创建解码器，读取到物理 EOF 才能确认最后一个成员。
+     *
+     * @param source 限定在压缩正文范围内的读取器。
+     * @param limits 解码资源上限，默认使用 GzipLimits()。
+     * @param leaveOpen 默认 true，即借用；false 时接管并至多关闭一次。
+     * @throws IllegalArgumentException 要求接管的源未实现 DirectResource。
+     */
     public init(source: DirectReader, limits!: GzipLimits = GzipLimits(), leaveOpen!: Bool = true) {
         if (!leaveOpen && !(source is DirectResource)) {
             throw IllegalArgumentException("A transferred gzip source must be a DirectResource")
@@ -160,6 +171,11 @@ public class GzipDecoder <: DirectReader {
         this.input = Array<Byte>(capacity, repeat: 0)
     }
 
+    /**
+     * 沿用压缩源的时钟。
+     *
+     * @return 解释绝对截止时间的时钟。
+     */
     public prop clock: Clock { get() { clockValue } }
 
     internal init(source: DirectReader, limits: GzipLimits, finish: (Bool) -> Unit) {
@@ -168,27 +184,67 @@ public class GzipDecoder <: DirectReader {
     }
 
     /* A decoded length is unknown until verified EOF and never equals a wire length. */
+    /**
+     * 不从压缩长度推断明文长度。
+     *
+     * @return 始终为 None，已产出数量见 decodedBytes。
+     */
     public prop contentLength: ?Int64 { get() { None<Int64> } }
 
     /* Compressed bytes actually pulled, including bounded read-ahead. */
+    /**
+     * 统计压缩源读取进度。
+     *
+     * @return 含预读的累计压缩字节数。
+     */
     public prop encodedBytesRead: Int64 { get() { synchronized(gate) { published[0] } } }
 
     /* Cumulative plaintext produced, including output a later trailer check rejects. */
+    /**
+     * 统计已产生的明文，后续校验失败不回退。
+     *
+     * @return 累计明文字节数。
+     */
     public prop decodedBytes: Int64 { get() { synchronized(gate) { published[1] } } }
 
     /* Members whose headers were accepted. */
+    /**
+     * 统计已接受头部的 gzip 成员。
+     *
+     * @return 累计成员数，含尚未校验尾部的成员。
+     */
     public prop memberCount: Int64 { get() { synchronized(gate) { published[2] } } }
 
     /* True only after every trailer and the physical end of the compressed body. */
+    /**
+     * 判断成员尾部和物理 EOF 是否均已验证。
+     *
+     * @return 完整验证结束时为 true。
+     */
     public prop integrityVerified: Bool { get() { synchronized(gate) { finished } } }
 
     /* Largest observed codec step count between caller-budget checks; never above 512. */
+    /**
+     * 记录两次预算检查之间最长的解码工作段。
+     *
+     * @return 已观测的最大步骤数，不超过 512。
+     */
     public prop maximumWorkBetweenChecks: Int64 { get() { synchronized(gate) { published[3] } } }
 
     /* Local close or a terminal failure; verified EOF is not a close. */
+    /**
+     * 判断解码器是否已关闭或终止失败。
+     *
+     * @return 已终止时为 true，验证 EOF 本身不等于关闭。
+     */
     public prop isClosed: Bool { get() { synchronized(gate) { closed } } }
 
     /* True when this decoder never closes its source. */
+    /**
+     * 指示解码器是否保留源的外部所有权。
+     *
+     * @return 关闭时不关闭源则为 true。
+     */
     public prop borrowsSource: Bool { get() { leaveOpen } }
 
     /*
@@ -199,6 +255,15 @@ public class GzipDecoder <: DirectReader {
      * @param destination Caller-owned output, never retained or expanded.
      * @param options Original absolute budget; forwarded unchanged to every pull.
      * @return Plaintext bytes written, or zero at verified EOF.
+     */
+    /**
+     * 单次最多产出 maximumReadBytes 字节。失败的 transferred 是本次写入的明文前缀；源异常保留压缩进度。
+     *
+     * @param destination 调用方提供的输出缓冲区，不保留引用。
+     * @param options 本次操作的截止时间和取消选项，默认使用 IOOptions()。
+     * @return 写入字节数，空目标返回零；非空目标返回零表示已验证 EOF。
+     * @throws GzipException 解码并发冲突、格式无效、校验失败或超出解码限额。
+     * @throws IOException 已关闭、取消、超时或源读取失败。
      */
     public func read(destination: Array<Byte>, options!: IOOptions = IOOptions()): Int64 {
         options.checkClock(clockValue)
@@ -251,6 +316,12 @@ public class GzipDecoder <: DirectReader {
      * stays open; a transferred source is closed exactly once here, and its
      * close failure is reported after the decoder is already sealed.
      */
+    /**
+     * 中断读取并等待退出，再释放已接管的源。可重复关闭；源关闭报错时解码器已封闭。
+     *
+     * @throws IOException 底层资源终结失败。
+     * @throws IllegalStateException 从正在读取或关闭的源回调中等待自身退出。
+     */
     public func close(): Unit {
         synchronized(gate) {
             if (let Some(thread) <- owner && thread.id == Thread.currentThread.id) {
@@ -268,6 +339,11 @@ public class GzipDecoder <: DirectReader {
     }
 
     /* Failure the caller observed first, if any; mirrored by later read attempts. */
+    /**
+     * 保留首次终止读取的 I/O 失败。
+     *
+     * @return 后续读取反映的首个错误，无失败时为 None。
+     */
     public prop failure: ?IOException { get() { synchronized(gate) { firstFailure } } }
 
     private func decodeLoop(destination: Array<Byte>, capacity: Int64): Unit {

@@ -29,13 +29,23 @@ func requireHttp2Fields(fields: ?Array<HpackHeaderField>, id: Http2StreamId): Ar
     fields.getOrThrow({ => invalidHttp2Field(Http2ErrorScope.Stream(id), "HTTP/2 field count exceeds limit") })
 }
 
-/** One decoded request or response head. Values keep their on-wire spelling. */
+/**
+ * 按线序保留解码字段名和值，精确匹配名称。
+ */
 public class Http2HeaderList {
     private let names: Array<String>
     private let values: Array<String>
 
+    /**
+     * 读取包含重复项和伪字段的条目数。
+     * @return 包含重复项和伪字段的条目数。
+     */
     public prop size: Int64 { get() { names.size } }
 
+    /**
+     * 按顺序复制名称和值，不负责验证报文语义。
+     * @param fields HPACK 解码得到的字段数组。
+     */
     public init(fields: Array<HpackHeaderField>) {
         names = Array<String>(fields.size, repeat: "")
         values = Array<String>(fields.size, repeat: "")
@@ -45,10 +55,26 @@ public class Http2HeaderList {
         }
     }
 
+    /**
+     * 按位置读取名称。
+     * @param index 从零开始的字段序号。
+     * @return 对应字段的名称原文。
+     * @throws IndexOutOfBoundsException 序号为负或不小于字段数。
+     */
     public func nameAt(index: Int64): String { names[index] }
+    /**
+     * 按位置读取字段值。
+     * @param index 从零开始的字段序号。
+     * @return 对应字段的值原文。
+     * @throws IndexOutOfBoundsException 序号为负或不小于字段数。
+     */
     public func valueAt(index: Int64): String { values[index] }
 
-    /** First value for one exact field name, or `None`. */
+    /**
+     * 精确查找首个同名字段。
+     * @param name 不做大小写转换的名称。
+     * @return 首个值，无匹配时为 None。
+     */
     public func first(name: String): ?String {
         for (index in 0..names.size) {
             if (names[index] == name) { return Some(values[index]) }
@@ -56,7 +82,11 @@ public class Http2HeaderList {
         None<String>
     }
 
-    /** All values for one exact field name, in wire order. */
+    /**
+     * 精确收集同名字段。
+     * @param name 不做大小写转换的名称。
+     * @return 按线序排列的值数组，无匹配时为空。
+     */
     public func all(name: String): Array<String> {
         let output = ArrayList<String>()
         for (index in 0..names.size) {
@@ -66,42 +96,125 @@ public class Http2HeaderList {
     }
 }
 
+/**
+ * 区分 HTTP/2 头部使用的伪字段集合。
+ */
 public enum Http2HeadKind {
+    /**
+     * 携带方法及目标信息的请求头。
+     */
     | Request
+    /**
+     * 携带状态码的响应头。
+     */
     | Response
 }
 
+/**
+ * 标识已解码 HTTP/2 字段的语义错误。
+ */
 public enum Http2HeadErrorCode {
+    /**
+     * 伪字段名称或使用场景不合法。
+     */
     | InvalidPseudoField
+    /**
+     * 普通字段之后再次出现伪字段。
+     */
     | PseudoFieldOrder
+    /**
+     * 同一伪字段出现多次。
+     */
     | DuplicatePseudoField
+    /**
+     * 缺少必要的伪字段。
+     */
     | MissingPseudoField
+    /**
+     * 携带 HTTP/2 禁止的连接专用字段。
+     */
     | ForbiddenConnectionField
+    /**
+     * 字段名中包含大写字母。
+     */
     | UppercaseFieldName
+    /**
+     * 状态伪字段不符合响应状态要求。
+     */
     | InvalidStatus
+    /**
+     * 字段值或字段组合无效。
+     */
     | InvalidValue
 }
 
+/**
+ * HTTP/2 头部验证失败，区别于更早发生的帧和 HPACK 错误。
+ */
 public class Http2HeadException <: Exception {
+    /**
+     * 记录头部被拒绝的具体原因。
+     * @return 头部被拒绝的具体原因。
+     */
     public let code: Http2HeadErrorCode
+    /**
+     * 记录失败影响的流或连接范围。
+     * @return 失败影响的流或连接范围。
+     */
     public let scope: Http2ErrorScope
 
+    /**
+     * 保存字段语义错误。
+     * @param code 拒绝类别。
+     * @param scope 协议错误范围。
+     * @param message 具体错误说明。
+     */
     public init(code: Http2HeadErrorCode, scope: Http2ErrorScope, message: String) {
         super(message)
         this.code = code
         this.scope = scope
     }
 
+    /**
+     * 提供异常显示名称。
+     * @return HTTP/2 消息头异常类名。
+     */
     protected override func getClassName(): String { "Http2HeadException" }
 }
 
-/** A validated request head. `path` and `authority` stay as sent. */
+/**
+ * 已验证的请求头，保留发送时的路径和 authority。
+ */
 public class Http2RequestHead {
+    /**
+     * 记录请求方法伪字段的值。
+     * @return 请求方法伪字段的值。
+     */
     public let method: String
+    /**
+     * 记录请求方案，普通 CONNECT 不发送方案伪字段。
+     * @return 请求方案，普通 CONNECT 不发送方案伪字段。
+     */
     public let scheme: String
+    /**
+     * 记录请求目标的 authority 原文。
+     * @return 请求目标的 authority 原文。
+     */
     public let authority: String
+    /**
+     * 记录请求路径及查询原文，普通 CONNECT 不发送路径伪字段。
+     * @return 请求路径及查询原文，普通 CONNECT 不发送路径伪字段。
+     */
     public let path: String
+    /**
+     * 记录扩展 CONNECT 的协议令牌，其他请求为 None。
+     * @return 扩展 CONNECT 的协议令牌，其他请求为 None。
+     */
     public let protocol: ?String
+    /**
+     * 记录按线序保存的已解码请求字段。
+     * @return 按线序保存的已解码请求字段。
+     */
     public let fields: Http2HeaderList
     let admittedAuthority: HttpAuthority
 
@@ -116,10 +229,24 @@ public class Http2RequestHead {
     }
 }
 
-/** A validated response head; `informational` counts the interim heads seen. */
+/**
+ * 已验证的响应头及此前信息响应计数。
+ */
 public class Http2ResponseHead {
+    /**
+     * 记录响应状态伪字段的数值。
+     * @return 响应状态伪字段的数值。
+     */
     public let status: Int64
+    /**
+     * 记录按线序保存的已解码响应字段。
+     * @return 按线序保存的已解码响应字段。
+     */
     public let fields: Http2HeaderList
+    /**
+     * 记录此前已收到的信息响应数量。
+     * @return 此前已收到的信息响应数量。
+     */
     public let informational: Int64
 
     init(status: Int64, fields: Http2HeaderList, informational: Int64) {
@@ -130,8 +257,12 @@ public class Http2ResponseHead {
 }
 
 /**
- * Validates the decoded request before a stream becomes visible to a handler.
- * Malformed fields affect the stream; HPACK and framing errors occur earlier.
+ * 在向处理器交付流前检查解码请求字段，帧和 HPACK 错误应在此前处理。
+ * @param fields 按线序排列的字段，包括伪字段。
+ * @param streamId 校验失败所影响的流。
+ * @param extendedConnectEnabled 是否已允许扩展 CONNECT，默认否。
+ * @return 已验证且保留目标拼写的请求头。
+ * @throws Http2HeadException 伪字段顺序、必填项、目标、名称或值非法。
  */
 public func validateHttp2RequestHead(
     fields: Array<HpackHeaderField>,
@@ -245,7 +376,14 @@ private func validateHttp2Authority(value: String, host: ?String, scheme: String
     } catch (_: Http1ParseException) { throw invalidHttp2Field(scope, "invalid HTTP/2 authority") }
 }
 
-/** Validates one decoded field list as a final response head. */
+/**
+ * 检查响应伪字段及普通字段并带入信息响应计数。
+ * @param fields 按线序排列的解码字段。
+ * @param streamId 校验错误所属流。
+ * @param informational 此前的信息响应数量，默认零。
+ * @return 已验证的响应头。
+ * @throws Http2HeadException 状态、伪字段、名称或字段值非法。
+ */
 public func validateHttp2ResponseHead(
     fields: Array<HpackHeaderField>,
     streamId: Http2StreamId,
@@ -371,7 +509,17 @@ func http2ResponseRemaining(method: String, status: Int64, end: Bool, values: Ar
     if (status == 205) { Some(0) } else { length }
 }
 
-/** Encodes a request head into ordered HPACK fields; names are lowercased. */
+/**
+ * 构造并校验待编码请求字段，普通 CONNECT 只使用方法和 authority 伪字段。
+ * @param method 请求方法。
+ * @param scheme 请求方案。
+ * @param authority 主机及可选端口。
+ * @param path 路径及可选查询串。
+ * @param regular 按顺序排列的普通字段名值对。
+ * @param protocol 扩展 CONNECT 协议令牌，默认无。
+ * @return 供 HPACK 编码的字段序列。
+ * @throws IllegalArgumentException 请求目标、伪字段或普通字段不合法。
+ */
 public func encodeHttp2RequestFields(
     method: String,
     scheme: String,
@@ -437,7 +585,13 @@ private func encodeHttp2OutboundHead(target: Http2RequestTargetFields, regular: 
     output.toArray()
 }
 
-/** Encodes a response head into ordered HPACK fields. */
+/**
+ * 生成以状态伪字段开头的响应字段序列。
+ * @param status HTTP/2 响应状态码。
+ * @param regular 按顺序排列的普通字段名值对。
+ * @return 供 HPACK 编码的字段序列。
+ * @throws IllegalArgumentException 状态码或响应字段不符合 HTTP/2 要求。
+ */
 public func encodeHttp2ResponseFields(
     status: Int64,
     regular: Array<(String, String)>
@@ -510,9 +664,9 @@ private func requireLowercaseName(name: String, scope: Http2ErrorScope): Unit {
 }
 
 /**
- * The exact set RFC 9113 §8.2.2 forbids: `connection`, `keep-alive`,
- * `proxy-connection`, `transfer-encoding` and `upgrade`. `te` is allowed only
- * with the value `trailers`, checked by the caller where a value is present.
+ * 精确检查 RFC 9113 禁止的五种连接字段；te 的值须另行检查是否为 trailers。
+ * @param name 小写字段名。
+ * @return 名称为 connection、keep-alive、proxy-connection、transfer-encoding 或 upgrade 时为真。
  */
 public func isConnectionSpecificField(name: String): Bool {
     name == "connection" || name == "keep-alive" || name == "proxy-connection" ||

@@ -37,8 +37,9 @@ private class Int64BiMapIterator <: Iterator<(Int64, Int64)> {
 }
 
 /**
- * Bounded strict bijection between unique `Int64` keys and values backed by dual flat
- * open-addressing slot arrays and dense pair storage with O(1) swap-remove (no `@Frozen`; D-063).
+ * 键和值均唯一的有界双向映射。正向和反向查找对应同一绑定；值冲突时拒绝写入，不抢占已有绑定。遍历顺序未指定。使用两个整数索引，删除时用末项填补空位。
+ *
+ * 不按内容定义相等性或散列。并发共享时需由调用方同步。
  */
 public class Int64BiMap <: Iterable<(Int64, Int64)> {
     private let limit: Int64
@@ -53,7 +54,12 @@ public class Int64BiMap <: Iterable<(Int64, Int64)> {
     private var activeToken: ?WeakRef<PackedIteratorToken<Int64BiMap>> = None
     private var hasIter: Bool = false
 
-    /// Create an empty bijection bounded to `maxSize` pairs without preallocation.
+    /**
+     * 创建空双向映射，不按上限预分配存储。
+     *
+     * @param maxSize 绑定数上限，允许为零。
+     * @throws IllegalArgumentException `maxSize` 为负数。
+     */
     public init(maxSize: Int64) {
         if (maxSize < 0) {
             throw IllegalArgumentException("Int64BiMap maxSize must not be negative")
@@ -61,44 +67,83 @@ public class Int64BiMap <: Iterable<(Int64, Int64)> {
         this.limit = maxSize
     }
 
-    /// Number of stored `(key, value)` pairs in O(1).
+    /**
+     * 以常数时间统计当前绑定数。
+     *
+     * @return 已存绑定数，不超过 `maxSize`。
+     */
     public prop size: Int64 {
         get() { count }
     }
 
-    /// Configured pair upper bound in O(1).
+    /**
+     * 以常数时间读取构造时设定的绑定数上限。
+     *
+     * @return 允许同时保存的最大绑定数，不随扩容而变化。
+     */
     public prop maxSize: Int64 {
         get() { limit }
     }
 
-    /// Whether the bijection holds zero pairs in O(1).
+    /**
+     * 以常数时间判断双向映射是否为空。
+     *
+     * @return 没有任何绑定时为 `true`，否则为 `false`。
+     */
     public prop isEmpty: Bool {
         get() { count == 0 }
     }
 
-    /// Return whether `key` is bound.
+    /**
+     * 按键检查正向绑定。
+     *
+     * @param key 用于查找绑定的键。
+     * @return 该键已关联某个值时为 `true`。
+     */
     public func containsKey(key: Int64): Bool {
         findFwdSlot(key) >= 0
     }
 
-    /// Return whether `value` is bound.
+    /**
+     * 按值检查反向绑定。
+     *
+     * @param value 用于反向查找的值。
+     * @return 该值已关联某个键时为 `true`。
+     */
     public func containsValue(value: Int64): Bool {
         findRevSlot(value) >= 0
     }
 
-    /// Return the value bound to `key`, or `None`.
+    /**
+     * 查找与指定键绑定的值。
+     *
+     * @param key 用于查找绑定的键。
+     * @return 找到时返回 `Some(值)`，缺失时返回 `None`。
+     */
     public func get(key: Int64): Option<Int64> {
         let slot = findFwdSlot(key)
         if (slot < 0) { None } else { Some(values[fwdSlots[slot] - 1]) }
     }
 
-    /// Return the key bound to `value`, or `None`.
+    /**
+     * 反向查找与指定值绑定的键。
+     *
+     * @param value 用于反向查找的值。
+     * @return 找到时返回 `Some(键)`，缺失时返回 `None`。
+     */
     public func getKey(value: Int64): Option<Int64> {
         let slot = findRevSlot(value)
         if (slot < 0) { None } else { Some(keys[revSlots[slot] - 1]) }
     }
 
-    /// Bind `key` to `value`, rejecting conflicts with another key without eviction.
+    /**
+     * 同时建立正反向绑定，或替换已有键的值。满表仍可改绑；重复写入同一绑定不使迭代器失效。冲突时两端均不变。
+     *
+     * @param key 要建立或更新绑定的键。
+     * @param value 要绑定的值，不能已属于其他键。
+     * @return 已有键返回 `Some(原值)`，新增绑定返回 `None`。
+     * @throws IllegalStateException 值已绑定到其他键，或新增绑定将超过 `maxSize`。
+     */
     public func put(key: Int64, value: Int64): Option<Int64> {
         if (limit == 0) {
             throw IllegalStateException("Int64BiMap has maxSize 0")
@@ -141,7 +186,12 @@ public class Int64BiMap <: Iterable<(Int64, Int64)> {
         None
     }
 
-    /// Remove the binding for `key`, returning its value if present.
+    /**
+     * 按键同时解除两个方向的绑定。缺失时不做修改。
+     *
+     * @param key 用于查找绑定的键。
+     * @return 被解除的值；键不存在时返回 `None`。
+     */
     public func removeKey(key: Int64): Option<Int64> {
         let fSlot = findFwdSlot(key)
         if (fSlot < 0) {
@@ -153,7 +203,12 @@ public class Int64BiMap <: Iterable<(Int64, Int64)> {
         Some(oldVal)
     }
 
-    /// Remove the binding for `value`, returning its key if present.
+    /**
+     * 按值同时解除两个方向的绑定。缺失时不做修改。
+     *
+     * @param value 用于反向查找的值。
+     * @return 被解除的键；值不存在时返回 `None`。
+     */
     public func removeValue(value: Int64): Option<Int64> {
         let rSlot = findRevSlot(value)
         if (rSlot < 0) {
@@ -165,7 +220,9 @@ public class Int64BiMap <: Iterable<(Int64, Int64)> {
         Some(oldKey)
     }
 
-    /// Remove all bindings while retaining backing capacity. Empty clear does not invalidate iterators.
+    /**
+     * 一并清除正向和反向绑定。保留已分配容量。为空时不影响已有迭代器。
+     */
     public func clear(): Unit {
         if (count == 0) {
             return
@@ -180,7 +237,11 @@ public class Int64BiMap <: Iterable<(Int64, Int64)> {
         }
     }
 
-    /// Return an independent snapshot of `(key, value)` pairs in unspecified order.
+    /**
+     * 复制全部键值对，顺序未指定。
+     *
+     * @return 独立数组快照，改写数组槽位不影响容器。
+     */
     public func toArray(): Array<(Int64, Int64)> {
         if (count == 0) {
             return Array<(Int64, Int64)>()
@@ -190,7 +251,13 @@ public class Int64BiMap <: Iterable<(Int64, Int64)> {
         Array<(Int64, Int64)>(count, { i => (ks[i], vs[i]) })
     }
 
-    /// Borrow a fast-fail iterator over `(key, value)` pairs in unspecified order.
+    /**
+     * 借用当前容器遍历全部键值对，顺序未指定。
+     *
+     * 新增、改绑、删除绑定或清空非空映射会使尚未返回 `None` 的迭代器失效；此后每次 `next()` 都抛出 `ConcurrentModificationException`。已经返回 `None` 的迭代器保持结束。
+     *
+     * @return 直接读取容器的迭代器，不复制元素；结束或失效后不再持有容器。
+     */
     public func iterator(): Iterator<(Int64, Int64)> {
         iteratorFor(None)
     }

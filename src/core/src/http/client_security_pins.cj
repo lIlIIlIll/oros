@@ -7,10 +7,9 @@ import std.sync.Monitor
 @Derive[Equatable]
 enum HttpClientSecurityPinState { | Reserved | Active | Returned }
 
-/** Pin arbitration for a prepared client security profile. A provider still
- * owns its credential and live connection uses. No caller-supplied code runs
- * under this authority; pool configuration can arbitrate without entering
- * the provider's profile lock. */
+/**
+ * 协调同一安全配置的预留与激活，不调用外部回调；凭据和在用连接仍归提供方管理。
+ */
 public class HttpClientSecurityPins {
     private static let MaximumPins: Int64 = 65536
     private let gate = Monitor()
@@ -18,9 +17,17 @@ public class HttpClientSecurityPins {
     private var active: Int64 = 0
     private var sealed = false
 
+    /**
+     * 创建尚未封闭且无使用者的配置授权器。
+     */
     public init() {}
 
-    /** Retain a prospective generation without authorizing a TLS attempt. */
+    /**
+     * 为候选代保留资格，不授权创建 TLS 引擎。
+     * @return 需要激活或归还的预留。
+     * @throws IllegalStateException 配置已封闭。
+     * @throws IOException 预留和活动资格达到上限时报 Busy(0)。
+     */
     public func reserve(): HttpClientSecurityPin {
         let pin = HttpClientSecurityPin(this)
         synchronized(gate) {
@@ -31,11 +38,15 @@ public class HttpClientSecurityPins {
         pin
     }
 
-    /** Refuse new pins, promotions and factory claims. Idempotent. */
+    /**
+     * 永久拒绝新预留、激活和工厂授权，重复封闭无效。
+     */
     public func seal(): Unit { synchronized(gate) { sealed = true } }
 
-    /** Stable once true. The provider must also join its actual uses before
-     * clearing the credential; this is not an engine or transport receipt. */
+    /**
+     * 检查配置是否已封闭且所有预留及活动资格都已归还。
+     * @return 一旦为真即保持；不代表引擎或传输已退役，清除凭据前仍须等待实际使用结束。
+     */
     public func retirementReady(): Bool { synchronized(gate) { sealed && prepared == 0 && active == 0 } }
 
     func activate(pin: HttpClientSecurityPin): Unit {
@@ -75,23 +86,35 @@ public class HttpClientSecurityPins {
     }
 }
 
-/** One pin issued by a prepared client security profile. Reserving then
- * returning a pin without activation does not seal the profile. The last
- * active pin returning does permanently seal it. */
+/**
+ * 一次安全配置使用资格。归还未激活的预留不封闭配置，归还最后一个活动资格则永久封闭。
+ */
 public class HttpClientSecurityPin {
     private let owner: HttpClientSecurityPins
     var state = HttpClientSecurityPinState.Reserved // guarded by owner
 
     init(owner: HttpClientSecurityPins) { this.owner = owner }
 
+    /**
+     * 读取该资格是否已经归还。
+     * @return 该资格是否已经归还。
+     */
     public prop isReturned: Bool { get() { owner.returned(this) } }
 
-    /** Promote once; fails with IllegalStateException if no longer eligible. */
+    /**
+     * 将一次预留提升为活动资格。
+     * @throws IllegalStateException 配置已封闭或资格不处于预留状态。
+     */
     public func activate(): Unit { owner.activate(this) }
 
-    /** Throws IllegalStateException for a provisional, returned or sealed pin. */
+    /**
+     * 确认当前仍有权创建连接。
+     * @throws IllegalStateException 资格未激活、已归还或配置已封闭。
+     */
     public func requireActive(): Unit { owner.requireActive(this) }
 
-    /** Idempotently return the reservation or the committed generation pin. */
+    /**
+     * 归还预留或活动资格，重复归还无效。
+     */
     public func release(): Unit { owner.giveBack(this) }
 }

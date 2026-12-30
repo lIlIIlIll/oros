@@ -20,18 +20,26 @@ import oros.http.h2.{Http2ConnectionCompletion, Http2ConnectionReceiveResult, Ht
 import oros.io.{DirectReader, IOFailureReason, IOErrorKind, IOException, IOOptions}
 import oros.time.Clock
 
-/** Serialized consumer for decoded inbound frames and connection responses. */
+/**
+ * 处理单个连接的入站帧及读取循环终止通知。
+ */
 public interface Http2InboundFrameHandler {
+    /**
+     * 接收已交给连接状态机的帧及处理结果。
+     * @param frame 当前入站帧。
+     * @param result 状态机对该帧的接收决定。
+     */
     func handleFrame(frame: Http2Frame, result: Http2ConnectionReceiveResult): Unit
+    /**
+     * 处理读取循环结束事件。
+     * @param completion 连接最终结果。
+     * @param terminalGoAway 可选的终止 GOAWAY 帧，无需发送时为 None。
+     */
     func readerTerminated(completion: Http2ConnectionCompletion, terminalGoAway: ?Http2Frame): Unit
 }
 
 /**
- * The single inbound reader for one HTTP/2 connection.
- *
- * The caller supplies the task this runs on; nothing here spawns a reader. A
- * client connection starts by writing its preface, so its reader expects the
- * peer's SETTINGS first; a server connection first consumes the client magic.
+ * 单条 HTTP/2 连接唯一的入站读取循环。由调用方提供执行任务，本对象不另启任务。客户端先等待对端 SETTINGS，服务端先消费客户端连接前言。
  */
 public class Http2ConnectionReader {
     private let reader: DirectReader
@@ -47,7 +55,15 @@ public class Http2ConnectionReader {
     private var prefaceConsumed: Int64
     private let readSize: Int64
 
+    /**
+     * 读取读取循环当前是否正在运行。
+     * @return 读取循环当前是否正在运行。
+     */
     public prop isRunning: Bool { get() { synchronized(lifecycle) { running } } }
+    /**
+     * 读取输入源用于判断期限的时钟。
+     * @return 输入源用于判断期限的时钟。
+     */
     public prop clock: Clock { get() { reader.clock } }
 
     internal init(
@@ -72,8 +88,10 @@ public class Http2ConnectionReader {
     }
 
     /**
-     * Consumes input until the connection ends. Returns the retained completion
-     * so a caller can distinguish a graceful close from a failure.
+     * 持续读取并分发帧，直至连接结束。
+     * @param options 读取循环使用的 I/O 预算。
+     * @return 保留的连接完成结果，可区分正常关闭与失败。
+     * @throws IllegalStateException 已启动过该连接的读取循环。
      */
     public func run(options!: IOOptions): Http2ConnectionCompletion {
         runOwned(options, { => false })

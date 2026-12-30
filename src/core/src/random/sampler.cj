@@ -3,12 +3,8 @@ package oros.random
 import std.collection.HashMap
 import std.overflow.*
 
-/*
- * A deterministic SplitMix64 stream for reproducible batch sampling.
- *
- * SplitMix64 is not a cryptographic random source. One Sampler belongs to one
- * serial caller; it is not safe for concurrent use. The exact seed, input order
- * and call sequence reproduce the same draws on every run.
+/**
+ * 可复现的 SplitMix64 采样流。相同种子、输入顺序和调用序列产生相同抽样结果。仅供单个调用方串行使用，不适用于密码学用途。
  */
 public struct Sampler {
     private static let Gamma: UInt64 = 0x9e3779b97f4a7c15u64
@@ -17,16 +13,21 @@ public struct Sampler {
 
     private var state: UInt64
 
-    /* Creates a stream at the given SplitMix64 seed. */
+    /**
+     * 以给定种子初始化采样流。
+     *
+     * @param seed 初始的 64 位无符号状态。
+     */
     public init(seed: UInt64) {
         state = seed
     }
 
-    /*
-     * Draws a uniformly distributed integer in [0, upper).
+    /**
+     * 通过拒绝采样消除取模偏差。
      *
-     * `upper` must be positive; otherwise IllegalArgumentException is thrown
-     * before the state advances. Rejection sampling removes modulo bias.
+     * @param upper 不包含在结果内的正上界。
+     * @return 从零到上界减一的均匀随机整数。
+     * @throws IllegalArgumentException 上界不为正，采样状态不变。
      */
     public mut func nextInt(upper: Int64): Int64 {
         if (upper <= 0) {
@@ -40,11 +41,13 @@ public struct Sampler {
         Int64(candidate % bound)
     }
 
-    /*
-     * Returns `count` items selected without replacement by index.
+    /**
+     * 按下标无放回抽样，不修改输入。不同位置的相同值仍可同时入选。
      *
-     * The input array is not mutated. `count` must be in 0..=items.size;
-     * otherwise IllegalArgumentException is thrown before any draw.
+     * @param items 提供候选元素的数组。
+     * @param count 抽样数量，允许从零到数组长度。
+     * @return 按抽取顺序排列的新数组，数量为零时不抽取。
+     * @throws IllegalArgumentException 数量为负或超过数组长度，采样状态不变。
      */
     public mut func sample<T>(items: Array<T>, count: Int64): Array<T> {
         if (count < 0 || count > items.size) {
@@ -67,9 +70,10 @@ public struct Sampler {
         result
     }
 
-    /*
-     * Shuffles `items` in place with Fisher-Yates using unbiased draws.
-     * Every ordering of the input indices is equally likely.
+    /**
+     * 用 Fisher-Yates 算法原地打乱数组，各下标排列等概率。
+     *
+     * @param items 会被重排的数组，空数组不消耗随机数。
      */
     public mut func shuffle<T>(items: Array<T>): Unit {
         for (index in 0..items.size) {

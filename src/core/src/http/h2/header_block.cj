@@ -13,21 +13,66 @@ import oros.binary.getU32BE
 import oros.bytes.ByteView
 import std.collection.ArrayList
 
+/**
+ * 区分普通首部和推送承诺两种首部块来源。
+ */
 public enum Http2HeaderBlockKind {
+    /**
+     * 由 HEADERS 开始的普通首部块。
+     */
     | Headers
+    /**
+     * 由 PUSH_PROMISE 开始的推送首部块。
+     */
     | PushPromise
 }
 
-/** One complete, owned compressed header block after frame overhead removal. */
+/**
+ * 已去除帧附加字段的独立压缩首部块。
+ */
 public class Http2HeaderBlock {
+    /**
+     * 指明首部块起始帧的类型。
+     *
+     * @return 普通首部或推送承诺。
+     */
     public let kind: Http2HeaderBlockKind
+    /**
+     * 标明承载整个首部块的流。
+     *
+     * @return 起始帧和续帧共用的流编号。
+     */
     public let streamId: Http2StreamId
+    /**
+     * 区分承载流和承诺的推送流。
+     *
+     * @return 承诺的编号，普通首部为 None。
+     */
     public let promisedStreamId: ?Http2StreamId
+    /**
+     * 保留起始 HEADERS 的结束方向标记。
+     *
+     * @return 该块同时结束流方向时为 true。
+     */
     public let endStream: Bool
     private let ownedBytes: Array<Byte>
 
+    /**
+     * 隔离压缩首部内容的外部修改。
+     *
+     * @return 拼接后的 HPACK 字节副本。
+     */
     public prop bytes: Array<Byte> { get() { ownedBytes.clone() } }
 
+    /**
+     * 保存首部元信息并复制压缩块。
+     *
+     * @param kind 首部块的起始类型。
+     * @param streamId 操作对应的流编号。
+     * @param promisedStreamId 推送承诺的目标流，无则为 None。
+     * @param endStream 是否同时结束流方向。
+     * @param bytes 去掉帧开销后的压缩字节。
+     */
     public init(
         kind: Http2HeaderBlockKind,
         streamId: Http2StreamId,
@@ -43,17 +88,27 @@ public class Http2HeaderBlock {
     }
 }
 
-/** Strict HEADERS/PUSH_PROMISE + CONTINUATION connection-level assembler. */
+/**
+ * 连接级首部组装器，严格校验 HEADERS 或 PUSH_PROMISE 后的续帧序列。
+ */
 public class Http2HeaderBlockAssembler {
     private let limits: Http2Limits
     private let fragments = ArrayList<Byte>()
     private var pending: ?PendingHeaderBlock = None<PendingHeaderBlock>
 
+    /**
+     * 配置累计压缩块的资源限制。
+     *
+     * @param limits HTTP/2 资源限额，默认 Http2Limits()。
+     */
     public init(limits!: Http2Limits = Http2Limits()) { this.limits = limits }
 
     /**
-     * Returns a block only when END_HEADERS closes it. While a block is open,
-     * every intervening frame must be CONTINUATION on the same stream.
+     * 逐帧输入，开放的块只能紧跟同流 CONTINUATION。
+     *
+     * @param frame 待解析的完整 HTTP/2 帧。
+     * @return 遇 END_HEADERS 时交付完整块，未完成或无关帧返回 None。
+     * @throws Http2ProtocolException 续帧顺序、填充、优先级或承诺编号无效，或压缩块超限。
      */
     public func accept(frame: Http2Frame): ?Http2HeaderBlock {
         if (let Some(active) <- pending) {
@@ -85,6 +140,11 @@ public class Http2HeaderBlockAssembler {
         None<Http2HeaderBlock>
     }
 
+    /**
+     * 检查是否仍在等待续帧。
+     *
+     * @return 已有未闭合的首部块时为 true。
+     */
     public func hasOpenBlock(): Bool { pending.isSome() }
 
     private func startHeaders(frame: Http2Frame): StartedHeaderBlock {

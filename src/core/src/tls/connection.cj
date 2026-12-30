@@ -54,23 +54,45 @@ import std.collection.ArrayList
 import std.deriving.Derive
 import std.sync.Monitor
 
-/* Closed or not, and how the last lifecycle ended. */
+/**
+ * 会话的逻辑状态，不表示引擎或传输的物理退役结果。
+ */
 @Derive[Equatable, ToString]
 public enum TlsConnectionState {
+    /**
+     * 会话已建立，收到对端关闭告警后仍需本端终结。
+     */
     | Open
+    /**
+     * 已开始有序关闭，停止接纳新的应用读写。
+     */
     | Closing
+    /**
+     * 已完成有序关闭，资源释放结果须另行检查。
+     */
     | Closed
+    /**
+     * 本端主动中止或因操作失败终止会话。
+     */
     | Aborted
 }
 
-/* Why a TLS byte stream ended; stable evidence retained after release. */
+/**
+ * TLS 字节流结束的原因，资源释放后仍保留，不能代替物理退役证明。
+ */
 @Derive[Equatable, ToString]
 public enum TlsClosureEvidence {
-    /* Both directions ended with close_notify. */
+    /**
+     * 双向 `close_notify` 交换已完成，仅收到对端告警不足以确认。
+     */
     | CloseNotify
-    /* The transport ended before the peer's close_notify. */
+    /**
+     * 尚需 TLS 记录时传输已到 EOF，后续清理不覆盖此截断证据。
+     */
     | PeerClosedWithoutCloseNotify
-    /* This side aborted; no shutdown was attempted. */
+    /**
+     * 本端放弃继续握手或传输，未完成双向关闭。
+     */
     | LocalAbort
 }
 
@@ -90,16 +112,7 @@ enum TlsCleanupFailure {
 }
 
 /**
- * One connection's retirement evidence.
- *
- * Two independent facts are published separately and never overwrite each
- * other: the native engine release, and the transport stop together with what
- * the transport can say about its own endpoint. `requireNativeRetirement` is the
- * unchanged native-only contract existing consumers register; the combined proof
- * is a separate entry point used to settle a charged generation use. A fact is
- * stable once published: a raw stop cannot retroactively turn an already
- * reported native release into a failure, and a native failure is never
- * reported twice as both a security and a transport fault.
+ * 仅供一次建立尝试使用的退役回执。分别记录引擎释放和密文传输停止，既覆盖交付前失败，也覆盖成功交付后的会话终结。传输失败不改写引擎释放结果。
  */
 public class TlsConnectRetirement {
     private let gate = Monitor()
@@ -121,11 +134,16 @@ public class TlsConnectRetirement {
 
     private let acquireAuthority: ?() -> Unit
 
+    /**
+     * 创建不附加引擎接纳条件的一次性回执。
+     */
     public init() { acquireAuthority = None }
 
-    /** Adds one bounded synchronous engine-admission claim, without
-     * retaining a credential or provider. A thrown refusal prevents factory
-     * entry but does not erase ownership of the consumed transport. */
+    /**
+     * 在引擎工厂前增加一次同步接纳检查。先检查握手期限与取消；拒绝时不创建引擎，已接管的传输仍要退役。
+     *
+     * @param claimEngine 须在有限时间内返回的回调，抛错拒绝进入工厂，成功不保证握手或交付成功。
+     */
     public init(claimEngine: () -> Unit) { acquireAuthority = Some(claimEngine) }
 
     func claimEngine(options: IOOptions, reader: DirectReader): Unit {
@@ -197,11 +215,11 @@ public class TlsConnectRetirement {
         }
     }
 
-    /*
-     * The native-only contract, unchanged for existing consumers: no engine was
-     * created, or its release finished without cleanup failure. Transport facts
-     * never influence it, so a raw stop failure is never reported twice as both
-     * a transport and a security failure.
+    /**
+     * 仅检查引擎退役，不等待传输。未开始或已确认没有引擎需释放时正常返回；释放失败则重抛原错误。
+     *
+     * @throws IllegalStateException 已开始但尚无引擎释放结论。
+     * @throws Exception 引擎释放时记录了异常。
      */
     public func requireNativeRetirement(): Unit {
         let problem = synchronized(gate) {
@@ -212,10 +230,10 @@ public class TlsConnectRetirement {
     }
 
     /**
-     * The combined proof used to settle an admitted generation use: the native
-     * half above, the transport half of this attempt, and — when the transport
-     * can state one — its endpoint verdict. A wire that was acquired but never
-     * stopped refuses here even though no engine failure exists.
+     * 检查引擎释放、已取得传输的停止及可用的端点确认。若清理失败，优先报告引擎原错误。
+     *
+     * @throws IllegalStateException 尚无完整退役证明且未记录清理错误。
+     * @throws Exception 引擎或传输清理时记录了异常。
      */
     public func requireCombinedRetirement(): Unit {
         let (problem, native, transport) = synchronized(gate) {
@@ -233,16 +251,20 @@ public class TlsConnectRetirement {
         !acquired || (transportReported && transportFailure.isNone() && (endpointConfirmed ?? true))
     }
 
-    /* Whether both halves are proven, without raising. A caller that owns a
-     * charged attempt uses this to decide settlement and to keep an explicit
-     * retry owner otherwise; it never reports a failure. */
+    /**
+     * 查询本次尝试是否已无待退役资源，不抛出清理错误。
+     *
+     * @return 尚未开始或引擎及所取得的传输均确认退役时为 `true`；可跟踪端点还须确认自身退役。
+     */
     public func combinedRetirementConfirmed(): Bool {
         synchronized(gate) { nativeConfirmedLocked() && transportConfirmedLocked() }
     }
 
-    /** Retries only an acquired ciphertext stop that kept its original
-     * owner. An unconfirmed native release is never replayed. Concurrent
-     * callers observe false until the in-flight retry has actually settled. */
+    /**
+     * 只重试保留了原所有者的密文传输停止，不重放引擎释放。只有引擎已确认退役时才允许重试。
+     *
+     * @return 两部分均已确认时为 `true`；无可用所有者、重试未成功或另一重试仍在进行时为 `false`。
+     */
     public func retryCombinedRetirement(): Bool {
         let selected: ?DirectResource = synchronized(gate) {
             if (!nativeConfirmedLocked()) { return false }
@@ -396,9 +418,8 @@ private class TlsRecordOutput {
     }
 }
 
-/*
- * Owns one engine and the ciphertext duplex. Construction consumes reader,
- * writer and resource whether the handshake succeeds or fails.
+/**
+ * 拥有一个引擎和密文双工的 TLS 会话。建立入口无论成败均接管传输。允许一个应用读和一个应用写并行；调用方须用 `close` 或 `abort` 终结会话。
  */
 public class TlsSession {
     private let engine: TlsEngine
@@ -456,39 +477,92 @@ public class TlsSession {
 
     /* ---- read-only progress, one layer per property ---- */
 
+    /**
+     * 累计交付到应用读缓冲区的数据，包括随后刷新失败时已交付的前缀。
+     *
+     * @return 明文字节数，不含 TLS 记录开销。
+     */
     public prop plaintextBytesRead: Int64 { get() { synchronized(stateGate) { plaintextReadCount } } }
+    /**
+     * 累计引擎已接受的应用数据，不表示已发送到对端。
+     *
+     * @return 已接受的明文字节数。
+     */
     public prop plaintextBytesWritten: Int64 {
         get() { synchronized(stateGate) { plaintextWriteCount } }
     }
+    /**
+     * 累计从引擎取出的输出，可能尚未全部写入传输。
+     *
+     * @return 已排出的密文字节数。
+     */
     public prop ciphertextBytesDrained: Int64 {
         get() { synchronized(stateGate) { ciphertextDrainedCount } }
     }
+    /**
+     * 累计引擎已接受的传输输入。
+     *
+     * @return 已送入引擎的密文字节数。
+     */
     public prop ciphertextBytesFed: Int64 { get() { synchronized(stateGate) { ciphertextFedCount } } }
+    /**
+     * 累计底层实际读取量，包含 I/O 失败时报告的进度。
+     *
+     * @return 从传输读入的字节数，包括握手流量。
+     */
     public prop transportBytesRead: Int64 { get() { synchronized(stateGate) { transportReadCount } } }
+    /**
+     * 累计底层实际写入量，包含 I/O 失败时报告的进度。
+     *
+     * @return 写入传输的字节数，包括握手流量。
+     */
     public prop transportBytesWritten: Int64 {
         get() { synchronized(stateGate) { transportWriteCount } }
     }
 
+    /**
+     * 查询会话逻辑生命周期。
+     *
+     * @return 当前打开、关闭中、已关闭或已中止状态。
+     */
     public prop state: TlsConnectionState { get() { synchronized(stateGate) { stateValue } } }
+    /**
+     * 查询 TLS 层的终结依据，不用于确认端点释放。
+     *
+     * @return 已记录的结束原因，尚无结论时为 `None`。
+     */
     public prop closureEvidence: ?TlsClosureEvidence {
         get() { synchronized(stateGate) { evidence } }
     }
+    /**
+     * 确定 IOOptions 期限所用时钟域。
+     *
+     * @return 底层密文读取器的时钟。
+     */
     public prop clock: Clock { get() { reader.clock } }
 
-    /*
-     * The transport stop that `abort` attempted but could not perform. While
-     * this is set, ownership is still held by the blocked direction and the
-     * session must not be reported as having retired cleanly.
+    /**
+     * 保留首次停止底层传输时记录的异常，后续重试成功也不清除此诊断。
+     *
+     * @return 首次停止异常，尚未记录时为 `None`；是否退役另查 `physicalRetirementConfirmed`。
      */
     public prop transportStopFailure: ?Exception {
         get() { synchronized(stateGate) { transportStopError } }
     }
 
+    /**
+     * 读取握手时保存的协商结果，不访问传输或复制证书，关闭后仍可用。
+     *
+     * @return 协商快照，若引擎不支持 `TlsHandshakeReporting` 则为 `None`。
+     */
     public func handshakeInfo(): ?TlsHandshakeInfo { negotiated }
 
-    /** Query the live engine without transport I/O. None means that the
-     * provider lacks the reporting capability. A closing session refuses new
-     * queries with Closed. An admitted query finishes before engine release. */
+    /**
+     * 按需查询本次握手证据，不执行传输 I/O。查询与引擎操作串行，已接纳的查询完成后才能释放引擎。
+     *
+     * @return 关闭后仍可读的证据；`None` 表示引擎不支持报告，区别于没有对端证书。
+     * @throws TlsException 会话已开始关闭时报告 `Closed`，或提供方提取证据失败。
+     */
     public func peerEvidence(): ?TlsPeerEvidence {
         if (!lifecycle.admit()) { throw TlsException(TlsErrorCode.Closed, "TLS session is closing") }
         try {
@@ -503,6 +577,29 @@ public class TlsSession {
 
     /* ---- construction ---- */
 
+    /**
+     * 在已打开的密文双工上完成客户端握手，不代为拨号。
+     *
+     * @param provider 显式选择的客户端提供方。
+     * @param context 用于核验对端的客户端配置。
+     * @param reference 须按证书验证的 DNS 或 IP 身份。
+     * @param reader 接管的密文读取器，其时钟用于握手。
+     * @param writer 同一双工的密文写入器。
+     * @param resource 双工终结权，入口即接管，失败时也会尝试中止。
+     * @param serverName 可选 SNI，默认 `None`，不替代参考身份。
+     * @param peerPort 会话缓存使用的非零服务端口，默认 `None`，不自动查找票据。
+     * @param signer 未绑定外部密钥时可提供的签名服务，默认 `None`。
+     * @param decryptor 未绑定外部密钥时可提供的解密服务，默认 `None`。
+     * @param ciphertextChunk 每块密文字节数，1 至 65536，默认 16384。
+     * @param options 握手和外部私钥操作共用的预算，默认 `IOOptions()`。
+     * @param retirement 本次建立及最终清理专用的一次性回执，默认 `None`。
+     * @return 已完成握手、由调用方终结的客户端会话。
+     * @throws IllegalArgumentException 密文块大小越界或试图覆盖已绑定的私钥服务。
+     * @throws IllegalStateException 重用退役回执或身份密钥已关闭。
+     * @throws TlsException 提供方能力不足、配置不匹配、握手或私钥操作失败。
+     * @throws IOException 握手被取消、超时或传输失败。
+     * @throws Exception 接纳回调拒绝时传播原异常。
+     */
     public static func connect(provider: TlsProvider, context: TlsClientContext,
         reference: TlsReferenceIdentity, reader: DirectReader, writer: DirectWriter,
         resource: DirectResource, serverName!: ?String = None, peerPort!: ?UInt16 = None,
@@ -517,9 +614,26 @@ public class TlsSession {
         }, reader, writer, resource, ciphertextChunk, services, options, retirement: retirement)
     }
 
-    /** Consumes the ciphertext duplex on entry. Optional one-shot retirement
-     * evidence covers failure before publication and the eventual terminal of
-     * a returned session; engine and transport facts are independent. */
+    /**
+     * 使用固定身份在已接收的密文双工上完成服务端握手。
+     *
+     * @param provider 显式选择的服务端提供方。
+     * @param context 固定的服务端身份及客户端认证配置。
+     * @param reader 接管的密文读取器，其时钟用于握手。
+     * @param writer 同一双工的密文写入器。
+     * @param resource 双工终结权，入口即接管，失败时也会尝试中止。
+     * @param signer 未绑定外部密钥时可提供的签名服务，默认 `None`。
+     * @param decryptor 未绑定外部密钥时可提供的解密服务，默认 `None`。
+     * @param ciphertextChunk 每块密文字节数，1 至 65536，默认 16384。
+     * @param options 握手和外部私钥操作共用的预算，默认 `IOOptions()`。
+     * @param retirement 本次建立及最终清理专用的一次性回执，默认 `None`。
+     * @return 已完成握手、由调用方终结的固定服务端会话。
+     * @throws IllegalArgumentException 密文块大小越界或试图覆盖已绑定的私钥服务。
+     * @throws IllegalStateException 重用退役回执或身份密钥已关闭。
+     * @throws TlsException 提供方能力不足、配置不匹配、握手或私钥操作失败。
+     * @throws IOException 握手被取消、超时或传输失败。
+     * @throws Exception 接纳回调拒绝时传播原异常。
+     */
     public static func accept(provider: TlsProvider, context: TlsServerContext,
         reader: DirectReader, writer: DirectWriter, resource: DirectResource,
         signer!: ?TlsExternalSigner = None, decryptor!: ?TlsExternalDecryptor = None,
@@ -533,7 +647,24 @@ public class TlsSession {
         }, reader, writer, resource, ciphertextChunk, services, options, retirement: retirement)
     }
 
-    /* Consumes the transport on entry, even when the selected provider cannot route. */
+    /**
+     * 按 ClientHello 的 SNI 选择完整上下文并完成握手。无默认证书，不支持路由时仍接管传输。
+     *
+     * @param provider 实现 `TlsRoutedServerProvider` 的提供方。
+     * @param selector 精确服务名路由表，外部私钥服务随选中上下文确定。
+     * @param reader 接管的密文读取器，其时钟用于握手。
+     * @param writer 同一双工的密文写入器。
+     * @param resource 双工终结权，入口即接管，失败时也会尝试中止。
+     * @param ciphertextChunk 每块密文字节数，1 至 65536，默认 16384。
+     * @param options 握手和外部私钥操作共用的预算，默认 `IOOptions()`。
+     * @param retirement 本次建立及最终清理专用的一次性回执，默认 `None`。
+     * @return 已完成握手、由调用方终结的路由服务端会话。
+     * @throws IllegalArgumentException 密文块大小越界。
+     * @throws IllegalStateException 重用退役回执。
+     * @throws TlsException 提供方能力不足、配置不匹配、握手或私钥操作失败。
+     * @throws IOException 握手被取消、超时或传输失败。
+     * @throws Exception 接纳回调拒绝时传播原异常。
+     */
     public static func accept(provider: TlsProvider, selector: TlsServerContextSelector,
         reader: DirectReader, writer: DirectWriter, resource: DirectResource,
         ciphertextChunk!: Int64 = TlsDefaultCiphertextChunk, options!: IOOptions = IOOptions(),
@@ -625,9 +756,14 @@ public class TlsSession {
 
     /* ---- application data ---- */
 
-    /*
-     * One plaintext read step. Returns the application bytes written into the
-     * destination, or 0 only for a clean close_notify end of stream.
+    /**
+     * 读取一段应用明文。对端 `close_notify` 后仍须调用 `close` 或 `abort`；本端有序收尾退役应用读时报告 `LocalReadRetired`，不作对端 EOF。
+     *
+     * @param destination 接收明文的数组，空数组只检查选项及关闭状态。
+     * @param options 本次读取的取消与期限选项，默认 `IOOptions()`。
+     * @return 写入目标前缀的字节数；空目标返回 0，非空目标仅在收到对端关闭告警后返回 0。
+     * @throws TlsException 会话关闭、记录无效、无进度或底层提前 EOF；截断为 `PeerClosedWithoutCloseNotify`。
+     * @throws IOException 并发读报告 `Busy`，取消、超时或传输失败时 `transferred` 仅计本次已交付明文；已接纳的读失败通常中止会话。
      */
     public func read(destination: Array<Byte>, options!: IOOptions = IOOptions()): Int64 {
         if (destination.isEmpty()) { requireOpen(options); return 0 }
@@ -683,9 +819,14 @@ public class TlsSession {
         }
     }
 
-    /*
-     * One plaintext write step. Returns the prefix the engine consumed, so a
-     * caller retries exactly the remainder and never replays an accepted byte.
+    /**
+     * 向引擎提交一段明文，短写时只续写剩余部分。收到对端关闭告警后非空写被拒绝，不妨碍本端继续关闭握手。
+     *
+     * @param source 本次借用的明文视图。
+     * @param options 本次写入的取消与期限选项，默认 `IOOptions()`。
+     * @return 已接受的明文前缀字节数，空输入通过选项和关闭检查后返回 0。
+     * @throws TlsException 会话关闭、无进度或协议失败；收到对端关闭告警后非空写报 `Closed` 且进度为 0。
+     * @throws IOException 并发写报告 `Busy`，取消、超时或传输失败时 `transferred` 只计本次已接受明文，不表示对端已收到。
      */
     public func write(source: ByteView, options!: IOOptions = IOOptions()): Int64 {
         requireOpen(options)
@@ -759,10 +900,13 @@ public class TlsSession {
 
     /* ---- lifecycle ---- */
 
-    /*
-     * Graceful close: stop admission and request that the application reader
-     * retire. Wait for both record owners before sending and receiving
-     * close_notify on the caller's budget. Release the engine and duplex once.
+    /**
+     * 停止接纳并请求应用读退出，等在途调用归还后交换 `close_notify`。失败时中止会话，已记录的截断原因保留；重复调用等待释放，不重复握手。
+     *
+     * @param options 等待在途调用和关闭握手的预算，默认 `IOOptions()`，不限定实际清理耗时。
+     * @throws TlsException 双向关闭失败，包括仍需记录时传输提前结束。
+     * @throws IOException 操作取消、到期或传输失败。
+     * @throws Exception 资源释放报告原始清理异常。
      */
     public func close(options!: IOOptions = IOOptions()): Unit {
         if (!lifecycle.admitShutdown()) {
@@ -789,15 +933,10 @@ public class TlsSession {
         lifecycle.awaitRelease()
     }
 
-    /*
-     * Never sends close_notify. Wakes a blocked transport call, stops admission
-     * and returns only after the engine really was released.
-     */
-    /*
-     * Requests a local abort. The stop is attempted first; if the transport
-     * refuses to stop, that failure is recorded and reported, the session does
-     * not pretend to have retired, and in-flight ownership stays owned until the
-     * blocked direction really returns.
+    /**
+     * 停止接纳并尝试打断密文传输，不主动发送 `close_notify`。正常返回前等待实际释放；若停止被拒绝，在途调用仍持有资源直至退出。
+     *
+     * @throws Exception 传输停止或引擎释放失败时报告原异常。
      */
     public func abort(): Unit {
         if (isClosed()) {
@@ -827,6 +966,11 @@ public class TlsSession {
         }
     }
 
+    /**
+     * 判断会话是否已进入逻辑终态，不等待资源释放。
+     *
+     * @return 已关闭或中止时为 `true`，仅开始有序关闭时仍为 `false`。
+     */
     public func isClosed(): Bool { synchronized(stateGate) { closedFlag } }
 
     /* The native half: the engine was released and no cleanup failure was
@@ -856,17 +1000,10 @@ public class TlsSession {
      */
     func transportEndpointRetirement(): ?Bool { trackedEndpoint(resource) }
 
-    /*
-     * A physical retirement receipt for a wrapper such as an HTTP protocol
-     * owner: the terminal is closed, the engine was released without cleanup
-     * failure, and the duplex really stopped. A no-op close or a stop still in
-     * flight reports false.
+    /**
+     * 核对逻辑终态、引擎无错误释放以及密文双工实际停止。可跟踪流还须确认端点退役；普通传输只能以停止成功为据。
      *
-     * When the transport is a tracked stream, its endpoint receipt is
-     * authoritative and must confirm. A generic transport without that evidence
-     * is accepted only because a successful stop is the one fact this layer can
-     * observe; `transportEndpointRetirement()` reports `None` there, so a caller
-     * that requires a tracked endpoint can refuse it instead of guessing.
+     * @return 上述条件全部满足时为 `true`，停止仍在进行时为 `false`。
      */
     public func physicalRetirementConfirmed(): Bool {
         synchronized(stateGate) { if (!closedFlag) { return false } }

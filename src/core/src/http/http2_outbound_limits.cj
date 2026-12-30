@@ -4,16 +4,45 @@ import std.collection.HashMap
 import std.sync.{AtomicBool, Mutex}
 import oros.http.h2.Http2DataClaim
 
-/** Bounds admitted HTTP/2 wire buffers across one managed client or listener.
- * DATA counts the nine-byte frame envelope. Ordinary control has its own
- * ceiling; bounded per-connection retirement frames do not use either lane. */
+/**
+ * 限制同一托管客户端或监听器上的发送缓冲；DATA 计入九字节帧头，普通控制帧单独计量，连接退役帧另有界限。
+ */
 public struct Http2OutboundLimits {
+    /**
+     * 记录已接纳 DATA 帧的总字节额度。
+     * @return 已接纳 DATA 帧的总字节额度。
+     */
     public let dataBytes: UInt64
+    /**
+     * 记录普通控制帧的总字节额度。
+     * @return 普通控制帧的总字节额度。
+     */
     public let ordinaryControlBytes: UInt64
+    /**
+     * 记录单个所有者的 DATA 字节上限。
+     * @return 单个所有者的 DATA 字节上限。
+     */
     public let dataBytesPerOwner: UInt64
+    /**
+     * 记录同时计量的所有者数量上限。
+     * @return 同时计量的所有者数量上限。
+     */
     public let maximumOwners: Int64
+    /**
+     * 记录可选的收发 DATA 联合限制，默认无。
+     * @return 可选的收发 DATA 联合限制，默认无。
+     */
     public let managedData: ?Http2ManagedDataLimits
 
+    /**
+     * 配置跨连接发送额度。
+     * @param dataBytes 全局 DATA 字节数，默认 119 MiB。
+     * @param ordinaryControlBytes 普通控制帧字节数，默认 1 MiB。
+     * @param dataBytesPerOwner 单所有者 DATA 字节数，默认 32 MiB。
+     * @param maximumOwners 最多所有者数，默认 8192。
+     * @param managedData 可选托管收发限制，默认无。
+     * @throws IllegalArgumentException 字节额度为零、单所有者超过总量、两类总量之和溢出或所有者数不在 1 至 65536。
+     */
     public init(dataBytes!: UInt64 = 119u64 * 1048576u64, ordinaryControlBytes!: UInt64 = 1048576u64,
         dataBytesPerOwner!: UInt64 = 32u64 * 1048576u64, maximumOwners!: Int64 = 8192,
         managedData!: ?Http2ManagedDataLimits = None) {
@@ -33,13 +62,33 @@ public struct Http2OutboundLimits {
     }
 }
 
-/** Receives have a separate host allowance; a route and an origin each cap
- * the sum of their retained receive payloads and pending outbound DATA. */
+/**
+ * 单列主机接收额度；路由和源站限制均合计保留的接收载荷与待发送 DATA。
+ */
 public struct Http2ManagedDataLimits {
+    /**
+     * 记录全局接收载荷的字节额度。
+     * @return 全局接收载荷的字节额度。
+     */
     public let receiveBytes: UInt64
+    /**
+     * 记录每条路由的收发合计字节额度。
+     * @return 每条路由的收发合计字节额度。
+     */
     public let bytesPerRoute: UInt64
+    /**
+     * 记录每个源站的收发合计字节额度。
+     * @return 每个源站的收发合计字节额度。
+     */
     public let bytesPerOrigin: UInt64
 
+    /**
+     * 配置托管 DATA 资源上限。
+     * @param receiveBytes 接收字节数，默认 8388480。
+     * @param bytesPerRoute 路由字节数，默认 32 MiB。
+     * @param bytesPerOrigin 源站字节数，默认 64 MiB。
+     * @throws IllegalArgumentException 接收或路由额度为零，或路由额度超过源站额度。
+     */
     public init(receiveBytes!: UInt64 = 8388480u64, bytesPerRoute!: UInt64 = 32u64 * 1048576u64,
         bytesPerOrigin!: UInt64 = 64u64 * 1048576u64) {
         if (receiveBytes == 0u64 || bytesPerRoute == 0u64 || bytesPerRoute > bytesPerOrigin) {

@@ -8,9 +8,18 @@ foreign {
         capacity: UInt64, outSize: CPointer<UInt64>): Int32
 }
 
-/** Explicit RFC 6455 capability from the same static provider as TLS. SHA-1 here
- * is only the handshake Accept transformation, not a certificate verifier. */
+/**
+ * 通过与 TLS 相同的 AWS-LC 静态提供方显式接入 RFC 6455 所需的随机字节和握手计算。
+ * SHA-1 仅用于握手的 Accept 变换，不用于证书验证。
+ */
 public class AwsLcWebSocketCrypto <: WebSocketCrypto {
+    /**
+     * 为 WebSocket 生成指定数量的随机字节。
+     * @param size 所需字节数；零表示不调用原生随机源。
+     * @return 长度为 `size` 的独立数组。
+     * @throws IllegalArgumentException 请求数量为负。
+     * @throws WebSocketException 原生随机源失败，错误码为 `CryptoFailure`。
+     */
     public func randomBytes(size: Int64): Array<Byte> {
         if (size < 0) { throw IllegalArgumentException("Negative random byte count") }
         if (size == 0) { return Array<Byte>() }
@@ -23,6 +32,12 @@ public class AwsLcWebSocketCrypto <: WebSocketCrypto {
         bytes
     }
 
+    /**
+     * 计算输入的 SHA-1 摘要并编码为 Base64，不自动拼接 WebSocket GUID。
+     * @param input 已由调用方拼好的握手输入字节。
+     * @return 用于 Accept 字段的 28 个 ASCII 字符，不含终止零字节。
+     * @throws WebSocketException 原生计算失败、输出长度或终止符不符，错误码为 `CryptoFailure`。
+     */
     public func sha1Base64(input: Array<Byte>): String {
         let output = Array<Byte>(29, repeat: 0xff) // 28 ASCII bytes plus the ABI's NUL
         let length = Array<UInt64>(1, repeat: 0)

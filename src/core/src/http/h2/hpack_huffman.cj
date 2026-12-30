@@ -71,7 +71,14 @@ private let HpackHuffmanLengths: Array<UInt8> = [
  */
 private let HpackHuffmanTree = buildHuffmanTree()
 
-/** Encodes with a hard output ceiling and RFC EOS-prefix padding. */
+/**
+ * 按 HPACK 哈夫曼表编码，以 EOS 前缀填充末字节。
+ *
+ * @param input 待压缩的原始字节。
+ * @param maxOutputBytes 输出字节上限，默认 65536。
+ * @return 编码后的独立字节数组，不含长度前缀。
+ * @throws HpackException 编码输出超出指定上限。
+ */
 public func encodeHpackHuffman(input: Array<Byte>, maxOutputBytes!: UInt64 = 65536u64): Array<Byte> {
     let output = ArrayList<Byte>()
     var accumulator = 0u64
@@ -98,7 +105,14 @@ public func encodeHpackHuffman(input: Array<Byte>, maxOutputBytes!: UInt64 = 655
     output.toArray()
 }
 
-/** Decodes bit-by-bit with strict EOS, prefix, padding and output limits. */
+/**
+ * 逐位解码 HPACK 哈夫曼数据，校验 EOS 和末尾填充。
+ *
+ * @param input 不含长度前缀的哈夫曼载荷。
+ * @param maxOutputBytes 输出字节上限，默认 65536。
+ * @return 解码后的独立字节数组。
+ * @throws HpackException 位序列中含 EOS、填充非法或输出超限。
+ */
 public func decodeHpackHuffman(input: Array<Byte>, maxOutputBytes!: UInt64 = 65536u64): Array<Byte> {
     let output = ArrayList<Byte>()
     var code = 0u64

@@ -6,23 +6,32 @@ import oros.io.{DirectReader, DirectStream, DirectStreamWriter, IOErrorKind, IOE
     StreamViews}
 import std.sync.Monitor
 
-/*
- * How one standard stream actually ended.
- *
- * `Finished` is the lane's own real end: EOF for a read direction, the whole
- * input accepted for stdin, or an empty input. `IoFailure` is a terminal I/O
- * error of this lane. `EngineStopped` is the engine withdrawing the capture: it
- * is never reported as if the child had finished writing, and a real EOF that
- * already happened is never rewritten into it.
+/**
+ * 区分单路传输实际结束的原因。引擎撤回不能冒充 EOF，也不会改写已发生的正常结束。
  */
 public enum ProcessLaneEnd <: Equatable<ProcessLaneEnd> {
+    /**
+     * 输出已读到 EOF，或标准输入已全部被接受，包括空输入。
+     */
     | Finished
+    /**
+     * 本路因终止性 I/O 错误结束。
+     */
     | IoFailure
+    /**
+     * 引擎停止了本路，未观察到正常结束。
+     */
     | EngineStopped
-    /* The lane ended on a non-I/O refusal, carried separately by its caller. */
+    /**
+     * 本路请求被非 I/O 故障拒绝，原始对象另行保存。
+     */
     | RequestRefused
 
-    /* True only for the same terminal fate, so a stopped lane is never EOF. */
+    /**
+     * 按终态种类比较，不把引擎停止等同于正常完成。
+     * @param other 另一传输终态。
+     * @return 仅在两者属于同一分支时为真。
+     */
     public operator func ==(other: ProcessLaneEnd): Bool {
         match ((this, other)) {
             case (ProcessLaneEnd.Finished, ProcessLaneEnd.Finished) => true
@@ -34,64 +43,111 @@ public enum ProcessLaneEnd <: Equatable<ProcessLaneEnd> {
     }
 }
 
-/*
- * A lane's terminal non-I/O fault, kept as the object that was raised.
- *
- * The adapter may refuse a request with a program fault after earlier bytes
- * were already delivered. That is not an `IOException` and carries no progress
- * of its own, so it travels here with its identity intact while the lane's
- * trusted earlier bytes stay in `prefix`, `observedBytes` and `stdinBytes`.
+/**
+ * 保留拒绝请求的非 I/O 故障对象。该请求不提供额外进度，之前确认的传输量仍有效。
  */
 public enum ProcessLaneRefusal {
+    /**
+     * 以 Exception 抛出的原始拒绝对象。
+     */
     | Fault(Exception)
+    /**
+     * 以 Error 抛出的原始拒绝对象。
+     */
     | Faulted(Error)
 }
 
-/*
- * Failure of releasing one local end after its lane work was over.
- *
- * It stays out of the lane's terminal failure and out of the capture's raised
- * exceptions: a release fault is separate evidence, so the lane's prefix,
- * observed count and terminal status remain exactly as they were.
+/**
+ * 单独记录本地端点释放失败，不覆盖本路传输的前缀、计数或终态。
  */
 public enum ProcessReleaseFailure {
+    /**
+     * 释放端点时报出的原始 I/O 异常。
+     */
     | IoFailure(IOException)
+    /**
+     * 释放端点时抛出的其他 Exception 对象。
+     */
     | Raised(Exception)
+    /**
+     * 释放端点时抛出的 Error 对象。
+     */
     | RaisedError(Error)
-    /* Two real release faults for one end, kept as the objects raised. */
+    /**
+     * 同一端点存在多项释放故障，以有序对保留。
+     */
     | Both(ProcessReleasePair)
 }
 
-/* The two faults of one end when both its pump and the engine abort reported. */
+/**
+ * 按观察先后组合同一端点的释放故障，例如传输任务释放失败后引擎中止又失败。
+ */
 public class ProcessReleasePair {
+    /**
+     * 保留先前的释放记录。
+     * @return 先观察到的故障或故障组合。
+     */
     public let first: ProcessReleaseFailure
+    /**
+     * 补充后续释放记录。
+     * @return 后观察到的故障或故障组合。
+     */
     public let second: ProcessReleaseFailure
 
+    /**
+     * 按给定顺序保存两项记录，不改写原始异常。
+     * @param first 先前的释放故障。
+     * @param second 随后观察到的释放故障。
+     */
     public init(first: ProcessReleaseFailure, second: ProcessReleaseFailure) {
         this.first = first
         this.second = second
     }
 }
 
-/*
- * Independent evidence for one captured output stream.
- *
- * `prefix` is exactly the retained bytes, stored in this stream's own
- * budget-sized array, which the result owns. `observedBytes` counts every byte
- * delivered — from a failing request, and past the budget — while
- * `observedAtLeast` marks saturation at `Int64.Max` without shortening the
- * drain. `overflow` latches on the first unretained byte. `failure`, `end` and
- * `releaseFailure` keep the lane's terminal error, how it ended, and what
- * releasing the end separately reported.
+/**
+ * 记录一路输出独立的保留前缀、全部观察量及结束原因，截断保留不等于停止排空。
  */
 public struct ProcessOutput {
+    /**
+     * 只展示本路预算内实际收到的前缀，底层存储由结果持有。
+     * @return 保留字节的视图，未保留任何字节时为空。
+     */
     public let prefix: ByteView
+    /**
+     * 累计本路交付的所有字节，包含失败请求的有效前缀和未保留的字节。
+     * @return 观察字节数，超过 Int64.Max 时饱和。
+     */
     public let observedBytes: Int64
+    /**
+     * 区分恰好达到计数上限和真实总数已超出上限。
+     * @return 仅实际字节数超过 Int64.Max 时为真，此时观察量为下界。
+     */
     public let observedAtLeast: Bool
+    /**
+     * 标识是否已有字节因保留预算不足而未被保存。
+     * @return 从首个未保留字节起为真。
+     */
     public let overflow: Bool
+    /**
+     * 单列本路读取的终止性 I/O 异常。
+     * @return 原始异常，未记录时为 None。
+     */
     public let failure: Option<IOException>
+    /**
+     * 保存本路请求遭拒时的非 I/O 故障。
+     * @return 原始拒绝记录，未发生时为 None。
+     */
     public let refusal: Option<ProcessLaneRefusal>
+    /**
+     * 说明排空因何停止。
+     * @return 读取的实际终态，只有 Finished 表示已见 EOF。
+     */
     public let end: ProcessLaneEnd
+    /**
+     * 单列释放读端的故障，不替代传输错误。
+     * @return 释放故障记录，没有时为 None。
+     */
     public let releaseFailure: Option<ProcessReleaseFailure>
 
     /* Package-internal: only a real drain may publish these counts. */
@@ -115,19 +171,44 @@ public struct ProcessOutput {
     }
 }
 
-/*
- * One capture's three lanes, after all three pumps retired and each local end
- * was either released by its own lane or left to the engine's ordered abort.
- * Exit observation and reaping are separate barriers owned by the process
- * engine, so a child that inherited a pipe can still be alive here.
+/**
+ * 三路传输任务退役后的记录。退出观察与回收另行等待，持有继承管道的进程仍可能存活。
  */
 public struct ProcessStreamsCapture {
+    /**
+     * 统计标准输入被接受的前缀，包含失败写入已经接受的部分。
+     * @return 累计写入字节数，不代表子进程已读取。
+     */
     public let stdinBytes: Int64
+    /**
+     * 记录终止标准输入写入的 I/O 故障。
+     * @return 写入异常，没有时为 None。
+     */
     public let stdinFailure: Option<IOException>
+    /**
+     * 记录标准输入遭拒的非 I/O 故障。
+     * @return 原始拒绝记录，没有时为 None。
+     */
     public let stdinRefusal: Option<ProcessLaneRefusal>
+    /**
+     * 区分输入全部被接受、故障与引擎停止。
+     * @return 标准输入传输的实际终态。
+     */
     public let stdinEnd: ProcessLaneEnd
+    /**
+     * 单列释放标准输入写端的故障。
+     * @return 释放故障记录，没有时为 None。
+     */
     public let stdinReleaseFailure: Option<ProcessReleaseFailure>
+    /**
+     * 保存末级标准输出的排空情况。
+     * @return 标准输出的前缀、观察量和终态记录。
+     */
     public let stdout: ProcessOutput
+    /**
+     * 保存管线合并错误流的排空情况。
+     * @return 标准错误的前缀、观察量和终态记录。
+     */
     public let stderr: ProcessOutput
 
     init(stdinBytes: Int64, stdinFailure: Option<IOException>, stdinRefusal: Option<ProcessLaneRefusal>,
@@ -142,15 +223,11 @@ public struct ProcessStreamsCapture {
         this.stderr = stderr
     }
 
-    /*
-     * The same capture with the engine's ordered-abort evidence folded into each
-     * release field: index 0 stdin, 1 stdout, 2 stderr. Called after stdin and
-     * then both outputs were aborted, before publishing.
-     *
-     * Only those three fields can differ; prefixes, counts, overflow flags,
-     * terminal failures and lane ends are carried over, and a pump's own release
-     * fault is kept beside the abort's. Returns a value, so anything already
-     * handed out is unchanged.
+    /**
+     * 按端点合并引擎中止时的释放故障。原有故障在前，同一异常对象只记录一次，传输记录不变。
+     * @param releases 依次为 stdin、stdout、stderr 的三项释放记录，无故障的位置传 None。
+     * @return 更新释放记录后的新值，原结果不变。
+     * @throws IllegalArgumentException 数组长度不是三。
      */
     public func withOwnerReleases(releases: Array<Option<ProcessReleaseFailure>>): ProcessStreamsCapture {
         if (releases.size != 3) {
@@ -226,18 +303,19 @@ internal func sameReleaseFailure(left: ProcessReleaseFailure,
     }
 }
 
-/*
- * The memory one capture may use, allocated up front and consumed once.
- *
- * The engine reserves it before constructing this, so only the accounted copies
- * happen here: one stdin snapshot, an exact store per output, and one scratch
- * per drain. Nothing later grows or re-reserves. A caller that abandons the
- * buffers must `clear()` them; consuming them empties this object, so no
- * long-lived handle keeps a capture's memory alive.
+/**
+ * 为一次捕获预先分配输入快照、两路前缀存储和工作块。引擎应事先预留预算；交给捕获任务后即被取空，放弃时调用 clear。
  */
 public class ProcessCaptureBuffers {
     private var memory: ?CaptureMemory
 
+    /**
+     * 复制标准输入并分配固定容量的普通捕获缓冲区。
+     * @param input 要写入的输入视图，允许为空。
+     * @param limits 两路前缀各自的保留容量及合计预算。
+     * @param chunkBytes 每路排空工作块的字节数，也限制单次输入写入量。
+     * @throws IllegalArgumentException 工作块字节数不为正。
+     */
     public init(input: ByteView, limits: ProcessCaptureLimits, chunkBytes: Int64) {
         memory = Some(CaptureMemory(input, limits, chunkBytes, None))
     }
@@ -246,13 +324,23 @@ public class ProcessCaptureBuffers {
         memory = Some(CaptureMemory(input, limits.retain, chunkBytes, Some(ToolBudget(limits, onLimit))))
     }
 
-    /// Notifies once outside the accounting lock, including failure prefixes.
-    /// The callback must not block. A tie selects the combined output limit.
+    /**
+     * 创建带观察限额的缓冲区，失败请求的有效前缀也计入。两路合计至多通知一次，同时越限取 OutputLimit。
+     * @param input 构造时快照的标准输入字节。
+     * @param limits 独立保留额度和观察上限。
+     * @param chunkBytes 每路工作块的正字节数。
+     * @param onLimit 在计数锁外接收 StdoutLimit 或 OutputLimit 的回调，不得阻塞；抛错会触发撤回并由等待者观察。
+     * @return 可交给一次受管捕获的缓冲区。
+     * @throws IllegalArgumentException 工作块字节数不为正。
+     */
     public static func forTool(input: ByteView, limits: ToolLimits, chunkBytes: Int64,
         onLimit: (ToolEnd) -> Unit): ProcessCaptureBuffers {
         ProcessCaptureBuffers(input, limits, chunkBytes, onLimit)
     }
 
+    /**
+     * 放弃尚未移交的缓冲区，解除存储引用。可重复调用，清空后不能再用于捕获。
+     */
     public func clear(): Unit { memory = None }
 
     internal func fetch(): CaptureMemory {
@@ -806,16 +894,8 @@ private func pumpOutput(reader: DirectReader, end: DirectStream, output: Capture
         release))
 }
 
-/*
- * A capture whose three standard-stream pumps exist but have not started.
- *
- * Each pump waits on the shared start gate and does no I/O before `activate`, so
- * construction can precede the caller's final commit. Buffer ownership moves
- * here, emptying the caller's `ProcessCaptureBuffers`.
- *
- * Lifecycle: `activate()` then `awaitStreams()`, or `discard()` for prestart
- * rollback; `stop()` may be called at any point by the engine's shutdown path,
- * before it aborts stdin and then the outputs.
+/**
+ * 为三路标准流建立尚未执行 I/O 的任务。正常路径调用 activate 后调用 awaitStreams，启动前回滚用 discard。
  */
 public class PreparedProcessCapture {
     private let gate: PumpGate
@@ -827,6 +907,14 @@ public class PreparedProcessCapture {
     private let latch = JoinLatch()
     private var settled = false
 
+    /**
+     * 先检查 stdin 可写且两路输出可读，再取走缓冲区。方向不符时保留端点与缓冲区；创建任务失败时已启动任务无 I/O 退役，原错继续抛出。
+     * @param stdin 父侧标准输入写端。
+     * @param stdout 父侧标准输出读端。
+     * @param stderr 父侧标准错误读端。
+     * @param buffers 一次性缓冲区，取走后原对象为空。
+     * @throws IllegalStateException 缓冲区已消耗或清空。
+     */
     public init(stdin: StreamViews, stdout: StreamViews, stderr: StreamViews,
         buffers: ProcessCaptureBuffers) {
         let pumpGate = PumpGate()
@@ -882,25 +970,18 @@ public class PreparedProcessCapture {
         }
     }
 
-    /*
-     * Starts all three pumps. Nonallocating, nonthrowing, and lock-short: it
-     * only takes the gate, so it may be called under the caller's admission gate.
+    /**
+     * 放行三路任务，允许开始读写。只切换启动状态，不等待传输完成。
      */
     public func activate(): Unit { gate.activate() }
 
-    /*
-     * Latches the engine's stop; it never closes an end, so the engine's own
-     * ordering (stdin, then both outputs) stays authoritative. Afterwards no
-     * pump issues another request or self-closes, which removes the race with
-     * cross-session shutdown. Local decision barrier only, not a syscall fence.
-     * Idempotent, nonthrowing, safe at any point.
+    /**
+     * 幂等地通知任务停止发起新请求或自行释放端点，不取消已提交的操作。引擎仍须先中止输入，再中止两路输出。
      */
     public func stop(): Unit { laneStop.stop() }
 
-    /*
-     * Wakes and joins prestart pumps. Performs no I/O, closes no stream and
-     * reports nothing: the caller's rollback owns the ends and delivers its own
-     * original failure. Idempotent and nonthrowing.
+    /**
+     * 启动前回滚，唤醒并等待全部任务退出，不做 I/O 或关闭端点。可重复调用，端点留给调用方清理。
      */
     public func discard(): Unit {
         synchronized(settleGate) {
@@ -913,13 +994,10 @@ public class PreparedProcessCapture {
         stdinTask = None
     }
 
-    /*
-     * Joins the three activated pumps and publishes their evidence.
-     *
-     * Every started pump is joined before anything is reported, so a fault in one
-     * direction never abandons a sibling still draining. The earliest original
-     * fault, in join order, is rethrown as this capture's failure; lane failures
-     * themselves are results, not exceptions.
+    /**
+     * 一次性等待三路任务全部退出。传输失败作为结果交付，任务本身抛错则按标准输出、标准错误、标准输入的等待顺序重抛首个原错。
+     * @return 三路的进度、保留内容、终态和释放记录，不包含进程回收状态。
+     * @throws IllegalStateException 尚未激活、已结算或任务未产生报告。
      */
     public func awaitStreams(): ProcessStreamsCapture {
         synchronized(settleGate) {

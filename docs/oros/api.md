@@ -1,5 +1,19 @@
 # Oros API 入口与迁移
 
+本手册说明契约与迁移。要查重载和逐参数说明，可在 Linux x86_64 的仓库根目录生成中文离线参考。
+需要 Python 3.11+ 和与 cjdoc Nightly 匹配的 Cangjie Daily、stdx。加载 SDK 后，将已校验的 `cjdoc`
+及同目录的 `chir-worker-main` 加入 PATH。输出目录必须在仓库外且尚不存在。
+
+```bash
+python3 -B scripts/generate_api_docs.py --work "$HOME/oros-api-docs"
+```
+
+成功后用浏览器打开 `$HOME/oros-api-docs/site/html/index.html`，按 Ctrl+K 搜索。
+参考范围包括 `orosProcess=enabled`、`orosHttpFiles=enabled`，不改变默认构建或制品支持范围。
+请使用包含 [cjdoc #312](https://github.com/lIlIIlIll/cjdoc/pull/312) 的 Nightly，以便原生收录含 `foreign` 块的文件。
+站点包含机器可读的源码信息。覆盖率仅统计源码声明；源码模式不展开 `@Derive` 和测试条件下的 `@Test`，
+有这些诊断的分组保留 `partial` 状态，不代表宏展开后的完整 API。
+
 ## 原生目标复制与 TCP 分块（D-066）
 
 `ByteView` 的 `public unsafe func copyToNative(destination: CPointer<Byte>, capacity: Int64): Unit`

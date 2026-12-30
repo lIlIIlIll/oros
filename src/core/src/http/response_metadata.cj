@@ -3,13 +3,27 @@ package oros.http
 import oros.http.h2.{Http2ErrorCode, Http2ErrorScope, Http2ProtocolException, Http2StreamId}
 import std.collection.ArrayList
 
-/** Optional HTTP/2 client policy. A missing declaration is not a zero length
- * and does not limit streaming. Existing framing and DATA bounds still apply. */
+/**
+ * HTTP/2 客户端可选的响应头策略，不改变现有分帧与 DATA 限制。缺少长度声明不等同于零且不限制流式读取。
+ */
 public struct Http2ResponsePolicy {
+    /**
+     * 记录是否保留信息响应头内容，关闭时仍计数。
+     * @return 是否保留信息响应头内容，关闭时仍计数。
+     */
     public let retainInformational: Bool
+    /**
+     * 记录声明正文长度的字节上限，None 不额外限制。
+     * @return 声明正文长度的字节上限，None 不额外限制。
+     */
     public let maxDeclaredResponseBytes: ?Int64
 
-    /** A negative declaration limit is invalid. Neither option is enabled by default. */
+    /**
+     * 配置响应头保留和声明长度准入；HEAD、304 不按表示长度占用正文额度。
+     * @param retainInformational 默认仅计数，不保存信息头。
+     * @param maxDeclaredResponseBytes 声明的正文净字节上限，默认无，零仅允许已知正文长度为零或无声明。
+     * @throws IllegalArgumentException 声明长度上限为负。
+     */
     public init(retainInformational!: Bool = false, maxDeclaredResponseBytes!: ?Int64 = None) {
         if (let Some(limit) <- maxDeclaredResponseBytes && limit < 0) {
             throw IllegalArgumentException("Negative declared response length limit")
@@ -28,13 +42,29 @@ public struct Http2ResponsePolicy {
     }
 }
 
-/** A validated final or informational head. HTTP/2 has no reason phrase.
- * Headers exclude pseudo-fields. Declared length is not the number of body
- * bytes still to read; it is absent for a successful CONNECT. */
+/**
+ * 已验证的最终或信息响应头，普通字段不包含 HTTP/2 伪字段。
+ */
 public struct HttpResponseHead {
+    /**
+     * 记录响应的三位状态码。
+     * @return 响应的三位状态码。
+     */
     public let status: UInt16
+    /**
+     * 记录HTTP/1.1 原因短语，可为空串；HTTP/2 为 None。
+     * @return HTTP/1.1 原因短语，可为空串；HTTP/2 为 None。
+     */
     public let reason: ?String
+    /**
+     * 记录去除伪字段的有序普通字段集合。
+     * @return 去除伪字段的有序普通字段集合。
+     */
     public let headers: HttpHeaders
+    /**
+     * 记录声明的字节数而非剩余长度，显式零与缺失不同，成功 CONNECT 为 None。
+     * @return 声明的字节数而非剩余长度，显式零与缺失不同，成功 CONNECT 为 None。
+     */
     public let declaredContentLength: ?Int64
 
     init(head: Http1ResponseHead) {
@@ -52,13 +82,29 @@ public struct HttpResponseHead {
     }
 }
 
-/** One observation, not a live view. The caller owns the interim array.
- * None means informational fields were not retained, not that none arrived.
- * Trailers appear only after their own framing has been validated. */
+/**
+ * 一次性响应元数据快照，不随后续输入更新，尾部只有在分帧验证通过后可见。
+ */
 public struct HttpResponseMetadata {
+    /**
+     * 记录最终响应头，不会以信息响应替代。
+     * @return 最终响应头，不会以信息响应替代。
+     */
     public let head: HttpResponseHead
+    /**
+     * 记录最终响应前收到的信息头数量。
+     * @return 最终响应前收到的信息头数量。
+     */
     public let informationalCount: Int64
+    /**
+     * 记录调用方拥有的有序信息头数组，None 表示未保留而非没有收到。
+     * @return 调用方拥有的有序信息头数组，None 表示未保留而非没有收到。
+     */
     public let interim: ?Array<HttpResponseHead>
+    /**
+     * 记录已验证的尾部字段，None 可能表示尚未收到，不代表 EOF。
+     * @return 已验证的尾部字段，None 可能表示尚未收到，不代表 EOF。
+     */
     public let trailer: ?HttpTrailer
 
     init(response: Http1Response) {

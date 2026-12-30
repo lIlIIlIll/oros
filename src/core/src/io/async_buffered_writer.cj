@@ -224,6 +224,9 @@ func bufferedWriteSeek(call: CompositeCall, cache: BufferedWriteCache, from: See
     }
 }
 
+/**
+ * 异步缓冲输出。小写入先复制到本层；达到容量的大块写入先提交旧数据再直写。刷新失败只保留尚未提交的后缀。同一包装器只允许一个普通操作在途。
+ */
 public class AsyncBufferedWriter<W> <: AsyncByteWriter & AsyncFlusher & AsyncResource where W <: AsyncWriter {
     let output: W
     let leaveOpen: Bool
@@ -239,6 +242,14 @@ public class AsyncBufferedWriter<W> <: AsyncByteWriter & AsyncFlusher & AsyncRes
      */
     var lowerDirty = false
 
+    /**
+     * 为下层输出建立待提交缓冲区，接收数据不等于已向下层提交。
+     *
+     * @param output 接收待提交字节的下层输出。
+     * @param capacity 缓冲区容量，单位为字节，默认为 8192。
+     * @param leaveOpen 是否在本层终结后保留下层，默认为 true；为 false 时向具备对应能力的下层传播终结。
+     * @throws IllegalArgumentException 容量不是正数。
+     */
     public init(output: W, capacity!: Int64 = 8192, leaveOpen!: Bool = true) {
         this.output = output
         this.leaveOpen = leaveOpen
@@ -246,21 +257,56 @@ public class AsyncBufferedWriter<W> <: AsyncByteWriter & AsyncFlusher & AsyncRes
         this.slot = CompositeResource(output.clock)
     }
 
+    /**
+     * 为本资源的绝对截止时间选择时钟域。
+     *
+     * @return 下层输出的时钟。
+     */
     public prop clock: Clock {
         get() { output.clock }
     }
 
+    /**
+     * 查看本层已接受但未交给下层的数据量。
+     *
+     * @return 仍在本层等待提交的字节数，不含下层自己的缓存。
+     */
     public prop bufferedBytes: Int64 {
         get() { cache.pending }
     }
 
+    /**
+     * 立即查询本资源的终结状态，不等待清理。
+     *
+     * @return 仅进入已关闭状态后为真；正在终结或仅半关闭时仍为假。
+     */
     public func isClosed(): Bool { slot.isClosed() }
 
+    /**
+     * 把小块写入缓存，满时先提交待写数据。达到容量的大块先排空缓存再直接交给下层。
+     *
+     * @param source 要按顺序写入的只读字节视图，操作完成前不可复用或修改关联存储。
+     * @param options 本次调用的取消令牌和同域绝对截止时间，默认不额外限制。
+     * @return 已启动的操作，等待成功后得到本层接受的字节数，允许短写；空请求返回零。
+     * @throws IOException 等待操作时报告：写方向关闭、位置溢出或下层失败；进度只计本次新接受的字节，不含旧缓存；方向忙、取消或超时也会失败。
+     * @throws IllegalArgumentException 截止时间与所用时钟不在同一时间域。
+     * @throws IllegalStateException 调用未处于已注册的任务作用域；下层返回无效的传输计数。
+     */
     public func write(source: ByteView, options!: IOOptions = IOOptions()): Operation<Int64> {
         slot.start(options, if (source.size == 0) { Option<Int64>.Some(0) } else { Option<Int64>.None },
             { call => accept(call, source) }, admit: { => requireWritable() })
     }
 
+    /**
+     * 向缓存追加一个字节，已满时先提交待写数据。
+     *
+     * @param value 本次要写入的单个字节。
+     * @param options 本次调用的取消令牌和同域绝对截止时间，默认不额外限制。
+     * @return 成功时确认接受一个字节的操作。
+     * @throws IOException 等待操作时报告：写方向关闭、位置溢出或提交失败；排空旧缓存的进度不计为新字节；方向忙、取消或超时也会失败。
+     * @throws IllegalArgumentException 截止时间与所用时钟不在同一时间域。
+     * @throws IllegalStateException 调用未处于已注册的任务作用域。
+     */
     public func writeByte(value: Byte, options!: IOOptions = IOOptions()): Operation<Unit> {
         slot.start(options, Option<Unit>.None, { call =>
             ensureRange(call, 1)
@@ -271,14 +317,39 @@ public class AsyncBufferedWriter<W> <: AsyncByteWriter & AsyncFlusher & AsyncRes
         }, admit: { => requireWritable() })
     }
 
+    /**
+     * 排空待写缓存，再在下层支持刷新时继续刷新；提交失败只保留未提交的后缀。
+     *
+     * @param options 本次调用的取消令牌和同域绝对截止时间，默认不额外限制。
+     * @return 报告本次刷新是否成功的操作。
+     * @throws IOException 等待操作时报告：已关闭、非空排空零进展或下层失败；进度只计本次从本层提交的字节；方向忙、取消或超时也会失败。
+     * @throws IllegalArgumentException 截止时间与所用时钟不在同一时间域。
+     * @throws IllegalStateException 调用未处于已注册的任务作用域。
+     */
     public func flush(options!: IOOptions = IOOptions()): Operation<Unit> {
         slot.start(options, Option<Unit>.None, { call => flushInto(call) })
     }
 
+    /**
+     * 等待在途操作退役，仍允许排空时提交输出，再完成释放；停止不免除清理。仅在 leaveOpen 为 false 且下层具备对应资源能力时关闭下层。
+     *
+     * @param options 本次调用的取消令牌和同域绝对截止时间，默认不额外限制。
+     * @return 直到资源终结并完成清理才结算的操作。
+     * @throws IOException 等待操作时报告：关闭被停止、排空或下层关闭失败；关闭本身不累计下层传输进度。
+     * @throws IllegalArgumentException 截止时间与所用时钟不在同一时间域。
+     * @throws IllegalStateException 调用未处于已注册的任务作用域。
+     */
     public func close(options!: IOOptions = IOOptions()): Operation<Unit> {
         slot.closeAsync(options, { call => drainOnly(call) }, { call, aborting => release(call, aborting) })
     }
 
+    /**
+     * 停止在途操作并等待其借用退役，不继续排空，丢弃本层缓存。仅在 leaveOpen 为 false 且下层具备对应资源能力时中止下层。
+     *
+     * @return 等待中止清理和借用退役的操作，不能用 requestCancel 放弃释放。
+     * @throws IOException 等待操作时报告：终结清理失败。
+     * @throws IllegalStateException 调用未处于已注册的任务作用域。
+     */
     public func abort(): Operation<Unit> {
         slot.abortAsync({ call, aborting => release(call, aborting) })
     }
@@ -475,13 +546,33 @@ public class AsyncBufferedWriter<W> <: AsyncByteWriter & AsyncFlusher & AsyncRes
     }
 }
 
+/** 下层可定位时，允许查询含待提交字节的位置并在刷新后定位。 */
 extend<W> AsyncBufferedWriter<W> <: AsyncSeekable where W <: AsyncSeekable {
+    /**
+     * 查询已接受数据后的逻辑位置，不触发刷新。
+     *
+     * @param options 本次调用的取消令牌和同域绝对截止时间，默认不额外限制。
+     * @return 已启动的操作，等待成功后得到下层位置与待提交字节数之和。
+     * @throws IOException 等待操作时报告：资源关闭或下层查询失败，或逻辑位置溢出；方向忙、取消或超时也会失败。
+     * @throws IllegalArgumentException 截止时间与所用时钟不在同一时间域。
+     * @throws IllegalStateException 调用未处于已注册的任务作用域。
+     */
     public func position(options!: IOOptions = IOOptions()): Operation<Int64> {
         slot.start(options, Option<Int64>.None, { call =>
             bufferedWritePosition(call, cache, { => output.position(options: call.options).await() })
         })
     }
 
+    /**
+     * 刷新后向下层定位，相对当前位置的偏移按刷新前逻辑位置计算。定位失败不回滚已完成的刷新。
+     *
+     * @param from 以起点、当前逻辑游标或末尾为基准的字节偏移。
+     * @param options 本次调用的取消令牌和同域绝对截止时间，默认不额外限制。
+     * @return 已启动的操作，等待成功后得到成功后的绝对字节位置。
+     * @throws IllegalArgumentException 目标为负或不可表示，动态越界在等待时报告；截止时间与时钟不同域时在调用点拒绝。
+     * @throws IOException 等待操作时报告：资源关闭或下层定位失败，或定位前刷新失败；方向忙、取消或超时也会失败。
+     * @throws IllegalStateException 调用未处于已注册的任务作用域。
+     */
     public func seek(from: SeekFrom, options!: IOOptions = IOOptions()): Operation<Int64> {
         validateAbsoluteSeek(from)
         slot.start(options, Option<Int64>.None, { call =>
@@ -497,7 +588,17 @@ extend<W> AsyncBufferedWriter<W> <: AsyncSeekable where W <: AsyncSeekable {
     }
 }
 
+/** 下层同时支持定位与长度时，把缓冲输出对文件末尾的扩展计入逻辑长度。 */
 extend<W> AsyncBufferedWriter<W> <: AsyncSized where W <: AsyncSeekable & AsyncSized {
+    /**
+     * 在不刷新的情况下计算待写数据对长度的影响。
+     *
+     * @param options 本次调用的取消令牌和同域绝对截止时间，默认不额外限制。
+     * @return 已启动的操作，等待成功后得到有待写数据时取下层长度和逻辑位置的较大值；仅越尾定位不扩展长度。
+     * @throws IOException 等待操作时报告：资源关闭或下层查询失败，或逻辑位置溢出；方向忙、取消或超时也会失败。
+     * @throws IllegalArgumentException 截止时间与所用时钟不在同一时间域。
+     * @throws IllegalStateException 调用未处于已注册的任务作用域。
+     */
     public func length(options!: IOOptions = IOOptions()): Operation<Int64> {
         slot.start(options, Option<Int64>.None, { call =>
             let physical = output.length(options: call.options).await()
@@ -515,12 +616,25 @@ extend<W> AsyncBufferedWriter<W> <: AsyncSized where W <: AsyncSeekable & AsyncS
 }
 
 /* Half-close exists only when the lower writer can end its own direction. */
+/** 下层支持写半关闭时，允许先提交缓存再结束写方向。 */
 extend<W> AsyncBufferedWriter<W> <: AsyncWriteShutdown where W <: AsyncWriteShutdown {
+    /**
+     * 先提交待写数据再向下层半关闭。开始排空后即使失败也结束本层写方向并丢弃余量，不保证对端已见 EOF。
+     *
+     * @param options 本次调用的取消令牌和同域绝对截止时间，默认不额外限制。
+     * @return 报告写方向终结结果的操作，不代表整个资源已关闭。
+     * @throws IOException 等待操作时报告：写槽忙、已关闭、排空或下层半关闭失败；本层进度为零，下层进度保留在原因中；请求被取消或超时。
+     * @throws IllegalArgumentException 截止时间与所用时钟不在同一时间域。
+     * @throws IllegalStateException 调用未处于已注册的任务作用域。
+     */
     public func shutdownWrite(options!: IOOptions = IOOptions()): Operation<Unit> {
         slot.start(options, Option<Unit>.None, { call => shutdownInto(call) }, admit: { => () })
     }
 }
 
+/**
+ * 直接调用的缓冲输出。小写入先复制到本层；达到容量的大块写入先提交旧数据再直写。刷新失败只保留尚未提交的后缀。同一包装器只允许一个普通操作在途。
+ */
 public class DirectBufferedWriter<W> <: DirectByteWriter & DirectFlusher & DirectResource where W <: DirectWriter {
     let output: W
     let leaveOpen: Bool
@@ -530,6 +644,14 @@ public class DirectBufferedWriter<W> <: DirectByteWriter & DirectFlusher & Direc
     /* Same meaning as the async model: accepted below, not yet flushed below. */
     var lowerDirty = false
 
+    /**
+     * 为下层输出建立待提交缓冲区，接收数据不等于已向下层提交。
+     *
+     * @param output 接收待提交字节的下层输出。
+     * @param capacity 缓冲区容量，单位为字节，默认为 8192。
+     * @param leaveOpen 是否在本层终结后保留下层，默认为 true；为 false 时向具备对应能力的下层传播终结。
+     * @throws IllegalArgumentException 容量不是正数。
+     */
     public init(output: W, capacity!: Int64 = 8192, leaveOpen!: Bool = true) {
         this.output = output
         this.leaveOpen = leaveOpen
@@ -537,21 +659,55 @@ public class DirectBufferedWriter<W> <: DirectByteWriter & DirectFlusher & Direc
         this.slot = CompositeResource(output.clock)
     }
 
+    /**
+     * 为本资源的绝对截止时间选择时钟域。
+     *
+     * @return 下层输出的时钟。
+     */
     public prop clock: Clock {
         get() { output.clock }
     }
 
+    /**
+     * 查看本层已接受但未交给下层的数据量。
+     *
+     * @return 仍在本层等待提交的字节数，不含下层自己的缓存。
+     */
     public prop bufferedBytes: Int64 {
         get() { cache.pending }
     }
 
+    /**
+     * 立即查询本资源的终结状态，不等待清理。
+     *
+     * @return 仅进入已关闭状态后为真；正在终结或仅半关闭时仍为假。
+     */
     public func isClosed(): Bool { slot.isClosed() }
 
+    /**
+     * 把小块写入缓存，满时先提交待写数据。达到容量的大块先排空缓存再直接交给下层。
+     *
+     * @param source 要按顺序写入的只读字节视图，调用结束前不可并发复用。
+     * @param options 本次调用的取消令牌和同域绝对截止时间，默认不额外限制。
+     * @return 本层接受的字节数，允许短写；空请求返回零。
+     * @throws IOException 写方向关闭、位置溢出或下层失败；进度只计本次新接受的字节，不含旧缓存；方向忙、取消或超时也会失败。
+     * @throws IllegalArgumentException 截止时间与所用时钟不在同一时间域。
+     * @throws IllegalStateException 调用未处于已注册的任务作用域；下层返回无效的传输计数。
+     */
     public func write(source: ByteView, options!: IOOptions = IOOptions()): Int64 {
         slot.run(options, if (source.size == 0) { Option<Int64>.Some(0) } else { Option<Int64>.None },
             { call => accept(call, source) }, admit: { => requireWritable() })
     }
 
+    /**
+     * 向缓存追加一个字节，已满时先提交待写数据。
+     *
+     * @param value 本次要写入的单个字节。
+     * @param options 本次调用的取消令牌和同域绝对截止时间，默认不额外限制。
+     * @throws IOException 写方向关闭、位置溢出或提交失败；排空旧缓存的进度不计为新字节；方向忙、取消或超时也会失败。
+     * @throws IllegalArgumentException 截止时间与所用时钟不在同一时间域。
+     * @throws IllegalStateException 调用未处于已注册的任务作用域。
+     */
     public func writeByte(value: Byte, options!: IOOptions = IOOptions()): Unit {
         slot.run(options, Option<Unit>.None, { call =>
             ensureRange(call, 1)
@@ -562,14 +718,36 @@ public class DirectBufferedWriter<W> <: DirectByteWriter & DirectFlusher & Direc
         }, admit: { => requireWritable() })
     }
 
+    /**
+     * 排空待写缓存，再在下层支持刷新时继续刷新；提交失败只保留未提交的后缀。
+     *
+     * @param options 本次调用的取消令牌和同域绝对截止时间，默认不额外限制。
+     * @throws IOException 已关闭、非空排空零进展或下层失败；进度只计本次从本层提交的字节；方向忙、取消或超时也会失败。
+     * @throws IllegalArgumentException 截止时间与所用时钟不在同一时间域。
+     * @throws IllegalStateException 调用未处于已注册的任务作用域。
+     */
     public func flush(options!: IOOptions = IOOptions()): Unit {
         slot.run(options, Option<Unit>.None, { call => flushInto(call) })
     }
 
+    /**
+     * 等待在途操作退役，仍允许排空时提交输出，再完成释放；停止不免除清理。仅在 leaveOpen 为 false 且下层具备对应资源能力时关闭下层。
+     *
+     * @param options 本次调用的取消令牌和同域绝对截止时间，默认不额外限制。
+     * @throws IOException 关闭被停止、排空或下层关闭失败；关闭本身不累计下层传输进度。
+     * @throws IllegalArgumentException 截止时间与所用时钟不在同一时间域。
+     * @throws IllegalStateException 调用未处于已注册的任务作用域。
+     */
     public func close(options!: IOOptions = IOOptions()): Unit {
         slot.closeDirect(options, { call => drainOnly(call) }, { call, aborting => release(call, aborting) })
     }
 
+    /**
+     * 停止在途操作并等待其借用退役，不继续排空，丢弃本层缓存。仅在 leaveOpen 为 false 且下层具备对应资源能力时中止下层。
+     *
+     * @throws IOException 终结清理失败。
+     * @throws IllegalStateException 调用未处于已注册的任务作用域。
+     */
     public func abort(): Unit {
         slot.abortDirect({ call, aborting => release(call, aborting) })
     }
@@ -742,13 +920,33 @@ public class DirectBufferedWriter<W> <: DirectByteWriter & DirectFlusher & Direc
     }
 }
 
+/** 下层可定位时，允许查询含待提交字节的位置并在刷新后定位。 */
 extend<W> DirectBufferedWriter<W> <: DirectSeekable where W <: DirectSeekable {
+    /**
+     * 查询已接受数据后的逻辑位置，不触发刷新。
+     *
+     * @param options 本次调用的取消令牌和同域绝对截止时间，默认不额外限制。
+     * @return 下层位置与待提交字节数之和。
+     * @throws IOException 资源关闭或下层查询失败，或逻辑位置溢出；方向忙、取消或超时也会失败。
+     * @throws IllegalArgumentException 截止时间与所用时钟不在同一时间域。
+     * @throws IllegalStateException 调用未处于已注册的任务作用域。
+     */
     public func position(options!: IOOptions = IOOptions()): Int64 {
         slot.run(options, Option<Int64>.None, { call =>
             bufferedWritePosition(call, cache, { => output.position(options: call.options) })
         })
     }
 
+    /**
+     * 刷新后向下层定位，相对当前位置的偏移按刷新前逻辑位置计算。定位失败不回滚已完成的刷新。
+     *
+     * @param from 以起点、当前逻辑游标或末尾为基准的字节偏移。
+     * @param options 本次调用的取消令牌和同域绝对截止时间，默认不额外限制。
+     * @return 成功后的绝对字节位置。
+     * @throws IllegalArgumentException 目标位置为负或超出可表示范围；截止时间与所用时钟不在同一时间域。
+     * @throws IOException 资源关闭或下层定位失败，或定位前刷新失败；方向忙、取消或超时也会失败。
+     * @throws IllegalStateException 调用未处于已注册的任务作用域。
+     */
     public func seek(from: SeekFrom, options!: IOOptions = IOOptions()): Int64 {
         validateAbsoluteSeek(from)
         slot.run(options, Option<Int64>.None, { call =>
@@ -764,7 +962,17 @@ extend<W> DirectBufferedWriter<W> <: DirectSeekable where W <: DirectSeekable {
     }
 }
 
+/** 下层同时支持定位与长度时，把缓冲输出对文件末尾的扩展计入逻辑长度。 */
 extend<W> DirectBufferedWriter<W> <: DirectSized where W <: DirectSeekable & DirectSized {
+    /**
+     * 在不刷新的情况下计算待写数据对长度的影响。
+     *
+     * @param options 本次调用的取消令牌和同域绝对截止时间，默认不额外限制。
+     * @return 有待写数据时取下层长度和逻辑位置的较大值；仅越尾定位不扩展长度。
+     * @throws IOException 资源关闭或下层查询失败，或逻辑位置溢出；方向忙、取消或超时也会失败。
+     * @throws IllegalArgumentException 截止时间与所用时钟不在同一时间域。
+     * @throws IllegalStateException 调用未处于已注册的任务作用域。
+     */
     public func length(options!: IOOptions = IOOptions()): Int64 {
         slot.run(options, Option<Int64>.None, { call =>
             let physical = output.length(options: call.options)
@@ -781,7 +989,16 @@ extend<W> DirectBufferedWriter<W> <: DirectSized where W <: DirectSeekable & Dir
     }
 }
 
+/** 下层支持写半关闭时，允许先提交缓存再结束写方向。 */
 extend<W> DirectBufferedWriter<W> <: DirectWriteShutdown where W <: DirectWriteShutdown {
+    /**
+     * 先提交待写数据再向下层半关闭。开始排空后即使失败也结束本层写方向并丢弃余量，不保证对端已见 EOF。
+     *
+     * @param options 本次调用的取消令牌和同域绝对截止时间，默认不额外限制。
+     * @throws IOException 写槽忙、已关闭、排空或下层半关闭失败；本层进度为零，下层进度保留在原因中；请求被取消或超时。
+     * @throws IllegalArgumentException 截止时间与所用时钟不在同一时间域。
+     * @throws IllegalStateException 调用未处于已注册的任务作用域。
+     */
     public func shutdownWrite(options!: IOOptions = IOOptions()): Unit {
         slot.run(options, Option<Unit>.None, { call => shutdownInto(call) }, admit: { => () })
     }

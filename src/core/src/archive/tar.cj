@@ -56,8 +56,16 @@ private func tarHeader(entry: ArchiveEntry): ByteView {
     ByteView(block)
 }
 
-/// Write deterministic regular-file USTAR, with two zero end records. The caller owns target.
-/// Invalid names are rejected before I/O; IOException.transferred counts accepted archive bytes.
+/**
+ * 按输入顺序写入确定性的 USTAR 普通文件和两个全零结束块，写入前检查文件名。
+ *
+ * @param entries 名称唯一、无绝对路径和点路径段的普通文件。
+ * @param target 由调用方管理的输出流。
+ * @param limits 条目、内容及完整归档预算。
+ * @return 输出流已接收的归档字节数。
+ * @throws IllegalArgumentException 路径无法拆分为 USTAR 名称和前缀字段。
+ * @throws IOException 名称无效、超限或写入失败，transferred 记录已接收的归档字节数。
+ */
 public func writeTar(entries: Array<ArchiveEntry>, target: Writer, limits: ArchiveLimits): Int64 {
     checkEntries(entries, limits, TarName + TarPrefix + 1, TarSizeMax)
     var remaining = limits.maxArchiveBytes
@@ -121,8 +129,14 @@ private func parseHeader(header: ByteView): (String, Int64) {
     (path, octal(header.slice(124, 12)))
 }
 
-/// Validate an entire USTAR before returning borrowed file views. No filesystem operation.
-/// Requires two end records, zero padding and no nonzero suffix or extensions.
+/**
+ * 校验整个 USTAR 后才返回文件；要求零填充、两个结束块且无非零尾部，不支持扩展记录。
+ *
+ * @param source 完整归档，使用返回内容时须保持其存储稳定。
+ * @param limits 条目、内容及完整归档预算。
+ * @return 按归档顺序排列的文件，内容借用输入存储。
+ * @throws IOException 格式、校验和或名称无效，或超过预算。
+ */
 public func readTar(source: ByteView, limits: ArchiveLimits): Array<ArchiveEntry> {
     requireBudget(source.size <= limits.maxArchiveBytes)
     requireFormat(source.size % TarBlock == 0)

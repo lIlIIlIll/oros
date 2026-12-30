@@ -4,15 +4,18 @@ import oros.path.Path
 import std.collection.ArrayList
 
 /**
- * Immutable POSIX glob, case sensitive, without normalization or filesystem access.
- * '?' consumes one scalar, '*' stays in one component, '**' alone spans whole components.
- * Character classes support ranges, leading ! or ^ negation, and backslash quoting within
- * components. Malformed escapes, classes and NUL throw IllegalArgumentException.
+ * 区分大小写的不可变 POSIX 路径模式，不规范化或访问文件系统。`?` 匹配一个 Unicode 码点，`*` 匹配段内任意数量的码点，独立段 `**` 匹配零或多段。
  */
 public class Glob {
     private let absolute: Bool
     private let segments: Array<Segment>
 
+    /**
+     * 编译按斜杠分段的模式，字符类支持范围、首位感叹号或脱字符取反和段内反斜杠转义。
+     *
+     * @param pattern 保留根标记和空段的模式文本。
+     * @throws IllegalArgumentException 含 NUL、悬空转义、反向范围、空或未闭合的字符类。
+     */
     public init(pattern: String) {
         if (pattern.contains("\u{0}")) { throw IllegalArgumentException("NUL in glob") }
         absolute = pattern.startsWith("/")
@@ -20,7 +23,12 @@ public class Glob {
         segments = Array<Segment>(parts.size, { i => compileSegment(parts[i]) })
     }
 
-    /// Match the original spelling, including root and empty components. No exponential backtracking.
+    /**
+     * 按原始拼写匹配整条路径，保留空段，点号无特殊含义，不作文件系统包含判断。
+     *
+     * @param path 待匹配的路径，不做规范化。
+     * @return 绝对或相对属性一致且所有路径段均匹配时为 true。
+     */
     public func matches(path: Path): Bool {
         if (path.isAbsolute() != absolute) { return false }
         // row[j] means the first j segments accept all components seen so far. A ** can

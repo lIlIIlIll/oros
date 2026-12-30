@@ -49,9 +49,12 @@ private class MultiMapIterator<K, V> <: Iterator<(K, V)> where K <: Hashable & E
 }
 
 /**
- * Bounded insertion-ordered multi-value map with independent per-key value snapshots.
- * Keys follow first-insertion order; values within each key preserve insertion order and allow
- * duplicates. Empty key groups are removed immediately and reinsert at the tail.
+ * 按键分组的有界多值映射。键组按首次插入顺序排列，组内按追加顺序保存值，允许重复。空组立即删除，再次插入该键时排在末尾。
+ *
+ * 键的散列和相等关系须稳定，相等者散列相同。回调不应抛错，也不要依赖调用次数或顺序。回调失败时原错误向外传播，内容与已有迭代器保持不变。
+ * 查询回调允许嵌套只读操作；修改回调只可读取常数时间属性。非法重入优先于参数和容量检查，抛出 `IllegalStateException`。
+ *
+ * 容器不克隆或关闭所存对象。不按内容定义相等性或散列。并发共享时需由调用方同步。
  */
 public class MultiMap<K, V> <: Iterable<(K, V)> where K <: Hashable & Equatable<K> {
     private let limit: Int64
@@ -69,8 +72,12 @@ public class MultiMap<K, V> <: Iterable<(K, V)> where K <: Hashable & Equatable<
     private var activeToken: ?WeakRef<MmModToken<K, V>> = None
     private var hasIter: Bool = false
 
-    /// Create an empty multi-map bounded to `maxEntries` total `(key, value)` pairs.
-    /// Negative `maxEntries` throws `IllegalArgumentException`.
+    /**
+     * 创建空多值映射，不按上限预分配存储。
+     *
+     * @param maxEntries 全部键组的键值对总数上限，允许为零。
+     * @throws IllegalArgumentException `maxEntries` 为负数。
+     */
     public init(maxEntries: Int64) {
         if (maxEntries < 0) {
             throw IllegalArgumentException("MultiMap maxEntries must not be negative")
@@ -85,13 +92,21 @@ public class MultiMap<K, V> <: Iterable<(K, V)> where K <: Hashable & Equatable<
         }
     }
 
-    /// Total number of stored `(key, value)` entries in O(1).
+    /**
+     * 以常数时间统计所有组中的条目。
+     *
+     * @return 已存键值对总数，同一键下的重复值分别计数。
+     */
     @Frozen
     public prop size: Int64 {
         get() { if (let IntegerKeys(table) <- storage) { table.size } else { totalEntries } }
     }
 
-    /// Number of distinct keys with at least one value in O(1).
+    /**
+     * 以常数时间统计非空键组。
+     *
+     * @return 至少关联一个值的不同键数。
+     */
     @Frozen
     public prop keyCount: Int64 {
         get() {
@@ -103,12 +118,20 @@ public class MultiMap<K, V> <: Iterable<(K, V)> where K <: Hashable & Equatable<
         }
     }
 
-    /// Configured total-entry upper bound in O(1).
+    /**
+     * 以常数时间读取跨组共享的条目上限。
+     *
+     * @return 允许同时保存的键值对总数上限，非单组上限。
+     */
     public prop maxEntries: Int64 {
         get() { limit }
     }
 
-    /// Whether the map holds zero entries in O(1).
+    /**
+     * 以常数时间判断多值映射是否为空。
+     *
+     * @return 没有任何键值对时为 `true`，否则为 `false`。
+     */
     public prop isEmpty: Bool {
         get() { size == 0 }
     }
@@ -118,7 +141,13 @@ public class MultiMap<K, V> <: Iterable<(K, V)> where K <: Hashable & Equatable<
         get() { accessState }
     }
 
-    /// Return whether `key` currently has at least one value.
+    /**
+     * 检查指定键是否还有关联值。
+     *
+     * @param key 用于查找值组的键。
+     * @return 该键至少关联一个值时为 `true`。
+     * @throws IllegalStateException 在本容器的修改回调中重入读取。
+     */
     public func containsKey(key: K): Bool {
         if (Array<K>() is Array<Int64> && Array<V>() is Array<Int64>) {
             let table = storage.integers
@@ -140,7 +169,13 @@ public class MultiMap<K, V> <: Iterable<(K, V)> where K <: Hashable & Equatable<
         }
     }
 
-    /// Return the number of values currently mapped to `key` (0 if absent).
+    /**
+     * 统计指定键下的值，重复项分别计数。
+     *
+     * @param key 用于查找值组的键。
+     * @return 该组的条目数；键不存在时为零。
+     * @throws IllegalStateException 在本容器的修改回调中重入读取。
+     */
     public func valueCount(key: K): Int64 {
         if (Array<K>() is Array<Int64> && Array<V>() is Array<Int64>) {
             let table = storage.integers
@@ -164,7 +199,13 @@ public class MultiMap<K, V> <: Iterable<(K, V)> where K <: Hashable & Equatable<
         }
     }
 
-    /// Return an independent snapshot of values mapped to `key` (empty if absent).
+    /**
+     * 按追加顺序复制指定组的所有值，保留重复项。
+     *
+     * @param key 用于查找值组的键。
+     * @return 独立数组，键不存在时为空数组。不深复制值对象。
+     * @throws IllegalStateException 在本容器的修改回调中重入读取。
+     */
     @Frozen
     public func get(key: K): Array<V> {
         if (Array<K>() is Array<Int64> && Array<V>() is Array<Int64>) {
@@ -190,7 +231,13 @@ public class MultiMap<K, V> <: Iterable<(K, V)> where K <: Hashable & Equatable<
         }
     }
 
-    /// Append `value` under `key`, throwing `IllegalStateException` when `size == maxEntries`.
+    /**
+     * 将一个值追加到键组末尾，新键在所有现有组之后建立新组。满表时即使键已存在也不再追加。
+     *
+     * @param key 接收新值的键。
+     * @param value 要追加的值，可以与已有值相同。
+     * @throws IllegalStateException 在本容器的散列或相等比较回调中重入修改。键值对总数已达 `maxEntries`。
+     */
     @Frozen
     public func add(key: K, value: V): Unit {
         if (Array<K>() is Array<Int64> && Array<V>() is Array<Int64>) {
@@ -222,7 +269,13 @@ public class MultiMap<K, V> <: Iterable<(K, V)> where K <: Hashable & Equatable<
         throw IllegalStateException("MultiMap has reached maxEntries (${limit})")
     }
 
-    /// Remove and return the first value under `key`, deleting the key group when it empties.
+    /**
+     * 删除指定键下最早追加的一个值。删除最后一个值时同时删除该键组。
+     *
+     * @param key 用于查找值组的键。
+     * @return 被移除的值；键不存在时返回 `None` 且不修改映射。已存的空选项返回 `Some(None)`。
+     * @throws IllegalStateException 在本容器的散列或相等比较回调中重入修改。
+     */
     @Frozen
     public func removeFirst(key: K): Option<V> {
         if (Array<K>() is Array<Int64> && Array<V>() is Array<Int64>) {
@@ -256,7 +309,13 @@ public class MultiMap<K, V> <: Iterable<(K, V)> where K <: Hashable & Equatable<
         }
     }
 
-    /// Remove all values under `key` and return them as an independent array snapshot.
+    /**
+     * 移除整个键组，并按原追加顺序返回其值。
+     *
+     * @param key 用于查找值组的键。
+     * @return 包含重复值的独立数组；缺失时返回空数组且不修改映射。数组内的对象不作深复制。
+     * @throws IllegalStateException 在本容器的散列或相等比较回调中重入修改。
+     */
     @Frozen
     public func removeAll(key: K): Array<V> {
         if (Array<K>() is Array<Int64> && Array<V>() is Array<Int64>) {
@@ -290,7 +349,11 @@ public class MultiMap<K, V> <: Iterable<(K, V)> where K <: Hashable & Equatable<
         }
     }
 
-    /// Remove all entries. Empty clear does not invalidate iterators.
+    /**
+     * 删除全部键组和关联值，使 `size` 和 `keyCount` 都归零。为空时不影响已有迭代器。
+     *
+     * @throws IllegalStateException 在本容器的散列或相等比较回调中重入修改。
+     */
     @Frozen
     public func clear(): Unit {
         if (Array<K>() is Array<Int64> && Array<V>() is Array<Int64>) {
@@ -310,7 +373,12 @@ public class MultiMap<K, V> <: Iterable<(K, V)> where K <: Hashable & Equatable<
         invalidateIterators()
     }
 
-    /// Return an independent snapshot of keys in first-insertion order.
+    /**
+     * 按键组的首次插入顺序列出当前所有键。
+     *
+     * @return 每个键只出现一次的独立数组。引用键仍与映射共享对象。
+     * @throws IllegalStateException 在本容器的修改回调中重入读取。
+     */
     public func keys(): Array<K> {
         if (Array<K>() is Array<Int64> && Array<V>() is Array<Int64>) {
             let table = storage.integers
@@ -330,7 +398,12 @@ public class MultiMap<K, V> <: Iterable<(K, V)> where K <: Hashable & Equatable<
         groups.keys()
     }
 
-    /// Return an independent snapshot of `(key, value)` pairs in `(key order, value order)`.
+    /**
+     * 复制全部键值对，先按键组顺序，再按组内追加顺序排列，保留重复项。
+     *
+     * @return 独立数组快照，改写数组槽位不影响容器。引用元素仍与容器共享对象。
+     * @throws IllegalStateException 在本容器的修改回调中重入读取。
+     */
     public func toArray(): Array<(K, V)> {
         if (Array<K>() is Array<Int64> && Array<V>() is Array<Int64>) {
             let table = storage.integers
@@ -358,7 +431,14 @@ public class MultiMap<K, V> <: Iterable<(K, V)> where K <: Hashable & Equatable<
         out.toArray()
     }
 
-    /// Borrow a fast-fail iterator over `(key, value)` pairs in `(key order, value order)`.
+    /**
+     * 借用当前容器遍历全部键值对，先按键组顺序，再按组内追加顺序排列，保留重复项。
+     *
+     * 追加值、实际删除值或清空非空映射会使尚未返回 `None` 的迭代器失效；此后每次 `next()` 都抛出 `ConcurrentModificationException`。已经返回 `None` 的迭代器保持结束。修改回调中推进仍有效的迭代器会抛出 `IllegalStateException`。
+     *
+     * @return 直接读取容器的迭代器，不复制元素；结束或失效后不再持有容器。
+     * @throws IllegalStateException 在本容器的修改回调中重入读取。
+     */
     public func iterator(): Iterator<(K, V)> {
         if (Array<K>() is Array<Int64> && Array<V>() is Array<Int64>) {
             let table = storage.integers

@@ -3,12 +3,30 @@ package oros.json
 import oros.serialization.{ExactNumber, Limits, Map, Value, arrayOf}
 import std.collection.ArrayList
 
-/// Direct traversal between the format-neutral Value and a semantic JSON reader or writer.
+/**
+ * 在语义 JSON 读写器和格式中立的 `Value` 之间直接转换一个值，无需中间 DOM。
+ * 可嵌入其他 codec，完整文档的结束检查和输出收尾由外层负责。
+ *
+ * @group 10-application 应用 API
+ */
 public class ValueCodec <: JsonCodec<Value> {
     private let limits: Limits
 
+    /**
+     * 为每次转换设置独立的值树预算。
+     *
+     * @param limits 默认使用 `Limits()`；约束深度、成员和元素总数、每个键或字符串的字节数及数字字节数。原始输入总量由外层读入器限制。
+     */
     public init(limits!: Limits = Limits()) { this.limits = limits }
 
+    /**
+     * 从当前值开始读取，完整消费该值后返回，不要求已经到达文档末尾。
+     *
+     * @param reader 定位到待解码值的语义读取器；读取失败不回退。
+     * @return 保留成员顺序的值树；可用 Int64 表示的整数字面量归入 `Value.Integer`，其余数字归入 `Value.Number`。
+     * @throws LimitError 当前值超出值树预算。
+     * @throws JsonException 读取器报告语法、状态或读取选项错误。
+     */
     public func read(reader: JsonReader): Value {
         let budget = JsonBudget(limits)
         let frames = ArrayList<ValueFrame>()
@@ -59,6 +77,15 @@ public class ValueCodec <: JsonCodec<Value> {
         throw IllegalStateException("unreachable JSON traversal")
     }
 
+    /**
+     * 在写出任何标记前检查整棵树，然后按成员插入顺序写入一个值，不结束外层文档。
+     *
+     * @param value 调用期间保持不变的值树，允许在不同路径复用无环容器。
+     * @param writer 可接收下一个值的语义写入器，写入失败后可能保留前缀。
+     * @throws JsonShapeError 同一遍历路径上出现循环引用。
+     * @throws LimitError 值树超出构造时设置的预算。
+     * @throws JsonException 写入器拒绝当前操作或超过其输出限制。
+     */
     public func write(value: Value, writer: JsonWriter): Unit {
         visitTree(value, RenderCheck(limits))
         visitTree(value, CodecValueWriter(writer))
@@ -166,7 +193,17 @@ private class CodecValueWriter <: JsonTreeVisitor {
     }
 }
 
-/// Explicitly construct a Value from this view, retaining object member order.
+/**
+ * 遍历只读视图，按原成员顺序构造独立的格式中立值树，不关闭视图所属文档。
+ *
+ * @param view 待转换的根视图，遍历期间必须保持有效且内容不变。
+ * @param limits 默认使用 `Limits()`，约束深度、成员与元素总数、键和字符串及数字字面量的字节数。
+ * @return 不再依赖源文档的 `Value`；共享的子树在各位置分别构造。
+ * @throws JsonShapeError 视图含重名对象成员，或在同一条路径上再次遇到相同的 JsonNode 容器。
+ * @throws LimitError 转换超出值树预算。
+ * @throws JsonException 源视图不再可读或访问失败。
+ * @group 10-application 应用 API
+ */
 public func toValue(view: JsonValueView, limits!: Limits = Limits()): Value {
     let budget = JsonBudget(limits)
     let frames = ArrayList<ViewFrame>()
@@ -239,7 +276,16 @@ private class ViewFrame {
     }
 }
 
-/// Explicitly construct a mutable DOM, expanding shared acyclic subtrees at each occurrence.
+/**
+ * 按成员插入顺序构造可变 JSON 树；共享的无环子树在每个位置分别展开。
+ *
+ * @param value 转换期间保持不变的格式中立值树。
+ * @param limits 默认使用 `Limits()`，限制深度、成员与元素总数、单个键或字符串及数字字面量的字节数。
+ * @return 不与输入共享可变容器的根节点。
+ * @throws JsonShapeError 值树中存在循环引用。
+ * @throws LimitError 值树超出指定预算。
+ * @group 10-application 应用 API
+ */
 public func toJsonNode(value: Value, limits!: Limits = Limits()): JsonNode {
     visitTree(value, RenderCheck(limits))
     let build = NodeWriter()

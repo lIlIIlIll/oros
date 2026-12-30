@@ -78,12 +78,8 @@ class NetworkEndpoint {
     init(slot: Int64) { this.slot = slot }
 }
 
-/*
- * Linux TCP, UDP and Unix socket acquisition engine.
- *
- * `streams` is the caller's qualified stream engine; a selected connection is
- * adopted there, so its descriptor becomes an ordinary Oros stream. The private
- * control engine exists only to read the completion hint lane.
+/**
+ * 在 Linux 上建立 TCP、UDP 和 Unix 套接字。监听器与报文端点由网络引擎管理，已交付的流归借入的流宿主管理。
  */
 public class LinuxNetworkEngine <: TcpDialer {
     private static let ControlPayload: Int64 = 1
@@ -132,9 +128,16 @@ public class LinuxNetworkEngine <: TcpDialer {
     /* Set once hints cannot be relied on; drain records without reading again. */
     private var hintBroken = false
 
-    /** TCP payload cap in bytes (1..65536). By default each direction keeps its 8192-byte
-     * reservation and uses only what fits after the native header. Larger caps require
-     * matching engine credits; they do not enlarge the shared engine budget. */
+    /**
+     * 启动网络获取引擎，使用独立流引擎的时钟和绑定预算。
+     *
+     * @param streams 借用的流引擎，须在网络引擎关闭后再关闭。
+     * @param requestCapacity 端点与在途请求共享的正数槽位上限，默认 64。
+     * @param payloadCapacity 在途报文共享的有效载荷字节预算，须为正数，默认 262144。
+     * @param tcpMaxPayloadBytes 每方向单次 TCP 载荷上限，1 至 65536 字节；默认 `None` 使用 8192 字节预留扣除请求头后的大小。增大上限须同步增加宿主预算。
+     * @throws IllegalArgumentException 容量非正或 TCP 载荷上限越界。
+     * @throws IOException 网络驱动或完成通知通道启动失败。
+     */
     public init(streams!: LinuxStreamEngine, requestCapacity!: Int64 = 64,
         payloadCapacity!: Int64 = 262144, tcpMaxPayloadBytes!: ?Int64 = None) {
         this(streams.clock, { fd, capabilities, internet =>
@@ -142,8 +145,16 @@ public class LinuxNetworkEngine <: TcpDialer {
         }, requestCapacity, payloadCapacity, tcpMaxPayloadBytes)
     }
 
-    /** Same TCP cap and reservation rules on the shared file/stream host.
-     * Borrows the combined host; shut down acquisition before its provider. */
+    /**
+     * 启动网络获取引擎，使连接与文件共用宿主资源。
+     *
+     * @param combined 借用的组合引擎，须在网络引擎关闭后再关闭。
+     * @param requestCapacity 端点与在途请求共享的正数槽位上限，默认 64。
+     * @param payloadCapacity 在途报文共享的有效载荷字节预算，须为正数，默认 262144。
+     * @param tcpMaxPayloadBytes 每方向单次 TCP 载荷上限，1 至 65536 字节；默认 `None` 使用 8192 字节预留扣除请求头后的大小。增大上限须同步增加宿主预算。
+     * @throws IllegalArgumentException 容量非正或 TCP 载荷上限越界。
+     * @throws IOException 网络驱动或完成通知通道启动失败。
+     */
     public init(combined!: LinuxCombined, requestCapacity!: Int64 = 64,
         payloadCapacity!: Int64 = 262144, tcpMaxPayloadBytes!: ?Int64 = None) {
         this(combined.clock, { fd, capabilities, internet =>
@@ -268,16 +279,40 @@ public class LinuxNetworkEngine <: TcpDialer {
         }
     }
 
+    /**
+     * 确定操作截止时间所属的时钟域。
+     *
+     * @return 创建引擎时选定的时钟。
+     */
     public prop clock: Clock { get() { dataClock } }
 
     /* ---- client acquisition ---- */
 
+    /**
+     * 连接已解析的 TCP 地址，不额外设置套接字选项。
+     *
+     * @param peer 目标 IP 地址和端口。
+     * @param options 调用方的取消与截止时间，期限须与引擎时钟同域。
+     * @return 由流宿主接管的双工连接，调用方负责关闭；失败时不交付描述符。
+     * @throws IllegalArgumentException 截止时间与引擎时钟域不匹配。
+     * @throws IllegalStateException 当前没有已注册的 Oros 任务作用域。
+     * @throws IOException 获取被取消、超时、容量不足、端点关闭或系统调用失败。
+     */
     public func connect(peer: IPSocketAddress, options!: IOOptions): TcpConnection {
         connectConfigured(peer, options, None)
     }
 
-    /** Applies explicit options to the unpublished socket before connect(2).
-     * A rejected option does not publish or transfer a connection. */
+    /**
+     * 在发起 TCP 连接前应用选项，配置失败不交付连接。
+     *
+     * @param peer 目标 IP 地址和端口。
+     * @param sockets 用于新套接字的选项，缓冲区字节数为请求值而非内核保证值。
+     * @param options 调用方的取消与截止时间，期限须与引擎时钟同域。
+     * @return 由流宿主接管的双工连接，调用方负责关闭；失败时不交付描述符。
+     * @throws IllegalArgumentException 截止时间与引擎时钟域不匹配。
+     * @throws IllegalStateException 当前没有已注册的 Oros 任务作用域。
+     * @throws IOException 获取被取消、超时、容量不足、端点关闭或系统调用失败。
+     */
     public func connect(peer: IPSocketAddress, sockets: TcpSocketOptions, options!: IOOptions): TcpConnection {
         connectConfigured(peer, options, Some(sockets))
     }
@@ -290,8 +325,16 @@ public class LinuxNetworkEngine <: TcpDialer {
         finishIpConnection(grant)
     }
 
-    /** Acquire a named Unix stream in the calling scope, using the same duplex
-     * provider as TCP. An unnamed address is never a dial target. */
+    /**
+     * 连接已命名的 Unix 流端点，不解析主机名。
+     *
+     * @param peer 对端的路径或抽象地址。
+     * @param options 调用方的取消与截止时间，期限须与引擎时钟同域。
+     * @return 调用方负责关闭的双工连接，包含内核报告的本地及远端地址。
+     * @throws IllegalArgumentException 地址未命名或期限时钟域不匹配。
+     * @throws IllegalStateException 当前没有已注册的 Oros 任务作用域。
+     * @throws IOException 操作停止、路径工作槽被占用、引擎关闭或系统调用失败。
+     */
     public func connectUnix(peer: UnixEndpoint, options!: IOOptions): UnixConnection {
         let kind = namedUnixKind(peer)
         let grant = acquire(NetOp.UnixConnect, 0, 0, options,
@@ -350,15 +393,33 @@ public class LinuxNetworkEngine <: TcpDialer {
 
     /* ---- server and datagram endpoints ---- */
 
-    /** A failed bind reports ServerAccept and the attempted local address in
-     * NetworkIOException. Other factory failures do not imply a bind attempt. */
+    /**
+     * 绑定并监听 TCP 地址，不额外应用监听或已接受套接字选项。
+     *
+     * @param address 本地 IP 地址和端口，端口零表示由系统分配。
+     * @param backlog 待接受连接队列长度，1 至 65535，默认 128。
+     * @param options 取消与截止时间；默认不指定，期限须与引擎时钟同域。
+     * @return 调用方负责关闭的监听器，通过 `localAddress` 查看实际绑定地址。
+     * @throws IllegalArgumentException 队列长度越界或期限时钟域不匹配。
+     * @throws NetworkIOException 绑定失败时阶段为 `ServerAccept`，保留尝试绑定的本地地址。
+     * @throws IOException 取消、超时、资源不足或创建、配置、监听失败。
+     */
     public func listen(address: IPSocketAddress, backlog!: Int32 = 128, options!: IOOptions = IOOptions()): LinuxTcpListener {
         listenConfigured(address, backlog, options, None)
     }
 
-    /** Applies listener options before bind and an optional accepted-socket
-     * profile to each descriptor before its ownership is transferred. Only
-     * bind failures carry attempted-local evidence, as for plain listen. */
+    /**
+     * 绑定前配置 TCP 监听套接字；若指定接入选项，每次接受连接都在交付前应用。
+     *
+     * @param address 本地 IP 地址和端口，端口零表示由系统分配。
+     * @param sockets 监听选项和可选的接入连接选项；仅 IPv6 监听器可设置 IPv6-only。
+     * @param backlog 待接受连接队列长度，1 至 65535，默认 128。
+     * @param options 取消与截止时间；默认不指定，期限须与引擎时钟同域。
+     * @return 调用方负责关闭的监听器，通过 `localAddress` 查看实际绑定地址。
+     * @throws IllegalArgumentException 队列长度越界或期限时钟域不匹配。
+     * @throws NetworkIOException 绑定失败时阶段为 `ServerAccept`，保留尝试绑定的本地地址。
+     * @throws IOException 取消、超时、资源不足或创建、配置、监听失败。
+     */
     public func listen(address: IPSocketAddress, sockets: TcpListenOptions, backlog!: Int32 = 128,
         options!: IOOptions = IOOptions()): LinuxTcpListener {
         listenConfigured(address, backlog, options, Some(sockets))
@@ -382,8 +443,17 @@ public class LinuxNetworkEngine <: TcpDialer {
         }
     }
 
-    /** Bind and listen on an exact named Unix address in the calling scope.
-     * The caller owns any filesystem node. Close never unlinks it. */
+    /**
+     * 在当前作用域绑定并监听 Unix 流地址。停止不会删除内核已创建的节点。
+     *
+     * @param address 已命名的 Unix 路径或抽象地址；调用方负责清理文件系统节点。
+     * @param backlog 待接受连接队列长度，1 至 65535，默认 128。
+     * @param options 取消与截止时间；默认不指定，期限须与引擎时钟同域。
+     * @return 需由调用方关闭的 Unix 监听器。
+     * @throws IllegalArgumentException 队列长度越界、地址未命名或期限时钟域不匹配。
+     * @throws IllegalStateException 当前没有已注册的 Oros 任务作用域。
+     * @throws IOException 操作停止、路径工作槽被占用、引擎关闭或系统调用失败。
+     */
     public func listenUnix(address: UnixEndpoint, backlog!: Int32 = 128,
         options!: IOOptions = IOOptions()): LinuxUnixListener {
         let kind = namedUnixKind(address)
@@ -391,7 +461,16 @@ public class LinuxNetworkEngine <: TcpDialer {
         openUnixEndpoint(address, kind, Some(backlog), options, { id => LinuxUnixListener(this, id, address) })
     }
 
-    /** Bind a Unix datagram endpoint. Close leaves any pathname owned by the caller. */
+    /**
+     * 在当前作用域绑定 Unix 报文套接字，即使绑定后停止也不自动删除路径节点。
+     *
+     * @param address 已命名的 Unix 路径或抽象地址；调用方负责清理文件系统节点。
+     * @param options 取消与截止时间；默认不指定，期限须与引擎时钟同域。
+     * @return 需由调用方关闭的独立报文端点。
+     * @throws IllegalArgumentException 地址未命名或期限时钟域不匹配。
+     * @throws IllegalStateException 当前没有已注册的 Oros 任务作用域。
+     * @throws IOException 操作停止、路径工作槽被占用、引擎关闭或系统调用失败。
+     */
     public func bindUnixDatagram(address: UnixEndpoint, options!: IOOptions = IOOptions()): LinuxUnixDatagramSocket {
         openUnixEndpoint(address, namedUnixKind(address), None, options,
             { id => LinuxUnixDatagramSocket(this, id, address) })
@@ -452,6 +531,14 @@ public class LinuxNetworkEngine <: TcpDialer {
         }
     }
 
+    /**
+     * 绑定基本 UDP 端点，按单条报文收发。
+     *
+     * @param address 本地 IP 地址和端口，端口零表示由系统分配。
+     * @return 调用方负责关闭的已绑定套接字。
+     * @throws NetworkIOException 绑定本地地址失败。
+     * @throws IOException 端点容量不足、引擎关闭或套接字创建失败。
+     */
     public func bindDatagram(address: IPSocketAddress): LinuxDatagramSocket {
         let (id, local) = createEndpoint(address, NetworkBindMode.Datagram)
         try {
@@ -465,8 +552,17 @@ public class LinuxNetworkEngine <: TcpDialer {
         }
     }
 
-    /** Bind one UDP socket on this engine, with optional connected-peer filtering.
-     * The actual bound address and port survive successful disconnect. */
+    /**
+     * 按指定配置绑定 UDP 端点，之后可设置默认对端和接收过滤。
+     *
+     * @param address 本地 IP 地址和端口，端口零表示由系统分配。
+     * @param configuration 绑定前应用的选项，默认 `UdpBindOptions()`。
+     * @param options 取消与截止时间；默认不指定，期限须与引擎时钟同域。
+     * @return 由调用方关闭的套接字；成功断开对端后仍保留本地绑定。
+     * @throws IllegalArgumentException 截止时间与引擎时钟域不匹配。
+     * @throws NetworkIOException 绑定本地地址失败。
+     * @throws IOException 操作停止、端点容量不足、引擎关闭或套接字创建失败。
+     */
     public func bindUdp(address: IPSocketAddress, configuration!: UdpBindOptions = UdpBindOptions(),
         options!: IOOptions = IOOptions()): LinuxUdpSocket {
         options.checkActive(clock)
@@ -1411,10 +1507,11 @@ public class LinuxNetworkEngine <: TcpDialer {
 
     /* ---- shutdown ---- */
 
-    /*
-     * Ordered teardown: fence admission, drain every decided request, close
-     * every endpoint, join the reactor, then retire the hint lane. Repeated
-     * callers wait for the same completion and observe the same failure.
+    /**
+     * 停止接纳，排空获取请求并关闭端点，再等待网络线程和通知通道退出。重复调用共享关闭结果，不关闭借入的流宿主或已交付的连接。
+     *
+     * @throws IllegalStateException 时钟回调试图等待自身操作。
+     * @throws IOException 端点释放或网络驱动退出失败。
      */
     public func shutdown(): Unit {
         let run = synchronized(gate) {
@@ -1529,7 +1626,9 @@ public class LinuxNetworkEngine <: TcpDialer {
     }
 }
 
-/* The engine that owns a listening descriptor. Closing it stops acquisition. */
+/**
+ * 持有一个 TCP 监听端点；选项查询与接受连接互斥。
+ */
 public class LinuxTcpListener <: TcpListener {
     private let engine: LinuxNetworkEngine
     private let id: Int64
@@ -1543,14 +1642,28 @@ public class LinuxTcpListener <: TcpListener {
         this.local = local
     }
 
+    /**
+     * 确定操作截止时间所属的时钟域。
+     *
+     * @return 创建引擎时选定的时钟。
+     */
     public prop clock: Clock { get() { engine.clock } }
 
+    /**
+     * 查看绑定时内核实际选定的本地端点。
+     *
+     * @return 包含实际端口号的 IP 套接字地址。
+     */
     public prop localAddress: IPSocketAddress { get() { local } }
 
-    /*
-     * One accepted connection. The engine pins this endpoint identity for the
-     * whole acquisition, so a concurrent `close` cannot free the handle the
-     * native request still references.
+    /**
+     * 在当前任务作用域等待并接管一条连接。
+     *
+     * @param options 调用方的取消与截止时间，期限须与引擎时钟同域。
+     * @return 带有内核报告地址的双工连接；调用方独立关闭，关闭监听器不会撤回它。
+     * @throws IllegalArgumentException 截止时间与引擎时钟域不匹配。
+     * @throws IllegalStateException 当前没有已注册的 Oros 任务作用域。
+     * @throws IOException 获取被取消、超时、容量不足、端点关闭或系统调用失败。
      */
     public func accept(options!: IOOptions): TcpConnection {
         synchronized(gate) {
@@ -1559,8 +1672,17 @@ public class LinuxTcpListener <: TcpListener {
         engine.acceptFrom(id, options)
     }
 
-    /** Returns an effective kernel value (boolean 0/1 or buffer bytes).
-     * A query and an accept on this listener exclude one another. */
+    /**
+     * 查询监听套接字实际生效的内核选项，不能与接受连接同时执行。
+     *
+     * @param name 要查询的选项，`Ipv6Only` 仅适用于 IPv6。
+     * @param options 取消与截止时间；默认不指定，期限须与引擎时钟同域。
+     * @return 布尔值编码为 0 或 1，缓冲区大小以字节为单位。
+     * @throws NetworkIOException 选项与地址族不符或内核拒绝查询。
+     * @throws IllegalArgumentException 截止时间与引擎时钟域不匹配。
+     * @throws IllegalStateException 当前没有已注册的 Oros 任务作用域。
+     * @throws IOException 获取被取消、超时、容量不足、端点关闭或系统调用失败。
+     */
     public func getOption(name: TcpListenerOptionName, options!: IOOptions = IOOptions()): Int64 {
         if (let TcpListenerOptionName.Ipv6Only <- name && !local.isIPv6()) {
             throw NetworkIOException(NetworkPhase.ServerAccept, NetworkErrorCode.UnsupportedFamily, IOErrorKind.Other, 0)
@@ -1568,18 +1690,20 @@ public class LinuxTcpListener <: TcpListener {
         engine.queryTcpListenerOption(id, name, options, local)
     }
 
-    /*
-     * Closes the endpoint and returns once its descriptor and native handle are
-     * really gone. A repeated call joins the same retirement instead of
-     * returning while the first closer is still inside the native free; the
-     * flag only stops new acquisitions.
+    /**
+     * 停止接纳新操作，等待该端点及在途请求退役，不关闭已交付连接；重复调用等待同一次退役。
+     *
+     * @throws IllegalStateException 时钟回调试图等待自身操作。
+     * @throws IOException 原生端点释放失败。
      */
     public func close(): Unit {
         engine.closeEndpoint(id, sealFacade: Some({ => synchronized(gate) { closed = true } }))
     }
 }
 
-/* A bound UDP socket. Each call handles exactly one datagram. */
+/**
+ * 持有一个已绑定的 UDP 端点，每次调用处理一条报文。
+ */
 public class LinuxDatagramSocket <: DatagramSocket {
     private let engine: LinuxNetworkEngine
     private let id: Int64
@@ -1593,10 +1717,30 @@ public class LinuxDatagramSocket <: DatagramSocket {
         this.local = local
     }
 
+    /**
+     * 确定操作截止时间所属的时钟域。
+     *
+     * @return 创建引擎时选定的时钟。
+     */
     public prop clock: Clock { get() { engine.clock } }
 
+    /**
+     * 查看绑定时内核实际选定的本地端点。
+     *
+     * @return 包含实际端口号的 IP 套接字地址。
+     */
     public prop localAddress: IPSocketAddress { get() { local } }
 
+    /**
+     * 向指定对端发送一条完整的 UDP 报文，不拆分短写。
+     *
+     * @param peer 本次发送的目标 IP 地址和端口。
+     * @param source 调用期间借用的载荷，允许为空。
+     * @param options 调用方的取消与截止时间，期限须与引擎时钟同域。
+     * @throws IllegalArgumentException 截止时间与引擎时钟域不匹配。
+     * @throws IllegalStateException 当前没有已注册的 Oros 任务作用域。
+     * @throws IOException 端点关闭、载荷超出预算、操作停止或发送不完整。
+     */
     public func sendTo(peer: IPSocketAddress, source: ByteView, options!: IOOptions): Unit {
         synchronized(gate) {
             if (closed) { throw IOException(IOErrorKind.Closed, 0) }
@@ -1604,10 +1748,15 @@ public class LinuxDatagramSocket <: DatagramSocket {
         engine.sendDatagram(id, Some(peer), source, options)
     }
 
-    /*
-     * `datagramBytes` is the kernel's full length, so a truncated read stays
-     * distinguishable from a zero-byte datagram. On a losing stop the received
-     * prefix is already in `destination` and the failure carries its amount.
+    /**
+     * 消费一条报文，缓冲区不足时只复制前缀；空报文不是 EOF。
+     *
+     * @param destination 本次独占借用的目标数组，长度为零仍会消费报文。
+     * @param options 调用方的取消与截止时间，期限须与引擎时钟同域。
+     * @return 发送方地址、复制字节数及原报文长度，可据此判断截断。
+     * @throws IllegalArgumentException 截止时间与引擎时钟域不匹配。
+     * @throws IllegalStateException 当前没有已注册的 Oros 任务作用域。
+     * @throws IOException 端点关闭、收取冲突、容量不足、操作停止或接收失败。若已有进度，`transferred` 对应已写入的前缀。
      */
     public func receiveFrom(destination: Array<Byte>, options!: IOOptions): Datagram {
         synchronized(gate) {
@@ -1616,6 +1765,12 @@ public class LinuxDatagramSocket <: DatagramSocket {
         engine.receiveDatagram(id, destination, options)
     }
 
+    /**
+     * 停止接纳新操作，等待该端点及在途请求退役，不关闭引擎。
+     *
+     * @throws IllegalStateException 时钟回调试图等待自身操作。
+     * @throws IOException 原生端点释放失败。
+     */
     public func close(): Unit {
         engine.closeEndpoint(id, sealFacade: Some({ => synchronized(gate) { closed = true } }))
     }

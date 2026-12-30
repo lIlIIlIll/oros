@@ -26,14 +26,23 @@ package oros.http
 
 import oros.io.IOOptions
 
-/* Which protocol the one authenticated duplex carries, and that duplex.
- * Exactly one variant exists per handshake, so a caller's `match` is the whole
- * dispatch and no second comparison with an encoded ALPN name can disagree. */
+/**
+ * 一次认证只交付一个协议分支及其传输，调用方应按分支分派。
+ */
 public enum HttpAuthenticatedSelection {
+    /**
+     * 持有已选择 HTTP/1.1 的传输。
+     */
     | Http1(HttpDuplex)
+    /**
+     * 持有已选择 h2 的传输。
+     */
     | Http2(HttpDuplex)
 
-    /* The carried duplex; both variants own the same shape. */
+    /**
+     * 读取当前协议分支持有的同一双向传输。
+     * @return 当前协议分支持有的同一双向传输。
+     */
     public prop duplex: HttpDuplex {
         get() {
             match (this) {
@@ -45,25 +54,30 @@ public enum HttpAuthenticatedSelection {
 }
 
 /**
- * Authenticates an already acquired, guarded duplex exactly once.
- *
- * This is deliberately not an `HttpConnectionAssembly`: core owns the single
- * raw/CONNECT dial and hands over the result, so this contract cannot acquire a
- * second one. `registerRetirementCheck` runs before any security engine exists
- * and must not escape the call. A trust, identity or ALPN failure is the
- * outcome, never a reason to try the other protocol or to return cleartext.
+ * 在已经取得且受保护的传输上完成一次认证及协议选择。直接拨号或 CONNECT 均由核心完成。须在创建引擎前调用 registerRetirementCheck，不能将该回调带出调用范围。信任、身份或 ALPN 失败时不得另拨或退回明文。
  */
 public interface HttpAdaptiveSecuringAssembly {
+    /**
+     * 不另行拨号，在给定传输上协商协议。
+     * @param origin 待认证的 HTTPS 源站。
+     * @param wire 已取得的传输。
+     * @param registerRetirementCheck 登记安全资源退役检查的回调。
+     * @param options 覆盖本次认证的 I/O 预算。
+     * @return 拥有已认证传输的协议分支。
+     * @throws IOException 认证或传输失败。
+     */
     func authenticateAdaptive(origin: HttpOrigin, wire: HttpDuplex,
         registerRetirementCheck: (() -> Unit) -> Unit, options: IOOptions): HttpAuthenticatedSelection
 }
 
 /**
- * Protocol acquisition failed and retirement could not be confirmed.
- * The original acquisition error and independent cleanup failures remain
- * observable; neither cleanup result authorizes a retry or second dial.
+ * 协议获取失败且未能确认退役；清理结果不授权重试或再次拨号。
  */
 public class HttpProtocolAcquisitionFailure <: Exception {
+    /**
+     * 记录最先导致协议获取失败的异常。
+     * @return 最先导致协议获取失败的异常。
+     */
     public let primary: Exception
     private let rawFailure: ?() -> Nothing
     private let securityFailure: ?() -> Nothing
@@ -75,6 +89,14 @@ public class HttpProtocolAcquisitionFailure <: Exception {
         this.securityFailure = securityFailure
     }
 
+    /**
+     * 单独检查底层传输的退役结果。
+     * @throws Exception 原样重抛已保存的传输退役异常。
+     */
     public func checkTransportRetirement(): Unit { if (let Some(raise) <- rawFailure) { raise() } }
+    /**
+     * 单独检查安全资源的退役结果。
+     * @throws Exception 原样重抛已保存的安全退役异常。
+     */
     public func checkSecurityRetirement(): Unit { if (let Some(raise) <- securityFailure) { raise() } }
 }

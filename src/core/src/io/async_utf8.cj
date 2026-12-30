@@ -8,13 +8,47 @@ import oros.time.Clock
  * wait; these are not the synchronous `Iterator` types. A first normal `None`
  * ends the iterator permanently.
  */
+/**
+ * 异步迭代接口；按需取下一项，首次正常返回 None 后不再向底层取值。调用即启动，借用持续到操作完成。
+ */
 public interface AsyncIterator<T> <: ClockedIO {
+    /**
+     * 按指定停止条件从共享输入推进一步；一次正常结束后不再读取。
+     *
+     * @param options 本次调用的取消令牌和同域绝对截止时间。
+     * @return 已启动的操作，等待成功后得到下一项；序列结束时为 None。
+     * @throws IOException 等待操作时报告：读取或解码失败，或所属资源不再可用；请求取消或超时也会失败。
+     * @throws IllegalArgumentException 截止时间与所用时钟不在同一时间域。
+     */
     func next(options!: IOOptions): Operation<Option<T>>
+    /**
+     * 使用默认选项从共享输入推进一步；一次正常结束后不再读取。
+     *
+     * @return 已启动的操作，等待成功后得到下一项；序列结束时为 None。
+     * @throws IOException 等待操作时报告：读取或解码失败，或所属资源不再可用。
+     */
     func next(): Operation<Option<T>> { next(options: IOOptions()) }
 }
 
+/**
+ * 直接调用的迭代接口；按需取下一项，首次正常返回 None 后不再向底层取值。需要等待时挂起当前任务，返回或抛出后才可复用参数。
+ */
 public interface DirectIterator<T> <: ClockedIO {
+    /**
+     * 按指定停止条件从共享输入推进一步；一次正常结束后不再读取。
+     *
+     * @param options 本次调用的取消令牌和同域绝对截止时间。
+     * @return 下一项；序列结束时为 None。
+     * @throws IOException 读取或解码失败，或所属资源不再可用；请求取消或超时也会失败。
+     * @throws IllegalArgumentException 截止时间与所用时钟不在同一时间域。
+     */
     func next(options!: IOOptions): Option<T>
+    /**
+     * 使用默认选项从共享输入推进一步；一次正常结束后不再读取。
+     *
+     * @return 下一项；序列结束时为 None。
+     * @throws IOException 读取或解码失败，或所属资源不再可用。
+     */
     func next(): Option<T> { next(options: IOOptions()) }
 }
 
@@ -322,6 +356,9 @@ class Utf8Decoder {
  * position, and it adds no byte cache: the input's peek block is consumed
  * before the next peek.
  */
+/**
+ * 异步严格 UTF-8 解码器，按已消费的输入字节报告进度。零进度的取消、超时或 Busy 可重试，其他文本传输失败使本层进入 Faulted，后续错误保留首次失败作为原因。同一包装器只允许一个普通操作在途。
+ */
 public class AsyncUtf8Reader<R> <: AsyncResource where R <: AsyncBufferedRead {
     private let input: R
     private let leaveOpen: Bool
@@ -329,6 +366,12 @@ public class AsyncUtf8Reader<R> <: AsyncResource where R <: AsyncBufferedRead {
     private let slot: CompositeResource
     private let decoder: Utf8Decoder
 
+    /**
+     * 从缓冲输入当前位置开始按码点解码，不复制整段输入。
+     *
+     * @param input 提供后续字节的下层输入，沿用其当前位置。
+     * @param leaveOpen 是否在本层终结后保留下层，默认为 true；为 false 时向具备对应能力的下层传播终结。
+     */
     public init(input: R, leaveOpen!: Bool = true) {
         this.input = input
         this.leaveOpen = leaveOpen
@@ -337,23 +380,64 @@ public class AsyncUtf8Reader<R> <: AsyncResource where R <: AsyncBufferedRead {
         this.decoder = Utf8Decoder(AsyncTextBlocks<R>(input))
     }
 
+    /**
+     * 为本资源的绝对截止时间选择时钟域。
+     *
+     * @return 下层输入的时钟。
+     */
     public prop clock: Clock {
         get() { clockValue }
     }
 
+    /**
+     * 立即查询本资源的终结状态，不等待清理。
+     *
+     * @return 仅进入已关闭状态后为真；正在终结或仅半关闭时仍为假。
+     */
     public func isClosed(): Bool { slot.isClosed() }
 
+    /**
+     * 严格解码一个 UTF-8 码点，可跨越多个连续区。
+     *
+     * @param options 本次调用的取消令牌和同域绝对截止时间，默认不额外限制。
+     * @return 已启动的操作，等待成功后得到下一码点；未消费任何字节即到达 EOF 时为 None。
+     * @throws IOException 等待操作时报告：非法或截断序列报 InvalidData，进度为实际消费字节数；已关闭、已故障或下层读取失败也会报错；方向忙、取消或超时也会失败。
+     * @throws IllegalArgumentException 截止时间与所用时钟不在同一时间域。
+     * @throws IllegalStateException 调用未处于已注册的任务作用域。
+     */
     public func readRune(options!: IOOptions = IOOptions()): Operation<Option<Rune>> {
         slot.start(options, Option<Option<Rune>>.None, { call => decoder.readRune(call) },
             admit: { => decoder.admit() })
     }
 
+    /**
+     * 按 LF、CR 或 CRLF 读取一行，不保留行尾。遇到 CR 时可能等待后续字节以判定 CRLF。
+     *
+     * @param maxBytes 单行正文的 UTF-8 字节上限，不计换行符。
+     * @param options 本次调用的取消令牌和同域绝对截止时间，默认不额外限制。
+     * @return 已启动的操作，等待成功后得到行内容，包括空行及末尾未换行的非空文本；起始即 EOF 时为 None。
+     * @throws IllegalArgumentException 上限为负或超过 UInt32.Max 字节；截止时间与所用时钟不在同一时间域。
+     * @throws IOException 等待操作时报告：非法或截断输入报 InvalidData，超限报 LimitExceeded，进度包含触发超限的完整码点；已关闭、已故障或下层失败也会报错；方向忙、取消或超时也会失败。
+     * @throws IllegalStateException 调用未处于已注册的任务作用域。
+     */
     public func readLine(maxBytes: Int64, options!: IOOptions = IOOptions()): Operation<Option<String>> {
         requireTextLimit(maxBytes)
         slot.start(options, Option<Option<String>>.None, { call => decoder.readLine(call, maxBytes) },
             admit: { => decoder.admit() })
     }
 
+    /**
+     * 读取至首个指定码点或 EOF，找到分隔符时总会消费它。
+     *
+     * @param delimiter 结束此次读取的单个码点。
+     * @param maxBytes 返回文本的 UTF-8 字节上限，保留分隔符时包含它。
+     * @param includeDelimiter 是否把分隔符纳入结果，默认 true。
+     * @param options 本次调用的取消令牌和同域绝对截止时间，默认不额外限制。
+     * @return 已启动的操作，等待成功后得到分隔文本；未读到任何码点即遇 EOF 时为 None，排除起始分隔符可得到空串。
+     * @throws IllegalArgumentException 上限为负或超过 UInt32.Max 字节；截止时间与所用时钟不在同一时间域。
+     * @throws IOException 等待操作时报告：非法或截断输入报 InvalidData，超限报 LimitExceeded，进度包含触发超限的完整码点；已关闭、已故障或下层失败也会报错；方向忙、取消或超时也会失败。
+     * @throws IllegalStateException 调用未处于已注册的任务作用域。
+     */
     public func readUntil(delimiter: Rune, maxBytes: Int64, includeDelimiter!: Bool = true,
         options!: IOOptions = IOOptions()): Operation<Option<String>> {
         requireTextLimit(maxBytes)
@@ -362,14 +446,36 @@ public class AsyncUtf8Reader<R> <: AsyncResource where R <: AsyncBufferedRead {
             admit: { => decoder.admit() })
     }
 
+    /**
+     * 严格解码直到 EOF，逐码点检查输出上限，不返回截断文本。
+     *
+     * @param maxBytes 结果的 UTF-8 字节上限，允许恰好达到。
+     * @param options 本次调用的取消令牌和同域绝对截止时间，默认不额外限制。
+     * @return 已启动的操作，等待成功后得到剩余输入的完整文本，空输入得到空串。
+     * @throws IllegalArgumentException 上限为负或超过 UInt32.Max 字节；截止时间与所用时钟不在同一时间域。
+     * @throws IOException 等待操作时报告：非法或截断输入报 InvalidData，超限报 LimitExceeded，进度包含触发超限的完整码点；已关闭、已故障或下层失败也会报错；方向忙、取消或超时也会失败。
+     * @throws IllegalStateException 调用未处于已注册的任务作用域。
+     */
     public func readToEnd(maxBytes: Int64, options!: IOOptions = IOOptions()): Operation<String> {
         requireTextLimit(maxBytes)
         slot.start(options, Option<String>.None, { call => decoder.readToEnd(call, maxBytes) },
             admit: { => decoder.admit() })
     }
 
+    /**
+     * 按需迭代码点，不复制输入，不接管读取器的关闭。
+     *
+     * @return 与读取器共享同一位置的迭代器，解码错误在取下一项时报告。
+     */
     public func runes(): AsyncIterator<Rune> { AsyncRuneIterator<R>(this) }
 
+    /**
+     * 按需逐行读取，沿用 readLine 的行尾规则，不接管读取器的关闭。
+     *
+     * @param maxBytes 每行正文的 UTF-8 字节上限，不计行尾。
+     * @return 共享当前位置的行迭代器，单行超限在取下一项时报告。
+     * @throws IllegalArgumentException 上限为负或超过 UInt32.Max 字节。
+     */
     public func lines(maxBytes: Int64): AsyncIterator<String> {
         requireTextLimit(maxBytes)
         AsyncLineIterator<R>(this, maxBytes)
@@ -396,10 +502,26 @@ public class AsyncUtf8Reader<R> <: AsyncResource where R <: AsyncBufferedRead {
         }, admit: { => decoder.admit() })
     }
 
+    /**
+     * 结束本层读取并等待在途操作退役，不回退下层已消费的字节。仅在 leaveOpen 为 false 且下层具备对应资源能力时关闭下层。
+     *
+     * @param options 本次调用的取消令牌和同域绝对截止时间，默认不额外限制。
+     * @return 直到资源终结并完成清理才结算的操作。
+     * @throws IOException 等待操作时报告：关闭期间停止或下层释放失败，已完成的释放不会回滚。
+     * @throws IllegalArgumentException 截止时间与所用时钟不在同一时间域。
+     * @throws IllegalStateException 调用未处于已注册的任务作用域。
+     */
     public func close(options!: IOOptions = IOOptions()): Operation<Unit> {
         slot.closeAsync(options, { _ => () }, { call, aborting => release(call, aborting) })
     }
 
+    /**
+     * 停止在途文本操作并等待其退役，不再发起刷新。仅在 leaveOpen 为 false 且下层具备对应资源能力时中止下层。
+     *
+     * @return 等待中止清理和借用退役的操作，不能用 requestCancel 放弃释放。
+     * @throws IOException 等待操作时报告：终结清理失败。
+     * @throws IllegalStateException 调用未处于已注册的任务作用域。
+     */
     public func abort(): Operation<Unit> {
         slot.abortAsync({ call, aborting => release(call, aborting) })
     }
@@ -416,6 +538,9 @@ public class AsyncUtf8Reader<R> <: AsyncResource where R <: AsyncBufferedRead {
     }
 }
 
+/**
+ * 直接调用的严格 UTF-8 解码器，按已消费的输入字节报告进度。零进度的取消、超时或 Busy 可重试，其他文本传输失败使本层进入 Faulted，后续错误保留首次失败作为原因。同一包装器只允许一个普通操作在途。
+ */
 public class DirectUtf8Reader<R> <: DirectResource where R <: DirectBufferedRead {
     private let input: R
     private let leaveOpen: Bool
@@ -423,6 +548,12 @@ public class DirectUtf8Reader<R> <: DirectResource where R <: DirectBufferedRead
     private let slot: CompositeResource
     private let decoder: Utf8Decoder
 
+    /**
+     * 从缓冲输入当前位置开始按码点解码，不复制整段输入。
+     *
+     * @param input 提供后续字节的下层输入，沿用其当前位置。
+     * @param leaveOpen 是否在本层终结后保留下层，默认为 true；为 false 时向具备对应能力的下层传播终结。
+     */
     public init(input: R, leaveOpen!: Bool = true) {
         this.input = input
         this.leaveOpen = leaveOpen
@@ -431,23 +562,64 @@ public class DirectUtf8Reader<R> <: DirectResource where R <: DirectBufferedRead
         this.decoder = Utf8Decoder(DirectTextBlocks<R>(input))
     }
 
+    /**
+     * 为本资源的绝对截止时间选择时钟域。
+     *
+     * @return 下层输入的时钟。
+     */
     public prop clock: Clock {
         get() { clockValue }
     }
 
+    /**
+     * 立即查询本资源的终结状态，不等待清理。
+     *
+     * @return 仅进入已关闭状态后为真；正在终结或仅半关闭时仍为假。
+     */
     public func isClosed(): Bool { slot.isClosed() }
 
+    /**
+     * 严格解码一个 UTF-8 码点，可跨越多个连续区。
+     *
+     * @param options 本次调用的取消令牌和同域绝对截止时间，默认不额外限制。
+     * @return 下一码点；未消费任何字节即到达 EOF 时为 None。
+     * @throws IOException 非法或截断序列报 InvalidData，进度为实际消费字节数；已关闭、已故障或下层读取失败也会报错；方向忙、取消或超时也会失败。
+     * @throws IllegalArgumentException 截止时间与所用时钟不在同一时间域。
+     * @throws IllegalStateException 调用未处于已注册的任务作用域。
+     */
     public func readRune(options!: IOOptions = IOOptions()): Option<Rune> {
         slot.run(options, Option<Option<Rune>>.None, { call => decoder.readRune(call) },
             admit: { => decoder.admit() })
     }
 
+    /**
+     * 按 LF、CR 或 CRLF 读取一行，不保留行尾。遇到 CR 时可能等待后续字节以判定 CRLF。
+     *
+     * @param maxBytes 单行正文的 UTF-8 字节上限，不计换行符。
+     * @param options 本次调用的取消令牌和同域绝对截止时间，默认不额外限制。
+     * @return 行内容，包括空行及末尾未换行的非空文本；起始即 EOF 时为 None。
+     * @throws IllegalArgumentException 上限为负或超过 UInt32.Max 字节；截止时间与所用时钟不在同一时间域。
+     * @throws IOException 非法或截断输入报 InvalidData，超限报 LimitExceeded，进度包含触发超限的完整码点；已关闭、已故障或下层失败也会报错；方向忙、取消或超时也会失败。
+     * @throws IllegalStateException 调用未处于已注册的任务作用域。
+     */
     public func readLine(maxBytes: Int64, options!: IOOptions = IOOptions()): Option<String> {
         requireTextLimit(maxBytes)
         slot.run(options, Option<Option<String>>.None, { call => decoder.readLine(call, maxBytes) },
             admit: { => decoder.admit() })
     }
 
+    /**
+     * 读取至首个指定码点或 EOF，找到分隔符时总会消费它。
+     *
+     * @param delimiter 结束此次读取的单个码点。
+     * @param maxBytes 返回文本的 UTF-8 字节上限，保留分隔符时包含它。
+     * @param includeDelimiter 是否把分隔符纳入结果，默认 true。
+     * @param options 本次调用的取消令牌和同域绝对截止时间，默认不额外限制。
+     * @return 分隔文本；未读到任何码点即遇 EOF 时为 None，排除起始分隔符可得到空串。
+     * @throws IllegalArgumentException 上限为负或超过 UInt32.Max 字节；截止时间与所用时钟不在同一时间域。
+     * @throws IOException 非法或截断输入报 InvalidData，超限报 LimitExceeded，进度包含触发超限的完整码点；已关闭、已故障或下层失败也会报错；方向忙、取消或超时也会失败。
+     * @throws IllegalStateException 调用未处于已注册的任务作用域。
+     */
     public func readUntil(delimiter: Rune, maxBytes: Int64, includeDelimiter!: Bool = true,
         options!: IOOptions = IOOptions()): Option<String> {
         requireTextLimit(maxBytes)
@@ -456,14 +628,36 @@ public class DirectUtf8Reader<R> <: DirectResource where R <: DirectBufferedRead
             admit: { => decoder.admit() })
     }
 
+    /**
+     * 严格解码直到 EOF，逐码点检查输出上限，不返回截断文本。
+     *
+     * @param maxBytes 结果的 UTF-8 字节上限，允许恰好达到。
+     * @param options 本次调用的取消令牌和同域绝对截止时间，默认不额外限制。
+     * @return 剩余输入的完整文本，空输入得到空串。
+     * @throws IllegalArgumentException 上限为负或超过 UInt32.Max 字节；截止时间与所用时钟不在同一时间域。
+     * @throws IOException 非法或截断输入报 InvalidData，超限报 LimitExceeded，进度包含触发超限的完整码点；已关闭、已故障或下层失败也会报错；方向忙、取消或超时也会失败。
+     * @throws IllegalStateException 调用未处于已注册的任务作用域。
+     */
     public func readToEnd(maxBytes: Int64, options!: IOOptions = IOOptions()): String {
         requireTextLimit(maxBytes)
         slot.run(options, Option<String>.None, { call => decoder.readToEnd(call, maxBytes) },
             admit: { => decoder.admit() })
     }
 
+    /**
+     * 按需迭代码点，不复制输入，不接管读取器的关闭。
+     *
+     * @return 与读取器共享同一位置的迭代器，解码错误在取下一项时报告。
+     */
     public func runes(): DirectIterator<Rune> { DirectRuneIterator<R>(this) }
 
+    /**
+     * 按需逐行读取，沿用 readLine 的行尾规则，不接管读取器的关闭。
+     *
+     * @param maxBytes 每行正文的 UTF-8 字节上限，不计行尾。
+     * @return 共享当前位置的行迭代器，单行超限在取下一项时报告。
+     * @throws IllegalArgumentException 上限为负或超过 UInt32.Max 字节。
+     */
     public func lines(maxBytes: Int64): DirectIterator<String> {
         requireTextLimit(maxBytes)
         DirectLineIterator<R>(this, maxBytes)
@@ -487,10 +681,24 @@ public class DirectUtf8Reader<R> <: DirectResource where R <: DirectBufferedRead
         }, admit: { => decoder.admit() })
     }
 
+    /**
+     * 结束本层读取并等待在途操作退役，不回退下层已消费的字节。仅在 leaveOpen 为 false 且下层具备对应资源能力时关闭下层。
+     *
+     * @param options 本次调用的取消令牌和同域绝对截止时间，默认不额外限制。
+     * @throws IOException 关闭期间停止或下层释放失败，已完成的释放不会回滚。
+     * @throws IllegalArgumentException 截止时间与所用时钟不在同一时间域。
+     * @throws IllegalStateException 调用未处于已注册的任务作用域。
+     */
     public func close(options!: IOOptions = IOOptions()): Unit {
         slot.closeDirect(options, { _ => () }, { call, aborting => release(call, aborting) })
     }
 
+    /**
+     * 停止在途文本操作并等待其退役，不再发起刷新。仅在 leaveOpen 为 false 且下层具备对应资源能力时中止下层。
+     *
+     * @throws IOException 终结清理失败。
+     * @throws IllegalStateException 调用未处于已注册的任务作用域。
+     */
     public func abort(): Unit {
         slot.abortDirect({ call, aborting => release(call, aborting) })
     }

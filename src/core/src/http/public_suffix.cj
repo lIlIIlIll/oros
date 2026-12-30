@@ -19,13 +19,11 @@
 
 package oros.http
 
-/*
- * True when a Domain attribute would widen a cookie's scope to the origin's
- * public suffix or above, which RFC 6265 §5.3 forbids.
- *
- * `domain` is the cookie's Domain attribute and `origin` the response host,
- * both already lowercased ASCII. A cookie whose domain reaches the public
- * suffix is rejected.
+/**
+ * 使用内置公共后缀表检查 Cookie 的 Domain 是否扩展到来源的公共后缀或更高层。
+ * @param domain 已规范化为小写 ASCII 的 Domain 属性。
+ * @param origin 已规范化为小写 ASCII 的响应主机。
+ * @return 范围达到或越过公共后缀时为真，来源为空也返回真。
  */
 public func cookieDomainCrossesPublicSuffix(domain: String, origin: String): Bool {
     let bytes = origin.toArray()

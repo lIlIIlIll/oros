@@ -39,27 +39,47 @@ private class DelayedTransfer {
     var released = false
 }
 
-/** A bounded FIFO barrier for Delay steps. A release applies only to an
- * already waiting transfer, not the next arrival. No worker is started. */
+/**
+ * 为测试中的 Delay 步骤提供有界先进先出队列。只放行已在等待的传输，不预存许可或创建工作线程；仅用于测试，不在 combined 生产包中。
+ */
 public class TransferGate {
     private let capacity: Int64
     private let waiting = ArrayList<DelayedTransfer>()
     private let changes = FixtureWait()
 
-    /** At most capacity unreleased transfers. A full gate reports Busy(0). */
+    /**
+     * 设置可同时等待的传输数。队满后新的延迟操作报告 Busy(0)。
+     * @param capacity 未放行传输的数量上限，默认 64。
+     * @throws IllegalArgumentException 容量不为正。
+     */
     public init(capacity!: Int64 = 64) {
         if (capacity <= 0) { throw IllegalArgumentException("Delay capacity must be positive") }
         this.capacity = capacity
     }
 
+    /**
+     * 检查当前正在排队的延迟操作数。
+     * @return 尚未被放行或移除的操作数。
+     */
     public prop pendingCount: Int64 { get() { synchronized(changes.gate) { waiting.size } } }
 
-    /** Wait for at least count enqueued operations without polling. */
+    /**
+     * 等待队列中至少有指定数量的操作，不消费或放行任何操作。
+     * @param count 目标数量，从 1 到容量上限，含两端。
+     * @param clock 用于判断截止时间和安排唤醒的时钟。
+     * @param options 本次等待的取消和同域期限设置，默认 IOOptions()。
+     * @throws IllegalArgumentException 数量越界或期限时钟域不匹配。
+     * @throws IOException 等待取消或超时。
+     */
     public func awaitPending(count: Int64, clock: Clock, options!: IOOptions = IOOptions()): Unit {
         if (count < 1 || count > capacity) { throw IllegalArgumentException("Invalid pending count") }
         changes.until(clock, options, { => waiting.size >= count })
     }
 
+    /**
+     * 从队首移除并放行一个等待者，不等待其完成传输。
+     * @return 实际放行时为真，队列为空时为假。
+     */
     public func releaseNext(): Bool {
         synchronized(changes.gate) {
             if (waiting.isEmpty()) { return false }

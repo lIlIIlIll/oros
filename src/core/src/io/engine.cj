@@ -231,6 +231,9 @@ interface CompletionStorage {
     func prepare(): Unit
 }
 
+/**
+ * 在同一时钟域管理提供方绑定、请求配额和退役。普通请求需在已注册的任务作用域内发起，关闭使用预留通道。
+ */
 public class ProviderEngine {
     private let gate = Monitor()
     private let limits: EngineLimits
@@ -266,6 +269,13 @@ public class ProviderEngine {
     @When[test]
     private var prechargeFailureForTest: Option<Exception> = None
 
+    /**
+     * 创建引擎并固定其时钟域。
+     *
+     * @param limits 引擎共享的原生存储、完成记录和绑定配额。
+     * @param clock 绑定后用于校验和调度截止时间的单调时钟。
+     * @throws IllegalArgumentException 原生字节预算为负，或普通完成数、绑定数不是正数。
+     */
     public init(limits: EngineLimits, clock: Clock) {
         if (limits.maxBindings <= 0 || limits.ordinaryCompletions <= 0 || limits.ordinaryNativeBytes < 0) {
             throw IllegalArgumentException("Invalid engine limits")
@@ -297,6 +307,16 @@ public class ProviderEngine {
         this.settledSuccess = ready
     }
 
+    /**
+     * 装配具有完整文件能力的提供方。
+     *
+     * @param binding 本资源专用的提供方绑定实例，不可重复装配。
+     * @param capabilities 至少包含全部 FileOperations；载荷上限为正，原生字节预算非负。
+     * @return 共享同一游标和终结状态的两个文件视图。
+     * @throws IOException 引擎停止准入时为 Closed，绑定名额耗尽时为 Busy。
+     * @throws IllegalStateException 重复使用绑定实例或身份编号耗尽。
+     * @throws IllegalArgumentException 操作位集或容量不合要求。
+     */
     public func bindFile(binding: ProviderBinding, capabilities: CapabilitySet): FileViews {
         if ((capabilities.operations & CapabilitySet.FileOperations) != CapabilitySet.FileOperations ||
             capabilities.maxPayloadBytes <= 0 || capabilities.maxNativeBytes < 0) {
@@ -305,7 +325,16 @@ public class ProviderEngine {
         assemble(binding, capabilities, ResourceKind.File, BindingFacet.Basic, { state => FileViews(state) })
     }
 
-    /** Prepares file admission and close before its attached provider acquires a descriptor. */
+    /**
+     * 预先保留文件准入和终结通道，再由 AttachedOpeningFile 获取底层文件。
+     *
+     * @param binding 本资源专用的提供方绑定实例，不可重复装配。
+     * @param capabilities 操作位集须恰为顺序读取和关闭；载荷上限为正，原生字节预算非负。
+     * @return 已由宿主持有绑定的一次性打开凭据。
+     * @throws IOException 引擎停止准入时为 Closed，绑定名额耗尽时为 Busy。
+     * @throws IllegalStateException 重复使用绑定实例或身份编号耗尽。
+     * @throws IllegalArgumentException 操作位集或容量不合要求，或适配器未实现要求的扩展能力。
+     */
     public func bindOpeningFile(binding: ProviderBinding, capabilities: CapabilitySet): ProviderFileOpening {
         if (capabilities.operations != CapabilitySet.StreamReadOperations ||
             capabilities.maxPayloadBytes <= 0 || capabilities.maxNativeBytes < 0) {
@@ -315,7 +344,14 @@ public class ProviderEngine {
             { state => ProviderFileOpening(state) })
     }
 
-    /** Binds an owned file-kind provider lease with no caller-accessible data operations. */
+    /**
+     * 把无数据操作的文件型资源交给引擎管理。
+     *
+     * @param binding 本资源专用的提供方绑定实例，不可重复装配。
+     * @return 只提供终结与依赖准入检查的控制对象。
+     * @throws IOException 引擎停止准入时为 Closed，绑定名额耗尽时为 Busy。
+     * @throws IllegalStateException 重复使用绑定实例或身份编号耗尽。
+     */
     public func bindFileTerminal(binding: ProviderBinding): ProviderFileTerminal {
         assemble(binding, CapabilitySet(TerminalOnlyFileOperations, 0, 0),
             ResourceKind.File, BindingFacet.Basic, { state => ProviderFileTerminal(state) })
@@ -329,6 +365,16 @@ public class ProviderEngine {
      * unknown bit is an argument error, raised before `attach`, so no handle is
      * taken and no control slot is reserved. The kind comes from this entry
      * point, never from the bitset.
+     */
+    /**
+     * 按精确能力组合装配单向或双工流，双工读写各有独立槽。
+     *
+     * @param binding 本资源专用的提供方绑定实例，不可重复装配。
+     * @param capabilities 须恰为只读、只写或双工流位集；载荷上限为正，原生字节预算非负。
+     * @return 共享终结状态且仅暴露声明方向的流视图。
+     * @throws IOException 引擎停止准入时为 Closed，绑定名额耗尽时为 Busy。
+     * @throws IllegalStateException 重复使用绑定实例或身份编号耗尽。
+     * @throws IllegalArgumentException 操作位集或容量不合要求。
      */
     public func bindStream(binding: ProviderBinding, capabilities: CapabilitySet): StreamViews {
         let operations = capabilities.operations
@@ -356,6 +402,16 @@ public class ProviderEngine {
      *
      * A binding without that facet is refused before commit, so an ordinary
      * duplex adapter can never be advertised as configurable.
+     */
+    /**
+     * 装配带套接字选项控制槽的双工 TCP 流。适配器须实现 AttachedTcpStreamOptions，控制请求与非空数据互斥。
+     *
+     * @param binding 本资源专用的提供方绑定实例，不可重复装配。
+     * @param capabilities 须恰为 StreamDuplexOperations；载荷上限为正，原生字节预算非负。
+     * @return 共享终结状态且可投影 TCP 选项能力的流视图。
+     * @throws IOException 引擎停止准入时为 Closed，绑定名额耗尽时为 Busy。
+     * @throws IllegalStateException 重复使用绑定实例或身份编号耗尽。
+     * @throws IllegalArgumentException 操作位集或容量不合要求，或适配器未实现要求的扩展能力。
      */
     public func bindTcpStream(binding: ProviderBinding, capabilities: CapabilitySet): StreamViews {
         if (capabilities.operations != CapabilitySet.StreamDuplexOperations ||
@@ -1356,6 +1412,7 @@ public class ProviderEngine {
      * The dispatcher calls this upon native notification failure and must keep
      * draining the requests that were already admitted.
      */
+    /** 停止接收新绑定和普通请求；已有请求仍须完成退役，此调用不等待清理。 */
     public func stopAdmission(): Unit {
         synchronized(gate) {
             admissionStopped = true
@@ -1751,6 +1808,11 @@ public class ProviderEngine {
         if (let Some(entries) <- escalated) { a.stopNotifier.deliver(entries) }
     }
 
+    /**
+     * 停止准入，通知在途请求停止并终结资源，等待引擎收尾。并发调用者等待同一轮关闭。
+     *
+     * @throws IllegalStateException 回调试图等待自身所在引擎退役。
+     */
     public func shutdown(): Unit {
         rejectCallbackWait(this)
         let shouldStart = synchronized(gate) {
@@ -1842,8 +1904,21 @@ public class ProviderEngine {
  * direction is `None` when the profile does not include it, so a one-way pipe
  * end cannot pretend to offer the other side.
  */
+/**
+ * 同一流绑定的两种调用方式；双工读写槽独立，缺失方向以 None 表示。关闭任一视图都会终结整个绑定。
+ */
 public struct StreamViews {
+    /**
+     * 通过热启动操作访问流绑定。
+     *
+     * @return 共享底层资源的异步视图。
+     */
     public let async: AsyncStream
+    /**
+     * 在当前任务内等待流操作完成。
+     *
+     * @return 共享底层资源的直接调用视图。
+     */
     public let direct: DirectStream
 
     init(state: FileState) {
@@ -1852,11 +1927,27 @@ public struct StreamViews {
     }
 }
 
+/** 以可重复等待的操作访问提供方支持的流方向，不提供文件定位或长度。终结会停止各方向并等待退役。 */
 public class AsyncStream <: AsyncResource {
     private let state: FileState
 
+    /**
+     * 为本资源的绝对截止时间选择时钟域。
+     *
+     * @return 提供方引擎绑定的时钟。
+     */
     public prop clock: Clock { get() { state.engine.clockSource() } }
+    /**
+     * 按绑定声明访问顺序输入。
+     *
+     * @return 共享流的读端；只写绑定为 None。
+     */
     public let reader: Option<AsyncReader>
+    /**
+     * 按绑定声明访问输出和写半关闭。
+     *
+     * @return 共享流的写端；只读绑定为 None。
+     */
     public let writer: Option<AsyncStreamWriter>
 
     init(state: FileState) {
@@ -1877,21 +1968,58 @@ public class AsyncStream <: AsyncResource {
         }
     }
 
+    /**
+     * 停止接收新请求并等待在途借用退役；取消可禁止排空，但不免除必要释放。同一绑定共用终结通道，已关闭时重复调用成功。
+     *
+     * @param options 本次调用的取消令牌和同域绝对截止时间，默认不额外限制。
+     * @return 直到资源终结并完成清理才结算的操作。
+     * @throws IOException 等待操作时报告：关闭期间停止或下层释放失败，已完成的释放不会回滚。
+     * @throws IllegalArgumentException 截止时间与所用时钟不在同一时间域。
+     * @throws IllegalStateException 调用未处于已注册的任务作用域。
+     */
     public func close(options!: IOOptions = IOOptions()): Operation<Unit> {
         state.engine.terminal(state, options, false)
     }
 
+    /**
+     * 跳过排空并等待在途借用退役，必要时把正在进行的关闭升级为中止。同一绑定共用终结通道，已关闭时重复调用成功。
+     *
+     * @return 等待中止清理和借用退役的操作，不能用 requestCancel 放弃释放。
+     * @throws IOException 等待操作时报告：终结清理失败。
+     * @throws IllegalStateException 调用未处于已注册的任务作用域。
+     */
     public func abort(): Operation<Unit> { state.engine.terminal(state, IOOptions(), true) }
 
+    /**
+     * 立即查询本资源的终结状态，不等待清理。
+     *
+     * @return 仅进入已关闭状态后为真；正在终结或仅半关闭时仍为假。
+     */
     public func isClosed(): Bool { state.engine.isClosed(state) }
 }
 
+/** 在当前任务内直接访问提供方支持的流方向，不提供文件定位或长度。终结会停止各方向并等待退役。 */
 public class DirectStream <: DirectResource {
     private let stream: AsyncStream
 
+    /**
+     * 为本资源的绝对截止时间选择时钟域。
+     *
+     * @return 提供方引擎绑定的时钟。
+     */
     public prop clock: Clock { get() { state.engine.clockSource() } }
     private let state: FileState
+    /**
+     * 按绑定声明访问顺序输入。
+     *
+     * @return 共享流的读端；只写绑定为 None。
+     */
     public let reader: Option<DirectReader>
+    /**
+     * 按绑定声明访问输出和写半关闭。
+     *
+     * @return 共享流的写端；只读绑定为 None。
+     */
     public let writer: Option<DirectStreamWriter>
 
     init(stream: AsyncStream, state: FileState) {
@@ -1901,12 +2029,36 @@ public class DirectStream <: DirectResource {
         this.writer = stream.writer.map { _ => DirectStreamWriterImpl(state) }
     }
 
+    /**
+     * 停止接收新请求并等待在途借用退役；取消可禁止排空，但不免除必要释放。同一绑定共用终结通道，已关闭时重复调用成功。
+     *
+     * @param options 本次调用的取消令牌和同域绝对截止时间，默认不额外限制。
+     * @throws IOException 关闭期间停止或下层释放失败，已完成的释放不会回滚。
+     * @throws IllegalArgumentException 截止时间与所用时钟不在同一时间域。
+     * @throws IllegalStateException 调用未处于已注册的任务作用域。
+     */
     public func close(options!: IOOptions = IOOptions()): Unit { stream.close(options: options).await() }
 
+    /**
+     * 跳过排空并等待在途借用退役，必要时把正在进行的关闭升级为中止。同一绑定共用终结通道，已关闭时重复调用成功。
+     *
+     * @throws IOException 终结清理失败。
+     * @throws IllegalStateException 调用未处于已注册的任务作用域。
+     */
     public func abort(): Unit { stream.abort().await() }
 
+    /**
+     * 立即查询本资源的终结状态，不等待清理。
+     *
+     * @return 仅进入已关闭状态后为真；正在终结或仅半关闭时仍为假。
+     */
     public func isClosed(): Bool { stream.isClosed() }
 
+    /**
+     * 检查提供方是否确认端点已实际释放。
+     *
+     * @return 已收到端点释放证明时为真；不以关闭请求已提交为依据。
+     */
     protected func endpointRetirementConfirmed(): Bool { state.engine.streamEndpointRetired(state) }
 
     /* Package-internal projection used by the TCP option capability. An

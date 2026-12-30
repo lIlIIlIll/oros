@@ -4,10 +4,24 @@ import oros.concurrent.{CancellationToken, TaskScope}
 import oros.io.{IOErrorKind, IOException, IOOptions}
 import std.sync.Monitor
 
-/** One atomic observation. Waiting counts admission candidates, not callbacks still detaching. */
+/**
+ * 跨资源的接纳组等待统计。
+ */
 public struct HttpAdmissionSnapshot {
+    /**
+     * 记录组是否已永久封闭。
+     * @return 组是否已永久封闭。
+     */
     public let isSealed: Bool
+    /**
+     * 记录组内当前排队人数。
+     * @return 组内当前排队人数。
+     */
     public let waiting: Int64
+    /**
+     * 记录同时排队人数的历史峰值。
+     * @return 同时排队人数的历史峰值。
+     */
     public let highWaterWaiters: Int64
 
     init(closed: Bool, count: Int64, peak: Int64) {
@@ -17,9 +31,9 @@ public struct HttpAdmissionSnapshot {
     }
 }
 
-/** Optional shared waiter cap and one-way seal for client pools and content budgets.
- * Thread-safe. Does not own the pools, outstanding leases or their capacity counters.
- * Waiters queue only with the resource that can satisfy them. */
+/**
+ * 线程安全地共享等待人数上限与单向封闭状态；排队仍由各资源负责，组不接管池和未归还租约。
+ */
 public class HttpAdmissionGroup {
     private let gate = Monitor()
     private let limit: Int64
@@ -29,14 +43,21 @@ public class HttpAdmissionGroup {
     private var peak = 0
     private var revision = 0u64
 
-    /** Accepts 0..65536; zero permits immediate admission and physical handshakes only.
-     * @throws IllegalArgumentException if the waiter bound is out of range. */
+    /**
+     * 仅共享排队上限和封闭信号。
+     * @param maximumWaiters 零至 65536；零只允许即时接纳和物理握手。
+     * @throws IllegalArgumentException 上限超出范围。
+     */
     public init(maximumWaiters: Int64) {
         this(maximumWaiters, None)
     }
 
-    /** Also enforce hierarchical limits. Participating pools require request admission
-     * and a route with verifiable physical retirement. The group never owns a pool. */
+    /**
+     * 同时执行分层资源限制；参与的池须配置请求接纳并能核实物理退役。
+     * @param resources 共享资源策略。
+     * @param maximumWaiters 零至 65536 的组内等待上限。
+     * @throws IllegalArgumentException 等待上限超出范围。
+     */
     public init(resources: HttpResourcePolicy, maximumWaiters: Int64) {
         this(maximumWaiters, Some(resources))
     }
@@ -49,7 +70,9 @@ public class HttpAdmissionGroup {
         resources = policy.map { selected => HttpResourceLedger(selected) }
     }
 
-    /** Refuse further grants and wake candidates without waiting for cleanup or revoking prior grants. */
+    /**
+     * 永久拒绝新授权并唤醒等待者，不撤销此前授权或等待清理，重复调用无效。
+     */
     public func seal(): Unit {
         synchronized(gate) {
             if (sealed) { return }
@@ -59,7 +82,10 @@ public class HttpAdmissionGroup {
         }
     }
 
-    /** Constant-time observation of this group only. */
+    /**
+     * 以常数时间观察本组排队状态。
+     * @return 当前封闭状态、等待数和峰值。
+     */
     public func snapshot(): HttpAdmissionSnapshot {
         synchronized(gate) { HttpAdmissionSnapshot(sealed, waiting, peak) }
     }
@@ -69,8 +95,10 @@ public class HttpAdmissionGroup {
     @When[test]
     internal var failNextResourceInsert: ?OutOfMemoryError = None
 
-    /** None for seal-only groups. Copies the nonempty origin and route rows in
-     * O(rows) time. The timestamp uses the system monotonic domain. */
+    /**
+     * 按非空行数线性复制资源统计，时间戳来自系统单调时钟。
+     * @return 无资源策略时为 None，否则为独立快照。
+     */
     public func resourceSnapshot(): ?HttpResourceSnapshot {
         synchronized(gate) {
             resources.map { ledger => ledger.snapshot(HttpAdmissionSnapshot(sealed, waiting, peak)) }

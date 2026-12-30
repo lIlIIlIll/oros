@@ -40,10 +40,14 @@ import std.collection.ArrayList
 import std.core.Duration
 import std.sync.{AtomicBool, Monitor}
 
-/** A client exchange failed and its owned duplex reported a retirement
- * diagnostic. Catch this separately from IOException: neither the primary
- * failure nor the diagnostic is evidence authorizing a retry. */
+/**
+ * 客户端交换和所拥有的传输退役先后失败；与 IOException 分开捕获，两种错误均不授权重试。
+ */
 public class Http1ExchangeRetirementFailure <: Exception {
+    /**
+     * 记录引发交换失败的原始异常。
+     * @return 引发交换失败的原始异常。
+     */
     public let primary: Exception
     private let raiseRetirement: () -> Nothing
 
@@ -53,15 +57,30 @@ public class Http1ExchangeRetirementFailure <: Exception {
         this.raiseRetirement = raiseRetirement
     }
 
+    /**
+     * 重抛退役阶段保存的诊断。
+     * @return 不会正常返回。
+     * @throws Exception 原始退役异常。
+     */
     public func rethrowRetirement(): Nothing { raiseRetirement() }
 }
 
-/** Origin of a failure in a single HTTP/1 attempt. A stage does not authorize replay. */
-public enum Http1RequestFailureStage { | Assembly | RequestHead | ResponseHead }
+/**
+ * 单次 HTTP/1 请求失败的位置，本身不表示可以重放。
+ */
+public enum Http1RequestFailureStage { /** 建立或认证传输时失败。 */ | Assembly /** 发送请求头阶段失败。 */ | RequestHead /** 接收响应头阶段失败。 */ | ResponseHead }
 
-/** One HTTP attempt, with the original failure and any verified source stage. */
+/**
+ * 一次请求的成功响应或异常结果。
+ */
 public enum Http1RequestAttempt {
+    /**
+     * 携带需要调用方释放的流式响应。
+     */
     | Response(Http1Response)
+    /**
+     * 携带原始异常及可选阶段，阶段缺失时不能据此认定原借用已退役。
+     */
     | Failed(Exception, ?Http1RequestFailureStage)
 }
 
@@ -95,11 +114,24 @@ class Http1AttemptEvidence {
 
 /* ---- origin ---- */
 
-/* The two schemes the HTTP/1.1 core speaks; TLS is somebody else's assembly. */
+/**
+ * 区分明文与需要认证的 HTTP 路由。
+ */
 public enum HttpScheme {
+    /**
+     * 明文 HTTP，默认端口 80。
+     */
     | Http
+    /**
+     * 要求安全装配的 HTTPS，默认端口 443。
+     */
     | Https
 
+    /**
+     * 比较传输方案。
+     * @param other 另一方案。
+     * @return 两者均为明文或均为安全方案时为真。
+     */
     public operator func ==(other: HttpScheme): Bool {
         match ((this, other)) {
             case (HttpScheme.Http, HttpScheme.Http) => true
@@ -109,19 +141,34 @@ public enum HttpScheme {
     }
 }
 
-/*
- * One request URL reduced to the facts HTTP needs: scheme, authority, effective
- * port and the origin-form request target. `oros.url` supplies the RFC 3986
- * split; the rules on top (only http/https, no userinfo, no fragment, a valid
- * host, a bounded port, an origin-form target) are HTTP's own.
+/**
+ * 将请求 URL 拆分为源站身份和源站形式的请求目标。
  */
 public class HttpOrigin {
+    /**
+     * 记录决定安全要求的 URL 方案。
+     * @return 决定安全要求的 URL 方案。
+     */
     public let scheme: HttpScheme
-    /* Host spelling as written; an IPv6 literal keeps its brackets. */
+    /**
+     * 记录保留原始拼写的主机，IPv6 字面量包含方括号。
+     * @return 保留原始拼写的主机，IPv6 字面量包含方括号。
+     */
     public let host: String
+    /**
+     * 记录有效端口号，包括省略端口时采用的默认值。
+     * @return 有效端口号，包括省略端口时采用的默认值。
+     */
     public let port: Int64
+    /**
+     * 记录URL 是否显式写出端口，即使它等于默认端口。
+     * @return URL 是否显式写出端口，即使它等于默认端口。
+     */
     public let explicitPort: Bool
-    /* Origin-form target: absolute path plus the query when one was written. */
+    /**
+     * 记录绝对路径及可选查询串，缺失路径使用斜杠。
+     * @return 绝对路径及可选查询串，缺失路径使用斜杠。
+     */
     public let requestTarget: String
 
     private init(scheme: HttpScheme, host: String, port: Int64, explicitPort: Bool, requestTarget: String) {
@@ -132,6 +179,12 @@ public class HttpOrigin {
         this.requestTarget = requestTarget
     }
 
+    /**
+     * 解析并检查请求 URL，不解析 DNS。
+     * @param text 含有效主机、不含用户信息和片段的绝对 HTTP 或 HTTPS URL。
+     * @return 可用于路由和生成请求目标的源站。
+     * @throws HttpAssemblyException 地址非法、方案不支持或端口不在 1 至 65535。
+     */
     public static func parse(text: String): HttpOrigin {
         let url = parseOriginUrl(text)
         let scheme = match (url.scheme) {
@@ -195,7 +248,10 @@ public class HttpOrigin {
         HttpOrigin(scheme, host, port, url.port.isSome(), target)
     }
 
-    /* True for `https`; the scheme that must never reach a cleartext assembly. */
+    /**
+     * 读取方案是否为必须安全装配的 HTTPS。
+     * @return 方案是否为必须安全装配的 HTTPS。
+     */
     public prop isSecure: Bool {
         get() {
             match (scheme) {
@@ -209,10 +265,16 @@ public class HttpOrigin {
     // this projection. Keep the original host and effective port.
     func rawTcpTarget(): HttpOrigin { HttpOrigin(HttpScheme.Http, host, port, true, "/") }
 
-    /* The port implied by the scheme when the URL wrote none. */
+    /**
+     * 按方案确定默认端口。
+     * @return HTTP 为 80，HTTPS 为 443。
+     */
     public func defaultPort(): Int64 { defaultPortOf(scheme) }
 
-    /* Host used for resolution: an IPv6 literal loses the brackets the URL kept. */
+    /**
+     * 读取用于地址解析的主机，IPv6 去掉方括号。
+     * @return 用于地址解析的主机，IPv6 去掉方括号。
+     */
     public prop endpointHost: String {
         get() {
             if (host.startsWith("[")) { return host[1..host.size - 1] }
@@ -220,7 +282,10 @@ public class HttpOrigin {
         }
     }
 
-    /* Host field value: the spelling, plus the port only when it is not the default. */
+    /**
+     * 读取用于 Host 的主机和非默认端口，省略默认端口。
+     * @return 用于 Host 的主机和非默认端口，省略默认端口。
+     */
     public prop authority: String {
         get() {
             if (port == defaultPort()) { return host }
@@ -228,12 +293,21 @@ public class HttpOrigin {
         }
     }
 
-    /* Same origin means same scheme, host spelling (ASCII-insensitive) and port. */
+    /**
+     * 比较方案、主机和有效端口，不比较请求目标。
+     * @param other 另一源站。
+     * @return 方案与端口相同且主机拼写按 ASCII 忽略大小写相等时为真。
+     */
     public func sameOrigin(other: HttpOrigin): Bool {
         sameScheme(scheme, other.scheme) && asciiCaseEquals(host, other.host) && port == other.port
     }
 
-    /* A redirect keeps the origin but replaces the target. */
+    /**
+     * 替换路径及查询，保留原源站身份。
+     * @param target 源站形式的请求目标。
+     * @return 使用新目标的独立源站对象。
+     * @throws HttpAssemblyException 请求目标无效。
+     */
     public func withTarget(target: String): HttpOrigin {
         validateHttpTarget(target)
         HttpOrigin(scheme, host, port, explicitPort, target)
@@ -297,29 +371,43 @@ private func validateHttpTarget(target: String): Unit {
 
 /* ---- owned duplex and assembly ---- */
 
-/*
- * The duplex one message exchange runs on. It carries the two directions plus
- * the terminal handle. `DirectStream` implements `DirectResource`, so an
- * accepted or dialed stream is carried as-is without a downcast; keeping the
- * three capabilities separate is what lets a secure assembly supply its own
- * resource instead of a stream.
+/**
+ * 组合独立读写能力与负责最终关闭的资源句柄。
  */
 public struct HttpDuplex {
+    /**
+     * 记录接收对端数据的读取端。
+     * @return 接收对端数据的读取端。
+     */
     public let reader: DirectReader
+    /**
+     * 记录向对端发送数据的写入端。
+     * @return 向对端发送数据的写入端。
+     */
     public let writer: DirectWriter
+    /**
+     * 记录负责终止整个传输的资源。
+     * @return 负责终止整个传输的资源。
+     */
     public let resource: DirectResource
 
+    /**
+     * 将三个能力组成同一传输，不主动读写。
+     * @param reader 传输读取端。
+     * @param writer 传输写入端。
+     * @param resource 统一关闭及中止的资源句柄。
+     */
     public init(reader: DirectReader, writer: DirectWriter, resource: DirectResource) {
         this.reader = reader
         this.writer = writer
         this.resource = resource
     }
 
-    /*
-     * The accepted/dialed form. `DirectStream` already implements
-     * `DirectResource`, so a real stream becomes a duplex with no downcast and
-     * no second capability object. A missing direction is refused here, before
-     * any message runs, and the stream is terminated because this call took it.
+    /**
+     * 接管双向流；缺少任一方向时终止该流。
+     * @param stream 已连接或接收的流。
+     * @return 复用该流作为资源句柄的传输。
+     * @throws HttpAssemblyException 缺少读取或写入能力。
      */
     public static func of(stream: DirectStream): HttpDuplex {
         let reader = if (let Some(value) <- stream.reader) {
@@ -337,13 +425,20 @@ public struct HttpDuplex {
         HttpDuplex(reader, writer, stream)
     }
 
+    /**
+     * 读取读取端使用的时钟。
+     * @return 读取端使用的时钟。
+     */
     public prop clock: Clock {
         get() { reader.clock }
     }
 
-    /*
-     * Half-close is optional: a stream that also implements the shutdown
-     * capability offers it, anything else refuses instead of pretending.
+    /**
+     * 仅关闭本地写方向，保留读取端。
+     * @param options 本次 I/O 期限和取消选项，默认 IOOptions()。
+     * @throws HttpAssemblyException 写入端不支持半关闭。
+     * @throws IllegalArgumentException 期限与时钟域不符。
+     * @throws IOException 操作被停止、超时或传输失败。
      */
     public func shutdownWrite(options!: IOOptions = IOOptions()): Unit {
         if (let Some(half) <- (writer as DirectWriteShutdown)) {
@@ -355,22 +450,42 @@ public struct HttpDuplex {
     }
 }
 
-/*
- * The narrow client assembly: a validated origin plus the caller's original
- * budget in, an owned duplex out. A cleartext adapter resolves and dials; a
- * secure one (outside `oros.http`) completes certificate and hostname checks
- * before returning the same duplex shape.
+/**
+ * 客户端传输装配接口；安全实现须在返回前完成证书和主机身份验证。
  */
 public interface HttpConnectionAssembly <: ClockedIO {
+    /**
+     * 在调用方预算内建立到源站的传输。
+     * @param origin 已校验的源站。
+     * @param options 调用方传入的 I/O 预算。
+     * @return 调用方负责关闭的双向传输。
+     * @throws IOException 连接、认证或等待失败。
+     */
     func assemble(origin: HttpOrigin, options!: IOOptions): HttpDuplex
 }
 
-/* What the scheme check decided, before any I/O happens. */
+/**
+ * 在解析地址和连接前做出的路由判定。
+ */
 public enum HttpRouteSelection {
+    /**
+     * 选择明文路径，可能经正向代理。
+     */
     | Cleartext
+    /**
+     * 选择经过认证的安全路径。
+     */
     | Secure
+    /**
+     * 缺少所需安全装配，不允许退回明文。
+     */
     | Refused
 
+    /**
+     * 比较路由选择。
+     * @param other 另一选择。
+     * @return 两者表示同一条路径类别时为真。
+     */
     public operator func ==(other: HttpRouteSelection): Bool {
         match ((this, other)) {
             case (HttpRouteSelection.Cleartext, HttpRouteSelection.Cleartext) => true
@@ -381,9 +496,17 @@ public enum HttpRouteSelection {
     }
 }
 
-/** The DNS input to replace without changing the other routing leg. */
+/**
+ * 指定 DNS 配置生效的连接方向。
+ */
 public enum HttpDnsRoute {
+    /**
+     * 直连源站时解析源站主机。
+     */
     | Origin
+    /**
+     * 连接代理时解析代理主机。
+     */
     | Proxy
 }
 
@@ -397,10 +520,8 @@ private func terminateUnused(direct: DirectResource): Unit {
     }
 }
 
-/*
- * Scheme routing. `https` without an explicit secure assembly is refused here,
- * before the cleartext adapter can resolve or dial; the same decision is
- * re-made for every URL, so a redirect cannot smuggle https into cleartext.
+/**
+ * 按方案和代理策略为每个目标独立选路，缺失 HTTPS 安全装配时拒绝降级。
  */
 public class HttpRoute <: ClockedIO {
     private let cleartext: HttpConnectionAssembly
@@ -417,6 +538,16 @@ public class HttpRoute <: ClockedIO {
     private let projectedClock: ?Clock
     private let openingStop: ?CancellationToken
 
+    /**
+     * 组装直接和可选代理路径，不发起连接。
+     * @param cleartext 直连明文传输。
+     * @param secure HTTP/1.1 安全装配，默认无。
+     * @param proxy 正向代理和绕过规则，默认直连。
+     * @param secureHttp2 隧道上的 h2 安全装配，默认无。
+     * @param adaptive 认证后按协议选择装配，默认无。
+     * @param proxyTransport 同一时钟域的独立代理传输，默认共用明文路径。
+     * @throws IllegalArgumentException 协议不匹配、无代理却提供代理传输或时钟域不同。
+     */
     public init(cleartext: HttpConnectionAssembly, secure!: Option<HttpConnectionAssembly> = None,
         proxy!: ?HttpProxyConfig = None, secureHttp2!: ?HttpTunnelSecuringAssembly = None,
         adaptive!: ?HttpAdaptiveSecuringAssembly = None, proxyTransport!: ?HttpCleartextAssembly = None) {
@@ -463,8 +594,13 @@ public class HttpRoute <: ClockedIO {
         this.openingStop = openingStop
     }
 
-    /** Creates a new route while retaining the other leg, proxy policy and
-     * security context. The selected leg must use Oros's TCP connector. */
+    /**
+     * 替换一侧的 Oros TCP 解析器，保留另一侧、代理策略和安全上下文。
+     * @param resolver 新解析器。
+     * @param side 选择源站或代理方向。
+     * @return 独立的新路由。
+     * @throws IllegalStateException 所选方向无代理或不暴露 Oros TCP 连接器，或安全装配不能认证外部传输。
+     */
     public func withResolver(resolver: Resolver, side!: HttpDnsRoute): HttpRoute {
         match (side) {
             case HttpDnsRoute.Origin =>
@@ -505,12 +641,19 @@ public class HttpRoute <: ClockedIO {
 
     prop proxyPolicy: ?HttpProxyConfig { get() { proxy } }
 
+    /**
+     * 读取路由判断期限使用的时钟。
+     * @return 路由判断期限使用的时钟。
+     */
     public prop clock: Clock {
         get() { if (let Some(time) <- projectedClock) { time } else { cleartext.clock } }
     }
 
-    /** Pure protocol selection. Cleartext includes forward proxy routing;
-     * it does not by itself authorize a raw connection through assemble(). */
+    /**
+     * 不发起 I/O，判断 HTTP/1 方案能否使用；选择明文不意味着能直接装配代理连接。
+     * @param origin 待访问的源站。
+     * @return 明文、安全或拒绝。
+     */
     public func selection(origin: HttpOrigin): HttpRouteSelection {
         if (origin.isSecure && selectProxy(origin).isSome() && tunnelSecurity.isNone()) { return HttpRouteSelection.Refused }
         match (origin.scheme) {
@@ -584,8 +727,15 @@ public class HttpRoute <: ClockedIO {
             "https requires an explicit secure assembly; refusing before any resolution or dial")
     }
 
-    /** Assembles a direct route. Protocol-owned proxy serialization is only
-     * available through HttpClient and the routed WebSocket handshake. */
+    /**
+     * 直接装配连接，代理报文交由 HttpClient 或路由式 WebSocket 握手处理。
+     * @param origin 直连源站。
+     * @param options 本次 I/O 期限和取消选项，默认 IOOptions()。
+     * @return 须由调用方关闭的传输。
+     * @throws HttpAssemblyException 安全路径不可用或所选路径要求代理。
+     * @throws IllegalArgumentException 期限与时钟域不符。
+     * @throws IOException 操作被停止、超时或传输失败。
+     */
     public func assemble(origin: HttpOrigin, options!: IOOptions = IOOptions()): HttpDuplex {
         if (selection(origin) == HttpRouteSelection.Refused) { refuse(origin) }
         if (selectProxy(origin).isSome()) {
@@ -696,9 +846,13 @@ public class HttpRoute <: ClockedIO {
     }
 
     /**
-     * Authenticates exactly one HTTPS connection, directly or after CONNECT.
-     * The returned protocol variant owns the duplex; transfer it once to that
-     * HTTP implementation or close it. Failure never dials another protocol.
+     * 直接或通过 CONNECT 认证一次 HTTPS 连接，失败不另拨其他协议。
+     * @param url 绝对 HTTPS URL。
+     * @param options 本次 I/O 期限和取消选项，默认 IOOptions()。
+     * @return 持有传输的协议分支，须交给匹配实现一次或关闭。
+     * @throws HttpAssemblyException 地址非法或缺少自适应装配。
+     * @throws IllegalArgumentException 期限与时钟域不符。
+     * @throws IOException 操作被停止、超时或传输失败。
      */
     public func selectProtocol(url: String, options!: IOOptions = IOOptions()): HttpAuthenticatedSelection {
         let origin = HttpOrigin.parse(url)
@@ -850,21 +1004,33 @@ private func observeRawOpening(assembly: HttpConnectionAssembly, target: HttpOri
 
 /* ---- message bodies ---- */
 
-/* Who may hand a body to a connection more than once. */
+/**
+ * 约束同一正文能交给多少次消息尝试。
+ */
 public enum HttpBodyOwnership {
-    /* A stream that was handed over is gone: a second open is a violation. */
+    /**
+     * 只允许调用一次 open，即使打开回调失败。
+     */
     | OneShot
-    /* A body that can be opened again, for a retry the caller explicitly asks for. */
+    /**
+     * 允许为显式重试或重定向重新打开正文。
+     */
     | Replayable
 }
 
-/*
- * One streamable message body. `length` is what the head will declare: a known
- * count uses `Content-Length`, `None` uses chunked coding. Opening is the
- * ownership transfer, so a one-shot body cannot be reused by a second attempt.
+/**
+ * 流式发送正文；HTTP/1 已知长度使用 Content-Length，未知长度使用分块传输。
  */
 public class Http1MessageBody {
+    /**
+     * 记录是否允许再次打开正文。
+     * @return 是否允许再次打开正文。
+     */
     public let ownership: HttpBodyOwnership
+    /**
+     * 记录声明的净字节数，None 表示长度未知。
+     * @return 声明的净字节数，None 表示长度未知。
+     */
     public let length: Option<Int64>
 
     private let replayable: Bool
@@ -872,6 +1038,13 @@ public class Http1MessageBody {
     private let gate = Monitor()
     private var opened = false
 
+    /**
+     * 登记正文工厂，发送时才打开。
+     * @param length 声明长度，None 选择未知长度。
+     * @param open 每次尝试提供借用读取端的回调。
+     * @param ownership 默认只允许打开一次。
+     * @throws IllegalArgumentException 已知长度为负。
+     */
     public init(length: Option<Int64>, open: () -> DirectReader,
         ownership!: HttpBodyOwnership = HttpBodyOwnership.OneShot) {
         if (let Some(value) <- length) {
@@ -886,11 +1059,14 @@ public class Http1MessageBody {
         this.opener = open
     }
 
-    /** Unknown-length stream with a fresh byte budget per open. Requires
-     * 0 <= maximumBytes < Int64.Max. The reader is borrowed. At the limit,
-     * a nonempty read probes one byte for EOF; an extra byte is consumed but
-     * never delivered and causes LimitExceeded. A failed probe is terminal.
-     * Concurrent nonempty reads on the same open reader report Busy. */
+    /**
+     * 每次打开有独立字节额度的未知长度正文。到限后非空读取探测 EOF，多出的一个字节被消费但不交付并报 LimitExceeded。探测失败后不可继续，同一读取端并发非空读取报 Busy。
+     * @param maximumBytes 允许交付的字节数，从零到 Int64.Max 减一。
+     * @param open 提供借用读取端的回调。
+     * @param ownership 默认只打开一次。
+     * @return 带限额的流式正文。
+     * @throws IllegalArgumentException 上限为负或等于 Int64.Max。
+     */
     public static func bounded(maximumBytes: Int64, open: () -> DirectReader,
         ownership!: HttpBodyOwnership = HttpBodyOwnership.OneShot): Http1MessageBody {
         if (maximumBytes < 0 || maximumBytes == Int64.Max) {
@@ -899,16 +1075,21 @@ public class Http1MessageBody {
         Http1MessageBody(None, { => BoundedMessageReader(open(), maximumBytes) }, ownership: ownership)
     }
 
-    /* Borrows the view's bytes; the default one-shot policy matches a buffered payload. */
+    /**
+     * 借用视图而不复制，别名修改可能影响发送内容。
+     * @param source 正文的字节范围。
+     * @param ownership 默认只打开一次。
+     * @return 长度等于视图字节数的正文。
+     */
     public static func bytes(source: ByteView,
         ownership!: HttpBodyOwnership = HttpBodyOwnership.OneShot): Http1MessageBody {
         Http1MessageBody(Some(source.size), { => DirectBytesReader(source) }, ownership: ownership)
     }
 
     /**
-     * Takes a private snapshot of the selected bytes. Later mutations through
-     * another alias do not affect the body. The caller must not mutate the
-     * source during construction. Each open has an independent cursor.
+     * 复制选中范围，构造后原数据的修改不影响正文。
+     * @param source 构造期间不得修改的视图。
+     * @return 可重放正文，每次打开具有独立游标。
      */
     public static func snapshot(source: ByteView): Http1MessageBody {
         let stable = if (source.size == 0) { ByteView.empty } else { ByteView(source.toArray()) }
@@ -924,9 +1105,10 @@ public class Http1MessageBody {
         get() { synchronized(gate) { opened } }
     }
 
-    /*
-     * Transfers the body to one message attempt. The reader it returns is
-     * borrowed from this body and never closed here.
+    /**
+     * 将一次打开资格交给本次消息，工厂异常原样传播。
+     * @return 借用读取器，HTTP 不负责关闭。
+     * @throws HttpAssemblyException 再次打开一次性正文。
      */
     public func open(): DirectReader {
         synchronized(gate) {
@@ -942,25 +1124,68 @@ public class Http1MessageBody {
 
 /* ---- client request and connection ---- */
 
-/* The parts of a client request the assembly does not derive from the URL. */
+/**
+ * 客户端请求中不由 URL 推导的字段、正文和等待策略。
+ */
 public class Http1ClientRequest {
+    /**
+     * 记录请求方法令牌。
+     * @return 请求方法令牌。
+     */
     public let method: HttpMethod
+    /**
+     * 记录应用提供的不可变请求字段。
+     * @return 应用提供的不可变请求字段。
+     */
     public let headers: HttpHeaders
+    /**
+     * 记录可选的上传正文。
+     * @return 可选的上传正文。
+     */
     public let body: Option<Http1MessageBody>
+    /**
+     * 记录HTTP/1 等待 100 Continue 的最长时长。
+     * @return HTTP/1 等待 100 Continue 的最长时长。
+     */
     public let continueWait: Duration
+    /**
+     * 记录写请求和读取响应头等阶段的预算策略。
+     * @return 写请求和读取响应头等阶段的预算策略。
+     */
     public let timeouts: NetworkTimeoutPolicy
 
+    /**
+     * 使用默认阶段策略并等待 100 Continue 最长一秒。
+     * @param method 请求方法。
+     * @param headers 附加请求字段，默认为空。
+     * @param body 待发送正文，默认无正文。
+     */
     public init(method: HttpMethod, headers!: HttpHeaders = HttpHeaders(), body!: Option<Http1MessageBody> = None) {
         this(method, NetworkTimeoutPolicy(), headers: headers, body: body)
     }
 
+    /**
+     * 单独设置 HTTP/1 等待 100 Continue 的时间。
+     * @param method 请求方法。
+     * @param continueWait 正的等待时长。
+     * @param headers 附加请求字段，默认为空。
+     * @param body 待发送正文，默认无正文。
+     * @throws IllegalArgumentException 等待时长非正。
+     */
     public init(method: HttpMethod, continueWait: Duration, headers!: HttpHeaders = HttpHeaders(),
         body!: Option<Http1MessageBody> = None) {
         this(method, NetworkTimeoutPolicy(), continueWait: continueWait, headers: headers, body: body)
     }
 
-    /** RequestWrite and ResponseHeaders apply to HTTP/1 and managed HTTP/2 requests.
-     * continueWait affects HTTP/1 Expect handling only. */
+    /**
+     * 设置 HTTP/1 和托管 HTTP/2 的写请求与响应头预算。
+     * @param method 请求方法。
+     * @param timeouts 各阶段超时策略。
+     * @param continueWait 仅 HTTP/1 Expect 使用，默认一秒。
+     * @param headers 附加请求字段，默认为空。
+     * @param body 待发送正文，默认无正文。
+     * @throws IllegalArgumentException 等待时长非正。
+     */
     public init(method: HttpMethod, timeouts: NetworkTimeoutPolicy, continueWait!: Duration = Duration.second,
         headers!: HttpHeaders = HttpHeaders(), body!: Option<Http1MessageBody> = None) {
         if (continueWait <= Duration.Zero) { throw IllegalArgumentException("HTTP/1 continue wait must be positive") }
@@ -972,14 +1197,24 @@ public class Http1ClientRequest {
     }
 }
 
-/*
- * Whether one message left the connection usable for the next one. The value is
- * decided by the release point, after the framing was validated.
+/**
+ * 消息释放完成后对连接复用的最终决定。
  */
 public enum Http1Release {
+    /**
+     * 已通过边界检查，连接可用于后续请求。
+     */
     | Reusable
+    /**
+     * 连接不再用于后续消息。
+     */
     | Discarded
 
+    /**
+     * 比较释放结果。
+     * @param other 另一释放决定。
+     * @return 两者对复用的判断相同时为真。
+     */
     public operator func ==(other: Http1Release): Bool {
         match ((this, other)) {
             case (Http1Release.Reusable, Http1Release.Reusable) => true
@@ -989,13 +1224,24 @@ public enum Http1Release {
     }
 }
 
-/* Who terminates the duplex when the connection stops being used. */
+/**
+ * 指定 HTTP/1 连接结束时由谁终止底层传输。
+ */
 public enum Http1ConnectionOwnership {
-    /* The caller (acceptor, listener, tunnel) terminates it; HTTP only stops. */
+    /**
+     * HTTP 停止使用，原调用方负责终止资源。
+     */
     | Borrowed
-    /* The connection terminates it once, on the terminal path. */
+    /**
+     * 由连接在终止路径负责一次收尾。
+     */
     | Owned
 
+    /**
+     * 比较传输所有权。
+     * @param other 另一所有权声明。
+     * @return 两者终止责任一致时为真。
+     */
     public operator func ==(other: Http1ConnectionOwnership): Bool {
         match ((this, other)) {
             case (Http1ConnectionOwnership.Borrowed, Http1ConnectionOwnership.Borrowed) => true
@@ -1879,13 +2125,14 @@ func http1RetirementAfterTerminal(resource: DirectResource, failure: ?() -> Noth
     Http1TransportEnd.Unconfirmed(failure)
 }
 
-/*
- * One client-side HTTP/1.1 connection. Messages run one at a time: a response
- * must be released before the next request, which is what makes the reuse
- * decision unambiguous. The release point validates the whole message and is
- * the only place buffered pipelined bytes are carried forward.
+/**
+ * 单个 HTTP/1.1 客户端连接；上次响应释放后才能发下一条请求。
  */
 public class HttpClientConnection {
+    /**
+     * 记录此连接绑定的请求目标和源站。
+     * @return 此连接绑定的请求目标和源站。
+     */
     public let origin: HttpOrigin
 
     private let duplex: HttpDuplex
@@ -1906,6 +2153,15 @@ public class HttpClientConnection {
 
     prop transportRetirement: Http1TransportEnd { get() { synchronized(gate) { transportEnd } } }
 
+    /**
+     * 在已有传输上建立串行消息连接。
+     * @param origin 已连接的源站。
+     * @param duplex 双向传输能力。
+     * @param ownership 默认接管资源。
+     * @param limits 消息大小限制，默认 HttpLimits()。
+     * @param readSize 读取缓冲区字节数，默认 8192。
+     * @throws IllegalArgumentException 读取缓冲区大小非正。
+     */
     public init(origin: HttpOrigin, duplex: HttpDuplex,
         ownership!: Http1ConnectionOwnership = Http1ConnectionOwnership.Owned,
         limits!: HttpLimits = HttpLimits(), readSize!: Int64 = 8192) {
@@ -1917,7 +2173,10 @@ public class HttpClientConnection {
         this.channel = Http1MessageChannel(duplex.reader, duplex.writer, limits, readSize)
     }
 
-    /* True only between a successful release and the next request. */
+    /**
+     * 读取当前是否可接收下一条请求，响应尚未释放时为假。
+     * @return 当前是否可接收下一条请求，响应尚未释放时为假。
+     */
     public prop isReusable: Bool {
         get() { synchronized(gate) { reusableLocked() } }
     }
@@ -1954,6 +2213,16 @@ public class HttpClientConnection {
         get() { channel.clock }
     }
 
+    /**
+     * 发送一次请求并等到最终响应头，后续正文按需读取。
+     * @param request 本次请求。
+     * @param options 本次 I/O 期限和取消选项，默认 IOOptions()。
+     * @return 调用方须释放的响应，释放时决定是否保留连接。
+     * @throws IllegalStateException 当前状态不允许该操作。
+     * @throws HttpAssemblyException 消息或路由不满足装配条件。
+     * @throws IllegalArgumentException 期限与时钟域不符。
+     * @throws IOException 操作被停止、超时或传输失败。
+     */
     public func sendRequest(request: Http1ClientRequest,
         options!: IOOptions = IOOptions()): Http1Response {
         exchange(origin, request, options)
@@ -2321,13 +2590,22 @@ public class HttpClientConnection {
         }
     }
 
-    /* Stops using the duplex; an owned one is terminated exactly once. */
+    /**
+     * 放弃连接，拥有的传输走中止路径，借用的留给原所有者。
+     * @param options 本次 I/O 期限和取消选项，默认 IOOptions()。
+     * @throws IOException 等待或终止资源失败。
+     */
     public func discard(options!: IOOptions = IOOptions()): Unit {
         rejectTerminalReentry()
         retireExchange()
         if (claimTerminal()) { terminate(options, true) } else { joinTerminal(options) }
     }
 
+    /**
+     * 停止使用连接并等待终止，已交接的升级连接不受影响。
+     * @param options 本次 I/O 期限和取消选项，默认 IOOptions()。
+     * @throws IOException 等待或关闭传输失败。
+     */
     public func close(options!: IOOptions = IOOptions()): Unit {
         rejectTerminalReentry()
         checkTerminalDomain(options)
@@ -2409,13 +2687,31 @@ public class HttpClientConnection {
 }
 
 
-/* One route, with a bounded ledger of owned HTTP/1.1 connections. */
+/**
+ * 在一条路由上维护有界的 HTTP/1.1 连接池。
+ */
 public class HttpClient <: ClockedIO {
     private let clientClock: Clock
+    /**
+     * 记录每个连接的消息限制。
+     * @return 每个连接的消息限制。
+     */
     public let limits: HttpLimits
+    /**
+     * 读取客户端应用期限的路由时钟。
+     * @return 客户端应用期限的路由时钟。
+     */
     public prop clock: Clock { get() { clientClock } }
     private let pool: Http1ClientPool
 
+    /**
+     * 创建按需拨号的客户端。
+     * @param route 直接及代理路径。
+     * @param limits 消息大小限制，默认 HttpLimits()。
+     * @param readSize 读取缓冲区字节数，默认 8192。
+     * @param poolPolicy 连接池配置，省略时采用默认策略。
+     * @throws IllegalArgumentException 读取缓冲区大小非正。
+     */
     public init(route: HttpRoute, limits!: HttpLimits = HttpLimits(), readSize!: Int64 = 8192,
         poolPolicy!: ?Http1PoolPolicy = None) {
         if (readSize <= 0) { throw IllegalArgumentException("HTTP/1 message read size must be positive") }
@@ -2424,8 +2720,15 @@ public class HttpClient <: ClockedIO {
         pool = Http1ClientPool(route, limits, readSize, poolPolicy)
     }
 
-    /** Uses an offline prepared HTTP/1.1 TLS binding in this same pool.
-     * The route supplies managed TCP (direct or through CONNECT), not TLS. */
+    /**
+     * 为同一连接池绑定离线准备的 HTTP/1.1 安全上下文，路由提供直接或 CONNECT 后的托管 TCP。
+     * @param route 支持托管传输的路由。
+     * @param security 已准备的 HTTP/1.1 安全绑定。
+     * @param limits 消息大小限制，默认 HttpLimits()。
+     * @param readSize 读取缓冲区字节数，默认 8192。
+     * @param poolPolicy 连接池配置，省略时采用默认策略。
+     * @throws IllegalArgumentException 读取大小非正、路由不支持绑定或协议角色不匹配。
+     */
     public init(route: HttpRoute, security: HttpClientSecurityBinding, limits!: HttpLimits = HttpLimits(),
         readSize!: Int64 = 8192, poolPolicy!: ?Http1PoolPolicy = None) {
         if (readSize <= 0) { throw IllegalArgumentException("HTTP/1 message read size must be positive") }
@@ -2438,6 +2741,18 @@ public class HttpClient <: ClockedIO {
     @When[test]
     func testPoolBoundary(action: (String) -> Unit): Unit { pool.boundary = action }
 
+    /**
+     * 发送请求，不自动跟随重定向。
+     * @param url 目的 URL，须为绝对 HTTP 或 HTTPS 地址。
+     * @param request 方法、字段和正文。
+     * @param options 逻辑请求在排队及执行期间共用的选项，默认 IOOptions()。
+     * @param retry 重试条件，默认不重试。
+     * @return 仍可读取且须释放的响应，含重定向响应。
+     * @throws HttpAssemblyException 消息或路由不满足装配条件。
+     * @throws IllegalArgumentException 期限与时钟域不符。
+     * @throws IOException 操作被停止、超时或传输失败。
+     * @throws Http1ExchangeRetirementFailure 交换失败且传输退役另有诊断。
+     */
     public func request(url: String, request: Http1ClientRequest,
         options!: IOOptions = IOOptions(), retry!: ?HttpRetryPolicy = None): Http1Response {
         let target = HttpOrigin.parse(url)
@@ -2457,22 +2772,14 @@ public class HttpClient <: ClockedIO {
     }
 
     /**
-     * Attempts one generic HTTP/1.1 protocol switch through this client's
-     * ordinary connection ledger.
-     *
-     * Only the structural preflight — method, headers, offered protocols and a
-     * declared-empty body — runs before a connection is acquired, so a bad
-     * pairing never dials or disturbs a healthy pooled transport. The body's
-     * actual EOF is proved after checkout but before the switch head is
-     * written, under the caller's own options; a declared-empty source that
-     * yields a byte retires the checked-out transport instead of being sent.
-     *
-     * On a switch the admitted connection is transferred: it stays charged and
-     * draining, is never reused, retired or awaited by this client, and its
-     * single charge returns only through the new owner's confirmed terminal,
-     * reached via `HttpUpgradedDuplex.close`/`abort` or its restricted
-     * `duplex.resource`. A non-101 answer is the existing readable response
-     * with the connection's ordinary release decision, so it is not reused.
+     * 使用本池的连接额度尝试一次协议切换。借用前验证方法、字段、提议协议及空正文声明；借用后在写头前按本次预算验证实际 EOF，多出字节即退役。升级成功后客户端不复用、终止或等待该传输，仍占用的额度只在新所有者通过 close、abort 或 duplex.resource 确认终止后归还。非 101 响应可读，释放后不复用。
+     * @param url 目的 URL，须为绝对 HTTP 或 HTTPS 地址。
+     * @param request 无正文、非 CONNECT 的合法升级请求。
+     * @param options 本次 I/O 期限和取消选项，默认 IOOptions()。
+     * @return 交接给调用方的升级传输或须释放的拒绝响应。
+     * @throws HttpAssemblyException 消息或路由不满足装配条件。
+     * @throws IllegalArgumentException 期限与时钟域不符。
+     * @throws IOException 操作被停止、超时或传输失败。
      */
     public func upgrade(url: String, request: Http1ClientRequest,
         options!: IOOptions = IOOptions()): Http1UpgradeResult {
@@ -2515,10 +2822,16 @@ public class HttpClient <: ClockedIO {
         } finally { lease.leaveCheckout() }
     }
 
-    /** Opens a fresh HTTP/1.1 CONNECT exchange to the selected origin or
-     * configured forward proxy. A success transfers the charged transport;
-     * neither client close nor generation retirement owns it after handoff.
-     * A refusal retains a readable response on the same non-reusable lease. */
+    /**
+     * 新建专用连接向所选源站或正向代理发送一次 CONNECT。
+     * @param url 目的 URL，须为绝对 HTTP 或 HTTPS 地址。
+     * @param headers 附加请求字段，默认为空。
+     * @param options 本次 I/O 期限和取消选项，默认 IOOptions()。
+     * @return 成功交接仍占额度的传输，客户端关闭或代际退役不再拥有它；拒绝时返回可读但不可复用的响应。
+     * @throws HttpAssemblyException 消息或路由不满足装配条件。
+     * @throws IllegalArgumentException 期限与时钟域不符。
+     * @throws IOException 操作被停止、超时或传输失败。
+     */
     public func connect(url: String, headers!: HttpHeaders = HttpHeaders(),
         options!: IOOptions = IOOptions()): Http1ConnectResult {
         let target = HttpOrigin.parse(url)
@@ -2551,9 +2864,13 @@ public class HttpClient <: ClockedIO {
         finally { lease.leaveCheckout() }
     }
 
-    /** Makes exactly one request; failures are returned as values, except that
-     * Error propagates. A reported stage certifies original checkout
-     * retirement. A missing stage grants no such evidence. */
+    /**
+     * 只尝试一次，将 Exception 作为结果返回，Error 仍传播。
+     * @param origin 已解析的请求目标。
+     * @param request 方法、字段及可选正文。
+     * @param options 逻辑请求在排队及执行期间共用的选项，默认 IOOptions()。
+     * @return 响应或失败，只有带阶段的失败才证明原借用已退役。
+     */
     public func requestAttempt(origin: HttpOrigin, request: Http1ClientRequest,
         options!: IOOptions = IOOptions()): Http1RequestAttempt {
         let evidence = Http1AttemptEvidence()
@@ -2574,7 +2891,19 @@ public class HttpClient <: ClockedIO {
         }
     }
 
-    /* Explicit opt-in; request() itself still returns readable redirects. */
+    /**
+     * 按显式策略跟随重定向，每跳重新选路。
+     * @param url 目的 URL，须为绝对 HTTP 或 HTTPS 地址。
+     * @param request 初始请求。
+     * @param policy 重定向规则，默认 HttpRedirectPolicy()。
+     * @param options 逻辑请求在排队及执行期间共用的选项，默认 IOOptions()。
+     * @param retry 每跳的重试条件，默认不重试。
+     * @return 调用方负责释放的最终响应。
+     * @throws HttpRedirectException 重定向违反策略或超限。
+     * @throws HttpAssemblyException 消息或路由不满足装配条件。
+     * @throws IllegalArgumentException 期限与时钟域不符。
+     * @throws IOException 操作被停止、超时或传输失败。
+     */
     public func requestFollowingRedirects(url: String, request: Http1ClientRequest,
         policy!: HttpRedirectPolicy = HttpRedirectPolicy(), options!: IOOptions = IOOptions(),
         retry!: ?HttpRetryPolicy = None): Http1Response {
@@ -2694,50 +3023,89 @@ public class HttpClient <: ClockedIO {
         exchange()
     }
 
-    /** Snapshots this client's logical request ledger, if the pool policy
-     * configured one; no address, target or header value is exposed. */
+    /**
+     * 读取逻辑请求统计，不含地址、目标或字段值。
+     * @return 未配置请求策略时为 None，否则为当前快照。
+     */
     public func requestSnapshot(): ?HttpRequestSnapshot {
         pool.requests.map { ledger => ledger.snapshot() }
     }
 
-    /** Snapshots this client's actual ledger, without exposing connections,
-     * credentials, or peer addresses. HTTP/1 reports no multiplexed streams. */
+    /**
+     * 读取连接池实际占用，不暴露连接、凭据或地址。
+     * @return 连接统计快照，HTTP/1 无多路复用流。
+     */
     public func observationSnapshot(): NetworkConnectionPoolSnapshot { pool.observationSnapshot() }
 
-    /** Gracefully replaces one DNS leg; started requests keep their original
-     * DNS and transport, but cannot return that connection to the idle pool. */
+    /**
+     * 平滑替换一侧 DNS；已开始的请求保留原解析器和传输，旧连接不再回到空闲池。
+     * @param resolver 新解析器。
+     * @param side 源站或代理方向。
+     * @param options 本次 I/O 期限和取消选项，默认 IOOptions()。
+     * @return 新配置及旧配置退役凭据。
+     * @throws IllegalStateException 当前状态不允许该操作。
+     * @throws IllegalArgumentException 期限与时钟域不符。
+     * @throws IOException 操作被停止、超时或传输失败。
+     */
     public func rotateResolver(resolver: Resolver, side!: HttpDnsRoute,
         options!: IOOptions = IOOptions()): HttpResolverPublication {
         rotateResolver(resolver, side: side, mode: HttpPoolRetirementMode.Graceful, options: options)
     }
 
-    /** Security replacement stops earlier pool-owned work on this DNS leg.
-     * The receipt includes older still-retained epochs and transferred
-     * connections; only the transferred caller can retire its own duplex.
-     * For an opaque assembly, the pool can deny late delivery but cannot
-     * intercept its private dial or TLS factory. */
+    /**
+     * 按模式替换一侧 DNS。安全替换停止旧池任务；不透明装配只能阻止迟到的交付，无法拦截内部拨号或 TLS 工厂。
+     * @param resolver 新解析器。
+     * @param side 源站或代理方向。
+     * @param mode 平滑退役或安全替换。
+     * @param options 本次 I/O 期限和取消选项，默认 IOOptions()。
+     * @return 包含仍存旧代和已转交连接的凭据，已转交传输只能由接收方退役。
+     * @throws IllegalStateException 当前状态不允许该操作。
+     * @throws IllegalArgumentException 期限与时钟域不符。
+     * @throws IOException 操作被停止、超时或传输失败。
+     */
     public func rotateResolver(resolver: Resolver, side!: HttpDnsRoute, mode!: HttpPoolRetirementMode,
         options!: IOOptions = IOOptions()): HttpResolverPublication {
         pool.rotateResolver(resolver, side, mode, options)
     }
 
-    /** Publishes a newly prepared TLS context in this HTTP/1.1 pool. Cleartext
-     * traffic and both resolver configurations keep their existing owners. */
+    /**
+     * 发布新 HTTP/1.1 TLS 上下文，保留明文连接和两侧解析器。
+     * @param binding 新准备的安全绑定。
+     * @param mode 默认平滑退役。
+     * @param options 本次 I/O 期限和取消选项，默认 IOOptions()。
+     * @return 新绑定及旧绑定退役凭据。
+     * @throws IllegalStateException 当前状态不允许该操作。
+     * @throws IllegalArgumentException 期限与时钟域不符。
+     * @throws IOException 操作被停止、超时或传输失败。
+     */
     public func rotateTls(binding: HttpClientSecurityBinding, mode!: HttpPoolRetirementMode = HttpPoolRetirementMode.Graceful,
         options!: IOOptions = IOOptions()): HttpTlsPublication {
         pool.rotateTls(binding, mode, options)
     }
 
-    /** Stop new requests, discard idle connections and let authorized
-     * requests finish. Only close joins other owners' terminal work. */
+    /**
+     * 拒绝新请求、丢弃空闲连接并允许已授权请求完成；等待其他所有者收尾须调用 close。
+     * @param options 本次 I/O 期限和取消选项，默认 IOOptions()。
+     * @throws IOException 退役操作失败。
+     */
     public func retire(options!: IOOptions = IOOptions()): Unit { pool.retire(options) }
 
-    /** Seal this generation; repeated calls return the same physical receipt.
-     * Security replacement never takes back a completed 101 handoff. */
+    /**
+     * 封闭当前代际；安全替换也不会收回已完成的 101 交接。
+     * @param mode 退役方式。
+     * @param options 本次 I/O 期限和取消选项，默认 IOOptions()。
+     * @return 同一代重复调用共享的物理退役凭据。
+     * @throws IOException 退役操作失败。
+     */
     public func retireGeneration(mode: HttpPoolRetirementMode, options!: IOOptions = IOOptions()): HttpPoolRetirement {
         pool.retireGeneration(mode, options)
     }
 
+    /**
+     * 关闭连接池并等待池拥有的终止任务，不收回已转交传输。
+     * @param options 本次 I/O 期限和取消选项，默认 IOOptions()。
+     * @throws IOException 等待或关闭资源失败。
+     */
     public func close(options!: IOOptions = IOOptions()): Unit {
         pool.close(options)
     }

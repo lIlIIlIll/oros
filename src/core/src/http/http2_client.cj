@@ -12,9 +12,9 @@ import oros.io.{DirectResource, IOErrorKind, IOException, IOOptions}
 import oros.net.{NetworkStage, Resolver}
 import oros.time.{Clock, MonotonicInstant}
 
-/** Owns HTTP/2 prior-knowledge connections over the supplied Direct TCP
- * assembly. An opened stream is one lease, released by closing that view.
- * A stream lease never transfers ownership of its shared connection. */
+/**
+ * 严格 HTTP/2 客户端，管理先验 TCP 或安全传输。每个交付流占一个租约，关闭该视图释放租约，不转交共享连接所有权。
+ */
 public class Http2Client <: DirectResource {
     private let clockSource: Clock
     private let resolverEpochs: HttpResolverEpochs
@@ -50,6 +50,14 @@ public class Http2Client <: DirectResource {
      * no per-request work. */
     let requests: ?HttpRequestLedger
 
+    /**
+     * 创建严格协议连接池。
+     * @param route 提供 HTTP/2 传输的路由。
+     * @param policy 连接池策略，默认 Http2PoolPolicy()。
+     * @param connectionLimits 每连接限制，默认 Http2ConnectionLimits()。
+     * @param healthPolicy 健康检查策略，默认关闭。
+     * @throws IllegalArgumentException 资源策略缺少请求接纳或路由无法证明物理退役。
+     */
     public init(route: HttpRoute, policy!: Http2PoolPolicy = Http2PoolPolicy(),
         connectionLimits!: Http2ConnectionLimits = Http2ConnectionLimits(),
         healthPolicy!: ?Http2HealthPolicy = None) {
@@ -71,9 +79,16 @@ public class Http2Client <: DirectResource {
         }
     }
 
-    /** Admits one offline-prepared strict HTTP/2 binding. The same pool, gate
-     * and physical roster serve later generations; only its TLS ledger and the
-     * accepted role differ. The route must expose managed TCP, not TLS. */
+    /**
+     * 采用离线准备的严格 h2 安全绑定，后续代际仍在同一池管理。
+     * @param route 提供托管 TCP 而非另行 TLS 的路由。
+     * @param security 未使用的 HTTP/2 绑定。
+     * @param policy 连接池策略，默认 Http2PoolPolicy()。
+     * @param connectionLimits 每连接限制，默认 Http2ConnectionLimits()。
+     * @param healthPolicy 健康检查策略，默认关闭。
+     * @throws IllegalArgumentException 协议角色、路由或资源策略不匹配。
+     * @throws IllegalStateException 绑定已经使用。
+     */
     public init(route: HttpRoute, security: HttpClientSecurityBinding,
         policy!: Http2PoolPolicy = Http2PoolPolicy(),
         connectionLimits!: Http2ConnectionLimits = Http2ConnectionLimits(),
@@ -122,9 +137,30 @@ public class Http2Client <: DirectResource {
         synchronized(gate) { while (!closed) { gate.wait() } }
     }
 
+    /**
+     * 读取路由和连接池共用的时钟。
+     * @return 路由和连接池共用的时钟。
+     */
     public prop clock: Clock { get() { clockSource } }
+    /**
+     * 查询客户端关闭状态。
+     * @return 已关闭时为真。
+     */
     public func isClosed(): Bool { synchronized(gate) { closed && entries.isEmpty() } }
 
+    /**
+     * 打开请求流，调用方负责后续上传、读取和关闭。
+     * @param url 目的 URL，须为绝对 HTTP 或 HTTPS 地址。
+     * @param method 非 CONNECT 方法。
+     * @param regular 普通字段名值对，默认空数组。
+     * @param endStreamOnHeaders 是否随头结束本地发送，默认否。
+     * @param options 本次 I/O 期限和取消选项，默认 IOOptions()。
+     * @return 携带池租约的双向流。
+     * @throws IllegalArgumentException 方法为 CONNECT 或字段无效。
+     * @throws HttpAssemblyException 消息或路由不满足装配条件。
+     * @throws IllegalArgumentException 期限与时钟域不符。
+     * @throws IOException 操作被停止、超时或传输失败。
+     */
     public func openRequest(url: String, method: String, regular!: Array<(String, String)> = [],
         endStreamOnHeaders!: Bool = false, options!: IOOptions = IOOptions()): Http2Stream {
         options.checkActive(clock)
@@ -136,8 +172,17 @@ public class Http2Client <: DirectResource {
         openPrepared(origin, Http2OutgoingRequest(method, fields, endStreamOnHeaders), options)
     }
 
-    /** Completes one exchange through final response headers before handing off
-     * the stream. The optional policy never retries an exposed stream. */
+    /**
+     * 托管上传并等待最终响应头后再交付流，已暴露的流不会重试。
+     * @param url 目的 URL，须为绝对 HTTP 或 HTTPS 地址。
+     * @param request 方法、字段及可选正文。
+     * @param options 逻辑请求在排队及执行期间共用的选项，默认 IOOptions()。
+     * @param retry 重试条件，默认不重试。
+     * @return 已收到最终响应头的流，调用方负责关闭。
+     * @throws HttpAssemblyException 消息或路由不满足装配条件。
+     * @throws IllegalArgumentException 期限与时钟域不符。
+     * @throws IOException 操作被停止、超时或传输失败。
+     */
     public func request(url: String, request: Http1ClientRequest, options!: IOOptions = IOOptions(),
         retry!: ?HttpRetryPolicy = None): Http2Stream {
         let origin = HttpOrigin.parse(url)
@@ -266,7 +311,17 @@ public class Http2Client <: DirectResource {
         }
     }
 
-    /** Opens a tunnel via this connection origin without transferring its TCP owner. */
+    /**
+     * 通过所选连接建立独立的 CONNECT 流。
+     * @param url 连接所在源站的 URL。
+     * @param target 隧道目的地及可选扩展协议。
+     * @param regular 普通字段名值对，默认空数组。
+     * @param options 本次 I/O 期限和取消选项，默认 IOOptions()。
+     * @return 已连接的隧道或拒绝响应，均须关闭。
+     * @throws HttpAssemblyException 消息或路由不满足装配条件。
+     * @throws IllegalArgumentException 期限与时钟域不符。
+     * @throws IOException 操作被停止、超时或传输失败。
+     */
     public func connect(url: String, target: Http2ConnectTarget, regular!: Array<(String, String)> = [],
         options!: IOOptions = IOOptions()): Http2ConnectResult {
         options.checkActive(clock)
@@ -565,16 +620,32 @@ public class Http2Client <: DirectResource {
         keep
     }
 
-    /** Gracefully replaces the DNS input for exactly one routing leg. Existing
-     * authorized exchanges keep their transport; the prior receipt includes
-     * its original waiters, physical sockets and application leases. */
+    /**
+     * 平滑替换一侧 DNS，已授权的交换继续使用原传输。
+     * @param resolver 新解析器。
+     * @param side 源站或代理方向。
+     * @param options 本次 I/O 期限和取消选项，默认 IOOptions()。
+     * @return 发布凭据，旧代涵盖原等待者、物理连接及应用租约。
+     * @throws IllegalStateException 当前状态不允许该操作。
+     * @throws IllegalArgumentException 期限与时钟域不符。
+     * @throws IOException 操作被停止、超时或传输失败。
+     */
     public func rotateResolver(resolver: Resolver, side!: HttpDnsRoute,
         options!: IOOptions = IOOptions()): HttpResolverPublication {
         rotateResolver(resolver, side: side, mode: HttpPoolRetirementMode.Graceful, options: options)
     }
 
-    /** A security replacement also publishes the displaced leg's original stop
-     * and selects every retained predecessor on that leg. */
+    /**
+     * 替换一侧 DNS，安全替换还停止该方向仍保留的旧代工作。
+     * @param resolver 新解析器。
+     * @param side 源站或代理方向。
+     * @param mode 平滑退役或安全替换。
+     * @param options 本次 I/O 期限和取消选项，默认 IOOptions()。
+     * @return 新代号和原解析配置退役凭据。
+     * @throws IllegalStateException 当前状态不允许该操作。
+     * @throws IllegalArgumentException 期限与时钟域不符。
+     * @throws IOException 操作被停止、超时或传输失败。
+     */
     public func rotateResolver(resolver: Resolver, side!: HttpDnsRoute, mode!: HttpPoolRetirementMode,
         options!: IOOptions = IOOptions()): HttpResolverPublication {
         options.checkActive(clock)
@@ -630,9 +701,16 @@ public class Http2Client <: DirectResource {
         publication
     }
 
-    /** Publishes a prepared TLS generation on this same pool. The candidate is
-     * reserved and pinned before the commit; a refusal leaves the incumbent,
-     * generation counter, tickets and caller binding untouched. */
+    /**
+     * 在原池发布准备好的 TLS 代际，提交前先预留并固定候选；拒绝发布不替换现有配置或推进代号。
+     * @param binding 匹配池角色的未使用绑定。
+     * @param mode 默认平滑退役。
+     * @param options 本次 I/O 期限和取消选项，默认 IOOptions()。
+     * @return 新上下文及旧代退役凭据。
+     * @throws IllegalArgumentException 绑定角色不匹配。
+     * @throws IllegalStateException 当前状态不允许该操作。
+     * @throws IOException 发布被停止或超时。
+     */
     public func rotateTls(binding: HttpClientSecurityBinding, mode!: HttpPoolRetirementMode =
         HttpPoolRetirementMode.Graceful, options!: IOOptions = IOOptions()): HttpTlsPublication {
         options.checkActive(clock)
@@ -911,8 +989,12 @@ public class Http2Client <: DirectResource {
         if (retiring) { throw IOException(IOErrorKind.Closed, 0) }
     }
 
-    /** Stops new claims without resetting streams or rejecting an already
-     * reserved opening. `close` is the separate physical retirement path. */
+    /**
+     * 停止新申请，不重置流也不拒绝已获预留的打开操作；物理退役另用 close。
+     * @param options 本次 I/O 期限和取消选项，默认 IOOptions()。
+     * @throws IllegalArgumentException 期限与时钟域不符。
+     * @throws IOException 操作被停止、超时或传输失败。
+     */
     public func retire(options!: IOOptions = IOOptions()): Unit {
         options.checkClock(clock)
         synchronized(gate) {
@@ -926,12 +1008,14 @@ public class Http2Client <: DirectResource {
         releaseReadyTls()
     }
 
-    /** Seals this pool generation and returns the same physical receipt on
-     * repeated calls. Graceful retirement queues one local NO_ERROR GOAWAY per
-     * serving H2 connection behind already authorized HEADERS and lets started
-     * work finish; security replacement additionally tears the generation down
-     * and revokes views still owned by it. Neither resets accounting: the
-     * receipt holds until charged entries and application views really settle. */
+    /**
+     * 封闭本代，重复调用共享同一凭据。平滑模式在已授权 HEADERS 后发送 NO_ERROR GOAWAY，安全替换另撤销本代视图并拆除连接；两者均等待计费项及视图实际归还。
+     * @param mode 平滑退役或安全替换。
+     * @param options 本次 I/O 期限和取消选项，默认 IOOptions()。
+     * @return 本池物理退役凭据。
+     * @throws IllegalArgumentException 期限与时钟域不符。
+     * @throws IOException 操作被停止、超时或传输失败。
+     */
     public func retireGeneration(mode: HttpPoolRetirementMode,
         options!: IOOptions = IOOptions()): HttpPoolRetirement {
         options.checkClock(clock)
@@ -1241,8 +1325,13 @@ public class Http2Client <: DirectResource {
         if (epoch.sealed) { throw HttpResolverLegSealed() }
     }
 
-    /** Drives the configured idle checks; does not open a connection or start
-     * a timer. A failed probe removes that connection from reuse eligibility. */
+    /**
+     * 主动驱动空闲检查，不拨号或启动计时器，探测失败的连接不再复用。
+     * @param options 本次 I/O 期限和取消选项，默认 IOOptions()。
+     * @return 本次产生的健康检查结果数组。
+     * @throws IllegalArgumentException 期限与时钟域不符。
+     * @throws IOException 操作被停止、超时或传输失败。
+     */
     public func pollHealth(options!: IOOptions = IOOptions()): Array<Http2HealthPoll> {
         options.checkActive(clock)
         if (healthPolicy.isNone()) { return [] }
@@ -1258,12 +1347,18 @@ public class Http2Client <: DirectResource {
         Array<Http2HealthPoll>(serving.size, { index => serving[index].pollHealth(options: options).getOrThrow() })
     }
 
-    /** Snapshots this pool's logical request ledger, if the policy configured
-     * one; no address, target or header value is exposed. */
+    /**
+     * 读取逻辑请求计数，不含地址、目标或字段值。
+     * @return 未配置请求策略时为 None，否则为当前快照。
+     */
     public func requestSnapshot(): ?HttpRequestSnapshot {
         requests.map { ledger => ledger.snapshot() }
     }
 
+    /**
+     * 读取物理连接池和流租约统计。
+     * @return 各连接阶段、流占用和等待数的快照。
+     */
     public func observationSnapshot(): Http2PoolSnapshot {
         synchronized(gate) {
             let now = clock.now()
@@ -1292,6 +1387,13 @@ public class Http2Client <: DirectResource {
         }
     }
 
+    /**
+     * 停止接纳并等待池拥有的连接完成物理退役。
+     * @param options 本次 I/O 期限和取消选项，默认 IOOptions()。
+     * @throws IllegalStateException 试图从自身回调等待退役。
+     * @throws IllegalArgumentException 期限与时钟域不符。
+     * @throws IOException 操作被停止、超时或传输失败。
+     */
     public func close(options!: IOOptions = IOOptions()): Unit {
         options.checkClock(clock)
         let stopFailure = if (walkPoolOwners(beginClosing: true)) {
@@ -1413,6 +1515,9 @@ public class Http2Client <: DirectResource {
         (pending, None)
     }
 
+    /**
+     * 中止池内连接和进行中的交换。
+     */
     public func abort(): Unit { close() }
 
     private func acquire(origin: HttpOrigin, epoch: HttpRequestEpoch, fresh: Bool, options: IOOptions): Http2PoolPlan {

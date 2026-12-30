@@ -68,22 +68,45 @@ func runChainRead<R>(call: CompositeCall, inputs: Array<R>, current: Int64, dest
     commitToolResult(call, 0, Int64(0))
 }
 
+/**
+ * 异步串接输入，遇到正常 EOF 永久跳到下一成员。仅借用成员，不负责关闭。同一包装器只允许一个普通操作在途。
+ */
 public class AsyncChainReader<R> <: AsyncReader where R <: AsyncReader {
     private let inputs: Array<R>
     private let clockValue: Clock
     private let slot: CompositeResource
     private var next: Int64 = 0
 
+    /**
+     * 按数组顺序保存一份成员引用快照，不复制各输入的读取状态。
+     *
+     * @param inputs 依次读取的来源；空数组直接表示 EOF。
+     */
     public init(inputs: Array<R>) {
         this.inputs = inputs.clone()
         this.clockValue = chainClockOf(this.inputs)
         this.slot = CompositeResource(clockValue, ownsTerminal: false)
     }
 
+    /**
+     * 为本资源的绝对截止时间选择时钟域。
+     *
+     * @return 由首个成员驱动的时钟，空链使用系统时钟；截止时间须与全部成员同域。
+     */
     public prop clock: Clock {
         get() { clockValue }
     }
 
+    /**
+     * 对非空目标逐个跳过正常返回零的成员，遇到首个非空结果就返回。空请求和成员失败不推进该成员。
+     *
+     * @param destination 从下标零开始接收数据的可写数组，操作完成前不可复用或修改关联存储。
+     * @param options 本次调用的取消令牌和同域绝对截止时间，默认不额外限制。
+     * @return 已启动的操作，等待成功后得到实际交付的字节数；非空请求返回零表示本次遇到 EOF，空请求的零不能判断 EOF。
+     * @throws IOException 等待操作时报告：成员读取失败，保留本次交付的前缀，不自动重试；方向忙、取消或超时也会失败。
+     * @throws IllegalArgumentException 截止时间与所用时钟不在同一时间域。
+     * @throws IllegalStateException 调用未处于已注册的任务作用域；下层返回无效的传输计数。
+     */
     public func read(destination: Array<Byte>, options!: IOOptions = IOOptions()): Operation<Int64> {
         let empty: Option<Int64> = if (destination.size == 0) { Some(0) } else { None }
         slot.start(options, empty, { call =>
@@ -94,22 +117,45 @@ public class AsyncChainReader<R> <: AsyncReader where R <: AsyncReader {
     }
 }
 
+/**
+ * 直接调用的串接输入，遇到正常 EOF 永久跳到下一成员。仅借用成员，不负责关闭。同一包装器只允许一个普通操作在途。
+ */
 public class DirectChainReader<R> <: DirectReader where R <: DirectReader {
     private let inputs: Array<R>
     private let clockValue: Clock
     private let slot: CompositeResource
     private var next: Int64 = 0
 
+    /**
+     * 按数组顺序保存一份成员引用快照，不复制各输入的读取状态。
+     *
+     * @param inputs 依次读取的来源；空数组直接表示 EOF。
+     */
     public init(inputs: Array<R>) {
         this.inputs = inputs.clone()
         this.clockValue = chainClockOf(this.inputs)
         this.slot = CompositeResource(clockValue, ownsTerminal: false)
     }
 
+    /**
+     * 为本资源的绝对截止时间选择时钟域。
+     *
+     * @return 由首个成员驱动的时钟，空链使用系统时钟；截止时间须与全部成员同域。
+     */
     public prop clock: Clock {
         get() { clockValue }
     }
 
+    /**
+     * 对非空目标逐个跳过正常返回零的成员，遇到首个非空结果就返回。空请求和成员失败不推进该成员。
+     *
+     * @param destination 从下标零开始接收数据的可写数组，调用结束前不可并发复用。
+     * @param options 本次调用的取消令牌和同域绝对截止时间，默认不额外限制。
+     * @return 实际交付的字节数；非空请求返回零表示本次遇到 EOF，空请求的零不能判断 EOF。
+     * @throws IOException 成员读取失败，保留本次交付的前缀，不自动重试；方向忙、取消或超时也会失败。
+     * @throws IllegalArgumentException 截止时间与所用时钟不在同一时间域。
+     * @throws IllegalStateException 调用未处于已注册的任务作用域；下层返回无效的传输计数。
+     */
     public func read(destination: Array<Byte>, options!: IOOptions = IOOptions()): Int64 {
         let empty: Option<Int64> = if (destination.size == 0) { Some(0) } else { None }
         slot.run(options, empty, { call =>
@@ -152,12 +198,22 @@ func runLimitedRead(call: CompositeCall, destination: Array<Byte>, remaining: In
     commitToolResult(call, count, count)
 }
 
+/**
+ * 异步限长视图，把每次下层请求限制在剩余额度内。要约束预读，应先限长再包缓冲层。同一包装器只允许一个普通操作在途。
+ */
 public class AsyncLimitedReader<R> <: AsyncReader where R <: AsyncReader {
     private let input: R
     private let clockValue: Clock
     private let slot: CompositeResource
     private let remaining: AtomicInt64
 
+    /**
+     * 从输入当前位置起施加累计字节上限，不接管底层关闭。
+     *
+     * @param input 提供后续字节的下层输入，沿用其当前位置。
+     * @param limit 最多可从下层取走的字节数，零表示立即到达边界。
+     * @throws IllegalArgumentException 读取限额为负。
+     */
     public init(input: R, limit: Int64) {
         if (limit < 0) { throw IllegalArgumentException("Negative read limit") }
         this.input = input
@@ -166,15 +222,35 @@ public class AsyncLimitedReader<R> <: AsyncReader where R <: AsyncReader {
         this.remaining = AtomicInt64(limit)
     }
 
+    /**
+     * 为本资源的绝对截止时间选择时钟域。
+     *
+     * @return 下层输入的时钟。
+     */
     public prop clock: Clock {
         get() { clockValue }
     }
 
     /* Instantaneous count, not a claim about how much the source can deliver. */
+    /**
+     * 跟踪尚可消费的额度，失败前已读的前缀同样扣减。
+     *
+     * @return 剩余字节额度，不保证来源实际还有这么多数据。
+     */
     public prop remainingLimit: Int64 {
         get() { remaining.load() }
     }
 
+    /**
+     * 最多读取剩余额度，耗尽后不再调用下层。失败也按已交付前缀扣减额度。额度耗尽不免除非空请求的停止检查。
+     *
+     * @param destination 从下标零接收数据的数组，本次最多写入剩余额度与容量中的较小值，完成前不得复用。
+     * @param options 本次调用的取消令牌和同域绝对截止时间，默认不额外限制。
+     * @return 已启动的操作，等待成功后得到实际读取的字节数；空请求、额度耗尽或下层 EOF 均返回零。
+     * @throws IOException 等待操作时报告：下层读取失败，已交付的前缀仍计入额度；方向忙、取消或超时也会失败。
+     * @throws IllegalArgumentException 截止时间与所用时钟不在同一时间域。
+     * @throws IllegalStateException 调用未处于已注册的任务作用域；下层返回无效的传输计数。
+     */
     public func read(destination: Array<Byte>, options!: IOOptions = IOOptions()): Operation<Int64> {
         /*
          * Only a genuinely empty request bypasses the slot. Reaching the limit
@@ -190,12 +266,22 @@ public class AsyncLimitedReader<R> <: AsyncReader where R <: AsyncReader {
     }
 }
 
+/**
+ * 直接调用的限长视图，把每次下层请求限制在剩余额度内。要约束预读，应先限长再包缓冲层。同一包装器只允许一个普通操作在途。
+ */
 public class DirectLimitedReader<R> <: DirectReader where R <: DirectReader {
     private let input: R
     private let clockValue: Clock
     private let slot: CompositeResource
     private let remaining: AtomicInt64
 
+    /**
+     * 从输入当前位置起施加累计字节上限，不接管底层关闭。
+     *
+     * @param input 提供后续字节的下层输入，沿用其当前位置。
+     * @param limit 最多可从下层取走的字节数，零表示立即到达边界。
+     * @throws IllegalArgumentException 读取限额为负。
+     */
     public init(input: R, limit: Int64) {
         if (limit < 0) { throw IllegalArgumentException("Negative read limit") }
         this.input = input
@@ -204,14 +290,34 @@ public class DirectLimitedReader<R> <: DirectReader where R <: DirectReader {
         this.remaining = AtomicInt64(limit)
     }
 
+    /**
+     * 为本资源的绝对截止时间选择时钟域。
+     *
+     * @return 下层输入的时钟。
+     */
     public prop clock: Clock {
         get() { clockValue }
     }
 
+    /**
+     * 跟踪尚可消费的额度，失败前已读的前缀同样扣减。
+     *
+     * @return 剩余字节额度，不保证来源实际还有这么多数据。
+     */
     public prop remainingLimit: Int64 {
         get() { remaining.load() }
     }
 
+    /**
+     * 最多读取剩余额度，耗尽后不再调用下层。失败也按已交付前缀扣减额度。额度耗尽不免除非空请求的停止检查。
+     *
+     * @param destination 从下标零接收数据的数组，本次最多写入剩余额度与容量中的较小值。
+     * @param options 本次调用的取消令牌和同域绝对截止时间，默认不额外限制。
+     * @return 实际读取的字节数；空请求、额度耗尽或下层 EOF 均返回零。
+     * @throws IOException 下层读取失败，已交付的前缀仍计入额度；方向忙、取消或超时也会失败。
+     * @throws IllegalArgumentException 截止时间与所用时钟不在同一时间域。
+     * @throws IllegalStateException 调用未处于已注册的任务作用域；下层返回无效的传输计数。
+     */
     public func read(destination: Array<Byte>, options!: IOOptions = IOOptions()): Int64 {
         /* Same entry order as Async: limit zero is not an empty request. */
         let empty: Option<Int64> = if (destination.size == 0) { Some(0) } else { None }

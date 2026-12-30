@@ -123,13 +123,73 @@ private func renderValueMapping(declaration: Decl, name: String, body: Body, ada
     cangjieLex(source.toString())
 }
 
-/// Generate `<Type>ValueMapping` for public instance fields in declaration order.
-/// The model supplies a constructor in that order; optional ordered `Field<T>`
-/// adapters select wire names, defaults and non-scalar policies without JSON.
-/// Automatic Float32/Float64 encoding uses the public std.convert Formattable
-/// extension to keep enough digits for a round trip at the selected width.
+/**
+ * 在 class 或 struct 前写 `@DeriveValue`，为公开实例字段生成格式中立的 `ValueMapping`，无需 JSON codec。
+ *
+ * 导入 `oros_json_macros.DeriveValue` 和 `oros.serialization.*`。宏按声明顺序收集字段，
+ * 包括主构造函数的公开成员参数，跳过静态和非公开字段。模型须提供相应的构造函数；
+ * 主构造函数的具名参数按名称传入。默认以字段名为键，读取时缺少字段会报错。
+ *
+ * 支持 Bool、String、Value、各宽度的有符号和无符号整数（8 至 64 位）、BigInt、Decimal、
+ * ExactNumber、Float32 和 Float64。浮点编码需导入 `std.convert.Formattable`，
+ * 分别使用 9 位和 17 位有效数字以便往返；非有限值在编码时抛出 `OverflowException`。
+ * 其他类型可用带方括号的重载为全部字段显式提供适配器。
+ *
+ * @param input 含显式字段类型的模型声明词法单元。
+ * @return 原声明和同一作用域内的 `模型名ValueMapping` 类声明，提供 `fromValue` 与 `toValue`。
+ * @throws Exception 宏展开时输入不是 class 或 struct，或无法为字段类型生成默认适配器。
+ * @example 自动映射主构造函数中的公开字段
+ * ```cangjie
+ * import oros.serialization.*
+ * import oros_json_macros.DeriveValue
+ *
+ * @DeriveValue
+ * class Primary {
+ *     public Primary(public let amount!: Int64) {}
+ * }
+ *
+ * main() {
+ *     let mapping = PrimaryValueMapping()
+ *     let saved = mapping.toValue(Primary(amount: 7))
+ *     println(mapping.fromValue(saved).amount) // 预期输出：7
+ * }
+ * ```
+ * @group 10-application 应用 API
+ * @tag macro
+ */
 public macro DeriveValue(input: Tokens): Tokens { deriveValue(Tokens(), input) }
 
+/**
+ * 在模型前写 `@DeriveValue[适配器表达式列表]`，用 `Field<T>` 指定外部键名、缺失值策略或自定义字段转换。
+ *
+ * 非空列表须按声明顺序覆盖每个公开实例字段，包括主构造函数中的公开成员参数。
+ * 空列表采用自动映射。构造映射实例时求值各表达式，字段类型是否匹配由编译器检查。
+ * 读取时通过各适配器取得构造参数；默认值只处理缺失键，显式 null 仍交给解码函数。
+ *
+ * @param adapters 方括号内用逗号分隔的表达式词法单元，每项产生对应字段类型的 `Field<T>`。
+ * @param input 有匹配构造函数、显式声明字段类型的 class 或 struct 声明词法单元。
+ * @return 原声明与生成的 `模型名ValueMapping` 类声明；适配器决定读写策略，不依赖 JSON 格式。
+ * @throws Exception 宏展开时声明类型不受支持、表达式无法解析或非空列表的项数与字段数不同。
+ * @example 改用外部键名并为缺失字段提供默认值
+ * ```cangjie
+ * import oros.serialization.*
+ * import oros_json_macros.DeriveValue
+ *
+ * @DeriveValue[Field<String>("wire-name", { v => v.asText() }, { v => Value.Text(v) },
+ *     defaultValue: Some({ => "fallback" }))]
+ * class Named {
+ *     public let label: String
+ *     public init(label: String) { this.label = label }
+ * }
+ *
+ * main() {
+ *     let mapping = NamedValueMapping()
+ *     println(mapping.fromValue(Value.Record(Map())).label) // 预期输出：fallback
+ * }
+ * ```
+ * @group 10-application 应用 API
+ * @tag macro
+ */
 public macro DeriveValue(adapters: Tokens, input: Tokens): Tokens { deriveValue(adapters, input) }
 
 private func deriveValue(adapters: Tokens, input: Tokens): Tokens {

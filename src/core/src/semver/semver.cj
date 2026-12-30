@@ -2,7 +2,9 @@ package oros.semver
 
 import oros.text.isAsciiDigit
 
-/// Immutable Semantic Versioning 2.0.0 value. Identifiers are never narrowed to machine integers.
+/**
+ * 不可变的 SemVer 2.0.0 版本，数值标识符不受机器整数位宽限制。
+ */
 public class SemVer <: ToString {
     private let spelling: String
     private let core: Array<String>
@@ -14,7 +16,13 @@ public class SemVer <: ToString {
         this.prerelease = prerelease
     }
 
-    /// Reject malformed input with IllegalArgumentException. Validate but do not index build metadata.
+    /**
+     * 校验主、次、修订号及可选的预发布和构建标识。核心数字和纯数字预发布标识不能有多余前导零。
+     *
+     * @param text 完整版本文本，不带前缀或首尾空白。
+     * @return 保留原文、可比较优先级的版本。
+     * @throws IllegalArgumentException 版本结构、字符或前导零不符合规范。
+     */
     public static func parse(text: String): SemVer {
         let plus = text.indexOf(b'+') ?? text.size
         if (plus < text.size) { validateIdentifiers(text[plus + 1..], false) }
@@ -31,10 +39,19 @@ public class SemVer <: ToString {
         SemVer(text, numbers, identifiers.split("."))
     }
 
-    /// Return the exact validated text including build metadata.
+    /**
+     * 还原通过校验的版本文本。
+     *
+     * @return 包括构建元数据在内的原始拼写。
+     */
     public func toString(): String { spelling }
 
-    /// Return -1, 0 or 1 by precedence, ignoring build metadata.
+    /**
+     * 按 SemVer 比较优先级，忽略构建元数据。同一核心版本下正式版高于预发布版。
+     *
+     * @param other 作为比较基准的版本。
+     * @return 当前版本较低、相同、较高时分别为 -1、0、1。
+     */
     public func comparePrecedence(other: SemVer): Int64 {
         for (i in 0..3) {
             let order = compareNumbers(core[i], other.core[i])
@@ -50,7 +67,14 @@ public class SemVer <: ToString {
         orderOf(left, right)
     }
 
-    /// Half-open precedence interval. Equal bounds yield an empty range, reversed bounds are invalid.
+    /**
+     * 按优先级检查左闭右开区间，忽略构建元数据。
+     *
+     * @param lower 包含的下界版本。
+     * @param upper 不包含的上界版本。
+     * @return 处于区间时为 true，两端优先级相同则恒为 false。
+     * @throws IllegalArgumentException 下界优先级高于上界。
+     */
     public func inRange(lower: SemVer, upper: SemVer): Bool {
         if (lower.comparePrecedence(upper) > 0) { throw IllegalArgumentException("Reversed version interval") }
         comparePrecedence(lower) >= 0 && comparePrecedence(upper) < 0

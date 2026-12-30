@@ -21,22 +21,50 @@
 
 protected package oros.text.utf8
 
-/* First byte every continuation after the first one may carry. */
+/**
+ * 限定通用 UTF-8 续字节范围的下端点。
+ *
+ * @return 允许的最小续字节 0x80。
+ */
 public let Utf8ContinuationLower: Byte = 0x80u8
 
-/* Last byte every continuation after the first one may carry. */
+/**
+ * 限定通用 UTF-8 续字节范围的上端点。
+ *
+ * @return 允许的最大续字节 0xBF。
+ */
 public let Utf8ContinuationUpper: Byte = 0xbfu8
 
-/*
- * Exact shape of one lead byte. `width` is 1 for ASCII, 0 when the byte cannot
- * start a sequence, and 2..4 otherwise. `lower`/`upper` are meaningful only when
- * `width` is at least 2 and describe the first continuation byte alone.
+/**
+ * 描述一个 UTF-8 首字节决定的序列宽度和首个续字节的允许范围。
  */
 public struct Utf8LeadShape {
+    /**
+     * 记录整个序列所需的字节数。
+     *
+     * @return 非法首字节为 0，ASCII 为 1，其余合法首字节为 2 至 4。
+     */
     public let width: Int64
+    /**
+     * 限定第一个续字节的最小取值。
+     *
+     * @return 包含的下界，仅宽度至少为 2 时有效。
+     */
     public let lower: Byte
+    /**
+     * 限定第一个续字节的最大取值。
+     *
+     * @return 包含的上界，仅宽度至少为 2 时有效。
+     */
     public let upper: Byte
 
+    /**
+     * 直接保存宽度和首个续字节范围，不检查组合是否合法。
+     *
+     * @param width 含首字节的序列总字节数。
+     * @param lower 首个续字节的包含式下界。
+     * @param upper 首个续字节的包含式上界。
+     */
     public init(width: Int64, lower: Byte, upper: Byte) {
         this.width = width
         this.lower = lower
@@ -44,9 +72,11 @@ public struct Utf8LeadShape {
     }
 }
 
-/*
- * Classifies a lead byte without allocating. An ASCII byte reports width 1, and
- * the continuation bounds then carry no meaning.
+/**
+ * 分类单个首字节，收紧首个续字节范围以排除过长编码、代理区及超过 U+10FFFF 的值。
+ *
+ * @param lead 可能位于 UTF-8 序列开头的字节。
+ * @return 序列宽度和首个续字节的约束，非法首字节对应零宽度。
  */
 public func utf8LeadShape(lead: Byte): Utf8LeadShape {
     if (lead <= 0x7fu8) { return Utf8LeadShape(1, Utf8ContinuationLower, Utf8ContinuationUpper) }

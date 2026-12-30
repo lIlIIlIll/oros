@@ -23,8 +23,18 @@ foreign {
     func oros_http_files_upload_abort(handle: UInt64): Unit
 }
 
-/** Provider-side staging for the explicitly selected HTTP file service.
- * This still performs staging VFS calls synchronously, not on the download worker. */
+/**
+ * 同步在可信根内创建独立暂存文件，提交前不发布目标。须显式选配 `orosHttpFiles=enabled` 并链接 ABI 2 的 `liboros_http_files_native.a`。
+ *
+ * @param root 已配置的目录根，仅在创建时借用；关闭根不会中止已交付的上传。
+ * @param filename 单个文件名，1 至 1024 字节，不能是 `.`、`..`，不能包含斜杠、反斜杠或 ASCII 控制字符。
+ * @param maximumBytes 累计写入上限，单位为字节；零只允许空文件。
+ * @param options 取消与截止时间；默认不指定，期限须与引擎时钟同域。
+ * @return 由调用方提交或中止的暂存句柄。
+ * @throws LinuxStageException 文件名无效、上限为负、根已关闭或暂存失败。
+ * @throws IOException 创建前已取消或超时。
+ * @throws IllegalArgumentException 期限时钟域不匹配。
+ */
 @When[orosHttpFiles == "enabled"]
 public func stageRootedFile(root: LinuxDirectory, filename: String, maximumBytes: Int64,
     options!: IOOptions = IOOptions()): LinuxStagedFile {
@@ -55,15 +65,61 @@ public func stageRootedFile(root: LinuxDirectory, filename: String, maximumBytes
     upload
 }
 
-/** Typed Linux filesystem outcomes for the selected provider bridge. */
+/**
+ * 区分文件名不安全、路径不存在、权限不足、非普通文件、超限、目标已存在、已关闭和其他存储故障。
+ */
 @When[orosHttpFiles == "enabled"]
 public enum LinuxFileFailure {
-    | UnsafeName | NotFound | Forbidden | NotRegular | TooLarge | AlreadyExists | Closed | Storage
+    /**
+     * 文件名或相对路径不符合安全约束，如为空、超长、含非法字符或目录越界。
+     */
+    | UnsafeName
+    /**
+     * 目标文件或目录路径不存在。
+     */
+    | NotFound
+    /**
+     * 权限不足或路径包含被拒绝的符号链接。
+     */
+    | Forbidden
+    /**
+     * 目标不是普通文件。
+     */
+    | NotRegular
+    /**
+     * 文件大小或累计写入字节数超出允许上限。
+     */
+    | TooLarge
+    /**
+     * 目标文件已存在且不允许覆盖。
+     */
+    | AlreadyExists
+    /**
+     * 目录根或暂存句柄已关闭或已退役。
+     */
+    | Closed
+    /**
+     * 其他底层文件系统或存储故障。
+     */
+    | Storage
 }
 
+/**
+ * 报告暂存失败的文件系统分类，并在可用时保留 Linux 原生错误码。
+ */
 @When[orosHttpFiles == "enabled"]
 public class LinuxStageException <: Exception {
+    /**
+     * 区分调用参数、文件状态与存储故障。
+     *
+     * @return 本次失败对应的 `LinuxFileFailure` 分类。
+     */
     public let failure: LinuxFileFailure
+    /**
+     * 保留导致失败的系统错误。
+     *
+     * @return 原生 errno，未提供时为零。
+     */
     public let nativeStatus: Int32
 
     init(failure: LinuxFileFailure, nativeStatus!: Int32 = 0) {
@@ -72,6 +128,12 @@ public class LinuxStageException <: Exception {
         this.nativeStatus = nativeStatus
     }
 
+    /**
+     * 按 Linux 文件服务规则将 errno 映射到文件故障类别。
+     *
+     * @param nativeStatus 系统调用返回的正 errno。
+     * @return 对应的失败分类，未知错误归为 `Storage`。
+     */
     public static func classifyErrno(nativeStatus: Int32): LinuxFileFailure {
         fileFailure(unsafe { oros_http_files_classify_errno(nativeStatus) })
     }
@@ -113,6 +175,9 @@ private enum UploadPhase {
     | Retired
 }
 
+/**
+ * 独占一次上传的临时文件。每次只接纳一个写入或提交，失败后应调用 `abort()` 清理。
+ */
 @When[orosHttpFiles == "enabled"]
 public class LinuxStagedFile {
     private let mutex = Monitor()
@@ -143,6 +208,14 @@ public class LinuxStagedFile {
         }
     }
 
+    /**
+     * 同步追加整块数据，不发布目标。存储失败可能已写入部分数据，应中止而非重试同一块。
+     *
+     * @param bytes 本次借用的内容，受累计字节上限约束。
+     * @param options 取消与截止时间；默认不指定，期限须与引擎时钟同域。
+     * @throws IOException 写入或提交正在进行、已取消或超时。
+     * @throws LinuxStageException 句柄已关闭、写入超限或存储失败。
+     */
     public func write(bytes: ByteView, options!: IOOptions = IOOptions()): Unit {
         let live = claim()
         try {
@@ -163,10 +236,12 @@ public class LinuxStagedFile {
         } finally { returnClaim(live, false) }
     }
 
-    /*
-     * Prepares, checks the exchange again, then publishes the staged file.
-     * Stops before publication retire the owned staging file. A publication
-     * failure leaves the handle available for the caller's abort.
+    /**
+     * 同步刷盘并关闭临时文件，复查停止状态后发布，不覆盖已有目标。提交期间检测到取消或超时会清理暂存；发布失败后仍须中止。
+     *
+     * @param options 取消与截止时间；默认不指定，期限须与引擎时钟同域。
+     * @throws IOException 与其他操作冲突、已取消或超时。
+     * @throws LinuxStageException 句柄已关闭、目标已存在或准备、发布失败。
      */
     public func commit(options!: IOOptions = IOOptions()): Unit {
         let live = claim()
@@ -208,6 +283,11 @@ public class LinuxStagedFile {
         } finally { returnClaim(live, consumed) }
     }
 
+    /**
+     * 拒绝后续操作，等待在途操作完成并清理未发布的临时文件。可重复调用，不删除已发布的目标。
+     *
+     * @throws IllegalStateException 正在写入或提交的线程重入并等待自身。
+     */
     public func abort(): Unit {
         if (let Some(handle) <- takeForAbort()) {
             try { unsafe { oros_http_files_upload_abort(handle) } }

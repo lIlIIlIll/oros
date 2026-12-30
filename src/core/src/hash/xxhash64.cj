@@ -11,32 +11,47 @@ private const Prime3: UInt64 = 0x165667b19e3779f9
 private const Prime4: UInt64 = 0x85ebca77c2b2ae63
 private const Prime5: UInt64 = 0x27d4eb2f165667c5
 
-/// Incremental non-cryptographic XXH64. Each value owns its partial stripe, including after a copy.
-/// Updates are serialized by the caller. The algorithm's word arithmetic is modulo 2^64.
+/**
+ * 增量计算非密码学散列 XXH64，字运算按 2 的 64 次方取模。
+ * 复制结构体时连同不足 32 字节的尾段一起复制，各副本可独立继续计算。
+ * 同一实例的更新由调用方串行化。
+ */
 public struct XxHash64 {
     private let seed: UInt64
     private var lanes: VArray<UInt64, $4>
     private var tail: VArray<UInt64, $4> = [0, 0, 0, 0]
     private var length: UInt64 = 0
 
+    /**
+     * 用指定种子初始化空消息的散列状态。
+     * @param seed 参与散列的初始值，默认 `0`；比较结果时应使用相同种子。
+     */
     public init(seed!: UInt64 = 0) {
         this.seed = seed
         lanes = initialLanes(seed)
     }
 
-    /// Restore the constructor seed without retaining a logical prefix.
+    /** 丢弃所有已累计的字节，使用构造时的种子重新开始。 */
     public mut func reset(): Unit {
         lanes = initialLanes(seed)
         length = 0
     }
 
-    /// Append one byte. Reject cumulative lengths beyond UInt64.Max before modification.
+    /**
+     * 将一个字节追加到当前消息。
+     * @param byte 消息中的下一个字节。
+     * @throws IllegalArgumentException 已累计 `UInt64.Max` 字节；原状态不变。
+     */
     public mut func update(byte: Byte): Unit {
         if (length == UInt64.Max) { throw IllegalArgumentException("XXH64 length overflow") }
         appendByte(byte)
     }
 
-    /// Borrow only for this call. Complete stripes bypass the tail buffer.
+    /**
+     * 按顺序追加整段字节，直接处理完整的 32 字节块，仅保留未完成块的内容。
+     * @param bytes 只在调用期间借用的消息片段；允许空视图。
+     * @throws IllegalArgumentException 追加后总字节数将超过 `UInt64.Max`；不接受任何前缀。
+     */
     public mut func update(bytes: ByteView): Unit {
         if (UInt64(bytes.size) > UInt64.Max - length) { throw IllegalArgumentException("XXH64 length overflow") }
         var offset: Int64 = 0
@@ -76,7 +91,10 @@ public struct XxHash64 {
         digest
     }
 
-    /// Return the current digest without changing any state.
+    /**
+     * 计算当前前缀的散列值，不消耗尾段，之后仍可继续更新。
+     * @return 使用构造种子对最近一次重置以来全部输入计算的 64 位散列值。
+     */
     public prop value: UInt64 {
         get() {
             var digest = initialDigest().wrappingAdd(length)

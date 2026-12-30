@@ -28,8 +28,9 @@ private let MaxRootedNameBytes: Int64 = 4096
 let OpenBeneathOpcode: Int32 = 12
 let FileCloseOpcode: Int32 = 11
 
-/* An already opened directory. The pointer may be borrowed only under gate
- * until the native request has taken its own lease. No fd escapes this type. */
+/**
+ * 持有已打开的可信目录。关闭根会阻止新获取，不会终结已经交付的读流或独立暂存的上传。
+ */
 public class LinuxDirectory <: DirectResource & FileSnapshotSource {
     private var publishing = false
     private let engine: LinuxEngine
@@ -44,8 +45,24 @@ public class LinuxDirectory <: DirectResource & FileSnapshotSource {
 
     func installTerminal(owner: ProviderFileTerminal): Unit { terminal = Some(owner) }
     private func owner(): ProviderFileTerminal { terminal.getOrThrow() }
+    /**
+     * 确定操作截止时间所属的时钟域。
+     *
+     * @return 创建引擎时选定的时钟。
+     */
     public prop clock: Clock { get() { owner().clock } }
 
+    /**
+     * 在 Oros 任务作用域中打开根下的普通文件，不跟随符号链接。
+     *
+     * @param relativePath 安全相对路径，长度为 1 至 4096 字节。
+     * @param maximumBytes 允许打开的文件字节数上限，非负，零只允许空文件。
+     * @param options 取消与截止时间；默认不指定，期限须与引擎时钟同域。
+     * @return 调用方负责关闭的顺序读流及打开时的字节长度。
+     * @throws IllegalArgumentException 路径长度越界、上限为负或期限时钟域不匹配。
+     * @throws IllegalStateException 不在任务作用域内，或调用来自文件完成分发线程。
+     * @throws IOException 根已关闭、文件不符合限制、操作停止或获取失败。
+     */
     public func openRead(relativePath: String, maximumBytes: Int64,
         options!: IOOptions = IOOptions()): (ProviderReadOnlyFile, Int64) {
         if (maximumBytes < 0 || relativePath.size == 0 || relativePath.size > MaxRootedNameBytes) {
@@ -109,8 +126,17 @@ public class LinuxDirectory <: DirectResource & FileSnapshotSource {
         if (status < 0) { throw IOException(IOErrorKind.Other, progress, nativeStatus: -status) }
     }
 
-    /// Reads the regular file's opening extent exactly. Growth is ignored;
-    /// premature EOF fails. This does not freeze concurrent content changes.
+    /**
+     * 读取直属普通文件在打开时的完整长度，忽略之后的增长，不隔离并发内容修改；返回前关闭文件。
+     *
+     * @param name 单个子项名，1 至 4096 字节，不得为 `.`、`..`，也不能含路径分隔符或 ASCII 控制字符。
+     * @param maxBytes 允许读取的最大字节数，须非负。
+     * @param options 调用方的取消与截止时间，期限须与引擎时钟同域。
+     * @return 独占的文件字节数组。
+     * @throws IllegalArgumentException 名称、上限或期限时钟域无效。
+     * @throws IllegalStateException 不在任务作用域内或调用来自文件完成分发线程。
+     * @throws IOException 提前到达 EOF、根身份校验失败、操作停止或文件操作失败。
+     */
     public func readFileBytes(name: String, maxBytes: Int64, options!: IOOptions): Array<Byte> {
         if (maxBytes < 0) { throw IllegalArgumentException("Negative snapshot bound") }
         checkChild(name, options)
@@ -143,15 +169,32 @@ public class LinuxDirectory <: DirectResource & FileSnapshotSource {
     func finishPublish(): Unit { synchronized(gate) { publishing = false } }
 
     func seal(): Unit { synchronized(gate) { root = None } }
+    /**
+     * 停止新获取并等待目录退役；在任务作用域外调用时自行建立作用域。
+     *
+     * @param options 取消与截止时间；默认不指定，期限须与引擎时钟同域。
+     * @throws IllegalStateException 文件完成分发线程试图等待自身。
+     * @throws IOException 等待被取消、超时或关闭失败。
+     */
     public func close(options!: IOOptions = IOOptions()): Unit {
         engine.requireOutsideFileDispatcher()
         if (TaskScope.current().isSome()) { owner().close(options: options) }
         else { spawnScoped { owner().close(options: options) }.await() }
     }
+    /**
+     * 中止目录根的使用并交由宿主退役，已交付的读流仍独立有效。
+     *
+     * @throws IllegalStateException 文件完成分发线程试图等待自身。
+     */
     public func abort(): Unit {
         engine.requireOutsideFileDispatcher()
         owner().abort()
     }
+    /**
+     * 检查目录绑定的关闭状态。
+     *
+     * @return 宿主已标记该目录关闭时为 `true`。
+     */
     public func isClosed(): Bool { owner().isClosed() }
 
     static func provision(path: String): CPointer<Unit> {

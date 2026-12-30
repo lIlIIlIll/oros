@@ -8,35 +8,102 @@ import oros.text.fmt.unsigned
 import std.collection.ArrayList
 import oros.bytes.{ByteBuffer, ByteView}
 
+/**
+ * 区分 HTTP/1 分块格式、容量和状态错误。
+ */
 public enum Http1ChunkErrorCode {
+    /**
+     * 块长度不是可表示的十六进制数。
+     */
     | InvalidChunkSize
+    /**
+     * 块大小行超过字节上限。
+     */
     | ChunkLineTooLong
+    /**
+     * 分块扩展不符合语法。
+     */
     | InvalidChunkExtension
+    /**
+     * 块数据后缺少正确的 CRLF。
+     */
     | InvalidChunkTerminator
+    /**
+     * 有效载荷超限或编码大小无法表示。
+     */
     | BodyTooLarge
+    /**
+     * 尾部字段格式非法或包含禁用字段。
+     */
     | InvalidTrailer
+    /**
+     * 尾部字节数或条数超限。
+     */
     | TrailerTooLarge
+    /**
+     * 终块和尾部尚未收齐就遇到 EOF。
+     */
     | UnexpectedEof
+    /**
+     * 终块之后再次输入数据。
+     */
     | DecoderAlreadyCompleted
+    /**
+     * 已失败的解码器再次收到数据。
+     */
     | DecoderFailed
 }
 
+/**
+ * 报告分块编解码错误。
+ */
 public class Http1ChunkException <: Exception {
+    /**
+     * 记录分块处理失败的类别。
+     * @return 分块处理失败的类别。
+     */
     public let code: Http1ChunkErrorCode
 
+    /**
+     * 保存分块错误及诊断。
+     * @param code 错误类别。
+     * @param message 失败说明。
+     */
     public init(code: Http1ChunkErrorCode, message: String) {
         super(message)
         this.code = code
     }
 
+    /**
+     * 提供异常显示名称。
+     * @return 分块异常的类名。
+     */
     protected override func getClassName(): String { "Http1ChunkException" }
 }
 
-/** One bounded incremental decode result. */
+/**
+ * 单次输入产生的正文、尾部和下一条消息的前缀。
+ */
 public struct Http1ChunkDecodeBatch {
+    /**
+     * 记录本批去除块边界后的正文，可能为空。
+     * @return 本批去除块边界后的正文，可能为空。
+     */
     public let data: ByteView
+    /**
+     * 记录尾部终止行之后的独立字节，未完成时为空。
+     * @return 尾部终止行之后的独立字节，未完成时为空。
+     */
     public let remaining: ByteView
+    /**
+     * 记录解码完成后的尾部字段，此前为 None。
+     * @return 解码完成后的尾部字段，此前为 None。
+     */
     public let trailer: Option<HttpTrailer>
+    /**
+     * 记录是否已收到终块和完整尾部。
+     * @return 是否已收到终块和完整尾部。
+     */
     public let complete: Bool
 
     init(data: ByteView, remaining: ByteView, trailer: Option<HttpTrailer>, complete: Bool) {
@@ -56,7 +123,9 @@ private enum ChunkDecoderState {
     | Failed
 }
 
-/** Strict streaming chunked decoder; body bytes are emitted instead of accumulated. */
+/**
+ * 有界增量解码一份分块正文，成功或失败后不能再输入。
+ */
 public class Http1ChunkedDecoder {
     private let limits: HttpLimits
     private let enforceCumulativeBodyLimit: Bool
@@ -70,6 +139,10 @@ public class Http1ChunkedDecoder {
     private let trailerFields = ArrayList<HttpHeader>()
     private var completedTrailer: ?HttpTrailer = None<HttpTrailer>
 
+    /**
+     * 创建空解码器。
+     * @param limits 块行、累计正文和尾部限制，默认使用 HttpLimits 的默认值。
+     */
     public init(limits!: HttpLimits = HttpLimits()) {
         this.limits = limits
         enforceCumulativeBodyLimit = true
@@ -81,6 +154,12 @@ public class Http1ChunkedDecoder {
         enforceCumulativeBodyLimit = !streamingResponse
     }
 
+    /**
+     * 追加任意切分的字节，在尾部结束处停止。
+     * @param input 本批编码字节。
+     * @return 本批正文及完成状态，完成时另含剩余字节与尾部。
+     * @throws Http1ChunkException 分块非法、超限，或解码器已完成或失败。
+     */
     public func feed(input: ByteView): Http1ChunkDecodeBatch {
         match (state) {
             case ChunkDecoderState.Complete =>
@@ -148,7 +227,10 @@ public class Http1ChunkedDecoder {
         Http1ChunkDecodeBatch(data, remaining, completedTrailer, complete)
     }
 
-    /** Must be called when the transport reports EOF. */
+    /**
+     * 传输报告 EOF 时检查是否收到终块和完整尾部。
+     * @throws Http1ChunkException 消息未完成或缓冲中的格式错误，解码器进入失败状态。
+     */
     public func finish(): Unit {
         if (!isChunkComplete()) {
             try {
@@ -290,7 +372,15 @@ public class Http1ChunkedDecoder {
     }
 }
 
-/** Encodes one non-final chunk without buffering any other body bytes. */
+/**
+ * 编码一个非终止数据块并补齐 CRLF。
+ * @param data 非空正文视图。
+ * @param extension 不含起始分号的扩展，默认省略。
+ * @param limits 正文与块大小行限制，默认使用 HttpLimits 的默认值。
+ * @return 含十六进制长度、扩展和载荷的新数组。
+ * @throws IllegalArgumentException 数据为空。
+ * @throws Http1ChunkException 扩展非法、长度超限或编码总大小不可表示。
+ */
 public func encodeHttp1Chunk(
     data: ByteView,
     extension!: Option<String> = None,
@@ -325,7 +415,13 @@ public func encodeHttp1Chunk(
     output
 }
 
-/** Encodes the final chunk and a bounded, prevalidated trailer block. */
+/**
+ * 编码零长度终块和尾部终止空行。
+ * @param trailer 尾部字段，默认为空。
+ * @param limits 字段行长、尾部条数和字节限制，默认使用 HttpLimits 的默认值。
+ * @return 可直接发送的终块及尾部字节数组。
+ * @throws Http1ChunkException 尾部超限，终止空行也计入两字节。
+ */
 public func encodeHttp1FinalChunk(
     trailer!: HttpTrailer = HttpTrailer(),
     limits!: HttpLimits = HttpLimits()

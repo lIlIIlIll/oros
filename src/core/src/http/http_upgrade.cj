@@ -42,23 +42,34 @@ import std.collection.ArrayList
 import std.deriving.Derive
 import std.sync.Monitor
 
-/** A successful CONNECT transfers the Direct duplex. A refusal instead
- * transfers its readable HTTP response, without reusable connection state. */
+/**
+ * CONNECT 的传输交接或可读拒绝响应，两者都不归还可复用连接。
+ */
 public enum Http1ConnectResult {
+    /**
+     * 携带成功响应头、调用方拥有的隧道和先前的信息头。
+     */
     | Connected(Http1ResponseHead, HttpUpgradedDuplex, Array<Http1ResponseHead>)
+    /**
+     * 携带须释放的非成功响应，可继续读取正文。
+     */
     | Refused(Http1Response)
 }
 
 /**
- * Attempt CONNECT over a caller-supplied proxy duplex. This takes ownership
- * on entry; even a local validation failure terminates the supplied resource.
- * The request target is the origin's authority with its effective port.
- *
- * The tunnel is returned with no upgraded-stream read idle; a new owner that
- * wants one borrows it with `HttpUpgradedDuplex.readerWithStreamReadIdle`. A
- * tunnel that carries a TLS handshake must never select one, because that
- * handshake has its own stage budget and application read idleness must not
- * cover it.
+ * 接管代理传输并发送 CONNECT，目标使用含有效端口的 authority；本地校验失败也终止传输。默认不设读取空闲上限，可用 readerWithStreamReadIdle 借用限时视图；承载 TLS 握手时必须使用握手自身预算，不应套用该空闲上限。
+ * @param duplex 调用时转交所有权的代理传输。
+ * @param origin 待建立隧道的目标。
+ * @param headers 附加请求字段，默认为空。
+ * @param authorization 代理认证字段值，默认无。
+ * @param limits 消息大小限制，默认 HttpLimits()。
+ * @param readSize 读取缓冲区字节数，默认 8192。
+ * @param options 本次 I/O 期限和取消选项，默认 IOOptions()。
+ * @return 由调用方继续持有的隧道或拒绝响应。
+ * @throws HttpAssemblyException 消息或路由不满足装配条件。
+ * @throws IllegalArgumentException 期限与时钟域不符。
+ * @throws IOException 操作被停止、超时或传输失败。
+ * @throws Http1ExchangeRetirementFailure 交换和资源退役都失败。
  */
 public func connectHttp1(duplex: HttpDuplex, origin: HttpOrigin, headers!: HttpHeaders = HttpHeaders(),
     authorization!: ?String = None, limits!: HttpLimits = HttpLimits(), readSize!: Int64 = 8192,
@@ -84,25 +95,33 @@ func ownedHttp1Connection(duplex: HttpDuplex, origin: HttpOrigin, limits: HttpLi
     }
 }
 
-/** A generic HTTP/1.1 `Upgrade` outcome. A switch transfers the duplex and
- * names the confirmed protocol; a refusal transfers its readable response.
- * Neither result returns to a pool. */
+/**
+ * 通用 HTTP/1.1 协议切换结果，两种结果均不回池。
+ */
 public enum Http1UpgradeResult {
+    /**
+     * 携带 101 响应头、确认的协议、交接传输和信息头数组。
+     */
     | Upgraded(Http1ResponseHead, String, HttpUpgradedDuplex, Array<Http1ResponseHead>)
+    /**
+     * 携带可继续读取并须释放的拒绝响应。
+     */
     | Refused(Http1Response)
 }
 
 /**
- * Attempt a generic HTTP/1.1 protocol switch over a caller-supplied duplex.
- * The request must be bodyless, non-CONNECT, and offer at least one valid
- * protocol while naming `upgrade` in `Connection`; those rules are checked
- * before any byte is written. The response must confirm `Connection: upgrade`
- * and name exactly one of the offered protocols, case-insensitively.
- *
- * Ownership transfers on entry: a local or response validation failure aborts
- * the supplied resource exactly once. As with `connectHttp1`, the tunnel is
- * returned with no upgraded-stream read idle; a new owner that wants one
- * borrows it with `HttpUpgradedDuplex.readerWithStreamReadIdle`.
+ * 接管传输并在写入前检查升级请求；101 须确认 Connection 中的 upgrade 及唯一一个提议的协议，忽略大小写。本地或响应校验失败时中止传输一次。默认不设读取空闲上限，可用 readerWithStreamReadIdle 选择。
+ * @param duplex 立即交接的双向传输。
+ * @param origin 请求目标。
+ * @param request 默认空字段 GET，实际升级须提供含 Connection 和 Upgrade 的无正文非 CONNECT 请求。
+ * @param limits 消息大小限制，默认 HttpLimits()。
+ * @param readSize 读取缓冲区字节数，默认 8192。
+ * @param options 本次 I/O 期限和取消选项，默认 IOOptions()。
+ * @return 确认的协议与传输，或可读的普通响应。
+ * @throws HttpAssemblyException 消息或路由不满足装配条件。
+ * @throws IllegalArgumentException 期限与时钟域不符。
+ * @throws IOException 操作被停止、超时或传输失败。
+ * @throws Http1ExchangeRetirementFailure 交换和资源退役都失败。
  */
 public func upgradeHttp1(duplex: HttpDuplex, origin: HttpOrigin,
     request!: Http1ClientRequest = Http1ClientRequest(HttpMethod("GET")),
@@ -444,7 +463,9 @@ class HttpUpgradedHalfCloseWriter <: DirectWriter & DirectWriteShutdown {
     }
 }
 
-/* Bytes after a successful protocol switch, owned by the new protocol. */
+/**
+ * 协议切换后由新协议负责终止的传输，先交付头部之后的预读字节。
+ */
 public class HttpUpgradedDuplex <: DirectResource {
     private let rawReader: DirectReader
     /* The single prefetched cursor every read view drains. */
@@ -484,48 +505,73 @@ public class HttpUpgradedDuplex <: DirectResource {
     }
 
     /**
-     * A reader view that bounds each read waiting on the transport with the
-     * `StreamReadIdle` cap of `policy`. It borrows the same prefetched cursor
-     * as `reader`, so alternating the two never repeats or skips prefix bytes;
-     * the writer and terminal stay with this owner. A policy without that cap
-     * returns the existing `reader` unchanged, and a tighter caller deadline
-     * on any read still wins with its own error identity.
+     * 创建与 reader 共享预读游标的读取视图，不转移写入或关闭权限。
+     * @param policy StreamReadIdle 限制每次等待底层读取的时间，调用方更紧的期限保留原错误身份。
+     * @return 借用读取端；无空闲上限时直接返回原读取端。
      */
     public func readerWithStreamReadIdle(policy!: NetworkTimeoutPolicy): DirectReader {
         if (policy.cap(NetworkStage.StreamReadIdle).isNone()) { return source }
         UpgradedPrefixedReader(cursor, rawReader, resourceValue, policy)
     }
 
-    /* Bytes read past the message head before the switch. */
+    /**
+     * 读取未消费预读内容的快照。
+     * @return 未消费预读内容的快照。
+     */
     public prop prefetched: ByteView {
         get() { cursor.snapshot() }
     }
 
-    /* The read direction, prefetch first, sharing one cursor with any view. */
+    /**
+     * 读取先消费预读前缀并与其他读取视图共用游标的读取端。
+     * @return 先消费预读前缀并与其他读取视图共用游标的读取端。
+     */
     public prop reader: DirectReader {
         get() { source }
     }
 
-    /* The write direction, restricted so it cannot reach the terminal. */
+    /**
+     * 读取不可通过其取得底层终止权限的写入端。
+     * @return 不可通过其取得底层终止权限的写入端。
+     */
     public prop writer: DirectWriter {
         get() { writerValue }
     }
 
-    /* The restricted pair form: no capability here leads to the raw owner. */
+    /**
+     * 读取封装读写与终止权限的受限传输，不暴露底层所有者。
+     * @return 封装读写与终止权限的受限传输，不暴露底层所有者。
+     */
     public prop duplex: HttpDuplex {
         get() { duplexValue }
     }
 
+    /**
+     * 读取交接传输的期限时钟。
+     * @return 交接传输的期限时钟。
+     */
     public prop clock: Clock {
         get() { clockValue }
     }
 
+    /**
+     * 关闭已交接传输并等待收尾。
+     * @param options 本次 I/O 期限和取消选项，默认 IOOptions()。
+     * @throws IOException 传输关闭或等待失败。
+     */
     public func close(options!: IOOptions = IOOptions()): Unit {
         resourceValue.close(options: options)
     }
 
+    /**
+     * 中止已交接的底层资源。
+     */
     public func abort(): Unit { resourceValue.abort() }
 
+    /**
+     * 检查传输终止状态。
+     * @return 资源已关闭时为真。
+     */
     public func isClosed(): Bool { resourceValue.isClosed() }
 
     /**
@@ -551,9 +597,14 @@ public class HttpUpgradedDuplex <: DirectResource {
     prop heldForTest: Bool { get() { resourceValue.heldForTest } }
 }
 
-/** Rechecks an independently retained physical owner after a prior terminal
- * failure. It does not retry a failed native release or alter an earlier result. */
+/**
+ * 终止失败后复核另行保留的物理所有者，不重复原生释放，也不改写先前结论。
+ */
 public interface HttpPhysicalRetirementRecovery <: HttpPhysicalRetirementEvidence {
+    /**
+     * 重新检查物理退役证据。
+     * @return 可确认物理所有者已退役时为真。
+     */
     func retryPhysicalRetirement(): Bool
 }
 
@@ -715,10 +766,10 @@ class UpgradedPrefixedReader <: DirectReader {
     }
 }
 
-/*
- * True when a parsed request asks for a protocol switch: `Connection` lists the
- * `upgrade` token and `Upgrade` names exactly one protocol. The body must be
- * absent, because bytes that follow an upgrade belong to the new protocol.
+/**
+ * 按方法及字段识别非 CONNECT 升级意图，不检查正文边界。
+ * @param head 解析出的请求头。
+ * @return 非 CONNECT 且可提取升级字段值时为真。
  */
 public func isUpgradeHead(head: Http1RequestHead): Bool {
     if (head.method.value == "CONNECT") { return false }
@@ -774,7 +825,11 @@ internal func upgradeOffers(headers: HttpHeaders): Array<String> {
     offers.toArray()
 }
 
-/* The single protocol named by the request, or `None` when this is not an upgrade. */
+/**
+ * 检查 Connection 是否列出 upgrade 并提取唯一 Upgrade 字段，不校验其完整协议语法。
+ * @param headers 请求字段集合。
+ * @return 去除首尾 ASCII 空白的字段值，缺失、重复、空值或连接令牌不符时为 None。
+ */
 public func upgradeProtocolOf(headers: HttpHeaders): ?String {
     let tokens = headerTokenList(headers, "connection")
     let named = headerValues(headers, "upgrade")
@@ -789,9 +844,10 @@ public func upgradeProtocolOf(headers: HttpHeaders): ?String {
     Some(protocol)
 }
 
-/*
- * True when a parsed request asks for a tunnel. The authority form is enforced
- * by the head parser, so only the method is checked here.
+/**
+ * 检查方法是否为 CONNECT，authority 格式由头部解析器保证。
+ * @param head 已解析请求头。
+ * @return 请求方法精确匹配 CONNECT 时为真。
  */
 public func isConnectHead(head: Http1RequestHead): Bool {
     head.method.value == "CONNECT"

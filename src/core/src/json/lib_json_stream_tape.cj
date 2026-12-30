@@ -1129,6 +1129,13 @@ public class BackendTapeReaderV1 <: JsonReader & GeneratedReadStateV1Owner {
         }
     }
 
+    /**
+     * 消费当前 tape 值并构造节点树，不另设物化节点数上限。重名对象字段以后值覆盖前值。
+     *
+     * @return 独立的根节点，数字字面量 `-0` 保留原文。
+     * @throws JsonException tape 截断、标记无效、读取状态不符或超过读取限额。
+     * @group 20-generated-spi 生成代码 SPI
+     */
     public func readNode(): JsonNode {
         match {
             case peekByte() == JSON_STREAM_TAPE_NULL => readNull(); JsonNullValue()

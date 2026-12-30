@@ -11,17 +11,41 @@ import oros.time.{Clock, MonotonicInstant}
 import std.collection.HashMap
 import std.sync.Monitor
 
-/** Opt-in complete-request limits. Each client owns its counters. A redirect
- * remains charged to its initial origin until the final response is released.
- * Positive caps are at most 65536. Zero waiters means immediate Busy(0).
- * The optional observer must not block network progress. */
+/**
+ * 每客户端独立的完整请求额度；重定向仍计入初始源站，直到最终响应释放。
+ */
 public class HttpRequestPolicy {
+    /**
+     * 记录同时占用额度的逻辑请求数上限。
+     * @return 同时占用额度的逻辑请求数上限。
+     */
     public let maximumRequests: Int64
+    /**
+     * 记录每个初始源站的请求数上限。
+     * @return 每个初始源站的请求数上限。
+     */
     public let maximumRequestsPerOrigin: Int64
+    /**
+     * 记录同时有活动请求的不同源站数上限。
+     * @return 同时有活动请求的不同源站数上限。
+     */
     public let maximumOwners: Int64
+    /**
+     * 记录排队请求数上限，零表示不能立即接纳时报 Busy(0)。
+     * @return 排队请求数上限，零表示不能立即接纳时报 Busy(0)。
+     */
     public let maximumWaiters: Int64
     let observer: ?NetworkObserver
 
+    /**
+     * 配置逻辑请求接纳及可选事件观察。
+     * @param maximumRequests 总数上限，默认 128。
+     * @param maximumRequestsPerOrigin 单源站上限，默认 16。
+     * @param maximumOwners 活跃源站数上限，默认 128。
+     * @param maximumWaiters 排队容量，默认 256，可为零。
+     * @param observer 不得阻碍网络进度的观察者，默认无。
+     * @throws IllegalArgumentException 正额度不在 1 至 65536、单源站超过总数或等待数不在零至 65536。
+     */
     public init(maximumRequests!: Int64 = 128, maximumRequestsPerOrigin!: Int64 = 16,
         maximumOwners!: Int64 = 128, maximumWaiters!: Int64 = 256, observer!: ?NetworkObserver = None) {
         if (maximumRequests < 1 || maximumRequests > 65536 || maximumRequestsPerOrigin < 1 ||
@@ -37,14 +61,39 @@ public class HttpRequestPolicy {
     }
 }
 
-/** Atomic per-client totals. Owners count distinct active origins, not waiters.
- * Rejections count capacity refusals only and saturate at Int64.Max. */
+/**
+ * 单个客户端的逻辑请求原子统计，不将排队者计入活跃源站。
+ */
 public struct HttpRequestSnapshot {
+    /**
+     * 记录当前占用额度的请求数。
+     * @return 当前占用额度的请求数。
+     */
     public let activeRequests: Int64
+    /**
+     * 记录有活动请求的不同源站数。
+     * @return 有活动请求的不同源站数。
+     */
     public let owners: Int64
+    /**
+     * 记录等待接纳的请求数。
+     * @return 等待接纳的请求数。
+     */
     public let queuedRequests: Int64
+    /**
+     * 记录活动请求数的历史峰值。
+     * @return 活动请求数的历史峰值。
+     */
     public let highWaterRequests: Int64
+    /**
+     * 记录仅因容量不足被拒绝的次数，在 Int64.Max 饱和。
+     * @return 仅因容量不足被拒绝的次数，在 Int64.Max 饱和。
+     */
     public let rejectedRequests: Int64
+    /**
+     * 记录是否已停止接纳新请求。
+     * @return 是否已停止接纳新请求。
+     */
     public let isSealed: Bool
 
     init(active: Int64, owners: Int64, queued: Int64, peak: Int64, refused: Int64, sealed: Bool) {

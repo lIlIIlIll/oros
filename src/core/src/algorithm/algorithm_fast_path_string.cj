@@ -25,7 +25,13 @@ func distinctString(items: Array<String>): Array<String> {
     out.toArray()
 }
 
-/// Concrete non-generic overload avoiding generic-entry closure thunk overhead (D-063).
+/**
+ * 按字符串键分组，组内保留原顺序。
+ *
+ * @param items 待分组的字符串数组。
+ * @param key 从每项提取字符串键，每项调用一次。
+ * @return 按键首次出现顺序排列的键与字符串数组对。
+ */
 public func groupBy(items: Array<String>, key: (String) -> String): Array<(String, Array<String>)> {
     if (items.size == 0) {
         return Array<(String, Array<String>)>()
@@ -33,7 +39,13 @@ public func groupBy(items: Array<String>, key: (String) -> String): Array<(Strin
     groupByString(items, key)
 }
 
-/// Concrete non-generic overload avoiding generic-entry closure thunk overhead (D-063).
+/**
+ * 按字符串键统计出现次数。
+ *
+ * @param items 待统计的字符串数组。
+ * @param key 从每项提取字符串键，每项调用一次。
+ * @return 按键首次出现顺序排列的键与次数对。
+ */
 public func countBy(items: Array<String>, key: (String) -> String): Array<(String, Int64)> {
     if (items.size == 0) {
         return Array<(String, Int64)>()

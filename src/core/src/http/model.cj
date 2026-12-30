@@ -17,27 +17,60 @@ import std.collection.ArrayList
  * here owns a connection, a body or TLS state.
  */
 
-/* An HTTP method token. Extension methods are ordinary tokens, so no enum closes the set. */
+/**
+ * 区分大小写的 HTTP 方法令牌，也允许扩展方法。
+ */
 public struct HttpMethod <: Equatable<HttpMethod> & Hashable & ToString {
+    /**
+     * 记录方法令牌的原始拼写。
+     * @return 方法令牌的原始拼写。
+     */
     public let value: String
 
+    /**
+     * 校验并保存方法名。
+     * @param value 非空 HTTP 令牌。
+     * @throws IllegalArgumentException 方法名为空或含非令牌字节。
+     */
     public init(value: String) {
         validateHttpToken(value, "HTTP method")
         this.value = value
     }
 
+    /**
+     * 按原始拼写比较方法。
+     * @param other 另一方法。
+     * @return 字节完全相同时为真。
+     */
     public operator func ==(other: HttpMethod): Bool { value == other.value }
 
+    /**
+     * 按方法原文计算散列。
+     * @return 与方法相等规则一致的散列值。
+     */
     public func hashCode(): Int64 { value.hashCode() }
 
+    /**
+     * 输出方法名。
+     * @return 未转换大小写的令牌。
+     */
     public func toString(): String { value }
 }
 
-/* The one wire version this head grammar accepts; HTTP/2 is not representable here. */
+/**
+ * HTTP/1 消息头支持的协议版本。
+ */
 public enum HttpVersion <: Equatable<HttpVersion> {
+    /**
+     * 使用 HTTP/1.1 起始行。
+     */
     | Http11
 
-    /* Total on the single member, so version equality needs no second variant. */
+    /**
+     * 比较协议版本。
+     * @param other 待比较的版本。
+     * @return 两者表示同一版本时为真。
+     */
     public operator func ==(other: HttpVersion): Bool {
         match (other) {
             case HttpVersion.Http11 => true
@@ -45,16 +78,57 @@ public enum HttpVersion <: Equatable<HttpVersion> {
     }
 }
 
-/* Parser bounds shared by the request and response head paths. */
+/**
+ * 限制 HTTP/1 报文头、块大小行、尾部字段及正文的资源用量。
+ */
 public class HttpLimits {
+    /**
+     * 记录单个头行的字节上限。
+     * @return 单个头行的字节上限。
+     */
     public let maxHeaderLineBytes: Int64
+    /**
+     * 记录整个报文头的字节上限。
+     * @return 整个报文头的字节上限。
+     */
     public let maxHeaderBytes: Int64
+    /**
+     * 记录头字段条数上限，同名字段分别计数。
+     * @return 头字段条数上限，同名字段分别计数。
+     */
     public let maxHeaderCount: Int64
+    /**
+     * 记录块大小和扩展合计的字节上限。
+     * @return 块大小和扩展合计的字节上限。
+     */
     public let maxChunkLineBytes: Int64
+    /**
+     * 记录尾部字段区的字节上限。
+     * @return 尾部字段区的字节上限。
+     */
     public let maxTrailerBytes: Int64
+    /**
+     * 记录尾部字段条数上限。
+     * @return 尾部字段条数上限。
+     */
     public let maxTrailerCount: Int64
+    /**
+     * 记录正文有效载荷字节上限，零只允许空正文（流式响应另计）。
+     * @return 正文有效载荷字节上限，零只允许空正文（流式响应另计）。
+     */
     public let maxBodyBytes: Int64
 
+    /**
+     * 配置报文解析与编码上限。
+     * @param maxHeaderLineBytes 头行字节数，默认 8192。
+     * @param maxHeaderBytes 头部总字节数，默认 65536。
+     * @param maxHeaderCount 头字段数，默认 100。
+     * @param maxChunkLineBytes 块大小行字节数，默认 8192。
+     * @param maxTrailerBytes 尾部总字节数，默认 16384。
+     * @param maxTrailerCount 尾部字段数，默认 32。
+     * @param maxBodyBytes 正文总字节数，默认 1073741824，可为零。
+     * @throws IllegalArgumentException 正文上限为负、其他上限非正或头行上限超过头部总上限。
+     */
     public init(
         maxHeaderLineBytes!: Int64 = 8192,
         maxHeaderBytes!: Int64 = 65536,
@@ -82,11 +156,27 @@ public class HttpLimits {
     }
 }
 
-/* One ordered header field. Names retain spelling while lookup is ASCII-insensitive. */
+/**
+ * 保留名称拼写和值的单条 HTTP 字段。
+ */
 public struct HttpHeader <: Equatable<HttpHeader> {
+    /**
+     * 记录未折叠大小写的字段名。
+     * @return 未折叠大小写的字段名。
+     */
     public let name: String
+    /**
+     * 记录字段值原文，可为空。
+     * @return 字段值原文，可为空。
+     */
     public let value: String
 
+    /**
+     * 校验并保存头字段。
+     * @param name 非空 HTTP 令牌。
+     * @param value 允许水平制表符的字段值。
+     * @throws IllegalArgumentException 名称不是令牌或值含制表符以外的 ASCII 控制字节。
+     */
     public init(name: String, value: String) {
         validateHttpToken(name, "header name")
         validateHeaderValue(value)
@@ -94,23 +184,44 @@ public struct HttpHeader <: Equatable<HttpHeader> {
         this.value = value
     }
 
+    /**
+     * 逐字节比较名称和值，区别于忽略大小写的名称查找。
+     * @param other 另一字段。
+     * @return 名称和值均相同时为真。
+     */
     public operator func ==(other: HttpHeader): Bool {
         name == other.name && value == other.value
     }
 }
 
-/* Immutable, insertion-ordered, multi-value HTTP headers. */
+/**
+ * 不可变的有序字段集合，允许重复字段，按 ASCII 忽略名称大小写查找。
+ */
 public class HttpHeaders {
     private let ownedEntries: Array<HttpHeader>
 
+    /**
+     * 读取包含重复字段的条目数。
+     * @return 包含重复字段的条目数。
+     */
     public prop size: Int64 {
         get() { ownedEntries.size }
     }
 
+    /**
+     * 读取按插入顺序排列的独立字段数组。
+     * @return 按插入顺序排列的独立字段数组。
+     */
     public prop entries: Array<HttpHeader> {
         get() { ownedEntries.clone() }
     }
 
+    /**
+     * 校验并复制字段数组；每行计入冒号、空格和 CRLF。
+     * @param entries 按发送顺序排列的字段，默认空数组。
+     * @param limits 字段条数、行长与总长度限制，默认使用 HttpLimits 的默认值。
+     * @throws IllegalArgumentException 字段条数、行长或总字节数超限。
+     */
     public init(entries!: Array<HttpHeader> = Array<HttpHeader>(), limits!: HttpLimits = HttpLimits()) {
         validateHeaderCollection(entries, limits)
         ownedEntries = entries.clone()
@@ -131,6 +242,12 @@ public class HttpHeaders {
         false
     }
 
+    /**
+     * 按名称检查字段是否存在。
+     * @param name 忽略 ASCII 大小写的字段名。
+     * @return 至少匹配一次时为真。
+     * @throws IllegalArgumentException 名称不是有效令牌。
+     */
     public func contains(name: String): Bool {
         validateHttpToken(name, "header name")
         for (entry in ownedEntries) {
@@ -139,6 +256,12 @@ public class HttpHeaders {
         false
     }
 
+    /**
+     * 查找最早加入的同名字段。
+     * @param name 忽略 ASCII 大小写的字段名。
+     * @return 首个匹配值，无匹配时为 None。
+     * @throws IllegalArgumentException 名称不是有效令牌。
+     */
     public func getFirst(name: String): ?String {
         validateHttpToken(name, "header name")
         for (entry in ownedEntries) {
@@ -147,6 +270,12 @@ public class HttpHeaders {
         None<String>
     }
 
+    /**
+     * 依次收集全部同名字段，不按逗号拆分。
+     * @param name 忽略 ASCII 大小写的字段名。
+     * @return 独立的值数组，无匹配时为空。
+     * @throws IllegalArgumentException 名称不是有效令牌。
+     */
     public func getAll(name: String): Array<String> {
         validateHttpToken(name, "header name")
         let values = ArrayList<String>()
@@ -156,9 +285,13 @@ public class HttpHeaders {
         values.toArray()
     }
 
-    /** Whether the only Content-Type field has this case-insensitive media
-     * type and syntactically valid parameters. A missing or duplicate field
-     * is false; the two expected media tokens must be valid HTTP tokens. */
+    /**
+     * 忽略 ASCII 大小写匹配唯一的 Content-Type，并校验参数语法。
+     * @param primary 主类型令牌，如 application。
+     * @param subtype 子类型令牌，如 json。
+     * @return 仅有一个该字段、类型匹配且语法有效时为真。
+     * @throws IllegalArgumentException 任一期望类型不是有效令牌。
+     */
     public func hasMediaType(primary: String, subtype: String): Bool {
         validateHttpToken(primary, "media type")
         validateHttpToken(subtype, "media subtype")
@@ -173,22 +306,37 @@ public class HttpHeaders {
         false
     }
 
+    /**
+     * 创建空的有序字段构建器。
+     * @param limits 构建时检查的限制，默认采用标准 HTTP 限制。
+     * @return 独立的可变构建器。
+     */
     public static func builder(limits!: HttpLimits = HttpLimits()): HttpHeadersBuilder {
         HttpHeadersBuilder(limits: limits)
     }
 }
 
-/*
- * Builds one immutable field collection. The running byte total is kept as
- * each field lands, so validation never copies the growing collection.
+/**
+ * 按加入顺序维护可重复的字段，每次写入先检查容量。
  */
 public class HttpHeadersBuilder {
     private let limits: HttpLimits
     private var values = ArrayList<HttpHeader>()
     private var totalBytes: Int64 = 0
 
+    /**
+     * 从空字段集开始构建。
+     * @param limits 条数、行长和总字节限制，默认采用 HttpLimits 的默认值。
+     */
     public init(limits!: HttpLimits = HttpLimits()) { this.limits = limits }
 
+    /**
+     * 追加一条字段，保留同名旧值。
+     * @param name 字段名令牌。
+     * @param value 新字段值。
+     * @return 当前构建器，可继续添加。
+     * @throws IllegalArgumentException 字段非法或追加后超限，原集合不变。
+     */
     public func add(name: String, value: String): HttpHeadersBuilder {
         let candidate = HttpHeader(name, value)
         let lineBytes = headerWireSize(candidate)
@@ -198,6 +346,13 @@ public class HttpHeadersBuilder {
         this
     }
 
+    /**
+     * 在首个同名位置替换并删除其余同名项；无匹配时追加。
+     * @param name 忽略 ASCII 大小写匹配的新字段名。
+     * @param value 替换后的唯一值。
+     * @return 当前构建器。
+     * @throws IllegalArgumentException 字段非法或替换后超限，原集合不变。
+     */
     public func set(name: String, value: String): HttpHeadersBuilder {
         validateHttpToken(name, "header name")
         let replacement = HttpHeader(name, value)
@@ -227,6 +382,12 @@ public class HttpHeadersBuilder {
         this
     }
 
+    /**
+     * 移除所有同名字段并保留其余顺序。
+     * @param name 忽略 ASCII 大小写的字段名。
+     * @return 当前构建器，无匹配时内容不变。
+     * @throws IllegalArgumentException 名称不是有效令牌。
+     */
     public func remove(name: String): HttpHeadersBuilder {
         validateHttpToken(name, "header name")
         let retained = ArrayList<HttpHeader>()
@@ -242,13 +403,23 @@ public class HttpHeadersBuilder {
         this
     }
 
+    /**
+     * 固定当前字段顺序和值。
+     * @return 不受后续构建器操作影响的快照。
+     */
     public func build(): HttpHeaders {
         HttpHeaders(entries: values.toArray(), limits: limits)
     }
 }
 
-/* Trailer fields; routing and framing fields are never representable here. */
+/**
+ * 与消息头分离的尾部字段，禁止改变路由和消息边界。
+ */
 public class HttpTrailer {
+    /**
+     * 记录通过尾部字段限制检查的不可变集合。
+     * @return 通过尾部字段限制检查的不可变集合。
+     */
     public let headers: HttpHeaders
 
     private static let forbiddenNames = [
@@ -256,6 +427,11 @@ public class HttpTrailer {
         "trailer", "upgrade", "proxy-connection", "keep-alive"
     ]
 
+    /**
+     * 校验尾部字段名，不改变顺序。
+     * @param headers 尾部字段集，默认为空。
+     * @throws IllegalArgumentException 含 Content-Length、Transfer-Encoding、Host、Connection、Trailer、Upgrade、Proxy-Connection 或 Keep-Alive。
+     */
     public init(headers!: HttpHeaders = HttpHeaders()) {
         for (name in forbiddenNames) {
             if (headers.contains(name)) {

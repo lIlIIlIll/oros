@@ -75,6 +75,9 @@ func encodeRuneInto(value: Rune, into: Array<Byte>): Int64 {
  * was accepted before the LF stopped. Faulted keeps `flush`/`close`/`abort`
  * available and never replays failed text.
  */
+/**
+ * 异步UTF-8 整写器，以目标已接受的字节计进度，不跨调用暂存文本。零进度的取消、超时或 Busy 可重试，其他文本传输失败使本层进入 Faulted，后续错误保留首次失败作为原因。同一包装器只允许一个普通操作在途。
+ */
 public class AsyncUtf8Writer<W> <: AsyncFlusher & AsyncResource where W <: AsyncWriter {
     let output: W
     let leaveOpen: Bool
@@ -87,6 +90,12 @@ public class AsyncUtf8Writer<W> <: AsyncFlusher & AsyncResource where W <: Async
     /* Set by accepted output, cleared by a successful lower flush. */
     var dirty = false
 
+    /**
+     * 把文本编码到指定字节输出，自动续写下层接受后的剩余部分。
+     *
+     * @param output 接收 UTF-8 编码字节的下层输出。
+     * @param leaveOpen 是否在本层终结后保留下层，默认为 true；为 false 时向具备对应能力的下层传播终结。
+     */
     public init(output: W, leaveOpen!: Bool = true) {
         this.output = output
         this.leaveOpen = leaveOpen
@@ -94,16 +103,46 @@ public class AsyncUtf8Writer<W> <: AsyncFlusher & AsyncResource where W <: Async
         this.slot = CompositeResource(output.clock)
     }
 
+    /**
+     * 为本资源的绝对截止时间选择时钟域。
+     *
+     * @return 下层输出的时钟。
+     */
     public prop clock: Clock {
         get() { clockValue }
     }
 
+    /**
+     * 立即查询本资源的终结状态，不等待清理。
+     *
+     * @return 仅进入已关闭状态后为真；正在终结或仅半关闭时仍为假。
+     */
     public func isClosed(): Bool { slot.isClosed() }
 
+    /**
+     * 按 UTF-8 整写字符串，不追加换行。
+     *
+     * @param text 按原样编码的正文，允许空串。
+     * @param options 本次调用的取消令牌和同域绝对截止时间，默认不额外限制。
+     * @return 成功时确认整段文本已接受的操作。
+     * @throws IOException 等待操作时报告：已关闭、文本层已故障、下层写入失败或零进展；transferred 为本次累计接受的 UTF-8 字节数；方向忙、取消或超时也会失败。
+     * @throws IllegalArgumentException 截止时间与所用时钟不在同一时间域。
+     * @throws IllegalStateException 调用未处于已注册的任务作用域；下层返回无效的传输计数或失败进度。
+     */
     public func write(text: String, options!: IOOptions = IOOptions()): Operation<Unit> {
         slot.start(options, Option<Unit>.None, { call => writeBody(call, text) }, admit: { => admitWrite() })
     }
 
+    /**
+     * 把单个码点编码为一至四个 UTF-8 字节并整写。
+     *
+     * @param value 待编码的 Unicode 码点。
+     * @param options 本次调用的取消令牌和同域绝对截止时间，默认不额外限制。
+     * @return 成功时确认完整码点编码已接受的操作。
+     * @throws IOException 等待操作时报告：已关闭、文本层已故障、下层写入失败或零进展；transferred 为本次累计接受的 UTF-8 字节数；方向忙、取消或超时也会失败。
+     * @throws IllegalArgumentException 截止时间与所用时钟不在同一时间域。
+     * @throws IllegalStateException 调用未处于已注册的任务作用域；下层返回无效的传输计数或失败进度。
+     */
     public func writeRune(value: Rune, options!: IOOptions = IOOptions()): Operation<Unit> {
         slot.start(options, Option<Unit>.None, { call =>
             /* The scratch stays alive because this instance does. */
@@ -113,10 +152,29 @@ public class AsyncUtf8Writer<W> <: AsyncFlusher & AsyncResource where W <: Async
     }
 
     /* Body and LF are submitted separately under one call and one progress. */
+    /**
+     * 先整写正文，再追加一个 LF；换行写入失败时进度仍包含已接受的正文。
+     *
+     * @param text 按原样编码的正文，允许空串。
+     * @param options 本次调用的取消令牌和同域绝对截止时间，默认不额外限制。
+     * @return 成功时确认正文与 LF 均已接受的操作。
+     * @throws IOException 等待操作时报告：已关闭、文本层已故障、下层写入失败或零进展；transferred 为本次累计接受的 UTF-8 字节数；方向忙、取消或超时也会失败。
+     * @throws IllegalArgumentException 截止时间与所用时钟不在同一时间域。
+     * @throws IllegalStateException 调用未处于已注册的任务作用域；下层返回无效的传输计数或失败进度。
+     */
     public func writeLine(text: String, options!: IOOptions = IOOptions()): Operation<Unit> {
         slot.start(options, Option<Unit>.None, { call => lineBody(call, text) }, admit: { => admitWrite() })
     }
 
+    /**
+     * 请求支持刷新的下层刷新，即使文本写入已进入 Faulted 也可调用。
+     *
+     * @param options 本次调用的取消令牌和同域绝对截止时间，默认不额外限制。
+     * @return 报告本次刷新是否成功的操作。
+     * @throws IOException 等待操作时报告：文本层关闭或下层刷新失败，文本层进度为零；方向忙、取消或超时也会失败。
+     * @throws IllegalArgumentException 截止时间与所用时钟不在同一时间域。
+     * @throws IllegalStateException 调用未处于已注册的任务作用域。
+     */
     public func flush(options!: IOOptions = IOOptions()): Operation<Unit> {
         slot.start(options, Option<Unit>.None, { call =>
             if (finished.load()) {
@@ -139,10 +197,26 @@ public class AsyncUtf8Writer<W> <: AsyncFlusher & AsyncResource where W <: Async
         }, admit: { => () })
     }
 
+    /**
+     * 等待在途操作退役，仍允许排空时提交输出，再完成释放；停止不免除清理。仅在 leaveOpen 为 false 且下层具备对应资源能力时关闭下层。
+     *
+     * @param options 本次调用的取消令牌和同域绝对截止时间，默认不额外限制。
+     * @return 直到资源终结并完成清理才结算的操作。
+     * @throws IOException 等待操作时报告：关闭被停止、排空或下层关闭失败；关闭本身不累计下层传输进度。
+     * @throws IllegalArgumentException 截止时间与所用时钟不在同一时间域。
+     * @throws IllegalStateException 调用未处于已注册的任务作用域。
+     */
     public func close(options!: IOOptions = IOOptions()): Operation<Unit> {
         slot.closeAsync(options, { call => drain(call) }, { call, aborting => release(call, aborting) })
     }
 
+    /**
+     * 停止在途文本操作并等待其退役，不再发起刷新。仅在 leaveOpen 为 false 且下层具备对应资源能力时中止下层。
+     *
+     * @return 等待中止清理和借用退役的操作，不能用 requestCancel 放弃释放。
+     * @throws IOException 等待操作时报告：终结清理失败。
+     * @throws IllegalStateException 调用未处于已注册的任务作用域。
+     */
     public func abort(): Operation<Unit> { slot.abortAsync({ call, aborting => release(call, aborting) }) }
 
     private func admitWrite(): Unit {
@@ -231,6 +305,9 @@ public class AsyncUtf8Writer<W> <: AsyncFlusher & AsyncResource where W <: Async
     }
 }
 
+/**
+ * 直接调用的UTF-8 整写器，以目标已接受的字节计进度，不跨调用暂存文本。零进度的取消、超时或 Busy 可重试，其他文本传输失败使本层进入 Faulted，后续错误保留首次失败作为原因。同一包装器只允许一个普通操作在途。
+ */
 public class DirectUtf8Writer<W> <: DirectFlusher & DirectResource where W <: DirectWriter {
     let output: W
     let leaveOpen: Bool
@@ -242,6 +319,12 @@ public class DirectUtf8Writer<W> <: DirectFlusher & DirectResource where W <: Di
     /* Set by accepted output, cleared by a successful lower flush. */
     var dirty = false
 
+    /**
+     * 把文本编码到指定字节输出，自动续写下层接受后的剩余部分。
+     *
+     * @param output 接收 UTF-8 编码字节的下层输出。
+     * @param leaveOpen 是否在本层终结后保留下层，默认为 true；为 false 时向具备对应能力的下层传播终结。
+     */
     public init(output: W, leaveOpen!: Bool = true) {
         this.output = output
         this.leaveOpen = leaveOpen
@@ -249,16 +332,44 @@ public class DirectUtf8Writer<W> <: DirectFlusher & DirectResource where W <: Di
         this.slot = CompositeResource(output.clock)
     }
 
+    /**
+     * 为本资源的绝对截止时间选择时钟域。
+     *
+     * @return 下层输出的时钟。
+     */
     public prop clock: Clock {
         get() { clockValue }
     }
 
+    /**
+     * 立即查询本资源的终结状态，不等待清理。
+     *
+     * @return 仅进入已关闭状态后为真；正在终结或仅半关闭时仍为假。
+     */
     public func isClosed(): Bool { slot.isClosed() }
 
+    /**
+     * 按 UTF-8 整写字符串，不追加换行。
+     *
+     * @param text 按原样编码的正文，允许空串。
+     * @param options 本次调用的取消令牌和同域绝对截止时间，默认不额外限制。
+     * @throws IOException 已关闭、文本层已故障、下层写入失败或零进展；transferred 为本次累计接受的 UTF-8 字节数；方向忙、取消或超时也会失败。
+     * @throws IllegalArgumentException 截止时间与所用时钟不在同一时间域。
+     * @throws IllegalStateException 调用未处于已注册的任务作用域；下层返回无效的传输计数或失败进度。
+     */
     public func write(text: String, options!: IOOptions = IOOptions()): Unit {
         slot.run(options, Option<Unit>.None, { call => writeBody(call, text) }, admit: { => admitWrite() })
     }
 
+    /**
+     * 把单个码点编码为一至四个 UTF-8 字节并整写。
+     *
+     * @param value 待编码的 Unicode 码点。
+     * @param options 本次调用的取消令牌和同域绝对截止时间，默认不额外限制。
+     * @throws IOException 已关闭、文本层已故障、下层写入失败或零进展；transferred 为本次累计接受的 UTF-8 字节数；方向忙、取消或超时也会失败。
+     * @throws IllegalArgumentException 截止时间与所用时钟不在同一时间域。
+     * @throws IllegalStateException 调用未处于已注册的任务作用域；下层返回无效的传输计数或失败进度。
+     */
     public func writeRune(value: Rune, options!: IOOptions = IOOptions()): Unit {
         slot.run(options, Option<Unit>.None, { call =>
             let size = encodeRuneInto(value, scratch)
@@ -266,10 +377,27 @@ public class DirectUtf8Writer<W> <: DirectFlusher & DirectResource where W <: Di
         }, admit: { => admitWrite() })
     }
 
+    /**
+     * 先整写正文，再追加一个 LF；换行写入失败时进度仍包含已接受的正文。
+     *
+     * @param text 按原样编码的正文，允许空串。
+     * @param options 本次调用的取消令牌和同域绝对截止时间，默认不额外限制。
+     * @throws IOException 已关闭、文本层已故障、下层写入失败或零进展；transferred 为本次累计接受的 UTF-8 字节数；方向忙、取消或超时也会失败。
+     * @throws IllegalArgumentException 截止时间与所用时钟不在同一时间域。
+     * @throws IllegalStateException 调用未处于已注册的任务作用域；下层返回无效的传输计数或失败进度。
+     */
     public func writeLine(text: String, options!: IOOptions = IOOptions()): Unit {
         slot.run(options, Option<Unit>.None, { call => lineBody(call, text) }, admit: { => admitWrite() })
     }
 
+    /**
+     * 请求支持刷新的下层刷新，即使文本写入已进入 Faulted 也可调用。
+     *
+     * @param options 本次调用的取消令牌和同域绝对截止时间，默认不额外限制。
+     * @throws IOException 文本层关闭或下层刷新失败，文本层进度为零；方向忙、取消或超时也会失败。
+     * @throws IllegalArgumentException 截止时间与所用时钟不在同一时间域。
+     * @throws IllegalStateException 调用未处于已注册的任务作用域。
+     */
     public func flush(options!: IOOptions = IOOptions()): Unit {
         slot.run(options, Option<Unit>.None, { call =>
             if (finished.load()) {
@@ -290,10 +418,24 @@ public class DirectUtf8Writer<W> <: DirectFlusher & DirectResource where W <: Di
         }, admit: { => () })
     }
 
+    /**
+     * 等待在途操作退役，仍允许排空时提交输出，再完成释放；停止不免除清理。仅在 leaveOpen 为 false 且下层具备对应资源能力时关闭下层。
+     *
+     * @param options 本次调用的取消令牌和同域绝对截止时间，默认不额外限制。
+     * @throws IOException 关闭被停止、排空或下层关闭失败；关闭本身不累计下层传输进度。
+     * @throws IllegalArgumentException 截止时间与所用时钟不在同一时间域。
+     * @throws IllegalStateException 调用未处于已注册的任务作用域。
+     */
     public func close(options!: IOOptions = IOOptions()): Unit {
         slot.closeDirect(options, { call => drain(call) }, { call, aborting => release(call, aborting) })
     }
 
+    /**
+     * 停止在途文本操作并等待其退役，不再发起刷新。仅在 leaveOpen 为 false 且下层具备对应资源能力时中止下层。
+     *
+     * @throws IOException 终结清理失败。
+     * @throws IllegalStateException 调用未处于已注册的任务作用域。
+     */
     public func abort(): Unit { slot.abortDirect({ call, aborting => release(call, aborting) }) }
 
     private func admitWrite(): Unit {
@@ -380,7 +522,17 @@ public class DirectUtf8Writer<W> <: DirectFlusher & DirectResource where W <: Di
  * layer's drain progress stays in `causes`; a failed attempt still ends this
  * direction instead of reopening it.
  */
+/** 下层支持写半关闭时，允许单独结束 UTF-8 输出方向。 */
 extend<W> AsyncUtf8Writer<W> <: AsyncWriteShutdown where W <: AsyncWriteShutdown {
+    /**
+     * 向下层请求写半关闭，一旦发起即使失败也不重新开放文本写入。
+     *
+     * @param options 本次调用的取消令牌和同域绝对截止时间，默认不额外限制。
+     * @return 报告写方向终结结果的操作，不代表整个资源已关闭。
+     * @throws IOException 等待操作时报告：写槽忙、资源关闭或下层半关闭失败；文本层进度为零；请求被取消或超时。
+     * @throws IllegalArgumentException 截止时间与所用时钟不在同一时间域。
+     * @throws IllegalStateException 调用未处于已注册的任务作用域。
+     */
     public func shutdownWrite(options!: IOOptions = IOOptions()): Operation<Unit> {
         slot.start(options, Option<Unit>.None, { call =>
             if (finished.load()) {
@@ -410,7 +562,16 @@ extend<W> AsyncUtf8Writer<W> <: AsyncWriteShutdown where W <: AsyncWriteShutdown
     }
 }
 
+/** 下层支持写半关闭时，允许单独结束 UTF-8 输出方向。 */
 extend<W> DirectUtf8Writer<W> <: DirectWriteShutdown where W <: DirectWriteShutdown {
+    /**
+     * 向下层请求写半关闭，一旦发起即使失败也不重新开放文本写入。
+     *
+     * @param options 本次调用的取消令牌和同域绝对截止时间，默认不额外限制。
+     * @throws IOException 写槽忙、资源关闭或下层半关闭失败；文本层进度为零；请求被取消或超时。
+     * @throws IllegalArgumentException 截止时间与所用时钟不在同一时间域。
+     * @throws IllegalStateException 调用未处于已注册的任务作用域。
+     */
     public func shutdownWrite(options!: IOOptions = IOOptions()): Unit {
         slot.run(options, Option<Unit>.None, { call =>
             if (finished.load()) {

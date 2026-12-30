@@ -9,9 +9,19 @@ import std.sync.Monitor
 
 /* ---- server connection ---- */
 
-/* One parsed request and the streaming reader for its body. */
+/**
+ * 服务端当前请求及其流式正文。
+ */
 public class Http1ServerRequest {
+    /**
+     * 记录本次解析出的请求头。
+     * @return 本次解析出的请求头。
+     */
     public let head: Http1RequestHead
+    /**
+     * 记录回复前应完整消费以便复用连接的正文。
+     * @return 回复前应完整消费以便复用连接的正文。
+     */
     public let body: Http1BodyReader
 
     init(head: Http1RequestHead, body: Http1BodyReader) {
@@ -20,13 +30,38 @@ public class Http1ServerRequest {
     }
 }
 
-/* What a server sends back; the assembly derives the framing fields from `body`. */
+/**
+ * 待发送的服务端响应，分帧字段由正文推导。
+ */
 public class Http1ServerResponse {
+    /**
+     * 记录响应状态码。
+     * @return 响应状态码。
+     */
     public let status: UInt16
+    /**
+     * 记录状态行中的原因短语。
+     * @return 状态行中的原因短语。
+     */
     public let reason: String
+    /**
+     * 记录应用提供的响应字段。
+     * @return 应用提供的响应字段。
+     */
     public let headers: HttpHeaders
+    /**
+     * 记录可选的响应正文来源。
+     * @return 可选的响应正文来源。
+     */
     public let body: Option<Http1MessageBody>
 
+    /**
+     * 组合响应，实际发送时检查状态、字段和正文是否匹配。
+     * @param status 响应状态码。
+     * @param reason 原因短语，默认空串。
+     * @param headers 响应字段，默认为空。
+     * @param body 待发送正文，默认无正文。
+     */
     public init(status: UInt16, reason!: String = "", headers!: HttpHeaders = HttpHeaders(),
         body!: Option<Http1MessageBody> = None) {
         this.status = status
@@ -97,15 +132,8 @@ private class ContinuedRequestReader <: DirectReader {
     }
 }
 
-/*
- * One accepted HTTP/1.1 connection. The listener, the TLS handshake and the
- * protocol choice stay outside: this class receives an already accepted duplex
- * and answers requests one at a time in the caller's scope.
- *
- * Reuse requires that the request body was consumed exactly before the
- * response is sent. When it was not, the response announces `Connection: close`
- * and the connection is finished, so a partial request can never be answered
- * and then reused.
+/**
+ * 在已接受的传输上串行处理 HTTP/1.1 请求；未读完请求正文就发送最终响应时声明关闭且不再复用。
  */
 public class Http1ServerConnection {
     private let duplex: HttpDuplex
@@ -136,6 +164,15 @@ public class Http1ServerConnection {
      */
     private var detached = false
 
+    /**
+     * 接收已完成协议选择的双向传输。
+     * @param duplex 已连接的读写及关闭能力。
+     * @param ownership 默认借用，底层终止由调用方负责。
+     * @param limits 消息大小限制，默认 HttpLimits()。
+     * @param readSize 读取缓冲区字节数，默认 8192。
+     * @param generation TCP 接纳时固定的代际，默认不绑定。
+     * @throws IllegalArgumentException 读取缓冲区大小非正。
+     */
     public init(duplex: HttpDuplex,
         ownership!: Http1ConnectionOwnership = Http1ConnectionOwnership.Borrowed,
         limits!: HttpLimits = HttpLimits(), readSize!: Int64 = 8192, generation!: ?HttpServerGeneration = None) {
@@ -147,6 +184,10 @@ public class Http1ServerConnection {
         this.channel = Http1MessageChannel(duplex.reader, duplex.writer, limits, readSize)
     }
 
+    /**
+     * 读取连接是否仍可复用。
+     * @return 连接是否仍可复用。
+     */
     public prop isReusable: Bool {
         get() {
             synchronized(gate) {
@@ -161,10 +202,9 @@ public class Http1ServerConnection {
         if (let Some(permit) <- generation) { permit.state() } else { HttpServerGenerationState.Accepting }
     }
 
-    /** Stops admission of further requests and wakes a pending head read.
-     * An interrupted read preserves its I/O failure. An admitted request
-     * may finish its whole response. The caller must still close an idle
-     * connection; this does not join any I/O or take back a detached duplex. */
+    /**
+     * 停止接收新请求并唤醒正在等待的头部读取，保留中断错误；已接纳请求可完成响应。此操作不等待 I/O，不收回已交接传输，空闲连接仍须关闭。
+     */
     public func sealRequests(): Unit {
         let stopReceiver = synchronized(gate) {
             if (requestsSealed || closed || detached) { return }
@@ -174,10 +214,15 @@ public class Http1ServerConnection {
         if (stopReceiver) { exchangeLease.stopAdmission() }
     }
 
-    /*
-     * The next request, or `None` when the peer ended the connection cleanly at
-     * a message boundary. A truncated head or an invalid framing field throws
-     * and leaves the connection unusable.
+    /**
+     * 接收下一份请求，头部截断或分帧非法时连接不再可用。
+     * @param options 本次 I/O 期限和取消选项，默认 IOOptions()。
+     * @return 请求及正文，在消息边界正常结束或停止接纳时为 None。
+     * @throws IllegalStateException 上一请求尚未应答或正在读写。
+     * @throws Http1ParseException 请求头无效。
+     * @throws Http1FramingException 请求分帧错误。
+     * @throws IllegalArgumentException 期限与时钟域不符。
+     * @throws IOException 操作被停止、超时或传输失败。
      */
     public func nextRequest(options!: IOOptions = IOOptions()): Option<Http1ServerRequest> {
         synchronized(gate) {
@@ -261,8 +306,16 @@ public class Http1ServerConnection {
         failResponse(IOOptions(), true)
     }
 
-    /* A final response decides reuse. Informational responses never consume
-     * the request or its body lease and have their own non-final entry. */
+    /**
+     * 发送最终响应并结束当前请求；未读完正文时放弃复用。
+     * @param response 本次最终响应，升级和成功 CONNECT 使用专用入口。
+     * @param options 本次 I/O 期限和取消选项，默认 IOOptions()。
+     * @return 响应结束后的连接复用决定。
+     * @throws IllegalStateException 当前状态不允许该操作。
+     * @throws HttpAssemblyException 消息或路由不满足装配条件。
+     * @throws IllegalArgumentException 期限与时钟域不符。
+     * @throws IOException 操作被停止、超时或传输失败。
+     */
     public func sendResponse(response: Http1ServerResponse,
         options!: IOOptions = IOOptions()): Http1Release {
         withPending(options, { head, body, child => sendFinal(response, head, body, child) })
@@ -517,6 +570,15 @@ public class Http1ServerConnection {
         if (!reusableNow && claimTerminal()) { terminate(options, false) }
     }
 
+    /**
+     * 发送不含正文和 Connection 字段的非 101 信息响应，不结束请求；已发送的 100 不重复发送。
+     * @param response 本次信息响应。
+     * @param options 本次 I/O 期限和取消选项，默认 IOOptions()。
+     * @throws IllegalArgumentException 状态不属于信息响应。
+     * @throws HttpAssemblyException 消息或路由不满足装配条件。
+     * @throws IllegalStateException 当前状态不允许该操作。
+     * @throws IOException 写入或等待失败。
+     */
     public func sendInformational(response: Http1ServerResponse, options!: IOOptions = IOOptions()): Unit {
         withPending(options, { _, _, child =>
             checkEntry(child, channel.clock)
@@ -666,7 +728,11 @@ public class Http1ServerConnection {
         } else { exchangeLease.end() }
     }
 
-    /* Stops using the duplex; a borrowed one is left for its owner. */
+    /**
+     * 关闭 HTTP 连接，借用传输交还原所有者。
+     * @param options 本次 I/O 期限和取消选项，默认 IOOptions()。
+     * @throws IOException 关闭或等待失败。
+     */
     public func close(options!: IOOptions = IOOptions()): Unit {
         rejectTerminalReentry()
         checkDomain(options, channel.clock)
@@ -675,6 +741,9 @@ public class Http1ServerConnection {
         if (claimTerminal()) { terminate(options, false) } else { awaitTerminal(options) }
     }
 
+    /**
+     * 中止 HTTP 处理，已转交传输不再受此连接控制。
+     */
     public func abort(): Unit {
         rejectTerminalReentry()
         retireExchange()
@@ -710,7 +779,10 @@ public class Http1ServerConnection {
 
     /* ---- protocol takeover ---- */
 
-    /* True permanently once a 101 upgrade or CONNECT tunnel took the duplex. */
+    /**
+     * 读取是否已通过 101 或 CONNECT 永久转交底层传输。
+     * @return 是否已通过 101 或 CONNECT 永久转交底层传输。
+     */
     public prop isDetached: Bool {
         get() { synchronized(gate) { detached } }
     }
@@ -724,19 +796,14 @@ public class Http1ServerConnection {
         }
     }
 
-    /*
-     * Answers the current request with `101 Switching Protocols` and hands the
-     * duplex to a new protocol owner.
-     *
-     * The write and the detach happen under one exclusion: a short or failed
-     * write retires the connection and rethrows the transport failure, so a
-     * half-answered duplex is never returned. Bytes the head parser already
-     * read past the request are carried in the result and delivered exactly
-     * once by its prefixed reader.
-     *
-     * The result is unbounded by an upgraded-stream read idle; the new owner
-     * selects one on that result with `HttpUpgradedDuplex.withStreamReadIdle`
-     * before its first read.
+    /**
+     * 互斥地发送 101 并交接传输；写失败时退役连接，不返回部分交接结果。
+     * @param options 本次 I/O 期限和取消选项，默认 IOOptions()。
+     * @return 预读字节只交付一次的传输，默认无读取空闲限制，可用 readerWithStreamReadIdle 指定。
+     * @throws HttpAssemblyException 请求不是可切换协议的请求或正文边界未完成。
+     * @throws IllegalStateException 当前状态不允许该操作。
+     * @throws IllegalArgumentException 期限与时钟域不符。
+     * @throws IOException 操作被停止、超时或传输失败。
      */
     public func completeUpgrade(options!: IOOptions = IOOptions()): HttpUpgradedDuplex {
         withPending(options, { head, body, child =>
@@ -750,10 +817,14 @@ public class Http1ServerConnection {
         })
     }
 
-    /*
-     * Answers the current CONNECT request with `200 Connection Established` and
-     * hands the duplex to the tunnel owner. Non-2xx answers must go through
-     * `sendResponse`, which keeps the connection in HTTP.
+    /**
+     * 发送 200 Connection Established 并交接隧道；拒绝 CONNECT 应调用 sendResponse。
+     * @param options 本次 I/O 期限和取消选项，默认 IOOptions()。
+     * @return 由隧道调用方负责关闭的传输。
+     * @throws HttpAssemblyException 请求不是 CONNECT 或正文未到可复用边界。
+     * @throws IllegalStateException 当前状态不允许该操作。
+     * @throws IllegalArgumentException 期限与时钟域不符。
+     * @throws IOException 操作被停止、超时或传输失败。
      */
     public func completeConnect(options!: IOOptions = IOOptions()): HttpUpgradedDuplex {
         withPending(options, { head, body, child =>

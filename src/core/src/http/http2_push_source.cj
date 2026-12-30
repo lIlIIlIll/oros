@@ -8,13 +8,33 @@ import oros.time.Clock
 import std.collection.ArrayList
 import std.sync.Monitor
 
-/** Client opt-in. Validate same-origin GET promises before invoking this policy
- * on the task receiving the offer. The policy runs outside protocol locks. */
+/**
+ * 显式启用客户端推送。在同源 GET 校验后由接收任务在协议锁外执行策略。
+ */
 public struct Http2PushReception {
+    /**
+     * 记录根据承诺的请求头和操作预算决定是否接收的回调。
+     * @return 根据承诺的请求头和操作预算决定是否接收的回调。
+     */
     public let allow: (Http2RequestHead, IOOptions) -> Bool
+    /**
+     * 记录每个父请求允许的待领取推送数。
+     * @return 每个父请求允许的待领取推送数。
+     */
     public let maxPendingPerRequest: UInt32
+    /**
+     * 记录等待推送响应头的时长上限。
+     * @return 等待推送响应头的时长上限。
+     */
     public let responseHeadTimeout: Duration
 
+    /**
+     * 配置接收推送时的筛选与等待上限。
+     * @param allow 返回真表示接受该推送。
+     * @param maxPendingPerRequest 每请求待领取上限，默认 8。
+     * @param responseHeadTimeout 响应头等待时长，默认 30 秒。
+     * @throws IllegalArgumentException 数量为零或等待时间非正。
+     */
     public init(allow: (Http2RequestHead, IOOptions) -> Bool, maxPendingPerRequest!: UInt32 = 8u32,
         responseHeadTimeout!: Duration = 30 * Duration.second) {
         if (maxPendingPerRequest == 0u32 || responseHeadTimeout <= Duration.Zero) {
@@ -26,9 +46,14 @@ public struct Http2PushReception {
     }
 }
 
-/** One claimed pushed response. Reads retain the original parent request's
- * absolute deadline and cancellation, even after the parent completes. */
+/**
+ * 已领取的推送响应，读取仍受原请求绝对期限和取消约束，即使父请求已完成。
+ */
 public class Http2ReceivedPush <: DirectResource & DirectReader {
+    /**
+     * 记录推送承诺中的请求头。
+     * @return 推送承诺中的请求头。
+     */
     public let request: Http2RequestHead
     let stream: Http2Stream
     private let budget: IOOptions
@@ -39,20 +64,58 @@ public class Http2ReceivedPush <: DirectResource & DirectReader {
         this.budget = budget
     }
 
+    /**
+     * 读取推送响应所在的流标识。
+     * @return 推送响应所在的流标识。
+     */
     public prop id: Http2StreamId { get() { stream.id } }
+    /**
+     * 读取推送读取使用的时钟。
+     * @return 推送读取使用的时钟。
+     */
     public prop clock: Clock { get() { stream.clock } }
+    /**
+     * 读取已验证的推送尾部字段，无可见尾部时为 None。
+     * @return 已验证的推送尾部字段，无可见尾部时为 None。
+     */
     public prop trailers: ?Http2HeaderList { get() { stream.trailers } }
+    /**
+     * 读取领取时已收到的推送响应头。
+     * @return 领取时已收到的推送响应头。
+     */
     public prop response: Http2ResponseHead { get() { stream.response.getOrThrow() } }
+    /**
+     * 读取推送正文，不延长父请求的期限。
+     * @param destination 接收正文前缀的缓冲区。
+     * @param options 本次读取额外施加的停止和期限选项。
+     * @return 交付的正文字节数，空目标或正文结束时为零。
+     * @throws IllegalArgumentException 期限与时钟域不符。
+     * @throws IOException 操作被停止、超时或传输失败。
+     */
     public func read(destination: Array<Byte>, options!: IOOptions): Int64 {
         options.withAdditionalBudget(budget, clock, { effective => stream.reader().read(destination, options: effective) })
     }
+    /**
+     * 关闭此推送并释放关联资源。
+     * @param options 本次 I/O 期限和取消选项，默认 IOOptions()。
+     * @throws IllegalArgumentException 期限与时钟域不符。
+     * @throws IOException 操作被停止、超时或传输失败。
+     */
     public func close(options!: IOOptions = IOOptions()): Unit { stream.close(options: options) }
+    /**
+     * 立即中止此推送。
+     */
     public func abort(): Unit { stream.abort() }
+    /**
+     * 查看已领取推送的关闭状态。
+     * @return 所持流已关闭时为真。
+     */
     public func isClosed(): Bool { stream.isClosed() }
 }
 
-/** The caller owns a request's unclaimed Push mailbox. End of the original
- * response seals admission, not delivery; close rejects only unclaimed offers. */
+/**
+ * 由调用方持有的待领取推送邮箱；原响应结束只停止接纳，已入队的仍可领取，关闭仅拒绝未领取项。
+ */
 public class Http2PushSource <: DirectResource {
     private let connection: Http2Connection
     private let gate: Monitor
@@ -76,10 +139,20 @@ public class Http2PushSource <: DirectResource {
         this.config = config
     }
 
+    /**
+     * 读取邮箱等待使用的时钟。
+     * @return 邮箱等待使用的时钟。
+     */
     public prop clock: Clock { get() { connection.clock } }
 
-    /** At most one receiver. Invalid or declined offers do not affect the
-     * original response. Returns None after all offers retire and no more can arrive. */
+    /**
+     * 串行等待合格推送；无效或拒绝的推送不影响原响应。
+     * @param options 本次 I/O 期限和取消选项，默认 IOOptions()。
+     * @return 已领取且需要关闭的响应；不再有新推送且待处理项已结清时为 None。
+     * @throws IllegalStateException 邮箱已关闭或存在另一接收者。
+     * @throws IllegalArgumentException 期限与时钟域不符。
+     * @throws IOException 操作被停止、超时或传输失败。
+     */
     public func receive(options!: IOOptions = IOOptions()): ?Http2ReceivedPush {
         synchronized(gate) {
             options.checkActive(clock)
@@ -124,6 +197,11 @@ public class Http2PushSource <: DirectResource {
         catch (_: Exception) {} catch (_: Error) {}
     }
 
+    /**
+     * 停止接纳并拒绝仍未领取的推送，已领取响应不受影响。
+     * @param options 本次 I/O 期限和取消选项，默认 IOOptions()。
+     * @throws IOException 拒绝或收尾失败。
+     */
     public func close(options!: IOOptions = IOOptions()): Unit {
         options.checkClock(clock)
         let retiring = synchronized(gate) {
@@ -141,7 +219,14 @@ public class Http2PushSource <: DirectResource {
         }
         if (let Some(raise) <- first) { raise() }
     }
+    /**
+     * 中止邮箱中尚未领取的推送。
+     */
     public func abort(): Unit { close() }
+    /**
+     * 检查邮箱状态。
+     * @return 邮箱已关闭时为真。
+     */
     public func isClosed(): Bool { synchronized(gate) { closed } }
 
     private func waitForOffer(options: IOOptions): ?Http2ReceivedPush {

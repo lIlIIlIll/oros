@@ -3,17 +3,28 @@ package oros.toml
 import oros.serialization.{LimitError, Limits, Map, TypeError, Value}
 import std.collection.ArrayList
 
-/* A value that the supported TOML tree cannot represent. */
+/**
+ * 输入值无法用受支持的 TOML 子集表示时报告的异常。
+ */
 public class TomlRenderError <: Exception {
+    /**
+     * 记录无法渲染的原因。
+     *
+     * @param message 描述不受支持的值或结构的文本。
+     */
     public init(message: String) { super(message) }
 }
 
-/*
- * Renders a record as one document. Tables may contain scalar values, arrays,
- * and other tables. Arrays may contain scalar values or arrays, not tables.
- * Null and cycles are not representable. The implicit root has depth zero.
- * Keys and string values are limited by their decoded UTF-8 size; the
- * separate output limit also counts headers, quoting and delimiters.
+/**
+ * 将记录树渲染成一份 TOML 文档，先写本表赋值再写子表。支持文本、布尔、可精确表示为 Int64 的数、嵌套数组和子表。
+ *
+ * @param value 以记录为根的值，不允许空值、环或数组中的表。
+ * @param limits 深度、条目数和单个解码后键或字符串的 UTF-8 字节限制，默认 Limits()，根深度为零。
+ * @param maxOutputBytes 含表头、引号和分隔符的输出字节上限，默认 16 MiB。
+ * @return 完整的 TOML 文本，失败不返回部分文档。
+ * @throws IllegalArgumentException 输出上限为负或超过 UInt32.Max。
+ * @throws TomlRenderError 根不是记录、存在循环表引用或含无法表示的值。
+ * @throws LimitError 嵌套深度、条目数、单项文本或完整输出超限。
  */
 public func render(value: Value, limits!: Limits = Limits(), maxOutputBytes!: Int64 = 16 << 20): String {
     if (maxOutputBytes < 0 || maxOutputBytes > Int64(UInt32.Max)) {

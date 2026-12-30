@@ -168,7 +168,9 @@ private enum ProcessShutdownCause {
     }
 }
 
-/* Linux-only assembly. No processes, stream bindings, or threads before opt-in. */
+/**
+ * 在 Linux 上启动进程管道、捕获输出或同步执行工具。须显式选配 `orosProcess=enabled` 并链接对应原生实现，导入包不会启动进程。
+ */
 @When[orosProcess == "enabled"]
 public class LinuxProcessEngine <: ProcessEngine & ToolRunner {
     private static let PipeMaxPayload: Int64 = 4096
@@ -199,6 +201,19 @@ public class LinuxProcessEngine <: ProcessEngine & ToolRunner {
     private var ending = false
     private var shutdownFailure: Option<ProcessShutdownCause> = None
 
+    /**
+     * 启动进程管理器并为每个会话预留三条管道绑定。
+     *
+     * @param maxChildren 可管理的子进程上限，1 至 32，默认 8。
+     * @param maxLaunchBytes 启动计划字节上限，含路径、参数、环境和原生结构，须为正数，默认 262144。
+     * @param maxCaptureBytes 并发捕获共享的字节预算，至少为两个工作块，默认 1048576。
+     * @param maxInputBytes 每次捕获的非负输入字节上限，默认 1048576。
+     * @param maxSessions 会话槽数，1 至 32，默认 `None` 表示与子进程上限相同。
+     * @param chunkBytes 捕获工作块字节数，1 至 4096，默认 4096。
+     * @param clock 管道和工具期限使用的时钟，默认为 `SystemClock()`。
+     * @throws IllegalArgumentException 限额超出范围或管道预留不足。
+     * @throws IllegalStateException 原生驱动无法启动。
+     */
     public init(maxChildren!: Int32 = 8, maxLaunchBytes!: Int64 = 262144, maxCaptureBytes!: Int64 = 1048576,
         maxInputBytes!: Int64 = 1048576, maxSessions!: Option<Int32> = None, chunkBytes!: Int64 = 4096,
         clock!: Clock = SystemClock()) {
@@ -275,6 +290,15 @@ public class LinuxProcessEngine <: ProcessEngine & ToolRunner {
         }
     }
 
+    /**
+     * 按顺序连接并启动命令，等待管道就绪，不等待子进程结束。
+     *
+     * @param stages 按管道顺序给出的非空命令数组，每条命令显式指定程序、参数和环境。
+     * @return 调用方负责处理标准输入、输出和错误流并观察子进程状态的管道。
+     * @throws IllegalArgumentException 管道为空。
+     * @throws ProcessLaunchError 启动失败，包含已启动的阶段数和原生状态。
+     * @throws IOException 超过配置限额、资源暂时用尽、引擎停止或管道创建失败。
+     */
     public func startPipeline(stages: Array<ProcessCommand>): ProcessPipeline {
         let vectors = validateStages(stages)
         spawnScoped {
@@ -291,6 +315,17 @@ public class LinuxProcessEngine <: ProcessEngine & ToolRunner {
         }.await()
     }
 
+    /**
+     * 启动管道并在后台写入输入、排空标准输出和错误流。捕获预算计入输入、两个保留上限及两个工作块。
+     *
+     * @param stages 按管道顺序给出的非空命令数组，每条命令显式指定程序、参数和环境。
+     * @param input 启动时复制的标准输入字节，允许为空。
+     * @param limits 标准输出和错误流各自保留的字节上限，超出部分仍排空。
+     * @return 可通过 `waitResult` 等待流和各阶段结果的捕获句柄。
+     * @throws IllegalArgumentException 管道为空。
+     * @throws ProcessLaunchError 启动失败，包含已启动的阶段数和原生状态。
+     * @throws IOException 超过配置限额、资源暂时用尽、引擎停止或管道创建失败。
+     */
     public func capturePipeline(stages: Array<ProcessCommand>, input: ByteView,
         limits: ProcessCaptureLimits): ProcessCapture {
         let handle = LinuxProcessCapture(clock)
@@ -298,8 +333,20 @@ public class LinuxProcessEngine <: ProcessEngine & ToolRunner {
         handle
     }
 
-    /// Synchronously owns the selected child group until all streams and the
-    /// original child have retired. No shell, ambient PATH or implicit timeout.
+    /**
+     * 直接运行单个工具，不使用 shell 或环境中隐含的搜索路径。同步等到流退役和原始子进程回收，清理可能晚于截止时间。
+     *
+     * @param program 绝对路径命令，或裸程序名和用于解析相对搜索项的绝对基目录。
+     * @param environment 子进程环境；搜索模式只读取这里的 `PATH`。
+     * @param input 送至标准输入的字节，可为空。
+     * @param limits 输出保留和停止策略。
+     * @param options 必须提供与引擎同域的截止时间，可附取消信号。
+     * @return 停止原因、捕获结果及可能的 I/O 故障；非零退出码由结果报告。
+     * @throws IllegalArgumentException 无截止时间、期限时钟域不匹配或程序参数无效。
+     * @throws IllegalStateException 未在受管任务作用域内调用。
+     * @throws ProcessLaunchError 找不到程序或启动失败。
+     * @throws IOException 启动前已停止、引擎关闭或预算不足。
+     */
     public func runTool(program: ToolProgram, environment: Environment, input: ByteView, limits: ToolLimits,
         options!: IOOptions): ToolResult {
         let commands = ToolCommands(program, environment)
@@ -666,6 +713,12 @@ public class LinuxProcessEngine <: ProcessEngine & ToolRunner {
         synchronized(gate) { advance(job) }
     }
 
+    /**
+     * 停止接纳，通知工具和捕获任务停止，关闭管道并等待驱动退出；重复调用等待同一次清理。
+     *
+     * @throws IOException 管道释放、进程等待或完成通知失败。
+     * @throws IllegalStateException 原生驱动无法确认退出。
+     */
     public func shutdown(): Unit {
         fence(None)
         if (ObserveProcess) { noteProcessShutdownCaller() }

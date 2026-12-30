@@ -78,8 +78,12 @@ private class BindingRows<K, V> <: Iterator<(String, String)>
 }
 
 /**
- * Bounded strict bijection between unique keys `K` and unique values `V`.
- * Rejects value conflicts instead of evicting existing bindings. Iteration order is unspecified.
+ * 键和值均唯一的有界双向映射。正向和反向查找对应同一绑定；值冲突时拒绝写入，不抢占已有绑定。遍历顺序未指定。
+ *
+ * 键和值的散列和相等关系须稳定，相等者散列相同。回调不应抛错，也不要依赖调用次数或顺序。回调失败时原错误向外传播，内容与已有迭代器保持不变。
+ * 查询回调允许嵌套只读操作；修改回调只可读取常数时间属性。非法重入优先于参数和容量检查，抛出 `IllegalStateException`。
+ *
+ * 容器不克隆或关闭所存对象。不按内容定义相等性或散列。并发共享时需由调用方同步。
  */
 public class BiMap<K, V> <: Iterable<(K, V)>
     where K <: Hashable & Equatable<K>, V <: Hashable & Equatable<V> {
@@ -101,8 +105,12 @@ public class BiMap<K, V> <: Iterable<(K, V)>
     // Weakly reference the shared token so exhausted/dropped iterators leave no owner<->token cycle under cjnative GC.
     private var activeToken: ?WeakRef<BmModToken<K, V>> = None
 
-    /// Create an empty bijection bounded to `maxSize` pairs without preallocation.
-    /// Negative `maxSize` throws `IllegalArgumentException`.
+    /**
+     * 创建空双向映射，不按上限预分配存储。
+     *
+     * @param maxSize 绑定数上限，允许为零。
+     * @throws IllegalArgumentException `maxSize` 为负数。
+     */
     public init(maxSize: Int64) {
         if (maxSize < 0) {
             throw IllegalArgumentException("BiMap maxSize must not be negative")
@@ -117,7 +125,11 @@ public class BiMap<K, V> <: Iterable<(K, V)>
         }
     }
 
-    /// Number of stored `(key, value)` pairs in O(1).
+    /**
+     * 以常数时间统计当前绑定数。
+     *
+     * @return 已存绑定数，不超过 `maxSize`。
+     */
     @Frozen
     public prop size: Int64 {
         get() {
@@ -129,12 +141,20 @@ public class BiMap<K, V> <: Iterable<(K, V)>
         }
     }
 
-    /// Configured pair upper bound in O(1).
+    /**
+     * 以常数时间读取构造时设定的绑定数上限。
+     *
+     * @return 允许同时保存的最大绑定数，不随扩容而变化。
+     */
     public prop maxSize: Int64 {
         get() { limit }
     }
 
-    /// Whether the bijection holds zero pairs in O(1).
+    /**
+     * 以常数时间判断双向映射是否为空。
+     *
+     * @return 没有任何绑定时为 `true`，否则为 `false`。
+     */
     public prop isEmpty: Bool {
         get() { size == 0 }
     }
@@ -144,7 +164,13 @@ public class BiMap<K, V> <: Iterable<(K, V)>
         get() { accessState }
     }
 
-    /// Return whether `key` is bound.
+    /**
+     * 按键检查正向绑定。
+     *
+     * @param key 用于查找绑定的键。
+     * @return 该键已关联某个值时为 `true`。
+     * @throws IllegalStateException 在本容器的修改回调中重入读取。
+     */
     public func containsKey(key: K): Bool {
         if (Array<K>() is Array<Int64> && Array<V>() is Array<Int64>) {
             let table = storage.integers
@@ -166,7 +192,13 @@ public class BiMap<K, V> <: Iterable<(K, V)>
         }
     }
 
-    /// Return whether `value` is bound.
+    /**
+     * 按值检查反向绑定。
+     *
+     * @param value 用于反向查找的值。
+     * @return 该值已关联某个键时为 `true`。
+     * @throws IllegalStateException 在本容器的修改回调中重入读取。
+     */
     public func containsValue(value: V): Bool {
         if (Array<K>() is Array<Int64> && Array<V>() is Array<Int64>) {
             let table = storage.integers
@@ -188,7 +220,13 @@ public class BiMap<K, V> <: Iterable<(K, V)>
         }
     }
 
-    /// Return the value bound to `key`, or `None`.
+    /**
+     * 查找与指定键绑定的值。
+     *
+     * @param key 用于查找绑定的键。
+     * @return 找到时返回 `Some(值)`，缺失时返回 `None`。已存的空选项表示为 `Some(None)`。
+     * @throws IllegalStateException 在本容器的修改回调中重入读取。
+     */
     @Frozen
     public func get(key: K): Option<V> {
         if (Array<K>() is Array<Int64> && Array<V>() is Array<Int64>) {
@@ -212,7 +250,13 @@ public class BiMap<K, V> <: Iterable<(K, V)>
         }
     }
 
-    /// Return the key bound to `value`, or `None`.
+    /**
+     * 反向查找与指定值绑定的键。
+     *
+     * @param value 用于反向查找的值。
+     * @return 找到时返回 `Some(键)`，缺失时返回 `None`。键本身为空选项时返回 `Some(None)`。
+     * @throws IllegalStateException 在本容器的修改回调中重入读取。
+     */
     @Frozen
     public func getKey(value: V): Option<K> {
         if (Array<K>() is Array<Int64> && Array<V>() is Array<Int64>) {
@@ -236,8 +280,14 @@ public class BiMap<K, V> <: Iterable<(K, V)>
         }
     }
 
-    /// Bind `key` to `value`, returning the previous value when `key` was already present.
-    /// Throws `IllegalStateException` if `value` is bound to another key or if inserting at `maxSize`.
+    /**
+     * 同时建立正反向绑定，或替换已有键的值。满表仍可改绑；重复写入同一绑定不使迭代器失效。改绑时保留原键对象。冲突时两端均不变。
+     *
+     * @param key 要建立或更新绑定的键。
+     * @param value 要绑定的值，不能已属于其他键。
+     * @return 已有键返回 `Some(原值)`，新增绑定返回 `None`。
+     * @throws IllegalStateException 在本容器的散列或相等比较回调中重入修改。值已绑定到其他键，或新增绑定将超过 `maxSize`。
+     */
     @Frozen
     public func put(key: K, value: V): Option<V> {
         if (Array<K>() is Array<Int64> && Array<V>() is Array<Int64>) {
@@ -288,7 +338,13 @@ public class BiMap<K, V> <: Iterable<(K, V)>
         }
     }
 
-    /// Remove the binding for `key`, returning its value if present.
+    /**
+     * 按键同时解除两个方向的绑定。缺失时不做修改。
+     *
+     * @param key 用于查找绑定的键。
+     * @return 被解除的值；键不存在时返回 `None`。
+     * @throws IllegalStateException 在本容器的散列或相等比较回调中重入修改。
+     */
     @Frozen
     public func removeKey(key: K): Option<V> {
         if (Array<K>() is Array<Int64> && Array<V>() is Array<Int64>) {
@@ -320,7 +376,13 @@ public class BiMap<K, V> <: Iterable<(K, V)>
         }
     }
 
-    /// Remove the binding for `value`, returning its key if present.
+    /**
+     * 按值同时解除两个方向的绑定。缺失时不做修改。
+     *
+     * @param value 用于反向查找的值。
+     * @return 被解除的键；值不存在时返回 `None`。
+     * @throws IllegalStateException 在本容器的散列或相等比较回调中重入修改。
+     */
     @Frozen
     public func removeValue(value: V): Option<K> {
         if (Array<K>() is Array<Int64> && Array<V>() is Array<Int64>) {
@@ -352,7 +414,11 @@ public class BiMap<K, V> <: Iterable<(K, V)>
         }
     }
 
-    /// Remove all bindings after preparing both replacement indexes.
+    /**
+     * 一并清除正向和反向绑定。通用存储先准备两个新索引，准备失败则保留原绑定。为空时不影响已有迭代器。
+     *
+     * @throws IllegalStateException 在本容器的散列或相等比较回调中重入修改。
+     */
     @Frozen
     public func clear(): Unit {
         if (Array<K>() is Array<Int64> && Array<V>() is Array<Int64>) {
@@ -377,7 +443,12 @@ public class BiMap<K, V> <: Iterable<(K, V)>
         invalidateIterators()
     }
 
-    /// Return an independent snapshot of `(key, value)` pairs in unspecified order.
+    /**
+     * 复制全部键值对，顺序未指定。
+     *
+     * @return 独立数组快照，改写数组槽位不影响容器。引用元素仍与容器共享对象。
+     * @throws IllegalStateException 在本容器的修改回调中重入读取。
+     */
     public func toArray(): Array<(K, V)> {
         if (Array<K>() is Array<Int64> && Array<V>() is Array<Int64>) {
             let table = storage.integers
@@ -397,7 +468,14 @@ public class BiMap<K, V> <: Iterable<(K, V)>
         Array<(K, V)>(keys.size, { i => (keys.at(i), values.at(i)) })
     }
 
-    /// Borrow a fast-fail iterator over `(key, value)` pairs in unspecified order.
+    /**
+     * 借用当前容器遍历全部键值对，顺序未指定。
+     *
+     * 新增、改绑、删除绑定或清空非空映射会使尚未返回 `None` 的迭代器失效；此后每次 `next()` 都抛出 `ConcurrentModificationException`。已经返回 `None` 的迭代器保持结束。修改回调中推进仍有效的迭代器会抛出 `IllegalStateException`。
+     *
+     * @return 直接读取容器的迭代器，不复制元素；结束或失效后不再持有容器。
+     * @throws IllegalStateException 在本容器的修改回调中重入读取。
+     */
     @Frozen
     public func iterator(): Iterator<(K, V)> {
         BiMapIterator<K, V>(iterationSource())

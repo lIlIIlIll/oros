@@ -17,28 +17,73 @@ private let Http2DefaultWindow: Int64 = 65535
 private let Http2MaxWindow: Int64 = 2147483647
 private let Http2ConnectionUpdateThreshold: Int64 = Http2DefaultWindow / 2
 
+/**
+ * 区分 DATA 发送额度的预留、实际扣减和归还。
+ */
 public enum Http2SendPermitState {
+    /**
+     * 已占用可预留额度，尚未扣减协议窗口。
+     */
     | Reserved
+    /**
+     * 额度已扣减，可交给写入方。
+     */
     | Sending
+    /**
+     * 预留已撤销，不可再发送。
+     */
     | Cancelled
 }
 
+/**
+ * 一次无阻塞的发送准入结果。
+ */
 public enum Http2SendAdmission {
+    /**
+     * 即时获得发送许可，携带已预留的 DATA 额度凭据。
+     */
     | Granted(Http2SendPermit)
+    /**
+     * 尚未取得额度，携带用于轮询和退出等待的登记凭据。
+     */
     | Enrolled(Http2SendEnrollment)
+    /**
+     * 流或发送方向已退役。
+     */
     | Retired
+    /**
+     * 有界等待队列已满。
+     */
     | Full
 }
 
+/**
+ * 持锁检查发送等待者的结果。
+ */
 public enum Http2SendPoll {
+    /**
+     * 等待者已获准发送，携带预留 DATA 额度的许可。
+     */
     | Granted(Http2SendPermit)
+    /**
+     * 当前仍需等待。
+     */
     | Pending
+    /**
+     * 该流已不能继续发送。
+     */
     | Retired
 }
 
-/** Private-to-assembly handle for one blocked producer. The parent parks
- * under the same monitor that guards credit and notifies readiness. */
+/**
+ * 单个受阻生产者的登记凭据，检查和休眠共用流控监视器。
+ */
 public struct Http2SendEnrollment {
+    /**
+     * 标识等待额度时必须持有的锁。
+     *
+     * @return 与窗口和唤醒共用的监视器。
+     */
     public let monitor: Monitor
     private let flow: Http2FlowController
     private let stream: Http2FlowStream
@@ -51,19 +96,58 @@ public struct Http2SendEnrollment {
         this.monitor = monitor
     }
 
-    /** The caller holds `monitor`, so checking and parking are indivisible. */
+    /**
+     * 持有 monitor 时检查额度，以免检查与挂起之间丢失唤醒。
+     *
+     * @return 已获许可、等待中或已退役。
+     */
     public func pollLocked(): Http2SendPoll { flow.pollSendLocked(stream, requested) }
 
+    /**
+     * 撤销等待登记并通知其他等待者。
+     *
+     * @param publishGrant 是否将授予次序计入后续调度，默认 false。
+     */
     public func withdraw(publishGrant!: Bool = false): Unit { flow.withdrawSend(stream, publishGrant) }
 }
 
-/** Immutable view of one stream's current flow-control accounting. */
+/**
+ * 单条流在同一时点的窗口与缓冲计账。
+ */
 public class Http2FlowSnapshot {
+    /**
+     * 记录发送协议窗口，缩窗后可能为负。
+     *
+     * @return 当前发送窗口字节数，尚未扣除预留。
+     */
     public let sendWindow: Int64
+    /**
+     * 记录接收协议窗口。
+     *
+     * @return 当前接收窗口字节数。
+     */
     public let receiveWindow: Int64
+    /**
+     * 记录已预留但尚未发送的容量。
+     *
+     * @return 等待扣减的发送字节数。
+     */
     public let reservedSendBytes: Int64
+    /**
+     * 记录尚未归还的接收额度。
+     *
+     * @return 已接收而未消费的字节数。
+     */
     public let bufferedReceiveBytes: Int64
 
+    /**
+     * 保存指定流的窗口与占用读数。
+     *
+     * @param sendWindow 流发送窗口字节数。
+     * @param receiveWindow 流接收窗口字节数。
+     * @param reservedSendBytes 尚未扣减的发送预留字节数。
+     * @param bufferedReceiveBytes 未消费的接收字节数。
+     */
     public init(
         sendWindow: Int64,
         receiveWindow: Int64,
@@ -78,22 +162,30 @@ public class Http2FlowSnapshot {
 }
 
 /**
- * A bounded outbound DATA reservation.
- *
- * `beginSend` consumes protocol credit immediately before a writer emits the
- * frame. Before that point `cancel` returns the reservation exactly once. This
- * separation lets a SETTINGS decrease pause already-reserved DATA without
- * leaking connection credit or buffering body bytes inside the controller.
- * `beginSend` never waits in this slice: it returns false while credit is
- * insufficient and leaves the permit reserved.
+ * 有限的 DATA 发送预留，不缓存正文。真正发帧前调用 beginSend，放弃时调用 cancel。
  */
 public class Http2SendPermit {
     internal let id: Int64
+    /**
+     * 标识额度所属的流。
+     *
+     * @return 已预留发送额度的流编号。
+     */
     public let streamId: Http2StreamId
+    /**
+     * 限定一次许可的发送量。
+     *
+     * @return 连接和流共同预留的字节数。
+     */
     public let amount: Int64
     private let controller: Http2FlowController
     internal var current = Http2SendPermitState.Reserved
 
+    /**
+     * 查看许可的使用情况。
+     *
+     * @return 当前预留、发送或撤销状态。
+     */
     public prop state: Http2SendPermitState { get() { controller.permitState(this) } }
 
     internal init(
@@ -108,14 +200,25 @@ public class Http2SendPermit {
         this.amount = amount
     }
 
-    /** Consumes connection and stream credit if both currently cover `amount`. */
+    /**
+     * 立即尝试扣减两个窗口，不等待；缩窗导致额度不足时保留预留。
+     *
+     * @return 本次成功转为发送状态时为 true。
+     */
     public func beginSend(): Bool { controller.beginPermit(this) }
 
-    /** Returns reserved capacity before sending; repeated cancellation is a no-op. */
+    /**
+     * 归还未发送的预留，重复调用无效。
+     *
+     * @return 本次实际撤销预留时为 true。
+     */
     public func cancel(): Bool { controller.cancelPermit(this) }
 }
 
 /* Only the original body holder can return this detached window debit. */
+/**
+ * 保留正常结束流尚可读取的后缀所占连接额度。
+ */
 public class Http2BodyCredit {
     private let controller: Http2FlowController
     internal var remaining: Int64
@@ -123,16 +226,24 @@ public class Http2BodyCredit {
     internal init(controller: Http2FlowController, remaining: Int64) {
         this.controller = controller; this.remaining = remaining
     }
+    /**
+     * 按已消费的后缀归还连接额度。
+     *
+     * @param bytes 本次消费的字节数，不得超过未消费的余额。
+     * @return 需回写的窗口更新帧，无需发送时为空。
+     * @throws IllegalArgumentException 消费量为负或超过保留后缀。
+     */
     public func consume(bytes: Int64): Array<Http2Frame> { controller.releaseBody(this, bytes, false) }
+    /**
+     * 放弃剩余后缀并归还连接额度。
+     *
+     * @return 需回写的连接窗口更新帧。
+     */
     public func discard(): Array<Http2Frame> { controller.releaseBody(this, 0, true) }
 }
 
 /**
- * Atomic connection-plus-stream HTTP/2 flow control.
- *
- * The controller stores no DATA. Receive buffering is accounting only and can
- * never exceed the protocol windows. No path blocks; reserved permits are
- * capped by `maxConcurrentStreams` so accounting cannot grow unbounded.
+ * 原子协调连接和流的发送与接收窗口，无阻塞且不保存 DATA，只记录字节占用。
  */
 public class Http2FlowController {
     private let limits: Http2Limits
@@ -155,15 +266,45 @@ public class Http2FlowController {
     private var nextPermitId: Int64 = 1
     private var closed = false
 
+    /**
+     * 扣除预留计算连接可发送量。
+     *
+     * @return 当前未预留的连接发送字节数。
+     */
     public prop sendConnectionAvailable: Int64 {
         get() { synchronized(gate) { sendConnectionWindow - reservedConnectionBytes } }
     }
+    /**
+     * 查询连接还能接收的 DATA 总量。
+     *
+     * @return 剩余连接接收窗口字节数。
+     */
     public prop receiveConnectionAvailable: Int64 {
         get() { synchronized(gate) { receiveConnectionWindow } }
     }
+    /**
+     * 统计已开户且尚未移出的流。
+     *
+     * @return 活动流控账户数量。
+     */
     public prop activeStreamCount: Int64 { get() { synchronized(gate) { streams.size } } }
+    /**
+     * 统计未消费的许可。
+     *
+     * @return 尚在预留状态的许可数。
+     */
     public prop pendingPermitCount: Int64 { get() { synchronized(gate) { permits.size } } }
+    /**
+     * 统计因发送额度等条件受阻的次数。
+     *
+     * @return 流控停顿累计次数。
+     */
     public prop flowControlStalls: Int64 { get() { synchronized(gate) { sendStallCount } } }
+    /**
+     * 统计仍占用连接接收额度的正文。
+     *
+     * @return 含已分离后缀的缓冲字节数。
+     */
     public prop bufferedReceiveBytes: Int64 {
         get() {
             synchronized(gate) {
@@ -174,6 +315,13 @@ public class Http2FlowController {
         }
     }
 
+    /**
+     * 配置窗口和有界流账户，许可数受 maxConcurrentStreams 约束。
+     *
+     * @param limits HTTP/2 资源限额，默认 Http2Limits()。
+     * @param maximumStreams 流控账户总数上限，默认取本地并发流上限，不得更小。
+     * @throws IllegalArgumentException 流控容量小于本地并发准入上限。
+     */
     public init(limits!: Http2Limits = Http2Limits(), maximumStreams!: UInt32 = limits.maxConcurrentStreams) {
         if (maximumStreams < limits.maxConcurrentStreams) {
             throw IllegalArgumentException("HTTP/2 total flow stream capacity cannot reduce local admission")
@@ -188,6 +336,14 @@ public class Http2FlowController {
         streamUpdateThreshold = max(1, advertised / 2)
     }
 
+    /**
+     * 为非零流建立独立收发账户。
+     *
+     * @param streamId 操作对应的流编号。
+     * @throws IllegalArgumentException 流编号为零。
+     * @throws Http2StreamLimitException 流控账户已满。
+     * @throws IllegalStateException 已开户或控制器已关闭。
+     */
     public func openStream(streamId: Http2StreamId): Unit {
         if (!streamId.isStream()) {
             throw IllegalArgumentException("HTTP/2 flow stream id must be non-zero")
@@ -205,8 +361,10 @@ public class Http2FlowController {
     }
 
     /**
-     * Removes one stream, cancels its unsent permits, and returns connection
-     * credit for discarded inbound bytes. Stream credit is not updated after close.
+     * 移除流、撤销未发许可并归还丢弃数据的连接额度，不再更新该流窗口。
+     *
+     * @param streamId 操作对应的流编号。
+     * @return 应回写的连接窗口更新帧。
      */
     public func closeStream(streamId: Http2StreamId): Array<Http2Frame> {
         let discarded = synchronized(gate) {
@@ -229,8 +387,13 @@ public class Http2FlowController {
         else { [encodeHttp2WindowUpdate(Http2StreamId(0u32), UInt32(discarded), limits: limits)] }
     }
 
-    /** A normally ended stream no longer consumes peer concurrency or a flow
-     * account. Its readable suffix still occupies the connection window. */
+    /**
+     * 移除正常结束流的账户但保留可读后缀的连接借记。
+     *
+     * @param id 目标逻辑流的编号。
+     * @return 由正文持有并负责消费或丢弃的额度凭据。
+     * @throws IllegalStateException 目标流不在活动账户中。
+     */
     public func detachBody(id: Http2StreamId): Http2BodyCredit {
         synchronized(gate) {
             let index = findFlowStreamIndexLocked(id)
@@ -260,8 +423,14 @@ public class Http2FlowController {
         }
     }
 
-    /** RFC 9113 §5.1: in-flight DATA for a closed stream (including padding)
-     * still counts against the connection window. Never recreate a stream. */
+    /**
+     * 对已关闭流迟到的 DATA 仍按连接窗口计账，不重新开户。
+     *
+     * @param bytes 迟到的 DATA 载荷字节数，含填充。
+     * @return 归还所弃字节所需的窗口更新帧。
+     * @throws IllegalArgumentException DATA 长度为负。
+     * @throws Http2ProtocolException 接收窗口不足。
+     */
     public func discardClosedData(bytes: Int64): Array<Http2Frame> {
         synchronized(gate) {
             requireFlowOpenLocked()
@@ -286,7 +455,9 @@ public class Http2FlowController {
         [frame]
     }
 
-    /** Idempotently releases every permit and all bounded flow state. */
+    /**
+     * 幂等撤销所有未发许可，清空流控状态并唤醒等待者。
+     */
     public func close(): Unit {
         synchronized(gate) {
             if (closed) { return }
@@ -301,6 +472,13 @@ public class Http2FlowController {
         }
     }
 
+    /**
+     * 读取单流的窗口和占用情况。
+     *
+     * @param streamId 操作对应的流编号。
+     * @return 指定流的独立计账快照。
+     * @throws IllegalStateException 目标流不在活动账户中。
+     */
     public func snapshot(streamId: Http2StreamId): Http2FlowSnapshot {
         synchronized(gate) {
             let stream = requireFlowStreamLocked(streamId)
@@ -311,7 +489,15 @@ public class Http2FlowController {
         }
     }
 
-    /** Returns immediately with None when either current window has no reservable credit. */
+    /**
+     * 不排队地尝试预留两个发送窗口中的可用部分。
+     *
+     * @param streamId 操作对应的流编号。
+     * @param requested 期望发送的正字节数，实际准许量可能更小。
+     * @return 发送许可；无额度、已有优先等待者或停止发送等情况下为 None。
+     * @throws IllegalStateException 目标流不在活动账户中。
+     * @throws IllegalArgumentException 请求字节数非正。
+     */
     public func tryReserveSend(streamId: Http2StreamId, requested: Int64): ?Http2SendPermit {
         requirePositiveFlowBytes(requested)
         synchronized(gate) {
@@ -326,7 +512,15 @@ public class Http2FlowController {
         }
     }
 
-    /** Attempts credit now or enrolls one bounded producer without waiting. */
+    /**
+     * 立即获取许可或登记一个有界等待者，不挂起调用者。
+     *
+     * @param id 目标逻辑流的编号。
+     * @param requested 期望发送的正字节数，实际准许量可能更小。
+     * @return 准许、登记、退役或队列满的结果。
+     * @throws IllegalArgumentException 请求字节数非正。
+     * @throws IllegalStateException 同一流已登记等待。
+     */
     public func tryReserveOrEnroll(id: Http2StreamId, requested: Int64): Http2SendAdmission {
         requirePositiveFlowBytes(requested)
         synchronized(gate) {
@@ -389,7 +583,9 @@ public class Http2FlowController {
         best
     }
 
-    /** Stop only outbound admission. Already delivered bodies retain their receive debit. */
+    /**
+     * 停止新的发送准入，保留已交付正文占用的接收额度。
+     */
     public func stopSending(): Unit {
         synchronized(gate) { sendStopped = true; gate.notifyAll() }
     }
@@ -400,7 +596,12 @@ public class Http2FlowController {
     @When[test]
     public func sendEnrollmentsForTestLocked(): Int64 { waiting.size }
 
-    /** Applies an inbound WINDOW_UPDATE to outbound protocol credit. */
+    /**
+     * 将收到的 WINDOW_UPDATE 增量应用于连接或流的发送窗口。
+     *
+     * @param frame 待解析的完整 HTTP/2 帧。
+     * @throws Http2ProtocolException 帧长度无效、增量为零或适用窗口溢出。
+     */
     public func receiveWindowUpdate(frame: Http2Frame): Unit {
         let increment = decodeHttp2WindowUpdate(frame)
         synchronized(gate) {
@@ -422,10 +623,10 @@ public class Http2FlowController {
     }
 
     /**
-     * Atomically applies the peer SETTINGS initial-window delta to every live
-     * stream. A shrink may legitimately leave a stream window negative; the
-     * connection window is not touched. Nothing changes if any stream would
-     * exceed the 31-bit range.
+     * 原子调整所有活动流的发送窗口，不改变连接窗口。允许缩为负值，任一溢出时不提交。
+     *
+     * @param update 对端设置更新，含初始窗口差值。
+     * @throws Http2ProtocolException 应用后至少一个流窗口溢出。
      */
     public func applyPeerSettings(update: Http2SettingsUpdate): Unit {
         synchronized(gate) {
@@ -445,7 +646,13 @@ public class Http2FlowController {
         }
     }
 
-    /** Mirrors a locally emitted SETTINGS_INITIAL_WINDOW_SIZE for inbound validation. */
+    /**
+     * 按本端通告的新初始窗口调整各流接收额度。
+     *
+     * @param value 不超过 31 位的新初始窗口字节数。
+     * @throws IllegalArgumentException 初始窗口超过 31 位。
+     * @throws IllegalStateException 调整后接收窗口溢出。
+     */
     public func updateLocalInitialWindowSize(value: UInt32): Unit {
         if (value > UInt32(Http2MaxWindow)) {
             throw IllegalArgumentException("HTTP/2 local initial window must fit 31 bits")
@@ -467,7 +674,14 @@ public class Http2FlowController {
         }
     }
 
-    /** Accounts the full flow-controlled DATA payload, including padding fields. */
+    /**
+     * 扣减连接和流的接收窗口，计入 DATA 的全部填充开销。
+     *
+     * @param streamId 操作对应的流编号。
+     * @param flowControlledBytes 包含填充的完整 DATA 载荷字节数。
+     * @throws IllegalArgumentException DATA 长度为负。
+     * @throws Http2ProtocolException 接收窗口不足。
+     */
     public func receiveData(streamId: Http2StreamId, flowControlledBytes: Int64): Unit {
         if (flowControlledBytes < 0) {
             throw IllegalArgumentException("HTTP/2 DATA length must not be negative")
@@ -490,24 +704,36 @@ public class Http2FlowController {
     }
 
     /**
-     * Returns credit only after application consumption and coalesces small
-     * reads until half-window thresholds. This bounds WINDOW_UPDATE pressure
-     * without retaining body bytes or delaying a peer once useful credit is
-     * available.
+     * 按应用实际消费归还接收额度，小额更新合并到半窗口阈值。
+     *
+     * @param streamId 操作对应的流编号。
+     * @param bytes 本次消费的字节数，不得超过未消费的余额。
+     * @return 当前须发送的 WINDOW_UPDATE 帧，合并等待时为空。
+     * @throws IllegalStateException 目标流不在活动账户中。
+     * @throws IllegalArgumentException 消费量为负或超出已收数据。
      */
     public func consumeReceived(streamId: Http2StreamId, bytes: Int64): Array<Http2Frame> {
         consumeReceivedWithPolicy(streamId, bytes, false)
     }
 
     /**
-     * Returns consumed credit immediately when an application discards a body.
-     * This prevents an abandoned stream from withholding connection capacity.
+     * 丢弃正文时立即归还已消费额度，避免占用共享窗口。
+     *
+     * @param streamId 操作对应的流编号。
+     * @param bytes 本次消费的字节数，不得超过未消费的余额。
+     * @return 应立即发送的窗口更新帧。
+     * @throws IllegalStateException 目标流不在活动账户中。
+     * @throws IllegalArgumentException 消费量为负或超出已收数据。
      */
     public func consumeReceivedNow(streamId: Http2StreamId, bytes: Int64): Array<Http2Frame> {
         consumeReceivedWithPolicy(streamId, bytes, true)
     }
 
-    /** Flushes coalesced connection credit only when the peer cannot send more DATA. */
+    /**
+     * 仅当对端已无法继续发送 DATA 时刷新合并中的连接额度。
+     *
+     * @return 需要发送的连接窗口更新帧，无需刷新时为空。
+     */
     public func flushStalledConnectionReceiveCredit(): Array<Http2Frame> {
         let credit = synchronized(gate) {
             if (closed || receiveConnectionWindow != 0 || pendingConnectionReceiveCredit == 0) {
@@ -703,6 +929,15 @@ class Http2FlowStream {
     }
 }
 
+/**
+ * 按指定作用域构造 WINDOW_UPDATE。
+ *
+ * @param streamId 目标流编号，零表示连接。
+ * @param increment 增加的字节数，范围 1 至 2147483647。
+ * @param limits HTTP/2 资源限额，默认 Http2Limits()。
+ * @return 载荷为四字节增量的更新帧。
+ * @throws IllegalArgumentException 增量为零或超过 31 位。
+ */
 public func encodeHttp2WindowUpdate(
     streamId: Http2StreamId,
     increment: UInt32,
@@ -719,6 +954,14 @@ public func encodeHttp2WindowUpdate(
     )
 }
 
+/**
+ * 解码 WINDOW_UPDATE 并忽略保留位。
+ *
+ * @param frame 待解析的完整 HTTP/2 帧。
+ * @return 非零的 31 位窗口增量。
+ * @throws IllegalArgumentException 输入帧类型与解码目标不符。
+ * @throws Http2ProtocolException 帧长度无效或增量为零。
+ */
 public func decodeHttp2WindowUpdate(frame: Http2Frame): UInt32 {
     if (!isWindowUpdateFrame(frame.header.frameType)) {
         throw IllegalArgumentException("expected HTTP/2 WINDOW_UPDATE frame")
@@ -741,6 +984,13 @@ public func decodeHttp2WindowUpdate(frame: Http2Frame): UInt32 {
     increment
 }
 
+/**
+ * 计算 DATA 需要占用的协议窗口。
+ *
+ * @param frame 待解析的完整 HTTP/2 帧。
+ * @return 包含填充长度字段和填充的载荷字节数。
+ * @throws IllegalArgumentException 输入帧类型与解码目标不符。
+ */
 public func http2DataFlowControlledBytes(frame: Http2Frame): Int64 {
     if (!isDataFrameForFlow(frame.header.frameType)) {
         throw IllegalArgumentException("expected HTTP/2 DATA frame")

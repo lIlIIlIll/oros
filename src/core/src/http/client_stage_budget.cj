@@ -6,10 +6,19 @@ import oros.net.{NetworkBudget, NetworkStage, NetworkTimeoutPolicy}
 import oros.time.{Clock, WakeToken}
 import std.sync.Monitor
 
-/** A configured HTTP/1 deadline that won, not just an I/O error of kind TimedOut. */
+/**
+ * 由 HTTP/1 指定阶段的期限触发的超时，不代表任意 TimedOut 错误。
+ */
 public class Http1StageTimeout <: IOException {
+    /**
+     * 记录实际触发超时的网络阶段。
+     * @return 实际触发超时的网络阶段。
+     */
     public let stage: NetworkStage
-    /** Exact accepted request payload if a response deadline interrupted an upload. */
+    /**
+     * 记录响应期限中断上传时已接受的有效载荷字节数，无法提供时为 None。
+     * @return 响应期限中断上传时已接受的有效载荷字节数，无法提供时为 None。
+     */
     public let interruptedUploadBytes: ?Int64
 
     init(stage: NetworkStage, primary: IOException) {

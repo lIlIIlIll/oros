@@ -32,27 +32,52 @@ package oros.http
 import oros.bytes.ByteView
 import oros.io.{DirectReader, DirectResource, IOOptions}
 
-/* Stable file-handler failure categories. */
+/**
+ * 文件处理器区分的稳定失败类别。
+ */
 public enum HttpFileErrorCode <: Equatable<HttpFileErrorCode> {
-    /* The request method is not accepted by the configured mode. */
+    /**
+     * 请求方法与处理模式不符。
+     */
     | MethodNotAllowed
-    /* The request target or uploaded filename is not a safe root-relative name. */
+    /**
+     * 请求目标或上传文件名不是安全的根相对名称。
+     */
     | UnsafeName
-    /* The root refused the operation because the target does not exist. */
+    /**
+     * 根目录中没有指定对象。
+     */
     | NotFound
-    /* The root refused the operation because the target already exists. */
+    /**
+     * 发布位置已存在同名对象。
+     */
     | AlreadyExists
-    /* The root refused the operation for permission reasons. */
+    /**
+     * 权限不足，根目录拒绝访问。
+     */
     | Forbidden
-    /* The declared or streamed size exceeded the configured bound. */
+    /**
+     * 声明或实际传输的文件超限。
+     */
     | TooLarge
-    /* The stored object is not a regular file. */
+    /**
+     * 目标不是普通文件。
+     */
     | NotRegular
-    /* The upload body did not contain exactly one usable file part. */
+    /**
+     * 上传未包含恰好一个可用文件部件。
+     */
     | InvalidUpload
-    /* The underlying root failed for another reason. */
+    /**
+     * 底层存储因其他原因失败。
+     */
     | StorageFailure
 
+    /**
+     * 比较文件服务失败类别。
+     * @param other 另一错误码。
+     * @return 两者表示同类错误时为真。
+     */
     public operator func ==(other: HttpFileErrorCode): Bool {
         match ((this, other)) {
             case (HttpFileErrorCode.MethodNotAllowed, HttpFileErrorCode.MethodNotAllowed) |
@@ -69,49 +94,92 @@ public enum HttpFileErrorCode <: Equatable<HttpFileErrorCode> {
     }
 }
 
-/* A file-handler failure that must not be converted into an HTTP status page. */
+/**
+ * 携带文件服务拒绝原因和可选底层异常的诊断。
+ */
 public class HttpFileException <: Exception {
+    /**
+     * 记录文件服务的拒绝类别。
+     * @return 文件服务的拒绝类别。
+     */
     public let code: HttpFileErrorCode
+    /**
+     * 记录关联的底层异常，未保留时为 None。
+     * @return 关联的底层异常，未保留时为 None。
+     */
     public let cause: ?Exception
 
+    /**
+     * 保存文件处理失败信息。
+     * @param code 失败类别。
+     * @param message 面向调用方的诊断。
+     * @param cause 可选原始异常，默认无。
+     */
     public init(code: HttpFileErrorCode, message: String, cause!: ?Exception = None<Exception>) {
         super(message)
         this.code = code
         this.cause = cause
     }
 
+    /**
+     * 提供异常显示名称。
+     * @return 文件服务异常类名。
+     */
     protected override func getClassName(): String { "HttpFileException" }
 }
 
-/*
- * A file stream the handler can read and must retire. Requiring both halves
- * separates the file service from the borrowing `Http1MessageBody` contract:
- * whoever opens a file stream closes it, and a stream without a terminal
- * capability cannot be handed to the handler at all.
+/**
+ * 同时提供读取和终止能力的文件流，由打开者负责关闭，不同于仅借用的消息正文读取器。
  */
 public interface HttpFileStream <: DirectReader & DirectResource {}
 
-/*
- * The filesystem capability a handler needs. Implementations own descriptor
- * confinement and symlink policy; nothing in `oros.http` opens a path itself.
- * Both acquisition entries take the exchange budget: an acquisition started on
- * behalf of one request must observe that request's stop and clock domain.
+/**
+ * 限制文件访问范围的根能力；实现负责描述符隔离和符号链接策略，并遵守请求时钟域和停止条件。
  */
 public interface HttpFileRoot {
-    /*
-     * Opens a regular file beneath the root for streaming. The returned reader
-     * reports the file's length through `HttpFileReader.length`.
+    /**
+     * 在根下按给定预算打开普通文件。
+     * @param relativePath 已校验的根相对路径。
+     * @param maximumBytes 允许的最大文件字节数。
+     * @param options 所属请求的 I/O 预算。
+     * @return 声明长度和须关闭的文件流。
+     * @throws HttpFileException 目标不可用、非普通文件或大小超限。
+     * @throws IOException 获取文件失败或操作停止。
      */
     func openRead(relativePath: String, maximumBytes: Int64, options!: IOOptions): HttpFileReader
-    /* Creates a staged upload that is not visible until `commit` succeeds. */
+    /**
+     * 创建提交前不可见的暂存上传。
+     * @param filename 单个安全文件名。
+     * @param maximumBytes 最大有效载荷字节数。
+     * @param options 所属请求的 I/O 预算。
+     * @return 须提交或中止的上传对象。
+     * @throws HttpFileException 根拒绝暂存或名称不合法。
+     * @throws IOException 获取资源失败或操作停止。
+     */
     func beginUpload(filename: String, maximumBytes: Int64, options!: IOOptions): HttpFileUpload
 }
 
-/* One opened download stream plus its declared length. */
+/**
+ * 已打开的下载流和相应声明长度。
+ */
 public class HttpFileReader {
+    /**
+     * 记录声明的文件字节数。
+     * @return 声明的文件字节数。
+     */
     public let length: Int64
+    /**
+     * 记录调用方应在使用后关闭的文件流。
+     * @return 调用方应在使用后关闭的文件流。
+     */
     public let content: HttpFileStream
 
+    /**
+     * 关联文件流与已知长度。
+     * @param content 已打开的文件流。
+     * @param length 文件长度，单位字节。
+     * @throws IllegalArgumentException 长度为负。
+     */
     public init(content: HttpFileStream, length: Int64) {
         if (length < 0) { throw IllegalArgumentException("file length cannot be negative") }
         this.content = content
@@ -119,43 +187,94 @@ public class HttpFileReader {
     }
 }
 
-/*
- * One staged upload. `abort` must be safe after a failed or completed commit,
- * and repeated calls are no-ops; a successful commit publishes the staged
- * object and the staging is retired by `commit` itself.
+/**
+ * 暂存上传，成功提交后发布并释放暂存资源；不论提交成功或失败都可安全调用 abort。
  */
 public interface HttpFileUpload {
+    /**
+     * 向暂存文件追加本批有效载荷。
+     * @param bytes 待写入的字节范围。
+     * @param options 请求的写入预算。
+     * @throws HttpFileException 超过文件限制或存储拒绝。
+     * @throws IOException 写入失败或被停止。
+     */
     func write(bytes: ByteView, options!: IOOptions): Unit
-    /* Publishes the staged file without replacing an existing one. */
+    /**
+     * 发布暂存文件，不替换已有对象，成功时同时退役暂存资源。
+     * @param options 请求的提交预算。
+     * @throws HttpFileException 目标已存在或发布失败。
+     * @throws IOException 提交操作失败或被停止。
+     */
     func commit(options!: IOOptions): Unit
-    /* Discards the staged file; a no-op after a successful commit. */
+    /**
+     * 丢弃未发布的暂存文件，成功提交后及重复调用均无操作。
+     */
     func abort(): Unit
 }
 
-/* What a handler does with a request. */
+/**
+ * 限定文件处理器接受的方法及文件来源。
+ */
 public enum HttpFileHandlerMode {
-    /* Serves one validated root-relative path; accepts only GET. */
+    /**
+     * 仅接受 GET，提供指定的安全根相对路径。
+     */
     | Download(String)
-    /* Accepts one safe filename-bearing multipart part; accepts only POST. */
+    /**
+     * 仅接受 POST，接收带安全文件名的单个文件部件。
+     */
     | Upload
 }
 
-/*
- * Bounded download or upload handler. It reads no path from the wire: the
- * download mode names one validated path up front, and an upload derives its
- * destination from the part's `filename` after the shared name check.
+/**
+ * 有界的文件处理器；下载路径由配置固定，不从请求路径取值，上传名称来自校验后的 filename。
  */
 public class HttpFileHandler {
+    /**
+     * 记录允许的操作模式和下载目标。
+     * @return 允许的操作模式和下载目标。
+     */
     public let mode: HttpFileHandlerMode
+    /**
+     * 记录处理器借用的根目录能力。
+     * @return 处理器借用的根目录能力。
+     */
     public let root: HttpFileRoot
-    /* File payload bytes, excluding multipart metadata and delimiters. */
+    /**
+     * 记录文件净字节上限，不计 multipart 元数据和分隔符。
+     * @return 文件净字节上限，不计 multipart 元数据和分隔符。
+     */
     public let maximumBytes: Int64
+    /**
+     * 记录流式复制缓冲区的字节数。
+     * @return 流式复制缓冲区的字节数。
+     */
     public let bufferSize: Int64
     private let maximumUploadBodyBytes: Int64
+    /**
+     * 记录上传允许的部件总数上限。
+     * @return 上传允许的部件总数上限。
+     */
     public let maximumParts: Int64
+    /**
+     * 记录单个上传部件头部的字节上限。
+     * @return 单个上传部件头部的字节上限。
+     */
     public let maximumHeaderBytes: Int64
     private let filenamePolicy: (String) -> Bool
 
+    /**
+     * 配置固定下载或单文件上传服务。
+     * @param mode 处理模式。
+     * @param root 借用的文件根。
+     * @param maximumBytes 非负文件字节上限，默认 1 GiB。
+     * @param bufferSize 4096 至 1048576 字节，默认 64 KiB。
+     * @param filenamePolicy 通过基础安全检查后的文件名筛选，默认接受。
+     * @param maximumParts 1 至 4096，默认 128。
+     * @param maximumHeaderBytes 1 至 1048576 字节，默认 64 KiB。
+     * @throws IllegalArgumentException 限制越界或上传总上限溢出。
+     * @throws HttpFileException 下载路径不安全。
+     */
     public init(mode: HttpFileHandlerMode, root: HttpFileRoot,
         maximumBytes!: Int64 = 1024 * 1024 * 1024,
         bufferSize!: Int64 = 64 * 1024,
@@ -192,10 +311,15 @@ public class HttpFileHandler {
         this.maximumHeaderBytes = maximumHeaderBytes
     }
 
-    /*
-     * Answers `request` on `connection` and returns how the connection may be
-     * reused. The connection checks that `request` is its pending exchange,
-     * so a handler cannot answer a different request than the one it inspected.
+    /**
+     * 处理当前请求并发送文件或处理结果；连接验证请求确为当前等待应答的交换。
+     * @param connection 接收请求的 HTTP/1.1 服务端连接。
+     * @param request 该连接的当前请求。
+     * @param options 本次 I/O 期限和取消选项，默认 IOOptions()。
+     * @return 最终响应的连接复用决定。
+     * @throws IllegalStateException 请求不属于当前交换。
+     * @throws IllegalArgumentException 期限与时钟域不符。
+     * @throws IOException 操作被停止、超时或传输失败。
      */
     public func sendResponse(connection: Http1ServerConnection, request: Http1ServerRequest,
         options!: IOOptions = IOOptions()): Http1Release {
@@ -403,7 +527,11 @@ private func sendFileMethodRefusal(connection: Http1ServerConnection, request: H
         options: options)
 }
 
-/* A root-relative path with no absolute part, `..`, backslash or control byte. */
+/**
+ * 只校验相对路径语法，不解析符号链接。
+ * @param value 长度为 1 至 4096 字节的斜杠分隔路径。
+ * @throws HttpFileException 存在前导斜杠、空段、单点或双点段、反斜杠、控制字节或长度越界。
+ */
 public func validateRelativePath(value: String): Unit {
     if (!safeRelativePath(value)) {
         throw HttpFileException(HttpFileErrorCode.UnsafeName,

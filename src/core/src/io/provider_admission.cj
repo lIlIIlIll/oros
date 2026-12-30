@@ -4,11 +4,22 @@ import oros.concurrent.*
 import oros.time.WakeToken
 import std.collection.ArrayList
 
+/** 标识宿主准入的一次请求；提供方发布完成和报告退役时须交回同一对象，不能仅凭相同序号替换身份。 */
 public class Admission {
     private var sequenceValue: Int64
     private var ownerValue: Int64
     private var terminalIdentityInitialized: Bool
+    /**
+     * 区分同一引擎中的不同准入。
+     *
+     * @return 宿主分配的请求序号。
+     */
     public prop sequence: Int64 { get() { sequenceValue } }
+    /**
+     * 识别请求创建方。
+     *
+     * @return 调用作用域标识；引擎自行发起终结时为零。
+     */
     public prop owner: Int64 { get() { ownerValue } }
     let resource: FileState
     let deliver: (Completion) -> Unit

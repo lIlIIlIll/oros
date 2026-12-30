@@ -59,19 +59,51 @@ public class GeneratedInheritedFieldValuesV1 {
     /** 为一个对象创建空的祖先字段状态。 */
     public init() {}
 
-    /** 查询当前对象是否已读到指定模型字段（包括读到显式 null）。 */
+    /**
+     * 查询当前对象是否已捕获指定模型字段。
+     *
+     * @param name 模型中的字段名，不是 JSON 别名。
+     * @return 已保存值时为 true，包括读到显式 null 的情况；取走后为 false。
+     * @group 20-generated-spi 生成代码 SPI
+     */
     public func contains(name: String): Bool { values.contains(name) }
 
-    /** 保存按该模型字段声明类型解码的值。 */
+    /**
+     * 保存按声明类型解码的字段值，替换同名字段此前保存的值。
+     *
+     * @param name 接收该值的模型字段名。
+     * @param value 以类型 T 保存的解码结果，后续按相同类型读取。
+     * @group 20-generated-spi 生成代码 SPI
+     */
     public func put<T>(name: String, value: T): Unit { values[name] = GeneratedInheritedTypedFieldV1(value) }
 
-    /** 按原声明类型读取已捕获字段；未出现返回 None，类型不匹配报 codec_contract。 */
+    /**
+     * 按原声明类型读取已捕获字段，不移除保存的值。
+     *
+     * @param name 要读取的模型字段名。
+     * @return 已保存的值；未出现或已取走时返回 None。
+     * @throws JsonException 保存类型与 T 不匹配，错误码为 `codec_contract`。
+     * @group 20-generated-spi 生成代码 SPI
+     */
     public func get<T>(name: String): Option<T> { typedField<T>(name, values.get(name)) }
 
-    /** 取得已由子类构造函数接收的字段，并从后续可变字段交接中移除。 */
+    /**
+     * 取走由子类构造函数接收的字段，使后续可变字段交接不再重复赋值。
+     *
+     * @param name 要移除的模型字段名。
+     * @return 被移除的值；未保存时返回 None。
+     * @throws JsonException 保存类型与 T 不匹配，错误码为 `codec_contract`；字段已移除。
+     * @group 20-generated-spi 生成代码 SPI
+     */
     public func take<T>(name: String): Option<T> { typedField<T>(name, values.remove(name)) }
 
-    /** 保存同名子类构造参数的输入类型和解码方法。 */
+    /**
+     * 为子类构造参数登记解码方法。同名参数再次登记时替换原方法。
+     *
+     * @param name 构造参数对应的模型字段名。
+     * @param read 需要按构造参数类型 T 解码时，从当前位置消费一个值的回调。
+     * @group 20-generated-spi 生成代码 SPI
+     */
     public func registerConstructorReader<T>(name: String, read: (JsonReader) -> T): Unit {
         let readers = match (constructorReaders) {
             case Some(items) => items
@@ -83,7 +115,15 @@ public class GeneratedInheritedFieldValuesV1 {
         readers[name] = GeneratedInheritedTypedConstructorReaderV1<T>(read)
     }
 
-    /** 当构造参数类型不同于祖先字段类型时，按构造参数类型读取已匹配的字段。 */
+    /**
+     * 当登记的构造参数类型不同于祖先字段类型 T 时，按构造参数类型解码并保存字段值。
+     *
+     * @param name 已由外部名称匹配到的模型字段名。
+     * @param reader 位于字段值起点的语义读取器。
+     * @return 已调用登记的读取方法并保存结果时为 true；未登记或类型相同时为 false，不消费值。
+     * @throws Exception 登记的读取方法抛错时原样传播，不保存此次结果。
+     * @group 20-generated-spi 生成代码 SPI
+     */
     public func tryReadConstructorOverride<T>(name: String, reader: JsonReader): Bool {
         if (let Some(readers) <- constructorReaders) {
             if (let Some(selected) <- readers.get(name)) {
@@ -95,7 +135,14 @@ public class GeneratedInheritedFieldValuesV1 {
         false
     }
 
-    /** 在一次对象解码中按具体类型延迟绑定并复用祖先 codec。 */
+    /**
+     * 在一次对象解码中按具体类型 T 延迟绑定并复用祖先 codec。
+     *
+     * @param create 尚未缓存该类型时调用的工厂。
+     * @return 当前对象已缓存的同类型 codec，或此次创建并缓存的实例。
+     * @throws Exception 工厂创建失败时原样传播，不缓存失败结果。
+     * @group 20-generated-spi 生成代码 SPI
+     */
     public func resolveAncestorCodec<T>(create: () -> T): T {
         let codecs = match (ancestorCodecs) {
             case Some(items) => items
@@ -130,11 +177,29 @@ public class GeneratedInheritedFieldValuesV1 {
  * @group 20-generated-spi 生成代码 SPI
  */
 public interface GeneratedInheritedObjectDecodeV1<T> {
-    /** 识别并消费一个字段的当前值；未识别时不推进 reader。 */
+    /**
+     * 识别外部字段名并用声明类型的 codec 解码当前值。
+     *
+     * @param _ 区分继承链上声明类型 T 的标记。
+     * @param wireName 已解码的 JSON 成员名，可与模型字段名不同。
+     * @param reader 已读完成员名、正等待消费字段值的读取器。
+     * @param fields 当前对象共享的祖先字段状态，接收已解码的值。
+     * @return 识别并消费字段时为 true；未识别时为 false，不推进读取器。
+     * @throws JsonException 字段解码失败或读取预算耗尽。
+     * @group 20-generated-spi 生成代码 SPI
+     */
     static func tryReadInheritedObjectFieldV1(_: GeneratedCodecTokenV1<T>, wireName: String,
         reader: JsonReader, fields: GeneratedInheritedFieldValuesV1): Bool
 
-    /** 将存在的可变字段写入已构造的实例，不重复运行祖先构造函数。 */
+    /**
+     * 将存在的可变字段写入已构造的实例，不重复运行祖先构造函数。
+     *
+     * @param _ 区分继承链上声明类型 T 的标记。
+     * @param fields 保留构造参数取走后剩余字段的解码状态。
+     * @param target 接收祖先字段的已构造实例。
+     * @throws JsonException 已捕获的字段类型不符合祖先声明。
+     * @group 20-generated-spi 生成代码 SPI
+     */
     static func applyInheritedObjectFieldsV1(_: GeneratedCodecTokenV1<T>, fields: GeneratedInheritedFieldValuesV1,
         target: T): Unit
 }
@@ -151,12 +216,35 @@ private interface GeneratedInheritedDecodeTokenV1<T> {
     func applyFields(fields: GeneratedInheritedFieldValuesV1, target: T): Unit
 }
 
+/**
+ * 对实现继承解码协议的类型，用类型标记选择声明类型 T 的静态字段读取与赋值逻辑。
+ *
+ * @group 20-generated-spi 生成代码 SPI
+ */
 extend<T> GeneratedCodecTokenV1<T> <: GeneratedInheritedDecodeTokenV1<T>
     where T <: GeneratedInheritedObjectDecodeV1<T> {
+    /**
+     * 将当前成员交给 T 的继承字段读取方法。
+     *
+     * @param wireName 已解码的 JSON 成员名。
+     * @param reader 当前定位到成员值的语义读取器。
+     * @param fields 此对象解码期间共享的字段状态。
+     * @return 已消费值时为 true；未识别时为 false，保留当前位置。
+     * @throws JsonException 字段解码或读取预算检查失败。
+     * @group 20-generated-spi 生成代码 SPI
+     */
     public func tryRead(wireName: String, reader: JsonReader, fields: GeneratedInheritedFieldValuesV1): Bool {
         T.tryReadInheritedObjectFieldV1(this, wireName, reader, fields)
     }
 
+    /**
+     * 调用 T 的继承字段赋值方法，不另建父类对象。
+     *
+     * @param fields 当前对象中尚待交接的字段状态。
+     * @param target 接收可变字段的已构造实例。
+     * @throws JsonException 保存的字段类型与声明不符。
+     * @group 20-generated-spi 生成代码 SPI
+     */
     public func applyFields(fields: GeneratedInheritedFieldValuesV1, target: T): Unit {
         T.applyInheritedObjectFieldsV1(this, fields, target)
     }
@@ -2271,6 +2359,12 @@ public class GeneratedSupportV1 {
 
     /**
      * 以实际父类声明的 codec 读取当前字段；接口或未知字段返回 false 且不消费值。
+     *
+     * @param wireName 输入对象中已解码的 JSON 成员名。
+     * @param reader 当前定位到字段值的语义读取器。
+     * @param fields 为本次对象解码保存祖先字段的状态。
+     * @return 父类协议已识别并消费字段时为 true，否则为 false。
+     * @throws JsonException 真实父类缺少继承解码协议（`codec_contract`），或字段解码失败。
      * @group 20-generated-spi 生成代码 SPI
      */
     public static func tryReadInheritedObjectField<T>(wireName: String, reader: JsonReader,
@@ -2284,6 +2378,10 @@ public class GeneratedSupportV1 {
 
     /**
      * 用父类生成的赋值逻辑把已读取的可变字段写入已构造的子类实例。
+     *
+     * @param fields 构造参数取走后保留的祖先字段状态。
+     * @param target 接收字段的子类实例；父类型为接口且没有解码协议时不赋值。
+     * @throws JsonException 真实父类缺少继承解码协议或保存的字段类型不匹配，错误码为 `codec_contract`。
      * @group 20-generated-spi 生成代码 SPI
      */
     public static func applyInheritedObjectFields<T>(fields: GeneratedInheritedFieldValuesV1, target: T): Unit {
@@ -2296,6 +2394,9 @@ public class GeneratedSupportV1 {
 
     /**
      * 在原快速输入上创建语义 reader，不复制输入，也不另起读取上下文。
+     *
+     * @param reader 已定位到待解码值的快速读取器。
+     * @return 与原读取器共享读取进度和预算的语义读取器。
      * @group 20-generated-spi 生成代码 SPI
      */
     public static func semanticReader(reader: GeneratedSupportV1Reader): JsonReader {

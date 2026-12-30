@@ -25,50 +25,115 @@ import std.collection.ArrayList
  * Nothing here reads a body, opens a connection or retains a socket.
  */
 
-/* Why a message head could not be parsed. */
+/**
+ * 标识 HTTP/1.1 消息头被拒绝的原因。
+ */
 public enum Http1ParseErrorCode {
-    /* The head exceeds the configured total byte limit. */
+    /**
+     * 头部总字节数超过限制。
+     */
     | HeaderTooLarge
-    /* A line exceeds the configured per-line byte limit. */
+    /**
+     * 起始行或字段行超过单行上限。
+     */
     | LineTooLong
-    /* A line ending is not an exact CRLF pair. */
+    /**
+     * 行尾未使用完整的 CRLF。
+     */
     | InvalidLineEnding
-    /* The start line does not have the request or response shape. */
+    /**
+     * 起始行不符合请求行或状态行语法。
+     */
     | InvalidStartLine
-    /* The version is not HTTP/1.1. */
+    /**
+     * 版本标记不是 HTTP/1.1。
+     */
     | InvalidVersion
-    /* The response status is not three decimal digits. */
+    /**
+     * 状态码不符合三位十进制格式。
+     */
     | InvalidStatus
-    /* The request target is malformed or ambiguous for its method. */
+    /**
+     * 请求目标非法或与方法不符。
+     */
     | InvalidRequestTarget
-    /* A header line has no valid field name or value. */
+    /**
+     * 字段名称或值不符合语法。
+     */
     | InvalidHeader
-    /* A header line starts with whitespace (obsolete folding). */
+    /**
+     * 行首空白构成已废弃的折行。
+     */
     | ObsoleteLineFolding
-    /* The request has no Host field, two of them, or a mismatched one. */
+    /**
+     * 请求的 Host 缺失、重复或与目标不符。
+     */
     | MissingOrDuplicateHost
-    /* The parser was fed again after the head completed. */
+    /**
+     * 已完成的解析器再次收到输入。
+     */
     | ParserAlreadyCompleted
 }
 
-/* Raised for a rejected head; `code` distinguishes the rejected shape. */
+/**
+ * 报告 HTTP/1.1 起始行或字段解析错误。
+ */
 public class Http1ParseException <: Exception {
+    /**
+     * 记录消息头解析失败的类别。
+     * @return 消息头解析失败的类别。
+     */
     public let code: Http1ParseErrorCode
 
+    /**
+     * 保留消息头解析诊断。
+     * @param code 错误类别。
+     * @param message 具体拒绝原因。
+     */
     public init(code: Http1ParseErrorCode, message: String) {
         super(message)
         this.code = code
     }
 }
 
-/* A parsed request head plus the framing decision its fields support. */
+/**
+ * 请求起始行、字段和对应的正文边界。
+ */
 public class Http1RequestHead {
+    /**
+     * 记录请求行中的方法令牌。
+     * @return 请求行中的方法令牌。
+     */
     public let method: HttpMethod
+    /**
+     * 记录请求行中的目标原文。
+     * @return 请求行中的目标原文。
+     */
     public let target: String
+    /**
+     * 记录请求使用的 HTTP 版本。
+     * @return 请求使用的 HTTP 版本。
+     */
     public let version: HttpVersion
+    /**
+     * 记录保持原顺序的请求字段。
+     * @return 保持原顺序的请求字段。
+     */
     public let headers: HttpHeaders
+    /**
+     * 记录请求正文的读取方式。
+     * @return 请求正文的读取方式。
+     */
     public let framing: Http1BodyFraming
 
+    /**
+     * 组合请求头，不重新推导分帧方式。
+     * @param method 请求方法。
+     * @param target 请求目标原文。
+     * @param version 请求协议版本。
+     * @param headers 请求字段集合。
+     * @param framing 与字段一致的正文边界。
+     */
     public init(
         method: HttpMethod,
         target: String,
@@ -84,14 +149,44 @@ public class Http1RequestHead {
     }
 }
 
-/* A parsed response head plus the framing decision its fields support. */
+/**
+ * 响应状态行、字段和对应的正文边界。
+ */
 public class Http1ResponseHead {
+    /**
+     * 记录响应使用的协议版本。
+     * @return 响应使用的协议版本。
+     */
     public let version: HttpVersion
+    /**
+     * 记录响应状态码。
+     * @return 响应状态码。
+     */
     public let status: UInt16
+    /**
+     * 记录状态行原因短语，可为空串。
+     * @return 状态行原因短语，可为空串。
+     */
     public let reason: String
+    /**
+     * 记录保持原顺序的响应字段。
+     * @return 保持原顺序的响应字段。
+     */
     public let headers: HttpHeaders
+    /**
+     * 记录结合请求方法得出的响应正文边界。
+     * @return 结合请求方法得出的响应正文边界。
+     */
     public let framing: Http1BodyFraming
 
+    /**
+     * 组合响应头，不重新推导分帧方式。
+     * @param version 响应协议版本。
+     * @param status 响应状态码。
+     * @param reason 原因短语。
+     * @param headers 响应字段集合。
+     * @param framing 与状态及请求方法一致的分帧方式。
+     */
     public init(
         version: HttpVersion,
         status: UInt16,
@@ -107,50 +202,89 @@ public class Http1ResponseHead {
     }
 }
 
-/*
- * A completed request head and the bytes that followed it in the same feed.
- * `remaining` is an independent copy, so a caller may mutate it without
- * changing what a second read returns.
+/**
+ * 一次解析完成的请求头及同批输入中紧随其后的字节。
  */
 public struct Http1ParsedRequestHead {
+    /**
+     * 记录解析出的完整请求头。
+     * @return 解析出的完整请求头。
+     */
     public let head: Http1RequestHead
     private let ownedRemaining: Array<Byte>
 
+    /**
+     * 读取请求头后剩余字节的独立副本，可交给正文读取器。
+     * @return 请求头后剩余字节的独立副本，可交给正文读取器。
+     */
     public prop remaining: Array<Byte> {
         get() { ownedRemaining.clone() }
     }
 
+    /**
+     * 保存请求头并复制剩余字节。
+     * @param head 已解析的请求头。
+     * @param remaining 同批输入中头部之后的字节。
+     */
     public init(head: Http1RequestHead, remaining: Array<Byte>) {
         this.head = head
         this.ownedRemaining = remaining.clone()
     }
 }
 
-/* The response counterpart of `Http1ParsedRequestHead`; the tail order is the same. */
+/**
+ * 一次解析完成的响应头及同批输入中紧随其后的字节。
+ */
 public struct Http1ParsedResponseHead {
+    /**
+     * 记录解析出的完整响应头。
+     * @return 解析出的完整响应头。
+     */
     public let head: Http1ResponseHead
     private let ownedRemaining: Array<Byte>
 
+    /**
+     * 读取响应头后剩余字节的独立副本，修改不影响再次读取。
+     * @return 响应头后剩余字节的独立副本，修改不影响再次读取。
+     */
     public prop remaining: Array<Byte> {
         get() { ownedRemaining.clone() }
     }
 
+    /**
+     * 保存响应头并复制剩余字节。
+     * @param head 已解析的响应头。
+     * @param remaining 同批输入中头部之后的字节。
+     */
     public init(head: Http1ResponseHead, remaining: Array<Byte>) {
         this.head = head
         this.ownedRemaining = remaining.clone()
     }
 }
 
-/* Incremental HTTP/1.1 server-side request-head parser. */
+/**
+ * 逐批接收字节，解析一份 HTTP/1.1 请求头。
+ */
 public class Http1RequestHeadParser {
     private let limits: HttpLimits
     private let accumulator: Http1HeadAccumulator
 
+    /**
+     * 创建单次使用的请求头解析器。
+     * @param limits 头部字节、行长和条数限制，默认采用 HttpLimits 的默认值。
+     */
     public init(limits!: HttpLimits = HttpLimits()) {
         this.limits = limits
         this.accumulator = Http1HeadAccumulator(limits)
     }
 
+    /**
+     * 追加输入并在头部结束后校验目标、Host 和分帧声明。
+     * @param input 按接收顺序提供的字节，不必按行切分。
+     * @return 未收齐返回 None，否则返回头和剩余字节。
+     * @throws Http1ParseException 请求头非法、超限或完成后再次输入。
+     * @throws Http1FramingException 正文分帧声明无效或冲突。
+     */
     public func feed(input: Array<Byte>): ?Http1ParsedRequestHead {
         if (let Some(completed) <- accumulator.feed(input)) {
             let start = parseRequestLine(completed.head, 0, firstLineEnd(completed.head))
@@ -176,18 +310,32 @@ public class Http1RequestHeadParser {
     }
 }
 
-/* Incremental HTTP/1.1 client-side response-head parser. */
+/**
+ * 逐批接收字节，解析一份 HTTP/1.1 响应头。
+ */
 public class Http1ResponseHeadParser {
     private let limits: HttpLimits
     private let requestMethod: HttpMethod
     private let accumulator: Http1HeadAccumulator
 
+    /**
+     * 创建单次使用的响应头解析器。
+     * @param requestMethod 用于判断 HEAD 和 CONNECT 语义的原请求方法。
+     * @param limits 头部字节、行长和条数限制，默认采用 HttpLimits 的默认值。
+     */
     public init(requestMethod: HttpMethod, limits!: HttpLimits = HttpLimits()) {
         this.requestMethod = requestMethod
         this.limits = limits
         this.accumulator = Http1HeadAccumulator(limits)
     }
 
+    /**
+     * 追加输入并在头部结束后解析状态和分帧声明。
+     * @param input 按接收顺序提供的字节，可跨行分批。
+     * @return 未收齐返回 None，否则返回响应头和剩余字节；信息响应也单独完成。
+     * @throws Http1ParseException 响应头非法、超限或完成后再次输入。
+     * @throws Http1FramingException 正文分帧声明无效、冲突或被禁止。
+     */
     public func feed(input: Array<Byte>): ?Http1ParsedResponseHead {
         if (let Some(completed) <- accumulator.feed(input)) {
             let start = parseResponseLine(completed.head, 0, firstLineEnd(completed.head))

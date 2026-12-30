@@ -38,6 +38,17 @@ oros/
 - **开发贡献者**：先阅读 [代码规范](AGENTS.md)、[总体设计](docs/oros/design.md)、[包职责与依赖](docs/oros/packages.md)、[决策记录](DECISIONS.md) 与 [当前进度](docs/engineering/PROGRESS.md)。
 - **发布与验收**：参考 [支持范围](SUPPORT.md)、[路线图](ROADMAP.md)、[验收规范](docs/acceptance/ACCEPTANCE.md) 与 [需求追踪](docs/acceptance/TRACEABILITY.md)。
 
+离线 API 参考：在仓库根目录使用 Python 3.11+、Linux x86_64 和与 cjdoc Nightly 匹配的 Cangjie Daily、stdx。
+加载 SDK 并将已校验的 `cjdoc` 和同目录的 `chir-worker-main` 加入 PATH，指定尚不存在的仓外目录：
+
+```bash
+python3 -B scripts/generate_api_docs.py --work "$HOME/oros-api-docs"
+```
+
+使用包含 [cjdoc #312](https://github.com/lIlIIlIll/cjdoc/pull/312) 的 Nightly。
+成功后打开 `$HOME/oros-api-docs/site/html/index.html`，按 Ctrl+K 搜索。
+源码模式不展开宏，相关组保留 `partial` 状态。生成目录含机器可读的源码信息。
+
 ## 本地验证
 
 加载目标 Cangjie Daily SDK 环境后，可在仓库根目录使用仓外临时目录运行验证门禁（需要 Bash、C17 编译器、`ar`、GNU binutils、GNU `timeout` 与 Python 3.11+）：

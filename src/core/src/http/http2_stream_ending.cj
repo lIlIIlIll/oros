@@ -31,12 +31,29 @@ enum Http2ResetOrigin {
     }
 }
 
-/** Why one stream ended. Retained after cleanup so a waiter can classify it. */
+/**
+ * 标识 HTTP/2 流方向结束或整条流终止的原因。
+ */
 public enum Http2StreamEnding {
+    /**
+     * 收到对端 END_STREAM。
+     */
     | PeerEndStream
+    /**
+     * 本地发送方向已结束。
+     */
     | LocalEndStream
+    /**
+     * 流被重置，携带重置错误码。
+     */
     | Reset(Http2ErrorCode)
+    /**
+     * 所在连接关闭，携带连接错误码。
+     */
     | ConnectionClosed(Http2ErrorCode)
+    /**
+     * 流操作因取消结束。
+     */
     | Cancelled
 }
 

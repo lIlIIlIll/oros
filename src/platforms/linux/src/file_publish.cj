@@ -99,11 +99,22 @@ private func abortPublication(stage: CPointer<Unit>, primary: Exception, checkin
     primary
 }
 
+/**
+ * 为可信目录提供原子文件发布能力，通过临时文件写入并重命名发布目标。
+ */
 extend LinuxDirectory <: AtomicFilePublisher {
-    /// Synchronous name publication, not a durability barrier. The caller owns
-    /// the trusted directory and serializes external changes during recheck.
-    /// A failing recheck keeps its exception identity. If abort also fails,
-    /// its I/O error precedes the old causedBy chain; do not share that exception concurrently.
+    /**
+     * 同步将整块字节写入同目录临时文件，通过复查后再重命名发布，不提供持久化屏障。调用方须拥有该目录并在复查期间串行化外部变更。
+     *
+     * @param name 单个目标文件名，1 至 4096 字节，不能为 `.`、`..`，不能含路径分隔符或 ASCII 控制字符。
+     * @param source 本次借用的完整文件内容。
+     * @param mode 发布模式，`CreateOnly` 拒绝覆盖已有目标，`Replace` 允许原子替换。
+     * @param beforePublish 写入完成、正式发布前执行的同步复查回调；抛出异常时保留原异常身份并中止暂存，若中止也失败则将其 I/O 错误链入 `causedBy` 前端。
+     * @param options 调用方的取消与截止时间，期限须与引擎时钟同域。
+     * @throws IllegalArgumentException 文件名无效或期限时钟域不匹配。
+     * @throws IllegalStateException 不在任务作用域内，或调用来自文件完成分发线程。
+     * @throws IOException 目录正有另一发布在进行、已取消或超时、目录关闭或暂存及发布失败。
+     */
     public func writeAtomically(name: String, source: ByteView, mode: FilePublishMode,
         beforePublish: () -> Unit, options!: IOOptions): Unit {
         checkChild(name, options)

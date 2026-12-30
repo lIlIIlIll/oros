@@ -33,6 +33,9 @@ import std.sync.Monitor
  * queued. `close()`/`finish()` do wait for an active call to leave, because
  * releasing the arrays under a running decode would tear the incremental state.
  */
+/**
+ * 增量解析 UTF-8 事件流，替换无效字节序列，不缓存已派发事件。
+ */
 public class SseDecoder {
     private let limits: SseLimits
 
@@ -63,16 +66,31 @@ public class SseDecoder {
     private var closed = false
 
     /* Last cursor committed at a blank line, including for an id-only block. */
+    /**
+     * 保留最近提交的游标，只有 id 行也可更新。
+     *
+     * @return 当前事件标识，空串表示没有续传位置。
+     */
     public prop lastEventId: String {
         get() { synchronized(gate) { cursor } }
     }
 
     /* Last valid digit-only retry, applied at its line end and clamped. */
+    /**
+     * 记录纯数字 retry 行给出的重试提示。
+     *
+     * @return 经上限截断的毫秒数，未收到有效提示时为 None。
+     */
     public prop retryMilliseconds: ?UInt64 {
         get() { synchronized(gate) { retry } }
     }
 
     /* Retained arrays and UTF-8 strings, excluding returned events and input. */
+    /**
+     * 统计解码器保留的数组和字符串。
+     *
+     * @return 占用字节数，不含输入与已交付事件。
+     */
     public prop retainedBytes: UInt64 {
         get() {
             synchronized(gate) {
@@ -86,6 +104,13 @@ public class SseDecoder {
      * Creates a bounded decoder. Malformed UTF-8 is replaced, never rejected.
      * @param limits Validated decoder resource limits.
      * @param lastEventId Initial committed cursor, without CR, LF or NUL.
+     */
+    /**
+     * 以初始游标和资源限额创建空解码器。
+     *
+     * @param limits 编解码限额，默认使用 SseLimits()。
+     * @param lastEventId 事件游标，默认空串。
+     * @throws SseException 游标含禁用字符或超出适用的标识限制。
      */
     public init(limits!: SseLimits = SseLimits(), lastEventId!: String = "") {
         if (lastEventId.size > limits.maximumIdBytes) {
@@ -110,6 +135,16 @@ public class SseDecoder {
      * @param offset Start of the input window.
      * @param length Window length, defaulting to the remaining array.
      * @return Relative consumed-byte count and at most one event.
+     */
+    /**
+     * 解析到首个完整事件即停止，调用方须保存未消费后缀。超出资源限制时关闭并释放存储。
+     *
+     * @param bytes 调用方持有的输入数组，不保留引用。
+     * @param offset 窗口起始字节偏移，默认零。
+     * @param length 窗口字节数，默认取至数组末尾。
+     * @return 相对输入窗口的消耗量和至多一个事件。
+     * @throws IllegalArgumentException 输入窗口越界或长度为负。
+     * @throws SseException 解码已结束、发生并发调用或资源超限。
      */
     public func decode(bytes: Array<Byte>, offset!: Int64 = 0,
         length!: ?Int64 = None<Int64>): SseDecodeResult {
@@ -159,6 +194,9 @@ public class SseDecoder {
      * event at EOF is never delivered, but the cursor already committed by an
      * `id` line is kept. The decoder cannot be reused afterwards.
      */
+    /**
+     * 通知物理 EOF，丢弃不完整的末尾事件并保留已提交的游标与重试提示。
+     */
     public func finish(): Unit {
         synchronized(gate) {
             if (closed || ended) { return }
@@ -187,6 +225,9 @@ public class SseDecoder {
     internal func responseRetry(): ?UInt64 { synchronized(gate) { if (freshRetry) { retry } else { None } } }
 
     /* Idempotently releases all arrays and strings, including cursor state. */
+    /**
+     * 幂等释放缓冲并清空游标和重试提示。
+     */
     public func close(): Unit {
         synchronized(gate) { closeLocked() }
     }

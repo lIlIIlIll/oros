@@ -8,11 +8,29 @@ import oros.time.Clock
 import std.collection.ArrayList
 import std.sync.Monitor
 
-/** Atomic totals for one budget. Waiting reservations own no bytes. */
+/**
+ * HTTP 内容存储额度的瞬时占用统计。
+ */
 public struct HttpBufferSnapshot {
+    /**
+     * 记录当前尚未归还的预留字节数。
+     * @return 当前尚未归还的预留字节数。
+     */
     public let reservedBytes: UInt64
+    /**
+     * 记录同时预留字节数的峰值。
+     * @return 同时预留字节数的峰值。
+     */
     public let highWaterBytes: UInt64
+    /**
+     * 记录等待内容存储额度的人数。
+     * @return 等待内容存储额度的人数。
+     */
     public let waiting: Int64
+    /**
+     * 记录预算是否已关闭。
+     * @return 预算是否已关闭。
+     */
     public let isClosed: Bool
 
     init(used: UInt64, peak: UInt64, waiting: Int64, closed: Bool) {
@@ -23,7 +41,9 @@ public struct HttpBufferSnapshot {
     }
 }
 
-/** One reservation. The owner must close it when the storage is no longer in use. */
+/**
+ * 代表一次内容存储字节预留，使用结束必须归还。
+ */
 public class HttpBufferLease {
     private let budget: HttpBufferBudget
     let bytes: UInt64
@@ -39,12 +59,15 @@ public class HttpBufferLease {
         }
     }
 
-    /** Concurrent calls return the bytes only once, even after the budget closes. */
+    /**
+     * 归还本次额度，预算已关闭也有效；并发调用仅归还一次。
+     */
     public func close(): Unit { budget.release(this) }
 }
 
-/** Thread-safe shared cap on active HTTP content storage, not wire or request capacity.
- * Positive byte limit, 0..65536 FIFO waiters. Zero waiters means fail fast. */
+/**
+ * 跨 HTTP 内容存储共享的线程安全字节额度，按先进先出排队，不代替传输或请求额度。
+ */
 public class HttpBufferBudget {
     private let maximumBytes: UInt64
     private let maximumWaiters: Int64
@@ -57,11 +80,23 @@ public class HttpBufferBudget {
     private var closed = false
     private var revision = 0u64
 
+    /**
+     * 创建独立预算。
+     * @param maximumBytes 可预留的总字节数，必须为正。
+     * @param maximumWaiters 零至 65536，默认零，无法即时取得就失败。
+     * @throws IllegalArgumentException 字节数为零或队列容量越界。
+     */
     public init(maximumBytes: UInt64, maximumWaiters!: Int64 = 0) {
         this(None, maximumBytes, maximumWaiters)
     }
 
-    /** Share admission sealing and the group waiter cap while retaining this budget's byte cap. */
+    /**
+     * 共享组的封闭和排队上限，保留本预算的独立字节限制。
+     * @param group 参与的接纳组。
+     * @param maximumBytes 可预留的正字节数。
+     * @param maximumWaiters 本地队列容量，默认零。
+     * @throws IllegalArgumentException 字节数为零或队列容量不在零至 65536。
+     */
     public init(group: HttpAdmissionGroup, maximumBytes: UInt64, maximumWaiters!: Int64 = 0) {
         this(Some(group), maximumBytes, maximumWaiters)
     }
@@ -75,18 +110,38 @@ public class HttpBufferBudget {
         this.group = group
     }
 
+    /**
+     * 观察预算占用，不预留字节。
+     * @return 字节占用、峰值、排队和关闭状态。
+     */
     public func snapshot(): HttpBufferSnapshot {
         synchronized(gate) { HttpBufferSnapshot(used, peak, queue.size, closed) }
     }
 
-    /** Reserve 1..maximumBytes or throw IllegalArgumentException. A full queue reports
-     * Busy(0). Waits inherit the caller's stop and deadline. Never wait while holding
-     * resources needed to release an earlier lease. Clock callbacks cannot reenter. */
+    /**
+     * 预留内容存储额度；等待时不能持有归还较早租约所需的资源。
+     * @param bytes 从一到预算总量的字节数。
+     * @param clock 判断期限的时钟，回调不能重入。
+     * @param options 本次 I/O 期限和取消选项，默认 IOOptions()。
+     * @return 使用后须关闭的租约。
+     * @throws IllegalArgumentException 字节数越界或期限时钟不匹配。
+     * @throws IllegalStateException 重入预留。
+     * @throws IOException 队满报 Busy(0)，关闭、取消或到期也会失败。
+     */
     public func reserve(bytes: UInt64, clock: Clock, options!: IOOptions = IOOptions()): HttpBufferLease {
         reserve(bytes, clock, options, immediateOnly: false)
     }
 
-    /** H2 callers already holding a stream may not wait on a group-bound budget. */
+    /**
+     * 为已持有 HTTP/2 流的操作预留额度，绑定共享组时不得排队等待。
+     * @param bytes 从一到预算总量的字节数。
+     * @param clock 判断期限的时钟。
+     * @param options 本次 I/O 期限和取消选项，默认 IOOptions()。
+     * @return 须归还的内容租约。
+     * @throws IllegalArgumentException 字节数越界或期限时钟不匹配。
+     * @throws IllegalStateException 重入预留。
+     * @throws IOException 无可用额度且不可等待、关闭或停止。
+     */
     protected func reserveForOpenStream(
         bytes: UInt64,
         clock: Clock,
@@ -224,7 +279,9 @@ public class HttpBufferBudget {
         }
     }
 
-    /** Seal admission and wake all waiters with Closed(0). Existing leases remain charged. */
+    /**
+     * 拒绝新预留并唤醒等待者，不撤销已发租约；可重复关闭。
+     */
     public func close(): Unit {
         synchronized(gate) {
             if (closed) { return }

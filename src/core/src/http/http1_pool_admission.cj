@@ -6,25 +6,57 @@ package oros.http
 import oros.io.IOOptions
 import std.collection.ArrayList
 
-/** Opt-in hard bounds for the client's assembled connections and waiters.
- * Reserved, active, idle and not-yet-retired connections all consume capacity. */
+/**
+ * 限制池连接与排队人数；预留、活动、空闲和未退役连接均占额度。
+ */
 public class Http1PoolPolicy {
+    /**
+     * 记录连接池总槽位上限。
+     * @return 连接池总槽位上限。
+     */
     public let maximumConnections: Int64
+    /**
+     * 记录每个源站的连接数上限。
+     * @return 每个源站的连接数上限。
+     */
     public let maximumConnectionsPerOrigin: Int64
+    /**
+     * 记录全池保留的空闲连接数上限。
+     * @return 全池保留的空闲连接数上限。
+     */
     public let maximumIdleConnections: Int64
+    /**
+     * 记录等待连接的排队人数上限，零表示不排队。
+     * @return 等待连接的排队人数上限，零表示不排队。
+     */
     public let maximumWaiters: Int64
+    /**
+     * 记录空闲连接可保留的最长时间。
+     * @return 空闲连接可保留的最长时间。
+     */
     public let idleTimeout: Duration
-    /** Optional logical admission, independent of the physical connection cap. */
+    /**
+     * 记录可选的完整请求计数策略，None 表示未配置。
+     * @return 可选的完整请求计数策略，None 表示未配置。
+     */
     public let requests: ?HttpRequestPolicy
     let group: ?HttpAdmissionGroup
 
-    /** Keep the supplied physical limits and opt into per-client request accounting. */
+    /**
+     * 启用独立的客户端逻辑请求计数。
+     * @param requests 新的请求限制。
+     * @param base 保留连接限制和共享组的基础策略，默认新建。
+     */
     public init(requests: HttpRequestPolicy, base!: Http1PoolPolicy = Http1PoolPolicy()) {
         this(base, Some(requests), base.group)
     }
 
-    /** Bind shared admission without replacing an existing request policy.
-     * @throws IllegalArgumentException if base already belongs to a group. */
+    /**
+     * 加入共享接纳组，不替换已有请求策略。
+     * @param group 共享组。
+     * @param base 默认新建的基础策略。
+     * @throws IllegalArgumentException 基础策略已加入组。
+     */
     public init(group: HttpAdmissionGroup, base!: Http1PoolPolicy = Http1PoolPolicy()) {
         this(base, base.requests, Some(group))
         if (base.group.isSome()) { throw IllegalArgumentException("HTTP/1 admission group already bound") }
@@ -40,6 +72,15 @@ public class Http1PoolPolicy {
         this.group = group
     }
 
+    /**
+     * 配置物理连接池，不启用逻辑请求计数。
+     * @param maximumConnections 总连接数，默认 128。
+     * @param maximumConnectionsPerOrigin 单源站连接数，默认 16。
+     * @param maximumIdleConnections 空闲上限，默认 32，零不保留。
+     * @param maximumWaiters 队列容量，默认 256。
+     * @param idleTimeout 空闲期限，默认 90 秒。
+     * @throws IllegalArgumentException 总数不在 1 至 65536、单源站数非正、空闲数为负、任一分项超过总数、队列不在零至 65536 或期限非正。
+     */
     public init(maximumConnections!: Int64 = 128, maximumConnectionsPerOrigin!: Int64 = 16,
         maximumIdleConnections!: Int64 = 32, maximumWaiters!: Int64 = 256,
         idleTimeout!: Duration = 90 * Duration.second) {

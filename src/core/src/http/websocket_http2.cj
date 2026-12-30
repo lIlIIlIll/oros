@@ -9,15 +9,32 @@ import std.collection.ArrayList
 
 private const WebSocketProtocol = "websocket"
 
-/** A validated WebSocket session or the readable refusal of its CONNECT.
- * The caller closes the returned owner in either case. */
+/**
+ * 扩展 CONNECT 升级结果，调用方须关闭成功会话或被拒绝的响应流。
+ */
 public enum Http2WebSocketResult {
+    /**
+     * 通过校验的 WebSocket 会话。
+     */
     | Connected(WebSocketSession)
+    /**
+     * 可继续读取 HTTP 响应的拒绝流。
+     */
     | Rejected(Http2Stream)
 }
 
-/** Opens RFC 8441 on an already selected HTTP/2 connection. The caller must
- * have selected that connection for the request origin. There is no fallback. */
+/**
+ * 在已经选定的 HTTP/2 连接上发起 RFC 8441 握手，不回退其他协议。
+ * @param connection 由调用方为请求源站选定的连接。
+ * @param request 目标、子协议和额外字段。
+ * @param crypto 只用于帧掩码的提供方。
+ * @param limits 默认 WebSocketLimits()。
+ * @param options 本次 I/O 期限和取消选项，默认 IOOptions()。
+ * @return 须关闭的会话或可读拒绝流。
+ * @throws WebSocketException 握手响应字段或子协议非法。
+ * @throws IllegalArgumentException 期限与时钟域不符。
+ * @throws IOException 操作被停止、超时或传输失败。
+ */
 public func connectWebSocket(connection: Http2Connection, request: WebSocketHandshakeRequest, crypto: WebSocketCrypto,
     limits!: WebSocketLimits = WebSocketLimits(), options!: IOOptions = IOOptions()): Http2WebSocketResult {
     options.checkActive(connection.clock)
@@ -25,8 +42,18 @@ public func connectWebSocket(connection: Http2Connection, request: WebSocketHand
     awaitWebSocket(stream, request, crypto, limits, options)
 }
 
-/** Opens RFC 8441 using the existing HTTP/2 origin pool; a successful session
- * holds one logical lease until close. The crypto provider is for masks only. */
+/**
+ * 通过现有 HTTP/2 源站池发起 RFC 8441 握手，成功会话在关闭前占用一个逻辑租约。
+ * @param client 持有连接池的客户端。
+ * @param request 握手目标与协议提议。
+ * @param crypto 仅提供掩码的服务。
+ * @param limits 默认 WebSocketLimits()。
+ * @param options 本次 I/O 期限和取消选项，默认 IOOptions()。
+ * @return 须关闭的会话或可读拒绝流。
+ * @throws WebSocketException 握手响应字段或子协议非法。
+ * @throws IllegalArgumentException 期限与时钟域不符。
+ * @throws IOException 操作被停止、超时或传输失败。
+ */
 public func connectWebSocket(client: Http2Client, request: WebSocketHandshakeRequest, crypto: WebSocketCrypto,
     limits!: WebSocketLimits = WebSocketLimits(), options!: IOOptions = IOOptions()): Http2WebSocketResult {
     options.checkActive(client.clock)
@@ -34,11 +61,18 @@ public func connectWebSocket(client: Http2Client, request: WebSocketHandshakeReq
     awaitWebSocket(stream, request, crypto, limits, options)
 }
 
-/** Adopts a stream already claimed with `acceptRequest`. Validate before the
- * 200 is queued; on local refusal the caller may still send an HTTP response.
- * The caller checks origin/authentication policy before invoking this method.
- * No extension is negotiated. After commitment a failed handoff resets the
- * stream rather than attempting a second response. */
+/**
+ * 接管已领取的扩展 CONNECT 流，不协商扩展。200 入队前本地校验失败仍可由调用方回复 HTTP；提交后交接失败则重置流，不发送第二个响应。
+ * @param connection 本流所属的服务端连接。
+ * @param stream 已通过 acceptRequest 领取并已核实来源及认证的流。
+ * @param subProtocol 从提议中选择的子协议，默认无。
+ * @param limits 默认 WebSocketLimits()。
+ * @param options 本次 I/O 期限和取消选项，默认 IOOptions()。
+ * @return 接管本流的服务端会话。
+ * @throws IllegalArgumentException 请求不是有效 RFC 8441 握手或所选子协议未被提议。
+ * @throws IllegalArgumentException 期限与时钟域不符。
+ * @throws IOException 操作被停止、超时或传输失败。
+ */
 public func acceptWebSocket(connection: Http2Connection, stream: Http2Stream, subProtocol!: ?String = None,
     limits!: WebSocketLimits = WebSocketLimits(), options!: IOOptions = IOOptions()): WebSocketSession {
     options.checkActive(connection.clock)

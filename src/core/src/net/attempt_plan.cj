@@ -18,13 +18,27 @@ package oros.net
 import std.collection.{ArrayList, HashSet}
 import std.net.IPSocketAddress
 
-/* One planned connection attempt: an endpoint plus its plan coordinates. */
+/**
+ * 交错拨号计划中的一个目标，同时记录全局和同地址族内的位置。
+ */
 public struct ConnectCandidate {
-    /* The endpoint to dial, unchanged from what the resolver or caller gave. */
+    /**
+     * 保留输入中的拨号目标。
+     *
+     * @return 未改写的 IP 地址和端口。
+     */
     public let endpoint: IPSocketAddress
-    /* Position in the complete interleaved plan, from zero. */
+    /**
+     * 在交错计划中的序号。
+     *
+     * @return 从零开始的位置。
+     */
     public let ordinal: Int64
-    /* Position among the candidates of the same address family, from zero. */
+    /**
+     * 在同一地址族内的序号。
+     *
+     * @return 从零开始的去重后位置。
+     */
     public let familyOrdinal: Int64
 
     /*
@@ -38,19 +52,29 @@ public struct ConnectCandidate {
     }
 }
 
-/*
- * An immutable, nonempty candidate sequence with the delay to apply between
- * scheduled attempts. The plan owns its candidates; `candidates` hands out a
- * defensive copy and no mutation reaches the stored plan.
+/**
+ * 持有非空、不可变的拨号候选序列；计划本身不发起连接或等待。
  */
 public struct AttemptPlan {
-    /* Candidates emitted when the caller does not choose a smaller bound. */
+    /**
+     * 默认候选数上限。
+     *
+     * @return 32 个目标。
+     */
     public static let DefaultLimit: Int64 = 32
-    /* Hard upper bound a caller may request. */
+    /**
+     * 允许指定的候选数上限。
+     *
+     * @return 64 个目标。
+     */
     public static let MaximumLimit: Int64 = 64
 
     private let ownedCandidates: Array<ConnectCandidate>
-    /* Non-negative delay between scheduled attempts; the plan does not sleep. */
+    /**
+     * 相邻拨号的计划启动间隔。
+     *
+     * @return 非负时长，零表示可立即启动。
+     */
     public let attemptDelay: Duration
 
     /*
@@ -73,19 +97,40 @@ public struct AttemptPlan {
         this.attemptDelay = attemptDelay
     }
 
-    /* Defensive copy; mutating it cannot change the plan. */
+    /**
+     * 按计划顺序复制所有候选。
+     *
+     * @return 独立数组，修改它不影响计划。
+     */
     public prop candidates: Array<ConnectCandidate> {
         get() { ownedCandidates.clone() }
     }
 }
 
-/** Explicit RFC 8305-style selection for an already resolved destination.
- * `maximumAttempts` caps the deduplicated, family-interleaved candidate sequence,
- * not the number of concurrent calls. A zero delay allows immediate starts. */
+/**
+ * 为已经解析的目标启用 RFC 8305 风格的双栈交错拨号。
+ */
 public struct TcpRacePolicy {
+    /**
+     * 相邻拨号的计划间隔。
+     *
+     * @return 零允许立即启动，否则按指定时长错开。
+     */
     public let attemptDelay: Duration
+    /**
+     * 限制去重交错后的尝试总数，不单独限制并发数。
+     *
+     * @return 1 至 64 个目标。
+     */
     public let maximumAttempts: Int64
 
+    /**
+     * 指定竞速拨号的间隔与尝试总数。
+     *
+     * @param attemptDelay 相邻尝试的非负启动间隔，默认 250 毫秒。
+     * @param maximumAttempts 交错后的候选数上限，默认 32。
+     * @throws IllegalArgumentException 上限不在 1 至 64 之间或间隔为负。
+     */
     public init(attemptDelay!: Duration = 250 * Duration.millisecond, maximumAttempts!: Int64 = AttemptPlan.DefaultLimit) {
         checkAttemptPlanBounds(maximumAttempts, attemptDelay)
         this.attemptDelay = attemptDelay
@@ -100,17 +145,14 @@ private func checkAttemptPlanBounds(limit: Int64, delay: Duration): Unit {
     if (delay < Duration.Zero) { throw IllegalArgumentException("attemptDelay must be non-negative") }
 }
 
-/*
- * Builds the stable interleaving plan from resolved endpoints.
+/**
+ * 按首次出现去重，从首个地址所属族开始交替选择 IPv4 和 IPv6；一族耗尽后按原序追加另一族，再取限额内的前缀。不同 IPv6 区域视为不同端点。
  *
- * Exact duplicate endpoints are removed in first-occurrence order. Distinct
- * IPv6 zones are distinct endpoints. The family of the first unique endpoint is
- * tried first, then the other family; while both remain the plan alternates,
- * and once one family is exhausted the other continues in its original order.
- *
- * `limit` bounds the emitted candidates: the result is the first `limit` items
- * of that complete interleaved sequence, never the interleaving of a truncated
- * input, so a large leading run of one family cannot crowd out the other.
+ * @param endpoints 非空的已解析目标数组。
+ * @param limit 交错后的候选数上限，默认 32。
+ * @param attemptDelay 相邻尝试的非负启动间隔，默认 250 毫秒。
+ * @return 独立持有候选序列的拨号计划。
+ * @throws IllegalArgumentException 上限不在 1 至 64 之间或间隔为负，或目标数组为空。
  */
 public func buildAttemptPlan(endpoints: Array<IPSocketAddress>,
     limit!: Int64 = AttemptPlan.DefaultLimit,

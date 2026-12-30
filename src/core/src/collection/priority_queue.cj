@@ -49,11 +49,11 @@ private class PriorityQueueIterator<T> <: Iterator<T> {
 }
 
 /**
- * Bounded priority queue where `compare(a, b) < 0` gives `a` higher priority.
- * Equal-priority order is unspecified. Comparisons finish before any mutation.
- * Explicit String queues and generic queues (excluding Int64 and natural String)
- * with maxSize <= 1024 use descending storage and expose dequeue order in snapshots
- * and iteration. All other queues expose binary heap order.
+ * 有界优先队列，优先级相同时不保证出队先后。比较须给出一致的严格弱序，不能依赖比较次数和次序。比较期间只能读取本队列的常数时间属性；比较失败原样向外传播，内容、容量与迭代资格不变。
+ *
+ * 构造上限不超过 1024 且元素不是 `Int64` 时采用小型有序队列，但自然序 `String` 除外。其余队列使用二叉堆。选择取决于上限，不随当前元素数改变。
+ *
+ * 容器不克隆或关闭所存对象。不按内容定义相等性或散列。并发共享时需由调用方同步。
  */
 public class PriorityQueue<T> <: Iterable<T> {
     private let limit: Int64
@@ -83,8 +83,13 @@ public class PriorityQueue<T> <: Iterable<T> {
     // Weakly reference the shared token so exhausted/dropped iterators leave no owner<->token cycle under cjnative GC.
     private var activeToken: ?WeakRef<PqModToken<T>> = None
 
-    /// Create an empty queue bounded to `maxSize` elements without preallocation.
-    /// Negative `maxSize` throws `IllegalArgumentException`.
+    /**
+     * 创建采用指定比较器的空队列，不按上限预分配。
+     *
+     * @param maxSize 允许同时入队的元素数上限，可以为零。
+     * @param compare 优先级比较函数。`compare(a, b) < 0` 表示 `a` 比 `b` 更早出队。
+     * @throws IllegalArgumentException 元素数上限为负数。
+     */
     @Frozen
     public init(maxSize: Int64, compare: (T, T) -> Int64) {
         if (maxSize < 0) {
@@ -108,7 +113,11 @@ public class PriorityQueue<T> <: Iterable<T> {
         ordering = StringKeys(natural)
     }
 
-    /// Number of queued elements in O(1); safe to read during comparator callbacks.
+    /**
+     * 以常数时间统计当前元素数。
+     *
+     * @return 已存元素数，不超过 `maxSize`。
+     */
     public prop size: Int64 {
         get() {
             if (let IntegerKeys(queue) <- ordering) {
@@ -121,12 +130,20 @@ public class PriorityQueue<T> <: Iterable<T> {
         }
     }
 
-    /// Configured element limit in O(1); safe to read during comparator callbacks.
+    /**
+     * 以常数时间读取构造时设定的元素数上限。
+     *
+     * @return 允许同时保存的最大元素数，不随扩容而变化。
+     */
     public prop maxSize: Int64 {
         get() { limit }
     }
 
-    /// Whether the queue is empty in O(1); safe to read during comparator callbacks.
+    /**
+     * 以常数时间判断队列是否为空。
+     *
+     * @return 没有待出队元素时为 `true`，否则为 `false`。
+     */
     public prop isEmpty: Bool {
         get() { size == 0 }
     }
@@ -155,7 +172,12 @@ public class PriorityQueue<T> <: Iterable<T> {
         get() { accessState }
     }
 
-    /// Return the minimum element without removing it, or `None` if empty.
+    /**
+     * 在常数时间内查看最高优先级元素，不移除元素，不影响迭代器。
+     *
+     * @return 下一个将出队的元素；空队列返回 `None`。
+     * @throws IllegalStateException 比较期间重入本队列。
+     */
     public func peek(): Option<T> {
         if (let IntegerKeys(queue) <- ordering) {
             return storageValue<Option<Int64>, Option<T>>(queue.peek())
@@ -170,8 +192,12 @@ public class PriorityQueue<T> <: Iterable<T> {
         Some(readUnchecked(0))
     }
 
-    /// Insert with O(log n) comparisons. Small ordered queues move O(n) slots
-    /// in the worst case. Growth and comparisons complete before committing the insertion.
+    /**
+     * 加入一个元素，满队列不会淘汰现有元素。先完成扩容准备和比较，再提交插入。比较次数为 `O(log n)`，小型有序队列最坏需移动 `O(n)` 个槽位。
+     *
+     * @param value 要入队的元素，允许重复。
+     * @throws IllegalStateException 比较期间重入本队列。元素数已达 `maxSize`。
+     */
     @Frozen
     public func push(value: T): Unit {
         if (Array<T>() is Array<Int64> && let IntegerKeys(queue) <- ordering) {
@@ -330,8 +356,12 @@ public class PriorityQueue<T> <: Iterable<T> {
         preparedHeap[hole] = value
     }
 
-    /// Remove the minimum or return `None`. Small ordered queues pop in O(1)
-    /// without comparisons. Binary heaps locate the path before the O(log n) commit.
+    /**
+     * 移除并返回最高优先级元素。小型有序队列无需比较，耗时 `O(1)`；堆先确定调整路径再提交，耗时 `O(log n)`，至多两个元素时不比较。
+     *
+     * @return 出队的元素；队列为空时返回 `None` 且不使迭代器失效。
+     * @throws IllegalStateException 比较期间重入本队列。
+     */
     @Frozen
     public func pop(): Option<T> {
         if (Array<T>() is Array<Int64> && let IntegerKeys(queue) <- ordering) {
@@ -426,7 +456,11 @@ public class PriorityQueue<T> <: Iterable<T> {
         slots[pos] = last
     }
 
-    /// Remove all elements while retaining backing capacity. Empty clear does not invalidate iterators.
+    /**
+     * 移除全部待出队元素，保留已分配容量。为空时不影响已有迭代器。
+     *
+     * @throws IllegalStateException 比较期间重入本队列。
+     */
     public func clear(): Unit {
         if (let IntegerKeys(queue) <- ordering) {
             return queue.clear()
@@ -460,7 +494,12 @@ public class PriorityQueue<T> <: Iterable<T> {
         if (hasIter) { invalidateIterators() }
     }
 
-    /// Return an independent snapshot in iteration order.
+    /**
+     * 复制队列元素，小型有序队列采用出队顺序，其他队列采用内部堆序。按此顺序读取不调用比较器。
+     *
+     * @return 独立数组快照，改写数组槽位不影响容器。引用元素仍与容器共享对象。
+     * @throws IllegalStateException 比较期间重入本队列。
+     */
     public func toArray(): Array<T> {
         if (let IntegerKeys(queue) <- ordering) {
             return storageValue<Array<Int64>, Array<T>>(queue.toArray())
@@ -485,7 +524,14 @@ public class PriorityQueue<T> <: Iterable<T> {
         Array<T>(count, { i => readUnchecked(i) })
     }
 
-    /// Iterate in dequeue order for small ordered queues, heap order otherwise.
+    /**
+     * 借用当前容器遍历队列元素，小型有序队列采用出队顺序，其他队列采用内部堆序。按此顺序读取不调用比较器。
+     *
+     * 成功入队、出队或清空非空队列会使尚未返回 `None` 的迭代器失效；此后每次 `next()` 都抛出 `ConcurrentModificationException`。已经返回 `None` 的迭代器保持结束。修改回调中推进仍有效的迭代器会抛出 `IllegalStateException`。
+     *
+     * @return 直接读取容器的迭代器，不复制元素；结束或失效后不再持有容器。
+     * @throws IllegalStateException 比较期间重入本队列。
+     */
     public func iterator(): Iterator<T> {
         if (let IntegerKeys(queue) <- ordering) {
             return storageValue<Iterator<Int64>, Iterator<T>>(queue.iteratorFor(Some(this)))
@@ -620,10 +666,18 @@ public class PriorityQueue<T> <: Iterable<T> {
     }
 }
 
+/**
+ * 为实现 `Comparable` 的元素提供按自然顺序构造最小优先队列的入口。
+ */
 extend<T> PriorityQueue<T> where T <: Comparable<T> {
     // Without @Frozen here, cjc 1.3.0-alpha.15 -O2 combined clients can call a null String comparator.
-    /// Create a bounded minimum queue using the element's natural order, with no preallocation.
-    /// A negative limit throws IllegalArgumentException. Explicit comparators are never bypassed.
+    /**
+     * 按元素自然顺序创建空队列，最小元素先出队。自然比较须与小于运算一致；需要降序时请使用带比较器的构造器。
+     *
+     * @param maxSize 允许同时入队的元素数上限，可以为零。
+     * @return 不按上限预分配的新队列。`Int64` 和 `String` 使用堆序存储。
+     * @throws IllegalArgumentException 元素数上限为负数。
+     */
     @Frozen
     public static func natural(maxSize: Int64): PriorityQueue<T> {
         if (Array<T>() is Array<Int64>) {

@@ -16,18 +16,17 @@ import std.net.IPAddress
 import std.sync.Monitor
 
 /**
- * The application protocol an authenticated TLS connection was selected for.
- *
- * Adapted from Wirestack `src/internal/http1/http2_connection_pool.cj`
- * (`HttpNegotiatedProtocol`, `selectHttpNegotiatedProtocol`) at commit
- * d496a242fec98cc3271f8f71b5a79a3aba60feea (Apache-2.0; see
- * THIRD_PARTY_NOTICES.md). Changed for Oros: the value is the outcome of one
- * opt-in handshake instead of a pool-cache key, and there is no wire-number
- * mapping here because nothing serialises it.
+ * 一次 TLS 认证握手选定的应用协议，不是连接池键或线码。改编自 Wirestack 的 `src/internal/http1/http2_connection_pool.cj` 中的 HttpNegotiatedProtocol 和 selectHttpNegotiatedProtocol（d496a242fec98cc3271f8f71b5a79a3aba60feea，Apache-2.0，见 THIRD_PARTY_NOTICES.md）。
  */
 @Derive[Equatable, ToString]
 public enum HttpTlsProtocol {
+    /**
+     * 选定 HTTP/1.1，包括自适应模式下未选择 ALPN 的情况。
+     */
     | Http11
+    /**
+     * 通过 ALPN 选定 h2。
+     */
     | Http2
 }
 
@@ -51,20 +50,28 @@ func selectedHttpProtocol(negotiated: ?String): HttpTlsProtocol {
 }
 
 /**
- * One authenticated TLS connection together with the protocol TLS selected for
- * it. The duplex belongs to this value until exactly one `intoHttp1` or
- * `intoHttp2` call transfers it to an existing Oros protocol owner; a caller
- * that keeps the result instead must `close` or `abort` it, which retires the
- * TLS engine and the TCP stream once.
- *
- * This type never performs an HTTP exchange and never returns a cleartext
- * duplex: it is the handshake outcome, not a fallback.
+ * 持有已认证的双工传输。只可转交给一个匹配的协议连接；未转交时须自行关闭或中止，不提供明文回退。
  */
 public class HttpTlsProtocolSelection <: DirectResource {
+    /**
+     * 记录本次认证的目标。
+     *
+     * @return 握手对应的 HTTPS 源站。
+     */
     public let origin: HttpOrigin
+    /**
+     * 标识唯一可接管传输的协议。
+     *
+     * @return 协商结果对应的 HTTP 分支。
+     */
     public let protocol: HttpTlsProtocol
     /* Negotiated version, cipher, ALPN, resumption and the verified reference
      * identity the provider actually enforced. */
+    /**
+     * 保留提供方实际验证的身份与协商结果。
+     *
+     * @return TLS 版本、密码套件、ALPN、恢复和身份信息。
+     */
     public let handshake: TlsHandshakeInfo
 
     private let wire: HttpDuplex
@@ -83,20 +90,34 @@ public class HttpTlsProtocolSelection <: DirectResource {
         this.retirement = retirement
     }
 
+    /**
+     * 沿用已认证传输的时钟。
+     *
+     * @return 判定操作期限的时钟。
+     */
     public prop clock: Clock {
         get() {
             wire.clock
         }
     }
 
-    /** Proves the native engine really was released. Raises the exact cleanup
-     * failure, or `IllegalStateException` while release is still in flight. */
+    /**
+     * 核实原生 TLS 引擎已释放，不证明 TCP 退役。释放失败时原样抛出清理错误。
+     *
+     * @throws IllegalStateException 引擎尚未完成释放。
+     */
     public func requireNativeRetirement(): Unit {
         retirement.requireNativeRetirement()
     }
 
-    /** Transfers the authenticated duplex to a new owned HTTP/1.1 connection.
-     * Refused unless TLS selected HTTP/1.1 and the duplex is still unclaimed. */
+    /**
+     * 将已认证传输一次性移交给 HTTP/1.1 客户端；构造失败撤销领取。
+     *
+     * @param limits HTTP/1 报文限制，默认 HttpLimits()。
+     * @param readSize 读取块字节数，默认 8192。
+     * @return 拥有该传输的 HTTP/1.1 连接。
+     * @throws IllegalStateException 协议不匹配或传输已被领取。
+     */
     public func intoHttp1(limits!: HttpLimits = HttpLimits(), readSize!: Int64 = 8192): HttpClientConnection {
         claimFor(HttpTlsProtocol.Http11)
         try {
@@ -111,8 +132,13 @@ public class HttpTlsProtocolSelection <: DirectResource {
         }
     }
 
-    /** Transfers the authenticated duplex to a new unstarted HTTP/2 connection.
-     * Refused unless TLS selected `h2` and the duplex is still unclaimed. */
+    /**
+     * 将传输一次性移交给 HTTP/2 客户端；构造失败撤销领取。
+     *
+     * @param connectionLimits HTTP/2 连接资源限制，默认 Http2ConnectionLimits()。
+     * @return 由调用方启动并终结的 HTTP/2 连接。
+     * @throws IllegalStateException 协议不匹配或传输已被领取。
+     */
     public func intoHttp2(connectionLimits!: Http2ConnectionLimits = Http2ConnectionLimits()): Http2Connection {
         claimFor(HttpTlsProtocol.Http2)
         try {
@@ -148,26 +174,42 @@ public class HttpTlsProtocolSelection <: DirectResource {
 
     /* After a transfer the new owner and this value name the same stream, so
      * both terminals are idempotent at the TLS layer rather than refusable. */
+    /**
+     * 关闭 TLS 双工传输；移交后与新所有者指向同一传输。
+     *
+     * @param options 本次操作的截止时间和取消选项，默认使用 IOOptions()。
+     * @throws IOException 传输失败、操作取消或超过期限。
+     */
     public func close(options!: IOOptions = IOOptions()): Unit {
         wire.resource.close(options: options)
     }
+    /**
+     * 直接中止同一 TLS 传输，不另行发起握手。
+     *
+     * @throws IOException 传输失败、操作取消或超过期限。
+     */
     public func abort(): Unit {
         wire.resource.abort()
     }
+    /**
+     * 查询传输而非领取标志。
+     *
+     * @return 底层资源关闭时为 true。
+     */
     public func isClosed(): Bool {
         wire.resource.isClosed()
     }
 }
 
 /**
- * A rejected protocol selection whose retirement could not be proven.
- *
- * The selection failure stays authoritative and is never replaced: it is
- * retained as `primary`, and the unperformed retirement is raised only by an
- * explicit `rethrowRetirement`. This mirrors `Http1ExchangeRetirementFailure`
- * in `oros.http`, where a cleanup refusal must not read as the original cause.
+ * 协议选择失败且无法确认退役。主失败保留在 primary，清理失败须显式重抛。
  */
 public class HttpTlsSelectionRetirementFailure <: Exception {
+    /**
+     * 保留选择失败的原始原因。
+     *
+     * @return 未被退役异常替换的主异常。
+     */
     public let primary: Exception
     private let raiseRetirement: () -> Nothing
 
@@ -177,29 +219,34 @@ public class HttpTlsSelectionRetirementFailure <: Exception {
         this.raiseRetirement = raiseRetirement
     }
 
+    /**
+     * 重新抛出单独保存的原始退役故障，不正常返回。
+     *
+     * @return 此调用不会返回，控制流由原故障转移。
+     */
     public func rethrowRetirement(): Nothing {
         raiseRetirement()
     }
 }
 
 /**
- * Opt-in HTTP/2-first ALPN selection over authenticated TLS.
- *
- * The context must offer exactly `["h2", "http/1.1"]`, in that preference
- * order, and must be built with `optionalAlpnSelection()`; both are validated
- * when the selector is built, so a caller cannot negotiate a protocol no branch
- * below consumes. Optionality is what makes an absent selection reachable: the
- * provider otherwise refuses it, and no TLS rule requires that refusal.
- * Explicit HTTP/1.1 keeps `HttpsAssembly` and explicit HTTP/2 keeps
- * `Http2TlsConnector`, both of which stay strict.
- *
- * Neither the provider nor the dialer is owned, the context is never mutated or
- * retained beyond the handshake, and no trust or identity failure ever retries
- * the other protocol.
+ * 优先协商 h2，仅未协商 ALPN 时按 HTTP/1.1 处理。信任或身份失败不重试另一协议。
  */
 public class HttpTlsProtocolSelector {
     private let channel: AuthenticatedHttpChannel
 
+    /**
+     * 借用提供方与拨号器。上下文须按 h2、http/1.1 的顺序提供协议并启用 optionalAlpnSelection()。
+     *
+     * @param provider 借用的 TLS 提供方。
+     * @param context 与协议角色匹配的客户端 TLS 上下文。
+     * @param dialer 借用的 TCP 拨号器。
+     * @param resolver 可选名称解析器，默认不指定。
+     * @param timeouts 网络分阶段超时策略，默认 NetworkTimeoutPolicy()。
+     * @param observer 借用的网络观察者，默认不启用。
+     * @param race 可选 TCP 竞速拨号策略，默认不指定。
+     * @throws IllegalArgumentException ALPN 列表或可选性不符合该角色。
+     */
     public init(provider: TlsProvider, context: TlsClientContext, dialer: TcpDialer, resolver!: ?Resolver = None,
         timeouts!: NetworkTimeoutPolicy = NetworkTimeoutPolicy(), observer!: ?NetworkObserver = None,
         race!: ?TcpRacePolicy = None) {
@@ -207,37 +254,48 @@ public class HttpTlsProtocolSelector {
         channel = AuthenticatedHttpChannel(provider, context, connector, timeouts, TlsHttpProfile.Selected)
     }
 
+    /**
+     * 沿用拨号器的时钟。
+     *
+     * @return 解析、拨号及握手使用的时钟。
+     */
     public prop clock: Clock {
         get() {
             channel.clock
         }
     }
 
-    /** Resolves, dials and authenticates the origin once, then reports which
-     * protocol TLS selected. A rejected handshake retires the engine and the
-     * TCP stream before the exception is raised. */
+    /**
+     * 解析并拨号，完成一次认证握手；拒绝握手时终结引擎和 TCP 流。
+     *
+     * @param origin 需认证的 HTTPS 源站。
+     * @param options 本次操作的截止时间和取消选项，默认使用 IOOptions()。
+     * @return 由调用方转换、关闭或中止的协议选择结果。
+     * @throws HttpAssemblyException 目标不是 HTTPS 源站。
+     * @throws TlsException 握手、身份验证或协议选择失败。
+     * @throws IOException 传输失败、操作取消或超过期限。
+     * @throws HttpTlsSelectionRetirementFailure 选择失败并且无法确认退役。
+     */
     public func select(origin: HttpOrigin, options!: IOOptions = IOOptions()): HttpTlsProtocolSelection {
         channel.select(origin, options)
     }
 }
 
 /**
- * Adaptive authenticated TLS over a duplex core already acquired.
- *
- * This type has no dialer and implements no `HttpConnectionAssembly`: the single
- * raw or CONNECT dial belongs to `HttpRoute`, which hands the guarded duplex and
- * the native-retirement registration here. The ordered h2-first ALPN profile and
- * its optionality are validated in construction, so the returned two-way choice
- * is the whole result — there is no encoded ALPN string to compare again.
- *
- * Strict behaviour is unchanged: `selectedHttpProtocol` maps an absent selection
- * to HTTP/1.1 and an unknown one to `NoSharedAlpn`, and a trust or identity
- * failure retires both halves without retrying the other protocol.
+ * 对路由已取得的直连或 CONNECT 传输协商协议，自身不拨号。
  */
 public class HttpAdaptiveTlsAssembly <: HttpAdaptiveSecuringAssembly {
     private let handshaker: HttpTlsHandshaker
     private var admission: ?HttpTlsRouteLease = None
 
+    /**
+     * 校验优先 h2、其次 http/1.1 且允许无 ALPN 选择的上下文。
+     *
+     * @param provider 借用的 TLS 提供方。
+     * @param context 与协议角色匹配的客户端 TLS 上下文。
+     * @param timeouts 网络分阶段超时策略，默认 NetworkTimeoutPolicy()。
+     * @throws IllegalArgumentException ALPN 列表或可选性不符合该角色。
+     */
     public init(provider: TlsProvider, context: TlsClientContext,
         timeouts!: NetworkTimeoutPolicy = NetworkTimeoutPolicy()) {
         handshaker = HttpTlsHandshaker(provider, context, timeouts, TlsHttpProfile.Selected)
@@ -249,17 +307,43 @@ public class HttpAdaptiveTlsAssembly <: HttpAdaptiveSecuringAssembly {
         admission = Some(lease)
     }
 
+    /**
+     * 在已有传输上认证。未选择协议按 HTTP/1.1 处理，未知选值或身份失败不回退。
+     *
+     * @param origin 需认证的 HTTPS 源站。
+     * @param wire 已建立的双工传输。
+     * @param registerRetirementCheck 在创建引擎前登记原生退役核验函数的回调。
+     * @param options 认证过程使用的期限和取消选项。
+     * @return 带认证传输和协议分支的选择结果。
+     * @throws HttpAssemblyException 目标不是 HTTPS 源站。
+     * @throws TlsException 握手、身份验证或协议选择失败。
+     * @throws IOException 传输失败、操作取消或超过期限。
+     */
     public func authenticateAdaptive(origin: HttpOrigin, wire: HttpDuplex,
         registerRetirementCheck: (() -> Unit) -> Unit, options: IOOptions): HttpAuthenticatedSelection {
         handshaker.authenticateSupplied(origin, wire, registerRetirementCheck, options, admission)
     }
 }
 
-/** HTTP/1.1 over an explicitly selected TLS provider. Neither the provider nor the dialer is owned. */
+/**
+ * 使用借用的提供方和拨号器组装 HTTPS 上的 HTTP/1.1。
+ */
 public class HttpsAssembly <: HttpTcpRetirementGuardedDirectSecuringAssembly & HttpTunnelSecuringAssembly {
     private let channel: AuthenticatedHttpChannel
     private var admission: ?HttpTlsRouteLease = None
 
+    /**
+     * 要求严格上下文，ALPN 留空或仅提供 http/1.1；仅留空时允许对端不选择协议。
+     *
+     * @param provider 借用的 TLS 提供方。
+     * @param context 与协议角色匹配的客户端 TLS 上下文。
+     * @param dialer 借用的 TCP 拨号器。
+     * @param resolver 可选名称解析器，默认不指定。
+     * @param timeouts 网络分阶段超时策略，默认 NetworkTimeoutPolicy()。
+     * @param observer 借用的网络观察者，默认不启用。
+     * @param race 可选 TCP 竞速拨号策略，默认不指定。
+     * @throws IllegalArgumentException ALPN 列表或可选性不符合该角色。
+     */
     public init(provider: TlsProvider, context: TlsClientContext, dialer: TcpDialer, resolver!: ?Resolver = None,
         timeouts!: NetworkTimeoutPolicy = NetworkTimeoutPolicy(), observer!: ?NetworkObserver = None,
         race!: ?TcpRacePolicy = None) {
@@ -267,14 +351,22 @@ public class HttpsAssembly <: HttpTcpRetirementGuardedDirectSecuringAssembly & H
         channel = AuthenticatedHttpChannel(provider, context, connector, timeouts, TlsHttpProfile.ExplicitHttp11)
     }
 
+    /**
+     * 沿用拨号器的时钟。
+     *
+     * @return 适用于组装操作的时钟。
+     */
     public prop clock: Clock {
         get() {
             channel.clock
         }
     }
 
-    /** The only protocol this assembly can hand out. It is checked against the
-     * negotiated ALPN on every call; it is never a fallback claim. */
+    /**
+     * 声明此组装器唯一支持的协议，每次握手均核对。
+     *
+     * @return 协议名 http/1.1。
+     */
     public prop negotiatedProtocol: String {
         get() {
             "http/1.1"
@@ -287,6 +379,16 @@ public class HttpsAssembly <: HttpTcpRetirementGuardedDirectSecuringAssembly & H
 
     /* Gate 1: before this assembly's own resolution or dial. An unbound
      * assembly keeps the previous behaviour. */
+    /**
+     * 拨号并认证目标，拒绝不符合上下文的 ALPN 结果。
+     *
+     * @param origin 需认证的 HTTPS 源站。
+     * @param options 本次操作的截止时间和取消选项，默认使用 IOOptions()。
+     * @return 由调用方管理的 HTTP/1.1 安全双工传输。
+     * @throws HttpAssemblyException 目标不是 HTTPS 源站。
+     * @throws TlsException 握手、身份验证或协议选择失败。
+     * @throws IOException 传输失败、操作取消或超过期限。
+     */
     public func assemble(origin: HttpOrigin, options!: IOOptions = IOOptions()): HttpDuplex {
         if (admission.isNone()) {
             return channel.openHttp11(origin, options)
@@ -294,6 +396,18 @@ public class HttpsAssembly <: HttpTcpRetirementGuardedDirectSecuringAssembly & H
         assembleCharged(origin, options, HttpTlsOpening(), tlsClientRetirement(admission))
     }
 
+    /**
+     * 将拨号结果交由保护回调包装，再注册引擎退役检查并执行握手。
+     *
+     * @param origin 需认证的 HTTPS 源站。
+     * @param guardWire 为新建 TCP 传输附加所有权保护的回调。
+     * @param registerRetirementCheck 在创建引擎前登记原生退役核验函数的回调。
+     * @param options 认证过程使用的期限和取消选项。
+     * @return 受保护的已认证 HTTP/1.1 传输。
+     * @throws HttpAssemblyException 目标不是 HTTPS 源站。
+     * @throws TlsException 握手、身份验证或协议选择失败。
+     * @throws IOException 传输失败、操作取消或超过期限。
+     */
     public func assembleGuarded(origin: HttpOrigin, guardWire: (HttpDuplex) -> HttpDuplex,
         registerRetirementCheck: (() -> Unit) -> Unit, options: IOOptions): HttpDuplex {
         let retirement = tlsClientRetirement(admission)
@@ -301,6 +415,19 @@ public class HttpsAssembly <: HttpTcpRetirementGuardedDirectSecuringAssembly & H
         assembleCharged(origin, options, HttpTlsOpening(guardWire: Some(guardWire)), retirement)
     }
 
+    /**
+     * 分别跟踪 TCP 拨号资源与 TLS 引擎的实际退役。
+     *
+     * @param origin 需认证的 HTTPS 源站。
+     * @param tcpRetirement 记录底层拨号退役结果的凭据。
+     * @param guardWire 为新建 TCP 传输附加所有权保护的回调。
+     * @param registerRetirementCheck 在创建引擎前登记原生退役核验函数的回调。
+     * @param options 认证过程使用的期限和取消选项。
+     * @return 受保护的已认证 HTTP/1.1 传输。
+     * @throws HttpAssemblyException 目标不是 HTTPS 源站。
+     * @throws TlsException 握手、身份验证或协议选择失败。
+     * @throws IOException 传输失败、操作取消或超过期限。
+     */
     protected func assembleGuardedWithTcpRetirement(origin: HttpOrigin, tcpRetirement: TcpDialRetirement,
         guardWire: (HttpDuplex) -> HttpDuplex, registerRetirementCheck: (() -> Unit) -> Unit,
         options: IOOptions): HttpDuplex {
@@ -325,23 +452,43 @@ public class HttpsAssembly <: HttpTcpRetirementGuardedDirectSecuringAssembly & H
         handOffAdmission(use, Some(retirement), wire)
     }
 
+    /**
+     * 在既有隧道上认证 HTTP/1.1，创建引擎前注册退役检查。
+     *
+     * @param origin 需认证的 HTTPS 源站。
+     * @param wire 已建立的双工传输。
+     * @param registerRetirementCheck 在创建引擎前登记原生退役核验函数的回调。
+     * @param options 认证过程使用的期限和取消选项。
+     * @return 绑定目标身份的安全双工传输。
+     * @throws HttpAssemblyException 目标不是 HTTPS 源站。
+     * @throws TlsException 握手、身份验证或协议选择失败。
+     * @throws IOException 传输失败、操作取消或超过期限。
+     */
     public func authenticateTunnel(origin: HttpOrigin, wire: HttpDuplex, registerRetirementCheck: (() -> Unit) -> Unit,
         options: IOOptions): HttpDuplex {
         channel.authenticateSupplied(origin, wire, registerRetirementCheck, options, admission).duplex
     }
 }
 
-/** Explicit HTTP/2 over authenticated TLS. No HTTP/1 or prior-knowledge fallback.
- *
- * `assemble` and `authenticateTunnel` expose the same authenticated duplex the
- * HTTP/1.1 assembly returns, but only after `h2` was negotiated; an HTTP/2
- * connection pool binds one raw charge through them and builds its own
- * `Http2Connection` over the result. `connect` remains the one-call form for a
- * caller that wants the unstarted connection directly. */
+/**
+ * 仅在 TLS 明确选定 h2 后交付安全传输，不降级到 HTTP/1.1 或明文先验模式。
+ */
 public class Http2TlsConnector <: HttpTunnelSecuringAssembly {
     private let channel: AuthenticatedHttpChannel
     private var admission: ?HttpTlsRouteLease = None
 
+    /**
+     * 配置严格的 h2 客户端上下文并借用提供方和拨号器。
+     *
+     * @param provider 借用的 TLS 提供方。
+     * @param context 与协议角色匹配的客户端 TLS 上下文。
+     * @param dialer 借用的 TCP 拨号器。
+     * @param resolver 可选名称解析器，默认不指定。
+     * @param timeouts 网络分阶段超时策略，默认 NetworkTimeoutPolicy()。
+     * @param observer 借用的网络观察者，默认不启用。
+     * @param race 可选 TCP 竞速拨号策略，默认不指定。
+     * @throws IllegalArgumentException ALPN 列表或可选性不符合该角色。
+     */
     public init(provider: TlsProvider, context: TlsClientContext, dialer: TcpDialer, resolver!: ?Resolver = None,
         timeouts!: NetworkTimeoutPolicy = NetworkTimeoutPolicy(), observer!: ?NetworkObserver = None,
         race!: ?TcpRacePolicy = None) {
@@ -349,14 +496,22 @@ public class Http2TlsConnector <: HttpTunnelSecuringAssembly {
         channel = AuthenticatedHttpChannel(provider, context, connector, timeouts, TlsHttpProfile.ExplicitHttp2)
     }
 
+    /**
+     * 沿用拨号器的时钟。
+     *
+     * @return 解释连接期限的时钟。
+     */
     public prop clock: Clock {
         get() {
             channel.clock
         }
     }
 
-    /** The only protocol this connector can hand out. It is checked against the
-     * negotiated ALPN on every call; it is never a fallback claim. */
+    /**
+     * 声明每次握手都必须实际协商的协议。
+     *
+     * @return 协议名 h2。
+     */
     public prop negotiatedProtocol: String {
         get() {
             "h2"
@@ -367,7 +522,17 @@ public class Http2TlsConnector <: HttpTunnelSecuringAssembly {
         admission = Some(lease)
     }
 
-    /** Returns an owned, unstarted connection. The caller starts and finishes it in a scope. */
+    /**
+     * 为目标建立并验证 h2 传输。
+     *
+     * @param origin 需认证的 HTTPS 源站。
+     * @param options 本次操作的截止时间和取消选项，默认使用 IOOptions()。
+     * @param connectionLimits HTTP/2 连接资源限制，默认 Http2ConnectionLimits()。
+     * @return 调用方须在作用域中启动并终结的 HTTP/2 连接。
+     * @throws HttpAssemblyException 目标不是 HTTPS 源站。
+     * @throws TlsException 握手、身份验证或协议选择失败。
+     * @throws IOException 传输失败、操作取消或超过期限。
+     */
     public func connect(
         origin: HttpOrigin,
         options!: IOOptions = IOOptions(),
@@ -377,8 +542,16 @@ public class Http2TlsConnector <: HttpTunnelSecuringAssembly {
         checkedH2(wire, options, {=> Http2Connection.client(wire, connectionLimits: connectionLimits)})
     }
 
-    /** The authenticated `h2` duplex, for a pool that constructs its own
-     * connection. Absence is refused exactly as `connect` refuses it. */
+    /**
+     * 为自行创建连接的连接池提供传输，拒绝缺失的 ALPN 选择。
+     *
+     * @param origin 需认证的 HTTPS 源站。
+     * @param options 本次操作的截止时间和取消选项，默认使用 IOOptions()。
+     * @return 已验证的 h2 双工传输。
+     * @throws HttpAssemblyException 目标不是 HTTPS 源站。
+     * @throws TlsException 握手、身份验证或协议选择失败。
+     * @throws IOException 传输失败、操作取消或超过期限。
+     */
     public func assemble(origin: HttpOrigin, options!: IOOptions = IOOptions()): HttpDuplex {
         match (admission) {
             case Some(lease) =>
@@ -399,9 +572,18 @@ public class Http2TlsConnector <: HttpTunnelSecuringAssembly {
         }
     }
 
-    /** Authenticates an already-connected tunnel duplex as `h2`, registering
-     * the native retirement check before the engine exists, exactly as the
-     * HTTP/1.1 assembly does. This adds no second transport SPI. */
+    /**
+     * 在既有隧道上严格协商 h2，创建引擎前注册退役检查。
+     *
+     * @param origin 需认证的 HTTPS 源站。
+     * @param wire 已建立的双工传输。
+     * @param registerRetirementCheck 在创建引擎前登记原生退役核验函数的回调。
+     * @param options 认证过程使用的期限和取消选项。
+     * @return 仅在协商成功后交付的 h2 传输。
+     * @throws HttpAssemblyException 目标不是 HTTPS 源站。
+     * @throws TlsException 握手、身份验证或协议选择失败。
+     * @throws IOException 传输失败、操作取消或超过期限。
+     */
     public func authenticateTunnel(origin: HttpOrigin, wire: HttpDuplex, registerRetirementCheck: (() -> Unit) -> Unit,
         options: IOOptions): HttpDuplex {
         channel.authenticateSupplied(origin, wire, registerRetirementCheck, options, admission).duplex

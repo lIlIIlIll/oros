@@ -20,10 +20,7 @@ private class Entry<K, V> {
 }
 
 /**
- * Thread-safe entry-count LRU. Values are shared, not cloned or closed. Key equality
- * and hashing run under the cache mutex and must be stable, nonblocking, nonthrowing
- * and non-reentrant. Optional positive TTL is measured from each write, not access.
- * Expected amortized O(1) per operation; one call can retire up to capacity entries.
+ * 按条目数限制容量的线程安全 LRU 缓存。值只共享，不复制或关闭。键的哈希和相等比较在锁内执行，须稳定、不阻塞、不抛异常且不重入。操作预期均摊常数时间，单次可清理全部条目。
  */
 public class LruCache<K, V> where K <: Hashable & Equatable<K> {
     private let gate = Mutex()
@@ -36,7 +33,14 @@ public class LruCache<K, V> where K <: Hashable & Equatable<K> {
     private var newest: ?Entry<K, V> = None
     private var latest: ?MonotonicInstant = None
 
-    /// No timer is scheduled. Invalid capacity or TTL throws IllegalArgumentException.
+    /**
+     * 创建空缓存，按写入时间计算过期，不启动定时器。
+     *
+     * @param capacity 允许同时保留的最多条目数。
+     * @param ttl 正的存活时长，默认 None 表示不过期。
+     * @param clock 用于采样单调时间的时钟，默认为 SystemClock()。
+     * @throws IllegalArgumentException 容量或指定的存活时长不为正数。
+     */
     public init(capacity: Int64, ttl!: ?Duration = None, clock!: Clock = SystemClock()) {
         if (capacity <= 0) { throw IllegalArgumentException("Cache capacity must be positive") }
         if (let Some(limit) <- ttl && limit <= Duration.Zero) {
@@ -47,7 +51,12 @@ public class LruCache<K, V> where K <: Hashable & Equatable<K> {
         this.clock = clock
     }
 
-    /// A hit promotes the entry. A miss, including exact expiry, returns None.
+    /**
+     * 查找并将命中项提升为最近使用，不延长存活时间。
+     *
+     * @param key 用于匹配缓存条目的键。
+     * @return 共享的值；未命中或已到达过期时刻时为 None。
+     */
     public func get(key: K): ?V {
         let sample = sampleTime()
         synchronized(gate) {
@@ -63,8 +72,13 @@ public class LruCache<K, V> where K <: Hashable & Equatable<K> {
         }
     }
 
-    /// Replace a live value and return it, or insert and return None. Expired entries
-    /// are removed before evicting the least recently used live key.
+    /**
+     * 清理过期项后写入并重新计时，超容量时淘汰最久未使用项。
+     *
+     * @param key 待插入或覆盖的键。
+     * @param value 由缓存共享的新值。
+     * @return 替换前仍有效的值；新增或原值已过期时为 None。
+     */
     public func put(key: K, value: V): ?V {
         let sample = sampleTime()
         let entry = Entry<K, V>(key, value)
@@ -87,7 +101,12 @@ public class LruCache<K, V> where K <: Hashable & Equatable<K> {
         }
     }
 
-    /// Remove one live entry without promoting any other key.
+    /**
+     * 移除指定项，不改变其他有效项的使用顺序。
+     *
+     * @param key 待移除的键。
+     * @return 被移除的有效值；缺失或已过期时为 None。
+     */
     public func remove(key: K): ?V {
         let sample = sampleTime()
         synchronized(gate) {
@@ -96,7 +115,11 @@ public class LruCache<K, V> where K <: Hashable & Equatable<K> {
         }
     }
 
-    /// Reap expired entries and return the live count at the sampled time.
+    /**
+     * 清理已过期条目并计数。
+     *
+     * @return 本次采样时仍有效的条目数。
+     */
     public func size(): Int64 {
         let sample = sampleTime()
         synchronized(gate) {
@@ -105,7 +128,9 @@ public class LruCache<K, V> where K <: Hashable & Equatable<K> {
         }
     }
 
-    /// Drop all references without invoking any value callback.
+    /**
+     * 释放对所有条目的引用，不调用值的清理回调。
+     */
     public func clear(): Unit {
         synchronized(gate) {
             index.clear()

@@ -6,14 +6,34 @@ import oros.io.{IOErrorKind, IOException, IOOptions}
 import oros.net.{NetworkBudget, NetworkStage, NetworkTimeoutPolicy}
 import oros.tls.{TlsConnectRetirement, TlsErrorCode, TlsException, TlsProvider, TlsServerContext, TlsSession}
 
-/** A single authenticated server connection. The HTTP/2 variant is unstarted. */
+/**
+ * 一次认证握手后交付的服务端协议连接。
+ */
 public enum HttpTlsServerConnection {
+    /**
+     * 携带由调用方接管的已认证 HTTP/1.1 服务端连接。
+     */
     | Http11(Http1ServerConnection)
+    /**
+     * 携带由调用方接管且尚须启动的已认证 HTTP/2 服务端连接。
+     */
     | Http2(Http2Connection)
 }
 
-/** Takes the accepted duplex on entry, including invalid configuration and handshake failure.
- * Returns an unstarted server connection. Client certificate policy belongs to context. */
+/**
+ * 入口即接管已接受的传输，即使配置或握手失败也负责清理。上下文和实际 ALPN 均须为 h2。
+ *
+ * @param provider 借用的 TLS 提供方。
+ * @param context 决定客户端证书验证和 ALPN 的服务端上下文。
+ * @param wire 入口即转交所有权的已接受双工传输。
+ * @param options 本次操作的截止时间和取消选项，默认使用 IOOptions()。
+ * @param timeouts 网络分阶段超时策略，默认 NetworkTimeoutPolicy()。
+ * @param configuration HTTP/2 服务端配置，默认 Http2ServerConfiguration()。
+ * @return 未启动的 HTTP/2 服务端连接。
+ * @throws TlsException 握手、身份验证或协议选择失败。
+ * @throws IOException 传输失败、操作取消或超过期限。
+ * @throws IllegalArgumentException 上下文的协议列表不符合入口要求。
+ */
 public func acceptHttp2Tls(provider: TlsProvider, context: TlsServerContext, wire: HttpDuplex,
     options!: IOOptions = IOOptions(), timeouts!: NetworkTimeoutPolicy = NetworkTimeoutPolicy(),
     configuration!: Http2ServerConfiguration = Http2ServerConfiguration()): Http2Connection {
@@ -29,9 +49,20 @@ public func acceptHttp2Tls(provider: TlsProvider, context: TlsServerContext, wir
       catch (failure: Error) { discardSession(session); throw failure }
 }
 
-/** Takes one accepted wire and dispatches one attested handshake. ALPN may
- * advertise h2, http/1.1, or both. An empty server ALPN list explicitly
- * selects legacy HTTP/1.1. Alerts and failed selections never fall back. */
+/**
+ * 接管传输并按一次握手分派。空 ALPN 列表选传统 HTTP/1.1，非空列表必须协商命中；认证失败不回退。
+ *
+ * @param provider 借用的 TLS 提供方。
+ * @param context 决定客户端证书验证和 ALPN 的服务端上下文。
+ * @param wire 入口即转交所有权的已接受双工传输。
+ * @param options 本次操作的截止时间和取消选项，默认使用 IOOptions()。
+ * @param timeouts 网络分阶段超时策略，默认 NetworkTimeoutPolicy()。
+ * @param configuration HTTP/2 服务端配置，默认 Http2ServerConfiguration()。
+ * @return 拥有传输的 HTTP/1.1 或未启动的 HTTP/2 连接。
+ * @throws TlsException 握手、身份验证或协议选择失败。
+ * @throws IOException 传输失败、操作取消或超过期限。
+ * @throws IllegalArgumentException 上下文的协议列表不符合入口要求。
+ */
 public func acceptHttpTls(provider: TlsProvider, context: TlsServerContext, wire: HttpDuplex,
     options!: IOOptions = IOOptions(), timeouts!: NetworkTimeoutPolicy = NetworkTimeoutPolicy(),
     configuration!: Http2ServerConfiguration = Http2ServerConfiguration()): HttpTlsServerConnection {

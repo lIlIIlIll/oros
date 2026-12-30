@@ -39,31 +39,62 @@ private const COOKIE_PATH_BYTES: Int64 = 1024
 private const SET_COOKIE_BYTES: Int64 = 8192
 private const SET_COOKIE_FIELDS: Int64 = 64
 
-/* Immutable, bounded HTTP cookie metadata and value. */
+/**
+ * 不可变的 HTTP Cookie 值和属性，不自行发送或执行浏览器 SameSite 策略。
+ */
 public class Cookie {
-    /* Cookie name. */
+    /**
+     * 记录HTTP 令牌形式的 Cookie 名称。
+     * @return HTTP 令牌形式的 Cookie 名称。
+     */
     public let cookieName: String
-    /* Cookie value. */
+    /**
+     * 记录未加引号和转义的 Cookie 值。
+     * @return 未加引号和转义的 Cookie 值。
+     */
     public let cookieValue: String
-    /* Absolute expiry metadata, when supplied. */
+    /**
+     * 记录可选的绝对过期时刻。
+     * @return 可选的绝对过期时刻。
+     */
     public let expires: ?DateTime
-    /* Relative lifetime in seconds. Max-Age takes precedence over Expires in a jar. */
+    /**
+     * 记录相对寿命秒数，在容器中优先于 Expires。
+     * @return 相对寿命秒数，在容器中优先于 Expires。
+     */
     public let maxAge: ?Int64
-    /* Normalized Domain attribute, or an empty string for a host-only cookie. */
+    /**
+     * 记录规范化的 Domain，空串表示仅适用于来源主机。
+     * @return 规范化的 Domain，空串表示仅适用于来源主机。
+     */
     public let domain: String
-    /* Path attribute, or an empty string when a jar must apply the RFC default path. */
+    /**
+     * 记录Path 属性，空串表示由容器按请求目标推导默认路径。
+     * @return Path 属性，空串表示由容器按请求目标推导默认路径。
+     */
     public let path: String
-    /* Whether the cookie may be sent only over HTTPS. */
+    /**
+     * 记录是否仅允许通过 HTTPS 发送。
+     * @return 是否仅允许通过 HTTPS 发送。
+     */
     public let secure: Bool
-    /*
-     * HTTP-only metadata. This is a non-browser client with no script API, so
-     * the flag is retained and serialized but changes no selection rule.
+    /**
+     * 记录是否保留 HttpOnly 属性；本客户端没有脚本接口，该属性只参与序列化，不改变发送选择。
+     * @return 是否保留 HttpOnly 属性；本客户端没有脚本接口，该属性只参与序列化，不改变发送选择。
      */
     public let httpOnly: Bool
 
-    /*
-     * Values use the RFC cookie-octet subset and are neither quoted nor
-     * escaped. A leading dot in `domain` is normalized away.
+    /**
+     * 校验属性并规范化域名，去掉开头的点。
+     * @param name 1 至 256 字节的 HTTP 令牌。
+     * @param value 最多 4096 字节的 cookie-octet，不加引号或转义。
+     * @param expires 绝对过期时间，默认无。
+     * @param maxAge 相对秒数，默认无，非正值用于删除。
+     * @param domain 默认空串，仅来源主机。
+     * @param path 默认空串，非空时以斜杠起始且至多 1024 字节。
+     * @param secure 默认不要求 HTTPS。
+     * @param httpOnly 默认不设置 HttpOnly。
+     * @throws IllegalArgumentException 名称、值、域、路径不合法或 UTC 过期年份不在 1601 至 9999。
      */
     public init(
         name: String,
@@ -95,7 +126,10 @@ public class Cookie {
         this.httpOnly = httpOnly
     }
 
-    /* Serializes this cookie as one safe Set-Cookie field value. */
+    /**
+     * 按属性序列化单条 Cookie。
+     * @return 不含字段名的 Set-Cookie 字段值。
+     */
     public func toSetCookieString(): String {
         var result = "${cookieName}=${cookieValue}"
         if (let Some(value) <- expires) { result += "; Expires=${formatCookieDate(value)}" }
@@ -108,17 +142,19 @@ public class Cookie {
     }
 }
 
-/*
- * Thread-safe bounded in-memory client cookie jar.
- *
- * The maintained bundled Public Suffix List is always enforced; the
- * constructor's list adds exact additional rejections. No network operation,
- * timer or background thread is created here.
+/**
+ * 线程安全的有界内存容器，始终应用内置公共后缀表。无网络、计时器或后台线程，调用方主动生成请求字段。
  */
 public class CookieJar {
-    /* Maximum number of live cookie identities retained by the jar. */
+    /**
+     * 记录最多保留的有效 Cookie 身份数。
+     * @return 最多保留的有效 Cookie 身份数。
+     */
     public let maximumCookies: Int64
-    /* Maximum Cookie request-header bytes produced by headerFor. */
+    /**
+     * 记录输出 Cookie 请求字段值的最大字节数。
+     * @return 输出 Cookie 请求字段值的最大字节数。
+     */
     public let maximumHeaderBytes: Int64
 
     private let suffixes: Array<String>
@@ -127,10 +163,13 @@ public class CookieJar {
     private var entries = ArrayList<StoredCookie>()
     private var nextSequence: Int64 = 1
 
-    /*
-     * The bundled Public Suffix List is always enforced; `rejectPublicSuffixes`
-     * adds exact normalized Domain values on top of it.
-     * Sample the borrowed UTC clock once before locking for each expiry decision.
+    /**
+     * 创建空容器，每次判定过期前在锁外读取一次借用时钟。
+     * @param maximumCookies 有效身份数，1 至 4096，默认 256。
+     * @param maximumHeaderBytes 请求字段值字节数，1 至 1048576，默认 8192。
+     * @param rejectPublicSuffixes 最多 256 项额外精确拒绝域，默认空，不能替换内置规则。
+     * @param clock 借用的 UTC 时钟，默认系统时钟。
+     * @throws IllegalArgumentException 容量越界、额外名单过长或含无效 DNS 名称或 IP 地址。
      */
     public init(
         maximumCookies!: Int64 = 256,
@@ -161,15 +200,19 @@ public class CookieJar {
         this.clock = clock
     }
 
-    /* Returns an owned copy of the configured exact-domain rejection list. */
+    /**
+     * 读取额外精确拒绝域的规范化独立副本，不含内置表。
+     * @return 额外精确拒绝域的规范化独立副本，不含内置表。
+     */
     public prop rejectPublicSuffixes: Array<String> {
         get() { suffixes.clone() }
     }
 
-    /*
-     * Stores a validated cookie relative to `origin`. An empty Domain creates a
-     * host-only cookie. Returns true when accepted, including an expiry-driven
-     * removal.
+    /**
+     * 按来源应用 Cookie，空域限于当前主机；满时淘汰最早可替换身份，明文来源不能挤出安全项。
+     * @param cookie 已校验的 Cookie。
+     * @param origin 收到响应的源站和路径。
+     * @return 接受时为真，包括过期删除；策略拒绝时为假。
      */
     public func store(cookie: Cookie, origin: HttpOrigin): Bool {
         let prepared = prepareStoredCookie(cookie, origin)
@@ -179,11 +222,11 @@ public class CookieJar {
         }
     }
 
-    /*
-     * Parses and applies one bounded Set-Cookie field value relative to
-     * `origin`. Invalid syntax, foreign or public-suffix domains, insecure
-     * overlays and header injection are rejected. Returns true when the field
-     * was accepted, including deletion of a missing identity.
+    /**
+     * 解析单个 Set-Cookie 值并应用来源限制，不接受外域、公共后缀、不安全覆盖或字段注入。
+     * @param value 最多 8192 字节、64 个分号分段的字段值。
+     * @param origin 收到该字段的源站。
+     * @return 接受时为真，包括删除不存在的身份；语法或策略拒绝时为假。
      */
     public func acceptSetCookie(value: String, origin: HttpOrigin): Bool {
         if (!safeSetCookieInput(value)) { return false }
@@ -260,9 +303,10 @@ public class CookieJar {
         }
     }
 
-    /*
-     * Returns matching live cookies in deterministic request order: longest
-     * path, then oldest identity.
+    /**
+     * 清除过期项，按路径从长到短、同长按创建先后选择。
+     * @param origin 准备发送请求的源站和路径。
+     * @return 匹配的有效 Cookie 数组，无匹配时为空。
      */
     public func cookiesFor(origin: HttpOrigin): Array<Cookie> {
         let now = clock.nowUTC()
@@ -275,7 +319,11 @@ public class CookieJar {
         }
     }
 
-    /* Builds a bounded Cookie request-header value for `origin`. */
+    /**
+     * 在字节上限内按发送顺序拼接完整名值对，遇到放不下的首项即停止。
+     * @param origin 请求源站和路径。
+     * @return 以分号和空格分隔的字段值，无可发送项时为空串。
+     */
     public func headerFor(origin: HttpOrigin): String {
         let now = clock.nowUTC()
         synchronized(mutex) {
@@ -293,9 +341,13 @@ public class CookieJar {
         }
     }
 
-    /*
-     * Removes one identity scoped to the origin host and path. A missing
-     * identity is a no-op.
+    /**
+     * 按名称、来源主机和精确路径删除一项。
+     * @param name Cookie 名称。
+     * @param origin 提供主机身份的源站。
+     * @param path 要删除的路径，默认为根路径。
+     * @return 存在并删除有效项时为真。
+     * @throws IllegalArgumentException 名称或路径非法。
      */
     public func remove(name: String, origin: HttpOrigin, path!: String = "/"): Bool {
         requireCookieName(name)
@@ -307,7 +359,12 @@ public class CookieJar {
         }
     }
 
-    /* Removes every cookie whose effective domain exactly equals `domain`. */
+    /**
+     * 删除有效域精确匹配的所有 Cookie，不扩展到子域。
+     * @param domain 待规范化的非空域名。
+     * @return 清除过期项后实际移除的数量。
+     * @throws IllegalArgumentException 域名不合法。
+     */
     public func removeCookies(domain: String): Int64 {
         let normalized = normalizeCookieDomain(domain, allowEmpty: false)
         let now = clock.nowUTC()
@@ -326,12 +383,17 @@ public class CookieJar {
         }
     }
 
-    /* Removes all stored cookies. */
+    /**
+     * 清空全部已存储 Cookie。
+     */
     public func clear(): Unit {
         synchronized(mutex) { entries = ArrayList<StoredCookie>() }
     }
 
-    /* Returns a cookie snapshot in stable creation order after removing expired entries. */
+    /**
+     * 清除过期项并按稳定创建顺序采样。
+     * @return 包含所有有效项的新数组。
+     */
     public func snapshot(): Array<Cookie> {
         let now = clock.nowUTC()
         synchronized(mutex) {

@@ -3,34 +3,48 @@ package oros.testing
 import oros.io.*
 import std.sync.Monitor
 
-/*
- * Stages of the one scripted request. The provider moves forward only, and only
- * through the single owner method belonging to each edge, so a test reads the
- * exact boundary it reached instead of inferring it from timing.
- *
- * `Ready` is a constructed but unattached binding; `Attached` means `attach`
- * returned. `Delegating` is the private window between taking the request and
- * a successful `ProviderHost.delegate`; a stop delivered there is latched but
- * not public. `Accepted` is only set once the stop notification is registered
- * and `delegate` returned, so it already means "installed and genuinely
- * delegated". `Stopped` says the stop notification was delivered; it is not a
- * result. `Published` says the final record was sealed with `publish`; it is
- * not observable and the admission's resources are still held. `Retired` says
- * `authorityRetired` returned them, which is the only step that makes the
- * result observable. `Abandoned` is a terminal state of the script itself: no
- * further edge may be taken, and every waiter must stop.
+/**
+ * 测试用单次读取的进度阶段，区分停止通知、封存结果和退役。停止到达并不允许观察结果；仅用于测试，不在 combined 生产包中。
  */
 public enum RetirementStage <: ToString {
+    /**
+     * 绑定已构造，尚未连接宿主。
+     */
     | Ready
+    /**
+     * 适配器已连接宿主，等待首次读取。
+     */
     | Attached
+    /**
+     * 已接手读取，委托尚未完成。此时到达的停止通知会先被记录。
+     */
     | Delegating
+    /**
+     * 停止通知已注册且已成功委托请求，尚未观察到停止。
+     */
     | Accepted
+    /**
+     * 委托完成且已收到停止通知，仍未封存结果。
+     */
     | Stopped
+    /**
+     * 结果已封存，资源仍被占用，等待者还不能观察该结果。
+     */
     | Published
+    /**
+     * 原始请求权限已退役，资源已归还，结果可以被观察。
+     */
     | Retired
+    /**
+     * 脚本在成功委托前终止，不能继续执行发布或退役。
+     */
     | Abandoned
 
-    /* Value equality so a test can branch on the stage without matching twice. */
+    /**
+     * 比较脚本所处阶段，不按进度先后排序。
+     * @param other 要对照的阶段。
+     * @return 两者为同一阶段时为真。
+     */
     public operator func ==(other: RetirementStage): Bool {
         match ((this, other)) {
             case (Ready, Ready) => true
@@ -45,8 +59,17 @@ public enum RetirementStage <: ToString {
         }
     }
 
+    /**
+     * 判断脚本阶段是否不同。
+     * @param other 要对照的阶段。
+     * @return 两者为不同阶段时为真。
+     */
     public operator func !=(other: RetirementStage): Bool { !(this == other) }
 
+    /**
+     * 为断言和诊断生成阶段名称。
+     * @return 与对应枚举项同名的字符串。
+     */
     public func toString(): String {
         match (this) {
             case Ready => "Ready"
@@ -61,8 +84,14 @@ public enum RetirementStage <: ToString {
     }
 }
 
-/* Script-local failures, so a caller can tell them from host state errors. */
+/**
+ * 表示测试脚本的阶段或调用顺序不合法，与宿主状态错误分开报告；仅用于测试，不在 combined 生产包中。
+ */
 public class ScriptedRetirementException <: Exception {
+    /**
+     * 记录脚本操作无法执行的原因。
+     * @param message 测试诊断文本。
+     */
     public init(message: String) { super(message) }
 }
 
@@ -90,28 +119,8 @@ class ScriptedRetirementAuthority <: RequestAuthority {
     }
 }
 
-/*
- * A one-request script for the two boundaries `scripted.cj` cannot reach: a
- * late result that arrives after the stop notification, and the retirement of
- * the original authority that must happen before an observer is resumed.
- *
- * The script drives a real `ProviderEngine` through the public
- * `ProviderBinding` / `ProviderHost` contracts only. It schedules no work,
- * waits on no timer, and never treats a stop notification as retirement: the
- * stop callback only records state, and the late result is a separate step the
- * test performs explicitly.
- *
- * Ownership is a strict chain: `publishLate` requires `Stopped`, and `retire`
- * requires `Published`. Each edge is claimed atomically before it runs, so two
- * callers cannot both seal or both retire, and no edge is published before it
- * has actually happened. The optional in-claim barrier runs before any
- * irreversible action, so a barrier that throws releases the claim and leaves
- * the registration and the record untouched for a retry.
- *
- * The script is one-shot. A later ordinary request is settled through
- * `decideBeforeDelegation` with an explicit `IOErrorKind.Other` "script
- * exhausted" candidate, so a stop that won first is still the published
- * result; that failure is not source EOF and not a data result.
+/**
+ * 仅供测试的单次读取绑定，通过真实 ProviderHost 将停止、迟到发布和退役分开驱动。后续读取以 Other 作为脚本耗尽候选错误交由宿主仲裁，不冒充 EOF；仅用于测试，不在 combined 生产包中。
  */
 public class ScriptedRetirementBinding <: ProviderBinding {
     private let gate = Monitor()
@@ -154,54 +163,92 @@ public class ScriptedRetirementBinding <: ProviderBinding {
      */
     private var beforeDecisionBarrier: Option<() -> Unit> = None
 
-    /* Snapshot the source so the caller can change it after construction. */
+    /**
+     * 复制用于迟到交付的数据，此后修改原数组不影响脚本。
+     * @param prefix 停止后准备写入借用目标的字节前缀，可为空。
+     */
     public init(prefix: Array<Byte>) { this.prefix = prefix.clone() }
 
+    /**
+     * 查看最近完成的阶段转换。
+     * @return 当前阶段快照，不阻塞等待下一阶段。
+     */
     public prop stage: RetirementStage { get() { synchronized(gate) { stageValue } } }
 
-    /* The stop state this provider saw in its own callback; None before it runs. */
+    /**
+     * 保留提供方首次收到的停止状态，后续通知不覆盖。
+     * @return 首次回调读取的停止状态，尚未收到时为 None。
+     */
     public prop observedStop: Option<StopState> { get() { synchronized(gate) { observedStopValue } } }
 
-    /* Stop notifications delivered to this provider, repeats included. */
+    /**
+     * 统计提供方实际收到的停止通知。
+     * @return 累计回调次数，包含重复通知。
+     */
     public prop stopNotifications: Int64 { get() { synchronized(gate) { stopNotificationsValue } } }
 
-    /* Ordinary requests actually dispatched here, later generations included. */
+    /**
+     * 统计实际派发给此脚本的顺序读请求。
+     * @return 包括脚本耗尽后读取在内的调用次数。
+     */
     public prop ordinaryRequests: Int64 { get() { synchronized(gate) { ordinaryValue } } }
 
+    /**
+     * 统计宿主派发给适配器的关闭请求。
+     * @return 处理 Close 请求的累计次数。
+     */
     public prop closeInvocations: Int64 { get() { synchronized(gate) { closesValue } } }
 
+    /**
+     * 统计适配器从宿主分离时收到的停机调用。
+     * @return 适配器 shutdown 的累计调用次数。
+     */
     public prop shutdowns: Int64 { get() { synchronized(gate) { shutdownsValue } } }
 
-    /* Bytes the script committed to the caller's destination at `publishLate`. */
+    /**
+     * 记录迟到发布时交付给借用目标的进度。
+     * @return 封存的前缀字节数，发布前为零。
+     */
     public prop publishedPrefix: Int64 { get() { synchronized(gate) { publishedPrefixValue } } }
 
-    /* The capacity the host admitted the scripted read with. */
+    /**
+     * 记录宿主为脚本首次读取批准的借用上限。
+     * @return 接纳的字节容量，可能小于目标数组长度，读取前为零。
+     */
     public prop admittedCapacity: Int64 { get() { synchronized(gate) { capacityValue } } }
 
-    /*
-     * Times an edge was refused solely because a concurrent caller already
-     * claimed it. This is the directed negative: a losing caller that instead
-     * failed for a stale stage never reaches here.
+    /**
+     * 统计两个发布者争用同一次发布的情况。
+     * @return 因其他调用正在发布而遭拒的次数，不含单纯阶段错误。
      */
     public prop publishClaimRejections: Int64 {
         get() { synchronized(gate) { publishClaimRejectionsValue } }
     }
 
+    /**
+     * 统计两个调用者争用同一次退役的情况。
+     * @return 因其他调用正在退役而遭拒的次数，不含单纯阶段错误。
+     */
     public prop retireClaimRejections: Int64 {
         get() { synchronized(gate) { retireClaimRejectionsValue } }
     }
 
-    /* The host binding after this script stopped; None once retired or abandoned. */
+    /**
+     * 检查脚本当前是否保存宿主引用。
+     * @return 从绑定到释放宿主引用之间为真。
+     */
     public prop hostHeld: Bool { get() { synchronized(gate) { hostValue.isSome() } } }
 
-    /* True while the caller's array is still borrowed by this provider. */
+    /**
+     * 检查提供方是否仍持有读取目标。
+     * @return 仍借用调用方数组时为真，单独封存结果不会解除借用。
+     */
     public prop borrowHeld: Bool { get() { synchronized(gate) { destinationValue.isSome() } } }
 
-    /*
-     * Arms the next edge's in-claim barrier. The barrier runs while that edge
-     * holds its claim but before it removes the registration, touches the
-     * borrowed array, or calls the host, so a barrier that throws leaves the
-     * script exactly as it was and the edge can be retried.
+    /**
+     * 给下一次发布或退役设置一次性屏障。回调抛错时原错传播，释放本次独占权，原操作可重试。
+     * @param barrier 取得独占权后、注销通知或修改借用与宿主状态之前在锁外执行的动作。
+     * @throws ScriptedRetirementException 已有尚未使用的屏障。
      */
     public func armClaimBarrier(barrier: () -> Unit): Unit {
         synchronized(gate) {
@@ -212,7 +259,11 @@ public class ScriptedRetirementBinding <: ProviderBinding {
         }
     }
 
-    /* Runs once after stop registration and before delegation, outside host and script locks. */
+    /**
+     * 在首次读取前设置一次性动作。若动作抛错，脚本撤销注册并将原错交给宿主仲裁。
+     * @param action 注册停止通知后、调用宿主委托前在锁外执行的动作。
+     * @throws ScriptedRetirementException 已开始读取或已设置该动作。
+     */
     public func armBeforeDelegate(action: () -> Unit): Unit {
         synchronized(gate) {
             if ((stageValue != RetirementStage.Ready && stageValue != RetirementStage.Attached) ||
@@ -223,10 +274,10 @@ public class ScriptedRetirementBinding <: ProviderBinding {
         }
     }
 
-    /*
-     * Arms the exhausted settlement's pre-decision seam. Its failure is not a
-     * provider fault: the thrown exception becomes the candidate the host
-     * arbitrates, so the admission is still settled and never stranded.
+    /**
+     * 在脚本耗尽后的下一次读取仲裁前设置一次性屏障。屏障抛错时以该错误代替默认候选，仍由宿主决定结果。
+     * @param barrier 接纳后、调用 decideBeforeDelegation 前执行的动作。
+     * @throws ScriptedRetirementException 已设置尚未使用的仲裁屏障。
      */
     public func armBeforeDecision(barrier: () -> Unit): Unit {
         synchronized(gate) {
@@ -263,6 +314,12 @@ public class ScriptedRetirementBinding <: ProviderBinding {
         ScriptedRetirementAdapter(host, this)
     }
 
+    /**
+     * 将本脚本一次性连接到宿主，成功后进入 Attached。
+     * @param host 接纳、委托和发布请求所用的宿主。
+     * @return 供宿主派发请求和通知停机的适配器。
+     * @throws ScriptedRetirementException 脚本已绑定或不在 Ready 阶段。
+     */
     public func attach(host: ProviderHost): AttachedProvider {
         synchronized(gate) {
             if (stageValue != RetirementStage.Ready || hostValue.isSome()) {
@@ -378,12 +435,10 @@ public class ScriptedRetirementBinding <: ProviderBinding {
         }
     }
 
-    /*
-     * The late result. It requires the stop notification first, claims the edge
-     * atomically, runs the barrier while nothing is irreversible yet, retires
-     * the notification, writes the exact borrowed prefix, and only then commits
-     * the record with `publish`. `publish` seals; the observer is not resumed
-     * and the admission's resources stay held.
+    /**
+     * 在 Stopped 阶段注销通知，将前缀写入借用数组，并以首次停止原因封存结果。此时不释放资源，仍须调用 retire。
+     * @return 实际提交字节数，为脚本长度、获准容量与目标数组长度的最小值。
+     * @throws ScriptedRetirementException 阶段不符或已有发布者正在执行。
      */
     public func publishLate(): Int64 {
         var context: Option<StopContext> = None
@@ -449,10 +504,9 @@ public class ScriptedRetirementBinding <: ProviderBinding {
         committed
     }
 
-    /*
-     * Returns the admission's resources, which is what makes the result
-     * observable. It also drops this provider's whole host chain and the
-     * borrowed array, so a retired script holds nothing the host reclaimed.
+    /**
+     * 在 Published 阶段解除目标借用和宿主引用，调用 authorityRetired 归还资源并使结果可见。
+     * @throws ScriptedRetirementException 尚未封存、已退役或另一个调用正在退役。
      */
     public func retire(): Unit {
         var host: Option<ProviderHost> = None
@@ -520,10 +574,10 @@ public class ScriptedRetirementBinding <: ProviderBinding {
         delivered
     }
 
-    /*
-     * Waits for a stage the script can still reach. A stage that is already
-     * past, or one that can no longer happen, returns or fails at once instead
-     * of sleeping on an edge nobody will take.
+    /**
+     * 阻塞等待阶段到达，正常序列中已越过目标时立即返回。脚本的推进须由其他调用完成。
+     * @param expected 目标阶段，允许显式等待 Abandoned。
+     * @throws ScriptedRetirementException 脚本已放弃而目标不是 Abandoned，或成功委托后仍要求等待放弃。
      */
     public func awaitStage(expected: RetirementStage): Unit {
         synchronized(gate) {
@@ -664,9 +718,10 @@ class ScriptedRetirementAdapter <: AttachedProvider {
     public func shutdown(): Unit { owner.noteShutdown() }
 }
 
-/*
- * One stream profile for the script: read plus close, no other direction. The
- * payload bound is the largest prefix a test may script.
+/**
+ * 构造用于迟到读取测试的流能力声明，只允许顺序读和关闭；仅用于测试，不在 combined 生产包中。
+ * @param payloadBytes 单次读取允许接纳的最大载荷字节数。
+ * @return 带指定载荷上限及 4096 字节原生上限的能力集。
  */
 public func scriptedRetirementCapabilities(payloadBytes: Int64): CapabilitySet {
     CapabilitySet(CapabilitySet.StreamReadOperations, payloadBytes, 4096)

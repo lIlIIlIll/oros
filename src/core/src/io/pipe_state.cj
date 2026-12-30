@@ -11,52 +11,197 @@ import std.sync.Monitor
  * synchronous ones but return a stable `Operation`; `consume` and `isClosed`
  * stay immediate because they are pure local state transitions.
  */
+/** 异步缓冲输入，允许先借用连续前缀再按实际处理量消费。调用即启动，借用持续到操作完成。 */
 public interface AsyncBufferedRead <: AsyncReader {
+    /**
+     * 借用当前连续可读前缀，不消费字节。
+     *
+     * @param options 本次调用的取消令牌和同域绝对截止时间。
+     * @return 已启动的操作，等待成功后得到临时只读视图，当前 EOF 时为空；须在再次读取、预览、正数消费、定位、存储变更或关闭前使用或复制。
+     * @throws IOException 等待操作时报告：读取前缀失败或资源已关闭；请求取消或超时也会失败。
+     * @throws IllegalArgumentException 截止时间与所用时钟不在同一时间域。
+     */
     func peek(options!: IOOptions): Operation<ByteView>
+    /**
+     * 消费一个字节。
+     *
+     * @param options 本次调用的取消令牌和同域绝对截止时间。
+     * @return 已启动的操作，等待成功后得到读到的字节，当前 EOF 时为 None。
+     * @throws IOException 等待操作时报告：读取失败或资源已关闭；请求取消或超时也会失败。
+     * @throws IllegalArgumentException 截止时间与所用时钟不在同一时间域。
+     */
     func readByte(options!: IOOptions): Operation<Option<Byte>>
+    /**
+     * 立即消费当前连续可读区的前缀，不向下层补读。零字节消费不使视图失效。
+     *
+     * @param count 从可读区起点跳过的字节数。
+     * @throws IllegalArgumentException 数量为负或超过当前连续可读字节数。
+     * @throws IOException 输入已关闭或读槽正忙。
+     */
     func consume(count: Int64): Unit
 }
 
+/** 异步逐字节写入能力，保留批量短写接口。调用即启动，借用持续到操作完成。 */
 public interface AsyncByteWriter <: AsyncWriter {
+    /**
+     * 写入一个字节，成功表示本层已接受。
+     *
+     * @param value 本次要写入的单个字节。
+     * @param options 本次调用的取消令牌和同域绝对截止时间。
+     * @return 成功时确认接受一个字节的操作。
+     * @throws IOException 等待操作时报告：写入失败，进度以本次接受的字节数为准；请求取消或超时也会失败。
+     * @throws IllegalArgumentException 截止时间与所用时钟不在同一时间域。
+     */
     func writeByte(value: Byte, options!: IOOptions): Operation<Unit>
 }
 
+/** 异步刷新能力，用于向下层提交待处理输出。调用即启动，借用持续到操作完成。 */
 public interface AsyncFlusher <: ClockedIO {
+    /**
+     * 提交待处理的输出，持久化保证取决于下层。
+     *
+     * @param options 本次调用的取消令牌和同域绝对截止时间。
+     * @return 报告本次刷新是否成功的操作。
+     * @throws IOException 等待操作时报告：刷新失败，进度以本层提交的字节数为准；请求取消或超时也会失败。
+     * @throws IllegalArgumentException 截止时间与所用时钟不在同一时间域。
+     */
     func flush(options!: IOOptions): Operation<Unit>
 }
 
+/** 异步写方向终结能力，不要求释放整个资源。调用即启动，借用持续到操作完成。 */
 public interface AsyncWriteShutdown <: ClockedIO {
+    /**
+     * 结束写方向，不释放整个资源；同向操作在途时拒绝，不等待其结束。
+     *
+     * @param options 本次调用的取消令牌和同域绝对截止时间。
+     * @return 报告写方向终结结果的操作，不代表整个资源已关闭。
+     * @throws IOException 等待操作时报告：写端已关闭、方向忙或半关闭失败；请求取消或超时也会失败。
+     * @throws IllegalArgumentException 截止时间与所用时钟不在同一时间域。
+     */
     func shutdownWrite(options!: IOOptions): Operation<Unit>
 }
 
+/**
+ * 异步资源终结协议。正常关闭可排空，中止跳过排空；两者都要等待在途借用退役。调用即启动，借用持续到操作完成。
+ */
 public interface AsyncResource <: ClockedIO {
+    /**
+     * 停止接收新请求并等待在途借用退役；取消可禁止排空，但不免除必要释放。
+     *
+     * @param options 本次调用的取消令牌和同域绝对截止时间。
+     * @return 直到资源终结并完成清理才结算的操作。
+     * @throws IOException 等待操作时报告：关闭期间停止或下层释放失败，已完成的释放不会回滚。
+     * @throws IllegalArgumentException 截止时间与所用时钟不在同一时间域。
+     */
     func close(options!: IOOptions): Operation<Unit>
+    /**
+     * 跳过排空并等待在途借用退役，必要时把正在进行的关闭升级为中止。
+     *
+     * @return 等待中止清理和借用退役的操作，不能用 requestCancel 放弃释放。
+     * @throws IOException 等待操作时报告：终结清理失败。
+     */
     func abort(): Operation<Unit>
+    /**
+     * 立即查询本资源的终结状态，不等待清理。
+     *
+     * @return 仅进入已关闭状态后为真；正在终结或仅半关闭时仍为假。
+     */
     func isClosed(): Bool
 }
 
 /* Direct counterparts: same semantics, the caller's task waits inline. */
+/**
+ * 直接调用的缓冲输入，允许先借用连续前缀再按实际处理量消费。需要等待时挂起当前任务，返回或抛出后才可复用参数。
+ */
 public interface DirectBufferedRead <: DirectReader {
+    /**
+     * 借用当前连续可读前缀，不消费字节。
+     *
+     * @param options 本次调用的取消令牌和同域绝对截止时间。
+     * @return 临时只读视图，当前 EOF 时为空；须在再次读取、预览、正数消费、定位、存储变更或关闭前使用或复制。
+     * @throws IOException 读取前缀失败或资源已关闭；请求取消或超时也会失败。
+     * @throws IllegalArgumentException 截止时间与所用时钟不在同一时间域。
+     */
     func peek(options!: IOOptions): ByteView
+    /**
+     * 消费一个字节。
+     *
+     * @param options 本次调用的取消令牌和同域绝对截止时间。
+     * @return 读到的字节，当前 EOF 时为 None。
+     * @throws IOException 读取失败或资源已关闭；请求取消或超时也会失败。
+     * @throws IllegalArgumentException 截止时间与所用时钟不在同一时间域。
+     */
     func readByte(options!: IOOptions): Option<Byte>
+    /**
+     * 立即消费当前连续可读区的前缀，不向下层补读。零字节消费不使视图失效。
+     *
+     * @param count 从可读区起点跳过的字节数。
+     * @throws IllegalArgumentException 数量为负或超过当前连续可读字节数。
+     * @throws IOException 输入已关闭或读槽正忙。
+     */
     func consume(count: Int64): Unit
 }
 
+/** 直接调用的逐字节写入能力，保留批量短写接口。需要等待时挂起当前任务，返回或抛出后才可复用参数。 */
 public interface DirectByteWriter <: DirectWriter {
+    /**
+     * 写入一个字节，成功表示本层已接受。
+     *
+     * @param value 本次要写入的单个字节。
+     * @param options 本次调用的取消令牌和同域绝对截止时间。
+     * @throws IOException 写入失败，进度以本次接受的字节数为准；请求取消或超时也会失败。
+     * @throws IllegalArgumentException 截止时间与所用时钟不在同一时间域。
+     */
     func writeByte(value: Byte, options!: IOOptions): Unit
 }
 
+/** 直接调用的刷新能力，用于向下层提交待处理输出。需要等待时挂起当前任务，返回或抛出后才可复用参数。 */
 public interface DirectFlusher <: ClockedIO {
+    /**
+     * 提交待处理的输出，持久化保证取决于下层。
+     *
+     * @param options 本次调用的取消令牌和同域绝对截止时间。
+     * @throws IOException 刷新失败，进度以本层提交的字节数为准；请求取消或超时也会失败。
+     * @throws IllegalArgumentException 截止时间与所用时钟不在同一时间域。
+     */
     func flush(options!: IOOptions): Unit
 }
 
+/** 直接调用的写方向终结能力，不要求释放整个资源。需要等待时挂起当前任务，返回或抛出后才可复用参数。 */
 public interface DirectWriteShutdown <: ClockedIO {
+    /**
+     * 结束写方向，不释放整个资源；同向操作在途时拒绝，不等待其结束。
+     *
+     * @param options 本次调用的取消令牌和同域绝对截止时间。
+     * @throws IOException 写端已关闭、方向忙或半关闭失败；请求取消或超时也会失败。
+     * @throws IllegalArgumentException 截止时间与所用时钟不在同一时间域。
+     */
     func shutdownWrite(options!: IOOptions): Unit
 }
 
+/**
+ * 直接调用的资源终结协议。正常关闭可排空，中止跳过排空；两者都要等待在途借用退役。需要等待时挂起当前任务，返回或抛出后才可复用参数。
+ */
 public interface DirectResource <: ClockedIO {
+    /**
+     * 停止接收新请求并等待在途借用退役；取消可禁止排空，但不免除必要释放。
+     *
+     * @param options 本次调用的取消令牌和同域绝对截止时间。
+     * @throws IOException 关闭期间停止或下层释放失败，已完成的释放不会回滚。
+     * @throws IllegalArgumentException 截止时间与所用时钟不在同一时间域。
+     */
     func close(options!: IOOptions): Unit
+    /**
+     * 跳过排空并等待在途借用退役，必要时把正在进行的关闭升级为中止。
+     *
+     * @throws IOException 终结清理失败。
+     */
     func abort(): Unit
+    /**
+     * 立即查询本资源的终结状态，不等待清理。
+     *
+     * @return 仅进入已关闭状态后为真；正在终结或仅半关闭时仍为假。
+     */
     func isClosed(): Bool
 }
 

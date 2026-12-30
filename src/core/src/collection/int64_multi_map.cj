@@ -124,8 +124,9 @@ private class Int64MultiMapIterator <: Iterator<(Int64, Int64)> {
 }
 
 /**
- * Bounded insertion-ordered `Int64 -> Int64` multi-value map using flat open-addressing key
- * slots and primitive ring buckets. Appending to an existing bucket is frozen (D-065).
+ * 按键分组的有界多值映射。键组按首次插入顺序排列，组内按追加顺序保存值，允许重复。空组立即删除，再次插入该键时排在末尾。每组前八个整数值可行内存放，追加第九个值时转入环形缓冲区。
+ *
+ * 不按内容定义相等性或散列。并发共享时需由调用方同步。
  */
 public class Int64MultiMap <: Iterable<(Int64, Int64)> {
     internal let limit: Int64
@@ -144,7 +145,12 @@ public class Int64MultiMap <: Iterable<(Int64, Int64)> {
     private var activeToken: ?WeakRef<PackedIteratorToken<Int64MultiMap>> = None
     internal var hasIter: Bool = false
 
-    /// Create an empty multi-map bounded to `maxEntries` total `(key, value)` pairs.
+    /**
+     * 创建空多值映射，不按上限预分配存储。
+     *
+     * @param maxEntries 全部键组的键值对总数上限，允许为零。
+     * @throws IllegalArgumentException `maxEntries` 为负数。
+     */
     public init(maxEntries: Int64) {
         if (maxEntries < 0) {
             throw IllegalArgumentException("Int64MultiMap maxEntries must not be negative")
@@ -152,32 +158,58 @@ public class Int64MultiMap <: Iterable<(Int64, Int64)> {
         this.limit = maxEntries
     }
 
-    /// Total number of stored `(key, value)` entries in O(1).
+    /**
+     * 以常数时间统计所有组中的条目。
+     *
+     * @return 已存键值对总数，同一键下的重复值分别计数。
+     */
     public prop size: Int64 {
         get() { totalEntries }
     }
 
-    /// Number of distinct keys with at least one value in O(1).
+    /**
+     * 以常数时间统计非空键组。
+     *
+     * @return 至少关联一个值的不同键数。
+     */
     public prop keyCount: Int64 {
         get() { keyTotal }
     }
 
-    /// Configured total-entry upper bound in O(1).
+    /**
+     * 以常数时间读取跨组共享的条目上限。
+     *
+     * @return 允许同时保存的键值对总数上限，非单组上限。
+     */
     public prop maxEntries: Int64 {
         get() { limit }
     }
 
-    /// Whether the map holds zero entries in O(1).
+    /**
+     * 以常数时间判断多值映射是否为空。
+     *
+     * @return 没有任何键值对时为 `true`，否则为 `false`。
+     */
     public prop isEmpty: Bool {
         get() { totalEntries == 0 }
     }
 
-    /// Return whether `key` currently has at least one value.
+    /**
+     * 检查指定键是否还有关联值。
+     *
+     * @param key 用于查找值组的键。
+     * @return 该键至少关联一个值时为 `true`。
+     */
     public func containsKey(key: Int64): Bool {
         findSlot(key) >= 0
     }
 
-    /// Return the number of values currently mapped to `key` (0 if absent).
+    /**
+     * 统计指定键下的值，重复项分别计数。
+     *
+     * @param key 用于查找值组的键。
+     * @return 该组的条目数；键不存在时为零。
+     */
     public func valueCount(key: Int64): Int64 {
         let slot = findSlot(key)
         if (slot < 0) {
@@ -186,7 +218,12 @@ public class Int64MultiMap <: Iterable<(Int64, Int64)> {
         groupSize(slots[slot] - 1)
     }
 
-    /// Return an independent snapshot of values mapped to `key` (empty if absent).
+    /**
+     * 按追加顺序复制指定组的所有值，保留重复项。
+     *
+     * @param key 用于查找值组的键。
+     * @return 独立数组，键不存在时为空数组。
+     */
     public func get(key: Int64): Array<Int64> {
         let slot = findSlot(key)
         if (slot < 0) { return Array<Int64>() }
@@ -225,7 +262,13 @@ public class Int64MultiMap <: Iterable<(Int64, Int64)> {
         }
     }
 
-    /// Append `value` under `key`, throwing `IllegalStateException` when `size == maxEntries`.
+    /**
+     * 将一个值追加到键组末尾，新键在所有现有组之后建立新组。满表时即使键已存在也不再追加。
+     *
+     * @param key 接收新值的键。
+     * @param value 要追加的值，可以与已有值相同。
+     * @throws IllegalStateException 键值对总数已达 `maxEntries`。
+     */
     @Frozen
     public func add(key: Int64, value: Int64): Unit {
         appendBucket<Unit>(this, key, value, ())
@@ -267,7 +310,12 @@ public class Int64MultiMap <: Iterable<(Int64, Int64)> {
         keyTotal++
     }
 
-    /// Remove and return the first value under `key`, deleting the key group when it empties.
+    /**
+     * 删除指定键下最早追加的一个值。删除最后一个值时同时删除该键组。
+     *
+     * @param key 用于查找值组的键。
+     * @return 被移除的值；键不存在时返回 `None` 且不修改映射。
+     */
     public func removeFirst(key: Int64): Option<Int64> {
         let slot = findSlot(key)
         if (slot < 0) {
@@ -299,7 +347,12 @@ public class Int64MultiMap <: Iterable<(Int64, Int64)> {
         Some(first)
     }
 
-    /// Remove all values under `key` and return them as an independent array snapshot.
+    /**
+     * 移除整个键组，并按原追加顺序返回其值。
+     *
+     * @param key 用于查找值组的键。
+     * @return 包含重复值的独立数组；缺失时返回空数组且不修改映射。
+     */
     public func removeAll(key: Int64): Array<Int64> {
         let slot = findSlot(key)
         if (slot < 0) {
@@ -315,7 +368,9 @@ public class Int64MultiMap <: Iterable<(Int64, Int64)> {
         removed
     }
 
-    /// Remove all entries while retaining key-table capacity. Empty clear does not invalidate iterators.
+    /**
+     * 删除全部键组和关联值，使 `size` 和 `keyCount` 都归零。释放值桶引用并保留键槽容量。为空时不影响已有迭代器。
+     */
     public func clear(): Unit {
         if (totalEntries == 0) {
             return
@@ -340,7 +395,11 @@ public class Int64MultiMap <: Iterable<(Int64, Int64)> {
         }
     }
 
-    /// Return an independent snapshot of keys in first-insertion order.
+    /**
+     * 按键组的首次插入顺序列出当前所有键。
+     *
+     * @return 每个键只出现一次的独立数组。
+     */
     public func keys(): Array<Int64> {
         if (keyTotal == 0) {
             return Array<Int64>()
@@ -354,7 +413,11 @@ public class Int64MultiMap <: Iterable<(Int64, Int64)> {
         out
     }
 
-    /// Return an independent snapshot of `(key, value)` pairs in `(key order, value order)`.
+    /**
+     * 复制全部键值对，先按键组顺序，再按组内追加顺序排列，保留重复项。
+     *
+     * @return 独立数组快照，改写数组槽位不影响容器。
+     */
     public func toArray(): Array<(Int64, Int64)> {
         if (totalEntries == 0) {
             return Array<(Int64, Int64)>()
@@ -373,7 +436,13 @@ public class Int64MultiMap <: Iterable<(Int64, Int64)> {
         out
     }
 
-    /// Borrow a fast-fail iterator over `(key, value)` pairs in `(key order, value order)`.
+    /**
+     * 借用当前容器遍历全部键值对，先按键组顺序，再按组内追加顺序排列，保留重复项。
+     *
+     * 追加值、实际删除值或清空非空映射会使尚未返回 `None` 的迭代器失效；此后每次 `next()` 都抛出 `ConcurrentModificationException`。已经返回 `None` 的迭代器保持结束。
+     *
+     * @return 直接读取容器的迭代器，不复制元素；结束或失效后不再持有容器。
+     */
     public func iterator(): Iterator<(Int64, Int64)> {
         iteratorFor(None)
     }

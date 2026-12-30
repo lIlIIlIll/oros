@@ -4,11 +4,33 @@ import oros.concurrent.CancellationToken
 import oros.time.{Clock, MonotonicInstant}
 import std.collection.{ArrayDeque, LinkedList, LinkedListNode}
 
-/// Atomic counts. Owned includes idle, borrowed, creating and disposing slots.
+/**
+ * 同一时刻的资源池占用、排队与关闭状态。
+ */
 public struct PoolSnapshot {
+    /**
+     * 统计占用容量的槽位。
+     *
+     * @return 空闲、已借出、创建中及销毁中的槽位总数。
+     */
     public let owned: Int64
+    /**
+     * 统计尚未再次借出的资源。
+     *
+     * @return 空闲数量，包括尚未检查是否过期的资源。
+     */
     public let idle: Int64
+    /**
+     * 统计正在排队借用的请求。
+     *
+     * @return 借用队列长度，不含等待排空的观察者。
+     */
     public let waiting: Int64
+    /**
+     * 指示资源池是否停止接受借用。
+     *
+     * @return 已关闭时为 true，不代表已排空。
+     */
     public let isClosed: Bool
 
     init(owned: Int64, idle: Int64, waiting: Int64, closed: Bool) {

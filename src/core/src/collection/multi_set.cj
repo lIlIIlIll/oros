@@ -122,9 +122,12 @@ private class CountRows<T> <: Iterator<(String, Int64)>
 }
 
 /**
- * Bounded multiset (bag) tracking exact `Int64` frequencies up to `maxDistinct` unique elements
- * and `Int64.Max` total count. Counts dropping to zero remove their key automatically.
- * Iteration order is unspecified.
+ * 按不同元素记录出现次数的有界多重集合。总次数最多为 `Int64.Max`，计数归零即删除该元素。遍历顺序未指定。
+ *
+ * 元素的散列和相等关系须稳定，相等者散列相同。回调不应抛错，也不要依赖调用次数或顺序。回调失败时原错误向外传播，内容与已有迭代器保持不变。
+ * 查询回调允许嵌套只读操作；修改回调只可读取常数时间属性。非法重入优先于参数和容量检查，抛出 `IllegalStateException`。
+ *
+ * 容器不克隆或关闭所存对象。不按内容定义相等性或散列。并发共享时需由调用方同步。
  */
 public class MultiSet<T> <: Iterable<(T, Int64)> where T <: Hashable & Equatable<T> {
     private let limit: Int64
@@ -143,8 +146,12 @@ public class MultiSet<T> <: Iterable<(T, Int64)> where T <: Hashable & Equatable
     // Weakly reference the shared token so exhausted/dropped iterators leave no owner<->token cycle under cjnative GC.
     private var activeToken: ?WeakRef<MsModToken<T>> = None
 
-    /// Create an empty multiset bounded to `maxDistinct` unique items without preallocation.
-    /// Negative `maxDistinct` throws `IllegalArgumentException`.
+    /**
+     * 创建空多重集合，不按上限预分配存储。
+     *
+     * @param maxDistinct 不同元素数上限，允许为零。
+     * @throws IllegalArgumentException `maxDistinct` 为负数。
+     */
     public init(maxDistinct: Int64) {
         if (maxDistinct < 0) {
             throw IllegalArgumentException("MultiSet maxDistinct must not be negative")
@@ -159,7 +166,11 @@ public class MultiSet<T> <: Iterable<(T, Int64)> where T <: Hashable & Equatable
         }
     }
 
-    /// Number of unique items currently stored in O(1).
+    /**
+     * 以常数时间统计当前不同元素的数量。
+     *
+     * @return 计数大于零的元素种数。
+     */
     @Frozen
     public prop distinctSize: Int64 {
         get() {
@@ -171,18 +182,30 @@ public class MultiSet<T> <: Iterable<(T, Int64)> where T <: Hashable & Equatable
         }
     }
 
-    /// Sum of counts across all stored items in O(1).
+    /**
+     * 以常数时间读取所有元素累计出现的次数。
+     *
+     * @return 各元素计数之和，重复出现分别计数。
+     */
     @Frozen
     public prop totalCount: Int64 {
         get() { if (let IntegerKeys(table) <- storage) { table.totalCount } else { total } }
     }
 
-    /// Configured distinct-item upper bound in O(1).
+    /**
+     * 以常数时间读取构造时设定的种数上限。
+     *
+     * @return 允许同时存在的不同元素数，不限制同一元素的重复次数，仍受总次数上限约束。
+     */
     public prop maxDistinct: Int64 {
         get() { limit }
     }
 
-    /// Whether the multiset holds zero items in O(1).
+    /**
+     * 以常数时间判断多重集合是否为空。
+     *
+     * @return `totalCount == 0`时为 `true`，否则为 `false`。
+     */
     public prop isEmpty: Bool {
         get() { totalCount == 0 }
     }
@@ -192,7 +215,13 @@ public class MultiSet<T> <: Iterable<(T, Int64)> where T <: Hashable & Equatable
         get() { accessState }
     }
 
-    /// Return whether `item` has a positive count.
+    /**
+     * 判断指定元素是否至少出现一次。
+     *
+     * @param item 要匹配的元素。
+     * @return 当前计数大于零时为 `true`。
+     * @throws IllegalStateException 在本容器的修改回调中重入读取。
+     */
     public func contains(item: T): Bool {
         if (Array<T>() is Array<Int64>) {
             let table = storage.integers
@@ -214,7 +243,13 @@ public class MultiSet<T> <: Iterable<(T, Int64)> where T <: Hashable & Equatable
         }
     }
 
-    /// Return the current count for `item` (0 if absent).
+    /**
+     * 读取指定元素的出现次数。
+     *
+     * @param item 要匹配的元素。
+     * @return 该元素的当前计数；不存在时为零。
+     * @throws IllegalStateException 在本容器的修改回调中重入读取。
+     */
     @Frozen
     public func count(item: T): Int64 {
         if (Array<T>() is Array<Int64>) {
@@ -242,8 +277,16 @@ public class MultiSet<T> <: Iterable<(T, Int64)> where T <: Hashable & Equatable
         }
     }
 
-    /// Increment `item` by `delta` and return its new count.
-    /// Throws `OverflowException` before capacity checks or key callbacks if total would exceed `Int64.Max`.
+    /**
+     * 增加出现次数。已达种数上限时仍可增加现有元素的计数。增量为零只返回当前计数，不新增元素或使迭代器失效。此时仍按修改操作限制重入。
+     *
+     * @param item 要增加计数的元素。
+     * @param delta 非负增量，默认为 1。
+     * @return 增加后该元素的计数。
+     * @throws IllegalArgumentException 增量为负数。
+     * @throws OverflowException 总次数将超过 `Int64.Max`，先于种数检查和键回调报错。
+     * @throws IllegalStateException 在本容器的散列或相等比较回调中重入修改。新增元素将超过 `maxDistinct`。
+     */
     @Frozen
     public func add(item: T, delta!: Int64 = 1): Int64 {
         if (Array<T>() is Array<Int64>) {
@@ -309,7 +352,15 @@ public class MultiSet<T> <: Iterable<(T, Int64)> where T <: Hashable & Equatable
         frequencies = next
     }
 
-    /// Decrement `item` by up to `delta`, pruning when it reaches zero, and return the amount removed.
+    /**
+     * 扣减该元素的计数，最多扣至零并移除计数为零的元素。
+     *
+     * @param item 要匹配的元素。
+     * @param delta 本次最多扣减的次数，默认为 1。
+     * @return 实际扣减次数，不是剩余计数；元素缺失或指定零次时返回零且不修改集合。
+     * @throws IllegalArgumentException 扣减次数为负数。
+     * @throws IllegalStateException 在本容器的散列或相等比较回调中重入修改。
+     */
     @Frozen
     public func remove(item: T, delta!: Int64 = 1): Int64 {
         if (Array<T>() is Array<Int64>) {
@@ -348,12 +399,22 @@ public class MultiSet<T> <: Iterable<(T, Int64)> where T <: Hashable & Equatable
         removed
     }
 
-    /// Remove all occurrences of an item and return its old count.
+    /**
+     * 移除指定元素的全部出现次数。
+     *
+     * @param item 要匹配的元素。
+     * @return 删除前该元素的计数；缺失时返回零且不修改集合。
+     * @throws IllegalStateException 在本容器的散列或相等比较回调中重入修改。
+     */
     public func removeAll(item: T): Int64 {
         remove(item, delta: Int64.Max)
     }
 
-    /// Remove all items by replacing the backing table atomically. Empty clear does not invalidate.
+    /**
+     * 清除所有计数，同时将种数与总次数归零。通用存储先准备空索引，再替换旧索引。为空时不影响已有迭代器。
+     *
+     * @throws IllegalStateException 在本容器的散列或相等比较回调中重入修改。
+     */
     @Frozen
     public func clear(): Unit {
         if (Array<T>() is Array<Int64>) {
@@ -381,7 +442,12 @@ public class MultiSet<T> <: Iterable<(T, Int64)> where T <: Hashable & Equatable
         invalidateIterators()
     }
 
-    /// Return an independent snapshot of `(item, count)` pairs in unspecified order.
+    /**
+     * 复制元素与计数对，每种元素仅列一次，顺序未指定。
+     *
+     * @return 独立数组快照，改写数组槽位不影响容器。引用元素仍与容器共享对象。
+     * @throws IllegalStateException 在本容器的修改回调中重入读取。
+     */
     public func toArray(): Array<(T, Int64)> {
         if (Array<T>() is Array<Int64>) {
             let table = storage.integers
@@ -400,7 +466,14 @@ public class MultiSet<T> <: Iterable<(T, Int64)> where T <: Hashable & Equatable
         Array<(T, Int64)>(table.size, { i => (table.at(i), frequencies[i]) })
     }
 
-    /// Borrow a fast-fail iterator over `(item, count)` pairs in unspecified order.
+    /**
+     * 借用当前容器遍历元素与计数对，每种元素仅列一次，顺序未指定。
+     *
+     * 实际改变任何元素的计数会使尚未返回 `None` 的迭代器失效；此后每次 `next()` 都抛出 `ConcurrentModificationException`。已经返回 `None` 的迭代器保持结束。修改回调中推进仍有效的迭代器会抛出 `IllegalStateException`。
+     *
+     * @return 直接读取容器的迭代器，不复制元素；结束或失效后不再持有容器。
+     * @throws IllegalStateException 在本容器的修改回调中重入读取。
+     */
     @Frozen
     public func iterator(): Iterator<(T, Int64)> {
         MultiSetIterator<T>(iterationSource())

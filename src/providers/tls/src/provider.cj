@@ -28,7 +28,13 @@ import std.collection.ArrayList
 import std.net.IPAddress
 import std.sync.Monitor
 
-/* Creates the selected provider; the only public entry point of this module. */
+/**
+ * 创建独立的 AWS-LC TLS 提供方，校验原生 ABI 并读取后端能力。消费方须显式链接原生提供方。
+ *
+ * @param enableClientSessions 是否为本实例启用客户端会话票据存储，默认 `false`。启用不保证对端接受恢复。
+ * @return 持有独立原生资源的提供方；使用完毕后由调用方关闭。
+ * @throws TlsException ABI 版本不匹配、原生实例创建失败或缺少必要的后端标识，错误码为 `ProviderFailure`。
+ */
 public func openAwsLcProvider(enableClientSessions!: Bool = false): TlsProvider { AwsLcProvider(enableClientSessions) }
 
 private func requiredText(value: CString, field: String): String {

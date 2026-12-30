@@ -5,16 +5,45 @@ import oros.time.{Clock, MonotonicInstant}
 import std.deriving.Derive
 import std.sync.{Condition, Mutex}
 
-/// Admission and observation failures, distinct from factory and disposal failures.
+/**
+ * 资源池借用或排空等待的失败原因，不含工厂和销毁回调自身的失败。
+ */
 @Derive[Equatable, ToString]
 public enum PoolFailure {
-    | Closed | QueueFull | Cancelled | TimedOut
+    /**
+     * 资源池已停止接受借用。
+     */
+    | Closed
+    /**
+     * 借用队列或排空观察者数量达到各自上限。
+     */
+    | QueueFull
+    /**
+     * 本次等待收到取消请求。
+     */
+    | Cancelled
+    /**
+     * 本次等待达到绝对截止时刻。
+     */
+    | TimedOut
 }
 
-/// Cancellation and expiry only stop this caller, never another lease or an admitted factory.
+/**
+ * 借用或排空观察失败。取消和到期不影响其他租约或已获准的工厂调用。
+ */
 public class PoolException <: Exception {
+    /**
+     * 区分失败原因。
+     *
+     * @return 关闭、等待已满、取消或超时的分类。
+     */
     public let reason: PoolFailure
 
+    /**
+     * 标识资源池等待异常。
+     *
+     * @return 异常类名 PoolException。
+     */
     protected override func getClassName(): String { "PoolException" }
 
     init(reason: PoolFailure) {

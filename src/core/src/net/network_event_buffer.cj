@@ -60,18 +60,35 @@ class NetworkEventRing {
     }
 }
 
-/** Atomic counters for one bounded event queue; no high-cardinality label map. */
+/**
+ * 同一有界队列的原子计数快照，不按连接或请求分别计数。
+ */
 public struct NetworkEventBufferSnapshot {
-    /** Maximum retained event count. */
+    /**
+     * 等待队列容量。
+     *
+     * @return 可保留的事件数上限。
+     */
     public let capacity: Int64
-    /** Events waiting for drain or export, excluding an active export batch. */
+    /**
+     * 尚待排空或导出的事件。
+     *
+     * @return 不含在途导出批次的排队数。
+     */
     public let queuedEvents: Int64
-    /** Saturating count of dropped observations. */
+    /**
+     * 累计丢弃的观察事件。
+     *
+     * @return 饱和于 Int64.Max 的事件数。
+     */
     public let droppedEvents: Int64
-    /** Creates validated queue counters.
-     * @param capacity Maximum retained event count, from one through 4096.
-     * @param queuedEvents Current retained event count.
-     * @param droppedEvents Cumulative dropped event count.
+    /**
+     * 校验容量、占用和累计丢弃数量。
+     *
+     * @param capacity 可容纳的事件数，范围为 1 至 4096。
+     * @param queuedEvents 当前排队事件数，不超过容量。
+     * @param droppedEvents 累计丢弃事件数。
+     * @throws IllegalArgumentException 容量越界、计数为负或排队数大于容量。
      */
     public init(capacity: Int64, queuedEvents: Int64, droppedEvents: Int64) {
         requireNetworkEventCapacity(capacity)
@@ -82,33 +99,52 @@ public struct NetworkEventBufferSnapshot {
     }
 }
 
-/** Optional queue statistics seam implemented by bounded observation adapters. */
+/**
+ * 供有界接收器选择实现的队列统计接口。
+ */
 public interface NetworkEventStatistics {
-    /** Returns one atomic adapter-local sample, not a cross-module atomic view. */
+    /**
+     * 在同一时刻采样一个接收器的队列。
+     *
+     * @return 仅属于该接收器的容量、占用和丢弃计数。
+     */
     func snapshot(): NetworkEventBufferSnapshot
 }
 
-/** Fixed-capacity FIFO diagnostic sink. Full queues drop newest; no fallback
- * queue or user callback runs. Retained memory is allocated once at construction.
+/**
+ * 固定容量的先进先出诊断队列，队满时保留已有事件并丢弃新事件。
  */
 public class NetworkEventBuffer <: NetworkEventSink & NetworkEventStatistics {
     private let mutex = Mutex()
     private let ring: NetworkEventRing
-    /** Creates a bounded diagnostic FIFO.
-     * @param capacity Maximum retained events, from one through 4096.
+    /**
+     * 分配固定容量的事件队列。
+     *
+     * @param capacity 可容纳的事件数，范围为 1 至 4096，默认 256。
+     * @throws IllegalArgumentException 容量不在 1 至 4096 之间。
      */
     public init(capacity!: Int64 = 256) { ring = NetworkEventRing(capacity) }
-    /** Records without callbacks or additional queue allocation.
-     * @param event Structured observation to retain, or drop when full.
+    /**
+     * 尝试追加一条事件，不调用外部回调；队满时仅累计丢弃数。
+     *
+     * @param event 待记录的网络观察事件。
      */
     public func emit(event: NetworkEvent): Unit {
         synchronized(mutex) { let _ = ring.offer(event) }
     }
-    /** Returns retained events oldest-first and clears references atomically. */
+    /**
+     * 按接收顺序取走全部事件并清空队列，不清除累计丢弃数。
+     *
+     * @return 从最早到最新的独立事件数组，无事件时为空。
+     */
     public func drain(): Array<NetworkEvent> {
         synchronized(mutex) { ring.take(ring.queued) }
     }
-    /** Returns queue-local capacity, live occupancy and cumulative drops. */
+    /**
+     * 不移除事件地查看缓冲区状态。
+     *
+     * @return 容量、当前排队数和累计丢弃数的原子快照。
+     */
     public func snapshot(): NetworkEventBufferSnapshot {
         synchronized(mutex) { NetworkEventBufferSnapshot(ring.capacity, ring.queued, ring.dropped) }
     }

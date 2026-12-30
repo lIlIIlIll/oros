@@ -31,31 +31,60 @@ import oros.io.{DirectReader, DirectResource, IOOptions}
 import oros.time.{Clock, SystemClock}
 import std.collection.ArrayList
 
-/* Stable multipart failure categories. */
+/**
+ * 区分 multipart 编解码的语法、额度、状态和传输失败。
+ */
 public enum MultipartErrorCode <: Equatable<MultipartErrorCode> {
-    /* The boundary is missing, duplicated, empty, too long, or contains a disallowed byte. */
+    /**
+     * 边界缺失、重复、为空、超长或含非法字节。
+     */
     | InvalidBoundary
-    /* A part name, filename, content type, or header value violates multipart metadata rules. */
+    /**
+     * 部件名、文件名、类型或字段值非法。
+     */
     | InvalidMetadata
-    /* Multipart framing, line endings, or a boundary terminator is malformed or truncated. */
+    /**
+     * 分隔符、行尾或边界终止符格式错误或截断。
+     */
     | Malformed
-    /* The number of parts exceeds the configured maximum. */
+    /**
+     * 部件数量超限。
+     */
     | PartLimitExceeded
-    /* One part exceeds its configured header-byte or header-count maximum. */
+    /**
+     * 单个部件的头部字节数或字段数超限。
+     */
     | HeaderLimitExceeded
-    /* One part payload exceeds the configured byte maximum. */
+    /**
+     * 单个部件的有效载荷超限。
+     */
     | PartBytesLimitExceeded
-    /* The complete multipart source or encoded body exceeds the configured byte maximum. */
+    /**
+     * 输入或编码正文总字节数超限。
+     */
     | BodyBytesLimitExceeded
-    /* An operation attempted to use a closed reader, decoder, or body stream. */
+    /**
+     * 尝试使用已关闭的读取器、解码器或部件流。
+     */
     | Closed
-    /* The reader was advanced before the current part reached EOF or was closed. */
+    /**
+     * 当前部件尚未读完或关闭就请求下一部件。
+     */
     | ActivePart
-    /* The operation options were cancelled or their deadline expired. */
+    /**
+     * 操作已取消或绝对期限已到。
+     */
     | ContextStopped
-    /* An underlying body stream failed or reported invalid read progress. */
+    /**
+     * 底层流失败或报告的读进度无效。
+     */
     | StreamFailure
 
+    /**
+     * 比较 multipart 错误类别。
+     * @param other 另一错误码。
+     * @return 两者表示同类失败时为真。
+     */
     public operator func ==(other: MultipartErrorCode): Bool {
         match ((this, other)) {
             case (MultipartErrorCode.InvalidBoundary, MultipartErrorCode.InvalidBoundary) |
@@ -73,40 +102,93 @@ public enum MultipartErrorCode <: Equatable<MultipartErrorCode> {
         }
     }
 
+    /**
+     * 检查 multipart 错误是否不同。
+     * @param other 另一错误码。
+     * @return 两者失败类别不同时为真。
+     */
     public operator func !=(other: MultipartErrorCode): Bool { !(this == other) }
 }
 
-/* A bounded multipart encoding or parsing failure. */
+/**
+ * 携带稳定错误类别的 multipart 编码或解析异常。
+ */
 public class MultipartException <: Exception {
-    /* Stable category for this failure. */
+    /**
+     * 记录本次失败的错误类别。
+     * @return 本次失败的错误类别。
+     */
     public let code: MultipartErrorCode
-    /* Underlying stream failure, when one was preserved. */
+    /**
+     * 记录保留的底层流异常，无关联异常时为 None。
+     * @return 保留的底层流异常，无关联异常时为 None。
+     */
     public let cause: ?Exception
 
+    /**
+     * 保存 multipart 处理失败的诊断。
+     * @param code 失败类别。
+     * @param message 具体说明。
+     * @param cause 可选的原始异常，默认无。
+     */
     public init(code: MultipartErrorCode, message: String, cause!: ?Exception = None<Exception>) {
         super(message)
         this.code = code
         this.cause = cause
     }
 
+    /**
+     * 提供异常显示名称。
+     * @return multipart 异常类名。
+     */
     protected override func getClassName(): String { "MultipartException" }
 }
 
-/* Explicit memory, metadata and payload bounds for multipart parsing. */
+/**
+ * 限制增量解析的元数据、有效载荷和读取缓冲区。
+ */
 public class MultipartLimits {
-    /* Maximum number of parts, from 1 through 4096. */
+    /**
+     * 记录允许解析的部件总数。
+     * @return 允许解析的部件总数。
+     */
     public let maximumParts: Int64
-    /* Maximum bytes across the header lines and terminators of one part, from 1 through 1048576. */
+    /**
+     * 记录单个部件头行及终止符的总字节上限。
+     * @return 单个部件头行及终止符的总字节上限。
+     */
     public let maximumHeaderBytes: Int64
-    /* Maximum number of header fields in one part, from 1 through 1024. */
+    /**
+     * 记录单个部件的字段条数上限。
+     * @return 单个部件的字段条数上限。
+     */
     public let maximumHeaderCount: Int64
-    /* Maximum payload bytes in one part; nonnegative and no greater than maximumBodyBytes. */
+    /**
+     * 记录单个部件的有效载荷字节上限。
+     * @return 单个部件的有效载荷字节上限。
+     */
     public let maximumPartBytes: Int64
-    /* Maximum bytes read from the multipart source, including boundaries and headers. */
+    /**
+     * 记录输入总字节上限，含头部和边界。
+     * @return 输入总字节上限，含头部和边界。
+     */
     public let maximumBodyBytes: Int64
-    /* Source-read and part-discard buffer size, from 1 through 1048576 bytes. */
+    /**
+     * 记录读取输入和丢弃部件时的缓冲区字节数。
+     * @return 读取输入和丢弃部件时的缓冲区字节数。
+     */
     public let readBufferBytes: Int64
 
+    /**
+     * 配置 multipart 输入边界。
+     * @param maximumParts 1 至 4096，默认 128。
+     * @param maximumHeaderBytes 每部件头部 1 至 1048576 字节，默认 64 KiB。
+     * @param maximumHeaderCount 每部件 1 至 1024 条，默认 32。
+     * @param maximumPartBytes 非负载荷字节数，默认 64 MiB，不得超过总上限。
+     * @param maximumBodyBytes 非负输入字节数，默认 128 MiB。
+     * @param readBufferBytes 1 至 1048576 字节，默认 16 KiB。
+     * @throws IllegalArgumentException 限额越界或单部件上限大于总上限。
+     */
     public init(
         maximumParts!: Int64 = 128,
         maximumHeaderBytes!: Int64 = 64 * 1024,
@@ -131,17 +213,39 @@ public class MultipartLimits {
     }
 }
 
-/* One outbound multipart part backed by a replayable or one-shot body source. */
+/**
+ * 由一次性或可重放正文支持的待发送表单部件。
+ */
 public class MultipartPart {
-    /* Validated form field name, 1 through 256 printable ASCII bytes except quote and backslash. */
+    /**
+     * 记录表单字段名，1 至 256 字节可打印 ASCII，排除双引号和反斜杠。
+     * @return 表单字段名，1 至 256 字节可打印 ASCII，排除双引号和反斜杠。
+     */
     public let name: String
-    /* Optional validated filename, 1 through 1024 printable ASCII bytes except quote and backslash. */
+    /**
+     * 记录可选文件名，1 至 1024 字节可打印 ASCII，排除双引号和反斜杠。
+     * @return 可选文件名，1 至 1024 字节可打印 ASCII，排除双引号和反斜杠。
+     */
     public let filename: ?String
-    /* Content-Type value of 1 through 256 printable ASCII bytes; defaults to application/octet-stream. */
+    /**
+     * 记录部件的 Content-Type，1 至 256 字节可打印 ASCII。
+     * @return 部件的 Content-Type，1 至 256 字节可打印 ASCII。
+     */
     public let contentType: String
-    /* Body source retained by reference and opened when encoding reaches this part. */
+    /**
+     * 记录按引用保留的正文，编码到该部件时才打开。
+     * @return 按引用保留的正文，编码到该部件时才打开。
+     */
     public let body: Http1MessageBody
 
+    /**
+     * 校验元数据并引用现有正文。
+     * @param name 表单字段名。
+     * @param body 一次性或可重放正文。
+     * @param filename 可选文件名，默认无。
+     * @param contentType 默认 application/octet-stream。
+     * @throws MultipartException 元数据不合法。
+     */
     public init(name: String, body: Http1MessageBody,
         filename!: ?String = None<String>,
         contentType!: String = "application/octet-stream") {
@@ -152,7 +256,14 @@ public class MultipartPart {
         this.body = body
     }
 
-    /* Creates a replayable part from an owned copy of an in-memory byte array. */
+    /**
+     * 复制内存字节构造可重放部件。
+     * @param name 表单字段名。
+     * @param bytes 待复制的有效载荷，后续修改不影响部件。
+     * @param filename 文件名，默认无。
+     * @param contentType 默认 application/octet-stream。
+     * @throws MultipartException 元数据不合法。
+     */
     public init(name: String, bytes: Array<Byte>,
         filename!: ?String = None<String>,
         contentType!: String = "application/octet-stream") {
@@ -170,18 +281,26 @@ private func validatePartMetadata(name: String, filename: ?String, contentType: 
     validateMultipartContentType(contentType)
 }
 
-/* Bounded multipart/form-data encoder whose result preserves part stream replayability. */
+/**
+ * 按加入顺序流式编码有界 multipart/form-data，保留部件的重放约束。
+ */
 public class MultipartWriter {
-    /* Validated boundary written into every delimiter and the generated Content-Type value. */
+    /**
+     * 记录写入每个分隔符及 Content-Type 参数的已校验边界。
+     * @return 写入每个分隔符及 Content-Type 参数的已校验边界。
+     */
     public let boundary: String
     private let maximumParts: Int64
     private let maximumPartBytes: Int64
     private let parts = ArrayList<MultipartPart>()
 
-    /*
-     * `boundary` is 1 through 70 ASCII bytes containing only letters, digits,
-     * apostrophe, parentheses, plus, underscore, comma, hyphen, period, slash,
-     * colon, equals, or question mark.
+    /**
+     * 创建空编码器。
+     * @param boundary 1 至 70 个 ASCII 字节，仅允许字母、数字、单引号、圆括号、加号、下划线、逗号、连字符、点、斜杠、冒号、等号和问号。
+     * @param maximumParts 1 至 4096，默认 128。
+     * @param maximumPartBytes 单部件净字节上限，默认 64 MiB。
+     * @throws MultipartException 边界非法。
+     * @throws IllegalArgumentException 部件数上限越界或字节上限为负。
      */
     public init(boundary: String, maximumParts!: Int64 = 128,
         maximumPartBytes!: Int64 = 64 * 1024 * 1024) {
@@ -194,9 +313,11 @@ public class MultipartWriter {
         this.maximumPartBytes = maximumPartBytes
     }
 
-    /*
-     * Appends one part without reading its payload. A known oversized payload is
-     * rejected now; an unknown-length payload is checked while it streams.
+    /**
+     * 追加部件但不读正文；未知长度在实际编码时检查。
+     * @param part 待追加的表单部件。
+     * @return 当前编码器，可继续追加。
+     * @throws MultipartException 部件数或已声明的载荷长度超限。
      */
     public func add(part: MultipartPart): MultipartWriter {
         if (parts.size >= maximumParts) {
@@ -213,17 +334,24 @@ public class MultipartWriter {
         this
     }
 
-    /* Returns a new array of part references; later additions do not change it. */
+    /**
+     * 固定当前部件顺序，不复制正文。
+     * @return 包含现有部件引用的新数组，不受之后追加影响。
+     */
     public func snapshot(): Array<MultipartPart> { parts.toArray() }
 
-    /* Returns multipart/form-data with the validated boundary as a quoted parameter. */
+    /**
+     * 构造匹配该编码器的媒体类型。
+     * @return 附带带引号边界参数的 multipart/form-data 字段值。
+     */
     public func contentType(): String { "multipart/form-data; boundary=\"${boundary}\"" }
 
-    /*
-     * Captures the current parts as a lazily streamed message body. Payload
-     * bytes are not materialized. The result is one-shot if any captured part is
-     * one-shot. A fully declared encoded length is checked now; unknown lengths
-     * are checked while the body streams.
+    /**
+     * 捕获当前部件并按需编码，不物化载荷。已知总长度立即检查，未知长度在读取时检查。
+     * @param maximumBytes 含头部和边界的总字节上限，默认 128 MiB。
+     * @return 只要一个部件是一次性的，整个正文就只能打开一次。
+     * @throws IllegalArgumentException 总字节上限为负。
+     * @throws MultipartException 编码长度超过上限或无法表示。
      */
     public func body(maximumBytes!: Int64 = 128 * 1024 * 1024): Http1MessageBody {
         if (maximumBytes < 0) {
@@ -249,17 +377,34 @@ public class MultipartWriter {
     }
 }
 
-/* One inbound multipart part. Its body must reach EOF or be closed before next(). */
+/**
+ * 已解析的当前部件；须读到 EOF 或关闭后才能领取下一项。
+ */
 public class MultipartReadPart {
-    /* Validated form field name from Content-Disposition. */
+    /**
+     * 记录从 Content-Disposition 解析出的表单字段名。
+     * @return 从 Content-Disposition 解析出的表单字段名。
+     */
     public let name: String
-    /* Optional validated filename from Content-Disposition. */
+    /**
+     * 记录从 Content-Disposition 解析出的可选文件名。
+     * @return 从 Content-Disposition 解析出的可选文件名。
+     */
     public let filename: ?String
-    /* Part Content-Type, or application/octet-stream when the header is absent. */
+    /**
+     * 记录部件媒体类型，缺省为 application/octet-stream。
+     * @return 部件媒体类型，缺省为 application/octet-stream。
+     */
     public let contentType: String
-    /* Parsed part headers, including Content-Disposition and any Content-Type field. */
+    /**
+     * 记录解析出的部件字段，含 Content-Disposition 和可选 Content-Type。
+     * @return 解析出的部件字段，含 Content-Disposition 和可选 Content-Type。
+     */
     public let headers: HttpHeaders
-    /* Streaming payload owned by this part. Consume it to EOF or close it before requesting another part. */
+    /**
+     * 记录本部件持有的流式载荷读取端。
+     * @return 本部件持有的流式载荷读取端。
+     */
     public let body: MultipartPartStream
 
     init(name: String, filename: ?String, contentType: String,
@@ -271,22 +416,32 @@ public class MultipartReadPart {
         this.body = body
     }
 
-    /* Discards any unread payload through the next boundary using next()'s options and releases this part. */
+    /**
+     * 用领取部件时的预算丢弃未读内容至下一边界并释放部件。
+     * @throws MultipartException 排空时停止、格式无效或输入失败。
+     */
     public func close(): Unit { body.close() }
 
-    /* Reports whether the payload stream was explicitly closed or failed. EOF alone does not close it. */
+    /**
+     * 检查部件流是否已显式关闭或失败。
+     * @return 关闭或失败时为真，仅到达 EOF 不算关闭。
+     */
     public func isClosed(): Bool { body.isClosed() }
 }
 
-/* Incremental multipart/form-data reader with single-active-part ownership. */
+/**
+ * 逐项读取 multipart/form-data，每次只允许一个活动部件。
+ */
 public class MultipartReader {
     private let decoder: MultipartDecoder
 
-    /*
-     * Creates a reader over an already-open source. After successful
-     * construction the reader owns the source: it is closed at the final
-     * boundary, on failure, or when `close` is called. `declaredLength` is the
-     * source's declared length when one is known.
+    /**
+     * 校验边界后接管已打开的源，在最终边界、解析失败或显式关闭时关闭可终止的源；声明长度超限也会关闭。
+     * @param source 输入正文读取端。
+     * @param boundary 与消息 Content-Type 一致的边界串。
+     * @param declaredLength 已知的输入总字节数，默认未知。
+     * @param limits 解析限制，默认 MultipartLimits()。
+     * @throws MultipartException 边界不合法或已声明的总长度超限。
      */
     public init(source: DirectReader, boundary: String,
         declaredLength!: ?Int64 = None<Int64>,
@@ -295,9 +450,12 @@ public class MultipartReader {
         decoder = MultipartDecoder(source, declaredLength, boundary, limits)
     }
 
-    /*
-     * Creates a reader from the sole Content-Type field of a parsed request,
-     * taking ownership of the request body reader.
+    /**
+     * 从请求的唯一 Content-Type 解析边界并接管请求正文。
+     * @param request 已解析的服务端请求。
+     * @param limits 解析限制，默认 MultipartLimits()。
+     * @return 按请求正文边界读取的解析器。
+     * @throws MultipartException 字段或边界无效、声明长度超限。
      */
     public static func fromRequest(request: Http1ServerRequest,
         limits!: MultipartLimits = MultipartLimits()): MultipartReader {
@@ -306,19 +464,25 @@ public class MultipartReader {
             limits: limits)
     }
 
-    /*
-     * Parses and returns the next part without materializing its payload. The
-     * previous part must have reached EOF or been closed. The final boundary
-     * returns None and closes the source.
+    /**
+     * 读取下一部件头，不预先读完整载荷。最终边界后排空剩余输入并关闭源。
+     * @param options 本次解析和关闭部件时排空使用的选项，默认 IOOptions()。
+     * @return 带流式正文的部件；最终边界后为 None。
+     * @throws MultipartException 仍有活动部件、已关闭、超限、格式非法、操作停止或输入失败。
      */
     public func next(options!: IOOptions = IOOptions()): ?MultipartReadPart {
         decoder.nextPart(options)
     }
 
-    /* Closes the source body without draining the remaining multipart data. */
+    /**
+     * 关闭输入而不排空剩余 multipart 数据。
+     */
     public func close(): Unit { decoder.close() }
 
-    /* Reports whether the reader has closed its source or reached the final boundary. */
+    /**
+     * 查看读取器是否已关闭输入。
+     * @return 已关闭或处理完最终边界时为真。
+     */
     public func isClosed(): Bool { decoder.isClosed() }
 }
 
@@ -507,7 +671,9 @@ private class MultipartEncodingStream <: DirectReader {
     }
 }
 
-/* One part's payload view; EOF or close releases the decoder for the next part. */
+/**
+ * 当前部件的有效载荷视图，到达 EOF 或关闭后释放解码器以便继续。
+ */
 public class MultipartPartStream <: DirectReader {
 
     private let decoder: MultipartDecoder
@@ -520,15 +686,21 @@ public class MultipartPartStream <: DirectReader {
         this.generation = generation
     }
 
+    /**
+     * 读取底层 multipart 输入源的时钟。
+     * @return 底层 multipart 输入源的时钟。
+     */
     public prop clock: Clock { get() { decoder.clock } }
 
     /* Always None: a decoded part length is not known before its boundary is found. */
     prop contentLength: ?Int64 { get() { None<Int64> } }
 
-    /*
-     * Streams payload bytes up to, but not including, the next multipart
-     * boundary. Returns 0 for an empty destination or when this part reaches
-     * its boundary.
+    /**
+     * 只读取到下一边界之前，不交付分隔符；读取异常后部件流关闭。
+     * @param destination 从头填充的目标数组。
+     * @param options 本次 I/O 期限和取消选项，默认 IOOptions()。
+     * @return 交付的有效载荷字节数，空目标或到达部件边界时为零。
+     * @throws MultipartException 已关闭、格式无效、超限、输入失败或操作停止。
      */
     public func read(destination: Array<Byte>, options!: IOOptions = IOOptions()): Int64 {
         if (closed) {
@@ -545,7 +717,10 @@ public class MultipartPartStream <: DirectReader {
         }
     }
 
-    /* Discards unread payload through this part's boundary using next()'s options so the reader can advance. */
+    /**
+     * 按领取部件时的选项丢弃未读数据至边界，使读取器可以继续。
+     * @throws MultipartException 丢弃过程中停止、超限、格式非法或输入失败。
+     */
     public func close(): Unit {
         if (!closed) {
             closed = true
@@ -553,7 +728,10 @@ public class MultipartPartStream <: DirectReader {
         }
     }
 
-    /* Reports whether this part stream was explicitly closed or failed. */
+    /**
+     * 检查流是否显式关闭或读取失败。
+     * @return 已关闭或失败时为真，到达边界本身不算关闭。
+     */
     public func isClosed(): Bool { closed }
 }
 

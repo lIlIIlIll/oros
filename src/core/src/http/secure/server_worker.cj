@@ -12,10 +12,16 @@ import oros.tls.TlsConnectRetirement
 import std.collection.ArrayList
 import std.sync.Monitor
 
-/** One admitted HTTP/2 exchange, not the physical connection. A handler
- * borrows the stream until it returns. DATA and half-close use the stream. */
+/**
+ * 处理器调用期间借用的一次 HTTP/2 交换，不能据此接管物理连接。
+ */
 public class Http2ServerExchange {
     private let connection: Http2Connection
+    /**
+     * 提供发送 DATA 和半关闭的接口。
+     *
+     * @return 仅在处理器返回前借用的逻辑流。
+     */
     public let stream: Http2Stream
 
     init(connection: Http2Connection, stream: Http2Stream) {
@@ -23,31 +29,62 @@ public class Http2ServerExchange {
         this.stream = stream
     }
 
+    /**
+     * 在当前流发送响应头，可同时结束响应方向。
+     *
+     * @param status 响应状态码。
+     * @param headers 普通响应字段，默认空数组。
+     * @param endStream 是否在首部设置 END_STREAM，默认 false。
+     * @param options 本次操作的截止时间和取消选项，默认使用 IOOptions()。
+     * @throws IOException 传输失败、操作取消或超过期限。
+     */
     public func sendHead(status: Int64, headers!: Array<(String, String)> = [], endStream!: Bool = false,
         options!: IOOptions = IOOptions()): Unit {
         connection.sendResponseHead(stream, status, regular: headers, endStreamOnHeaders: endStream, options: options)
     }
 }
 
-/** Propagate application exceptions by default. Respond500 sends a fixed
- * empty HTTP/1 error and ends the connection, never a diagnostic payload. */
-public enum Http1HandlerFailure { | Propagate | Respond500 }
+/**
+ * 选择 HTTP/1 应用回调异常的处理方式，不改变 HTTP/2 行为。
+ */
+public enum Http1HandlerFailure {
+    /**
+     * 向上传播应用处理器异常。
+     */
+    | Propagate
+    /**
+     * 将普通应用异常转换为固定空 500 响应并关闭连接，不暴露异常文本。
+     */
+    | Respond500
+}
 
-/** Callbacks have no listener or provider ownership. On retirement a handler
- * must stop with its supplied IOOptions and return all borrowed exchange views. */
+/**
+ * 注册两种协议的处理器。收到停止信号时须依照传入选项退出并归还借用的交换视图。
+ */
 public struct HttpServerHandlers {
     let http1: (Http1ServerRequest, IOOptions) -> Http1ServerResponse
     let http2: (Http2ServerExchange, IOOptions) -> Unit
 
     private let failure: Http1HandlerFailure
 
+    /**
+     * 以默认的异常传播策略配置处理器。
+     *
+     * @param http1 借用 HTTP/1 请求与操作选项并返回响应的回调。
+     * @param http2 借用 HTTP/2 交换与操作选项并发送响应的回调。
+     */
     public init(http1: (Http1ServerRequest, IOOptions) -> Http1ServerResponse,
         http2: (Http2ServerExchange, IOOptions) -> Unit) {
         this(http1, http2, http1Failure: Http1HandlerFailure.Propagate)
     }
 
-    /** Only the application callback is covered. Transport, parsing, framing,
-     * assembly, cancellation and Error failures keep their original identity. */
+    /**
+     * 仅为 HTTP/1 普通应用异常选择策略，传输、解析、分帧、装配、取消和 Error 不转换。
+     *
+     * @param http1 借用 HTTP/1 请求与操作选项并返回响应的回调。
+     * @param http2 借用 HTTP/2 交换与操作选项并发送响应的回调。
+     * @param http1Failure HTTP/1 处理器异常传播或固定 500 响应策略。
+     */
     public init(http1: (Http1ServerRequest, IOOptions) -> Http1ServerResponse,
         http2: (Http2ServerExchange, IOOptions) -> Unit, http1Failure!: Http1HandlerFailure) {
         this.http1 = http1

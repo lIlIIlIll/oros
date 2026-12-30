@@ -4,49 +4,141 @@ import oros.text.{asciiHexValue, asciiUpper}
 import oros.bytes.ByteView
 import oros.io.{IOErrorKind, IOException, Reader, Writer}
 
-/// Writes lowercase hex. Returns the number of output bytes accepted by `to`.
+/**
+ * 将每个输入字节写成两位小写十六进制数字。同步处理至 EOF，不关闭两端，失败时已写前缀不回滚。
+ *
+ * @param from 借用的输入流，达到上限后最多再读一字节以区分 EOF。
+ * @param to 借用的输出流，短写时继续写入。
+ * @param maxInputBytes 输入字节上限，默认 Int64.Max。
+ * @param maxOutputBytes 输出字节上限，默认 Int64.Max。
+ * @return 目标实际接受的输出字节数。
+ * @throws IllegalArgumentException 任一字节上限为负。
+ * @throws IllegalStateException 读写端返回负数或超出请求长度的计数。
+ * @throws IOException 底层读写失败、写入无进展或超限；本函数产生的 WriteZero 和 LimitExceeded 按累计输出报告进度。
+ */
 public func hexEncodeStream(from: Reader, to: Writer,
     maxInputBytes!: Int64 = Int64.Max, maxOutputBytes!: Int64 = Int64.Max): Int64 {
     transcode(StreamCodec.HexEncode, from, to, maxInputBytes, maxOutputBytes)
 }
 
-/// Decodes pairs of hex digits of either case. Returns the accepted output byte count.
+/**
+ * 将大小写十六进制数字成对还原为字节。同步处理至 EOF，不关闭两端，失败时已写前缀不回滚。
+ *
+ * @param from 借用的输入流，达到上限后最多再读一字节以区分 EOF。
+ * @param to 借用的输出流，短写时继续写入。
+ * @param maxInputBytes 输入字节上限，默认 Int64.Max。
+ * @param maxOutputBytes 输出字节上限，默认 Int64.Max。
+ * @return 目标实际接受的输出字节数。
+ * @throws IllegalArgumentException 任一字节上限为负。
+ * @throws IllegalStateException 读写端返回负数或超出请求长度的计数。
+ * @throws IOException 底层读写失败、写入无进展或超限；本函数产生的 WriteZero 和 LimitExceeded 按累计输出报告进度。
+ * @throws EncodingError 位数为奇数或数字非法，位置按输入字节计。
+ */
 public func hexDecodeStream(from: Reader, to: Writer,
     maxInputBytes!: Int64 = Int64.Max, maxOutputBytes!: Int64 = Int64.Max): Int64 {
     transcode(StreamCodec.HexDecode, from, to, maxInputBytes, maxOutputBytes)
 }
 
-/// Writes padded RFC 4648 Base64. Returns the accepted output byte count.
+/**
+ * 按 RFC 4648 标准字母表编码并补齐末尾等号。同步处理至 EOF，不关闭两端，失败时已写前缀不回滚。
+ *
+ * @param from 借用的输入流，达到上限后最多再读一字节以区分 EOF。
+ * @param to 借用的输出流，短写时继续写入。
+ * @param maxInputBytes 输入字节上限，默认 Int64.Max。
+ * @param maxOutputBytes 输出字节上限，默认 Int64.Max。
+ * @return 目标实际接受的输出字节数。
+ * @throws IllegalArgumentException 任一字节上限为负。
+ * @throws IllegalStateException 读写端返回负数或超出请求长度的计数。
+ * @throws IOException 底层读写失败、写入无进展或超限；本函数产生的 WriteZero 和 LimitExceeded 按累计输出报告进度。
+ */
 public func base64EncodeStream(from: Reader, to: Writer,
     maxInputBytes!: Int64 = Int64.Max, maxOutputBytes!: Int64 = Int64.Max): Int64 {
     transcode(StreamCodec.Base64Encode, from, to, maxInputBytes, maxOutputBytes)
 }
 
-/// Decodes strict RFC 4648 Base64. Returns the accepted output byte count.
+/**
+ * 严格解码 RFC 4648 标准 Base64。同步处理至 EOF，不关闭两端，失败时已写前缀不回滚。
+ *
+ * @param from 借用的输入流，达到上限后最多再读一字节以区分 EOF。
+ * @param to 借用的输出流，短写时继续写入。
+ * @param maxInputBytes 输入字节上限，默认 Int64.Max。
+ * @param maxOutputBytes 输出字节上限，默认 Int64.Max。
+ * @return 目标实际接受的输出字节数。
+ * @throws IllegalArgumentException 任一字节上限为负。
+ * @throws IllegalStateException 读写端返回负数或超出请求长度的计数。
+ * @throws IOException 底层读写失败、写入无进展或超限；本函数产生的 WriteZero 和 LimitExceeded 按累计输出报告进度。
+ * @throws EncodingError 长度、字符、填充或尾部未使用位不合法，位置按输入字节计。
+ */
 public func base64DecodeStream(from: Reader, to: Writer,
     maxInputBytes!: Int64 = Int64.Max, maxOutputBytes!: Int64 = Int64.Max): Int64 {
     transcode(StreamCodec.Base64Decode, from, to, maxInputBytes, maxOutputBytes)
 }
 
-/// Writes percent-escaped bytes using uppercase hex. Returns the accepted output byte count.
+/**
+ * 将非保留字符集之外的字节转为大写十六进制百分号转义。同步处理至 EOF，不关闭两端，失败时已写前缀不回滚。
+ *
+ * @param from 借用的输入流，达到上限后最多再读一字节以区分 EOF。
+ * @param to 借用的输出流，短写时继续写入。
+ * @param maxInputBytes 输入字节上限，默认 Int64.Max。
+ * @param maxOutputBytes 输出字节上限，默认 Int64.Max。
+ * @return 目标实际接受的输出字节数。
+ * @throws IllegalArgumentException 任一字节上限为负。
+ * @throws IllegalStateException 读写端返回负数或超出请求长度的计数。
+ * @throws IOException 底层读写失败、写入无进展或超限；本函数产生的 WriteZero 和 LimitExceeded 按累计输出报告进度。
+ */
 public func percentEncodeStream(from: Reader, to: Writer,
     maxInputBytes!: Int64 = Int64.Max, maxOutputBytes!: Int64 = Int64.Max): Int64 {
     transcode(StreamCodec.PercentEncode, from, to, maxInputBytes, maxOutputBytes)
 }
 
-/// Decodes `%XX` escapes without interpreting `+` or validating UTF-8.
+/**
+ * 还原百分号转义，保留加号，不检查 UTF-8。同步处理至 EOF，不关闭两端，失败时已写前缀不回滚。
+ *
+ * @param from 借用的输入流，达到上限后最多再读一字节以区分 EOF。
+ * @param to 借用的输出流，短写时继续写入。
+ * @param maxInputBytes 输入字节上限，默认 Int64.Max。
+ * @param maxOutputBytes 输出字节上限，默认 Int64.Max。
+ * @return 目标实际接受的输出字节数。
+ * @throws IllegalArgumentException 任一字节上限为负。
+ * @throws IllegalStateException 读写端返回负数或超出请求长度的计数。
+ * @throws IOException 底层读写失败、写入无进展或超限；本函数产生的 WriteZero 和 LimitExceeded 按累计输出报告进度。
+ * @throws EncodingError 百分号转义不完整或数字无效，位置按输入字节计。
+ */
 public func percentDecodeStream(from: Reader, to: Writer,
     maxInputBytes!: Int64 = Int64.Max, maxOutputBytes!: Int64 = Int64.Max): Int64 {
     transcode(StreamCodec.PercentDecode, from, to, maxInputBytes, maxOutputBytes)
 }
 
-/// Writes a form component with spaces encoded as `+`. Returns the accepted output byte count.
+/**
+ * 编码一个表单分量，空格写成加号，字面加号转义。同步处理至 EOF，不关闭两端，失败时已写前缀不回滚。
+ *
+ * @param from 借用的输入流，达到上限后最多再读一字节以区分 EOF。
+ * @param to 借用的输出流，短写时继续写入。
+ * @param maxInputBytes 输入字节上限，默认 Int64.Max。
+ * @param maxOutputBytes 输出字节上限，默认 Int64.Max。
+ * @return 目标实际接受的输出字节数。
+ * @throws IllegalArgumentException 任一字节上限为负。
+ * @throws IllegalStateException 读写端返回负数或超出请求长度的计数。
+ * @throws IOException 底层读写失败、写入无进展或超限；本函数产生的 WriteZero 和 LimitExceeded 按累计输出报告进度。
+ */
 public func formEncodeStream(from: Reader, to: Writer,
     maxInputBytes!: Int64 = Int64.Max, maxOutputBytes!: Int64 = Int64.Max): Int64 {
     transcode(StreamCodec.FormEncode, from, to, maxInputBytes, maxOutputBytes)
 }
 
-/// Decodes a form component (`+` becomes space) without validating UTF-8.
+/**
+ * 解码一个表单分量，加号还原为空格，不检查 UTF-8。同步处理至 EOF，不关闭两端，失败时已写前缀不回滚。
+ *
+ * @param from 借用的输入流，达到上限后最多再读一字节以区分 EOF。
+ * @param to 借用的输出流，短写时继续写入。
+ * @param maxInputBytes 输入字节上限，默认 Int64.Max。
+ * @param maxOutputBytes 输出字节上限，默认 Int64.Max。
+ * @return 目标实际接受的输出字节数。
+ * @throws IllegalArgumentException 任一字节上限为负。
+ * @throws IllegalStateException 读写端返回负数或超出请求长度的计数。
+ * @throws IOException 底层读写失败、写入无进展或超限；本函数产生的 WriteZero 和 LimitExceeded 按累计输出报告进度。
+ * @throws EncodingError 百分号转义不完整或数字无效，位置按输入字节计。
+ */
 public func formDecodeStream(from: Reader, to: Writer,
     maxInputBytes!: Int64 = Int64.Max, maxOutputBytes!: Int64 = Int64.Max): Int64 {
     transcode(StreamCodec.FormDecode, from, to, maxInputBytes, maxOutputBytes)

@@ -4,10 +4,24 @@ import oros.io.{IOErrorKind, IOException}
 import std.collection.ArrayList
 import std.sync.AtomicBool
 
-/** A new TLS generation becomes visible before the previous generation retires. */
+/**
+ * 新 TLS 代际已生效的凭据，不要求旧代已完成退役。
+ */
 public class HttpTlsPublication {
+    /**
+     * 记录已发布的 TLS 代号。
+     * @return 已发布的 TLS 代号。
+     */
     public let generation: UInt64
+    /**
+     * 记录已发布安全上下文的版本。
+     * @return 已发布安全上下文的版本。
+     */
     public let contextVersion: UInt64
+    /**
+     * 记录被替代 TLS 代的物理退役凭据。
+     * @return 被替代 TLS 代的物理退役凭据。
+     */
     public let previous: HttpPoolRetirement
     private var cleanup: ?() -> Nothing = None
 
@@ -19,7 +33,10 @@ public class HttpTlsPublication {
 
     func recordCleanup(failure: ?() -> Nothing): Unit { cleanup = failure }
 
-    /** Reports the first synchronous post-publication diagnostic, if any. */
+    /**
+     * 检查发布后首次同步清理诊断，不撤销已完成的发布。
+     * @throws Exception 重抛保存的清理异常。
+     */
     public func checkCleanup(): Unit { if (let Some(raise) <- cleanup) { raise() } }
 }
 

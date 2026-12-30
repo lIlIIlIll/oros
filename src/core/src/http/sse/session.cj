@@ -8,19 +8,60 @@ import oros.http.{Http1ClientRequest, Http1ExchangeRetirementFailure, Http1Reque
 import oros.io.{DirectReader, DirectResource, IOErrorKind, IOException, IOOptions}
 import oros.time.Clock
 
-/** Bounds one HTTP event session. The idle cap applies only to active body reads. */
+/**
+ * 约束整个事件会话的期限与重连，空闲上限仅在实际读取正文时生效。
+ */
 public struct SseSessionPolicy {
+    /**
+     * 限定会话总寿命。
+     *
+     * @return 覆盖重连等待的总时长上限。
+     */
     public let maximumDuration: Duration
+    /**
+     * 限定活动的正文读取等待。
+     *
+     * @return 可选空闲时长，None 表示不另设限制。
+     */
     public let bodyReadIdle: ?Duration
+    /**
+     * 限制 EventSource 重新提交 GET 的次数。
+     *
+     * @return 不计首次请求的次数上限，零即禁用。
+     */
     public let maximumReconnects: Int64
+    /**
+     * 指定尚无服务端提示时的重试基准。
+     *
+     * @return 默认重试间隔。
+     */
     public let initialRetryDelay: Duration
+    /**
+     * 限制重试过快。
+     *
+     * @return 允许的最短等待时长。
+     */
     public let minimumRetryDelay: Duration
+    /**
+     * 限制重试等待过长。
+     *
+     * @return 允许的最长等待时长。
+     */
     public let maximumRetryDelay: Duration
+    /**
+     * 限定随机抖动幅度。
+     *
+     * @return 相对基准时长的千分数。
+     */
     public let jitterPermille: Int64
     let buffers: ?HttpBufferBudget
 
-    /** Borrow a content budget across the entire session, including reconnects.
-     * The first pull reserves the codec bound plus the read chunk, not a request slot. */
+    /**
+     * 沿用已有策略并借用共享预算。首次拉取预留解码和读取缓冲，跨重连持有，不预占请求槽位。
+     *
+     * @param buffers 跨重连借用的共享缓冲预算。
+     * @param base 待复制的策略，默认 SseSessionPolicy()。
+     */
     public init(buffers: HttpBufferBudget, base!: SseSessionPolicy = SseSessionPolicy()) {
         this.buffers = Some(buffers)
         maximumDuration = base.maximumDuration
@@ -32,6 +73,18 @@ public struct SseSessionPolicy {
         jitterPermille = base.jitterPermille
     }
 
+    /**
+     * 设置会话期限和有界重试，默认不重连。
+     *
+     * @param maximumDuration 正时长，默认五分钟，最多一天。
+     * @param bodyReadIdle 可选的正文读取空闲上限，须为正，默认不限制。
+     * @param maximumReconnects 额外重连次数，0 至 1000，默认零。
+     * @param initialRetryDelay 最短和最长间隔之间的初值，默认一秒。
+     * @param minimumRetryDelay 最短重试间隔，须为正，默认 50 毫秒。
+     * @param maximumRetryDelay 最长重试间隔，最多一小时，默认 30 秒。
+     * @param jitterPermille 抖动千分数，0 至 1000，默认 200。
+     * @throws IllegalArgumentException 限额或时长不满足上述约束。
+     */
     public init(maximumDuration!: Duration = 5 * Duration.minute, bodyReadIdle!: ?Duration = None,
         maximumReconnects!: Int64 = 0, initialRetryDelay!: Duration = Duration.second,
         minimumRetryDelay!: Duration = 50 * Duration.millisecond, maximumRetryDelay!: Duration = 30 * Duration.second,
@@ -59,7 +112,9 @@ public struct SseSessionPolicy {
     }
 }
 
-/** Pull-owned event session. Only an explicit EventSource policy may resubmit a GET. */
+/**
+ * 惰性 HTTP/1 事件会话，仅显式启用的 EventSource 策略可重提 GET。
+ */
 public class SseSession {
     private let reader: SseEventReader
     private let lifetime: IOOptions
@@ -69,8 +124,19 @@ public class SseSession {
         this.lifetime = lifetime
     }
 
-    /** The first receive sends the request. Accept is set to text/event-stream;
-     * the caller's method, body and other headers (including Last-Event-ID) remain intact. */
+    /**
+     * 首次 receive 才发送一次请求。将 Accept 设为 text/event-stream，保留方法、正文及包括 Last-Event-ID 在内的其余字段。
+     *
+     * @param client 借用的 HTTP/1 客户端。
+     * @param url 请求的目标 URL。
+     * @param request 包含方法、首部及正文的 HTTP/1 请求。
+     * @param limits 编解码限额，默认使用 SseLimits()。
+     * @param policy 会话寿命和读取策略，默认 SseSessionPolicy()。
+     * @param readBufferBytes 读取缓冲字节数，范围 1 字节至 1 MiB，默认 16 KiB。
+     * @param options 会话的父期限和取消选项，默认 IOOptions()。
+     * @return 不自动重连的会话，由调用方关闭。
+     * @throws IllegalArgumentException 读取缓冲大小越界。
+     */
     public static func oneShot(client: HttpClient, url: String, request: Http1ClientRequest,
         limits!: SseLimits = SseLimits(), policy!: SseSessionPolicy = SseSessionPolicy(),
         readBufferBytes!: Int64 = 16 * 1024, options!: IOOptions = IOOptions()): SseSession {
@@ -86,8 +152,19 @@ public class SseSession {
             policy, limits, readBufferBytes)
     }
 
-    /** Starts a lazy, bodyless HTTP/1 GET. Owns Accept and Last-Event-ID.
-     * Reconnect is opt-in; the parsed cursor does not acknowledge processing. */
+    /**
+     * 惰性发送无正文 GET，接管 Accept 和 Last-Event-ID；只在策略允许时按已解析游标重连，不确认应用处理结果。
+     *
+     * @param client 借用的 HTTP/1 客户端。
+     * @param url 请求的目标 URL。
+     * @param headers 附加 HTTP 首部，默认为空。
+     * @param limits 编解码限额，默认使用 SseLimits()。
+     * @param policy 会话寿命和读取策略，默认 SseSessionPolicy()。
+     * @param readBufferBytes 读取缓冲字节数，范围 1 字节至 1 MiB，默认 16 KiB。
+     * @param options 会话的父期限和取消选项，默认 IOOptions()。
+     * @return 由调用方关闭的 EventSource 会话。
+     * @throws IllegalArgumentException 读取缓冲大小越界。
+     */
     public static func eventSource(client: HttpClient, url: String, headers!: HttpHeaders = HttpHeaders(),
         limits!: SseLimits = SseLimits(), policy!: SseSessionPolicy = SseSessionPolicy(),
         readBufferBytes!: Int64 = 16 * 1024, options!: IOOptions = IOOptions()): SseSession {
@@ -128,12 +205,51 @@ public class SseSession {
         SseSession(SseEventReader(body, limits, "", readBufferBytes, SseSourceMode.Owned, policy.buffers), lifetime)
     }
 
+    /**
+     * 保留最近提交的游标，只有 id 行也可更新。
+     *
+     * @return 当前事件标识，空串表示没有续传位置。
+     */
     public prop lastEventId: String { get() { reader.lastEventId } }
+    /**
+     * 记录纯数字 retry 行给出的重试提示。
+     *
+     * @return 经上限截断的毫秒数，未收到有效提示时为 None。
+     */
     public prop retryMilliseconds: ?UInt64 { get() { reader.retryMilliseconds } }
+    /**
+     * 记录会话失败，重试耗尽时可追溯原始原因。
+     *
+     * @return 可用的失败异常，无则为 None。
+     */
     public prop lastFailure: ?Exception { get() { reader.sessionFailure } }
+    /**
+     * 统计实际重提的请求。
+     *
+     * @return 不含首次请求的重连次数。
+     */
     public prop reconnectCount: Int64 { get() { reader.reconnectCount } }
+    /**
+     * 等待下一事件。200 响应须有唯一的 text/event-stream 类型；符合策略时可等待并重新连接。
+     *
+     * @return 下一事件，204 或正常结束时为 None。
+     * @throws SseException 并发拉取或事件解析超限。
+     * @throws SseException HTTP 响应不符合事件流要求。
+     * @throws SseException 重连耗尽或续传标识不能用于请求首部。
+     * @throws IOException 底层操作失败、被取消或超过期限。
+     */
     public func receive(): ?SseEvent { reader.nextBoundedEvent(lifetime) }
+    /**
+     * 判断会话读取器是否已关闭。
+     *
+     * @return 终止关闭后为 true。
+     */
     public func isClosed(): Bool { reader.isClosed }
+    /**
+     * 停止拉取并释放会话持有的响应及缓冲预算。
+     *
+     * @throws IOException 底层操作失败、被取消或超过期限。
+     */
     public func close(): Unit { reader.close() }
 }
 

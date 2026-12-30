@@ -2,9 +2,9 @@ package oros.concurrent
 
 import std.collection.ArrayList
 
-/** Reserve before an owning subsystem commits a state transition. Publishing
- * never calls observers; the winner must deliver outside its subsystem locks.
- * Neither step waits for consumers or proves their resources retired. */
+/**
+ * 把取消状态发布和回调通知分成两步。先预留凭据，发布成功者须在子系统锁外调用 deliver。两步均不保证消费者已退役。
+ */
 public class CancellationPublication {
     private let source: CancellationState
     private var pending: ?ArrayList<CancellationEntry> = None
@@ -25,12 +25,20 @@ public class CancellationPublication {
         claimed
     }
 
-    /** Returns true once, when the source first becomes requested via this ticket. */
+    /**
+     * 尝试将来源切换为已请求取消，不执行观察者回调。
+     *
+     * @return 仅首次成功发布的调用返回 true，并承担通知责任。
+     */
     public func publish(): Bool { source.publish(this) }
 
-    /** Deliver the claimed registrations, preserving the first callback failure.
-     * On a winning ticket, subsequent or reentrant deliveries are no-ops, not joins.
-     * Throws IllegalStateException on a ticket that never won. */
+    /**
+     * 交付成功发布时接管的订阅；继续通知其余回调后重抛首个失败。成功发布的凭据重复或重入交付不等待其他交付。
+     *
+     * @throws IllegalStateException 此凭据未成功发布取消。
+     * @throws Exception 观察者的首个失败为异常。
+     * @throws Error 观察者的首个失败为错误。
+     */
     public func deliver(): Unit { deliverCancellation(source.take(this)) }
 }
 

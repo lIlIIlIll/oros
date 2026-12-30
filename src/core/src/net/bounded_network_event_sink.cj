@@ -9,22 +9,57 @@ import oros.time.{MonotonicInstant, SystemClock}
 import std.deriving.Derive
 import std.sync.Monitor
 
-/** Exports structured FIFO observations on the sink's scoped worker.
- * The options bound cooperative I/O and carry the sink's shutdown token.
- * A thrown failure drops the batch once, without retry or disclosure. */
+/**
+ * 在接收器的工作任务中按先进先出顺序导出事件。
+ */
 public interface NetworkEventExporter {
+    /**
+     * 同步导出一批事件；抛出异常或错误时接收器丢弃整批，不重试或披露错误。
+     *
+     * @param events 按接收顺序排列的本批事件。
+     * @param options 携带关闭令牌和本次导出期限的协作式 I/O 选项。
+     */
     func export(events: Array<NetworkEvent>, options: IOOptions): Unit
 }
 
-/** Hard queue, batch and wait limits. Capacity excludes the active batch. */
+/**
+ * 限定等待队列、导出批次、采样频率和单次等待时间。
+ */
 public struct NetworkEventSinkConfig {
+    /**
+     * 等待队列容量，不包括在途批次。
+     *
+     * @return 最多保留的事件数。
+     */
     public let capacity: Int64
+    /**
+     * 单批导出上限。
+     *
+     * @return 每次最多提交的事件数。
+     */
     public let batchSize: Int64
+    /**
+     * 按事件标识取模的采样间隔。
+     *
+     * @return 保留余数为零的事件，1 表示全收。
+     */
     public let sampleEvery: Int64
+    /**
+     * 每次导出、刷新或关闭的时长上限。
+     *
+     * @return 不超过 5 秒的正时长。
+     */
     public let shutdownCap: Duration
 
-    /** Capacity 1…4096, batch 1…capacity, sampling 1…65536,
-     * and a positive wait/operation cap no greater than five seconds. */
+    /**
+     * 配置有界导出器；减小队列容量时须同时检查批次上限。
+     *
+     * @param capacity 队列可容纳 1 至 4096 个事件，默认 256。
+     * @param batchSize 每批 1 至 capacity 个事件，默认 64。
+     * @param sampleEvery 采样间隔 1 至 65536，默认 1。
+     * @param shutdownCap 单次等待或操作的正时长上限，最多 5 秒，默认 1 秒。
+     * @throws IllegalArgumentException 任一参数越界。
+     */
     public init(capacity!: Int64 = 256, batchSize!: Int64 = 64,
         sampleEvery!: Int64 = 1, shutdownCap!: Duration = Duration.second) {
         requireNetworkEventCapacity(capacity)
@@ -39,22 +74,93 @@ public struct NetworkEventSinkConfig {
     }
 }
 
-/** One adapter-local sample. Cumulative counters saturate at Int64.Max.
- * Task status is observed from its Future, not from the end of a callback. */
+/**
+ * 在同一时刻采集接收器的队列、任务和导出状态。累计计数饱和于 Int64.Max，任务退出以 Future 完成为准。
+ */
 public struct NetworkEventSinkSnapshot {
+    /**
+     * 等待队列容量。
+     *
+     * @return 不含在途批次的事件数上限。
+     */
     public let capacity: Int64
+    /**
+     * 等待导出器处理的队列占用。
+     *
+     * @return 不含已取出批次的事件数。
+     */
     public let queuedEvents: Int64
+    /**
+     * 活动批次的规模。
+     *
+     * @return 已取出但尚未结算的事件数。
+     */
     public let inFlightEvents: Int64
+    /**
+     * 导出任务是否仍未结束。
+     *
+     * @return 包含作用域退役时间的运行状态。
+     */
     public let workerRunning: Bool
+    /**
+     * 关闭取消通知是否仍在派发。
+     *
+     * @return 派发任务启动但未结束时为真。
+     */
     public let dispatcherRunning: Bool
+    /**
+     * 取消通知是否已派发完毕。
+     *
+     * @return 派发任务已结束时为真。
+     */
     public let cancellationCompleted: Bool
+    /**
+     * 接收器是否已停止接纳。
+     *
+     * @return 封闭后即为真，不保证工作任务已退出。
+     */
     public let closed: Bool
+    /**
+     * 累计被采样规则过滤的事件数。
+     *
+     * @return 未通过标识取模筛选的数量，不算队满丢弃。
+     */
     public let sampledOutEvents: Int64
+    /**
+     * 累计因队列满而丢弃的新事件数。
+     *
+     * @return 保留旧事件而拒绝新事件的次数。
+     */
     public let queueFullDroppedEvents: Int64
+    /**
+     * 累计在停止接纳后提交的事件数。
+     *
+     * @return 队列封闭后被拒的事件总数。
+     */
     public let closedDroppedEvents: Int64
+    /**
+     * 累计因关闭或内部故障清退的事件数。
+     *
+     * @return 包含内部故障中未结算的在途事件。
+     */
     public let shutdownDroppedEvents: Int64
+    /**
+     * 累计因导出回调失败而丢弃的事件数。
+     *
+     * @return 所有失败批次的事件总数。
+     */
     public let exportFaultDroppedEvents: Int64
+    /**
+     * 累计导出故障。
+     *
+     * @return 抛出异常或错误的批次数，而非事件数。
+     */
     public let exportFaults: Int64
+    /**
+     * 累计完成导出的事件数。
+     *
+     * @return 回调正常返回的批次所含事件总数，不保证送达。
+     */
     public let exportedEvents: Int64
 
     init(ring: NetworkEventRing, counts: NetworkExportCounters, inFlight: Int64, workerRunning: Bool,
@@ -100,9 +206,9 @@ private enum NetworkExportFailure {
     }
 }
 
-/** Opt-in exporter with one worker. Emits never wait for exporter code and
- * drop newest on saturation. The owner must explicitly close it; close does
- * not own or forcibly terminate any exporter transport. */
+/**
+ * 用一个工作任务分批导出事件；提交不等待导出回调，队满时丢弃新事件。所有者须显式关闭，接收器不接管导出传输。
+ */
 public class BoundedNetworkEventSink <: NetworkEventSink & NetworkEventStatistics {
     private let config: NetworkEventSinkConfig
     private let exporter: NetworkEventExporter
@@ -131,6 +237,12 @@ public class BoundedNetworkEventSink <: NetworkEventSink & NetworkEventStatistic
     private var closed = false
     private var internalFailure: ?NetworkExportFailure = None
 
+    /**
+     * 建立有界队列并启动导出工作任务。
+     *
+     * @param exporter 借用的批量导出回调实现。
+     * @param config 队列和导出限额，默认采用 NetworkEventSinkConfig 的默认配置。
+     */
     public init(exporter: NetworkEventExporter, config!: NetworkEventSinkConfig = NetworkEventSinkConfig()) {
         this.exporter = exporter
         this.config = config
@@ -150,6 +262,11 @@ public class BoundedNetworkEventSink <: NetworkEventSink & NetworkEventStatistic
         handle.get()
     }
 
+    /**
+     * 依次选用请求、尝试或连接标识采样，均缺失时按零处理。命中后尝试入队，已关闭或队满时丢弃。
+     *
+     * @param event 待记录的网络观察事件。
+     */
     public func emit(event: NetworkEvent): Unit {
         synchronized(gate) {
             if (closed) { counts.afterClose = addNetworkEventCount(counts.afterClose, 1); return }
@@ -161,6 +278,11 @@ public class BoundedNetworkEventSink <: NetworkEventSink & NetworkEventStatistic
         }
     }
 
+    /**
+     * 汇总队列占用和丢弃情况，不计采样过滤。
+     *
+     * @return 本接收器的容量、排队数及累计丢弃数。
+     */
     public func snapshot(): NetworkEventBufferSnapshot {
         synchronized(gate) {
             let dropped = addNetworkEventCount(addNetworkEventCount(ring.dropped, counts.afterClose),
@@ -169,21 +291,37 @@ public class BoundedNetworkEventSink <: NetworkEventSink & NetworkEventStatistic
         }
     }
 
+    /**
+     * 同时观察队列、在途批次、任务和导出结果。
+     *
+     * @return 本接收器在同一时刻的详细快照。
+     */
     public func detailedSnapshot(): NetworkEventSinkSnapshot {
         synchronized(gate) {
             NetworkEventSinkSnapshot(ring, counts, inFlight, workerRunningLocked(), dispatchLocked(), closed)
         }
     }
 
-    /** Waits for a live observation of an empty queue and no active export.
-     * Does not prove delivery or observe worker-scope teardown. Deadlines use the system clock. */
+    /**
+     * 等待队列为空且没有在途导出，不保证已送达或工作任务已退出。
+     *
+     * @param token 停止等待的令牌，默认不取消。
+     * @param deadline 系统单调时钟下的绝对期限，默认仅受 shutdownCap 限制，指定时取较早者。
+     * @return 观察到空闲时为真；取消、到期或从工作或派发线程重入时为假。
+     */
     public func flush(token!: CancellationToken = CancellationToken.none, deadline!: ?MonotonicInstant = None): Bool {
         awaitIdle(token, waitLimit(deadline), join: false)
     }
 
-    /** Seals admission and discards queued events even for a stopped caller.
-     * Returns true only after the worker (with its scope) and the shutdown
-     * dispatcher finish. Expiry or reentry returns false without forced exit. */
+    /**
+     * 即使调用方已停止也封闭队列、丢弃排队事件并请求取消导出。不会强制终止导出器。
+     *
+     * @param token 停止等待的令牌，默认不取消。
+     * @param deadline 系统单调时钟下的绝对期限，默认仅受 shutdownCap 限制，指定时取较早者。
+     * @return 仅在工作作用域和取消派发任务均结束后返回真；取消、到期或重入时返回假。
+     * @throws Exception 收拢工作任务时发现内部异常，导出回调失败不在此列。
+     * @throws Error 收拢工作任务时发现内部错误。
+     */
     public func close(token!: CancellationToken = CancellationToken.none, deadline!: ?MonotonicInstant = None): Bool {
         let limit = waitLimit(deadline)
         synchronized(gate) {

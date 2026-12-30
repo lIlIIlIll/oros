@@ -33,15 +33,29 @@ import std.collection.ArrayList
 import std.net.IPAddress
 import std.sync.Monitor
 
-/* Provider-neutral proxy endpoint. A typed IP never enters DNS. */
+/**
+ * 用 DNS 名或已解析 IP 标识代理；字面地址不经过 DNS。
+ */
 public class HttpProxyEndpoint {
-    /* Host spelling when the endpoint was configured by name. */
+    /**
+     * 记录按名称配置时的小写主机名，字面地址时为 None。
+     * @return 按名称配置时的小写主机名，字面地址时为 None。
+     */
     public let hostName: ?String
-    /* Parsed address when the endpoint was configured by literal. */
+    /**
+     * 记录按地址配置时的 IP，主机名方式为 None。
+     * @return 按地址配置时的 IP，主机名方式为 None。
+     */
     public let ipAddress: ?IPAddress
-    /* TCP port of the proxy, never zero. */
+    /**
+     * 记录代理 TCP 端口，不能为零。
+     * @return 代理 TCP 端口，不能为零。
+     */
     public let port: UInt16
-    /* Stable `host:port` or `[address]:port` identity used in diagnostics. */
+    /**
+     * 记录用于诊断的稳定主机和端口标识，IPv6 带方括号。
+     * @return 用于诊断的稳定主机和端口标识，IPv6 带方括号。
+     */
     public let identity: String
 
     private init(hostName: ?String, ipAddress: ?IPAddress, port: UInt16, identity: String) {
@@ -52,40 +66,62 @@ public class HttpProxyEndpoint {
         this.identity = identity
     }
 
-    /* Builds a name-based endpoint; the spelling is lowercased and validated as a DNS name. */
+    /**
+     * 验证 DNS 名称并转换为小写。
+     * @param value 非地址字面量的主机名。
+     * @param port 非零 TCP 端口。
+     * @return 按名称解析的代理端点。
+     * @throws IllegalArgumentException 名称无效、使用地址字面量或端口为零。
+     */
     public static func hostname(value: String, port: UInt16): HttpProxyEndpoint {
         let host = normalizeProxyHostName(value)
         HttpProxyEndpoint(Some(host), None<IPAddress>, port, "${host}:${port}")
     }
 
-    /* Builds a literal endpoint; no name is retained and no resolver is involved. */
+    /**
+     * 使用已解析地址构造端点，不保留主机名。
+     * @param value 代理 IP 地址。
+     * @param port 非零 TCP 端口。
+     * @return 无需解析的代理端点。
+     * @throws IllegalArgumentException 端口为零。
+     */
     public static func address(value: IPAddress, port: UInt16): HttpProxyEndpoint {
         let encoded = proxyAddressIdentity(value)
         HttpProxyEndpoint(None<String>, Some(value), port, "${encoded}:${port}")
     }
 }
 
-/*
- * Supplies a proxy `Proxy-Authorization` field value for one target. Called
- * only when a request is actually constructed for the configured proxy, never
- * for a direct request.
+/**
+ * 按请求提供代理认证值，仅在实际构造代理请求时调用，不用于直连。
  */
 public interface HttpProxyAuthorizationProvider {
+    /**
+     * 为给定代理和目标选择凭据。
+     * @param proxy 所选代理端点。
+     * @param target 实际访问的源站。
+     * @return Proxy-Authorization 字段值，None 表示不发送凭据。
+     */
     func authorization(proxy: HttpProxyEndpoint, target: HttpOrigin): ?String
 }
 
-/*
- * NO_PROXY rules: `*`, a name, an optional leading dot or `*.`, and an optional
- * explicit port. Matching is case-insensitive on the host and exact on the port
- * when the rule names one.
+/**
+ * 显式的 NO_PROXY 规则集合，按主机忽略大小写匹配，指定端口时须精确相等。
  */
 public class NoProxyPolicy {
     private let ownedRules: Array<NoProxyRule>
 
+    /**
+     * 创建不绕过任何目标的空规则集。
+     */
     public init() {
         ownedRules = Array<NoProxyRule>()
     }
 
+    /**
+     * 解析并保存绕过规则。
+     * @param patterns 最多 256 个各 1 至 512 字节的模式，支持星号、主机、点或星号点前缀及可选端口。
+     * @throws IllegalArgumentException 条数、长度、主机或端口不合法。
+     */
     public init(patterns: Array<String>) {
         if (patterns.size > 256) { throw IllegalArgumentException("NO_PROXY has too many patterns") }
         let rules = ArrayList<NoProxyRule>()
@@ -93,6 +129,11 @@ public class NoProxyPolicy {
         ownedRules = rules.toArray()
     }
 
+    /**
+     * 检查主机和有效端口；域名可匹配自身和子域，地址只精确匹配。
+     * @param origin 目标源站。
+     * @return 至少命中一条绕过规则时为真。
+     */
     public func matches(origin: HttpOrigin): Bool {
         for (rule in ownedRules) {
             if (rule.matches(origin.host, origin.port)) { return true }
@@ -101,19 +142,49 @@ public class NoProxyPolicy {
     }
 }
 
-/* The decision for one URL, made before any connection is acquired. */
+/**
+ * 在取得连接前作出的代理路由决定。
+ */
 public enum HttpProxyRoute {
+    /**
+     * 绕过代理，直接连接目标。
+     */
     | Direct
+    /**
+     * 通过携带的代理配置连接目标。
+     */
     | Proxy(HttpProxyConfig)
 }
 
-/* Explicit proxy configuration; no environment, PAC, or WPAD lookup occurs. */
+/**
+ * 显式代理策略，不读取环境变量、不进行 PAC 或 WPAD 发现。
+ */
 public class HttpProxyConfig {
+    /**
+     * 记录代理服务的主机或地址及端口。
+     * @return 代理服务的主机或地址及端口。
+     */
     public let endpoint: HttpProxyEndpoint
+    /**
+     * 记录决定哪些目标绕过该代理的规则。
+     * @return 决定哪些目标绕过该代理的规则。
+     */
     public let noProxy: NoProxyPolicy
+    /**
+     * 记录可选的按目标提供代理认证值的回调对象。
+     * @return 可选的按目标提供代理认证值的回调对象。
+     */
     public let authorizationProvider: ?HttpProxyAuthorizationProvider
     let timeouts: NetworkTimeoutPolicy
 
+    /**
+     * 组合固定代理、例外规则和可选凭据。
+     * @param endpoint 代理 TCP 端点。
+     * @param noProxy 默认不绕过任何主机。
+     * @param authorizationProvider 默认无代理凭据。
+     * @param connectTimeout 代理 CONNECT 阶段上限，默认无额外限制。
+     * @throws IllegalArgumentException 指定的超时时长不符合网络预算要求。
+     */
     public init(endpoint: HttpProxyEndpoint,
         noProxy!: NoProxyPolicy = NoProxyPolicy(),
         authorizationProvider!: ?HttpProxyAuthorizationProvider = None<HttpProxyAuthorizationProvider>,
@@ -124,12 +195,21 @@ public class HttpProxyConfig {
         timeouts = NetworkTimeoutPolicy(proxyConnect: connectTimeout)
     }
 
+    /**
+     * 不拨号，按绕过规则决定是否使用代理。
+     * @param origin 待访问源站。
+     * @return 命中例外返回直连，否则返回携带本配置的代理路由。
+     */
     public func routeFor(origin: HttpOrigin): HttpProxyRoute {
         if (noProxy.matches(origin)) { HttpProxyRoute.Direct } else { HttpProxyRoute.Proxy(this) }
     }
 
-    /** Only None means "send no credential". A failed provider or invalid
-     * field stops the request before any connection is acquired. */
+    /**
+     * 取得并校验代理凭据；提供方失败原样传播，在获取连接前停止请求。
+     * @param target 代理将访问的目标源站。
+     * @return 有效字段值，只有 None 表示不发送凭据。
+     * @throws IllegalArgumentException 提供方返回了无效字段值。
+     */
     public func authorization(target: HttpOrigin): ?String {
         match (authorizationProvider) {
             case Some(value) =>
@@ -186,28 +266,59 @@ func appendHttp1ProxyAuthorization(builder: StringBuilder, forwarding: ?Http1Pro
     }
 }
 
-/** Authenticates an already connected Direct duplex for an HTTPS proxy
- * route. Before acquiring a security engine, the adapter registers its
- * retirement check. Registration is synchronous and must not escape this
- * call. This does not supply a resolver, dialer or transport. */
+/**
+ * 为 HTTPS 代理路径认证已连接的隧道，不提供解析器、拨号器或传输；创建引擎前同步登记退役检查，回调不得逃逸。
+ */
 public interface HttpTunnelSecuringAssembly <: HttpConnectionAssembly {
-    /** Exact application protocol of every authenticated duplex. */
+    /**
+     * 读取安全装配预期协商的协议标识。
+     * @return 安全装配预期协商的协议标识。
+     */
     prop negotiatedProtocol: String
+    /**
+     * 在已有隧道上认证目标身份。
+     * @param origin 待认证源站。
+     * @param wire 已连接的双向隧道。
+     * @param registerRetirementCheck 引擎创建前同步登记安全资源退役检查。
+     * @param options 本次认证使用的 I/O 预算。
+     * @return 已认证的双向传输。
+     * @throws IOException 认证或传输失败。
+     */
     func authenticateTunnel(origin: HttpOrigin, wire: HttpDuplex,
         registerRetirementCheck: (() -> Unit) -> Unit, options: IOOptions): HttpDuplex
 }
 
-/** A direct HTTPS assembly that retains its own dial policy. It hands each
- * acquired raw duplex to `guardWire` before TLS starts; thereafter it must
- * use the returned terminal. Both callbacks are synchronous and attempt-local. */
+/**
+ * 保留自身拨号策略的直连 HTTPS 装配，须在 TLS 前将每个原始传输交给守护回调，之后只用返回的终止句柄。
+ */
 public interface HttpGuardedDirectSecuringAssembly <: HttpConnectionAssembly {
+    /**
+     * 拨号并认证直连传输，两个回调均只限本次同步调用。
+     * @param origin 待认证源站。
+     * @param guardWire 将原始传输包装成受保护传输的回调。
+     * @param registerRetirementCheck 同步登记引擎退役检查。
+     * @param options 拨号和认证共用的预算。
+     * @return 已认证且受保护的传输。
+     * @throws IOException 拨号、认证或等待失败。
+     */
     func assembleGuarded(origin: HttpOrigin, guardWire: (HttpDuplex) -> HttpDuplex,
         registerRetirementCheck: (() -> Unit) -> Unit, options: IOOptions): HttpDuplex
 }
 
-/** A direct security assembly whose own TCP connector accepts the opening's
- * retirement witness, including any racing loser disposal. */
+/**
+ * 向自有 TCP 连接器传递本次打开的退役凭据，涵盖竞速落选连接的释放。
+ */
 protected abstract class HttpTcpRetirementGuardedDirectSecuringAssembly <: HttpGuardedDirectSecuringAssembly {
+    /**
+     * 在可核实 TCP 退役的前提下装配直连 HTTPS。
+     * @param origin 待认证源站。
+     * @param tcpRetirement 本次拨号及竞速落选项的退役见证。
+     * @param guardWire TLS 前同步包装原始传输。
+     * @param registerRetirementCheck 引擎创建前同步登记退役检查。
+     * @param options 拨号与握手共用预算。
+     * @return 经保护并完成认证的传输。
+     * @throws IOException 连接或认证失败。
+     */
     protected func assembleGuardedWithTcpRetirement(origin: HttpOrigin, tcpRetirement: TcpDialRetirement,
         guardWire: (HttpDuplex) -> HttpDuplex, registerRetirementCheck: (() -> Unit) -> Unit,
         options: IOOptions): HttpDuplex
@@ -354,10 +465,19 @@ class HttpAssemblyRetirement <: DirectResource & HttpPhysicalRetirementEvidence 
     func requireSecurityRetired(): Unit { if (let Some(check) <- checkSecurity) { check() } }
 }
 
-/** A proxy's final refusal is not an origin response or retry evidence.
- * Status and reason survive a separate failure while draining or closing. */
+/**
+ * 代理拒绝 CONNECT 的最终响应，不是源站响应或重试依据；排空或关闭失败时仍保留状态和原因。
+ */
 public class HttpProxyConnectException <: Exception {
+    /**
+     * 记录代理拒绝隧道的最终状态码。
+     * @return 代理拒绝隧道的最终状态码。
+     */
     public let status: UInt16
+    /**
+     * 记录代理返回的原因短语。
+     * @return 代理返回的原因短语。
+     */
     public let reason: String
     private let cleanup: ?() -> Nothing
     private var transportRetirement: ?() -> Nothing = None
@@ -369,10 +489,16 @@ public class HttpProxyConnectException <: Exception {
         this.cleanup = cleanup
     }
 
-    /** Drain or close failure of the rejected HTTP message. */
+    /**
+     * 检查拒绝响应的排空或关闭结果，再检查底层退役。
+     * @throws Exception 重抛保存的清理或退役异常。
+     */
     public func checkCleanup(): Unit { if (let Some(raise) <- cleanup) { raise() }; checkTransportRetirement() }
 
-    /** Independently checks rollback of the physical connection, if attempted. */
+    /**
+     * 单独检查已尝试的物理连接回滚。
+     * @throws Exception 重抛保存的传输退役异常。
+     */
     public func checkTransportRetirement(): Unit { if (let Some(raise) <- transportRetirement) { raise() } }
 
     func recordTransportRetirement(fault: ?() -> Nothing): Unit { transportRetirement = fault }

@@ -5,15 +5,32 @@ import oros.net.{ConnectDisposition, ConnectRaceFailure, DnsError, DnsResolveRea
     NetworkIOException, NetworkPhase}
 import oros.time.Clock
 
-/** Declares which methods the caller permits to be replayed. A one-shot body
- * is never replayable, even if the operation is explicitly safe. */
-public enum HttpRetrySafety { | IdempotentMethods | ExplicitlySafe }
+/**
+ * 声明方法的重放安全性，不允许重放一次性正文。
+ */
+public enum HttpRetrySafety { /** 仅允许 GET、HEAD、PUT、DELETE、OPTIONS 和 TRACE 方法。 */ | IdempotentMethods /** 调用方显式确认操作可以重复执行。 */ | ExplicitlySafe }
 
-/** Per-call policy. The initial attempt counts toward the limit. */
+/**
+ * 限制单次逻辑请求的尝试次数，仍需满足故障和预算条件。
+ */
 public struct HttpRetryPolicy {
+    /**
+     * 记录包含首次请求在内的尝试次数上限。
+     * @return 包含首次请求在内的尝试次数上限。
+     */
     public let maximumAttempts: Int64
+    /**
+     * 记录允许重试的方法范围。
+     * @return 允许重试的方法范围。
+     */
     public let safety: HttpRetrySafety
 
+    /**
+     * 设定重试边界。
+     * @param maximumAttempts 一至十次，默认两次，设为一表示不再尝试。
+     * @param safety 默认仅允许幂等方法。
+     * @throws IllegalArgumentException 次数不在一至十之间。
+     */
     public init(maximumAttempts!: Int64 = 2, safety!: HttpRetrySafety = HttpRetrySafety.IdempotentMethods) {
         if (maximumAttempts < 1 || maximumAttempts > 10) {
             throw IllegalArgumentException("HTTP retry attempt limit must be in 1..10")

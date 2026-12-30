@@ -37,8 +37,9 @@ private class Int64LinkedHashSetIterator <: Iterator<Int64> {
 }
 
 /**
- * Bounded insertion-ordered `Int64` set backed by flat open-addressing slots and a dense
- * primitive array (no `Option` boxing, no per-entry heap object, no `@Frozen`; D-063).
+ * 按首次插入顺序保存唯一元素的有界哈希集合。查找预期为常数时间，插入预期摊销为常数时间，按位置读取为常数时间，删除最坏为线性时间。重复添加不改变位置。使用连续整数数组存储，不为各条目单独分配对象。
+ *
+ * 不按内容定义相等性或散列。并发共享时需由调用方同步。
  */
 public class Int64LinkedHashSet <: Iterable<Int64> {
     private let limit: Int64
@@ -54,7 +55,12 @@ public class Int64LinkedHashSet <: Iterable<Int64> {
     private var activeToken: ?WeakRef<PackedIteratorToken<Int64LinkedHashSet>> = None
     private var hasIter: Bool = false
 
-    /// Create an empty set bounded to at most `maxSize` distinct elements without preallocation.
+    /**
+     * 创建空保序集合，不按上限预分配存储。
+     *
+     * @param maxSize 不同元素数上限，允许为零。
+     * @throws IllegalArgumentException `maxSize` 为负数。
+     */
     public init(maxSize: Int64) {
         if (maxSize < 0) {
             throw IllegalArgumentException("Int64LinkedHashSet maxSize must not be negative")
@@ -62,7 +68,11 @@ public class Int64LinkedHashSet <: Iterable<Int64> {
         this.limit = maxSize
     }
 
-    /// Number of stored elements in O(1).
+    /**
+     * 以常数时间统计当前不同元素数。
+     *
+     * @return 已存不同元素数，不超过 `maxSize`。
+     */
     public prop size: Int64 {
         get() { count }
     }
@@ -72,22 +82,41 @@ public class Int64LinkedHashSet <: Iterable<Int64> {
         get() { order.size }
     }
 
-    /// Configured distinct-element limit in O(1).
+    /**
+     * 以常数时间读取构造时设定的不同元素数上限。
+     *
+     * @return 允许同时保存的最大不同元素数，不随扩容而变化。
+     */
     public prop maxSize: Int64 {
         get() { limit }
     }
 
-    /// Whether the set holds zero elements in O(1).
+    /**
+     * 以常数时间判断集合是否为空。
+     *
+     * @return `size == 0`时为 `true`，否则为 `false`。
+     */
     public prop isEmpty: Bool {
         get() { count == 0 }
     }
 
-    /// Return whether `value` is present in expected O(1).
+    /**
+     * 按元素查找，不改变插入顺序。
+     *
+     * @param value 用于匹配的元素。
+     * @return 存在相等的元素时为 `true`。
+     */
     public func contains(value: Int64): Bool {
         findSlot(value) >= 0
     }
 
-    /// Insert `value` at the tail if absent; duplicate adds do not throw or invalidate iterators.
+    /**
+     * 在末尾加入尚不存在的元素。重复添加保留原元素和位置，即使已满也不报错或使迭代器失效。
+     *
+     * @param value 要加入集合的元素。
+     * @return 实际新增时为 `true`，已存在时为 `false`。
+     * @throws IllegalStateException 新增元素将超过 `maxSize`。
+     */
     public func add(value: Int64): Bool {
         if (limit == 0) {
             throw IllegalStateException("Int64LinkedHashSet has maxSize 0")
@@ -112,7 +141,12 @@ public class Int64LinkedHashSet <: Iterable<Int64> {
         true
     }
 
-    /// Remove `value` if present in O(n), shifting only the order array.
+    /**
+     * 删除匹配的元素并将后续条目前移。缺失时不影响迭代器；删除后重新插入排在末尾。
+     *
+     * @param value 用于匹配的元素。
+     * @return 实际删除时为 `true`，未找到时为 `false`。
+     */
     public func remove(value: Int64): Bool {
         if (count == 0) {
             return false
@@ -137,7 +171,9 @@ public class Int64LinkedHashSet <: Iterable<Int64> {
         true
     }
 
-    /// Remove all elements while retaining backing capacity. Empty clear does not invalidate iterators.
+    /**
+     * 删除全部条目，保留顺序数组容量。为空时不影响已有迭代器。
+     */
     public func clear(): Unit {
         if (count == 0) {
             return
@@ -153,7 +189,13 @@ public class Int64LinkedHashSet <: Iterable<Int64> {
         }
     }
 
-    /// Return the element at zero-based insertion `index` in O(1).
+    /**
+     * 按当前插入顺序在常数时间内读取元素。
+     *
+     * @param index 零基位置，须满足 `0 <= index < size`。
+     * @return 指定位置保存的元素。
+     * @throws IndexOutOfBoundsException 位置为负或不小于当前元素数。
+     */
     public func elementAt(index: Int64): Int64 {
         if (index < 0 || index >= count) {
             throw IndexOutOfBoundsException("Index ${index} out of bounds for size ${count}")
@@ -161,7 +203,11 @@ public class Int64LinkedHashSet <: Iterable<Int64> {
         values[order[index]]
     }
 
-    /// Return an independent snapshot in insertion order.
+    /**
+     * 复制全部元素，按插入顺序排列。
+     *
+     * @return 独立数组快照，改写数组槽位不影响容器。
+     */
     public func toArray(): Array<Int64> {
         if (count == 0) {
             return Array<Int64>()
@@ -171,7 +217,13 @@ public class Int64LinkedHashSet <: Iterable<Int64> {
         Array<Int64>(count, { i => vs[ord[i]] })
     }
 
-    /// Borrow a fast-fail insertion-order iterator sharing a lazy modification token.
+    /**
+     * 借用当前容器遍历全部元素，按插入顺序排列。
+     *
+     * 新增元素、实际删除或清空非空集合会使尚未返回 `None` 的迭代器失效；此后每次 `next()` 都抛出 `ConcurrentModificationException`。已经返回 `None` 的迭代器保持结束。
+     *
+     * @return 直接读取容器的迭代器，不复制元素；结束或失效后不再持有容器。
+     */
     public func iterator(): Iterator<Int64> {
         iteratorFor(None)
     }

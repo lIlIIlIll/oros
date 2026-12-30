@@ -26,45 +26,47 @@ internal func buildReflectedCrcTable(polynomial: UInt32): Array<UInt32> {
 
 private let crc32Table: Array<UInt32> = buildReflectedCrcTable(0xedb88320u32)
 
-/*
- * Incremental IEEE 802.3 CRC-32: the reflected polynomial 0xEDB88320 that gzip,
- * zlib and PNG use.
+/**
+ * 增量计算 IEEE 802.3 CRC-32，使用反射多项式 `0xEDB88320`，适用于 gzip 和 PNG。
  *
- * The register starts at 0xFFFFFFFF and `value` applies the final one's
- * complement, so one stream may be fed in arbitrary chunks and read once at its
- * end. It is a value type: copy the struct to snapshot progress, and call
- * `reset` to start the next member on the same variable. The 256-entry table is
- * a file-private `let`, built once on first use and never reachable from a
- * consumer, so a consumer pays no per-instance table build and no per-byte
- * allocation.
- *
- * One instance is not thread-safe by itself; its owner serializes updates.
+ * 可任意分块输入。复制结构体即可保存当前进度；所有实例共享只读查表数据。
+ * 同一实例的更新由调用方串行化。
  */
 public struct Crc32 {
     private var register: UInt32
 
+    /** 以全 1 寄存器开始一条新消息，空输入的校验和为零。 */
     public init() {
         register = 0xffffffffu32
     }
 
-    /* Returns the register to its initial value; `value` is then 0 for no input. */
+    /** 丢弃此前输入，恢复到空消息的初始状态。 */
     public mut func reset(): Unit {
         register = 0xffffffffu32
     }
 
-    /* Folds one octet into the running checksum. */
+    /**
+     * 将单个字节计入当前消息。
+     * @param byte 紧接已有前缀的下一个字节。
+     */
     public mut func update(byte: Byte): Unit {
         register = (register >> UInt64(8)) ^ crc32Table[Int64((register ^ UInt32(byte)) & 255u32)]
     }
 
-    /* Folds a borrowed block into the running checksum without copying it. */
+    /**
+     * 按视图顺序继续计算 CRC-32，不复制或保留输入。
+     * @param bytes 本次借用的消息片段；空片段不改变进度。
+     */
     public mut func update(bytes: ByteView): Unit {
         for (index in 0..bytes.size) {
             update(bytes[index])
         }
     }
 
-    /* Checksum of every byte fed since construction or the last `reset`. */
+    /**
+     * 查看当前前缀的校验和，不终止后续更新。
+     * @return 自构造或最近一次重置以来的寄存器按位取反结果。
+     */
     public prop value: UInt32 {
         get() { register ^ 0xffffffffu32 }
     }

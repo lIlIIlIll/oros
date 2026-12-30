@@ -16,7 +16,14 @@ import std.time.*
  * @tag parse
  */
 public interface JsonReader {
-    /// Inspect the next value without consuming it or charging a node.
+    /**
+     * 查看下一个值的种类，不消费值，也不扣减节点额度。可以跳过并计入值前的空白。
+     *
+     * @return 随后读取的 JSON 值种类；在读取前重复查看结果相同。
+     * @throws JsonException 当前位置没有可识别的值或读取器状态无效。
+     * @group 10-application 应用 API
+     * @tag parse
+     */
     func peekKind(): JsonKind
 
     /**
@@ -1162,7 +1169,8 @@ public func jsonTryWriteCompactInt64ArrayMap(
 /**
  * 定义 T 与一个 JSON 值之间的双向转换。
  *
- * write 和 read 必须采用相同的表示。实现只处理分配给它的一个值，不关闭流，不结束整个文档。Json 负责验证输入末尾并完成输出。示例使用 core-codec profile 的 DocCallbackCodec，将回调接入真实 Json reader/writer。
+ * write 和 read 必须采用相同的表示。实现只处理分配给它的一个值，不关闭流，不结束整个文档。Json 负责验证输入末尾并完成输出。
+ * 示例使用消费方的 `DocCallbackCodec` 将回调接入真实读写器。它与 `docRequire` 的定义见 `Json` 的共用示例。
  * @group 10-application 应用 API
  * @tag codec
  */
@@ -2732,7 +2740,57 @@ private func releaseGeneratedCompactWriter(writer: JsonDirectWriter): Unit {
 /**
  * JSON 编解码、只读视图输出和托管文档的应用入口。
  *
- * 无 codec 参数的重载采用 T 的生成 codec；显式 codec 重载也接受手写 codec。每次读取消费一个完整文档，输入输出流由调用方管理。可选原生加速须在进程第一次普通 Json 操作前初始化。示例的 core-codec profile 提供完整模型和导入。
+ * 无 codec 参数的重载采用 T 的生成 codec；显式 codec 重载也接受手写 codec。每次读取消费一个完整文档，输入输出流由调用方管理。可选原生加速须在进程第一次普通 Json 操作前初始化。
+ *
+ * @example core-codec 共用示例：在消费方准备模型与断言
+ * 将下列定义放在包顶层，各方法的示例片段分别放在 `main` 中。`Doc` 前缀类型和 `docRequire`
+ * 只属于示例。`DocCodecPointJson` 由宏在消费方生成；只使用手写 codec 时可省略宏导入和带宏的模型。
+ * 各片段的输出栏表示预期结果。
+ * ```cangjie
+ * import oros.bytes.ByteView
+ * import oros.io.{BytesReader, MemoryStream}
+ * import oros.json.*
+ * import oros_json_macros.JsonCodec
+ * import std.collection.{ArrayList, HashMap}
+ * import std.math.numeric.{BigInt, Decimal}
+ *
+ * func docRequire(ok: Bool): Unit {
+ *     if (!ok) { throw Exception("示例断言失败") }
+ * }
+ *
+ * class DocCallbackCodec<T> <: JsonCodec<T> {
+ *     DocCallbackCodec(let encode: (T, JsonWriter) -> Unit, let decode: (JsonReader) -> T) {}
+ *     public func write(value: T, writer: JsonWriter): Unit { encode(value, writer) }
+ *     public func read(reader: JsonReader): T { decode(reader) }
+ * }
+ *
+ * @JsonCodec
+ * class DocCodecPoint {
+ *     public let x: Int64
+ *     public init(x: Int64) { this.x = x }
+ * }
+ *
+ * @JsonCodec
+ * class DocPoint {
+ *     public let x: Int64
+ *     public init(x: Int64) { this.x = x }
+ * }
+ *
+ * @JsonCodec
+ * struct DocIgnoredField {
+ *     public var visible: Int64 = 7
+ *     @JsonIgnore
+ *     public var secret: Int64 = 9
+ *     public init() {}
+ * }
+ *
+ * @JsonCodec
+ * class DocNullField {
+ *     @JsonIncludeNull
+ *     public var optional: Option<String> = None<String>
+ *     public init() {}
+ * }
+ * ```
  * @group 10-application 应用 API
  * @tag parse
  */

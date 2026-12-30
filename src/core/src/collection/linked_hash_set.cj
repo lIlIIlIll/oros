@@ -56,9 +56,12 @@ private class LinkedHashSetIterator<T> <: Iterator<T> where T <: Hashable & Equa
 }
 
 /**
- * Insertion-ordered bounded hash set with expected O(1) lookup, amortized O(1) insert,
- * O(1) positional access, and O(n) removal. Not thread-safe; does not implement
- * `std.collection.Set<T>` or define content equality/hashCode.
+ * 按首次插入顺序保存唯一元素的有界哈希集合。查找预期为常数时间，插入预期摊销为常数时间，按位置读取为常数时间，删除最坏为线性时间。重复添加不改变位置。
+ *
+ * 元素的散列和相等关系须稳定，相等者散列相同。回调不应抛错，也不要依赖调用次数或顺序。回调失败时原错误向外传播，内容与已有迭代器保持不变。
+ * 查询回调允许嵌套只读操作；修改回调只可读取常数时间属性。非法重入优先于参数和容量检查，抛出 `IllegalStateException`。
+ *
+ * 容器不克隆或关闭所存对象。不按内容定义相等性或散列。并发共享时需由调用方同步。
  */
 public class LinkedHashSet<T> <: Iterable<T> where T <: Hashable & Equatable<T> {
     private let limit: Int64
@@ -77,8 +80,12 @@ public class LinkedHashSet<T> <: Iterable<T> where T <: Hashable & Equatable<T> 
     // Weakly reference the shared token so exhausted/dropped iterators leave no owner<->token cycle under cjnative GC.
     private var activeToken: ?WeakRef<LinkedSetModToken<T>> = None
 
-    /// Create an empty set bounded to at most `maxSize` distinct elements without preallocation.
-    /// Negative `maxSize` throws `IllegalArgumentException`.
+    /**
+     * 创建空保序集合，不按上限预分配存储。
+     *
+     * @param maxSize 不同元素数上限，允许为零。
+     * @throws IllegalArgumentException `maxSize` 为负数。
+     */
     public init(maxSize: Int64) {
         if (maxSize < 0) {
             throw IllegalArgumentException("LinkedHashSet maxSize must not be negative")
@@ -91,18 +98,30 @@ public class LinkedHashSet<T> <: Iterable<T> where T <: Hashable & Equatable<T> 
         }
     }
 
-    /// Number of stored elements in O(1); safe to read during key callbacks.
+    /**
+     * 以常数时间统计当前不同元素数。
+     *
+     * @return 已存不同元素数，不超过 `maxSize`。
+     */
     @Frozen
     public prop size: Int64 {
         get() { if (let Packed(table) <- storage) { table.size } else { count } }
     }
 
-    /// Configured element limit in O(1); safe to read during key callbacks.
+    /**
+     * 以常数时间读取构造时设定的不同元素数上限。
+     *
+     * @return 允许同时保存的最大不同元素数，不随扩容而变化。
+     */
     public prop maxSize: Int64 {
         get() { limit }
     }
 
-    /// Whether the set holds zero elements in O(1); safe to read during key callbacks.
+    /**
+     * 以常数时间判断集合是否为空。
+     *
+     * @return `size == 0`时为 `true`，否则为 `false`。
+     */
     public prop isEmpty: Bool {
         get() { if (let Packed(table) <- storage) { table.isEmpty } else { count == 0 } }
     }
@@ -117,7 +136,13 @@ public class LinkedHashSet<T> <: Iterable<T> where T <: Hashable & Equatable<T> 
         get() { accessState }
     }
 
-    /// Return whether `value` is present in expected O(1) without reordering or invalidating iterators.
+    /**
+     * 按元素查找，不改变插入顺序。空表不调用散列或比较回调。
+     *
+     * @param value 用于匹配的元素。
+     * @return 存在相等的元素时为 `true`。
+     * @throws IllegalStateException 在本容器的修改回调中重入读取。
+     */
     @Frozen
     public func contains(value: T): Bool {
         if (Array<T>() is Array<Int64>) {
@@ -138,8 +163,13 @@ public class LinkedHashSet<T> <: Iterable<T> where T <: Hashable & Equatable<T> 
         }
     }
 
-    /// Insert `value` at the tail if absent, preserving original identity on duplicate adds.
-    /// Returns `true` only when a new element was inserted.
+    /**
+     * 在末尾加入尚不存在的元素。重复添加保留原元素和位置，即使已满也不报错或使迭代器失效。
+     *
+     * @param value 要加入集合的元素。
+     * @return 实际新增时为 `true`，已存在时为 `false`。
+     * @throws IllegalStateException 在本容器的散列或相等比较回调中重入修改。新增元素将超过 `maxSize`。检测到散列不稳定时也会抛出。
+     */
     @Frozen
     public func add(value: T): Bool {
         if (Array<T>() is Array<Int64>) {
@@ -175,8 +205,13 @@ public class LinkedHashSet<T> <: Iterable<T> where T <: Hashable & Equatable<T> 
         }
     }
 
-    /// Remove `value` if present in O(n), compacting order without rehashing suffix elements.
-    /// Does not invalidate iterators when `value` is absent.
+    /**
+     * 删除匹配的元素并将后续条目前移。不重新散列后续条目。缺失时不影响迭代器；删除后重新插入排在末尾。
+     *
+     * @param value 用于匹配的元素。
+     * @return 实际删除时为 `true`，未找到时为 `false`。
+     * @throws IllegalStateException 在本容器的散列或相等比较回调中重入修改。
+     */
     @Frozen
     public func remove(value: T): Bool {
         if (Array<T>() is Array<Int64>) {
@@ -201,8 +236,11 @@ public class LinkedHashSet<T> <: Iterable<T> where T <: Hashable & Equatable<T> 
         true
     }
 
-    /// Remove all elements in O(n) while retaining order array capacity.
-    /// The retained order array contains only row IDs, not key or value references.
+    /**
+     * 删除全部条目，保留顺序数组容量。通用存储先准备空索引，准备失败则保留原内容和迭代资格。为空时不影响已有迭代器。
+     *
+     * @throws IllegalStateException 在本容器的散列或相等比较回调中重入修改。
+     */
     @Frozen
     public func clear(): Unit {
         if (Array<T>() is Array<Int64>) {
@@ -224,7 +262,14 @@ public class LinkedHashSet<T> <: Iterable<T> where T <: Hashable & Equatable<T> 
         storage = fresh
     }
 
-    /// Return element at zero-based insertion `index` in O(1).
+    /**
+     * 按当前插入顺序在常数时间内读取元素。
+     *
+     * @param index 零基位置，须满足 `0 <= index < size`。
+     * @return 指定位置保存的元素。
+     * @throws IndexOutOfBoundsException 位置为负或不小于当前元素数。
+     * @throws IllegalStateException 在本容器的修改回调中重入读取。
+     */
     public func elementAt(index: Int64): T {
         if (Array<T>() is Array<Int64>) {
             let table = storage.integers
@@ -239,7 +284,12 @@ public class LinkedHashSet<T> <: Iterable<T> where T <: Hashable & Equatable<T> 
         indexKeyAt(index)
     }
 
-    /// Return an independent O(n) array snapshot in insertion order.
+    /**
+     * 复制全部元素，按插入顺序排列。
+     *
+     * @return 独立数组快照，改写数组槽位不影响容器。引用元素仍与容器共享对象。
+     * @throws IllegalStateException 在本容器的修改回调中重入读取。
+     */
     @Frozen
     public func toArray(): Array<T> {
         if (Array<T>() is Array<Int64>) {
@@ -252,7 +302,14 @@ public class LinkedHashSet<T> <: Iterable<T> where T <: Hashable & Equatable<T> 
         Array<T>(count, { i => indexKeyAt(i) })
     }
 
-    /// Borrow a fast-fail insertion-order iterator sharing a lazy modification token.
+    /**
+     * 借用当前容器遍历全部元素，按插入顺序排列。
+     *
+     * 新增元素、实际删除或清空非空集合会使尚未返回 `None` 的迭代器失效；此后每次 `next()` 都抛出 `ConcurrentModificationException`。已经返回 `None` 的迭代器保持结束。修改回调中推进仍有效的迭代器会抛出 `IllegalStateException`。
+     *
+     * @return 直接读取容器的迭代器，不复制元素；结束或失效后不再持有容器。
+     * @throws IllegalStateException 在本容器的修改回调中重入读取。
+     */
     @Frozen
     public func iterator(): Iterator<T> {
         LinkedHashSetIterator<T>(iterationSource())

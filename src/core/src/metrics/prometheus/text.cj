@@ -2,17 +2,27 @@ package oros.metrics.prometheus
 
 import oros.metrics.{HistogramSnapshot, MetricSample, RegistrySnapshot}
 
-/// The complete document would exceed the caller's UTF-8 byte budget. No prefix is returned.
+/**
+ * 完整的 Prometheus 文本超过 UTF-8 字节预算，编码器不返回部分结果。
+ */
 public class ExpositionLimitException <: Exception {
     init() { super("Prometheus output exceeds the byte limit") }
+    /**
+     * 标识输出超限异常。
+     *
+     * @return 异常类名 ExpositionLimitException。
+     */
     protected override func getClassName(): String { "ExpositionLimitException" }
 }
 
 /**
- * Prometheus text 0.0.4, registration order, TYPE before samples, LF line endings.
- * Integer literals are exact; a downstream float64 reader may round large integers.
- * Reject distinct bounds with identical float64 labels before emitting a document.
- * No timestamps, application labels, I/O or scheduling. A negative budget is invalid.
+ * 按注册顺序编码为 Prometheus 0.0.4 文本，每组样本前写 TYPE，每行以 LF 结尾。不含时间戳或应用标签，不执行 I/O。整数按原值输出，下游按 Float64 读取时可能舍入。
+ *
+ * @param snapshot 要导出的注册表快照。
+ * @param maxBytes 包括换行在内的 UTF-8 字节上限，允许为零。
+ * @return 完整文档，空快照对应空串。
+ * @throws IllegalArgumentException 字节预算为负，或不同直方图上界转换为 Float64 后标签相同。
+ * @throws ExpositionLimitException 完整输出超过字节预算。
  */
 public func encodePrometheus(snapshot: RegistrySnapshot, maxBytes!: Int64): String {
     if (maxBytes < 0) { throw IllegalArgumentException("Negative exposition limit") }

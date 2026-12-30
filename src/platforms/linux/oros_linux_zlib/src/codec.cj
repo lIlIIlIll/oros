@@ -33,16 +33,41 @@ private func windowBits(format: CompressionFormat): Int32 {
     }
 }
 
-/// Stateless system zlib provider. Each call owns a separate native stream and two fixed buffers.
+/**
+ * 无状态的系统 zlib `oros.compress.DeflateCodec` 实现，可跨调用共享。每次调用独占一个原生 zlib 流和两个 16 KiB 工作缓冲区，返回或抛错前释放。
+ */
 public class LinuxZlib <: DeflateCodec {
+    /**
+     * 创建无状态的系统 zlib 编解码器实例。
+     */
     public init() {}
 
-    /// Encode one bounded stream, without taking ownership of either endpoint.
+    /**
+     * 阻塞压缩单个有界数据流至完成或失败，输入与输出须分离并在调用期间独占借用，不关闭或刷新任一端。
+     *
+     * @param format 压缩格式，分别对应单个 RFC 1951 原始流、RFC 1950 zlib 封装或 RFC 1952 gzip 成员。
+     * @param source 读取原始数据的输入源，读至 EOF，检测超限最多多读一字节。
+     * @param target 接收压缩字节的目标写入器。
+     * @param limits 输入与输出的非负字节上限（含端点）。
+     * @return 成功写入目标的总字节数。
+     * @throws IOException 输入或输出超限（`LimitExceeded`）、底层读写错误或原生 zlib 失败；`transferred` 为目标已接受字节数。
+     * @throws IllegalStateException 读取器返回非法字节数。
+     */
     public func compress(format: CompressionFormat, source: Reader, target: Writer, limits: CompressionLimits): Int64 {
         Transfer(source, target, limits).run(format, true)
     }
 
-    /// Require a single complete stream and EOF. Discard the written prefix if verification fails.
+    /**
+     * 阻塞解压单个完整压缩流并校验其后紧跟 EOF，拒绝额外成员、尾随数据或字典请求；失败前已写入目标的前缀可能未经验证，不得作为完整结果发布。
+     *
+     * @param format 解压格式，须与输入流封装一致。
+     * @param source 读取压缩字节的输入源，调用期间独占借用且不关闭。
+     * @param target 接收解压字节的目标写入器，须与输入分离且不关闭或刷新。
+     * @param limits 输入与输出的非负字节上限（含端点）。
+     * @return 成功写入目标的解压后总字节数。
+     * @throws IOException 输入截断（`UnexpectedEof`）、校验或格式错误/尾随数据（`InvalidData`）、超出限额（`LimitExceeded`）或底层读写失败；`transferred` 为目标已接受字节数。
+     * @throws IllegalStateException 读取器返回非法字节数。
+     */
     public func decompress(format: CompressionFormat, source: Reader, target: Writer, limits: CompressionLimits): Int64 {
         Transfer(source, target, limits).run(format, false)
     }

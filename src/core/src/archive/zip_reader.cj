@@ -122,8 +122,16 @@ private class ZipCursor {
     }
 }
 
-/// Validate the entire ZIP32 directory, local records and CRCs. Store views borrow source;
-/// inflated views retain new storage. Missing codec for method 8 throws IllegalStateException.
+/**
+ * 核对整个 ZIP32 的目录、本地记录及 CRC 后才返回文件。
+ *
+ * @param source 完整归档，使用直接存储的内容期间须保持其稳定。
+ * @param limits 条目、内容及完整归档预算。
+ * @param codec 解压方法 8 所用的编解码器，默认为 None。
+ * @return 直接存储的内容借用输入，解压的内容持有新存储。
+ * @throws IllegalStateException 遇到方法 8 但未提供编解码器。
+ * @throws IOException 归档无效、超过预算或解压失败。
+ */
 public func readZip(source: ByteView, limits: ArchiveLimits, codec!: ?DeflateCodec = None): Array<ArchiveEntry> {
     let (start, count) = zipDirectory(source, limits)
     let cursor = ZipCursor(source, start, limits)

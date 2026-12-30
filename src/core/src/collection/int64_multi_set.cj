@@ -43,8 +43,9 @@ private class Int64MultiSetIterator <: Iterator<(Int64, Int64)> {
 }
 
 /**
- * Bounded `Int64` multiset backed by flat open-addressing `keys`/`counts` arrays (`counts[slot] == 0`
- * denotes empty, so key `0` works without a sentinel flag; no `@Frozen`, D-063).
+ * 按不同元素记录出现次数的有界多重集合。总次数最多为 `Int64.Max`，计数归零即删除该元素。遍历顺序未指定。整数零与其他元素一样可独立计数。
+ *
+ * 不按内容定义相等性或散列。并发共享时需由调用方同步。
  */
 public class Int64MultiSet <: Iterable<(Int64, Int64)> {
     private let limit: Int64
@@ -56,7 +57,12 @@ public class Int64MultiSet <: Iterable<(Int64, Int64)> {
     private var activeToken: ?WeakRef<PackedIteratorToken<Int64MultiSet>> = None
     private var hasIter: Bool = false
 
-    /// Create an empty multiset bounded to `maxDistinct` unique `Int64` items without preallocation.
+    /**
+     * 创建空多重集合，不按上限预分配存储。
+     *
+     * @param maxDistinct 不同元素数上限，允许为零。
+     * @throws IllegalArgumentException `maxDistinct` 为负数。
+     */
     public init(maxDistinct: Int64) {
         if (maxDistinct < 0) {
             throw IllegalArgumentException("Int64MultiSet maxDistinct must not be negative")
@@ -64,39 +70,73 @@ public class Int64MultiSet <: Iterable<(Int64, Int64)> {
         this.limit = maxDistinct
     }
 
-    /// Number of unique items currently stored in O(1).
+    /**
+     * 以常数时间统计当前不同元素的数量。
+     *
+     * @return 计数大于零的元素种数。
+     */
     public prop distinctSize: Int64 {
         get() { distinct }
     }
 
-    /// Sum of counts across all stored items in O(1).
+    /**
+     * 以常数时间读取所有元素累计出现的次数。
+     *
+     * @return 各元素计数之和，重复出现分别计数。
+     */
     public prop totalCount: Int64 {
         get() { total }
     }
 
-    /// Configured distinct-item upper bound in O(1).
+    /**
+     * 以常数时间读取构造时设定的种数上限。
+     *
+     * @return 允许同时存在的不同元素数，不限制同一元素的重复次数，仍受总次数上限约束。
+     */
     public prop maxDistinct: Int64 {
         get() { limit }
     }
 
-    /// Whether the multiset holds zero items in O(1).
+    /**
+     * 以常数时间判断多重集合是否为空。
+     *
+     * @return `totalCount == 0`时为 `true`，否则为 `false`。
+     */
     public prop isEmpty: Bool {
         get() { total == 0 }
     }
 
-    /// Return whether `item` has a positive count.
+    /**
+     * 判断指定元素是否至少出现一次。
+     *
+     * @param item 要匹配的元素。
+     * @return 当前计数大于零时为 `true`。
+     */
     public func contains(item: Int64): Bool {
         findSlot(item) >= 0
     }
 
-    /// Return the current count for `item` (0 if absent).
+    /**
+     * 读取指定元素的出现次数。
+     *
+     * @param item 要匹配的元素。
+     * @return 该元素的当前计数；不存在时为零。
+     */
     public func count(item: Int64): Int64 {
         let slot = findSlot(item)
         if (slot < 0) { 0 } else { counts[slot] }
     }
 
-    /// Increment `item` by `delta` and return its new count.
-    /// Throws `OverflowException` before capacity checks if `totalCount` would exceed `Int64.Max`.
+    /**
+     * 增加出现次数。已达种数上限时仍可增加现有元素的计数。增量为零只返回当前计数，不新增元素或使迭代器失效。
+     *
+     * @param item 要增加计数的元素。
+     * @param delta 非负增量，默认为 1。
+     * @return 增加后该元素的计数。
+     * @throws IllegalArgumentException 增量为负数。
+     * @throws OverflowException 总次数将超过 `Int64.Max`，先于种数检查报错。
+     * @throws IllegalStateException 新增元素将超过 `maxDistinct`。
+     */
     public func add(item: Int64, delta!: Int64 = 1): Int64 {
         if (delta < 0) {
             throw IllegalArgumentException("Int64MultiSet add delta must not be negative")
@@ -171,7 +211,14 @@ public class Int64MultiSet <: Iterable<(Int64, Int64)> {
         delta
     }
 
-    /// Decrement `item` by up to `delta`, pruning when it reaches zero, and return the amount removed.
+    /**
+     * 扣减该元素的计数，最多扣至零并移除计数为零的元素。
+     *
+     * @param item 要匹配的元素。
+     * @param delta 本次最多扣减的次数，默认为 1。
+     * @return 实际扣减次数，不是剩余计数；元素缺失或指定零次时返回零且不修改集合。
+     * @throws IllegalArgumentException 扣减次数为负数。
+     */
     public func remove(item: Int64, delta!: Int64 = 1): Int64 {
         if (delta < 0) {
             throw IllegalArgumentException("Int64MultiSet remove delta must not be negative")
@@ -201,7 +248,12 @@ public class Int64MultiSet <: Iterable<(Int64, Int64)> {
         delta
     }
 
-    /// Remove all occurrences of `item` and return the removed count (0 if absent).
+    /**
+     * 移除指定元素的全部出现次数。
+     *
+     * @param item 要匹配的元素。
+     * @return 删除前该元素的计数；缺失时返回零且不修改集合。
+     */
     public func removeAll(item: Int64): Int64 {
         let slot = findSlot(item)
         if (slot < 0) {
@@ -217,7 +269,9 @@ public class Int64MultiSet <: Iterable<(Int64, Int64)> {
         removed
     }
 
-    /// Remove all items while retaining backing capacity. Empty clear does not invalidate iterators.
+    /**
+     * 清除所有计数，同时将种数与总次数归零。保留已分配容量。为空时不影响已有迭代器。
+     */
     public func clear(): Unit {
         if (distinct == 0) {
             return
@@ -232,7 +286,11 @@ public class Int64MultiSet <: Iterable<(Int64, Int64)> {
         }
     }
 
-    /// Return an independent snapshot of `(item, count)` pairs in unspecified order.
+    /**
+     * 复制元素与计数对，每种元素仅列一次，顺序未指定。
+     *
+     * @return 独立数组快照，改写数组槽位不影响容器。
+     */
     public func toArray(): Array<(Int64, Int64)> {
         if (distinct == 0) {
             return Array<(Int64, Int64)>()
@@ -248,7 +306,13 @@ public class Int64MultiSet <: Iterable<(Int64, Int64)> {
         out
     }
 
-    /// Borrow a fast-fail iterator over `(item, count)` pairs in unspecified order.
+    /**
+     * 借用当前容器遍历元素与计数对，每种元素仅列一次，顺序未指定。
+     *
+     * 实际改变任何元素的计数会使尚未返回 `None` 的迭代器失效；此后每次 `next()` 都抛出 `ConcurrentModificationException`。已经返回 `None` 的迭代器保持结束。
+     *
+     * @return 直接读取容器的迭代器，不复制元素；结束或失效后不再持有容器。
+     */
     public func iterator(): Iterator<(Int64, Int64)> {
         iteratorFor(None)
     }

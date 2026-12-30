@@ -4,16 +4,30 @@ import oros.serialization.{LimitError, Limits, Map, Value, arrayOf}
 import oros.text.parse.{ParseError, integer}
 import std.collection.{ArrayList, HashSet}
 
-/*
- * A deliberately bounded TOML reader. It supports the constructs a configuration
- * file actually needs — tables, dotted keys, basic and literal strings, integers,
- * booleans, arrays and comments — and rejects everything else with a position.
- * Rejecting an unknown construct is safer than guessing its meaning.
+/**
+ * 解析 TOML 时发现语法问题或不支持的构造，附带检测位置。
  */
 public class TomlError <: Exception {
+    /**
+     * 定位检测到问题的行。
+     *
+     * @return 从 1 开始的行号，按 LF 换行。
+     */
     public let line: Int64
+    /**
+     * 定位行内的检测位置。
+     *
+     * @return 从 1 开始按 UTF-8 字节计数的列号。
+     */
     public let column: Int64
 
+    /**
+     * 记录 TOML 解析失败的位置和原因。
+     *
+     * @param message 描述错误的文本。
+     * @param line 检测位置的行号。
+     * @param column 检测位置的字节列号。
+     */
     public init(message: String, line: Int64, column: Int64) {
         super("${message} at ${line}:${column}")
         this.line = line
@@ -21,6 +35,15 @@ public class TomlError <: Exception {
     }
 }
 
+/**
+ * 读取受限的 TOML 配置文档，支持表、点分键、基本字符串、字面字符串、十进制 Int64、布尔、数组和注释，不支持内联表、浮点数或日期时间。
+ *
+ * @param text 要完整解析的配置文本。
+ * @param limits 嵌套深度、条目数和单项文本字节限制，默认 Limits()。
+ * @return 以记录为根的值树，空文档对应空记录。
+ * @throws TomlError 语法错误、重复定义、整数越界或遇到不支持的构造。
+ * @throws LimitError 嵌套深度、条目数或文本长度超过限制。
+ */
 public func parse(text: String, limits!: Limits = Limits()): Value {
     let parser = Reader(text, limits)
     parser.document()
