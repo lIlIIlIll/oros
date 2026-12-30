@@ -34,7 +34,7 @@ oros/
 
 ## 阅读入口
 
-- **库使用者**：从 [API 手册](docs/oros/api.md)、[独立消费示例](examples/README.md) 与 [限定平台首版交接](docs/oros/first-delivery.md) 开始。
+- **库使用者**：在[在线 API 参考](https://liliilill.github.io/oros/)中搜索类型与成员。契约与迁移见 [API 手册](docs/oros/api.md)，另见[独立消费示例](examples/README.md)与[限定平台首版交接](docs/oros/first-delivery.md)。
 - **开发贡献者**：先阅读 [代码规范](AGENTS.md)、[总体设计](docs/oros/design.md)、[包职责与依赖](docs/oros/packages.md)、[决策记录](DECISIONS.md) 与 [当前进度](docs/engineering/PROGRESS.md)。
 - **发布与验收**：参考 [支持范围](SUPPORT.md)、[路线图](ROADMAP.md)、[验收规范](docs/acceptance/ACCEPTANCE.md) 与 [需求追踪](docs/acceptance/TRACEABILITY.md)。
 
