@@ -1,0 +1,34 @@
+PASS verify_sse oneShot: sixteen peer cases, thirty-one HTTP requests; exact POST, mixed-case cursor and one Accept; EOF/204 reuse, zero retry/redirect, typed truncation, invalid heads and early retirement
+PASS verify_event_source reuse: 3 exact GET submissions
+PASS verify_event_source fixed: 2 exact GET submissions
+PASS verify_event_source close: 2 exact GET submissions
+PASS verify_event_source reset: 2 exact GET submissions
+PASS verify_event_source default: 1 exact GET submissions
+PASS verify_event_source 204: 1 exact GET submissions
+PASS verify_event_source limit: 3 exact GET submissions
+PASS verify_event_source head: 1 exact GET submissions
+PASS verify_event_source chunk: 1 exact GET submissions
+PASS verify_event_source clte: 1 exact GET submissions
+PASS verify_event_source 204-cl: 1 exact GET submissions
+PASS verify_event_source 103-cl: 1 exact GET submissions
+PASS verify_event_source refused: 1 exact GET submissions
+PASS verify_event_source replay-eof: 2 exact GET submissions
+PASS verify_event_source replay-truncated: 2 exact GET submissions
+PASS verify_event_source header-reject: 1 exact GET submissions
+PASS verify_event_source header-resume: 2 exact GET submissions
+PASS exercise_sse_limits wide: exact request, terminal legacy framing, and original TCP retirement
+PASS exercise_sse_limits chunk: exact request, terminal legacy framing, and original TCP retirement
+PASS sse-server stream
+PASS sse-server head
+PASS sse-server invalid-content-type
+PASS sse-server invalid-framing
+PASS sse-server body-stop
+PASS sse-server reset
+PASS sse-server interop modes=6 requests=6
+PASS h2c sse peer: one TCP; sibling completed while the event stream stayed open; cursor resumed; 204 retired before same-socket reuse; RST_STREAM only on cancelled event streams
+PASS h2c SSE peer reset: cancel after 32 bytes; same TCP sibling, typed progress, GOAWAY, EOF
+PASS h2c SSE writer: exact two-event bytes; sibling and HEAD end between events without DATA; END_STREAM, GOAWAY, EOF
+[sse] get=1 parent=100ms retry=1000ms reconnects=0 requests=0 buffers=0 alarms=0
+[sse] post=1 event=x chunk=UnexpectedEof(0) reconnects=0 requests=0 buffers=0
+PASS net-sse-deadline
+PASS 2 SSE matrix patterns

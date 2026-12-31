@@ -21,6 +21,8 @@ func qualifySse(url: String, mode: String): Int64 {
             let assembly: HttpConnectionAssembly = if (mode == "get-refused") { SseRefusalBoundary(clear) } else { clear }
             let limits = if (mode == "get-wide") {
                 HttpLimits(maxHeaderLineBytes: 12288, maxHeaderBytes: 131072, maxHeaderCount: 200)
+            } else if (mode.startsWith("get-header-")) {
+                HttpLimits(maxHeaderLineBytes: 96)
             } else { HttpLimits() }
             let client = HttpClient(HttpRoute(assembly), limits: limits)
             let options = IOOptions().withTimeout(6 * Duration.second, network.clock)
@@ -42,7 +44,8 @@ func qualifySse(url: String, mode: String): Int64 {
                             let event = session.receive().getOrThrow()
                             requireFixture("unexpected SSE event", event.eventType == "sample" && event.data == "wide €" && event.lastEventId == "one")
                             requireFixture("SSE trailing partial dispatched", session.receive().isNone() && session.receive().isNone())
-                            requireFixture("SSE cursor or retry lost", session.lastEventId == "keep" && session.retryMilliseconds == Some(13u64))
+                            requireFixture("SSE cursor or retry lost", session.lastEventId == "one" &&
+                                session.retryMilliseconds == Some(13u64))
                         case "empty" =>
                             requireFixture("204 produced an event", session.receive().isNone() && session.receive().isNone())
                         case "early" =>
@@ -87,6 +90,58 @@ private func verifyWideEventSource(client: HttpClient, url: String, limits: Http
     } finally { session.close() }
 }
 
+private func verifyCursorReplay(session: SseSession, mode: String): Unit {
+    let first = session.receive().getOrThrow()
+    requireFixture("wrong initial SSE event", first.data == "A" && first.lastEventId == "1" &&
+        session.reconnectCount == 0)
+    let next = session.receive().getOrThrow()
+    requireFixture("missing, duplicate or concatenated replay", next.data == "B" && next.lastEventId == "2" &&
+        session.lastEventId == "2" && session.reconnectCount == 1)
+    if (mode == "get-replay-eof") {
+        requireFixture("exact body reported a failure", session.lastFailure.isNone())
+    } else {
+        requireFixture("missing body truncation", session.lastFailure.getOrThrow() is Http1TruncatedMessage)
+    }
+}
+
+private func verifyCursorHeader(session: SseSession, mode: String): Unit {
+    let first = session.receive().getOrThrow()
+    requireFixture("wrong initial header event", first.data == "A" && session.reconnectCount == 0)
+    if (mode == "get-header-reject") {
+        requireFixture("wide SSE cursor not committed", first.lastEventId == String.fromUtf8(Array<Byte>(96, repeat: b'x')))
+        var refused = false
+        try { let _ = session.receive() }
+        catch (error: SseException) {
+            refused = error.code == SseErrorCode.InvalidMetadata && error.cause.getOrThrow() is IllegalArgumentException
+        }
+        requireFixture("oversized cursor not rejected before submission", refused && session.reconnectCount == 0)
+    } else {
+        let next = session.receive().getOrThrow()
+        requireFixture("partial wide cursor displaced committed ID", first.lastEventId == "one" &&
+            next.data == "B" && next.lastEventId == "one" && session.lastEventId == "one" &&
+            session.reconnectCount == 1 && session.lastFailure.isNone())
+    }
+}
+
+private func verifyTransportRetry(session: SseSession, mode: String): Unit {
+    let first = session.receive().getOrThrow()
+    requireFixture("initial SSE prefix not delivered", first.data == "first" && first.lastEventId == "wire-7")
+    getStdOut().write("FIRST\n".toArray())
+    let next = session.receive().getOrThrow()
+    requireFixture("retry replayed or lost bytes", next.data == "next" && next.lastEventId == "wire-7" &&
+        session.reconnectCount == 1)
+    let failure = session.lastFailure
+    if (mode == "get-close") {
+        requireFixture("orderly close was treated as failure", failure.isNone())
+    } else if (mode == "get-fixed") {
+        requireFixture("truncated HTTP fixed body did not retain cause", failure.getOrThrow() is Http1TruncatedMessage)
+    } else {
+        let io = (failure.getOrThrow() as IOException).getOrThrow()
+        requireFixture("reset reason failed to survive real TCP", io.failureReason == Some(IOFailureReason.SocketReset) &&
+            io.transferred == 0 && io.nativeStatus == 104)
+    }
+}
+
 private func verifyEventSource(client: HttpClient, url: String, mode: String, options: IOOptions): Unit {
     let maximum = if (mode == "get-default") { 0 } else if (mode == "get-reuse" || mode == "get-limit") { 2 } else { 1 }
     let step = 2 * Duration.millisecond
@@ -96,6 +151,8 @@ private func verifyEventSource(client: HttpClient, url: String, mode: String, op
     let session = SseSession.eventSource(client, url, headers: headers, policy: policy, readBufferBytes: 3, options: options)
     try {
         match (mode) {
+            case "get-replay-eof" | "get-replay-truncated" => verifyCursorReplay(session, mode)
+            case "get-header-reject" | "get-header-resume" => verifyCursorHeader(session, mode)
             case "get-reuse" =>
                 let first = session.receive().getOrThrow()
                 let next = session.receive().getOrThrow()
@@ -104,23 +161,7 @@ private func verifyEventSource(client: HttpClient, url: String, mode: String, op
                 requireFixture("204 was not terminal", session.receive().isNone() && session.receive().isNone())
                 requireFixture("reconnect count, cursor or hint was lost", session.reconnectCount == 2 &&
                     session.lastEventId == "" && session.retryMilliseconds == Some(0u64) && session.lastFailure.isNone())
-            case "get-fixed" | "get-close" | "get-reset" =>
-                let first = session.receive().getOrThrow()
-                requireFixture("initial SSE prefix not delivered", first.data == "first" && first.lastEventId == "wire-7")
-                getStdOut().write("FIRST\n".toArray())
-                let next = session.receive().getOrThrow()
-                requireFixture("retry replayed or lost bytes", next.data == "next" && next.lastEventId == "wire-7" &&
-                    session.reconnectCount == 1)
-                let failure = session.lastFailure
-                if (mode == "get-close") {
-                    requireFixture("orderly close was treated as failure", failure.isNone())
-                } else if (mode == "get-fixed") {
-                    requireFixture("truncated HTTP fixed body did not retain cause", failure.getOrThrow() is Http1TruncatedMessage)
-                } else {
-                    let io = (failure.getOrThrow() as IOException).getOrThrow()
-                    requireFixture("reset reason failed to survive real TCP", io.failureReason == Some(IOFailureReason.SocketReset) &&
-                        io.transferred == 0 && io.nativeStatus == 104)
-                }
+            case "get-fixed" | "get-close" | "get-reset" => verifyTransportRetry(session, mode)
             case "get-default" | "get-204" =>
                 requireFixture("default EOF or 204 reconnected", session.receive().isNone() && session.reconnectCount == 0)
             case "get-refused" =>

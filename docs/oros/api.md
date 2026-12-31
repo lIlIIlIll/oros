@@ -545,9 +545,20 @@ HTTP/2 每流最多接收 16 个信息响应，最终头的 `informational` 保�
 - `snapshot()` 在锁内一次读取 `reservedBytes`、`highWaterBytes`、`waiting`、`isClosed`。由预算所有者调用 `close()` 幂等封存；等待者和新申请报 `Closed(0)`，已发租约仍有效。关闭单个客户端不会封存共享预算。
 - HTTP/1 gzip 在非 HEAD 请求发出前预留 `GzipLimits.maximumRetainedBytes`，不解码时立即归还；HTTP/2 在接收最终响应头后只为需解码的流申请。SSE 首次拉取正文前申请 `SseLimits.maximumRetainedBytes + readBufferBytes`，HTTP/1 在发出首个请求前申请，重连和退避保留一份。已打开的 HTTP/2 流被拒绝时只退役该流。解码结束、失败或关闭时先释放编解码缓冲，再归还额度；终态游标和重试元数据不计入。裸解码器和独立 `SseEventReader` 不自动申请。
 
+### SSE 续传游标
+
+`SseDecoder`、`SseEventReader` 和两种会话的 `lastEventId` 在事件块结束空行才更新。
+同块取最后一个不含 NUL 的 `id`，无有效 ID 时继承原值。单独推进用 `id: 2\n\n`，清空用 `id:\n\n`，
+两者不派发消息；`data:\n\n` 则派发空消息。合法 `retry` 行立即生效。
+旧版会保留残块中已读完的 ID；现在 EOF 丢弃残块，可重试的读失败也只提交已验证前缀中的完整块。
+
+`SseSession.oneShot` 不重投。启用重连的 `eventSource` 用已提交值发 `Last-Event-ID`，空值省略；
+已提交值不满足首部限制时可在下一次 GET 前报 `InvalidMetadata`。请选用可无损写入首部的 ID，避免首尾空白。
+游标在解析时提交，即使随后取消阻止事件返回，也不代表应用已处理消息。
+
 ### HTTP/2 内容与 WebSocket
 
-`SseHttp2Session.resumeFields(lastEventId: …)` 生成 `Accept` 和可选的 `Last-Event-ID`；调用方用它打开不带正文的 GET，再用 `SseHttp2Session.attach(stream, lastEventId: …)` 移交一个逻辑流。干净 EOF 和 `204` 先归还流，再公布终态。H2 不自动重投，应用可从已解析游标发起新请求。
+`SseHttp2Session.resumeFields(lastEventId: …)` 生成 `Accept` 和可选的 `Last-Event-ID`；调用方用它打开不带正文的 GET，再用 `SseHttp2Session.attach(stream, lastEventId: …)` 移交一个逻辑流。干净 EOF 和 `204` 先归还流，再公布终态。H2 不自动重投；手动续传时将同一个已提交游标传给上述两个入口，使新流无 ID 的事件继承该值。
 
 `SseWriter.sendHttp2Response(connection, stream, …)` 与 HTTP/1.1 共用有界生产者。服务端须先认领请求并消费完其正文；提交最终 HEADERS 后只移交这一条逻辑流。HEAD 只发最终头，不打开 SSE 正文。对端复位会唤醒正在等待下一事件的发送者，只终结这条流。正常返回时结束帧已写入；结束帧失败保留原始原因和此前已写正文的精确字节数，不计帧头。`sendHttp2StreamingResponse` 是通用入口，借用 `DirectReader` 而不关闭它；最终头提交前拒绝不会移交原流。
 

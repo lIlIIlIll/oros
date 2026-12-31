@@ -102,14 +102,42 @@ class SseEventReaderTest {
         let reader = SseEventReader(source, readBufferBytes: 7)
         @Expect(reader.nextEvent().getOrThrow().data, "one")
         @Expect(reader.nextEvent().getOrThrow().data, "two")
-        /* The incomplete third block is never dispatched ... */
         @Expect(reader.nextEvent().isNone())
-        /* ... but an already-processed id line stays committed at EOF. */
-        @Expect(reader.lastEventId, "kept")
+        @Expect(reader.lastEventId, "")
         @Expect(reader.eventCount, 2)
         @Expect(reader.isAtEof)
         @Expect(reader.isClosed)
         @Expect(reader.nextEvent().isNone())
+    }
+
+    @TestCase
+    func everyBytePrefixCommitsOnlyAtBlockBoundaries(): Unit {
+        let limits = SseLimits(maximumLineBytes: 32, maximumEventBytes: 128)
+        for (ending in ["\n", "\r", "\r\n"]) {
+            let advance = "id: first${ending}id: next${ending}id: bad\u{0000}${ending}"
+            let message = "${advance}${ending}data: B${ending}"
+            let clear = "${message}${ending}id:${ending}"
+            let wire = "${clear}${ending}".toArray()
+            // CR alone ends a line, even when the optional LF is in the next read.
+            for (cut in 0..=wire.size) {
+                let source = DirectBytesReader(ByteView(wire.slice(0, cut)))
+                let reader = SseEventReader(source, limits: limits, lastEventId: "old", readBufferBytes: 1)
+                let first = reader.nextEvent()
+                if (cut > message.size) {
+                    let event = first.getOrThrow()
+                    @Expect(event.data, "B")
+                    @Expect(event.lastEventId, "next")
+                    @Expect(reader.lastEventId, "next")
+                    @Expect(reader.nextEvent().isNone())
+                } else {
+                    @Expect(first.isNone())
+                }
+                let expected = if (cut <= advance.size) { "old" } else if (cut <= clear.size) { "next" } else { "" }
+                @Expect(reader.lastEventId, expected)
+                @Expect(reader.isAtEof)
+                reader.close()
+            }
+        }
     }
 
     @TestCase

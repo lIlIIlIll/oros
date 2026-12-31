@@ -130,7 +130,7 @@ public class SseHttp2Session <: DirectResource {
     }
 
     /**
-     * 保留最近提交的游标，只有 id 行也可更新。
+     * 返回最近完整块提交的游标，包含纯 id 块；正常流结束不提交残块中的 id。
      *
      * @return 当前事件标识，空串表示没有续传位置。
      */

@@ -16,9 +16,7 @@
  *     pulls the next one;
  *   - a borrowed source stays open unless the caller transferred ownership.
  *
- * Retained: the cursor and retry semantics of the decoder (an `id` line commits
- * immediately, EOF keeps it, an incomplete event is never dispatched), an idle
- * byte bound between events, and single-owner access.
+ * The decoder commits IDs at block boundaries and retry hints at line boundaries.
  */
 
 package oros.http.sse
@@ -131,7 +129,7 @@ public class SseEventReader {
 
     /* Last cursor the decoder committed, including from an id-only block. */
     /**
-     * 保留最近提交的游标，只有 id 行也可更新。
+     * 返回最近完整块提交的游标，包含纯 id 块，不代表应用已处理事件。
      *
      * @return 当前事件标识，空串表示没有续传位置。
      */
@@ -201,7 +199,7 @@ public class SseEventReader {
 
     /*
      * Returns the next dispatched event, or None at EOF. An incomplete trailing
-     * event is discarded at EOF and never delivered, but its cursor is kept.
+     * event and its pending ID are discarded at EOF.
      * @param options Caller budget, forwarded unchanged to the next source read.
      */
     /**

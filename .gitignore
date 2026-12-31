@@ -136,6 +136,7 @@ __pycache__/
 !/evidence/wirestack-d037-peers/peers.txt
 !/evidence/wirestack-d037-peers/provider-cases.txt
 !/evidence/wirestack-d037-peers/sdk.txt
+!/evidence/wirestack/wirestack-d078-sse-cursor/sdk.txt
 !/evidence/wirestack-d037-peers/server-rotation.txt
 !/evidence/wirestack-d037-peers/unit-cases.txt
 !/evidence/wirestack-d011-identity/unit-cases.txt

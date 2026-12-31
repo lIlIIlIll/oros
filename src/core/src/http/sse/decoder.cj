@@ -12,7 +12,7 @@
  * `ConcurrentOperation` instead of corrupting the incremental state.
  *
  * Unchanged: the byte grammar (BOM, CRLF as one terminator, failed-BOM
- * replay), the three independent budgets, the immediate `id` cursor commit,
+ * replay), the three independent budgets,
  * the digit-only clamped `retry` parse and the Encoding Standard replacement of
  * malformed UTF-8 (an incomplete valid prefix produces exactly one U+FFFD).
  *
@@ -67,7 +67,7 @@ public class SseDecoder {
 
     /* Last cursor committed at a blank line, including for an id-only block. */
     /**
-     * 保留最近提交的游标，只有 id 行也可更新。
+     * 事件块结束空行提交最后一个有效 id，纯 id 块也生效；EOF 丢弃未提交值。
      *
      * @return 当前事件标识，空串表示没有续传位置。
      */
@@ -190,9 +190,8 @@ public class SseDecoder {
     }
 
     /*
-     * Discards unfinished lines and events without dispatching. An incomplete
-     * event at EOF is never delivered, but the cursor already committed by an
-     * `id` line is kept. The decoder cannot be reused afterwards.
+     * Discard the unfinished block, including its pending ID. The decoder
+     * cannot be reused afterwards.
      */
     /**
      * 通知物理 EOF，丢弃不完整的末尾事件并保留已提交的游标与重试提示。
@@ -353,9 +352,6 @@ public class SseDecoder {
                 throw SseException(SseErrorCode.IdLimit, "SSE cursor exceeds byte limit")
             }
             pendingId = String.fromUtf8(scratch.slice(0, size))
-            /* WHATWG updates the last event ID buffer when the id field is
-             * processed; EOF discards the pending event but keeps this. */
-            cursor = pendingId
         }
         None<SseEvent>
     }

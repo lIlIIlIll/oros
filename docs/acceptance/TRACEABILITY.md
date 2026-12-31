@@ -1,5 +1,44 @@
 # Oros 需求追踪矩阵
 
+## D-078：SSE 完整块游标
+
+`P3-01 / W6`，[决策](../../DECISIONS.md#d-078sse-在事件块结束空行提交续传游标)。
+[历史映射](../oros/wirestack-assertions.tsv) 的 1032、1054、1058 等行仍绑定旧源码和收据。
+下列断言验证改变后的行为，不是对原断言的等价重放。
+
+| 契约差异 | 新断言与观测 |
+|---|---|
+| 字段结束不提交，完整纯 ID 块提交 | `decoder_test.cj` 的 `blankLineCommitsIdOnlyBlockAndEofDropsPendingId`、`lastValidIdWinsAtBlankLineAcrossByteCuts`、`everyTruncationOfAWholeEventDispatchesNothing`；`emptyIdOnlyBlockClearsWithoutDispatchAtBlankLine` 从非空游标独立验证 `id:\n\n` 清空且无事件 |
+| 读取器逐字节分片与截断 | `event_reader_test.cj` 的 `everyBytePrefixCommitsOnlyAtBlockBoundaries` 在 LF、CR、CRLF 每个前缀验证纯 ID 推进、无 ID 消息继承和纯空 ID 清除；CR 已结束一行，后续 LF 不重复提交 |
+| 失败读按完整块提交，重试独立 | `session_test.cj` 的 `failedBodyPrefixCommitsOnlyCompleteBlocksOnEveryFraming` 验证三种定界和纯 ID 推进；`retryHintAppliesOnceAndSubsequentBackoffDoublesToTheCap` 验证无头及 9、18、30 ms |
+| 解析与发布分离 | `publication_test.cj` 两例在观察到新 ID 时同步取消；EventSource 保留游标，普通读取器异常关闭清空。`onlyDispatchedEventsResetProgressAcrossResponses` 区分纯 ID 与空数据事件 |
+| 真实 GET 与手动续传 | `sse_interop.py` 的 `reuse`、`replay-eof`、`replay-truncated`、`header-reject`、`header-resume` 分别观察 3、2、2、1、2 次 GET；`http2_test.cj` 的 `peerEofKeepsTheCursorAndDiscardsTheTrailingEvent` 在第二流验证头与无 ID 事件均为 `7` |
+
+**首轮冻结快照（仅历史对照）。** Linux x86_64 GNU、Daily `1.3.0-alpha.20261230001009` cjnative，同组 `cjpm test src/http/sse`：
+旧生产源码 103 通过、6 失败、1 异常（HTTP/2 EOF 读到 `9`）；候选 110/110。
+两轮首次并发编译到达外层 300 秒时限，未作测试判定；分开续编并放宽外层编译时限，单例仍限 15 秒。
+以 `src/core` 为根按路径排序的 `src/**/*.cj` SHA-256 清单摘要分别为
+`8db330d20175562d9d5f0440a16b2bccda36f70e0fc9bfd1b7a5bc5028d8ab94`、
+`276bbb9ad11dee35bf6eacee76cad6fcc7d0a04c47292a8e783ebe953632460c`。
+仅指首轮冻结树。其后 `http2_connection.cj` 与 `websocket_http2_crossclose_test.cj` 增加了 WebSocket 测试同步，
+不能把首轮结果归给后续工作区。首轮结果清单未绑定 Daily 输入及 SDK，且对端清单遗漏 `http_interop.py`。
+
+**R2 定向复验。** 重新冻结上述同步改动和两项 SSE 回归，同一 [SDK](../../evidence/wirestack/wirestack-d078-sse-cursor/sdk.txt)
+下的旧实现对照仅将 `src/core/src/http/sse/` 的 `decoder.cj`、`event_reader.cj`、`http2.cj`、`session.cj`
+还原为首轮旧生产源码。两组按 `LC_ALL=C` 排序的 554 项核心 `.cj` 清单摘要分别为
+`052920559963293ce8484e4a7a00bc83e391462524f789c9e35c8525826921f3`（旧）、
+`48208bf5c09f2cd4672d36c95963fe84b54f9aa983f2d4d5e7ca672226d2bef6`（候选）。
+[同名 112 例](../../evidence/wirestack/wirestack-d078-sse-cursor/unit-cases.tsv)：旧实现 103 通过、8 失败、1 异常，
+新增两例均失败；候选 112 通过，无跳过。
+
+[五组独立对端与 Daily 定向结果](../../evidence/wirestack/wirestack-d078-sse-cursor/peer.check)：
+`sse`、`sse_limits`、`sse_writer`、`h2_sse`、`h2_sse_writer` 均通过；
+`net-sse-deadline` 和 `scripts/matrix.py` 对应两条表达式通过。未执行完整 Daily、协议门或制品签收。
+[36 项运行摘要](../../evidence/wirestack/wirestack-d078-sse-cursor/results.sha256)相对仓外 R2 运行目录，
+绑定各组 SDK、源码清单、结果及两个消费程序的摘要清单。`peer-inputs.sha256` 含 `http_interop.py` 在内的 638 项；
+`daily/sources.sha256` 共 822 项。两者均针对同一冻结树核对。
+[留存件校验](../../evidence/wirestack/wirestack-d078-sse-cursor/review.sha256)相对本证据目录，不代替仓外原始日志。
+
 ## D-059：Socket 生命周期与操作分离
 
 `P3-01 / WS-03`，依据 [D-059](../../DECISIONS.md#d-059socket-生命周期与操作分离)。

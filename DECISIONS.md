@@ -710,3 +710,13 @@ Linux TCP 监听只在原生接口确认 `bind` 本身失败时发布 `NetworkIO
   - **F3 例外**：`Vector.newIterator` 与 `Vector.removeIfPacked`。`newIterator` 仅构造单一具体类型 `VectorIterator<T>` 以允许调用方去虚化 `next()`，弱引用令牌借用仍留在非 `@Frozen` 的 `borrowToken()` 中，不向 `.cjo` 暴露 `WeakRef`；`removeIfPacked` 须在调用方内联用户 `predicate` 闭合并消除单遍循环边界检查，异常/错误时的尾部压实与迭代器失效全部委派非 `@Frozen` 的 `recoverPackedRemoveIf`/`invalidateIterators`，经 `finally` 覆盖 `Exception` 与 `Error` 并保留原异常身份。
 - **`removeIf` 契约调整**：通用与紧凑整数（`Int32`/`UInt32`/`UInt64`）`Vector<T>.removeIf` 改为单遍原地压实，无命中不失效；回调期间读自身可能观察到原地压实中间态；谓词中途抛出 `Exception` 或 `Error` 时恢复重入保护、压实未测试尾部以保持有效结构并失效活迭代器（已命中前缀可能已移除）。`Int64`/`String` 特化保持两遍原子标记。
 - **跨包独立服务器对照（`b05f845` vs `063a6cd` vs `std.ArrayList`，Daily `1.3.0-alpha.20261225001009` `-O2`，CPU 12 / NUMA 0，每类 12 轮有效窗口，4 类总计剔除 4 轮）**：进程内中位数 `Int32` `0.930×`（较基线 `-34.9%`）、`UInt64` `0.682×`（`-24.8%`）、`PairValue` `0.340×`（`-64.6%`）、`PairRef` `0.985×`（`-14.2%`），4 类均 `12/12` 胜于基线；整进程中位数 `Int32` `0.972×`、`UInt64` `0.958×`、`PairRef` `0.976×`，`PairValue` 整进程仍为 `1.358×`（留待后续布局/启动归因，不替代 D076-R1 `pyperf --rigorous` 正式签收）。
+
+## D-078：SSE 在事件块结束空行提交续传游标
+
+按 [提案 #11](https://github.com/lIlIIlIll/oros/issues/11) 和 [实施方案 #12](https://github.com/lIlIIlIll/oros/issues/12)，
+`lastEventId` 与自动重连共用最近完整块提交的值。有效 `id` 行只更新待提交值；遇到空行先提交，再判断是否派发。
+EOF 或可重投失败丢弃残块，不让按 ID 之后回放的服务端跳过未完成消息。新响应继承已提交值。`retry` 仍逐行生效。
+
+这是不改签名的行为变更。单独推进或清空游标须发送 `id: 2\n\n` 或 `id:\n\n`；不提供逐行提交开关。
+完整块的解析提交不代表发布成功或应用确认。首部限制、重连条件、无进展额度和资源清理不变。
+旧断言及收据只证明当时的契约，不作为新语义的验收依据。

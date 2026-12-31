@@ -645,6 +645,13 @@ class SseHttp2SessionTest {
             sseH2OpenEventStream(connection, stream)
             sseH2Write(stream, "id: 7\ndata: one\n\nid: 9\ndata: partial".toArray())
             stream.endLocalStream()
+        }), SseH2Peer("/resume", { connection, stream =>
+            if (stream.awaitRequest().fields.first("last-event-id") != Some("7")) {
+                throw IllegalStateException("resume crossed an incomplete block")
+            }
+            sseH2OpenEventStream(connection, stream)
+            sseH2Write(stream, "data: next\n\n".toArray())
+            stream.endLocalStream()
         })])
         harness.run {
             let wire = harness.open("/eof", regular: SseHttp2Session.resumeFields())
@@ -659,15 +666,24 @@ class SseHttp2SessionTest {
                     throw IllegalStateException("the first EOF-scoped event was mis-decoded")
                 }
                 if (session.nextEvent().isSome()) { throw IllegalStateException("the incomplete trailing event was dispatched") }
-                /* `id` commits the cursor immediately, so EOF retains 9 while the
-                 * already-dispatched event keeps 7. */
-                if (session.lastEventId != "9") {
+                if (session.lastEventId != "7") {
                     throw IllegalStateException("EOF cursor was [" + session.lastEventId + "]")
                 }
                 if (session.nextEvent().isSome()) { throw IllegalStateException("a finished session dispatched an event") }
             } finally { session.close() }
             if (session.isLive) { throw IllegalStateException("a finished session stayed live") }
             if (!wire.isClosed()) { throw IllegalStateException("EOF left the lease unretired") }
+            @Expect(budget.snapshot().reservedBytes, 0u64)
+            let cursor = session.lastEventId
+            let next = harness.open("/resume", regular: SseHttp2Session.resumeFields(lastEventId: cursor))
+            let resumed = SseHttp2Session.attach(next, lastEventId: cursor, policy: SseSessionPolicy(budget))
+            try {
+                let event = resumed.nextEvent().getOrThrow()
+                @Expect(event.data, "next")
+                @Expect(event.lastEventId, "7")
+                @Expect(resumed.nextEvent().isNone())
+            } finally { resumed.close() }
+            @Expect(next.isClosed())
             @Expect(budget.snapshot().reservedBytes, 0u64)
         }
     }

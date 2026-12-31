@@ -76,17 +76,67 @@ class SseDecoderTest {
     }
 
     @TestCase
-    func idLineCommitsCursorImmediatelyAndEofKeepsItWithoutDispatch(): Unit {
+    func blankLineCommitsIdOnlyBlockAndEofDropsPendingId(): Unit {
         let decoder = SseDecoder(lastEventId: "old")
         let _ = decoder.decode("id: next\n".toArray())
-        @Expect(decoder.lastEventId, "next")
+        @Expect(decoder.lastEventId, "old")
         @Expect(decoder.decode("\n".toArray()).event.isNone())
         @Expect(decoder.lastEventId, "next")
         let _ = decoder.decode("id: unfinished\ndata: pending\n".toArray())
-        @Expect(decoder.lastEventId, "unfinished")
+        @Expect(decoder.lastEventId, "next")
         decoder.finish()
-        @Expect(decoder.lastEventId, "unfinished")
+        @Expect(decoder.lastEventId, "next")
         @Expect(@AssertThrows[SseException](decoder.decode(Array<Byte>())).code == SseErrorCode.Closed)
+        decoder.close()
+    }
+
+    @TestCase
+    func emptyIdOnlyBlockClearsWithoutDispatchAtBlankLine(): Unit {
+        let decoder = SseDecoder(lastEventId: "old")
+        @Expect(decoder.decode("id:\n".toArray()).event.isNone())
+        @Expect(decoder.lastEventId, "old")
+        @Expect(decoder.decode("\n".toArray()).event.isNone())
+        @Expect(decoder.lastEventId, "")
+        decoder.finish()
+        @Expect(decoder.lastEventId, "")
+        decoder.close()
+    }
+
+    @TestCase
+    func lastValidIdWinsAtBlankLineAcrossByteCuts(): Unit {
+        for (ending in ["\n", "\r", "\r\n"]) {
+            let decoder = SseDecoder(lastEventId: "seed")
+            let lines = "id: first${ending}id: last${ending}id: invalid\u{0000}${ending}"
+            for (byte in lines.toArray()) {
+                @Expect(decoder.decode([byte]).event.isNone())
+                @Expect(decoder.lastEventId, "seed")
+            }
+            for (byte in ending.toArray()) {
+                @Expect(decoder.decode([byte]).event.isNone())
+                @Expect(decoder.lastEventId, "last")
+            }
+            @Expect(decoder.decode("id:\n".toArray()).event.isNone())
+            decoder.finish()
+            @Expect(decoder.lastEventId, "last")
+            decoder.close()
+        }
+    }
+
+    @TestCase
+    func onlyDispatchedEventsResetProgressAcrossResponses(): Unit {
+        for (block in ["id: x\n", "id: x\n\n"]) {
+            let decoder = SseDecoder(limits: SseLimits(maximumBytesWithoutEvent: block.size * 2))
+            for (_ in 0..2) {
+                @Expect(decoder.decode(block.toArray()).event.isNone())
+                decoder.resetResponse()
+            }
+            @Expect(@AssertThrows[SseException](decoder.decode([10u8])).code == SseErrorCode.NoProgress)
+        }
+        let empty = "data:\n\n".toArray()
+        let decoder = SseDecoder(limits: SseLimits(maximumBytesWithoutEvent: empty.size))
+        for (_ in 0..2) {
+            @Expect(decoder.decode(empty).event.getOrThrow().data, "")
+        }
         decoder.close()
     }
 
@@ -325,12 +375,18 @@ class SseMalformedCorpusTest {
         let wire = "event: named\nid: cursor\ndata: payload\n\n".toArray()
         for (cut in 0..wire.size) {
             let decoder = SseDecoder()
-            let _ = decoder.decode(wire, length: Some(cut))
+            @Expect(decoder.decode(wire, length: Some(cut)).event.isNone())
             decoder.finish()
-            /* "event: named\n" is 13 bytes; "id: cursor\n" then ends at 24. */
-            @Expect(decoder.lastEventId, if (cut >= 24) { "cursor" } else { "" })
+            @Expect(decoder.lastEventId, "")
             decoder.close()
         }
+        let complete = SseDecoder()
+        let event = complete.decode(wire).event.getOrThrow()
+        @Expect(event.data, "payload")
+        @Expect(event.lastEventId, "cursor")
+        complete.finish()
+        @Expect(complete.lastEventId, "cursor")
+        complete.close()
     }
 }
 

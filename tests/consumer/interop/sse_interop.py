@@ -85,14 +85,23 @@ def verify_sse(binary):
           flush=True)
 
 
-def expect_event_source(peer, cursor, target='/events'):
-    with peer.makefile('rb') as stream:
+def read_event_source(peer, target):
+    # Leave any pipelined GET visible to the terminal recv check.
+    with peer.makefile('rb', buffering=0) as stream:
         assert stream.readline(512) == f'GET {target} HTTP/1.1\r\n'.encode()
         fields = parse_headers(stream)
         assert fields.get_all('accept') == ['text/event-stream']
-        assert [(k, v) for k, v in fields.raw_items() if k.lower() == 'last-event-id'] == (
-            [('Last-Event-ID', cursor)] if cursor else [])
         assert fields['Content-Length'] is None and fields['Transfer-Encoding'] is None
+        ids = [(k, v) for k, v in fields.raw_items() if k.lower() == 'last-event-id']
+        if not ids:
+            return None
+        assert len(ids) == 1 and ids[0][0] == 'Last-Event-ID' and ids[0][1]
+        return ids[0][1]
+
+
+def expect_event_source(peer, cursor, target='/events'):
+    actual = read_event_source(peer, target)
+    assert actual == cursor, (actual, cursor)
 
 
 def fixed_sse(payload):
@@ -100,11 +109,67 @@ def fixed_sse(payload):
             + f'Content-Length: {len(payload)}\r\n\r\n'.encode() + payload)
 
 
+def replay_events(peer, events):
+    cursor = read_event_source(peer, '/events')
+    start = {None: 0, '1': 1, '2': 2}[cursor]
+    peer.sendall(fixed_sse(b''.join(events[start:])))
+    assert cursor == '1', cursor
+
+
+def serve_cursor_case(server, peer, mode):
+    if mode.startswith('header-'):
+        # Legal SSE ID, too long once framed as a header under the 96-byte line limit.
+        wide = b'x' * 96
+        if mode == 'header-reject':
+            peer.sendall(fixed_sse(b'id: ' + wide + b'\ndata: A\n\nid:\n'))
+            return 0
+        peer.sendall(fixed_sse(b'id: one\ndata: A\n\nid: ' + wide + b'\n'))
+        expect_event_source(peer, 'one')
+        peer.sendall(fixed_sse(b'data: B\n\n'))
+        return 1
+
+    events = (b'id: 1\ndata: A\n\n', b'id: 2\ndata: B\n\n')
+    payload = b''.join(events)
+    if mode == 'replay-eof':
+        peer.sendall(fixed_sse(payload[:-1]))
+        replay_events(peer, events)
+    else:
+        peer.sendall(fixed_sse(payload)[:-1])
+        peer.shutdown(socket.SHUT_WR)
+        assert peer.recv(1) == b'', 'truncated response still owns connection'
+        second, _ = server.accept()
+        with second:
+            second.settimeout(6)
+            replay_events(second, events)
+            assert second.recv(1) == b'', 'unexpected request after replay'
+    return 1
+
+
+def serve_transport_retry(server, peer, client, mode):
+    framing = b'Connection: close\r\n' if mode == 'close' else b'Content-Length: 999\r\n'
+    peer.sendall(b'HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n' + framing + b'\r\nid: wire-7\ndata: first\n\n')
+    with selectors.DefaultSelector() as ready:
+        ready.register(client.stdout, selectors.EVENT_READ)
+        assert ready.select(5) and client.stdout.readline() == b'FIRST\n'
+    if mode == 'reset':
+        peer.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack('ii', 1, 0))
+        peer.close()
+    else:
+        peer.shutdown(socket.SHUT_WR)
+        assert peer.recv(1) == b'', 'failed response still owns connection'
+    second, _ = server.accept()
+    with second:
+        second.settimeout(6)
+        expect_event_source(second, 'wire-7')
+        second.sendall(fixed_sse(b'data: next\n\n'))
+        assert second.recv(1) == b''
+
+
 def verify_event_source(binary):
     empty = b'HTTP/1.1 204 No Content\r\n\r\n'
     head = b'HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n'
     for mode in ('reuse', 'fixed', 'close', 'reset', 'default', '204', 'limit', 'head', 'chunk', 'clte', '204-cl', '103-cl',
-                 'refused'):
+                 'refused', 'replay-eof', 'replay-truncated', 'header-reject', 'header-resume'):
         with socket.socket() as server:
             server.bind(('127.0.0.1', 0)); server.settimeout(7)
             if mode != 'refused':
@@ -128,7 +193,7 @@ def verify_event_source(binary):
                         submitted += 1
                         if mode == 'reuse':
                             peer.sendall(fixed_sse(b'id: one\ndata: first\n\nid: wire-next\nretry:0\ndata: unfinished'))
-                            expect_event_source(peer, 'wire-next')
+                            expect_event_source(peer, 'one')
                             submitted += 1
                             event = b'\xef\xbb\xbfid:\r\ndata: next\r\n\r\n'
                             peer.sendall(head + b'Transfer-Encoding: chunked\r\n\r\n'
@@ -136,6 +201,8 @@ def verify_event_source(binary):
                             expect_event_source(peer, None)
                             submitted += 1
                             peer.sendall(empty)
+                        elif mode.startswith(('replay-', 'header-')):
+                            submitted += serve_cursor_case(server, peer, mode)
                         elif mode == 'limit':
                             for _ in range(2):
                                 peer.sendall(fixed_sse(b''))
@@ -143,24 +210,8 @@ def verify_event_source(binary):
                                 submitted += 1
                             peer.sendall(fixed_sse(b''))
                         elif mode in ('fixed', 'close', 'reset'):
-                            framing = b'Connection: close\r\n' if mode == 'close' else b'Content-Length: 999\r\n'
-                            peer.sendall(head + framing + b'\r\nid: wire-7\ndata: first\n\n')
-                            with selectors.DefaultSelector() as ready:
-                                ready.register(client.stdout, selectors.EVENT_READ)
-                                assert ready.select(5) and client.stdout.readline() == b'FIRST\n'
-                            if mode == 'reset':
-                                peer.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack('ii', 1, 0))
-                                peer.close()
-                            else:
-                                peer.shutdown(socket.SHUT_WR)
-                                assert peer.recv(1) == b'', 'failed response still owns connection'
-                            second, _ = server.accept()
-                            with second:
-                                second.settimeout(6)
-                                expect_event_source(second, 'wire-7')
-                                submitted += 1
-                                second.sendall(fixed_sse(b'data: next\n\n'))
-                                assert second.recv(1) == b''
+                            serve_transport_retry(server, peer, client, mode)
+                            submitted += 1
                         elif mode in ('204', 'refused'):
                             peer.sendall(empty)
                         elif mode == 'default':

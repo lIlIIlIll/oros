@@ -515,11 +515,12 @@ class SseSessionTest {
     }
 
     @TestCase
-    func failedBodyPrefixDeliversCompleteEventAndEmptyCursorOnceOnEveryFraming(): Unit {
+    func failedBodyPrefixCommitsOnlyCompleteBlocksOnEveryFraming(): Unit {
         spawnScoped {
-            for (framing in ["fixed", "chunk", "close"]) {
+            for ((framing, advance, cursor) in [("fixed", "", "old"), ("chunk", "", "old"),
+                ("close", "", "old"), ("fixed", "id: advance\n\n", "advance")]) {
                 let route = ReconnectRoute()
-                let payload = "id: old\ndata: confirmed\n\nid:\nretry:0\ndata: partial"
+                let payload = "id: old\ndata: confirmed\n\n${advance}id:\nretry:0\ndata: partial"
                 let head = if (framing == "fixed") { "Content-Length: 500\r\n" }
                     else if (framing == "chunk") { "Transfer-Encoding: chunked\r\n" } else { "" }
                 let prefix = if (framing == "chunk") { "100\r\n" + payload } else { payload }
@@ -548,16 +549,17 @@ class SseSessionTest {
                     route.timing.time.advance(policy.minimumRetryDelay)
                     let received = next.await()
                     @Expect(received.data, "next")
-                    @Expect(received.lastEventId, "")
+                    @Expect(received.lastEventId, cursor)
+                    @Expect(session.lastEventId, cursor)
                     @Expect(session.reconnectCount, 1)
                     let retained = (session.lastFailure.getOrThrow() as IOException).getOrThrow()
                     @Expect(retained.transferred, payload.size)
                     @Expect(retained.failureReason == Some(IOFailureReason.SocketReset))
                     if (framing == "chunk") { @Expect(refEq(retained.causes[0], error)) }
                     else { @Expect(refEq(retained, error)) }
-                    let request = "GET /events HTTP/1.1\r\nHost: example.test\r\nAccept: text/event-stream\r\n\r\n"
-                    @Expect(String.fromUtf8(first.outbound.takeArray()), request)
-                    @Expect(String.fromUtf8(second.outbound.takeArray()), request)
+                    let request = "GET /events HTTP/1.1\r\nHost: example.test\r\nAccept: text/event-stream\r\n"
+                    @Expect(String.fromUtf8(first.outbound.takeArray()), request + "\r\n")
+                    @Expect(String.fromUtf8(second.outbound.takeArray()), request + "Last-Event-ID: ${cursor}\r\n\r\n")
                     @Expect(route.timing.time.pending, 0)
                 } finally { session.close() }
             }
@@ -704,10 +706,9 @@ class SseSessionTest {
                 @Expect(reading.await().isNone())
                 @Expect(session.reconnectCount, 3)
                 @Expect(session.retryMilliseconds, Some(9u64))
-                @Expect(session.lastEventId, "committed")
-                @Expect(!String.fromUtf8(first.outbound.takeArray()).contains("Last-Event-ID"))
-                for (wire in [second, third, finish]) {
-                    @Expect(String.fromUtf8(wire.outbound.takeArray()).contains("Last-Event-ID: committed\r\n"))
+                @Expect(session.lastEventId, "")
+                for (wire in [first, second, third, finish]) {
+                    @Expect(!String.fromUtf8(wire.outbound.takeArray()).toAsciiLower().contains("last-event-id:"))
                 }
                 @Expect(route.timing.time.pending, 0)
             } finally { session.close() }
