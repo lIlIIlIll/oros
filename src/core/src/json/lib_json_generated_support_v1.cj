@@ -1057,20 +1057,7 @@ public struct GeneratedSupportV1ReadCursor {
             if (let Some(result) <- reader.tryReadNativeInt64ArrayList()) {
                 return result.toArray()
             }
-            reader.startRawArray()
-            if (!reader.hasRawArrayItem(true)) {
-                reader.endRawArray()
-                return Array<Int64>()
-            }
-            let result = ArrayList<Int64>(reader.suggestRawArrayCapacity())
-            var first = true
-            while (reader.hasRawArrayItem(first)) {
-                reader.beforeRawArrayItem(first)
-                result.add(reader.readRawInt64())
-                first = false
-            }
-            reader.endRawArray()
-            result.toArray()
+            reader.readRawInt64ArrayChecked()
         } finally {
             context.leaveValue()
         }

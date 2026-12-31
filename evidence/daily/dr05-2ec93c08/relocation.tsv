@@ -1,0 +1,16 @@
+id	ref	sha256	marker
+ENC-STREAM-COMBINED-RELOCATED	relocation/encoding_stream.loaded:load=install/combined/oros/liboros.so	bd3f91c0b3c2c46e3089faf6573b0375a1e5955dc04a017065ad275b455745f1	True
+ENC-STREAM-COMBINED-RELOCATED	relocation/encoding_stream.log:line=PASS encoding-stream	1cd90c903206dcb304fc9e80513f1552acf8e031e9fb5160a791b9300dc1fd23	False
+ENC-STREAM-COMBINED-RELOCATED	relocation/encoding_stream-build.log	3bbaaefb530dfc5c9ede59af76218e1d357bf9e7e9794710014815dff24049bc	False
+ENC-STREAM-COMBINED-RELOCATED	relocation/encoding_stream.dynamic:contains=Shared library: [liboros.so]	b4d854c51750c529ee4bb33781a04bc8e701234a1454912b4b4882812753eb46	True
+JSON-STREAM-COMBINED-RELOCATED	relocation/json_stream.loaded:load=install/combined/oros/liboros.so	f1ace86549209b3b5adaa67dc7d62e6b2fa99a33728cd5193acde76bb8b31828	True
+JSON-STREAM-COMBINED-RELOCATED	relocation/json_stream.log:line=PASS json-stream	562a5a7d60faf7c0e44b7055410b8db314032c8e3c96a4c7262f08ed982f495d	False
+JSON-STREAM-COMBINED-RELOCATED	relocation/json_stream-build.log	3b06a83a7d3e89d0aab86b13f98871d9f618a536ea152df84de57619ec91dc36	False
+JSON-STREAM-COMBINED-RELOCATED	relocation/json_stream.dynamic:contains=Shared library: [liboros.so]	1ae8cf75ebf3e24e58e6aacd228f4eecc1ff2200124c91ec1012ef938212f0ef	True
+CLI-COMBINED-BEHAVIOR	relocation/tools.loaded:load=install/combined/oros/liboros.so	6e883052ca349269c03810d22be55f750c6d3d9b8be2658a951c2a9e950e389f	True
+CLI-COMBINED-BEHAVIOR	relocation/tools.log:line=PASS tools	180d7d0de32c8f4e24f1d44f521c8e2f49be9e8adfc5f8628931880f14535d7e	False
+CLI-COMBINED-BEHAVIOR	relocation/tools-build.log	4c632aa96db00b6419e8f6ab7d3e6887e292cb920cc9951682a99ee6f97211f8	False
+CLI-COMBINED-BEHAVIOR	relocation/tools.dynamic:contains=Shared library: [liboros.so]	9872e96e7363d08fe5bd29f996bbcec7d329d240ec86a1e9cc07b136210e780c	True
+P3-LINK-PURE-COMBINED	relocation/http_core.loaded:load=install/combined/oros/liboros.so	251030f504613fe890e5f98de27b87674d17fc7c16a29f82500815d7b850131d	True
+P3-LINK-PURE-COMBINED	relocation/http_core.log:line=PASS http-core	f76f11a247c0e2bf7ae84ca44eb40fed6da47f0b1945e701538936e785f130d9	False
+P3-LINK-PURE-COMBINED	relocation/http_core.dynamic:contains=Shared library: [liboros.so]	2a6142a9651b8735470f955ed34315fd5afcd9624a2da0a57b2d0e5eba369415	True

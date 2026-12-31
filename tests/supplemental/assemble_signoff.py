@@ -358,7 +358,8 @@ def assess(s, release, items, directory=None, *, emit=False):
     for rid, extra in final_issues.items():
         # Bad locator descriptions stay visible as problems, rather than being
         # erased to produce a green checker summary. A derived pass is rechecked.
-        require(rid != DERIVED and by_id[rid]['verdict'] != 'pass',
+        # Probe cannot sign the phase exit. Report its missing locators alongside other open rows.
+        require((rid != DERIVED or directory is None) and by_id[rid]['verdict'] != 'pass',
                 f'final checker rejected a proposed accepted row: {rid}')
         for issue in extra:
             if issue not in rejected.setdefault(rid, []):

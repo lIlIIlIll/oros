@@ -1,5 +1,6 @@
 """Execute each runnable public macro snippet against the same installed API."""
 import argparse
+import hashlib
 from pathlib import Path
 import re
 import subprocess
@@ -31,8 +32,11 @@ def main():
         if set(blocks) != set(identifiers):
             raise ValueError(f'{source_name}: runnable snippet set changed: {sorted(blocks)}')
         for macro in identifiers:
-            snippet, expected = blocks[macro]
-            code = prelude + '\nmain(): Unit {\n' + '\n'.join('    ' + line for line in snippet.splitlines()) + '\n}\n'
+            example, expected = blocks[macro]
+            # Only the last block runs in main; preceding model declarations are package-level.
+            declarations, _, snippet = example.rpartition('\n```\n```cangjie\n')
+            code = prelude + '\n' + declarations + '\nmain(): Unit {\n'
+            code += '\n'.join('    ' + line for line in snippet.splitlines()) + '\n}\n'
             name = macro + '.cj'
             (work / name).write_text(code)
             compile_log = work / (macro + '-build.log')
@@ -41,6 +45,9 @@ def main():
                                          f'--import-path={args.macros.resolve()}', f'-L{args.oros.resolve()}',
                                          name, '-loros', '-o', macro], cwd=work,
                                         stdout=log, stderr=subprocess.STDOUT, timeout=45, check=False)
+                # A successful compile can emit no diagnostics. Bind the actual result to the generated source.
+                digest = hashlib.sha256((work / name).read_bytes()).hexdigest()
+                log.write(f'cjc source={name} sha256={digest} exit={status.returncode}\n'.encode())
             if status.returncode != 0:
                 raise ValueError(f'{macro}: compilation failed; see {compile_log.name}')
             result = subprocess.run(['./' + macro], cwd=work, capture_output=True, timeout=10, check=False)

@@ -201,3 +201,9 @@ __pycache__/
 !/evidence/p2/p2-01-collection-d076-r2-review/main-new-O[02].log
 !/evidence/p2/p2-01-collection-d076-r2-review/main-old-O[02].log
 !/evidence/p2/p2-01-collection-d076-r2-review/pressure.log
+!/evidence/daily/dr05-2ec93c08/fd-fresh.log
+!/evidence/daily/dr05-2ec93c08/file-extra-verdict.log
+!/evidence/daily/dr05-2ec93c08/quiet-new.log
+!/evidence/yjson/yjson-b3-2ec93c08/verify.log
+!/evidence/yjson/yjson-b3-2ec93c08-r2/verify.log
+!/evidence/yjson/yjson-b3-709f3d36-r3/verify.log

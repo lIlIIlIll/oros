@@ -119,35 +119,21 @@ internal class Int64ArrayJsonCodec <: GeneratedCodecV1<Array<Int64>> &
     }
 
     public func readFast(reader: GeneratedSupportV1Reader): Array<Int64> {
-        readFastWithCursor(reader, GeneratedSupportV1.readCursor(reader))
+        GeneratedSupportV1.readCursor(reader).readRawInt64Array()
     }
 
     public func readFastWithCursor(reader: GeneratedSupportV1Reader,
         cursor: GeneratedSupportV1ReadCursor): Array<Int64> {
-        let context = GeneratedSupportV1.readState(reader)
-        context.enterValue()
-        try {
-            if (let Some(result) <- jsonTryReadNativeInt64ArrayListV1(reader)) {
-                return result.toArray()
-            }
-            cursor.startRawArray()
-            if (!cursor.hasRawArrayItem(true)) {
-                cursor.endRawArray()
-                return Array<Int64>()
-            }
-            let result = ArrayList<Int64>(cursor.suggestRawArrayCapacity())
-            var first = true
-            while (cursor.hasRawArrayItem(first)) {
-                cursor.beforeRawArrayItem(first)
-                result.add(cursor.readRawInt64())
-                first = false
-            }
-            cursor.endRawArray()
-            return result.toArray()
-        } finally {
-            context.leaveValue()
-        }
+        cursor.readRawInt64Array()
     }
+}
+
+// Daily 20261225 -O2 can misdispatch nested generic cursor calls in the
+// defining package. The equivalent fast/raw entries use the same reader and writer.
+private func sequenceCursors<T>(inner: JsonCodec<T>): (Option<GeneratedCursorReadCodecV1<T>>,
+    Option<GeneratedCursorWriteCodecV1<T>>) {
+    if (inner is Int64ArrayJsonCodec) { return (None, None) }
+    (inner as GeneratedCursorReadCodecV1<T>, inner as GeneratedCursorWriteCodecV1<T>)
 }
 
 internal class ArrayJsonCodec<T> <: GeneratedCodecV1<Array<T>> &
@@ -177,14 +163,9 @@ internal class ArrayJsonCodec<T> <: GeneratedCodecV1<Array<T>> &
             case raw: GeneratedCompactWriteCodecV1<T> => Some(raw)
             case _ => None<GeneratedCompactWriteCodecV1<T>>
         }
-        this.cursorReadInner = match (inner) {
-            case cursor: GeneratedCursorReadCodecV1<T> => Some(cursor)
-            case _ => None<GeneratedCursorReadCodecV1<T>>
-        }
-        this.cursorWriteInner = match (inner) {
-            case cursor: GeneratedCursorWriteCodecV1<T> => Some(cursor)
-            case _ => None<GeneratedCursorWriteCodecV1<T>>
-        }
+        let (readCursor, writeCursor) = sequenceCursors(inner)
+        this.cursorReadInner = readCursor
+        this.cursorWriteInner = writeCursor
     }
 
     public func write(value: Array<T>, writer: JsonWriter): Unit {
@@ -430,14 +411,9 @@ internal class ArrayListJsonCodec<T> <: GeneratedCodecV1<ArrayList<T>> &
             case bulk: GeneratedCompactArrayListElementCodecV1<T> => Some(bulk)
             case _ => None<GeneratedCompactArrayListElementCodecV1<T>>
         }
-        this.cursorReadInner = match (inner) {
-            case cursor: GeneratedCursorReadCodecV1<T> => Some(cursor)
-            case _ => None<GeneratedCursorReadCodecV1<T>>
-        }
-        this.cursorWriteInner = match (inner) {
-            case cursor: GeneratedCursorWriteCodecV1<T> => Some(cursor)
-            case _ => None<GeneratedCursorWriteCodecV1<T>>
-        }
+        let (readCursor, writeCursor) = sequenceCursors(inner)
+        this.cursorReadInner = readCursor
+        this.cursorWriteInner = writeCursor
     }
 
     public func write(value: ArrayList<T>, writer: JsonWriter): Unit {

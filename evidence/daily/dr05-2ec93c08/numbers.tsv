@@ -1,0 +1,6 @@
+actual	pure	3	DELIVERY-SHA256SUMS
+actual	backend	3	DELIVERY-SHA256SUMS
+same	pure	3	DELIVERY-SHA256SUMS
+same	backend	3	DELIVERY-SHA256SUMS
+wrong	pure	4	file-direct-readAt-4096 median does not equal
+wrong	backend	4	file-direct-readAt-4096 median does not equal

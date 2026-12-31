@@ -1,0 +1,13 @@
+PASS p1-close-eio
+PASS fd-reuse expected=3 physical=3 failures=0
+[fd-reuse] landmark normal=+0xad5b88 fault=+0xad5bff
+PASS m33
+PASS fd-reuse expected=8 physical=8 failures=0
+[fd-reuse] landmark normal=+0xad5b88 fault=+0xad5bff
+PASS shutdown-final
+PASS fd-reuse expected=5 physical=5 failures=0
+[fd-reuse] landmark normal=+0xad5b88 fault=+0xad5bff
+PASS p1-close-eio
+[fd-reuse] negative-control closed original sentinel=1
+[fd-reuse] final=1 original-sentinel-inode=0 original-sentinel-data=0 repeated-close=2
+FAIL fd-reuse expected=3 physical=3 failures=1

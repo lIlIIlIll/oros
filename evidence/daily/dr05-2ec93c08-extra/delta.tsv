@@ -1,0 +1,56 @@
+id	reference	result
+MAN-SYNC-EXC-CAUSE-SNAPSHOT	supplemental/managed-sync/replay/sync-contracts.log:line=[sync] cause-snapshot constructors=2 input/getter-mutations=isolated kind=explicit causes=ordered-originals	marker
+MAN-SYNC-MEM-AT	supplemental/managed-sync/replay/sync-contracts.log:line=[sync] fromBytes=isolated-both-ways positioned=read/write cursor=1 guards=intact negative-offsets=rejected	marker
+MAN-SYNC-MEM-FROM-BYTES	supplemental/managed-sync/replay/sync-contracts.log:line=[sync] fromBytes=isolated-both-ways positioned=read/write cursor=1 guards=intact negative-offsets=rejected	marker
+MAN-SYNC-FIFO-RESERVE-NOOP	supplemental/managed-sync/replay/sync-contracts.log:line=[sync] wrapped reserve(3) capacity=8 size=5 spans=fgh,ij	marker
+MAN-SYNC-FIFO-RESERVE-NOOP	supplemental/managed-sync/replay/ring.log:contains=[ PASSED ] CASE: wrappedReserveKeepsBackingUntilGrowth	marker
+MAN-SYNC-FIFO-RESERVE-NOOP	supplemental/managed-sync/replay/ring-negative.log:contains=sufficient reserve replaced ring backing	marker
+MAN-SYNC-EXACT-EMPTY	supplemental/managed-sync/replay/sync-contracts.log:line=[sync] empty exact/empty scratch endpoint-calls=0 copy=default/scratch success/read-fault/write-fault flush/close=0:0	marker
+MAN-SYNC-COPY-NO-FINALIZE	supplemental/managed-sync/replay/sync-contracts.log:line=[sync] empty exact/empty scratch endpoint-calls=0 copy=default/scratch success/read-fault/write-fault flush/close=0:0	marker
+MAN-SYNC-UTF8-NO-ALLOCATION	supplemental/managed-sync/replay/read-byte-heap.log:line=[sync] readByte calls=131072 allocated-heap-delta=0 collections=0	marker
+MAN-SYNC-UTF8-NO-ALLOCATION	supplemental/managed-sync/replay/typed-arrays.log:contains=[arrays] phase=measuredReadBytes calls=64 array-allocator-calls=0 raw-descriptors=0	marker
+MAN-SYNC-UTF8-NO-ALLOCATION	supplemental/managed-sync/replay/typed-arrays.log:contains=[arrays] phase=measuredWriteBytes calls=64 array-allocator-calls=0 raw-descriptors=0	marker
+MAN-SYNC-UTF8-NO-ALLOCATION	supplemental/managed-sync/replay/typed-arrays.log:contains=[arrays] phase=measuredControlArrays calls=64 array-allocator-calls=64 raw-descriptors=0	marker
+MAN-ATOOL-EMPTY	supplemental/managed-async/empty.log:line=PASS readExactAsync: open+closed x healthy/cancel/expired/cancel+expired/foreign/cancel+foreign empty=Unit clock/lifecycle/read/write delta=0/0/0/0%3B nonempty sentinel=1 foreign>cancel>expired	marker
+MAN-ATOOL-EMPTY	supplemental/managed-async/empty.log:line=PASS readExactDirect: open+closed x healthy/cancel/expired/cancel+expired/foreign/cancel+foreign empty=Unit clock/lifecycle/read/write delta=0/0/0/0%3B nonempty sentinel=1 foreign>cancel>expired	marker
+MAN-ATOOL-EMPTY	supplemental/managed-async/empty.log:line=PASS writeAllAsync: open+closed x healthy/cancel/expired/cancel+expired/foreign/cancel+foreign empty=Unit clock/lifecycle/read/write delta=0/0/0/0%3B nonempty sentinel=1 foreign>cancel>expired	marker
+MAN-ATOOL-EMPTY	supplemental/managed-async/empty.log:line=PASS writeAllDirect: open+closed x healthy/cancel/expired/cancel+expired/foreign/cancel+foreign empty=Unit clock/lifecycle/read/write delta=0/0/0/0%3B nonempty sentinel=1 foreign>cancel>expired	marker
+MAN-FS-PURE-THREADS	supplemental/managed-async/fs-threads.log:contains=extra=0	marker
+MAN-FS-PURE-THREADS	supplemental/managed-async/fs-import.symbols:contains=_CGP7oros.fsifHv	marker
+MAN-FS-PURE-THREADS	supplemental/managed-async/baseline.symbols:absent=_CGP7oros.fsifHv	marker
+MAN-FS-PURE-THREADS	supplemental/managed-async/fs-import.dynamic:absent=liboros_linux	marker
+MAN-FS-PURE-THREADS	supplemental/managed-async/fs-import.trace:contains=CLONE_THREAD	marker
+MAN-FS-PURE-THREADS	supplemental/managed-async/baseline.trace:contains=CLONE_THREAD	marker
+MAN-FS-SURFACE-ABSENCES	supplemental/managed-async/fs-absence.log:line=error: 'close' is not a member of struct 'FileResource'	marker
+MAN-FS-SURFACE-ABSENCES	supplemental/managed-async/fs-absence.log:contains=expected 'Enum-OpenMode' in 'oros.fs', found 'Enum-OpenMode' in 'std.fs'	marker
+MAN-SYNC-COPY-CONSTRUCTOR	supplemental/managed-sync/replay/copy-constructor.log:line=error: no matching constructor for call 'CopyException'	marker
+MAN-SYNC-COPY-CONSTRUCTOR	supplemental/managed-sync/replay/public-constructor.log:line=PASS identical call accepted with public constructor	marker
+MAN-SYNC-CLOSE-PROGRAM-MIX	supplemental/managed-sync/replay/sync-contracts.log:line=[sync] close=buffered/text io-program/program-io/program-program first-program-identity closed release-once	marker
+MAN-ABUF-TERMINAL-WRAPPED	supplemental/managed-async/wrapped.log:line=PASS AsyncBufferedReader terminal abort=false owned=false releaseFault=false held-read=Closed(0) premature-end=false	marker
+MAN-ABUF-TERMINAL-WRAPPED	supplemental/managed-async/wrapped.log:line=PASS AsyncBufferedReader terminal abort=false owned=true releaseFault=false held-read=Closed(0) premature-end=false	marker
+MAN-ABUF-TERMINAL-WRAPPED	supplemental/managed-async/wrapped.log:line=PASS AsyncBufferedReader terminal abort=false owned=true releaseFault=true held-read=Closed(0) premature-end=false	marker
+MAN-ABUF-TERMINAL-WRAPPED	supplemental/managed-async/wrapped.log:line=PASS AsyncBufferedReader terminal abort=true owned=false releaseFault=false held-read=Closed(0) premature-end=false	marker
+MAN-ABUF-TERMINAL-WRAPPED	supplemental/managed-async/wrapped.log:line=PASS AsyncBufferedReader terminal abort=true owned=true releaseFault=false held-read=Closed(0) premature-end=false	marker
+MAN-ABUF-TERMINAL-WRAPPED	supplemental/managed-async/wrapped.log:line=PASS AsyncBufferedReader terminal abort=true owned=true releaseFault=true held-read=Closed(0) premature-end=false	marker
+MAN-ABUF-TERMINAL-WRAPPED	supplemental/managed-async/wrapped.log:line=PASS DirectBufferedReader terminal abort=false owned=false releaseFault=false held-read=Closed(0) premature-end=false	marker
+MAN-ABUF-TERMINAL-WRAPPED	supplemental/managed-async/wrapped.log:line=PASS DirectBufferedReader terminal abort=false owned=true releaseFault=false held-read=Closed(0) premature-end=false	marker
+MAN-ABUF-TERMINAL-WRAPPED	supplemental/managed-async/wrapped.log:line=PASS DirectBufferedReader terminal abort=false owned=true releaseFault=true held-read=Closed(0) premature-end=false	marker
+MAN-ABUF-TERMINAL-WRAPPED	supplemental/managed-async/wrapped.log:line=PASS DirectBufferedReader terminal abort=true owned=false releaseFault=false held-read=Closed(0) premature-end=false	marker
+MAN-ABUF-TERMINAL-WRAPPED	supplemental/managed-async/wrapped.log:line=PASS DirectBufferedReader terminal abort=true owned=true releaseFault=false held-read=Closed(0) premature-end=false	marker
+MAN-ABUF-TERMINAL-WRAPPED	supplemental/managed-async/wrapped.log:line=PASS DirectBufferedReader terminal abort=true owned=true releaseFault=true held-read=Closed(0) premature-end=false	marker
+MAN-ABUF-TERMINAL-WRAPPED	supplemental/managed-async/wrapped.log:line=PASS AsyncUtf8Reader terminal abort=false owned=false releaseFault=false held-read=Closed(0) premature-end=false	marker
+MAN-ABUF-TERMINAL-WRAPPED	supplemental/managed-async/wrapped.log:line=PASS AsyncUtf8Reader terminal abort=false owned=true releaseFault=false held-read=Closed(0) premature-end=false	marker
+MAN-ABUF-TERMINAL-WRAPPED	supplemental/managed-async/wrapped.log:line=PASS AsyncUtf8Reader terminal abort=false owned=true releaseFault=true held-read=Closed(0) premature-end=false	marker
+MAN-ABUF-TERMINAL-WRAPPED	supplemental/managed-async/wrapped.log:line=PASS AsyncUtf8Reader terminal abort=true owned=false releaseFault=false held-read=Closed(0) premature-end=false	marker
+MAN-ABUF-TERMINAL-WRAPPED	supplemental/managed-async/wrapped.log:line=PASS AsyncUtf8Reader terminal abort=true owned=true releaseFault=false held-read=Closed(0) premature-end=false	marker
+MAN-ABUF-TERMINAL-WRAPPED	supplemental/managed-async/wrapped.log:line=PASS AsyncUtf8Reader terminal abort=true owned=true releaseFault=true held-read=Closed(0) premature-end=false	marker
+MAN-ABUF-TERMINAL-WRAPPED	supplemental/managed-async/wrapped.log:line=PASS DirectUtf8Reader terminal abort=false owned=false releaseFault=false held-read=Closed(0) premature-end=false	marker
+MAN-ABUF-TERMINAL-WRAPPED	supplemental/managed-async/wrapped.log:line=PASS DirectUtf8Reader terminal abort=false owned=true releaseFault=false held-read=Closed(0) premature-end=false	marker
+MAN-ABUF-TERMINAL-WRAPPED	supplemental/managed-async/wrapped.log:line=PASS DirectUtf8Reader terminal abort=false owned=true releaseFault=true held-read=Closed(0) premature-end=false	marker
+MAN-ABUF-TERMINAL-WRAPPED	supplemental/managed-async/wrapped.log:line=PASS DirectUtf8Reader terminal abort=true owned=false releaseFault=false held-read=Closed(0) premature-end=false	marker
+MAN-ABUF-TERMINAL-WRAPPED	supplemental/managed-async/wrapped.log:line=PASS DirectUtf8Reader terminal abort=true owned=true releaseFault=false held-read=Closed(0) premature-end=false	marker
+MAN-ABUF-TERMINAL-WRAPPED	supplemental/managed-async/wrapped.log:line=PASS DirectUtf8Reader terminal abort=true owned=true releaseFault=true held-read=Closed(0) premature-end=false	marker
+MAN-ABUF-TERMINAL-WRAPPED	supplemental/managed-async/wrapped.log:line=PASS populated Async+Direct buffers 2->0 despite lower program failure%3B abort=false	marker
+MAN-ABUF-TERMINAL-WRAPPED	supplemental/managed-async/wrapped.log:line=PASS populated Async+Direct buffers 2->0 despite lower program failure%3B abort=true	marker
+PKG-PURE	supplemental/bytes-absent/package.log:line=PASS minimal-environment no-openssl no-zlib no-db-drivers bytes-built	marker
+PKG-PURE	supplemental/bytes-absent/direct.log:line=PASS minimal-environment no-openssl no-zlib no-db-drivers bytes-built	marker

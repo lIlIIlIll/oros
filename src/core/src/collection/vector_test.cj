@@ -809,7 +809,7 @@ func vectorUnsignedGrowthAndRemovalPreserveAllBits(): Unit {
 }
 
 @Test
-func vectorOptionalFilterRemainsAtomic(): Unit {
+func vectorOptionalFilterKeepsUnvisitedTail(): Unit {
     let v = Vector<Option<Int32>>(8)
     v.add(None)
     v.add(Some(2))
@@ -821,10 +821,40 @@ func vectorOptionalFilterRemainsAtomic(): Unit {
         })
         @Fail("Expected predicate failure")
     } catch (_: VecProbeException) {}
-    @Expect(it.next().getOrThrow().isNone())
+    vecExpectCme({ => let _ = it.next() })
+    @Expect(v.size, 1)
+    @Expect(v[0], Some(2i32))
+    v.add(None)
     @Expect(v.removeIf({ item => item.isNone() }), 1)
     @Expect(v[0], Some(2i32))
+}
+
+@Test
+func vectorFilterFailureAfterMovingReferences(): Unit {
+    let v = Vector<VecObj>(8)
+    let items = Array<VecObj>(6, { i => VecObj(i) })
+    for (item in items) { v.add(item) }
+    let it = v.iterator()
+    let failure = VecProbeException("predicate")
+    try {
+        let _ = v.removeIf { item =>
+            if (item.id == 4) { throw failure }
+            item.id % 2 == 0
+        }
+        @Fail("Expected predicate failure")
+    } catch (e: VecProbeException) {
+        @Expect(refEq(e, failure))
+    }
+    @Expect(v.size, 4)
+    let expected = [1, 3, 4, 5]
+    for (i in 0..expected.size) {
+        @Expect(refEq(v[i], items[expected[i]]))
+    }
     vecExpectCme({ => let _ = it.next() })
+    v.add(items[0])
+    let live = v.iterator()
+    @Expect(v.removeIf({ _ => false }), 0)
+    @Expect(refEq(live.next().getOrThrow(), items[1]))
 }
 
 @Test
@@ -908,6 +938,25 @@ func vectorGenericCapacityAndFastPaths(): Unit {
     @Expect(errVec.accessStateForTest, 0)
     @Expect(errVec.toArray(), [0i32, 2i32, 3i32, 4i32])
     vecExpectCme({ => let _ = errIt.next() })
+
+    let refs = Vector<VecObj>(6)
+    for (i in 0..5) { refs.add(VecObj(i)) }
+    let refIt = refs.iterator()
+    try {
+        let _ = refs.removeIf { item =>
+            if (item.id == 3) { throw expectedOom }
+            item.id == 1
+        }
+        @Fail("Expected OutOfMemoryError")
+    } catch (e: OutOfMemoryError) {
+        @Expect(refEq(e, expectedOom))
+    }
+    @Expect(refs.size, 4)
+    @Expect(refs[1].id, 2)
+    @Expect(refs[2].id, 3)
+    @Expect(refs[3].id, 4)
+    vecExpectCme({ => let _ = refIt.next() })
+    refs.clear()
 
     // Invalidating iterator via hot set and clear on object vector.
     let objs = Vector<VecObj>(4)

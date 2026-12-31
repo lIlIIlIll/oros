@@ -1,0 +1,58 @@
+id	reference	result
+M22	supplemental/file-extra/file-extra-pr24.log:line=[file-extra] PR24 Busy(0) invoke=0 native=0 dst=X ledger=1,2048	marker
+M22	supplemental/file-extra/file-extra-pr24.log:line=[file-extra] PR24 B-eligible invoke=1 transferred=1	marker
+M33	supplemental/fd-reuse/p1-close-eio.log:line=PASS fd-reuse expected=3 physical=3 failures=0	marker
+M33	supplemental/fd-reuse/p1-close-eio.log:line=[fd-reuse] final=1 original-sentinel-inode=1 original-sentinel-data=1 repeated-close=0	marker
+M33	supplemental/fd-reuse/p1-close-eio.log:line=[fd-reuse] final=2 original-sentinel-inode=1 original-sentinel-data=1 repeated-close=0	marker
+M33	supplemental/fd-reuse/p1-close-eio.log:line=[fd-reuse] final=3 original-sentinel-inode=1 original-sentinel-data=1 repeated-close=0	marker
+M33	supplemental/fd-reuse/m33.log:line=PASS fd-reuse expected=8 physical=8 failures=0	marker
+M33	supplemental/fd-reuse/m33.log:line=[fd-reuse] final=1 original-sentinel-inode=1 original-sentinel-data=1 repeated-close=0	marker
+M33	supplemental/fd-reuse/m33.log:line=[fd-reuse] final=2 original-sentinel-inode=1 original-sentinel-data=1 repeated-close=0	marker
+M33	supplemental/fd-reuse/m33.log:line=[fd-reuse] final=3 original-sentinel-inode=1 original-sentinel-data=1 repeated-close=0	marker
+M33	supplemental/fd-reuse/m33.log:line=[fd-reuse] final=4 original-sentinel-inode=1 original-sentinel-data=1 repeated-close=0	marker
+M33	supplemental/fd-reuse/m33.log:line=[fd-reuse] final=5 original-sentinel-inode=1 original-sentinel-data=1 repeated-close=0	marker
+M33	supplemental/fd-reuse/m33.log:line=[fd-reuse] final=6 original-sentinel-inode=1 original-sentinel-data=1 repeated-close=0	marker
+M33	supplemental/fd-reuse/m33.log:line=[fd-reuse] final=7 original-sentinel-inode=1 original-sentinel-data=1 repeated-close=0	marker
+M33	supplemental/fd-reuse/m33.log:line=[fd-reuse] final=8 original-sentinel-inode=1 original-sentinel-data=1 repeated-close=0	marker
+M33	supplemental/fd-reuse/shutdown-final.log:line=PASS fd-reuse expected=5 physical=5 failures=0	marker
+M33	supplemental/fd-reuse/shutdown-final.log:line=[fd-reuse] final=1 original-sentinel-inode=1 original-sentinel-data=1 repeated-close=0	marker
+M33	supplemental/fd-reuse/shutdown-final.log:line=[fd-reuse] final=2 original-sentinel-inode=1 original-sentinel-data=1 repeated-close=0	marker
+M33	supplemental/fd-reuse/shutdown-final.log:line=[fd-reuse] final=3 original-sentinel-inode=1 original-sentinel-data=1 repeated-close=0	marker
+M33	supplemental/fd-reuse/shutdown-final.log:line=[fd-reuse] final=4 original-sentinel-inode=1 original-sentinel-data=1 repeated-close=0	marker
+M33	supplemental/fd-reuse/shutdown-final.log:line=[fd-reuse] final=5 original-sentinel-inode=1 original-sentinel-data=1 repeated-close=0	marker
+M33	supplemental/fd-reuse/double-close.log:line=[fd-reuse] negative-control closed original sentinel=1	marker
+M33	supplemental/fd-reuse/double-close.log:line=FAIL fd-reuse expected=3 physical=3 failures=1	marker
+M33	supplemental/fd-reuse/double-close.log:line=PASS p1-close-eio	reference
+PR01	supplemental/file-extra/file-extra-pr01.log:line=[file-extra] PR01 checked-open key=1	marker
+PR01	supplemental/file-extra/file-extra-pr01.log:line=[file-extra] PR01 callback key=1	marker
+PR01	supplemental/file-extra/file-extra-pr01.log:line=[file-extra] PR01 register-return key=1	marker
+PR01	supplemental/file-extra/file-extra-pr01.log:line=[file-extra] PR01 observed Cancelled(0) data-syscalls=0 dst=XX	marker
+PR04-delegated	supplemental/file-extra/file-extra-pr04.log:line=[file-extra] PR04 sealed submit=0 ack=0 invoke=1 credits=2 bytes=4096	marker
+PR04-delegated	supplemental/file-extra/file-extra-pr04.log:line=[adapter] authority-returned key=4	marker
+PR04-delegated	supplemental/file-extra/file-extra-pr04.log:line=[file-extra] PR04 observed Closed(0) credits=1 bytes=2048	marker
+PR05	supplemental/file-extra/file-extra-pr05.log:line=[file-extra] PR05 completed=true stores=1 wait-returned=false late-cancel-returned=true	marker
+PR05	supplemental/file-extra/file-extra-pr05.log:line=[file-extra] PR05 await-return result=2	marker
+PR15-wrong-binding	supplemental/file-extra/file-extra-pr15.log:line=[file-extra] PR15 wrong-binding rejected A-live B-live	marker
+PR15-wrong-binding	supplemental/file-extra/file-extra-pr15.log:line=[file-extra] PR15 A=7 B=13	marker
+PR24	supplemental/file-extra/file-extra-pr24.log:line=[file-extra] PR24 Busy(0) invoke=0 native=0 dst=X ledger=1,2048	marker
+PR24	supplemental/file-extra/file-extra-pr24.log:line=[file-extra] PR24 B-eligible invoke=1 transferred=1	marker
+NE10-external-future	supplemental/file-extra/file-extra-ne10.log:line=[file-extra] NE10 future-only op-pending dst=XX	marker
+NE10-external-future	supplemental/file-extra/file-extra-ne10.log:line=[file-extra] NE10 sdk-flag=true result=2	marker
+NE10-external-future	supplemental/file-extra/file-extra-ne10.log:line=[file-extra] NE10 manual-due TimedOut(0) data-syscalls=0	marker
+MAN-CANCEL-CALL-WINS	supplemental/cancel/raw/positive-native.log:line=PASS quiet first=Pending second=Pending callback-tail-at-each-return=true deliveries=1	marker
+MAN-CANCEL-CALL-WINS	supplemental/cancel/raw/positive-native.log:line=[trace] model=positive process-exit=0 observed=callback,unsubscribe,unsubscribe	marker
+MAN-SYNC-KIND-TYPED	supplemental/cause-index.log:line=PASS public laterCause counts=0,1,2,3 exact-valid-tuples=6 out-of-range=20 class=IndexOutOfBoundsException	marker
+SR-NOPREFETCH	supplemental/stream-proc/stream-real-no-prefetch.log:line=[stream] no-prefetch resource=tcp pass	marker
+SR-NOPREFETCH	supplemental/stream-proc/stream-real-no-prefetch.log:line=[stream] no-prefetch resource=pipe pass	marker
+SR-NOPREFETCH	supplemental/stream-proc/stream-real-no-prefetch.log:contains=no-request-polls=0 no-request-reads=0	marker
+PROC-ATTACH-POSTATTACH-ROLLBACK	supplemental/stream-proc/process-postattach-supplement.log:line=[postattach] end force-error=false flags-restored=true all-fds-closed=true no-handle=true child-eof=true reaps=1	marker
+PROC-ATTACH-POSTATTACH-ROLLBACK	supplemental/stream-proc/process-postattach-supplement.log:line=[postattach] end force-error=true flags-restored=true all-fds-closed=true no-handle=true child-eof=true reaps=1	marker
+PROC-ATTACH-POSTATTACH-ROLLBACK	supplemental/stream-proc/process-postattach-owners.log:contains=assembler-close=1 provider-close=1 rollback-detach=1	marker
+PROC-STOP-ABANDON	supplemental/stream-proc/process-abandon-supplement.log:line=[abandon] capture=false last-public-handle=dropped live-pipes=3 busy-no-spawn=true marker=engine-shutdown-eof original-waitpid=1 closed=3	marker
+PROC-STOP-ABANDON	supplemental/stream-proc/process-abandon-supplement.log:line=[abandon] capture=true last-public-handle=dropped live-pipes=3 busy-no-spawn=true marker=131073-input-and-both-outputs original-waitpid=1 closed=3	marker
+PROC-REAP-UNOWNED	supplemental/stream-proc/process-unowned-reap.log:line=external-owner real-waitpid=61 sibling-reaped=1 first-parked=1 engine-extra-events=0	marker
+TERM-STATUS-EXIT-OBSERVATION-FAIL	supplemental/stream-proc/archive-identity.log:contains=production ELF identical to archived bin/oros-process-tool	marker
+TERM-STATUS-EXIT-OBSERVATION-FAIL	supplemental/stream-proc/process-tool-preexit.log:line=preexit stage0 competitor real-waitpid=37 original-waitid=ECHILD no-reliable-exit=1	marker
+TERM-STATUS-EXIT-OBSERVATION-FAIL	supplemental/stream-proc/process-tool-preexit.log:line=preexit healthy-waitpid=held result=published app-exit=pending	marker
+TERM-STATUS-EXIT-OBSERVATION-FAIL	supplemental/stream-proc/process-tool-preexit.log:line=preexit stage1 original-waitpid=0 consumed-once=1	marker
+TERM-STATUS-EXIT-OBSERVATION-FAIL	supplemental/stream-proc/process-tool-preexit.log:line=preexit app shutdown=ECHILD descriptors=closed os-exit=3	marker

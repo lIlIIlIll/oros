@@ -474,16 +474,28 @@ public class Vector<T> <: Iterable<T> {
             return removeIfPacked(predicate)
         }
         let buf = elements
-        let before = buf.size
-        if (before == 0) { return 0 }
+        let total = buf.size
+        var read: Int64 = 0
+        var write: Int64 = 0
         accessState++
         try {
-            buf.removeIf(predicate)
+            while (read < total) {
+                let item = buf[read]
+                if (!predicate(item)) {
+                    if (write != read) { buf[write] = item }
+                    write++
+                }
+                read++
+            }
         } finally {
             accessState--
-            if (buf.size != before && hasIter) { invalidateIterators() }
+            // On failure read still points at the throwing item. Only the gap is disposable.
+            if (write < read) {
+                buf.remove(write..read)
+                if (hasIter) { invalidateIterators() }
+            }
         }
-        before - buf.size
+        total - write
     }
 
     @Frozen

@@ -128,6 +128,42 @@ class Issue9WriterDocumentTest {
     }
 
     @TestCase
+    func compactArrayMapReservesItsOwnClosingDelimiter(): Unit {
+        let values = HashMap<String, Array<Int64>>()
+        values.add("aa", [])
+        values.add("bb", [])
+        let (first, _) = values.iterator().next().getOrThrow()
+        values[first] = Array<Int64>(59, repeat: -99)
+        let writer = DirectBufferWriterTarget(capacity: 256)
+        writer.writeByte(b'{')
+        writer.writeObjectEntryNameInt64ArrayMapNoEscape(true, "x", values)
+        writer.writeByte(b'}')
+        let text = writer.buildString()
+        @Expect(text.size, 258)
+        let map = JsonNode.parse(text)["x"]
+        @Expect(map[first].size(), 59)
+        @Expect(map[first][58].asInt64(), -99)
+        let other = if (first == "aa") { "bb" } else { "aa" }
+        @Expect(map[other].size(), 0)
+
+        // The first array can leave only the comma's space before the next key.
+        values[first] = Array<Int64>(256, repeat: -99)
+        for (useBytes in [false, true]) {
+            let ascii = DirectBufferWriterTarget(capacity: 1037)
+            ascii.writeByte(b'{')
+            if (useBytes) {
+                ascii.writeObjectEntryNameInt64ArrayMapKnownAsciiKeys(true, issue9OwnedBytes("x"), values)
+            } else {
+                ascii.writeObjectEntryNameInt64ArrayMapKnownAsciiKeys(true, "x", values)
+            }
+            ascii.writeByte(b'}')
+            let nested = JsonNode.parse(ascii.buildString())["x"]
+            @Expect(nested[first].size(), 256)
+            @Expect(nested[other].size(), 0)
+        }
+    }
+
+    @TestCase
     func mapEntryOverloadsReserveDetachedValidOutput(): Unit {
         let scalarValues = HashMap<String, Int64>()
         scalarValues.add("low", Int64.Min)

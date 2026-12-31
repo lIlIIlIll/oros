@@ -223,6 +223,58 @@ class JsonRegressionTest {
     }
 
     @TestCase
+    func typedIntegerArrayPreservesTokenBoundaries(): Unit {
+        let codec = JsonCodecs.array(JsonCodecs.int64)
+        let text = " [ -0,\t-9223372036854775808 , 9223372036854775807\n] "
+        @Expect(Json.fromJson(text, codec: codec), [0, Int64.Min, Int64.Max])
+        for (invalid in ["[01]", "[-01]", "[1,]", "[1 2]", "[1", "[1.0]", "[1e2]"]) {
+            let cursor = GeneratedSupportV1.readCursor(JsonFastReader(invalid))
+            @AssertThrows[JsonException](cursor.readRawInt64Array())
+        }
+        for (wide in ["[9223372036854775808]", "[-9223372036854775809]"]) {
+            let failure = @AssertThrows[JsonException](Json.fromJson(wide, codec: codec))
+            @Expect(failure.code, "number_out_of_range")
+            @Expect(failure.location.getOrThrow().byteOffset, wide.size - 1)
+        }
+        let syntax = @AssertThrows[JsonException](Json.fromJson("[1.0,]", codec: codec))
+        @Expect(syntax.code, "parse_error")
+    }
+
+    @TestCase
+    func compactIntegerArrayGrowsAfterShortPrefix(): Unit {
+        let writer = DirectBufferWriterTarget(capacity: 1)
+        let values = Array<Int64>(511, repeat: -99)
+        let codec = JsonCodecs.array(JsonCodecs.int64)
+        let small = Json.toJson(values, codec: codec)
+        @Expect(small.size, 4 * values.size + 1)
+        @Expect(Json.fromJson(small, codec: codec), values)
+        let thresholds: Array<Int64> = [-100, -99, -10, -9, 0, 9, 10, 99, 100, 999, 1000]
+        @Expect(Json.toJson(thresholds, codec: codec), "[-100,-99,-10,-9,0,9,10,99,100,999,1000]")
+        let nested = JsonCodecs.array(codec)
+        let arrays = Json.fromJson("[[], [1, -2], [3]]", codec: nested)
+        @Expect(Json.toJson(arrays, codec: nested), "[[],[1,-2],[3]]")
+        let reader = JsonFastReader("[[4],[]]")
+        let outer = ArrayJsonCodec(codec)
+        let viaCursor = outer.readFastWithCursor(reader, GeneratedSupportV1.readCursor(reader))
+        reader.expectEnd()
+        @Expect(viaCursor[0][0], 4)
+        @Expect(viaCursor[1].size, 0)
+        let lists = JsonCodecs.arrayList(codec)
+        @Expect(Json.toJson(Json.fromJson("[[4],[]]", codec: lists), codec: lists), "[[4],[]]")
+        values[values.size - 2] = Int64.Min
+        values[values.size - 1] = Int64.Max
+        writer.writeText("[0,")
+        writer.writeCompactInt64Array(values)
+        writer.writeByte(b']')
+        let encoded = Json.toJson(values, codec: codec)
+        @Expect(writer.buildString(), "[0,${encoded}]")
+        @Expect(Json.fromJson(encoded, codec: codec), values)
+        let limit = JsonWriteOptions(maxOutputBytes: encoded.size - 1)
+        let error = @AssertThrows[JsonException](Json.toJson(values, codec: codec, options: limit))
+        @Expect(error.code, "output_too_large")
+    }
+
+    @TestCase
     func streamCallsSupportSameThreadReentry(): Unit {
         @Expect(Json.fromJson(BytesReader(ByteView("7")), codec: RegressionReentrantStreamJson), 7)
         let output = MemoryStream()

@@ -1,0 +1,4 @@
+[trace] model=positive process-exit=0 observed=callback,unsubscribe,unsubscribe
+[trace] model=early process-exit=11 observed=unsubscribe,callback
+[trace] model=tail process-exit=12 observed=unsubscribe,unsubscribe,callback
+PASS supplemental quiet: source, Pending and normal-return order, two independent mutations

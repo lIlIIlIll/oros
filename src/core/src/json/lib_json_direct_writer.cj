@@ -564,7 +564,16 @@ public class DirectBufferWriterTarget <: JsonDirectWriterTarget {
             used += written
             return
         }
-        ensureAdditionalCapacity(jsonDirectBufferMultiplySize(values.size, 21), 1)
+        // The initial four bytes per entry cover three signed characters and a comma.
+        let maximum = jsonDirectBufferMultiplySize(values.size, 21)
+        if (maximum >= buffer.size - used) {
+            for (value in values) {
+                if (value < -99 || value > 999) {
+                    ensureAdditionalCapacity(maximum, 1)
+                    break
+                }
+            }
+        }
         writeRawByteNoEnsure(b'[')
         if (!values.isEmpty()) {
             writeInt64NoEnsure(values[0])
@@ -1181,34 +1190,8 @@ public class DirectBufferWriterTarget <: JsonDirectWriterTarget {
     public func writeObjectEntryNameInt64ArrayNoEscape(
         first: Bool, name: String, values: Array<Int64>
     ): Bool {
-        if (values.size >= JSON_NATIVE_MIN_WRITER_INT64_COUNT) {
-            ensureAdditionalCapacity(name.size, 4)
-            if (!first) { writeRawByteNoEnsure(b',') }
-            writeRawByteNoEnsure(b'"')
-            unsafe { name.rawData().copyTo(buffer, 0, used, name.size) }
-            used += name.size
-            writeRawByteNoEnsure(b'"')
-            writeRawByteNoEnsure(b':')
-            writeCompactInt64Array(values)
-            return false
-        }
-        ensureAdditionalCapacity(name.size, jsonDirectBufferMultiplySize(values.size, 21), 6)
-        if (!first) { writeRawByteNoEnsure(b',') }
-        writeRawByteNoEnsure(b'"')
-        unsafe { name.rawData().copyTo(buffer, 0, used, name.size) }
-        used += name.size
-        writeRawByteNoEnsure(b'"')
-        writeRawByteNoEnsure(b':')
-        writeRawByteNoEnsure(b'[')
-        if (!values.isEmpty()) {
-            writeInt64NoEnsure(values[0])
-            for (index in 1..values.size) {
-                writeRawByteNoEnsure(b',')
-                writeInt64NoEnsure(values[index])
-            }
-        }
-        writeRawByteNoEnsure(b']')
-        false
+        // The byte overload only reads the name and copies it before formatting the array.
+        writeObjectEntryNameInt64ArrayNoEscape(first, unsafe { name.rawData() }, values)
     }
 
     /**
@@ -1398,17 +1381,17 @@ public class DirectBufferWriterTarget <: JsonDirectWriterTarget {
         var mapFirst = true
         for ((mapName, value) in values) {
             let firstEscape = jsonRawCompactStringEscapeIndex(mapName)
-            if (!mapFirst) { writeRawByteNoEnsure(b',') }
+            if (!mapFirst) { writeByte(b',') }
             if (firstEscape < 0) {
                 writeStringLiteralNoEscapeName(mapName)
             } else {
                 writeEscapedStringLiteralFromFirstEscape(mapName, firstEscape, false)
-                writeRawByteNoEnsure(b':')
+                writeByte(b':')
             }
             writeCompactInt64Array(value)
             mapFirst = false
         }
-        writeRawByteNoEnsure(b'}')
+        writeByte(b'}')
         false
     }
 
@@ -1418,7 +1401,7 @@ public class DirectBufferWriterTarget <: JsonDirectWriterTarget {
     /**
      * 向缓冲区写入免转义字符串字段名和紧凑 Int64 数组映射字段。
      *
-     * 供已建立 raw 对象上下文的紧凑生成代码调用，字段名原样复制。映射按自身迭代顺序输出。映射键直接复制，不扫描转义字符。调用方须保证键是可直接放入 JSON 字符串的 ASCII 文本。数组按元素顺序输出，符合条件时尝试 Native 格式化。调用方还须保证已知键形状及剩余容量足以直接写入各映射键。此路径不为任意键长重新预留容量。
+     * 供已建立 raw 对象上下文的紧凑生成代码调用，字段名原样复制。映射按自身迭代顺序输出。映射键直接复制，不扫描转义字符。调用方须保证键是可直接放入 JSON 字符串的 ASCII 文本。数组按元素顺序输出，符合条件时尝试 Native 格式化。映射键需符合生成代码约定的形状；写入前检查剩余容量。
      *
      * @group 30-first-party-internal 第一方内部接口
      * @param first 是否为当前对象的首个字段。false 时先写入逗号。
@@ -1442,12 +1425,8 @@ public class DirectBufferWriterTarget <: JsonDirectWriterTarget {
         writeRawByteNoEnsure(b'{')
         var mapFirst = true
         for ((mapName, value) in values) {
-            if (!mapFirst) { writeRawByteNoEnsure(b',') }
-            writeRawByteNoEnsure(b'"')
-            unsafe { mapName.rawData().copyTo(buffer, 0, used, mapName.size) }
-            used += mapName.size
-            writeRawByteNoEnsure(b'"')
-            writeRawByteNoEnsure(b':')
+            if (!mapFirst) { writeByte(b',') }
+            writeStringLiteralNoEscapeName(mapName)
             if (value.size >= JSON_NATIVE_MIN_WRITER_INT64_COUNT) {
                 writeCompactInt64Array(value)
             } else {
@@ -1467,14 +1446,14 @@ public class DirectBufferWriterTarget <: JsonDirectWriterTarget {
             }
             mapFirst = false
         }
-        writeRawByteNoEnsure(b'}')
+        writeByte(b'}')
         false
     }
 
     /**
      * 向缓冲区写入免转义 UTF-8 字节字段名和紧凑 Int64 数组映射字段。
      *
-     * 供已建立 raw 对象上下文的紧凑生成代码调用，字段名原样复制。映射按自身迭代顺序输出。映射键直接复制，不扫描转义字符。调用方须保证键是可直接放入 JSON 字符串的 ASCII 文本。数组按元素顺序输出，符合条件时尝试 Native 格式化。调用方还须保证已知键形状及剩余容量足以直接写入各映射键。此路径不为任意键长重新预留容量。
+     * 供已建立 raw 对象上下文的紧凑生成代码调用，字段名原样复制。映射按自身迭代顺序输出。映射键直接复制，不扫描转义字符。调用方须保证键是可直接放入 JSON 字符串的 ASCII 文本。数组按元素顺序输出，符合条件时尝试 Native 格式化。映射键需符合生成代码约定的形状；写入前检查剩余容量。
      *
      * @group 30-first-party-internal 第一方内部接口
      * @param first 是否为当前对象的首个字段。false 时先写入逗号。
@@ -1498,12 +1477,8 @@ public class DirectBufferWriterTarget <: JsonDirectWriterTarget {
         writeRawByteNoEnsure(b'{')
         var mapFirst = true
         for ((mapName, value) in values) {
-            if (!mapFirst) { writeRawByteNoEnsure(b',') }
-            writeRawByteNoEnsure(b'"')
-            unsafe { mapName.rawData().copyTo(buffer, 0, used, mapName.size) }
-            used += mapName.size
-            writeRawByteNoEnsure(b'"')
-            writeRawByteNoEnsure(b':')
+            if (!mapFirst) { writeByte(b',') }
+            writeStringLiteralNoEscapeName(mapName)
             if (value.size >= JSON_NATIVE_MIN_WRITER_INT64_COUNT) {
                 writeCompactInt64Array(value)
             } else {
@@ -1520,7 +1495,7 @@ public class DirectBufferWriterTarget <: JsonDirectWriterTarget {
             }
             mapFirst = false
         }
-        writeRawByteNoEnsure(b'}')
+        writeByte(b'}')
         false
     }
     /**
@@ -1635,17 +1610,15 @@ public class DirectBufferWriterTarget <: JsonDirectWriterTarget {
     }
 
     private func writeUInt64DigitsNoEnsure(value: UInt64): Unit {
-        if (value == 0u64) {
-            writeRawByteNoEnsure(b'0')
-            return
-        }
         if (value < 10u64) {
             writeRawByteNoEnsure(UInt8(48u64 + value))
             return
         }
         if (value < 100u64) {
-            writeRawByteNoEnsure(UInt8(48u64 + value / 10u64))
-            writeRawByteNoEnsure(UInt8(48u64 + value % 10u64))
+            let start = used
+            buffer[start] = UInt8(48u64 + value / 10u64)
+            buffer[start + 1] = UInt8(48u64 + value % 10u64)
+            used = start + 2
             return
         }
         if (value < 1000u64) {
@@ -3156,7 +3129,7 @@ public class JsonDirectWriter <: GeneratedSupportV1Writer & GeneratedWriteStateV
     /**
      * 仅向缓冲目标写入已知免转义字段名和 ASCII 安全键的 Int64 数组映射字段。
      *
-     * 供字符串或字节目标的生成代码调用，直接追加到内存缓冲区。调用方维护 raw 对象结构和语义路径。流目标不得使用此入口。字段名直接复制，调用方保证按当前规则无需转义。映射按自身迭代顺序输出。这是生成基准形状使用的已知 ASCII 键路径，映射键不扫描或转义。任意键应使用会检查转义的通用入口。调用方还须保证已知键形状及剩余容量足以直接写入各映射键。此路径不为任意键长重新预留容量。
+     * 供字符串或字节目标的生成代码调用，直接追加到内存缓冲区。调用方维护 raw 对象结构和语义路径。流目标不得使用此入口。字段名直接复制，调用方保证按当前规则无需转义。映射按自身迭代顺序输出。这是生成基准形状使用的已知 ASCII 键路径，映射键不扫描或转义。任意键应使用会检查转义的通用入口。映射键需符合生成代码约定的形状；写入前检查剩余容量。
      *
      * @group 20-generated-spi 生成代码 SPI
      * @param first 是否为当前对象的首个字段。false 时先写入逗号。

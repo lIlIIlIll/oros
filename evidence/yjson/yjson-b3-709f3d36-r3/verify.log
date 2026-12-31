@@ -1,0 +1,2 @@
+PASS preflight invalid; detail: frequency coverage: fewer than two reads
+PASS raw archive sha256 dc92a511eb9ea665ff46eb0c7617f0acf194fef254de94a020ec53b3c2ddf592

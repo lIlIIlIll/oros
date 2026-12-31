@@ -1156,19 +1156,17 @@ public class JsonFastReader <: GeneratedSupportV1Reader & GeneratedReadStateV1Ow
         result
     }
 
-    private func readRawInt64ArrayChecked(): Array<Int64> {
+    func readRawInt64ArrayChecked(): Array<Int64> {
         startRawArray()
         if (!hasRawArrayItem(true)) {
             endRawArray()
             return Array<Int64>()
         }
         let result = ArrayList<Int64>(suggestRawArrayCapacity())
-        var first = true
-        while (hasRawArrayItem(first)) {
-            beforeRawArrayItem(first)
-            result.add(readRawInt64())
-            first = false
-        }
+        // Both item checks leave the cursor past whitespace, including after a comma.
+        do {
+            result.add(parseInt64LiteralNoSpace())
+        } while (nextRawArrayItem(false))
         endRawArray()
         result.toArray()
     }

@@ -27,6 +27,286 @@
 |WS-SOCKET-STAGE|`ol_net_req_seal`、端点创建结果、`NetworkIOException.socketFailure`（D-059 取代单一阶段）|同 errno 跨阶段、无阶段对照、停止和晚错、顺序拨号原因顺序。|
 |WS-SOCKET-OPTION|TCP、UDP 与接收配置|逐系统调用失败、准确关闭与后续成功；不兼容目标负编译，已接受策略独立于调用方。|
 
+### D077-FILTER：通用向量筛选失败恢复
+
+依据 [D-077](../../DECISIONS.md#d-077vector-构造迭代受控-frozen-与单遍-removeif-契约)。
+`102051d` 的[通用路径](../../src/core/src/collection/vector.cj)委托 `ArrayList.removeIf`，
+谓词判断偶数、在元素 4 抛错，输入 `0,1,2,3,4,5` 变成 `1,3,2,3,4,5`，旧迭代器仍有效。
+`-O0`、`-O2` 外部调用方均复现。原候选该项 `fail`，原计时不外推修复版。
+
+**独立行为复核：`pass`，限本次修复。** Linux x86_64 GNU，Daily `1.3.0-alpha.20261225001009`。
+以 `102051d` 为底，只替换 `src/core/src/collection/` 下两项，SHA-256 如下：
+
+- `vector.cj`：`e597616f29b2bbf8789137c6e38d2008ec63df5eddd8484ce1c12e26fdd3873d`
+- `vector_test.cj`：`f678ce9144afad35074fc1f1b854bdf7501e3536dbc1dd5674e2a91bacce0abd`
+
+[包内回归](../../src/core/src/collection/vector_test.cj) `vectorFilterFailureAfterMovingReferences`
+核对 `1,3,4,5` 的对象身份、异常原对象、旧迭代器失效、恢复追加和无命中保留迭代资格；
+`vectorOptionalFilterKeepsUnvisitedTail` 区分 `None` 与未处理项；`vectorGenericCapacityAndFastPaths`
+复抛已捕获的 `OutOfMemoryError`，不代表持续内存耗尽时的运行保证。两档集合包各 97 项通过。
+独立消费方 `Vector<Node>` 穷举长度 0–8 的全部掩码及每个抛错位置，两档各 511 组成功、3,586 组抛错，
+核对回调顺序、重入拒绝、保留项及尾段身份、迭代与后续修改。仓外 `SHA256SUMS` 摘要
+`874c909a8b469e56f62ad13ee3fe95f8047bfe71e09b1d9764c817a2b9ab93c6`。
+独立检视认可在 `finally` 一处移除 `[write, read)`，不重复调用谓词，不引入暂存数组；
+§2.5 统一度量 `not-run`。`cjcompat` 对修复前后静态库判 API 兼容、ABI 不兼容，须重编。
+
+**性能仍未签收。** 同版 `-O2` 跨包调用方在独立服务器 CPU 12、NUMA 0 轮换原版、修复版及标准库，
+每类保留 12 窗，共拒绝 6 窗。每臂每窗 5 个整进程样本、预热后 7 个进程内样本，
+校验和均为 `3655688489566208`。按样本合并后取中位数，修复版 / 标准库（整进程、进程内）：
+`Int32` 1.023、1.036；`UInt64` 0.938、0.679；双字段值类型 0.938、0.928；双字段引用类型 1.149、1.031。
+值类型进程内修复版 / 原版为 2.712，分批中位数从 7.26 到 25.69 ms，尚不能归因于单一操作。
+仓外 `checks.sha256` 摘要 `35d46b3cf2e29d89e32a13614dd74e690be6522249315f3d0d0b81cfc754bfa9`。
+这是整窗隔离的诊断数据，不能替代 `pyperf --rigorous` 和滑窗复核。
+
+另在同一服务器以原二进制记录 GC，六对窗口中一对超限拒收，余下五对的原版和修复版每进程均有一次
+启发式 GC。GC 周期不等于暂停时间，未取得逐批重叠证据。另一个仓外候选先定位首个命中，
+再无条件搬移幸存项。按相同负载与窗口规则，双字段值类型进程内耗时为修复版的 0.405 倍，
+但整进程为 1.066 倍，双字段引用类型整进程为 1.016 倍，未采用。以上结果不与前一轮合并。
+仓外 `diagnosis.sha256` 摘要 `071303b3dcbcc104372ba8949012348a2b87574305cd5ed8858fe10ce0a7a979`。
+
+### D077-FILTER：候选交付与接收差距
+
+以上述修复为候选。相对 `117ae2f0…`，Daily 只变更 Vector 实现和测试，打包另含
+`docs/oros/api.md` 的已提交变更。三门同用 Linux x86_64 GNU、Daily `1.3.0-alpha.20261225001009`，
+核心 2,455/2,455、场景 203/203、矩阵 97/97，双轮 167 项制品一致。独立复核逐项匹配归档 604 个成员。
+相对前一锚点，静态与 `combined` 的 `oros.collection.cjo` 均为 API 兼容、ABI 不兼容。
+重定位后，`-O0` 和 `-O2` 消费方分别加载归档内 `liboros.so`，各通过上述 4,097 组检查。
+
+|仓外证据|SHA-256|
+|---|---|
+|`fixed-run/release-anchor.json`|`40558857a793dedefd6e904ea3043263da7892efaa8d0017930d618756569a87`|
+|两轮 `artifacts.sha256`|`935d4fb9e6035d36b8de00905ea200dc4cb5bc526abc734c5f64ff3dbf00a952`|
+|`candidate.tar`|`2ec93c08ac47cb041cf39d5894dd9586d9948f8c20b5934e5752c0ea0d81af93`|
+|`envelope/public/receipt.json`|`6209f86f029eba4ec061758bb999b1739b40eb01a42cfbe7d24d747b047fb653`|
+|`json/combined.sha256`|`1f494ec65971ab86326a964f6631a7dd868f25d3bc65c254d52b4cc28fef196d`|
+|`inspection.sha256`|`eea1d431e8afb389dd7541088516a886139c02e2c7c8e7bd2e5ff9aee76d8799`|
+
+**DR-03。** 两轮各 29 项 JSON 制品，另随包交付 yyjson 许可。静态与归档内 `combined` 的
+`small`、`edges` 各 4,096 个整数，内存与流式每项四份文档，八项均为 1,097,728 字节，
+输入和工作校验和逐项一致。只记录本次观测，不重签 Y08。`oros_linux_{os,sqlite,pcre2,zlib}` 均未随包交付。
+
+**DR-05 未签收。** 按[交付入口](../oros/release-ledger.md#现版候选从三门到接收)生成收据。
+本地三负载回放只验证功能和证据链。以 `11baa5ca` 留存的六组原表、标记和计划运行
+[诊断入口](../../tests/supplemental/assemble_signoff.py) `probe`，退出 3：
+976 `partial`、103 `not-run`、20 `n/a`。全部 1,099 行存在旧路径定位缺口；155 行另有其他诊断，
+其中 102 行缺判别标记。诊断未生成签收证明。`MAN-P1-CLOSE-EXIT` 缺失原路径时仅在诊断模式保留
+未关闭状态和具体原因；正式组装与重放仍拒绝该错误。新评审表须核对实现与断言，不按文件同名转授资格。
+
+对照 `0631bb73…` 与 `40558857…` 两份锚点，按 D-064 归类 102 个缺失定位：37 个迁移后字节相同，
+57 个内容变化，6 个缺少至少一侧的门清单绑定，2 个无直接对应文件。后者是旧 `core/src/json/parser.cj`
+与 `core/src/json/renderer.cj`，涉及 22 个 ID，应按现版解析、渲染和数字契约逐项复审。
+仓外 `locator-review.tsv` 摘要 `5dabf24d5151b1d9c326c70808280dc64cc6eea5001de9f6ffae57fee451dc23`。
+本表仅供定位，不改变上述诊断或替代断言审查。
+
+### B3：归档 2ec93c08 的计时准入
+
+[摘要清单](../../evidence/yjson/yjson-b3-2ec93c08/SHA256SUMS)：
+`7d58fc4742b82f6375cc55d58c85c19216dba7e9ab4ee67a1ae851c3e4f1c870`。
+[输入和封存结果](../../evidence/yjson/yjson-b3-2ec93c08/pins.tsv)仅对应上方三门锚点 `40558857…`。
+[39 条输入](../../evidence/yjson/yjson-b3-2ec93c08/qualified.tsv)逐项核对来源：36 条绑定归档，
+另 3 条为启动器准备、Java 启动及历史报告读取。七库只跑正确性预检。11 个配置的 333 个文档示例、
+七个程序、13 项仓颉基准输入、4,594 个精确数值用例和六个独立消费者通过。
+原生 ASan/UBSan、强制标量、10,000 次差分、20,000 次固定种子随机输入及两种共链接均通过。
+
+`Y08-PERF` 本轮经授权，时钟和证据保全分别独立审阅。使用 `1.3.0-alpha.20261225001009`、`-O2`，
+Value 基线按 Y01 清单逐件恢复所链接的 47 项输入；Typed/DOM 和 Native 基线为 `419990fa…`。
+仓颉候选来自归档源码，原生候选链接归档内三个静态库，两侧驱动同用 Clang 23.1.7。
+[六个程序及计时点](../../evidence/yjson/yjson-b3-2ec93c08/clock-sites.tsv)重新冻结。
+独立服务器 CPU 36、内存节点 1，CPU 37 每 1.5 ms 观察频率；进程分别等待 40 ms、消耗 40 ms 线程 CPU 预热，
+正常 GC、128 MB 堆。预检每项交替执行八对、每次 48 份文档，要求观测／原样中位数比在 `[0.99,1.01]`。
+
+[预检结果](../../evidence/yjson/yjson-b3-2ec93c08/items.tsv)：前两项通过，第三项 `typed-base`
+小整数渲染的原样中位数 6,273,889 ns，观测中位数 5,802,399.5 ns，比值 `0.924848925443`。
+执行器退出 2，未运行第 4–8 项或任何正式批次。独立复算[全部 48 窗](../../evidence/yjson/yjson-b3-2ec93c08/windows.tsv)，
+24 个观测窗共 364 个有效频率读数，最少 3 个，最大间隔 1.537574 ms。
+[离线复算通过](../../evidence/yjson/yjson-b3-2ec93c08/verify.log)只证明停止判定正确。
+此项比较同一个基线程序在两种观测条件下的表现，不能归因于 Oros 或宣称回退。
+按第三项的**实际先后顺序**分组，原样先跑的 4 对中，观测／原样中位数比为 `1.038905`，
+观测先跑的 4 对为 `0.984788`。原样和观测各 8 个样本的 CV 分别为 18.71%、14.88%；
+仅 3 对观测耗时较低。分组结果方向不同但均超限，不能据此确定顺序或观察器是原因。
+下次设计审阅应先区分顺序、预热和观测器效应，预先固定分组方式，不以事后分组替代原判据。
+正式 20 项对照和两项仅候选均为 `not-run`，不触发仅适用于完整有效批次的 CV 重跑规则。
+共享基准锁由远端 worker 在启动容器前取得，覆盖运行至容器退出。传输、封存与回收不在其持有期，
+不能证明调用方在整次交接期间持有共享锁。该限制不改变预检失败，后续方案需明确全程锁的持有者。
+
+### B3 R2：正式计时
+
+**`Y08-PERF`：`regression`，未签收。** [R2 清单](../../evidence/yjson/yjson-b3-2ec93c08-r2/SHA256SUMS)
+SHA-256 `7f6bcf6b2f2bf172806b3f30f15b3e1a8e2bb0a6c12e66a38c77a301df293a4e`。
+本轮单独授权，时钟与证据保全分别独立审阅。沿用归档 `2ec93c08…`、锚点 `40558857…`、
+同一工作负载 `b23c15ed…` 的六个程序及运行库，不重编、不混入首轮样本。
+[输入和封存摘要](../../evidence/yjson/yjson-b3-2ec93c08-r2/pins.tsv)包括独立保存的租约与 worker 日志。
+调用方在上传前取得服务器共享基准锁，将持锁的文件描述符传给 worker，核对取回的结果摘要后才释放。
+两份记录的设计和锁文件身份一致；协作锁不能证明整机没有其他负载。
+
+**预检。** 设备、绑核、内存策略、预热、时钟点和频率要求沿用首轮。每项 32 对，A 为原样、B 为观测，
+按 `ABBA BAAB` 重复 8 次。每臂各有 16 对排在首位，全部样本纳入中位数比。[8 项](../../evidence/yjson/yjson-b3-2ec93c08-r2/items.tsv)
+均在 `[0.99,1.01]`。第 3 项全体比值 `0.994385`；原样先跑、观测先跑分别为 `1.013252`、`1.004916`，
+前 4 对和后 28 对分别为 `1.034041`、`0.994385`。
+[预注册分组](../../evidence/yjson/yjson-b3-2ec93c08-r2/contrast.tsv)仅作诊断，不用于挑选或剔除
+[512 个窗口](../../evidence/yjson/yjson-b3-2ec93c08-r2/windows.tsv)或归因。
+
+**正式批次。** 每项 11 轮，每次 48 份文档。基线先运行 6 次、候选先运行 5 次。
+[逐项结果](../../evidence/yjson/yjson-b3-2ec93c08-r2/cases.tsv)按每份文档的中位耗时（ns）比较，
+候选／基线须 ≤1.05，每臂样本 CV 须 ≤5%。20 项对照 16 项达标，以下四项不达标：
+
+|输入与操作|候选／基线|基线 CV|候选 CV|判定|
+|---|---:|---:|---:|---|
+|Typed `small` 解析|1.055753|0.79%|1.28%|回退，11 对均较慢|
+|Typed `small` 渲染|1.336789|12.59%|13.02%|回退且波动超限，9 对较慢|
+|Typed `edges` 渲染|1.011631|14.17%|1.85%|仅波动超限|
+|Value `edges` 内存渲染|0.753503|5.28%|3.86%|仅波动超限|
+
+原始表：[Value](../../evidence/yjson/yjson-b3-2ec93c08-r2/value-samples.tsv)、
+[Typed/DOM](../../evidence/yjson/yjson-b3-2ec93c08-r2/typed-dom-samples.tsv)、
+[Native](../../evidence/yjson/yjson-b3-2ec93c08-r2/native-samples.tsv)、
+[仅候选的两项精确数字](../../evidence/yjson/yjson-b3-2ec93c08-r2/exact-samples.tsv)。
+[首批](../../evidence/yjson/yjson-b3-2ec93c08-r2/attempts.tsv)已有比值超限，优先判回退，退出 2，
+不重跑，不进入成功后四项分配检查。独立审阅复算了 462 个正式窗口的顺序、校验和、时钟差值与全部分类。
+256 个带观测的预检窗口和 462 个正式窗口的有效频率读取最少 2 次，最大覆盖间隔 1.566 ms。
+[离线复核通过](../../evidence/yjson/yjson-b3-2ec93c08-r2/verify.log)证明的是本轮未获接受的判定。
+
+### B3：Typed 整数数组优化
+
+`oros.json` 源码清单（含测试）修改前 `f39296bb16bfc543626df92b1788f967bfcde8bc6e7d2b76f021690ad42c7ef9`，
+修改后 `ef27e54ed71ea299636e1d82cce3530d4147f79cbdb0236a2080fbf9022e0f62`。
+`JsonRegressionTest` 覆盖分隔符、溢出位置、宽度切换、限额及嵌套读写。原版同包 `-O2` 嵌套读崩溃；
+数组与列表仅对内置整数数组改用等价 fast/raw 入口。`compactArrayMapReservesItsOwnClosingDelimiter`
+覆盖缩减预留后恰好写满及下一键前仅剩一字节。独立静态检视复核读写分派和容量修正。
+JSON 包 `-O0`、`-O2` 各 611/611，Native primitives 3/3，外部 Pure、Native 修改前后
+288 组输出及 14 组错误码与字节位置一致；`cjcompat` 判定 JSON 静态包 API、ABI 兼容。
+
+**§2.5 人工差异审查。** 以上两份清单按非空、非纯注释行比较，四份 `lib_json_*.cj` 的有效行数：
+`direct_writer` 2761 → 2732、`fast_reader` 2350 → 2347、`generated_support_v1` 951 → 938、
+`sequence_codecs` 749 → 722。前三份原已超过 800 行，未增加；保留原有缓冲区、游标及状态的归属。
+缓冲区 `writeCompactInt64Array` 17 → 25 行，增加宽整数预留检查，仍低于 40 行；
+字符串字段入口复用字节入口（32 → 5 行），`readRawInt64ArrayChecked` 16 → 13 行，
+游标 `readRawInt64Array` 25 → 12 行。`sequenceCursors` 用 5 行集中处理两类容器的分派。
+以上是修改前后快照对照，不是受信分支基线。未用版本化语言夹具测量其余函数及复杂度、
+嵌套、参数和方法数量，记 `not-run`，不据此判自动门禁通过。
+
+独立服务器 Linux x86_64 GNU，Daily `1.3.0-alpha.20261225001009`、`-O2`、CPU 36、NUMA 1、
+128 MiB 堆。用 `src/json/json_qualification/typed_dom_bench` 比较两个源码静态消费方和 R2 的 `typed-base`。
+每份输入 4096 个整数，每进程预热 40 ms CPU 后计 24 份文档，另排除第 0 轮；三臂六种排列各两轮。
+输入与工作校验和逐次核对。下表为进程内中位数（ns/文档），CV 为修改后 12 个样本的标准差/均值。
+
+|输入与操作|修改前|修改后|typed-base|修改后 CV|
+|---|---:|---:|---:|---:|
+|小整数解析|257110|208893|244180|0.7%|
+|小整数渲染|159984|41420|110334|1.0%|
+|边界整数解析|475186|389093|476598|1.4%|
+|边界整数渲染|277804|260411|275114|2.1%|
+
+仓外 `verified/files.sha256` 摘要 `f13a3179ff7489fb7f1fbe4d17e8631587e4b42234e491250e2b23fc363dc633`，
+`verified/timing.tsv` 摘要 `504d8d599db79370e3b510d9fbaf8cc00ce11ae9fdd7ce87a0d7487f0f9ea2f5`。
+仅作定位，不替代新制品三门、正式计时、分配检查或签收。
+
+### B3 R3：发布三门与计时预检
+
+[证据清单](../../evidence/yjson/yjson-b3-709f3d36-r3/SHA256SUMS)
+`7f1d8697984fd7f9ded5b00bf7b03236ff995535f5ed223141f143332567f81f`。
+[输入与收据](../../evidence/yjson/yjson-b3-709f3d36-r3/pins.tsv)绑定 `9763fa5a` 加工作树增量，
+以 1184 项冻结输入为准。Linux x86_64 GNU，Daily `1.3.0-alpha.20261230001009`。
+
+- 原轮 Daily 在 `cancelledBlockedSenderStopsItsStreamAndSiblingsKeepCompleting` 抛出 `NoneValueException`，
+  原二进制同类定向 3 项通过，原因未定。停止并行构建后新根重跑，打包 A 因宏示例围栏混入 `main` 失败。
+  改为使用文档中的顶层声明后，四例均通过，但无诊断的 `Json-build.log` 被空日志门禁拒绝。
+  三轮失败分别保留，不复用其制品或收据。
+- `run_macro_docs.py` 记录实际生成源码摘要及编译器退出码，移除前置文件重复模型。
+  变异模型、错误预期输出和旧空日志均被拒绝。独立审查确认未放宽判据。
+  §2.5：`main` 有效行 39 → 43，保留分离声明及绑定编译结果所需代码，未新增控制分支；
+  未经版本化夹具实测的复杂度指标记 `not-run`。
+- 新根 `final-run` 三门退出均为 0。核心 2458、场景 203、矩阵 97 全过，双轮 167 项一致；
+  8 条宏编译记录均匹配源码且退出 0。独立复核归档 `709f3d36…` 的 604 项成员，
+  其中 311 个 core 文件含 29 个 JSON 源文件，与冻结和计时消费输入一致。重定位及收据验证通过。
+- [资格输入](../../evidence/yjson/yjson-b3-709f3d36-r3/qualified.tsv) 39 项，36 项绑定新归档，另 3 项限于启动器或历史报告检查。
+  333 个文档用例、七库正确性、4594 个数值用例、原生 ASan/UBSan、10000 次差分及 20000 次固定种子模糊测试通过。
+- [协议](../../evidence/yjson/yjson-b3-709f3d36-r3/protocol.md)与[准入](../../evidence/yjson/yjson-b3-709f3d36-r3/approval.tsv)：
+  独立核准六个程序的时钟位置和证据保管。CPU 36、NUMA 1、CPU 37 观测；共享锁从上传前持有至取回结果。
+  [前三项](../../evidence/yjson/yjson-b3-709f3d36-r3/items.tsv)各 32 对均通过。
+  第 4 项 `typed-candidate/small/typed-render` 第 3 窗口两次命中 `0x53fcda`，差值 2330395 ns 与输出一致。
+  [频率记录](../../evidence/yjson/yjson-b3-709f3d36-r3/coverage.tsv)以计时起点为零，只有第 60 次读完全落在窗口内；
+  1.5 ms 周期不能保证该长度的窗口取得两次读数。
+- [封存复核](../../evidence/yjson/yjson-b3-709f3d36-r3/verify.log)及独立复算确认 `preflight/invalid`，退出 2。
+  尝试 195 个预检窗口，完成 194 个；`windows.tsv` 仅含前三个完整项目的 192 个窗口。
+  正式批次和分配检查均未执行，不重跑，不判性能回退或达标，不授予 DR-05 签收。
+
+### DR-05：候选补证
+
+[补证清单](../../evidence/daily/dr05-2ec93c08/SHA256SUMS)：
+`0d60393274f37f083e466b544f9c3cfc6634cd5f318b8ebd59abdafa9a042ebb`。
+[临时索引复核](../../evidence/daily/dr05-2ec93c08/review.tsv)只选实际完成的五组补证：
+19 个文件、15 个 ID，56 个判别标记和 1 条普通引用。按原始命名空间检查仍缺 47 个文件，
+包括另行核对的[重定位引用](../../evidence/daily/dr05-2ec93c08/relocation.tsv)。不能据此更新历史结论。
+
+`40558857…` 的新评审工作表保留六组原表、1,099 个 ID 和原始摘要。旧路径改按 D-064 投影后，
+原校验器通过 87 个 ID 的 323 对源码选择器和同门日志（Daily 192、打包 131），并核对四个重定位
+ID 的 15 条引用，含四个实际装载路径与四个动态依赖。源码和实现定位分别还有 378、227 个 ID
+需要评审，二者有重叠。22 个 JSON ID 已定位现版流程，`JSON-INTEGER-OVERFLOW` 与
+`JSON-NONINTEGER-REJECTION` 依 D-018 被取代；不能把旧拒绝标记当作合法数字的现版断言。
+
+- `MAN-SYNC-KIND-TYPED`：归档 `combined` 的 `cause_index.cj` 消费验证 6 个有效元组及 20 个越界。
+- `Y03-RECEIPT-EXACT`：常规 `cjpm` 构建两次中止，改由 `cjc` 链接重定位工程的静态库。
+  两路均对 `40737.6` 和 `407376.0e-1` 完成数值对账后因缺 `DELIVERY-SHA256SUMS` 退出 3；
+  `40737.7` 均在中位数检查退出 4。只验证数值，不是正式接收。
+- M33 依次独立核对锚点、Daily 退出码、收据及 40 项载荷后，单独准入 `aa9a5c7b…` 的 ELF。
+  三项实际关闭次数为 3、8、5，重复关闭负控按预期拒绝。取消注销正例和两个负控分别退出 0、11、12，
+  实际返回顺序可区分。文件补证 PR01、PR04、PR05、PR15、PR24、NE10 均通过且拒绝各自一对逆序事件。
+- 流与进程五项通过独立复核：TCP 和管道均无预取，接管回滚时组装方与提供方各关闭一次；
+  丢弃句柄后原 `waitpid` 仅结算一次；无主回收与提前退出分别核对外部原 PID 和 `ECHILD`。
+  两轮 `process-tool` 与归档成员逐字节一致。仓外 `supplement/events.sha256`：
+  `3dac6d9c8f0c5a6eff883216fd41f36a0cd31248009a871c46bc6c7d28a859be`。
+- 托管同步正例的环形缓冲区检查通过。串行重建后，旧数组负控期望读路径 64 次分配调用、
+  写路径 64 次描述符构造，分别只观察到 1、0 次。原脚本到此失败，后续独立诊断不改写结果。
+- 仓外 `dr05/independent.sha256`：`09ffde0cac6256d7652d609d839260f799bb401cc7e9b62d8a357d1c8880d454`。
+  单项结果未代签原表。旧 `finishTerminal` 符号和 `TaskScope` 机器码布局已不适用；
+  旧 `fs` 单文件假设也不再成立。resolver 仍需当前版本的独立准入。
+
+**DR-05 增量复核，未签署。** [增量清单](../../evidence/daily/dr05-2ec93c08-extra/SHA256SUMS)
+`b185c4a42f5f8932ef416a884cf2ffe7e2f0e1d761ad0aafa60287af3bde7024`，
+仓外 `dr05/updated.sha256` 摘要 `73aaf9098dd00cb4b6a64582cce45c45923ddaa849be5840a720fbf83e0825f0`。
+[新增 55 个判别标记](../../evidence/daily/dr05-2ec93c08-extra/delta.tsv)涉及 14 个 ID。
+单独复核的环形缓冲区正控只选 `wrappedReserveKeepsBackingUntilGrowth` 一项；
+负控在容量足够时故意克隆 backing，同一用例以 `sufficient reserve replaced ring backing` 报错。
+独立重放 `fs` 导入对照，两侧各创建 4 个线程。均不替代未通过的整组检查。
+
+[两种隔离消费](../../evidence/daily/dr05-2ec93c08-extra/isolation.tsv)分别固定 34 和 74 项工具链输入。
+包模式按实际依赖补入 `std.math.numeric`、`std.random`、`std.ref` 三个接口文件后重新独立审阅。
+直接编译与包管理器模式均通过 `-lm` 正控、八项缺库负控、八个动态依赖核对及 `PASS bytes`。
+CJPM 内嵌私有 zlib，结论只覆盖消费者不依赖这些提供库。
+
+当前临时索引绑定 37 个文件，[仍缺 29 个原路径](../../evidence/daily/dr05-2ec93c08-extra/outstanding.tsv)，
+退出 3。16 个为旧重定位命名空间（15 个直接引用和共用库），不能按同名直接签收。
+其余 13 个为文件观察 4、托管异步 5、托管同步 2、resolver 和作用域排空各 1。
+这些是文件计数，不是通过或失败的义务数。
+
+**V2 命名空间对账提案，尚未签收。** 保留原 37/29 结果，另按当前收据的 `relocation/`、
+`install/` 及实际 loader 目标核对 16 个旧路径。新表共校验 351 条替换或新增引用：
+323 个源码选择器、15 条重定位引用、1 条 SDK、4 条输入路径、8 条双轮 `combined` 对照。
+候选所需的 66 个文件中已覆盖 53 个，仍缺上列 13 个。合并索引另含 5 个未引用文件，不计入分子。
+仓外 `dr05/v2-local/projection.sha256` 摘要 `7727c564575ffd0508013224a88a00fe4cd6b84029d079f05a2462d4bbe1e254`。
+
+初步诊断另列 36 个 ID 的 142 条非定位问题，不代表其余义务已通过。针对其中的网络和 JSON 项，
+单独核对拨出与接受描述符的非阻塞和 `close-on-exec`、UTF-8 字节位置、D-018 的宽整数及小数／指数。
+两轮打包源码、日志和 Daily 网络记录的替代断言提案见仓外 `dr05/new-assertions.tsv`，
+摘要 `94a2c3ddb40f52bfa147bd20eeb98166c86ebfb1bd18d961c0b822b0a0da5426`。
+未将 D-018 新断言套入旧拒绝义务，也未据此派生 P1 出口。
+
+**`MAN-SYNC-UTF8-NO-ALLOCATION` 仍未通过。** 对同一变异消费程序 `bcf543ad…` 分别观测内联分配、
+慢路径和汇合位置，读路径 `63 + 1 = 64`，写路径 `64 + 0 = 64`。独立复核确认两个调用点的分支与汇合位置。
+旧观察器漏计内联分配；该二进制的阶段计数未逐线程、逐调用配对，不能外推正例。仓外 `dr05/inline.sha256`
+摘要 `917cc3ab44acf11d9faac17a1475997e35198b236eb652bc7377ddcdee211f2b`。
+
+五读者对照单独运行。每类每臂 4 个样本，每个样本读取 64,256 字节，校验和 8,032,000，
+40 个样本均无 GC 且观测堆增量为零。旧对照要求变异组堆增量为正，因此没有有效的 `hit-verdict.log`。
+仓外 `dr05/reader-compare/reader.sha256` 摘要 `4d32031fc537abc7e285b4969d822ec8fb2f7afecee39028fe18465a8e64a1c8`。
+
+另做强制逃逸诊断，仅在仓外变异库让五种读者保留最近一次成功命中的单元素数组。正例二进制未变，
+两轮反序对照共 40 份，读取数、校验和与 GC 均符合原检查。正例 20 份堆增量全为 0，
+变异 20 份为 1,542,496–1,542,512 字节。独立复核只确认观察窗口能识别这种逃逸分配；
+不替代原装箱和数组负控，不签收普遍零分配。仓外 `dr05/escape-control/witness.sha256` 摘要
+`126999649e19868396dba9b5f36c6097e911b9c662445e41d0ee8a30f46d7ef7`。
+
 ### BoundedDeque 增量三门复核
 
 相对上一轮锚点 `f9834931…`，发布输入仅变化 [bounded_deque.cj](../../src/core/src/collection/bounded_deque.cj)

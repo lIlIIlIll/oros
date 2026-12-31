@@ -1,0 +1,6 @@
+PR01 PASS; checker rejects one reversed pair
+PR04 PASS; checker rejects one reversed pair
+PR05 PASS; checker rejects one reversed pair
+PR15 PASS; checker rejects one reversed pair
+PR24 PASS; checker rejects one reversed pair
+NE10 PASS; checker rejects one reversed pair

@@ -1,0 +1,4 @@
+tick	read_begin_relative_ns	read_end_relative_ns	khz	eligible
+59	-426342	-425597	3483195	0
+60	1071329	1072009	3483195	1
+61	2571588	2572334	3483195	0
