@@ -1,0 +1,9 @@
+item	elf	fixture	mode	ratio	status
+1	value-base	small	render-stream	1.000479967330	pass
+2	value-candidate	small	render-stream	1.000119292476	pass
+3	typed-base	small	typed-render	1.004936143715	pass
+4	typed-candidate	small	typed-render	1.000004995119	pass
+5	native-base	small	custom-parse	0.999883871063	pass
+6	native-candidate	small	custom-parse	0.999992514537	pass
+7	value-candidate	exact	parse-exact-memory	0.999458703829	pass
+8	value-candidate	exact	parse-exact-stream	1.000085732046	pass

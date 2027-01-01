@@ -52,6 +52,8 @@ import oros.http.h2.{
 }
 import oros.io.{IOErrorKind, IOException, IOOptions}
 import oros.time.Clock
+@When[test]
+import oros.time.{MonotonicInstant, SystemClock}
 
 
 /**
@@ -524,6 +526,21 @@ public class Http2Connection {
 
     @When[test]
     internal func streamRegistryCountForTest(): Int64 { registry.activeCount }
+
+    @When[test]
+    internal func awaitBlockedSenderForTest(deadline: MonotonicInstant): Unit {
+        let monitor = flow.sendMonitorForTest()
+        let timer = SystemClock()
+        synchronized(monitor) {
+            while (flow.sendEnrollmentsForTestLocked() == 0) {
+                let remaining = deadline - timer.now()
+                if (remaining <= Duration.Zero) {
+                    throw IllegalStateException("the client never enrolled for HTTP/2 send credit")
+                }
+                let _ = monitor.wait(timeout: remaining)
+            }
+        }
+    }
 
     internal func poolStreamSlots(): ?Int64 {
         synchronized(gate) {

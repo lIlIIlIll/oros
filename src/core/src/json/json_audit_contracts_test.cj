@@ -11,6 +11,35 @@ import std.unittest.testmacro.*
 @Test
 class JsonAuditContractRegressionTest {
     @TestCase
+    func decimalWidthsPreserveAdjacentDomValuesAndBudgets(): Unit {
+        let array = JsonArray()
+        let text = StringBuilder("[")
+        var power = 1u64
+        for (exponent in 0..20) {
+            for (value in [power - 1, power, power + 1]) {
+                array.add(JsonNode.uint64(value))
+                text.append(value.toString())
+                text.append(",")
+            }
+            if (exponent < 19) { power *= 10u64 }
+        }
+        array.add(JsonNode.uint64(UInt64.Max))
+        array.add(JsonNode.int64(Int64.Min))
+        array.add(JsonNode.int64(Int64.Max))
+        array.add(JsonNode.int64(-9007199254740993))
+        text.append("18446744073709551615,-9223372036854775808,9223372036854775807,-9007199254740993]")
+        let expected = text.toString()
+        let exact = JsonWriteOptions(maxOutputBytes: expected.size)
+        @Expect(array.toJson(options: exact), expected)
+        let stream = MemoryStream()
+        array.writeJson(stream, options: exact)
+        @Expect(String.fromUtf8(stream.toArray()), expected)
+        let short = JsonWriteOptions(maxOutputBytes: expected.size - 1)
+        @Expect(@AssertThrows[JsonException](array.toJson(options: short)).code, "output_too_large")
+        @Expect(@AssertThrows[JsonException](array.writeJson(MemoryStream(), options: short)).code, "output_too_large")
+    }
+
+    @TestCase
     func recursiveJsonNodeOperationsRejectCyclesButAcceptSharedDags(): Unit {
         let arrayCycle = JsonArray()
         arrayCycle.add(arrayCycle)

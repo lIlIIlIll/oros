@@ -1,0 +1,5 @@
+fixture	mode	before_ns	indexed_ns	upstream_ns	before_cv	indexed_cv	upstream_cv	indexed_over_before	indexed_over_upstream	wins_before	wins_upstream
+edges	dom-render	1236245	948405	1211806	0.036472	0.049787	0.036750	0.767166	0.782637	12	12
+edges	typed-render	264406	215963	267202	0.014895	0.019262	0.010607	0.816784	0.808238	12	12
+small	dom-render	532072	294941	522350	0.002579	0.004757	0.003854	0.554325	0.564642	12	12
+small	typed-render	49007	50217	52275	0.006479	0.013128	0.014233	1.024693	0.960646	0	12

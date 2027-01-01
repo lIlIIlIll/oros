@@ -1,0 +1,7 @@
+scope	value
+design-manifest	06ae09430e67ed4d1e07d24ee9c383f6803ddfe3447400319700b434cdb8aead
+executable-manifest	c7a2fbb441d555f4508c8f027fb05ebbc59154c2be7f96bf05fa5acf398d75a2
+control-archive	ba30fad60874ddc816f28df7cf501ced723251b968d7f6d1d635921c108cd9f9
+clock-correctness	approved
+evidence-custody	approved
+authorization	preflight-then-formal

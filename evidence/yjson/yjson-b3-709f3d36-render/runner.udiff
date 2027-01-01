@@ -1,0 +1,11 @@
+--- a/control/runner.py
++++ b/control/runner.py
+@@ -455,7 +455,7 @@
+     before(lane_deadline, 'lane or preflight item')
+     path.mkdir(mode=0o700)
+     elf = BUNDLE / 'bin' / job['elf']
+-    env = {**ENV, 'cjHeapSize':'128mb'}
++    env = {**ENV, **diagnostic_env}
+     preload = str(CONTROL/'clock.so') if instrumented else '-'
+     publish_json(path/'request.json',
+                  {**job, 'instrumented':instrumented, 'argv':[str(elf),job['mode'],str(fixture),'48'],

@@ -135,9 +135,7 @@ private class WsCrossPair {
         request.close()
     }
 
-    /* Waits until the server really holds part of the client's next DATA frame,
-     * which can only happen after that write entered its flow-control wait. */
-    func awaitFirstClientData(stream: Http2Stream): Unit {
+    func awaitBlockedClientSend(stream: Http2Stream): Unit {
         let limit = SystemClock().now() + 4 * Duration.second
         // Observe DATA on the same monitor that publishes it. Do not consume
         // the byte: returning its receive credit would unblock the sender.
@@ -151,6 +149,9 @@ private class WsCrossPair {
             }
         }
         @Expect(stream.bufferedBytes, 1)
+        // DATA can arrive before the next short write starts. Only the WebSocket
+        // sends on this client now; wait for its credit request before cancelling.
+        client.awaitBlockedSenderForTest(limit)
     }
 }
 
@@ -190,7 +191,7 @@ class WebSocketHttp2CrossCloseTest {
                             WebSocketFrame(WebSocketOpcode.Binary, payload: Array<Byte>(1024 * 1024, repeat: 42)),
                             options: options))
                     }
-                    pair.awaitFirstClientData(incoming)
+                    pair.awaitBlockedClientSend(incoming)
                     verifyWriterCapacity(session, stop, options)
                     let failure = active.await()
                     @Expect(failure.code, WebSocketErrorCode.ContextStopped)
@@ -248,7 +249,7 @@ class WebSocketHttp2CrossCloseTest {
                             throw IllegalStateException("the stalled sender completed")
                         } catch (error: WebSocketException) { error }
                     }
-                    pair.awaitFirstClientData(incoming)
+                    pair.awaitBlockedClientSend(incoming)
                     stop.cancel()
                     let failure = sending.await()
                     let cause = (failure.cause.getOrThrow() as IOException).getOrThrow()
@@ -284,7 +285,7 @@ class WebSocketHttp2CrossCloseTest {
                             throw IllegalStateException("the active sender completed")
                         } catch (error: WebSocketException) { error }
                     }
-                    pair.awaitFirstClientData(incoming)
+                    pair.awaitBlockedClientSend(incoming)
                     let waiterStop = CancellationSource()
                     let waiter = spawnScoped {
                         try {

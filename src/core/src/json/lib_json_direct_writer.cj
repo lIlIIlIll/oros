@@ -62,28 +62,31 @@ func jsonRawInt64Size(value: Int64): Int64 {
 }
 
 func jsonRawUInt64Size(value: UInt64): Int64 {
-    if (value < 10u64) {
-        return 1
-    }
-    if (value < 100u64) {
-        return 2
-    }
-    if (value < 1000u64) {
-        return 3
-    }
-    if (value < 10000u64) {
-        return 4
-    }
-    if (value < 100000u64) {
-        return 5
-    }
     var current = value
     var size: Int64 = 0
-    while (current != 0u64) {
-        current /= 10u64
-        size++
+    while (current >= 10000u64) {
+        current /= 10000u64
+        size += 4
     }
-    size
+    if (current < 10u64) { return size + 1 }
+    if (current < 100u64) { return size + 2 }
+    if (current < 1000u64) { return size + 3 }
+    size + 4
+}
+
+// Both targets reserve the digits first. Fill their final positions from the right.
+private func writeDecimalDigits(buffer: Array<Byte>, end: Int64, value: UInt64): Unit {
+    var current = value
+    var cursor = end
+    while (current >= 100u64) {
+        let pair = current % 100u64
+        current /= 100u64
+        cursor -= 2
+        buffer[cursor] = UInt8(48u64 + pair / 10u64)
+        buffer[cursor + 1] = UInt8(48u64 + pair % 10u64)
+    }
+    buffer[cursor - 1] = UInt8(48u64 + current % 10u64)
+    if (current >= 10u64) { buffer[cursor - 2] = UInt8(48u64 + current / 10u64) }
 }
 
 func jsonRawCompactStringEscapeIndex(value: String): Int64 {
@@ -1648,18 +1651,9 @@ public class DirectBufferWriterTarget <: JsonDirectWriterTarget {
             writeRawByteNoEnsure(UInt8(48u64 + rest % 10u64))
             return
         }
-        var current = value
-        let end = used + 20
-        var cursor = end
-        while (current != 0u64) {
-            let digit = current % 10u64
-            cursor--
-            buffer[cursor] = UInt8(48u64 + digit)
-            current /= 10u64
-        }
-        let size = end - cursor
-        buffer.copyTo(buffer, cursor, used, size)
-        used += size
+        let end = used + jsonRawUInt64Size(value)
+        writeDecimalDigits(buffer, end, value)
+        used = end
     }
 
     private func copyTextNoEnsure(value: String): Unit {
@@ -2092,7 +2086,8 @@ class DirectStreamWriterTarget <: JsonDirectWriterTarget {
     }
 
     private func writeUInt64Digits(value: UInt64): Unit {
-        ensureAdditionalOutput(jsonRawUInt64Size(value))
+        let size = jsonRawUInt64Size(value)
+        ensureAdditionalOutput(size)
         if (value == 0u64) {
             writeRawByteNoLimit(b'0')
             return
@@ -2142,17 +2137,7 @@ class DirectStreamWriterTarget <: JsonDirectWriterTarget {
             return
         }
         ensureBufferedCapacity(20)
-        var current = value
-        let end = used + 20
-        var cursor = end
-        while (current != 0u64) {
-            let digit = current % 10u64
-            cursor--
-            buffer[cursor] = UInt8(48u64 + digit)
-            current /= 10u64
-        }
-        let size = end - cursor
-        buffer.copyTo(buffer, cursor, used, size)
+        writeDecimalDigits(buffer, used + size, value)
         used += size
     }
 
@@ -4173,6 +4158,16 @@ public class JsonDirectWriter <: GeneratedSupportV1Writer & GeneratedWriteStateV
      * @throws Exception 调用方输出流的写入操作抛出异常时，原样传播该异常。
      */
     public func writeInt64(value: Int64): Unit {
+        // A buffered integer cannot call user code or report a path-dependent
+        // error. Advance the array index without pushing a transient path slot.
+        if (resultKind != 2 && !multiline) {
+            if (let Some(stack) <- contexts && !stack.isEmpty() && stack[stack.size - 1] == ARRAY_NEXT) {
+                semanticPathContextValues()[stack.size - 1].nextArrayIndex++
+                bufferTarget.writeByte(b',')
+                bufferTarget.writeInt64Text(value)
+                return
+            }
+        }
         let pathPushed = beforeValue()
         try { target.writeInt64Text(value) } finally { writeState().completeAutoValue(pathPushed) }
     }

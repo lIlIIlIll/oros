@@ -93,6 +93,25 @@ class JsonContextPathTest {
     }
 
     @TestCase
+    func compactIntegerRunAdvancesTheNextFailurePath(): Unit {
+        let writer = JsonDirectWriter()
+        writer.startObject()
+        writer.writeName("a/b")
+        writer.startArray()
+        writer.writeInt64(Int64.Min)
+        writer.writeInt64(Int64.Max)
+        writer.writeInt64(-9007199254740993)
+        @Expect(writer.path(), "/a~1b")
+        let invalid = @AssertThrows[JsonException](writer.writeNumberLiteral("01"))
+        @Expect(invalid.path, "/a~1b/3")
+        writer.writeNull()
+        writer.writeInt64(7)
+        writer.endArray()
+        writer.endObject()
+        @Expect(writer.finishString(), "{\"a/b\":[-9223372036854775808,9223372036854775807,-9007199254740993,null,7]}")
+    }
+
+    @TestCase
     func invalidTapeNumberLeavesTheNextArraySlotAvailable(): Unit {
         let writer = BackendTapeWriterV1()
         writer.startArray()

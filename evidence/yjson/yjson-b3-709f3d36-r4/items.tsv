@@ -1,0 +1,4 @@
+item	elf	fixture	mode	ratio	status
+1	value-base	small	render-stream	0.999430732682	pass
+2	value-candidate	small	render-stream	1.000567779983	pass
+3	typed-base	small	typed-render	1.034244368550	perturbation

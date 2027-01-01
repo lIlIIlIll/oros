@@ -1,0 +1,3 @@
+attempt	observations	status	max_ratio	max_cv	noisy_cases
+1	462	noisy	1.016753633438	0.065525450966	1
+2	462	regression	1.075564281031	0.040054371224	0
