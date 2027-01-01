@@ -39,6 +39,27 @@
 `daily/sources.sha256` 共 822 项。两者均针对同一冻结树核对。
 [留存件校验](../../evidence/wirestack/wirestack-d078-sse-cursor/review.sha256)相对本证据目录，不代替仓外原始日志。
 
+### D-078：协议与发布门复验
+
+Linux x86_64 GNU、Daily `1.3.0-alpha.20261230001009` cjnative。
+[首轮](../../evidence/wirestack/wirestack-d078-gates/prior-attempt.sha256) `b83a23a` 的 SSE 112/112，
+但 M25 无关关闭 ACK 早于原记录扣留，矩阵 96/97，Daily 未签发；协议门在 WebSocket authority 中止。
+复验输入为该提交加[四文件修复](../../evidence/wirestack/wirestack-d078-gates/changes.sha256)，不包含并行开发改动。
+
+- **M25**：唯一 worker 已在 `BeforeClaim` 取得读请求后才注入逃逸，避免优先控制队列抢先处理另一绑定的关闭。
+  原矩阵重放旧日志仍拒绝。新轮延迟交付只结算一次；永久扣留先拦截原记录，再观察另一绑定 ACK，
+  外部 watchdog 以 124 结束。额外三组配对复跑均满足原判据，不将有限观察写成永久实测。
+- **HTTP/2**：独立对端在首帧 SETTINGS 声明扩展 CONNECT，不再依赖客户端同时处理第二帧。
+  首帧核对及十次 authority 实跑通过；完整协议门通过，810 项输入与执行副本一致。
+  [专项摘要](../../evidence/wirestack/wirestack-d078-gates/focused.sha256)包含两个 WebSocket 角色、五组 SSE 对端及 M25 正反例。
+- **发布**：`release_runner.py` 和 `verify_delivery.py` 通过。核心 2464/2464，消费场景 203/203，
+  矩阵 97/97；两次独立打包的 167 项制品一致，正常包拒绝资格入口。`release_export.py` 导出 604 个成员，
+  `relocated.sh --current` 验证静态进程与四路 combined 消费通过。不授予新平台或性能资格。
+
+[发布摘要](../../evidence/wirestack/wirestack-d078-gates/acceptance.sha256)与专项摘要相对仓外复验目录；
+首轮摘要相对原失败目录，四文件清单相对候选源码根。
+[留存校验](../../evidence/wirestack/wirestack-d078-gates/review.sha256)相对证据目录。
+
 ## D-059：Socket 生命周期与操作分离
 
 `P3-01 / WS-03`，依据 [D-059](../../DECISIONS.md#d-059socket-生命周期与操作分离)。

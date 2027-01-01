@@ -493,9 +493,7 @@ public class LinuxEngine {
             return
         }
         if (submission.opcode <= 4) {
-            if (let Some(p) <- probe) {
-                if (p.escapeInvoke) { throw IllegalStateException("Injected escape after native handoff") }
-            }
+            if (let Some(p) <- probe) { p.afterFileHandoff() }
         }
     }
 

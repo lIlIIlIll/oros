@@ -67,7 +67,6 @@ public class LinuxProbe <: Instrumentation {
 
     public prop invalidAuthentication: Bool { get() { badAuthentication } }
     public prop initialPosition: Int64 { get() { importPosition } }
-    public prop escapeInvoke: Bool { get() { escapeOnInvoke } }
     public prop workers: Int32 { get() { workerCount } }
 
     private let gate = Monitor()
@@ -342,6 +341,13 @@ public class LinuxProbe <: Instrumentation {
                 if (!gate.wait(timeout: Duration.second * 5)) { throw IllegalStateException("Probe timed out") }
             }
         }
+    }
+
+    public func afterFileHandoff(): Unit {
+        if (!escapeOnInvoke) { return }
+        // M25: the sole worker must own A before fault shutdown can enqueue B's higher-priority close.
+        waitHit()
+        throw IllegalStateException("Injected escape after native handoff")
     }
 
     /* Waits for the native gate point of this round to be reached. */

@@ -14,7 +14,7 @@ interface Instrumentation {
     prop workers: Int32
     prop initialPosition: Int64
     prop invalidAuthentication: Bool
-    prop escapeInvoke: Bool
+    func afterFileHandoff(): Unit
 
     func pause(point: Int32): Unit
     func stage(request: CPointer<Unit>): Unit

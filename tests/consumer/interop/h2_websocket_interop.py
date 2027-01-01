@@ -8,7 +8,7 @@ from h2.config import H2Configuration
 from h2.connection import H2Connection
 from h2.events import ConnectionTerminated, DataReceived, RemoteSettingsChanged, RequestReceived, ResponseReceived
 from h2.events import StreamEnded, StreamReset
-from h2.settings import SettingCodes
+from h2.settings import SettingCodes, Settings
 
 from http_interop import application, expect_exit
 
@@ -113,8 +113,9 @@ def main(binary):
 
 def verify_client_authority(tcp):
     peer = H2Connection(config=H2Configuration(client_side=False, header_encoding='ascii'))
+    # The client can open CONNECT as soon as it receives the first SETTINGS frame.
+    peer.local_settings = Settings(client=False, initial_values={SettingCodes.ENABLE_CONNECT_PROTOCOL: 1})
     peer.initiate_connection()
-    peer.update_settings({SettingCodes.ENABLE_CONNECT_PROTOCOL: 1})
     tcp.sendall(peer.data_to_send())
     stream, ended, goaway = None, False, False
     while packet := tcp.recv(16384):
